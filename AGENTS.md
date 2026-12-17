@@ -1,6 +1,6 @@
 # Working on Olympus
 
-Build a private, cross-platform survival SMP where a human can live alongside ten persistent AI players. Read [progress](docs/PROGRESS.md) and [handoff](docs/SESSION_HANDOFF.md) first. See [vision](docs/VISION.md), [architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md) for the intended product. Work in playable, independently verified increments. The first major goal is three agents building a starter shelter from an empty inventory before nightfall.
+Build a private, cross-platform survival SMP where a human can live alongside ten persistent AI players. Read [progress](docs/PROGRESS.md) and [handoff](docs/SESSION_HANDOFF.md) first. See [vision](docs/VISION.md), [architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md) for the intended product. Work in playable, independently verified increments. Keep the repeatable three-agent empty-inventory shelter test passing. Preserve the demonstrated generated-world shelter on seed 1. Improve reliability across varied spawns without changing world generation or giving resources.
 
 ## Non-negotiable boundaries
 
@@ -13,6 +13,8 @@ Build a private, cross-platform survival SMP where a human can live alongside te
 ## Workflow
 
 Use JDK 25 and the checked-in Gradle wrapper. Use `gradlew.bat` on Windows. From the repository root run `./gradlew clean build` for unit tests and the mod, `./gradlew :server:runServer` for local play and `./gradlew :server:smokeTest` for the isolated server suite. See [testing](docs/TESTING.md) for acceptance, prerequisites and live-client checks. Never run test fixtures on a player's world.
+
+Use Node 24.15+ in the 24.x line for the controller and desktop UI. Run each package’s `npm test` separately. Test the native host with `cargo test --locked` in `desktop/src-tauri`. Do not share app data or credentials with disposable tests.
 
 Keep Java components small, typed and server-only. Use strict TypeScript and schema validation when adding orchestration. Pin dependencies, check compatibility as a set and write an ADR for architectural changes. Keep platform-specific paths out of source. Log relevant structured facts without secrets. Test failure paths, identity ownership, permissions, lifecycle and recovery. Use actual server evidence for gameplay claims.
 

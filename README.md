@@ -2,6 +2,21 @@
 
 A private Minecraft Java survival server for playing alongside ten persistent simulated players. Run a dedicated Fabric server with bounded navigation, survival skills and optional local language control. The server can run by itself. The controller adds typed instructions, local memory and optional model inference. See [current evidence and limits](docs/PROGRESS.md).
 
+## Desktop
+
+The [private package guide](distribution/README.md) covers macOS app builds, Windows installer builds and the separate data directory. The [desktop guide](desktop/README.md) covers the native controls and read-only viewer. The native app manages the local server, agents, world observations, construction previews, local model preferences and offline backups. For a development launch with the Java and EULA prerequisites below, use Node 24.15+ in the 24.x line and a working Rust toolchain.
+
+```sh
+cd controller
+npm ci --ignore-scripts
+npm run build
+cd ../desktop
+npm ci --ignore-scripts
+npm run tauri dev
+```
+
+Use one launcher at a time. The packaged app has a separate data directory and its own acceptance screen.
+
 ## Run locally
 
 Use a **JDK 25** on your PATH and in `JAVA_HOME`. Use a licensed Minecraft Java Edition **26.4** client for human play. The standalone server requires neither Node nor extra accounts for agents. The wrapper downloads Gradle, the official server and server-side dependencies on first use. The server reserves up to 2 GiB of Java heap. See [version pins and rationale](docs/DECISIONS/0001-server.md).
@@ -40,6 +55,9 @@ olympus remove Atlas
 | `/olympus place <alias> <item> <x> <y> <z>` | Use an inventory item on a reachable face to place a plank, dirt, cobblestone, door, torch, table, chest or furnace. |
 | `/olympus smelt <alias> <recipe> <count> <x> <y> <z>` | Use a visible empty cold furnace and carried fuel. Try `charcoal` with a log and plank. |
 | `/olympus deposit <alias> <item> <count> <x> <y> <z>` | Transfer unmodified items into a designated visible single chest. Replace `deposit` with `withdraw` for the reverse direction. |
+| `/olympus share <from> <to> <item> <count> <x> <y> <z>` | Coordinate a deposit and pickup through one visible single chest. Both players must be idle. |
+| `/olympus stock` | Inspect the last observed contents of up to three recent chests. Always recheck the actual menu before relying on remembered stock. |
+| `/olympus equip <alias>` | Fill empty armor and offhand slots from carried, eligible [armor and shields](docs/EQUIPMENT.md). |
 | `/olympus sleep <alias> <x> <y> <z>` | Approach a visible overworld bed and try to sleep when vanilla permits. |
 | `/olympus combat <alias> <true or false>` | Opt into or disable melee defense for the session. Off by default. |
 | `/olympus quarry <alias> <count>` | Look for exposed stone and collect cobblestone with a carried pickaxe. |
@@ -48,11 +66,21 @@ olympus remove Atlas
 | `/olympus ask <alias> <instruction>` | Request a starter project or send an instruction to the local controller. |
 | `/olympus talk <alias> <message>` | Ask a private question through the controller. Replies have no gameplay authority. A new request replaces current work. |
 | `/olympus base <leader> <left> <right>` | Start a three-person shelter project. Check with `/olympus project`. |
+| `/olympus design <width> <depth> <wood> <turns>` | Preview a rectangular design. See [geometry and limits](docs/IMPORTS.md). |
+| `/olympus preview <filename>` | Read an existing local JSON, NBT, Sponge or Litematica shelter file. |
+| `/olympus build <leader> <left> <right>` | Construct the approved preview with matching materials. |
+| `/olympus repair <alias> <x> <y> <z>` | Use a carried replacement for a previously recorded placement within reach. |
+| `/olympus maintain <alias> <true or false>` | Opt a civilization player into replacing visible gaps in the last completed shelter with carried matching boards. Off by default. |
 | `/olympus mode <alias> <level>` | Set manual, assisted, autonomous or civilization for this session. Changing it cancels that player's work. |
 | `/olympus priority <alias> <focus>` | Set balanced, wood, stone or tools for idle decisions. |
 | `/olympus sethome <alias>` | Remember the player's current safe standing position in this world. |
 | `/olympus home <alias>` | Walk home if a safe local route is available in this dimension. |
 | `/olympus profile <profile>` | Set server background work to auto, eco, balanced or maximum. |
+| `/olympus cancel [alias]` | Cancel work without pausing survival reflexes. Omit the alias for all current jobs. |
+| `/olympus group home` | Send each online agent to its own saved home. Group commands report individual refusals. |
+| `/olympus group follow <player>` | Ask each online agent to follow a visible player. |
+| `/olympus group mode <level>` | Set an autonomy level on all active agents. Use `group priority <focus>` for their shared priority. |
+| `/olympus group resume` | Unpause individuals after the global lock has been lifted. |
 | `/olympus stop <alias>` | Cancel one task or pending login and pause reactions until a new order or resume. |
 | `/olympus stop` | Immediately cancel all inputs and pending joins. Block new tasks and joins. Players still experience survival physics and damage. |
 | `/olympus resume [alias]` | Unlock global controls or resume a paused agent. Independent players can pick new tasks. |
@@ -74,9 +102,9 @@ olympus ask Atlas Build us a starter base before nightfall.
 olympus project
 ```
 
-This phrase works without a model or controller. An allowlisted human administrator can also send the exact sentence in signed chat. The three players survey a 3 × 4 site and work yard, gather from local trunks, make boards and tools and build from the rear wall to the door. With sufficient accessible stone the leader makes a furnace, charcoal and torches. A missing site or inaccessible supplies can halt the team. The [repeatable test](docs/TESTING.md) uses arranged terrain and three empty inventories. Arbitrary world seeds can be much harder.
+This phrase works without a model or controller. An allowlisted human administrator can also send the exact sentence in signed chat. The three players survey a 3 × 4 site and work yard, gather from local trunks, make boards and tools and build from the rear wall to the door. A worker who runs out of reachable trees can follow a teammate’s harvest report. On the default starter plan, a supplied side builder can gather extra boards and take over the opposite wall. With sufficient accessible stone the leader makes a furnace, charcoal and torches. A missing site or inaccessible supplies can halt the team. The [repeatable test](docs/TESTING.md) uses arranged terrain and three empty inventories. For an unmodified generated world, run `./gradlew :server:smokeWilderness -PwildernessSeed=1 --console=plain`. One run produced a lit shelter, another an unlit shelter, and earlier runs exposed navigation failures. The test uses a new world in a disposable folder and shuts down automatically. See [results and caveats](docs/PROGRESS.md).
 
-Manual is the default. Assisted work can gather missing inputs for small requests for planks, sticks or a table. Autonomous players work toward finite inventory targets and back off after failures. Three idle civilization players can initiate one shared starter project per session. Changing a mode resets its failure counter. Health and hazard reflexes remain active unless paused. Use `olympus stop` to cancel all work immediately.
+Manual is the default. Assisted work can gather missing inputs for small requests for planks, sticks or a table. Autonomous players work toward finite inventory targets and back off after failures. Three idle civilization players can initiate a shared starter project when there is no saved build, active project or pending preview. Changing a mode resets its failure counter. Health and hazard reflexes remain active unless paused. Use `olympus stop` to cancel all work immediately.
 
 ### Optional local controller
 

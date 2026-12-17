@@ -28,6 +28,8 @@ Every 100 ticks the fixture collects the full preceding tick window and samples 
 
 On this Mac, the three-minute autonomous run with several other Java builds and servers active measured **19.999 TPS** over 180.011 seconds. Mean 10.86 ms, p95 31.00 ms, p99 72.31 ms, maximum 377.44 ms. Mean process CPU use was 0.38 cores. The 36 samples recorded a peak of 650 MiB used heap, 1,600–1,922 loaded chunks, 6.39 active tasks on average and ten at peak. This measured search and backoff under load. There were 21 failed attempts to reach unclaimed trees, nine searches still running at the stop and zero completed gathering orders. Some ticks exceeded 50 ms. This is not evidence of 24-hour stability or ten productive jobs.
 
+A separate 90-second trial used a normal seed 1 world with the production mod, ten newly spawned players and `olympus group mode autonomous`. The final inventories showed eight planks each for Atlas, Athena, Hades, Artemis, Hermes and Poseidon. Four searches were cancelled when the server stopped. The server reported a 5.8 ms mean, 11.5 ms p95 and 41.6 ms p99 on its last 100 ticks. This spot reading cannot be compared directly with the three-minute distribution.
+
 The controller-linked idle test during concurrent builds recorded 19.998 TPS, mean 9.56 ms, p95 38.64 ms, maximum 85.27 ms and 388 MiB used heap. This illustrates how short samples can vary with host load.
 
 ## Performance profiles
