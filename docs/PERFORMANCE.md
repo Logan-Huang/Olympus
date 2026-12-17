@@ -45,3 +45,32 @@ A more recent controller-linked idle run with observation enabled recorded 19.99
 | maximum | 16 | 5 | 10 |
 
 The default auto mode starts balanced. Three consecutive 20-tick samples at or above 38 MSPT or 90% used heap trigger eco. Twenty samples below 70% of the time threshold and 75% heap restore balanced. Set `OLYMPUS_TARGET_MSPT` to an integer from 10 to 50 to adjust the threshold. Explicit tasks and essential reflexes keep running. Automatic inference reviews wait during eco. Snapshots report loaded chunks across dimensions, active skills and accumulated A* expansion time in the latest sample.
+
+## Private model measurements for 0.2
+
+Measured on the development Mac on December 17, 2026 with Ollama 0.40.23 on loopback, cloud disabled, balanced controller, two model slots, two requests per model and 4,096 effective tokens per running slot. Model downloads are separate. Elapsed time starts at the server request and ends when the validated answer is delivered. Desktop polling and rendering can add time. The questions were short. These are small samples under concurrent development load.
+
+| Test | Local requests | Median | Slowest |
+| --- | ---: | ---: | ---: |
+| Both agents on Qwen2.5 1.5B | 11 | 372 ms | 765 ms |
+| Atlas Qwen3 0.6B and Athena Qwen2.5 1.5B, first joint run | 11 | 293 ms | 3,012 ms |
+| Same two models, later generated-world build | 11 | 349 ms | 694 ms |
+
+On the same generated-world build, two additional private questions during site survey finished in 238 and 387 ms. The first joint run's initial Atlas answer overlapped model loading. Its subsequent eight chat requests took 186–349 ms. Its Athena design took 487 ms. The two model runners reported 1,316,990,484 and 1,358,660,894 bytes of GPU allocation respectively. The native-host run separately observed replies in 395 and 339 ms, a Japanese design in 467 ms and continued follow movement. No paid requests or live subscription authentication were used. The provider monitor and the server use different timing boundaries.
+
+Reproduce with [the conversation test](TESTING.md) and record the model names, local machine, concurrent jobs, prompt selection, provider source and warmup status. Explicitly specified designs can now bypass inference. A fallback is not a successful model request.
+
+### Concurrent replies, Studio and extended trials
+
+The ten-player conversation test assigned five players to each of the two Qwen tags. After warmup, ten short questions sent together returned ten Ollama replies in **891 ms median**, **1,395 ms maximum**, or 1,480 ms total including polling. A subsequent structured design took 496 ms. A repeat with the same two model tags returned all ten replies in **811 ms median** and **1,287 ms maximum**, or 1,389 ms including polling. Two subsequent design requests took 447 ms and 452 ms. These figures include contention between players. They do not predict response times for longer prompts or ten separately loaded models.
+
+The native Design studio test made two sequential warm requests with the tower side, skyline and facade fixed. Atlas on Qwen3 0.6B chose Briar and Meadow in 272 ms. Athena on Qwen2.5 1.5B chose Hearth and Rose in 358 ms. Times include a local model list check and response validation, excluding rendering and export. Both routes were loopback only. A separate 1360 × 880 preview test on the M5 Pro measured 66 animation callback intervals after nine warmups. Median and p90 were 16.7 and 16.8 ms in Chromium, 17 and 18 ms in WebKit. Callback timing is independent of server tick rate.
+
+Two further ten-agent autonomous runs on seed 20261217 used default normal terrain, no models and 100-tick sample windows. The longer trial preceded the later improvements to sharing tree locations.
+
+| Ticks | Seconds | TPS | Mean / p95 / p99 ms | Max ms | Mean / peak busy | Peak MiB | Mean CPU cores |
+| ---: | ---: | ---: | --- | ---: | --- | ---: | ---: |
+| 24,000 | 1,200.684 | 19.989 | 6.18 / 12.81 / 38.88 | 553.28 | 1.13 / 10 | 769 | 0.173 |
+| 6,000 | 299.994 | 20.000 | 6.88 / 15.40 / 44.78 | 191.50 | 7.55 / 10 | 697 | 0.250 |
+
+The long trial had 30 unsuccessful wood orders and considerable idle time. The later run observed Artemis gathering three logs and crafting boards. Other scouts had partial pickups. These are different workloads. A 20-minute trial does not validate overnight use, sustained construction or Windows gaming load.

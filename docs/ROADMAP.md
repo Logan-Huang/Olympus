@@ -18,4 +18,11 @@ Prioritize playable changes with repeatable checks. Each row builds on earlier f
 | M11 · Operations | Profile throughout development. Validate resource limits, load adaptation, backup and restore, crash recovery and a Windows soak while gaming. |
 | M12 · Distribution | Test clean Windows and macOS installations, consent, dependency setup, upgrade, rollback and documentation. Keep the server portable to Linux. |
 
-See [progress](PROGRESS.md) for evidence by milestone. Extend the playable chain while retaining the human client acceptance gate.
+## 0.2 checkpoint
+
+Implementation reaches the distribution milestone in private builds. The table above lists exit tests, not a blanket acceptance result. See [progress](PROGRESS.md) for measured results and [handoff](SESSION_HANDOFF.md) for reproduction.
+
+* M1–M7 have dedicated-server coverage including restart, independent model assignments, private concurrent questions, teamwork and the empty-inventory shelter. Client rendering and live provider authentication need separate evidence.
+* M8 has eight house profiles, a lookout, a forest lodge, nine site modules and a separate [manor design studio](SCHEMATICS.md). Improve dependable multi-day gathering before adding another large physical plan. Validate distributed delivery to avoid losing usable stock on wall reassignment.
+* M9 has limited expansion authorizations, visible storage, peer cooperation and repair. Long-running economic and political simulation is deferred.
+* M10–M12 have desktop controls, tested local runtime packaging, recovery safeguards, a Mac app and a cross-built Windows installer. Windows installation, upgrades, extended operation under gaming load, human joins and release signing still need verification.

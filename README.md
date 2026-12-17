@@ -2,6 +2,20 @@
 
 A private Minecraft Java survival server for playing alongside ten persistent simulated players. Run a dedicated Fabric server with bounded navigation, survival skills and optional local language control. The server can run by itself. The controller adds typed instructions, local memory and optional model inference. See [current evidence and limits](docs/PROGRESS.md).
 
+## Design a furnished manor
+
+Open **Design studio** before or after setting up the server. Select an architect and try “An enchanted forest manor with twin turrets and a stained glass rose window”. Generate, rotate the result, inspect materials and export a Sponge v3 schematic. A player’s assigned local model selects the open parts of the brief. Manual settings and seed controls work offline. **Fit terrain** adapts the stone base to a live or saved Overworld survey and marks estimated ground.
+
+See [gallery recipes, terrain and export checks](docs/SCHEMATICS.md) and [architectural references](docs/DECISIONS/0007-design-studio.md). These large plans are for external schematic tools. Studio never writes blocks to the server.
+
+## Play with a crew
+
+In the desktop app open **AI providers**, refresh the installed Ollama models, and assign a different model to each slot you want to use. Save while stopped. For a small local pair try `qwen3:0.6b` on Atlas and `qwen2.5:1.5b` on Athena. Start the server, wait for the controller, then select Atlas, Hermes and Athena in **Agents** and bring them online. Use **Messages** for a conversation or a design brief. A preview is safe to inspect and rotate without starting work. **Projects** shows material counts and the construction sequence. Choose three idle builders near each other, check the site is suitable for new construction and start the build.
+
+For an ambitious physical project, select **Projects → Forest lodge**, then **Build preview** with three idle agents. The 15 × 9 plan has three gables, post-and-beam framing, a lit entrance when torches are available, verandas and a walkable interior. The crew surveys the terrain and pays for any low spots. With empty inventories the wood run can last into the night. Start with a smaller house if the site is dangerous.
+
+To play from a development checkout see [the crew guide](docs/PLAY.md). For details see [house styles and live tests](docs/ARCHITECTURE_TRIALS.md), [private inference and provider limits](docs/PROVIDERS.md) and [survival rules](docs/SURVIVAL_RULES.md). Generated terrain, weather, daylight, spawn positions and material availability can affect completion.
+
 ## Desktop
 
 The [private package guide](distribution/README.md) covers macOS app builds, Windows installer builds and the separate data directory. The [desktop guide](desktop/README.md) covers the native controls and read-only viewer. The native app manages the local server, agents, world observations, construction previews, local model preferences and offline backups. For a development launch with the Java and EULA prerequisites below, use Node 24.15+ in the 24.x line and a working Rust toolchain.
@@ -64,13 +78,18 @@ olympus remove Atlas
 | `/olympus farm <alias> <x> <y> <z>` | Harvest a ripe crop and replant. Carry planting stock first. |
 | `/olympus feed <alias> <x> <y> <z>` | Offer carried wheat to an eligible adult cow or sheep near the target. |
 | `/olympus ask <alias> <instruction>` | Request a starter project or send an instruction to the local controller. |
-| `/olympus talk <alias> <message>` | Ask a private question through the controller. Replies have no gameplay authority. A new request replaces current work. |
+| `/olympus talk <alias> <message>` | Ask a private question through the controller. Replies have no gameplay authority. Chat can continue during movement, gathering or building. Only one pending conversation per player. |
+| `/olympus group talk <message>` | Ask all active players privately. Group talk cannot start tasks. |
+| `/olympus architect <alias> <brief>` | Have one player propose a house preview. Include explicit materials, dimensions or terrain alignment. |
+| `/olympus house <style> <width> <depth> <wood> <turns>` | Generate a costed preview directly. Use -1 for terrain-based rotation. |
+| `/olympus works <alias> <kind> <x> <y> <z> <bearing> <length>` | Build a [road, garden, footbridge, wall, bench, lamp row, workshop, porch or balcony](docs/PLAY.md) with carried supplies. |
+| `/olympus expand <0..5>` | Authorize at most five additional settlement starts with civilization crews. Zero clears queued starts. |
 | `/olympus base <leader> <left> <right>` | Start a three-person shelter project. Check with `/olympus project`. |
 | `/olympus design <width> <depth> <wood> <turns>` | Preview a rectangular design. See [geometry and limits](docs/IMPORTS.md). |
 | `/olympus preview <filename>` | Read an existing local JSON, NBT, Sponge or Litematica shelter file. |
 | `/olympus build <leader> <left> <right>` | Construct the approved preview with matching materials. |
 | `/olympus repair <alias> <x> <y> <z>` | Use a carried replacement for a previously recorded placement within reach. |
-| `/olympus maintain <alias> <true or false>` | Opt a civilization player into replacing visible gaps in the last completed shelter with carried matching boards. Off by default. |
+| `/olympus maintain <alias> <true or false>` | Opt a civilization player into replacing nearby visible plank gaps in the nearest recorded building with carried matching boards. Off by default. |
 | `/olympus mode <alias> <level>` | Set manual, assisted, autonomous or civilization for this session. Changing it cancels that player's work. |
 | `/olympus priority <alias> <focus>` | Set balanced, wood, stone or tools for idle decisions. |
 | `/olympus sethome <alias>` | Remember the player's current safe standing position in this world. |
@@ -119,7 +138,7 @@ npm run dev
 
 Wait for `olympus status` to show `controller=ready`. Spawn Atlas, then try `olympus ask Atlas gather 3 logs` near visible trees. Check `olympus inspect Atlas` before asking `olympus ask Atlas craft 3 planks`. The count means batches of four planks. A new order supersedes the current task. Use `olympus stop` for emergency cancellation.
 
-The server console is authorized by default. To enable in-game instructions, set `OLYMPUS_OWNER_IDS` to comma-separated authenticated player UUIDs before launching. Each must also have administrator permission. Signed chat such as `@Atlas follow me` uses the same owner check. Chat is visible to other players. Use the command for private instructions. No model is required for the built-in phrases. To enable local inference set `OLYMPUS_MODEL` to an installed Ollama model name. Review [providers](docs/PROVIDERS.md) first. The controller stores local SQLite data in `controller/run`.
+The server console is authorized by default. To enable in-game instructions, set `OLYMPUS_OWNER_IDS` to comma-separated authenticated player UUIDs before launching. Each must also have administrator permission. Signed chat such as `@Atlas follow me` uses the same owner check. Signed chat is visible to other players. Conversational mentions and `@everyone` have reply-only authority by default. An explicit directed order such as `@Atlas gather 3 logs` can change jobs. Use the command for private instructions. No model is required for the built-in phrases. To enable local inference set `OLYMPUS_MODEL` to an installed Ollama model name. Review [providers](docs/PROVIDERS.md) first. The controller stores local SQLite data in `controller/run`.
 
 ## Configure and develop
 
@@ -127,6 +146,6 @@ Protect existing builds **before** allowing work. While stopped, create `server/
 
 The default slots are Atlas, Athena, Apollo, Hephaestus, Hades, Demeter, Artemis, Ares, Hermes and Poseidon. To rename a player, create `server/run/config/olympus.properties` while stopped, with one override per line such as `Atlas=Pioneer`. Use 1–13 ASCII letters, digits or underscores and unique aliases. Restart, then use `olympus spawn Pioneer`. The reserved profile becomes `AI.Pioneer` and keeps Atlas's UUID.
 
-The standalone mod artifact is `server/build/libs/olympus-0.1.0.jar`. The Gradle launcher supplies the pinned runtime. The jar alone requires a matching Fabric server, Fabric API and Carpet. Never copy a game jar or the smoke fixture into the mods directory. Run `./gradlew :server:smokeTest` for the two-launch integration suite. See [tests](docs/TESTING.md), [measured performance](docs/PERFORMANCE.md), [current status](docs/PROGRESS.md) and [next steps](docs/SESSION_HANDOFF.md).
+The standalone mod artifact is `server/build/libs/olympus-0.2.0.jar`. The Gradle launcher supplies the pinned runtime. The jar alone requires a matching Fabric server, Fabric API and Carpet. Never copy a game jar or the smoke fixture into the mods directory. Run `./gradlew :server:smokeTest` for the two-launch integration suite. See [tests](docs/TESTING.md), [measured performance](docs/PERFORMANCE.md), [current status](docs/PROGRESS.md) and [next steps](docs/SESSION_HANDOFF.md).
 
 [Vision](docs/VISION.md) · [Roadmap](docs/ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Survival contract](docs/SURVIVAL_RULES.md) · [Inference policy](docs/PROVIDERS.md) · [Contributor instructions](AGENTS.md)

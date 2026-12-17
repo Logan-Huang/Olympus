@@ -11,6 +11,10 @@ const staging = join(desktop, 'src-tauri', 'target', 'olympus')
 const runtime = join(staging, 'runtime')
 const cache = join(staging, 'downloads')
 const windows = process.platform === 'win32'
+export const cross = process.argv.slice(2).includes('--windows-gnu')
+if (cross && process.platform !== 'darwin') throw new Error('Cross compilation requires the macOS build host')
+export const triple = cross ? 'x86_64-pc-windows-gnu' : undefined
+const winTarget = windows || cross
 const nodeVersion = '24.24.0'
 // Official archive checksums from https://nodejs.org/en/blog/release/v24.24.0
 const targets = {
@@ -18,7 +22,7 @@ const targets = {
   'darwin-x64': '584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272',
   'win-x64': '97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc',
 }
-const platform = (windows ? 'win' : process.platform) + '-' + process.arch
+const platform = cross ? 'win-x64' : (windows ? 'win' : process.platform) + '-' + process.arch
 if (!Object.hasOwn(targets, platform)) throw new Error('Build on macOS arm64/x64 or Windows x64')
 
 function digest(file) {
@@ -64,17 +68,32 @@ function walk(dir, visit, prefix = '') {
   }
 }
 
+// Cross builds cannot execute Windows binaries. Check their PE signature and CPU
+// alongside the pinned distribution hash and leave the boot check to the target OS.
+export function verifyPE(path, machine) {
+  const data = readFileSync(path)
+  const offset = data.readUInt32LE(60)
+  if (data.readUInt16LE(0) !== 0x5a4d || offset < 64 || offset + 24 > data.length
+      || data.readUInt32LE(offset) !== 0x4550 || data.readUInt16LE(offset + 4) !== machine) {
+    throw new Error('Invalid Windows binary or architecture')
+  }
+}
+
 function nodeBinary(tmp) {
   const base = 'node-v' + nodeVersion + '-' + platform
-  const name = base + (windows ? '.zip' : '.tar.gz')
+  const name = base + (winTarget ? '.zip' : '.tar.gz')
   const archive = verifiedDownload('https://nodejs.org/dist/v' + nodeVersion + '/' + name, name, targets[platform])
-  const binary = base + (windows ? '/node.exe' : '/bin/node')
+  const binary = base + (winTarget ? '/node.exe' : '/bin/node')
   execFileSync(windows ? 'tar.exe' : 'tar', ['-xf', archive, '-C', tmp, binary, base + '/LICENSE'])
   const source = join(tmp, binary)
-  if (!windows) chmodSync(source, 0o700)
-  const version = execFileSync(source, ['--version'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } }).trim()
-  if (version !== 'v' + nodeVersion) throw new Error('Unexpected Node version')
-  put(source, windows ? 'bin/node.exe' : 'bin/node')
+  if (cross) {
+    verifyPE(source, 0x8664)
+  } else {
+    if (!windows) chmodSync(source, 0o700)
+    const version = execFileSync(source, ['--version'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } }).trim()
+    if (version !== 'v' + nodeVersion) throw new Error('Unexpected Node version')
+  }
+  put(source, winTarget ? 'bin/node.exe' : 'bin/node')
   put(join(tmp, base, 'LICENSE'), 'licenses/node.txt')
 }
 
@@ -148,7 +167,7 @@ export function prepare() {
   controller(tmp.path)
   server()
   frontendLicenses()
-  nativeLicenses(join(desktop, 'src-tauri'), join(runtime, 'licenses'), verifiedDownload)
+  nativeLicenses(join(desktop, 'src-tauri'), join(runtime, 'licenses'), verifiedDownload, triple)
   manifest()
 }
 

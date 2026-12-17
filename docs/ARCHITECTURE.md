@@ -33,3 +33,13 @@ A dedicated Fabric server runs alone or with a local Node controller. Gradle lau
 ## Desktop and installation
 
 The [native host](DECISIONS/0004-desktop.md) owns the controller process and accepts a fixed set of validated operations from the local Tauri view. The controller publishes a timestamped biography summary for the authenticated world every two seconds. The native host and frontend reject stale and mismatched data. A read-only browser can load an explicit snapshot without native controls. App data, backups and game files remain outside both the executable and the source tree for packaged installations.
+
+## Model assignments and settlement work in 0.2
+
+Each authenticated slot can use a different local model. The balanced controller warms up to two distinct models, maximum up to three. Eco skips preloading. Conversation work and physical inputs have independent request IDs. A signed mention defaults to dialogue, with a narrow grammar for explicit orders. Group conversations never acquire a physical skill. A design result can only replace the current preview if its revision is still current. See [ADR 0005](DECISIONS/0005-player-inference.md) for provider, privacy and peer handoff boundaries.
+
+[ADR 0006](DECISIONS/0006-building-and-settlement.md) covers surveys, support, timber use, positions and persistent building receipts. Snapshot project indices refer to verified entries in the same frame's block array. Occupied cells use the actual local material. Historic buildings are map markers from project receipts. World edits and changes by other players can invalidate them. The terrain samples remain independent line-of-sight records.
+
+## Large designs
+
+[ADR 0007](DECISIONS/0007-design-studio.md) describes model-assisted manor generation, original 3D previews, terrain studies and Sponge v3 exports. A Studio request uses the saved roster model through a local native endpoint. A manual adjustment or complete brief needs no model. The same immutable plan drives the preview, materials and export. No Studio output reaches the live construction dispatcher.
