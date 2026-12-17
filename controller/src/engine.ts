@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { defaults } from './profiles.js';
 import {
   ActionSchema, CommandError, CommandSchema, IdSchema, ObservationSchema, type Action, type MemoryInput,
-  type MemoryQuery, type Outcome, type OwnerCommand, type Proposal, type ValidatedObservation,
+  type MemoryQuery, type Experience, type Outcome, type OwnerCommand, type Proposal, type ValidatedObservation,
 } from './contracts.js';
 import type { ReadCredential } from './api.js';
 import { OllamaOptionsSchema } from './ollama.js';
@@ -17,7 +18,7 @@ const profiles = {
   maximum: { concurrency: 2, capacity: 32, minIntervalMs: 250, keepAliveSeconds: 600, contextTokens: 16384 },
 };
 
-const ProfileSchema = z.strictObject({
+export const ProfileSchema = z.strictObject({
   specialty: z.string().min(1).max(100),
   traits: z.array(z.string().min(1).max(40)).max(8),
   goals: z.array(z.string().min(1).max(120)).max(5),
@@ -36,7 +37,7 @@ const EngineOptionsSchema = z.strictObject({
 }).refine(o => !(o.ollama && o.routing), 'Configure ollama or routing once');
 export type EngineOptions = z.input<typeof EngineOptionsSchema>;
 
-const EventSchema = z.strictObject({
+export const EventSchema = z.strictObject({
   requestId: IdSchema,
   trigger: z.enum(['task_completed', 'task_failed', 'plan_invalid', 'opportunity', 'coordination']),
   observation: ObservationSchema,
@@ -52,7 +53,7 @@ export class OlympusEngine {
   private closed = false;
 
   constructor(options: EngineOptions, credential?: ReadCredential) {
-    this.options = EngineOptionsSchema.parse(options);
+    this.options = EngineOptionsSchema.parse({ ...options, agents: { ...defaults(), ...options.agents } });
     const profile = profiles[this.options.profile];
     const { concurrency, capacity, minIntervalMs, keepAliveSeconds, contextTokens } = profile;
     this.queue = new InferenceQueue({ concurrency, capacity, minIntervalMs, ...options.queue });
@@ -71,8 +72,35 @@ export class OlympusEngine {
     const command = CommandSchema.parse(input);
     if (!this.options.ownerIds.includes(command.ownerId)) throw new CommandError('unauthorized');
     const { requestId, observation, instruction, ownerName } = command;
-    const direct = directAction(instruction, observation, ownerName);
+    const direct = this.answer(instruction, observation) ?? directAction(instruction, observation, ownerName);
     return this.decide('command', requestId, observation, command, { instruction, ownerName }, direct, 10, signal);
+  }
+
+  biography(worldId: string, agentId: string) {
+    return { profile: this.options.agents[agentId], ...this.store.biography(worldId, agentId) };
+  }
+
+  experience(input: Experience) { this.store.experience(input); }
+
+  private answer(instruction: string, state: ValidatedObservation): Action | undefined {
+    const text = instruction.trim().replace(/[.!?]$/u, '').toLowerCase();
+    const { worldId, agentId, alias, health, food } = state;
+    const profile = this.options.agents[agentId];
+    let reply: string;
+    if (profile && ['who are you', 'what is your goal'].includes(text)) {
+      reply = "I'm " + alias + '. I focus on ' + profile.specialty + '. ' + (profile.goals[0] ?? '');
+    } else if (['how are you', 'how are you doing'].includes(text)) {
+      const mood = this.biography(worldId, agentId).mood;
+      reply = "I'm " + mood + '. My health is ' + Math.round(health) + ' and my food level is ' + food + '.';
+    } else if (text.startsWith('what do you remember')) {
+      const query = text.replace(/^what do you remember( about)?/u, '').trim();
+      const facts = this.recall({ worldId, agentId, query }).filter(m => m.source.startsWith('survival/')
+        || m.source.startsWith('project/'));
+      reply = facts[0]?.text ?? "I haven't recorded anything about that yet.";
+    } else return undefined;
+    const clean = reply.normalize('NFKC').replaceAll('/', ' ').replaceAll(String.fromCharCode(92), ' ').trim();
+    const action = ActionSchema.safeParse({ type: 'speak', text: clean.slice(0, 160).trim() });
+    return action.success ? action.data : { type: 'wait' };
   }
 
   async generateDialogue(input: OwnerCommand, signal?: AbortSignal): Promise<Proposal> {
@@ -80,7 +108,7 @@ export class OlympusEngine {
     if (!this.options.ownerIds.includes(command.ownerId)) throw new CommandError('unauthorized');
     const { requestId, observation, instruction, ownerName } = command;
     observation.allowedActions = observation.allowedActions.filter(kind => kind === 'speak' || kind === 'wait');
-    const direct = directAction(instruction, observation, ownerName);
+    const direct = this.answer(instruction, observation) ?? directAction(instruction, observation, ownerName);
     return this.decide('dialogue', requestId, observation, command, { instruction, ownerName }, direct, 5, signal);
   }
 
@@ -127,7 +155,7 @@ export class OlympusEngine {
         const { alias, health, food, inventory, visiblePlayers, recipes, placements, allowedActions } = state;
         const context = JSON.stringify({
           ...objective, alias, health, food, inventory, visiblePlayers, recipes, placements, allowedActions,
-          profile: this.options.agents[agentId],
+          ...this.biography(worldId, agentId),
         });
         const request: ReasoningInput = { context, memories };
         const fingerprint = sha256(JSON.stringify([worldId, agentId, task, request]));

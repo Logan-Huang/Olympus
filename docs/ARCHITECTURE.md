@@ -20,4 +20,8 @@ A dedicated Fabric server runs alone or with a local Node controller. Gradle lau
 
 `Consultation` takes an immutable observation on the game thread. The worker thread exchanges bounded frames. The pending job can be stopped before a reply arrives. An approved action re-enters the ordinary survival skills and checks the live player and world. Completion reports come from the server. No text becomes a command or script.
 
-Recovery of interrupted jobs, multi-agent settlement management and desktop distribution are separate roadmap milestones.
+## Cooperation and observation
+
+`BaseProject` coordinates three exclusive worker tasks through survey, supply and construction. The foreman places stations and installs the center column, doorway and optional torch. The others furnish separate side columns. Each action checks an inventory delta and the observed block or menu state. A failed or cancelled worker halts the project. No automatic rollback can restore consumed materials. `Initiative` schedules bounded idle work after explicit session consent. The world records home coordinates independently of session permissions.
+
+`LiveSnapshot` collects immutable data from the server. The map records only upper faces reached by rays from living players in loaded terrain. An asynchronous writer atomically replaces the prior snapshot, with room for one pending update. It may drop intermediate snapshots on a slow disk. The schema includes a time stamp, online and stop state, per-player details, sightings, protected boxes, recent task events, project plan, material counts and progress. A clean shutdown publishes an offline frame. See [ADR 0003](DECISIONS/0003-cooperation.md).

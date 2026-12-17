@@ -28,7 +28,8 @@ final class Survey {
             input.look(yaw, 0);
             player.setYHeadRot(yaw);
             for (int pitch : PITCHES) {
-                var hit = Sight.ray(player, eye.add(Vec3.directionFromRotation(pitch, yaw).scale(Sight.RANGE)));
+                int range = pitch >= -10 && pitch <= 4 ? 56 : Sight.RANGE;
+                var hit = Sight.ray(player, eye.add(Vec3.directionFromRotation(pitch, yaw).scale(range)), range);
                 if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
                 var pos = hit.getBlockPos().immutable();
                 var state = player.level().getBlockState(pos);
@@ -44,6 +45,11 @@ final class Survey {
             }
         }
         return yaw >= 360;
+    }
+
+    BlockPos nearestFoliage(EntityPlayerMPFake player) {
+        return leaves.stream().filter(pos -> player.distanceToSqr(Vec3.atCenterOf(pos)) > 16)
+                .min(Comparator.comparingDouble(pos -> player.distanceToSqr(Vec3.atCenterOf(pos)))).orElse(null);
     }
 
     void lookAgain() {

@@ -7,7 +7,6 @@ def smokeMod = tasks.register('smokeJar', Jar) {
 
 def development = file('run')
 def disposable = layout.buildDirectory.dir("smoke/${UUID.randomUUID()}").get().asFile
-def acceptance = new File(development, 'eula.txt')
 def readProperties = { File path ->
     def properties = new Properties()
     if (path.isFile()) path.withInputStream { properties.load(it) }
@@ -21,19 +20,30 @@ def registerServer = { String name, int phase ->
         dependsOn jar
         if (phase) {
             dependsOn smokeMod
-            timeout = Duration.ofMinutes(4)
+            timeout = Duration.ofMinutes(phase == 6 ? 6 : 4)
             systemProperty 'olympus.test.phase', phase
         } else {
             standardInput = System.in
         }
         if (phase == 2) dependsOn 'smokeFirst'
-        def directory = phase ? disposable : development
+        // Only a deliberate non-test launch may select a separate installation.
+        def instance = phase ? null : System.getenv('OLYMPUS_INSTANCE_DIR')
+        if (instance != null && !new File(instance).isAbsolute()) {
+            throw new GradleException('OLYMPUS_INSTANCE_DIR must be an absolute path.')
+        }
+        def installation = instance == null ? development : new File(instance, 'server/run')
+        def acceptance = new File(installation, 'eula.txt')
+        def directory = phase >= 3 ? new File(disposable.parentFile, UUID.randomUUID().toString()) :
+                (phase ? disposable : installation)
         workingDir directory
         classpath = configurations.launcher + configurations.minecraft
         mainClass = 'net.fabricmc.loader.impl.launch.knot.KnotServer'
         maxHeapSize = '2G'
         args 'nogui'
         doFirst {
+            if (!phase && new File(installation, '.olympus-replacement').exists()) {
+                throw new GradleException('Interrupted world replacement. Recover the preserved data before restarting Olympus.')
+            }
             if (readProperties(acceptance).getProperty('eula') != 'true') {
                 throw new GradleException('Read https://www.minecraft.net/en-us/eula and accept in server/run/eula.txt before launching.')
             }
@@ -54,7 +64,8 @@ def registerServer = { String name, int phase ->
                 defaults.putAll(required)
                 defaults.putAll(['server-port': phase ? '0' : '25565', 'view-distance':'6',
                     'simulation-distance':'5', 'motd':'Olympus', 'pause-when-empty-seconds':'-1'])
-                if (phase) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
+                if (phase == 6) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
+                else if (phase) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
                     'generate-structures':'false', 'difficulty':'normal',
                     'generator-settings':groovy.json.JsonOutput.toJson([
                         biome:'minecraft:plains', layers:[[block:'minecraft:bedrock', height:1],
@@ -91,3 +102,8 @@ registerServer('runServer', 0)
 registerServer('smokeFirst', 1)
 registerServer('smokeTest', 2)
 registerServer('smokeSkills', 3)
+registerServer('smokeBase', 4)
+registerServer('smokeGeometry', 5)
+registerServer('smokeNatural', 6)
+registerServer('smokeInitiative', 7)
+registerServer('smokeCivilization', 8)

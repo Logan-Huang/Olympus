@@ -42,14 +42,41 @@ olympus remove Atlas
 | `/olympus deposit <alias> <item> <count> <x> <y> <z>` | Transfer unmodified items into a designated visible single chest. Replace `deposit` with `withdraw` for the reverse direction. |
 | `/olympus sleep <alias> <x> <y> <z>` | Approach a visible overworld bed and try to sleep when vanilla permits. |
 | `/olympus combat <alias> <true or false>` | Opt into or disable melee defense for the session. Off by default. |
-| `/olympus ask <alias> <instruction>` | Request a single typed action through a running controller. See below. |
+| `/olympus quarry <alias> <count>` | Look for exposed stone and collect cobblestone with a carried pickaxe. |
+| `/olympus farm <alias> <x> <y> <z>` | Harvest a ripe crop and replant. Carry planting stock first. |
+| `/olympus feed <alias> <x> <y> <z>` | Offer carried wheat to an eligible adult cow or sheep near the target. |
+| `/olympus ask <alias> <instruction>` | Request a starter project or send an instruction to the local controller. |
+| `/olympus talk <alias> <message>` | Ask a private question through the controller. Replies have no gameplay authority. A new request replaces current work. |
+| `/olympus base <leader> <left> <right>` | Start a three-person shelter project. Check with `/olympus project`. |
+| `/olympus mode <alias> <level>` | Set manual, assisted, autonomous or civilization for this session. Changing it cancels that player's work. |
+| `/olympus priority <alias> <focus>` | Set balanced, wood, stone or tools for idle decisions. |
+| `/olympus sethome <alias>` | Remember the player's current safe standing position in this world. |
+| `/olympus home <alias>` | Walk home if a safe local route is available in this dimension. |
+| `/olympus profile <profile>` | Set server background work to auto, eco, balanced or maximum. |
 | `/olympus stop <alias>` | Cancel one task or pending login and pause reactions until a new order or resume. |
 | `/olympus stop` | Immediately cancel all inputs and pending joins. Block new tasks and joins. Players still experience survival physics and damage. |
-| `/olympus resume` | Unlock commands. Issue new tasks explicitly. |
+| `/olympus resume [alias]` | Unlock global controls or resume a paused agent. Independent players can pick new tasks. |
 
 Use plain **`stop`** in the server console to save the world and shut down. After restart, spawn the desired players again. Identities and inventories persist in the world. Tasks do not resume automatically.
 
 Following stops near 2.5 blocks. The walker can route around obstacles, jump and step down. Lost visibility, danger, stalls or a five-minute deadline can end following. Look for `event=task_end` in the log. Use absolute coordinates for console orders. Relative coordinates resolve against the command source.
+
+### Build a starter shelter
+
+Use a fresh world in daylight. Choose a clear flat site with nearby trees and exposed stone. Protect existing builds before giving orders. Spawn three players, wait until all are idle within 24 blocks of the leader, then issue the order.
+
+```text
+olympus spawn Atlas
+olympus spawn Hermes
+olympus spawn Athena
+olympus list
+olympus ask Atlas Build us a starter base before nightfall.
+olympus project
+```
+
+This phrase works without a model or controller. An allowlisted human administrator can also send the exact sentence in signed chat. The three players survey a 3 × 4 site and work yard, gather from local trunks, make boards and tools and build from the rear wall to the door. With sufficient accessible stone the leader makes a furnace, charcoal and torches. A missing site or inaccessible supplies can halt the team. The [repeatable test](docs/TESTING.md) uses arranged terrain and three empty inventories. Arbitrary world seeds can be much harder.
+
+Manual is the default. Assisted work can gather missing inputs for small requests for planks, sticks or a table. Autonomous players work toward finite inventory targets and back off after failures. Three idle civilization players can initiate one shared starter project per session. Changing a mode resets its failure counter. Health and hazard reflexes remain active unless paused. Use `olympus stop` to cancel all work immediately.
 
 ### Optional local controller
 

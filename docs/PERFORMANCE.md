@@ -19,3 +19,17 @@ Reproduce with `./gradlew :server:smokeTest --console=plain`. Record the `BENCH`
 ## With the local controller
 
 A later loopback run with ten idle agents, reactions enabled and the deterministic controller connected measured 19.996 TPS over 200 ticks. The last 100 ticks averaged 2.58 ms with p95 of 4.14 ms, max 30.74 ms and a heap reading of 218 MiB. In the second process one agent completed the four-log survival scenario in 769 ticks, including the cancelled mining attempt. This sample predates the additional protection and roof-height checks. It measures one scripted workload on flat ground. It cannot establish throughput for ten active builders or a local model.
+
+## Performance profiles
+
+A more recent controller-linked idle run with observation enabled recorded 19.999 TPS, 2.71 ms mean, p95 5.67 ms, max 23.72 ms and 213 MiB used Java heap. It used the same flat world protocol. The separate starter test took 2,113 active ticks to place 33 world cells, including the upper half of a door. Completion time alone cannot establish TPS.
+
+`OLYMPUS_PERFORMANCE` selects the starting server budget. `olympus profile eco` changes it live. `OLYMPUS_PROFILE` selects the controller inference budget at launch and is independent.
+
+| Server profile | Map rays per tick | A* expansions per search tick | Ticks between idle decisions |
+| --- | ---: | ---: | ---: |
+| eco | 2 | 1 | 100 |
+| balanced | 10 | 3 | 20 |
+| maximum | 16 | 5 | 10 |
+
+The default auto mode starts balanced. Three consecutive 20-tick samples at or above 38 MSPT or 90% used heap trigger eco. Twenty samples below 70% of the time threshold and 75% heap restore balanced. Set `OLYMPUS_TARGET_MSPT` to an integer from 10 to 50 to adjust the threshold. Explicit tasks and essential reflexes keep running. Automatic inference reviews wait during eco. Snapshots report loaded chunks across dimensions, active skills and accumulated A* expansion time in the latest sample.

@@ -14,6 +14,13 @@ import java.util.function.Consumer;
 final class Tasks {
     record Completion(UUID id, Agent agent, String status, String detail) {}
     private record Job(UUID id, ResourceKey<Level> dimension, Skill skill, Consumer<Completion> callback) {}
+    private final LiveSnapshot live;
+    private final ControllerLink controller;
+    Tasks(LiveSnapshot live, ControllerLink controller) {
+        this.live = live;
+        this.controller = controller;
+    }
+
     private final Claims claims = new Claims();
     private final Map<Agent, Job> jobs = new HashMap<>();
     private final Map<Agent, String> last = new HashMap<>();
@@ -21,6 +28,11 @@ final class Tasks {
     Skill gather(int count, BlockPos pos) {
         return new Gather(claims, count, pos);
     }
+
+    Skill nearbyWood(int count) { return new Gather(claims, count, null, 16); }
+
+    Skill farm(BlockPos pos) { return new Farm(claims, pos); }
+    Skill feed(BlockPos pos) { return new Feed(claims, pos); }
 
     Quarry quarry(int count) { return new Quarry(claims, count); }
 
@@ -31,6 +43,38 @@ final class Tasks {
 
     Skill smelt(String recipe, int times, BlockPos furnace) {
         return new AtBlock(claims, furnace, new Smelt(recipe, times, furnace));
+    }
+
+    Skill assistedCraft(EntityPlayerMPFake player, String recipe, int times) {
+        var requested = craft(recipe, times);
+        if (times > 16 || !java.util.Set.of("crafting_table", "sticks", "planks").contains(recipe)) return requested;
+        int boards = 0;
+        int logs = 0;
+        for (var stack : MenuActions.inventory(player)) {
+            if (stack.id().contains(":")) continue;
+            if (stack.id().endsWith("_planks")) boards += stack.count();
+            if (stack.id().endsWith("_log")) logs += stack.count();
+        }
+        int needed = times * (recipe.equals("crafting_table") ? 4 : 2);
+        int batches = recipe.equals("planks") ? times : Math.ceilDiv(Math.max(needed - boards, 0), 4);
+        int missing = batches - logs;
+        if (batches == 0 || missing <= 0 && recipe.equals("planks")) return requested;
+        return new JobSteps() {
+            int step;
+            @Override public String skillName() { return "craft"; }
+            @Override String name() { return "preparing " + recipe; }
+            @Override Skill next(EntityPlayerMPFake actor) {
+                if (step == 0) {
+                    step++;
+                    if (missing > 0) return nearbyWood(missing);
+                }
+                if (step == 1) {
+                    step++;
+                    if (!recipe.equals("planks")) return craft("planks", batches);
+                }
+                return step++ == 2 ? requested : null;
+            }
+        };
     }
 
     Skill sleep(BlockPos bed) {
@@ -74,8 +118,11 @@ final class Tasks {
         cancel(agent, player);
         last.remove(agent);
         jobs.put(agent, new Job(id, player.level().dimension(), skill, callback));
+        live.event(agent, skill.detail(), "started");
         Olympus.LOG.info("event=task_start id={} agent={} task={}", id, agent.alias(), skill.detail());
     }
+
+    int activeCount() { return jobs.size(); }
 
     boolean busy(Agent agent) {
         return jobs.containsKey(agent);
@@ -125,6 +172,9 @@ final class Tasks {
             Survival.inputs(player).stopAll();
         }
         last.put(agent, status + " " + detail);
+        live.event(agent, detail, status);
+        if (controller != null) controller.experience(agent, job.id(), job.skill().skillName(), status, detail,
+                player.level().dimension().identifier().toString(), player.blockPosition(), java.util.List.of());
         Olympus.LOG.info("event=task_end agent={} id={} status={} detail={}", agent.alias(), job.id(), status, detail);
         job.callback().accept(new Completion(job.id(), agent, status, detail));
     }

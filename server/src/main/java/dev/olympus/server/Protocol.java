@@ -19,6 +19,15 @@ import java.util.UUID;
 
 /** Version 1 has a closed, deliberately small set of replies. No text reaches a command interpreter. */
 final class Protocol {
+    static boolean allowed(Action action, boolean automatic, boolean dialogue) {
+        if (action instanceof Wait) return true;
+        if (dialogue) return !automatic && action instanceof Speech;
+        if (!automatic) return true;
+        return action instanceof Logs logs && logs.count() <= 3
+                || action instanceof CraftItem item && item.times() <= 2
+                && java.util.List.of("planks", "sticks", "crafting_table").contains(item.recipe());
+    }
+
     sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech {}
     record Wait() implements Action {}
     record FollowPlayer(String player) implements Action {}

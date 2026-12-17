@@ -85,7 +85,12 @@ final class Navigator {
             search = new NavigationRoute(here, start, goal.x, goal.y, goal.z, radius);
         }
         if (search != null) {
-            if (!search.advance(terrain::at)) return Result.WALKING;
+            var tuning = Olympus.performance();
+            int budget = emergency || tuning == null ? NavigationRoute.EXPANSIONS_PER_TICK : tuning.active().expansions();
+            long begin = System.nanoTime();
+            boolean ready = search.advance(terrain::at, budget);
+            if (tuning != null) tuning.recordRoute(System.nanoTime() - begin);
+            if (!ready) return Result.WALKING;
             path = search.path();
             search = null;
             if (path.isEmpty()) return Result.UNREACHABLE;

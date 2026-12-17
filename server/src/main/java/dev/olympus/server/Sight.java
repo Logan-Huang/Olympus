@@ -12,14 +12,18 @@ import net.minecraft.world.phys.Vec3;
 
 /** Inspect the first visible surface only. Never cause a chunk load while looking. */
 final class Sight {
-    static final int RANGE = 12;
+    static final int RANGE = 20;
 
     private Sight() {}
 
     static BlockHitResult ray(ServerPlayer player, Vec3 to) {
+        return ray(player, to, RANGE);
+    }
+
+    static BlockHitResult ray(ServerPlayer player, Vec3 to, int range) {
         var level = player.level();
         var eye = player.getEyePosition();
-        if (eye.distanceToSqr(to) > (RANGE + 1) * (RANGE + 1)) return null;
+        if (eye.distanceToSqr(to) > (range + 1) * (range + 1) || range > 56) return null;
         var from = BlockPos.containing(eye);
         var end = BlockPos.containing(to);
         for (int x = Math.min(from.getX(), end.getX()) >> 4; x <= Math.max(from.getX(), end.getX()) >> 4; x++) {

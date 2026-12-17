@@ -72,7 +72,11 @@ final class NavigationRoute {
 
     /** Returns true when the caller should consume path(). Empty path means no visible progress. */
     boolean advance(Function<Cell, Surface> sensor) {
-        for (int budget = EXPANSIONS_PER_TICK; budget > 0 && !open.isEmpty() && expanded < LIMIT; budget--) {
+        return advance(sensor, EXPANSIONS_PER_TICK);
+    }
+
+    boolean advance(Function<Cell, Surface> sensor, int expansions) {
+        for (int budget = expansions; budget > 0 && !open.isEmpty() && expanded < LIMIT; budget--) {
             Node node = open.remove();
             Cell cell = node.step.cell;
             if (cheapest.get(cell) != node) continue;

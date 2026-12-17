@@ -2,6 +2,7 @@ package dev.olympus.server;
 
 import com.google.gson.Gson;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.storage.LevelResource;
 
 import java.io.BufferedInputStream;
@@ -18,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -32,6 +34,12 @@ final class ControllerLink implements AutoCloseable {
     private final UUID world;
     private final Thread worker;
     private volatile Session current;
+    private volatile boolean closing;
+    private final List<String> situationIds = List.of(System.getenv().getOrDefault("OLYMPUS_SITUATION_IDS", "").split(","));
+
+    boolean canReason(Agent agent) {
+        return ready() && situationIds.contains(agent.id().toString());
+    }
 
     static final class Ticket {
         private final UUID id;
@@ -109,21 +117,36 @@ final class ControllerLink implements AutoCloseable {
     boolean ready() { return current != null; }
     boolean connected(Ticket ticket) { return current == ticket.session; }
 
-    Ticket request(UUID id, UUID agent, Object request) {
+    Ticket request(UUID id, UUID agent, String purpose, Object request) {
         var session = current;
         if (session == null) throw new IllegalStateException("Controller disconnected");
         var ticket = new Ticket(id, agent, world, session);
         if (session.pending.putIfAbsent(id, ticket) != null) throw new IllegalStateException("Duplicate request");
-        if (!session.send(Map.of("type", "request", "request", request))) {
+        if (!session.send(Map.of("type", purpose, "request", request))) {
             session.pending.remove(id);
             throw new IllegalStateException("Controller overloaded");
         }
         return ticket;
     }
 
+    private record Experience(UUID worldId, UUID agentId, UUID eventId, String skill, String status,
+                              String detail, String dimension, int x, int y, int z, List<UUID> team) {}
+
+    void experience(Agent agent, UUID id, String skill, String status, String detail,
+                    String dimension, BlockPos position, List<UUID> team) {
+        var session = current;
+        if (session == null || !Protocol.plain(detail) || detail.isBlank() || detail.length() > 320
+                || !skill.matches("[a-z][a-z_]{0,39}") || dimension.length() > 128) return;
+        var event = new Experience(world, agent.id(), id, skill, status, detail, dimension,
+                position.getX(), position.getY(), position.getZ(), List.copyOf(team));
+        if (!session.send(Map.of("type", "experience", "experience", event))) {
+            Olympus.LOG.warn("event=experience_skipped reason=queue_full agent={}", agent.alias());
+        }
+    }
+
     private void connect(int port, String token) {
         int delay = 250;
-        while (!Thread.currentThread().isInterrupted()) {
+        while (!closing && !Thread.currentThread().isInterrupted()) {
             try (var socket = new Socket()) {
                 socket.connect(new InetSocketAddress("127.0.0.1", port), 2000);
                 socket.setSoTimeout(2000);
@@ -146,6 +169,7 @@ final class ControllerLink implements AutoCloseable {
             } finally {
                 current = null;
             }
+            if (closing) return;
             try {
                 Thread.sleep(delay);
             } catch (InterruptedException e) {
@@ -156,7 +180,7 @@ final class ControllerLink implements AutoCloseable {
         }
     }
 
-    private static void pump(Frames reader, OutputStream out, Session session) throws IOException {
+    private void pump(Frames reader, OutputStream out, Session session) throws IOException {
         long lastPong = System.nanoTime();
         long lastPing = lastPong;
         while (!Thread.currentThread().isInterrupted()) {
@@ -170,6 +194,10 @@ final class ControllerLink implements AutoCloseable {
                 var next = session.outbound.poll();
                 if (next == null) break;
                 write(out, next);
+            }
+            if (closing) {
+                if (session.outbound.isEmpty()) return;
+                continue;
             }
             try {
                 var reply = Protocol.decode(reader.read());
@@ -211,5 +239,15 @@ final class ControllerLink implements AutoCloseable {
         }
     }
 
-    @Override public void close() { worker.interrupt(); }
+    @Override public void close() {
+        closing = true;
+        if (current != null) {
+            try {
+                worker.join(350);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (worker.isAlive()) worker.interrupt();
+    }
 }

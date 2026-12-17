@@ -22,6 +22,7 @@ final class Consultation implements Skill {
     private record Observation(UUID worldId, UUID agentId, String alias, float health, int food,
                                Map<String, Integer> inventory, List<String> visiblePlayers, List<String> recipes,
                                List<Protocol.Placement> placements, List<String> allowedActions) {}
+    private record Situation(UUID requestId, String trigger, Observation observation) {}
     private record Request(UUID requestId, UUID ownerId, String ownerName, String instruction, Observation observation) {}
 
     private final Tasks tasks;
@@ -29,25 +30,45 @@ final class Consultation implements Skill {
     private final ControllerLink.Ticket ticket;
     private final Observation observation;
     private final UUID owner;
+    private final boolean automatic;
+    private final boolean dialogue;
+    private final boolean assist;
     private final long deadline = System.nanoTime() + 45_000_000_000L;
     private Skill action;
     private String detail = "waiting for controller";
 
     Consultation(Tasks tasks, ControllerLink link, UUID id, Agent agent, EntityPlayerMPFake player,
-                 ServerPlayer sender, String instruction) {
+                 ServerPlayer sender, String instruction, boolean dialogue, boolean assist) {
         if (link == null || !link.ready()) throw new IllegalStateException("Start the local Olympus controller first");
         if (instruction.isBlank() || instruction.length() > 512 || !Protocol.plain(instruction)
                 || instruction.stripLeading().startsWith("/")) throw new IllegalArgumentException("Invalid instruction");
         this.tasks = tasks;
         this.link = link;
         this.owner = sender == null ? CONSOLE : sender.getUUID();
-        this.observation = observe(link.world(), agent, player);
+        this.dialogue = dialogue;
+        this.assist = assist;
+        this.automatic = false;
+        this.observation = observe(link.world(), agent, player, dialogue ? List.of("wait", "speak") : ACTIONS);
         var request = new Request(id, owner, sender == null ? null : sender.getGameProfile().name(),
                 instruction.strip(), observation);
-        this.ticket = link.request(id, agent.id(), request);
+        this.ticket = link.request(id, agent.id(), dialogue ? "dialogue" : "request", request);
     }
 
-    private static Observation observe(UUID world, Agent agent, EntityPlayerMPFake player) {
+    Consultation(Tasks tasks, ControllerLink link, UUID id, Agent agent, EntityPlayerMPFake player, String trigger) {
+        if (!link.canReason(agent)) throw new IllegalStateException("Independent reasoning disabled");
+        this.tasks = tasks;
+        this.link = link;
+        this.owner = CONSOLE;
+        this.automatic = true;
+        this.dialogue = false;
+        this.assist = false;
+        var view = observe(link.world(), agent, player, List.of("wait", "collect_logs", "craft"));
+        this.observation = new Observation(view.worldId(), view.agentId(), view.alias(), view.health(), view.food(),
+                view.inventory(), List.of(), List.of("planks", "sticks", "crafting_table"), List.of(), view.allowedActions());
+        this.ticket = link.request(id, agent.id(), "situation", new Situation(id, trigger, observation));
+    }
+
+    private static Observation observe(UUID world, Agent agent, EntityPlayerMPFake player, List<String> allowed) {
         var inventory = new LinkedHashMap<String, Integer>();
         var building = new LinkedHashSet<String>();
         for (int i = 0; i < 36; i++) {
@@ -62,7 +83,7 @@ final class Consultation implements Skill {
                 .map(other -> other.getGameProfile().name())
                 .filter(name -> name.matches("[A-Za-z0-9_]{1,16}|AI[.][A-Za-z0-9_]{1,13}")).limit(64).toList();
         var placements = new ArrayList<Protocol.Placement>();
-        if (!building.isEmpty()) {
+        if (allowed.contains("place") && !building.isEmpty()) {
             // Only expose nearby cells with a directly witnessed supporting surface.
             for (var dir : Direction.Plane.HORIZONTAL) {
                 var pos = player.blockPosition().relative(dir, 2);
@@ -75,7 +96,7 @@ final class Consultation implements Skill {
             }
         }
         return new Observation(world, agent.id(), agent.alias(), player.getHealth(), player.getFoodData().getFoodLevel(),
-                Map.copyOf(inventory), players, Craft.recipes(), List.copyOf(placements), ACTIONS);
+                Map.copyOf(inventory), players, Craft.recipes(), List.copyOf(placements), allowed);
     }
 
     @Override
@@ -90,6 +111,7 @@ final class Consultation implements Skill {
         if (!owner.equals(CONSOLE) && !Olympus.authorized(player.level().getServer().getPlayerList().getPlayer(owner))) {
             return fail("owner unavailable");
         }
+        if (!Protocol.allowed(proposal.action(), automatic, dialogue)) return fail("action outside permitted scope");
         Olympus.LOG.info("event=decision id={} agent={} source={} action={}", proposal.requestId(), observation.alias(),
                 proposal.source(), proposal.action().getClass().getSimpleName());
         try {
@@ -106,14 +128,15 @@ final class Consultation implements Skill {
                     detail = "replied privately";
                     return Outcome.SUCCESS;
                 }
-                case Protocol.Logs logs -> action = tasks.gather(logs.count(), null);
+                case Protocol.Logs logs -> action = automatic ? tasks.nearbyWood(logs.count()) : tasks.gather(logs.count(), null);
                 case Protocol.FollowPlayer target -> {
                     if (!observation.visiblePlayers().contains(target.player())) return fail("unknown player");
                     action = tasks.follow(player, target.player());
                 }
                 case Protocol.CraftItem item -> {
                     if (!observation.recipes().contains(item.recipe())) return fail("unknown recipe");
-                    action = tasks.craft(item.recipe(), item.times());
+                    action = assist ? tasks.assistedCraft(player, item.recipe(), item.times())
+                            : tasks.craft(item.recipe(), item.times());
                 }
                 case Protocol.Placement place -> {
                     if (!observation.placements().contains(place)) return fail("unobserved placement");
@@ -130,6 +153,8 @@ final class Consultation implements Skill {
         detail = message;
         return Outcome.FAILED;
     }
+
+    @Override public String skillName() { return action == null ? "consultation" : action.skillName(); }
 
     void finished(Tasks.Completion completion) { ticket.finish(completion); }
     @Override public String detail() { return action == null ? detail : action.detail(); }

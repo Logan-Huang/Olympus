@@ -50,26 +50,30 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private Vec3 lastPosition;
     private double initialDistance;
     private int ticks;
-    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL }
+    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE }
     private Stage step = Stage.SETUP;
     private InteractionProbe probe;
     private NavigationProbe navigation;
     private final DefenseProbe defense = new DefenseProbe();
     private final RecoveryProbe recovery = new RecoveryProbe();
     private final ReflexProbe reflex = new ReflexProbe();
+    private final FarmProbe farm = new FarmProbe();
+    private final InitiativeProbe initiative = new InitiativeProbe();
+    private final BaseProbe base = new BaseProbe(phase);
     private final SurvivalProbe survival = new SurvivalProbe();
+    private int pickupSeen;
     private int startTick;
     private long startNanos;
     private boolean finished;
 
     @Override
     public void onInitializeServer() {
-        check(phase >= 1 && phase <= 3, "Missing test phase");
+        check(phase >= 1 && phase <= 8, "Missing test phase");
         ServerTickEvents.END_SERVER_TICK.register(current -> {
             if (finished) return;
             server = current;
             try {
-                check(++ticks < 3200, "Timeout at step " + step);
+                check(++ticks < (phase == 6 ? 5400 : 3200), "Timeout at step " + step);
                 advance();
             } catch (Exception | AssertionError failure) {
                 LOG.error("SMOKE FAILED phase={} step={}", phase, step, failure);
@@ -85,9 +89,23 @@ public final class ServerScenario implements DedicatedServerModInitializer {
         switch (step) {
             case SETUP -> {
                 check(server.usesAuthentication() && list.getPlayerCount() == 0, "Unexpected server setup");
+                if (phase == 6) {
+                    for (var name : List.of("Atlas", "Athena", "Hermes")) command("spawn " + name);
+                    step = Stage.NATURAL;
+                    return;
+                }
                 server.overworld().getGameRules().set(GameRules.SPAWN_MOBS, false, server);
                 command("list");
                 command("status");
+                if (phase == 7) {
+                    command("spawn Atlas");
+                    step = Stage.INITIATIVE;
+                    return;
+                }
+                if (phase >= 4) {
+                    step = Stage.BASE;
+                    return;
+                }
                 if (phase == 3) {
                     command("spawn Hermes");
                     step = Stage.SURVIVAL;
@@ -120,6 +138,9 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 if (phase == 2) {
                     verifyInventory(atlas);
                     check(Files.readString(Path.of("position")).equals(atlas.position().toString()), "Restart position");
+                    command("home Atlas");
+                    command("stop Atlas");
+                    command("resume Atlas");
                     addObserver(Vec3.atBottomCenterOf(atlas.blockPosition().east(8)));
                     probe = new InteractionProbe(atlas);
                     step = Stage.INTERACT;
@@ -150,6 +171,11 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             }
             case READY -> {
                 if (ticks - startTick < 5) return;
+                command("profile eco");
+                command("profile maximum");
+                run("profile fast", false, LevelBasedPermissionSet.ADMIN);
+                command("profile auto");
+                command("sethome Atlas");
                 initialDistance = atlas.distanceTo(observer);
                 lastPosition = atlas.position();
                 command("follow Atlas QA.Observer");
@@ -248,6 +274,43 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 command("spawn Hermes");
                 step = Stage.SURVIVAL;
             }
+            case INITIATIVE -> {
+                if (atlas == null || !atlas.onGround()) return;
+                if (!initiative.tick(atlas, this::command)) return;
+                command("remove Atlas");
+                pass();
+            }
+            case NATURAL -> {
+                if (list.getPlayerCount() < 3) return;
+                if (startTick == 0) {
+                    startTick = ticks;
+                    return;
+                }
+                if (ticks == startTick + 10) {
+                    for (var player : list.getPlayers()) {
+                        check(player.getInventory().isEmpty(), "Natural start awarded items");
+                        command("gather " + player.getGameProfile().name().substring(3) + " 1");
+                    }
+                }
+                if (ticks - startTick < 4800 && list.getPlayers().stream().noneMatch(player ->
+                        player.getInventory().getNonEquipmentItems().stream().anyMatch(item ->
+                                item.is(net.minecraft.tags.ItemTags.LOGS)))) return;
+                if (++pickupSeen < 4) return;
+                int harvested = 0;
+                for (var player : list.getPlayers()) {
+                    validate(player);
+                    command("inspect " + player.getGameProfile().name().substring(3));
+                    for (var item : player.getInventory().getNonEquipmentItems()) {
+                        if (item.is(net.minecraft.tags.ItemTags.LOGS)) harvested += item.getCount();
+                    }
+                }
+                LOG.info("NATURAL players=3 logs={}", harvested);
+                check(harvested > 0, "No wood found in a normal generated world");
+                pass();
+            }
+            case BASE -> {
+                if (base.tick(server, this::command)) pass();
+            }
             case SURVIVAL -> {
                 var hermes = list.getPlayerByName("AI.Hermes");
                 if (hermes == null || !hermes.onGround()) return;
@@ -255,6 +318,14 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 if (!survival.tick(hermes, this::command)) return;
                 command("inspect Hermes");
                 command("remove Hermes");
+                command("spawn Demeter");
+                step = Stage.FARM;
+            }
+            case FARM -> {
+                var demeter = list.getPlayerByName("AI.Demeter");
+                if (demeter == null || !demeter.onGround()) return;
+                if (!farm.tick(demeter, this::command)) return;
+                command("remove Demeter");
                 pass();
             }
         }

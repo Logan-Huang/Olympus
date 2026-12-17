@@ -153,3 +153,34 @@ test('incompatible databases fail safely', () => {
   newer.close();
   assert.throws(() => new OlympusEngine({ ...options, database: future }), /Unsupported/);
 });
+
+test('role, practice, mood and teammate trust are world-specific and persistent', async () => {
+  using directory = mkdtempDisposableSync(join(tmpdir(), 'olympus-biography-'));
+  const database = join(directory.path, 'test.sqlite');
+  const first = new OlympusEngine({ ...options, database });
+  const visit = {
+    ...scope, eventId: randomUUID(), skill: 'build', status: 'succeeded' as const,
+    detail: 'Built a lit shelter', team: [randomUUID()], x: 1, y: 64, z: 2, dimension: 'minecraft:overworld',
+  };
+  first.experience(visit);
+  first.experience(visit);
+  assert.throws(() => first.experience({ ...visit, status: 'failed' }));
+  first.close();
+  const engine = new OlympusEngine({ ...options, database });
+  try {
+    const biography = engine.biography(scope.worldId, scope.agentId);
+    assert.equal(biography.profile?.specialty, 'settlement planning');
+    assert.equal(biography.mood, 'encouraged');
+    assert.equal(biography.skills[0]?.['attempts'], 1);
+    assert.equal(biography.teammates[0]?.['trust'], 2 / 3);
+    assert.equal(engine.biography(randomUUID(), scope.agentId).skills.length, 0);
+    const memory = await engine.interpretCommand(command('What do you remember about the shelter?'));
+    assert.equal(memory.action.type, 'speak');
+    assert.match(memory.action.text, /shelter/u);
+    const identity = await engine.interpretCommand(command('Who are you?'));
+    assert.equal(identity.action.type, 'speak');
+    assert.match(identity.action.text, /settlement planning/u);
+    engine.experience({ ...visit, eventId: randomUUID(), team: [], status: 'died' });
+    assert.equal(engine.biography(scope.worldId, scope.agentId).mood, 'shaken');
+  } finally { engine.close(); }
+});

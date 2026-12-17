@@ -175,3 +175,36 @@ test('cancel and disconnect abort pending work with no stale replies', async t =
   await disconnected;
   assert.equal(await peer.read(), undefined);
 });
+
+test('dialogue requests cannot authorize physical actions and events require an enabled profile', async t => {
+  const { bridge } = await fixture(t);
+  const peer = await authenticate(bridge);
+  const request = { ...command, requestId: randomUUID() };
+  peer.send({ type: 'dialogue', request });
+  assert.deepEqual(await peer.read(), { type: 'proposal', proposal: {
+    ...scope, requestId: request.requestId, action: { type: 'wait' }, source: 'fallback',
+  } });
+  const event = { requestId: randomUUID(), trigger: 'opportunity', observation: command.observation };
+  peer.send({ type: 'situation', request: { ...event, instruction: 'gather 64 logs' } });
+  assert.deepEqual(await peer.read(), { type: 'error', requestId: event.requestId, reason: 'invalid' });
+  peer.send({ type: 'situation', request: event });
+  assert.deepEqual(await peer.read(), { type: 'error', requestId: event.requestId, reason: 'internal' });
+  peer.socket.end();
+});
+
+test('a trusted event can be evaluated once in the autonomous profile without external access', async t => {
+  const engine = new OlympusEngine({ database: ':memory:', ownerIds: [ownerId], agents: {
+    [scope.agentId]: { autonomy: 'autonomous', traits: [], specialty: 'scouting', goals: [] },
+  } });
+  const bridge = await listenBridge(engine);
+  t.after(async () => { await bridge.close(); engine.close(); });
+  const peer = await authenticate(bridge);
+  const request = { requestId: randomUUID(), trigger: 'task_completed', observation: command.observation };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    peer.send({ type: 'situation', request });
+    assert.deepEqual(await peer.read(), { type: 'proposal', proposal: {
+      ...scope, requestId: request.requestId, action: { type: 'wait' }, source: 'fallback',
+    } });
+  }
+  peer.socket.end();
+});

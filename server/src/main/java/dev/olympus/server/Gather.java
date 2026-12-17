@@ -23,13 +23,14 @@ import java.util.Set;
 
 /** A harvest is credited only after server break confirmation and a matching inventory increase. */
 final class Gather implements Skill {
-    private enum Stage { SCAN, APPROACH, BREAK, PICKUP }
+    private enum Stage { SCAN, SCOUT, APPROACH, BREAK, PICKUP }
 
     private final Claims claims;
     private final int requested;
     private final boolean targeted;
     private final Set<BlockPos> skipped = new HashSet<>();
     private Navigator navigator = new Navigator();
+    private final Scout scout;
     private final Survey survey = new Survey();
     private Stage stage;
     private BlockPos target;
@@ -47,6 +48,11 @@ final class Gather implements Skill {
     private String reason = "";
 
     Gather(Claims claims, int requested, BlockPos target) {
+        this(claims, requested, target, 120);
+    }
+
+    Gather(Claims claims, int requested, BlockPos target, int range) {
+        scout = new Scout(range);
         if (requested < 1 || requested > 64) throw new IllegalArgumentException("Expected 1 to 64 logs");
         this.claims = claims;
         this.requested = requested;
@@ -57,12 +63,23 @@ final class Gather implements Skill {
 
     @Override
     public Outcome tick(EntityPlayerMPFake player) {
-        if (++ticks > 600 + requested * 440 || stageTicks++ > 400) return fail("timeout");
+        if (++ticks > 4500 + requested * 440 || stageTicks++ > 400) return fail("timeout");
         if (player.isPassenger() || player.isSleeping() || player.isInWater() || player.isOnFire()
                 || player.isInLava() || player.getHealth() <= 6 || player.getFoodData().getFoodLevel() == 0
                 || player.containerMenu != player.inventoryMenu) return fail("unsafe or busy");
         return switch (stage) {
             case SCAN -> scan(player);
+            case SCOUT -> {
+                var progress = scout.tick(player, survey);
+                if (progress == Outcome.FAILED) yield fail("no reachable unclaimed trunk in surveyed area");
+                if (progress == Outcome.SUCCESS) {
+                    survey.lookAgain();
+                    skipped.clear();
+                    attempts = 0;
+                    transition(Stage.SCAN);
+                }
+                yield Outcome.RUNNING;
+            }
             case APPROACH -> approach(player);
             case BREAK -> mine(player);
             case PICKUP -> pickup(player);
@@ -78,7 +95,8 @@ final class Gather implements Skill {
                 return Outcome.RUNNING;
             }
         }
-        return fail("no visible unclaimed trunk with natural leaves");
+        transition(Stage.SCOUT);
+        return Outcome.RUNNING;
     }
 
     private Outcome approach(EntityPlayerMPFake player) {
@@ -247,6 +265,7 @@ final class Gather implements Skill {
     @Override
     public void stop(EntityPlayerMPFake player) {
         claims.release(this);
+        scout.stop(player);
         navigator.stop(player);
         if (stage == Stage.BREAK && side != null) {
             action(player, Action.ABORT_DESTROY_BLOCK);

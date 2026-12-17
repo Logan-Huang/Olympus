@@ -41,6 +41,7 @@ final class AtBlock implements Skill {
         return Outcome.FAILED;
     }
 
+    @Override public String skillName() { return interaction.skillName(); }
     @Override public String detail() { return reason == null ? interaction.detail() : reason; }
 
     @Override

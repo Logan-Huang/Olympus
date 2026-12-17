@@ -2,8 +2,8 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type Socket } from 'node:net';
 import { z } from 'zod';
-import { CommandError, CommandSchema, IdSchema, OutcomeSchema, type OwnerCommand } from './contracts.js';
-import type { OlympusEngine } from './engine.js';
+import { CommandError, CommandSchema, ExperienceSchema, IdSchema, OutcomeSchema } from './contracts.js';
+import { EventSchema, type OlympusEngine } from './engine.js';
 
 const maxBytes = 32_768;
 const maxRequests = 32;
@@ -12,10 +12,14 @@ const hello = z.strictObject({ type: z.literal('hello'), version: z.literal(1), 
 const frame = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ping') }),
   z.strictObject({ type: z.literal('cancel'), requestId: IdSchema }),
+  z.strictObject({ type: z.literal('experience'), experience: ExperienceSchema }),
   z.strictObject({ type: z.literal('outcome'), outcome: OutcomeSchema }),
   z.strictObject({ type: z.literal('request'), request: CommandSchema }),
+  z.strictObject({ type: z.literal('dialogue'), request: CommandSchema }),
+  z.strictObject({ type: z.literal('situation'), request: EventSchema }),
 ]);
-const identifiable = z.object({ type: z.literal('request'), request: z.object({ requestId: IdSchema }) });
+type Query = Extract<z.output<typeof frame>, { request: unknown }>;
+const identifiable = z.object({ type: z.enum(['request', 'dialogue', 'situation']), request: z.object({ requestId: IdSchema }) });
 
 export interface Bridge {
   readonly port: number;
@@ -76,8 +80,8 @@ function session(socket: Socket, engine: OlympusEngine, authenticate: (input: z.
     socket.write(line + '\n');
   }
 
-  async function request(input: OwnerCommand) {
-    const { requestId } = input;
+  async function request(input: Query) {
+    const { requestId } = input.request;
     if (pending.has(requestId) || pending.size >= maxRequests) {
       send({ type: 'error', requestId, reason: 'busy' });
       return;
@@ -85,7 +89,11 @@ function session(socket: Socket, engine: OlympusEngine, authenticate: (input: z.
     const controller = new AbortController();
     pending.set(requestId, controller);
     try {
-      const proposal = await engine.interpretCommand(input, controller.signal);
+      const proposal = await (input.type === 'situation'
+        ? engine.evaluateSituation(input.request, controller.signal)
+        : input.type === 'dialogue'
+          ? engine.generateDialogue(input.request, controller.signal)
+          : engine.interpretCommand(input.request, controller.signal));
       if (!controller.signal.aborted) send({ type: 'proposal', proposal });
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -125,8 +133,13 @@ function session(socket: Socket, engine: OlympusEngine, authenticate: (input: z.
         pending.get(message.requestId)?.abort();
         pending.delete(message.requestId);
         break;
+      case 'situation':
+      case 'dialogue':
       case 'request':
-        void request(message.request);
+        void request(message);
+        break;
+      case 'experience':
+        engine.experience(message.experience);
         break;
       case 'outcome':
         engine.recordOutcome(message.outcome);

@@ -10,6 +10,11 @@ interface Skill {
 
     String detail();
 
+    default String skillName() {
+        String name = getClass().getSimpleName();
+        return name.isEmpty() ? "follow" : name.toLowerCase(java.util.Locale.ROOT);
+    }
+
     /** Release inputs, unfinished interactions and reservations, even on failure. */
     void stop(EntityPlayerMPFake player);
 }

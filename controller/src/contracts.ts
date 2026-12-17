@@ -104,3 +104,14 @@ export class CommandError extends Error {
     this.name = 'CommandError';
   }
 }
+
+export const ExperienceSchema = z.strictObject({
+  ...Scope, eventId: IdSchema,
+  status: z.enum(['succeeded', 'failed', 'cancelled', 'died']),
+  skill: z.string().regex(/^[a-z][a-z_]{0,39}$/u),
+  detail: z.string().min(1).max(320).refine(plainText),
+  dimension: z.string().max(128).regex(/^[a-z0-9_.-]+:[a-z0-9_./-]+$/u),
+  x: z.int(), y: z.int(), z: z.int(),
+  team: z.array(IdSchema).max(10),
+}).refine(event => !event.team.includes(event.agentId) && new Set(event.team).size === event.team.length);
+export type Experience = z.input<typeof ExperienceSchema>;

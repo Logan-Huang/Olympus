@@ -54,10 +54,19 @@ public final class Olympus implements DedicatedServerModInitializer {
             if (!message.hasSignatureFrom(sender.getUUID()) || message.hasExpiredServer(java.time.Instant.now())) return;
             String text = message.signedContent();
             int split = text.indexOf(' ');
-            if (!text.startsWith("@") || split < 2) return;
+            boolean starter = BaseProject.requested(text);
+            if (!starter && (!text.startsWith("@") || split < 2)) return;
             var server = sender.level().getServer();
             server.execute(() -> {
                 if (manager == null || server.getPlayerList().getPlayer(sender.getUUID()) != sender || !authorized(sender)) return;
+                if (starter) {
+                    try {
+                        sender.sendSystemMessage(Component.literal(manager.starterRequest(sender, text)));
+                    } catch (IllegalStateException | IllegalArgumentException rejected) {
+                        sender.sendSystemMessage(Component.literal(rejected.getMessage()));
+                    }
+                    return;
+                }
                 roster.find(text.substring(1, split)).ifPresent(agent -> {
                     try {
                         sender.sendSystemMessage(Component.literal(manager.ask(agent, sender, text.substring(split + 1))));
@@ -77,6 +86,8 @@ public final class Olympus implements DedicatedServerModInitializer {
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> manager = null);
     }
 
+    static Performance performance() { return manager == null ? null : manager.performance; }
+
     static boolean authorized(ServerPlayer sender) {
         return sender != null && !(sender instanceof EntityPlayerMPFake)
                 && OWNERS.contains(sender.getUUID().toString())
@@ -95,15 +106,39 @@ public final class Olympus implements DedicatedServerModInitializer {
                 .then(literal("list").executes(c -> run(c, () -> manager.list())))
                 .then(literal("status").executes(c -> run(c, () -> manager.status())))
                 .then(literal("inspect").then(agentArgument().executes(c -> run(c, () -> manager.inspect(agent(c))))))
+                .then(literal("profile").then(argument("profile", StringArgument.word())
+                        .suggests(serverOnly((server, context, builder) -> suggest(Performance.PROFILES, builder)))
+                        .executes(c -> run(c, () -> manager.profile(StringArgument.getString(c, "profile"))))))
+                .then(literal("mode").then(agentArgument().then(argument("level", StringArgument.word())
+                        .suggests(serverOnly((server, context, builder) -> suggest(Initiative.MODES, builder)))
+                        .executes(c -> run(c, () -> manager.mode(agent(c), StringArgument.getString(c, "level")))))))
+                .then(literal("priority").then(agentArgument().then(argument("focus", StringArgument.word())
+                        .suggests(serverOnly((server, context, builder) -> suggest(Initiative.PRIORITIES, builder)))
+                        .executes(c -> run(c, () -> manager.priority(agent(c), StringArgument.getString(c, "focus")))))))
+                .then(literal("sethome").then(agentArgument().executes(c -> run(c, () -> manager.setHome(agent(c))))))
+                .then(literal("home").then(agentArgument().executes(c -> run(c, () -> manager.home(agent(c))))))
                 .then(literal("combat").then(agentArgument().then(argument("allowed", BooleanArgument.bool())
                         .executes(c -> run(c, () -> manager.combat(agent(c), BooleanArgument.getBool(c, "allowed")))))))
+                .then(literal("talk").then(agentArgument().then(argument("message", StringArgument.greedyString())
+                        .executes(c -> run(c, () -> manager.consult(agent(c), c.getSource().getPlayer(),
+                                StringArgument.getString(c, "message"), true))))))
                 .then(literal("ask").then(agentArgument().then(argument("instruction", StringArgument.greedyString())
                         .executes(c -> run(c, () -> manager.ask(agent(c), c.getSource().getPlayer(),
                                 StringArgument.getString(c, "instruction")))))))
                 .then(literal("sleep").then(agentArgument().then(argument("pos", BlockPosArgument.blockPos())
                         .executes(c -> run(c, () -> manager.sleep(agent(c), BlockPosArgument.getBlockPos(c, "pos")))))))
+                .then(literal("project").executes(c -> run(c, () -> manager.projectStatus())))
+                .then(literal("base").then(agentArgument().then(agentArgument("left").then(agentArgument("right")
+                        .executes(c -> run(c, () -> manager.base(agent(c), agent(c, "left"), agent(c, "right"),
+                                c.getSource().getPlayer())))))))
+                .then(literal("quarry").then(agentArgument().then(argument("count", IntegerArgument.integer(1, 64))
+                        .executes(c -> run(c, () -> manager.quarry(agent(c), IntegerArgument.getInteger(c, "count")))))))
                 .then(literal("gather").then(agentArgument().then(argument("count", IntegerArgument.integer(1, 64))
                         .executes(c -> run(c, () -> manager.gather(agent(c), IntegerArgument.getInteger(c, "count"), null))))))
+                .then(literal("farm").then(agentArgument().then(argument("pos", BlockPosArgument.blockPos())
+                        .executes(c -> run(c, () -> manager.farm(agent(c), BlockPosArgument.getBlockPos(c, "pos")))))))
+                .then(literal("feed").then(agentArgument().then(argument("pos", BlockPosArgument.blockPos())
+                        .executes(c -> run(c, () -> manager.feed(agent(c), BlockPosArgument.getBlockPos(c, "pos")))))))
                 .then(literal("mine").then(agentArgument().then(argument("pos", BlockPosArgument.blockPos())
                         .executes(c -> run(c, () -> manager.gather(agent(c), 1, BlockPosArgument.getBlockPos(c, "pos")))))))
                 .then(literal("place").then(agentArgument().then(argument("item", StringArgument.word())
@@ -130,7 +165,8 @@ public final class Olympus implements DedicatedServerModInitializer {
                         .executes(c -> run(c, () -> manager.follow(agent(c), StringArgument.getString(c, "player")))))))
                 .then(literal("stop").executes(c -> run(c, () -> manager.stop()))
                         .then(agentArgument().executes(c -> run(c, () -> manager.stop(agent(c))))))
-                .then(literal("resume").executes(c -> run(c, () -> manager.resume()))));
+                .then(literal("resume").executes(c -> run(c, () -> manager.resume()))
+                        .then(agentArgument().executes(c -> run(c, () -> manager.resume(agent(c)))))));
     }
 
     private com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> transferCommand(boolean deposit) {
@@ -143,12 +179,20 @@ public final class Olympus implements DedicatedServerModInitializer {
     }
 
     private RequiredArgumentBuilder<CommandSourceStack, String> agentArgument() {
-        return argument("agent", StringArgument.word()).suggests(serverOnly((server, context, builder) ->
+        return agentArgument("agent");
+    }
+
+    private RequiredArgumentBuilder<CommandSourceStack, String> agentArgument(String key) {
+        return argument(key, StringArgument.word()).suggests(serverOnly((server, context, builder) ->
                 suggest(roster.members().stream().map(Agent::alias), builder)));
     }
 
     private Agent agent(CommandContext<CommandSourceStack> context) {
-        return roster.find(StringArgument.getString(context, "agent"))
+        return agent(context, "agent");
+    }
+
+    private Agent agent(CommandContext<CommandSourceStack> context, String key) {
+        return roster.find(StringArgument.getString(context, key))
                 .orElseThrow(() -> new IllegalStateException("Unknown agent. Use /olympus list."));
     }
 

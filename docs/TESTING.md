@@ -22,3 +22,18 @@ For the optional controller, use Node 24.15+ in the 24.x line. Run `npm ci`, `np
 - Spawn Atlas and confirm one TAB entry, a distinct name, player model and default skin. Compare a second agent. Check head and body rotation, walking, sprint, arm animation, held items and armor as inputs become available. Record the client build and screenshots with permission.
 - Follow a nearby human on open level terrain, then try an obstruction and logout. Check that movement ceases. Stop during a walk, resume, and verify no task restarts by itself. Test respawn and rejoin after legitimate item pickup. Keep test setup separate from real play.
 - Repeat on Windows x86-64 before claiming cross-platform support. Track join latency, server warnings, disconnect handling and resource usage over longer runs.
+
+## Additional dedicated server scenarios
+
+Use `./gradlew :server:smokeBase --offline --console=plain` with cached dependencies. Substitute any task below. To run with the controller use `npm run smoke -- --offline :server:smokeBase` from `controller`. This runs the restart suite first. Each extra task has its own temporary world. Do not run `clean` while any suite is active.
+
+| Task | Evidence and test-only setup |
+| --- | --- |
+| `smokeSkills` | Isolates the survival chain and farming. Includes an adult animal and crop fixture, rejected unripe crops, missing seed checks and replanting. |
+| `smokeBase` | Three fresh spawns, four small test trees, eight exposed stone blocks and clear work space. No supplied items. Assert door, torch, roof, walls, clear interior, stations, leftover materials and daytime completion. Look for `event=door_verified` and `event=project_end`. |
+| `smokeGeometry` | Isolates placement using test-only planks, torch and door. This is a geometry check only. |
+| `smokeNatural` | Normal generation with seed 20261217, ordinary mob spawning and no arranged resources. Ends on the first collected log among three explorers. |
+| `smokeInitiative` | Empty agent on flat ground near a tree. Verify manual inactivity, assisted crafting, walking home, explicit pause and resume and independent supply work. |
+| `smokeCivilization` | The same empty-inventory site as the base scenario. Assign three civilization modes without issuing a building order. |
+
+The restart test stores a home in the first process and verifies that the second accepts the return order before cancelling it for the hazard fixture. The actual walk is tested in `smokeInitiative`. These probes never run in a development or packaged world.

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  CommandError, IdSchema, MemoryInputSchema, MemoryQuerySchema, MemorySchema, OutcomeSchema, ProposalSchema,
+  CommandError, ExperienceSchema, type Experience, IdSchema, MemoryInputSchema, MemoryQuerySchema, MemorySchema, OutcomeSchema, ProposalSchema,
   type Memory, type MemoryInput, type MemoryQuery, type Outcome, type Proposal,
 } from './contracts.js';
 
@@ -25,6 +25,17 @@ const migrations = [
     inputHash TEXT NOT NULL, proposal TEXT NOT NULL, outcome TEXT,
     createdAt INTEGER NOT NULL, finishedAt INTEGER,
     PRIMARY KEY(worldId,agentId,requestId)
+  ) STRICT;`,
+  `CREATE TABLE experiences (
+    worldId TEXT NOT NULL, agentId TEXT NOT NULL, eventId TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    skill TEXT NOT NULL, status TEXT NOT NULL, timestamp INTEGER NOT NULL,
+    PRIMARY KEY(worldId,agentId,eventId)
+  ) STRICT;
+  CREATE INDEX practiced ON experiences(worldId,agentId,skill,status);
+  CREATE TABLE teammates (
+    worldId TEXT NOT NULL, agentId TEXT NOT NULL, teammate TEXT NOT NULL,
+    successes INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(worldId,agentId,teammate)
   ) STRICT;`,
 ];
 
@@ -181,6 +192,62 @@ export class Store {
         importance: status === 'failed' ? 0.85 : 0.6, confidence: 1,
       });
     });
+  }
+
+  /** A retry can repeat an event, but cannot grant proficiency or trust twice. */
+  experience(input: Experience): void {
+    const event = ExperienceSchema.parse(input);
+    const { worldId, agentId, eventId, skill, status, team, detail } = event;
+    const scope = { worldId, agentId };
+    const fingerprint = sha256(JSON.stringify(event));
+    this.transaction(() => {
+      const row = this.db.prepare(
+        'SELECT fingerprint FROM experiences WHERE worldId=? AND agentId=? AND eventId=?',
+      ).get(worldId, agentId, eventId);
+      if (row) {
+        if (row['fingerprint'] !== fingerprint) throw new CommandError('conflict');
+        return;
+      }
+      this.db.prepare('INSERT INTO experiences VALUES (?,?,?,?,?,?,?)')
+        .run(worldId, agentId, eventId, fingerprint, skill, status, Date.now());
+      const location = [event.dimension, event.x, event.y, event.z].join(' ');
+      this.writeMemory({ ...scope, source: 'survival/' + skill, confidence: 1,
+        category: status === 'died' ? 'spatial' : 'procedural',
+        text: skill + ' ' + status + ' near ' + location + '. ' + detail,
+        importance: status === 'died' ? 1 : status === 'failed' ? 0.8 : 0.55 });
+      if (team.length > 0 && status !== 'cancelled') {
+        const update = this.db.prepare(`
+          INSERT INTO teammates(worldId,agentId,teammate,successes,attempts) VALUES(?,?,?,?,1)
+          ON CONFLICT(worldId,agentId,teammate) DO UPDATE SET
+            successes=successes+excluded.successes, attempts=attempts+1
+        `);
+        for (const peer of team) update.run(worldId, agentId, peer, Number(status === 'succeeded'));
+        this.writeMemory({ ...scope, source: 'project/' + eventId, category: 'settlement', confidence: 1,
+          text: detail, importance: 0.9 });
+      }
+    });
+  }
+
+  biography(worldId: string, agentId: string) {
+    const keys = [IdSchema.parse(worldId), IdSchema.parse(agentId)];
+    const skills = this.db.prepare(`
+      SELECT skill, count(*) AS attempts, sum(status='succeeded') AS successes
+      FROM experiences WHERE worldId=? AND agentId=? AND status NOT IN ('cancelled','died')
+      GROUP BY skill ORDER BY successes DESC, skill LIMIT 20
+    `).all(...keys);
+    // Neutral trust before shared experience. Each completed joint project adds one observation.
+    const teammates = this.db.prepare(`
+      SELECT teammate, attempts, successes, (successes+1.0)/(attempts+2) AS trust FROM teammates
+      WHERE worldId=? AND agentId=? ORDER BY trust DESC, attempts DESC LIMIT 10
+    `).all(...keys);
+    const recent = this.db.prepare(`
+      SELECT status FROM experiences WHERE worldId=? AND agentId=? AND status!='cancelled'
+      ORDER BY timestamp DESC, rowid DESC LIMIT 3
+    `).all(...keys);
+    const mood = recent[0]?.['status'] === 'died' ? 'shaken'
+      : recent.filter(r => r['status'] === 'failed').length >= 2 ? 'discouraged'
+      : recent[0]?.['status'] === 'succeeded' ? 'encouraged' : 'steady';
+    return { skills, teammates, mood };
   }
 
   close(): void {

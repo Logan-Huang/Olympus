@@ -34,18 +34,26 @@ final class AgentManager {
 
     private final MinecraftServer server;
     private final Roster roster;
+    final Performance performance = Performance.fromEnvironment();
     private final Map<Agent, Login> pending = new LinkedHashMap<>();
     private final Map<Agent, Session> active = new LinkedHashMap<>();
-    private final Tasks tasks = new Tasks();
+    private final Tasks tasks;
+    private final Initiative initiative;
+    private final LiveSnapshot live;
     private final Reflexes reflexes = new Reflexes();
     private final Set<Agent> paused = new HashSet<>();
     private final ControllerLink controller;
+    private BaseProject project;
     private boolean stopped;
+    private boolean planningEnabled = true;
 
     AgentManager(MinecraftServer server, Roster roster) {
         this.server = server;
         this.roster = roster;
         this.controller = ControllerLink.open(server);
+        this.initiative = new Initiative(server);
+        this.live = new LiveSnapshot(server, roster, initiative, performance);
+        this.tasks = new Tasks(live, controller);
     }
 
     boolean owns(EntityPlayerMPFake player) {
@@ -126,6 +134,9 @@ final class AgentManager {
                 iterator.remove();
                 disconnect(player, "Survival validation failed");
             } else if (player.isDeadOrDying()) {
+                if (controller != null) controller.experience(agent, UUID.randomUUID(), "survival", "died",
+                        "Died and requested respawn", player.level().dimension().identifier().toString(),
+                        player.blockPosition(), java.util.List.of());
                 var recovery = new Recovery(player);
                 interrupt(agent, player);
                 Survival.inputs(player).stopAll();
@@ -145,6 +156,23 @@ final class AgentManager {
                 tasks.tick(agent, player);
             }
         }
+        if (server.getTickCount() % 20 == 0) {
+            var runtime = Runtime.getRuntime();
+            performance.sample(server.getAverageTickTimeNanos() / 1e6,
+                    (runtime.totalMemory() - runtime.freeMemory()) / (double) runtime.maxMemory());
+        }
+        if (!stopped && server.getTickCount() % performance.active().decisionInterval() == 0) {
+            try {
+                plan();
+            } catch (RuntimeException failure) {
+                // Suspend new decisions on unexpected errors. Ongoing skills still tick normally.
+                planningEnabled = false;
+                Olympus.LOG.error("event=planning_suspended", failure);
+                live.event(null, "Automatic decisions suspended after an error", "failed");
+            }
+        }
+        live.tick(stopped, tasks.activeCount(), controller, agent -> active.containsKey(agent) ? active.get(agent).player() : null,
+                this::state, reflexes::combat, () -> project == null ? null : project.snapshot());
     }
 
     private void interrupt(Agent agent, EntityPlayerMPFake player) {
@@ -155,6 +183,78 @@ final class AgentManager {
     void close() {
         stop();
         if (controller != null) controller.close();
+        live.close();
+        initiative.close();
+    }
+
+    private void plan() {
+        if (!planningEnabled) return;
+        int tick = server.getTickCount();
+        var idle = active.keySet().stream().filter(a -> !paused.contains(a) && !tasks.busy(a)
+                && reflexes.state(a).isEmpty() && initiative.due(a, tick)
+                && active.get(a).player().isAlive() && active.get(a).player().onGround()
+                && !Protection.blocked(active.get(a).player().level(), active.get(a).player().blockPosition())).toList();
+        if (idle.isEmpty()) return;
+        var crew = idle.stream().filter(a -> initiative.mode(a).equals("civilization")).limit(3).toList();
+        if (project == null && crew.size() == 3) {
+            try {
+                base(crew.get(0), crew.get(1), crew.get(2), null);
+            } catch (IllegalStateException blocked) {
+                crew.forEach(worker -> initiative.delay(worker, tick));
+                live.event(null, blocked.getMessage(), "deferred");
+            }
+            return;
+        }
+        // Start at most one independent skill per decision round, with bounded retry after a failure.
+        for (var agent : idle) {
+            if (initiative.mode(agent).equals("civilization") && (project == null || project.active())) continue;
+            var player = online(agent);
+            initiative.delay(agent, tick);
+            var skill = initiative.choose(agent, player, tasks);
+            if (skill == null) {
+                if (controller == null || !controller.canReason(agent) || performance.active() == Performance.ECO) continue;
+                String trigger = initiative.review(agent, tick);
+                if (trigger == null) continue;
+                UUID id = UUID.randomUUID();
+                try {
+                    var review = new Consultation(tasks, controller, id, agent, player, trigger);
+                    tasks.start(agent, player, id, review, review::finished);
+                } catch (IllegalStateException unavailable) {
+                    live.event(agent, "Controller unavailable for review", "deferred");
+                }
+            } else {
+                tasks.start(agent, player, UUID.randomUUID(), skill, result -> initiative.outcome(result, server.getTickCount()));
+            }
+            return;
+        }
+    }
+
+    String profile(String name) {
+        performance.configure(name);
+        live.event(null, "Performance profile " + name, "changed");
+        return "Performance profile " + name;
+    }
+
+    String mode(Agent agent, String level) {
+        initiative.mode(agent, level, server.getTickCount());
+        planningEnabled = true;
+        if (active.containsKey(agent)) interrupt(agent, online(agent));
+        return agent.alias() + " autonomy " + level;
+    }
+
+    String priority(Agent agent, String focus) {
+        initiative.priority(agent, focus);
+        return agent.alias() + " priority " + focus;
+    }
+
+    String setHome(Agent agent) { return initiative.remember(agent, online(agent)); }
+    String home(Agent agent) { return start(agent, initiative.returnHome(agent, online(agent))); }
+
+    String resume(Agent agent) {
+        if (stopped) throw new IllegalStateException("Resume Olympus globally first");
+        online(agent);
+        paused.remove(agent);
+        return "Resumed " + agent.alias();
     }
 
     String combat(Agent agent, boolean allowed) {
@@ -166,11 +266,59 @@ final class AgentManager {
         return start(agent, tasks.sleep(bed));
     }
 
+    String starterRequest(ServerPlayer sender, String text) {
+        Agent leader = active.keySet().stream().filter(other -> !tasks.busy(other) && !paused.contains(other))
+                .findFirst().orElseThrow(() -> new IllegalStateException("Need an idle leader"));
+        return ask(leader, sender, text);
+    }
+
+    String projectStatus() {
+        return project == null ? "No starter project" : project.status();
+    }
+
+    String base(Agent leader, Agent left, Agent right, ServerPlayer sender) {
+        if (project != null && project.active()) throw new IllegalStateException("A starter project is already active");
+        var crew = java.util.List.of(leader, left, right);
+        if (new HashSet<>(crew).size() != 3) throw new IllegalArgumentException("Choose three different workers");
+        var foreman = ready(leader);
+        for (var worker : crew) {
+            var player = ready(worker);
+            if (player.level() != server.overworld() || foreman.distanceToSqr(player) > 24 * 24
+                    || !player.onGround() || tasks.busy(worker) || !reflexes.state(worker).isEmpty()) {
+                throw new IllegalStateException("Need three idle workers on the ground within 24 overworld blocks");
+            }
+        }
+        project = new BaseProject(server, tasks, crew, sender, controller);
+        for (var worker : crew) {
+            paused.remove(worker);
+            tasks.start(worker, online(worker), UUID.randomUUID(), project.member(worker), project::finished);
+        }
+        return project.status();
+    }
+
+    String farm(Agent agent, BlockPos pos) { return start(agent, tasks.farm(pos)); }
+    String feed(Agent agent, BlockPos pos) { return start(agent, tasks.feed(pos)); }
+
+    String quarry(Agent agent, int count) {
+        return start(agent, tasks.quarry(count));
+    }
+
     String ask(Agent agent, ServerPlayer sender, String instruction) {
+        return consult(agent, sender, instruction, false);
+    }
+
+    String consult(Agent agent, ServerPlayer sender, String instruction, boolean dialogue) {
         if (sender != null && !Olympus.authorized(sender)) throw new IllegalStateException("Owner access required");
+        if (!dialogue && BaseProject.requested(instruction)) {
+            var helpers = active.keySet().stream().filter(other -> !other.equals(agent) && !tasks.busy(other)
+                    && !paused.contains(other)).limit(2).toList();
+            if (helpers.size() != 2) throw new IllegalStateException("Need two additional idle teammates");
+            return base(agent, helpers.get(0), helpers.get(1), sender);
+        }
         var player = ready(agent);
         UUID requestId = UUID.randomUUID();
-        var decision = new Consultation(tasks, controller, requestId, agent, player, sender, instruction);
+        var decision = new Consultation(tasks, controller, requestId, agent, player, sender, instruction,
+                dialogue, !initiative.mode(agent).equals("manual"));
         paused.remove(agent);
         reflexes.stop(agent, player);
         tasks.start(agent, player, requestId, decision, completion -> {
@@ -195,7 +343,8 @@ final class AgentManager {
     }
 
     String craft(Agent agent, String recipe, int times) {
-        return start(agent, tasks.craft(recipe, times));
+        return start(agent, initiative.mode(agent).equals("manual") ? tasks.craft(recipe, times)
+                : tasks.assistedCraft(online(agent), recipe, times));
     }
 
     String smelt(Agent agent, String recipe, int times, BlockPos furnace) {
@@ -273,7 +422,6 @@ final class AgentManager {
     }
 
     String resume() {
-        paused.clear();
         stopped = false;
         return "Olympus ready. Cancelled actions will not restart.";
     }

@@ -74,3 +74,22 @@ Each list runs left to right on transport or validation failure. An omitted task
 ```
 
 API calls use fixed HTTPS endpoints, reject redirects, limit output to 512 tokens and reject unexpected tool calls, refusals or incomplete responses. Reported usage and queue counters are in-memory telemetry, independent of provider invoices. API readiness checks inspect the remaining local budget, cooldown and credential availability without contacting the provider. Local readiness queries the Ollama tag list. The controller tests use simulated HTTPS responses and a loopback Ollama fixture. No live API key, OS vault operation, paid inference or actual local model was tested.
+
+## Personal profiles and background decisions
+
+Override individual UUIDs using `OLYMPUS_AGENTS_FILE`, a local JSON object up to 32 KiB. Use the UUID from `olympus inspect Atlas`. Other slots retain their defaults.
+
+```json
+{
+  "030a57f3-e588-329f-b735-798aacfb8ff1": {
+    "specialty": "settlement planning",
+    "traits": ["organized", "decisive"],
+    "goals": ["Get everyone under cover before dusk"],
+    "autonomy": "manual"
+  }
+}
+```
+
+`olympus talk Atlas Who are you?` and `olympus talk Atlas How are you?` have local answers. Try `olympus talk Atlas What do you remember about the shelter?` after a project. A conversation replaces the current task. It may speak or wait. Use `ask` for gameplay.
+
+Model review of independent work requires an autonomous or civilization profile in the file, a configured situation route, a matching in-game grant of independent work and an idle agent with a new event. The server caps these reviews at three per agent per launch and one per 1,200 ticks. Eco suppresses them. Such proposals may wait, collect up to three nearby logs or craft up to two batches of planks, sticks or tables. All physical actions still require normal server checks. Provider-specific paid consent and caps still apply. No profile file is necessary for local deterministic activity.
