@@ -50,7 +50,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private Vec3 lastPosition;
     private double initialDistance;
     private int ticks;
-    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE }
+    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE, WAYPOINT, WILDERNESS, HANDOFF, REPAIR, EQUIPMENT, ENDURANCE }
     private Stage step = Stage.SETUP;
     private InteractionProbe probe;
     private NavigationProbe navigation;
@@ -59,6 +59,12 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final ReflexProbe reflex = new ReflexProbe();
     private final FarmProbe farm = new FarmProbe();
     private final InitiativeProbe initiative = new InitiativeProbe();
+    private final WaypointProbe waypoint = new WaypointProbe();
+    private final EnduranceProbe endurance = new EnduranceProbe();
+    private final EquipmentProbe equipment = new EquipmentProbe();
+    private final RepairProbe repair = new RepairProbe();
+    private final HandoffProbe handoff = new HandoffProbe();
+    private final WildernessProbe wilderness = new WildernessProbe();
     private final BaseProbe base = new BaseProbe(phase);
     private final SurvivalProbe survival = new SurvivalProbe();
     private int pickupSeen;
@@ -68,12 +74,12 @@ public final class ServerScenario implements DedicatedServerModInitializer {
 
     @Override
     public void onInitializeServer() {
-        check(phase >= 1 && phase <= 8, "Missing test phase");
+        check(phase >= 1 && phase <= 17, "Missing test phase");
         ServerTickEvents.END_SERVER_TICK.register(current -> {
             if (finished) return;
             server = current;
             try {
-                check(++ticks < (phase == 6 ? 5400 : 3200), "Timeout at step " + step);
+                check(++ticks < (phase == 17 ? endurance.limit() : phase == 12 ? 11950 : phase == 6 ? 5400 : 3200), "Timeout at step " + step);
                 advance();
             } catch (Exception | AssertionError failure) {
                 LOG.error("SMOKE FAILED phase={} step={}", phase, step, failure);
@@ -89,19 +95,39 @@ public final class ServerScenario implements DedicatedServerModInitializer {
         switch (step) {
             case SETUP -> {
                 check(server.usesAuthentication() && list.getPlayerCount() == 0, "Unexpected server setup");
-                if (phase == 6) {
+                if (phase == 17) {
+                    command("spawn Atlas");
+                    for (var name : OTHERS) command("spawn " + name);
+                    step = Stage.ENDURANCE;
+                    return;
+                }
+                if (phase == 6 || phase == 12) {
                     for (var name : List.of("Atlas", "Athena", "Hermes")) command("spawn " + name);
-                    step = Stage.NATURAL;
+                    step = phase == 6 ? Stage.NATURAL : Stage.WILDERNESS;
                     return;
                 }
                 server.overworld().getGameRules().set(GameRules.SPAWN_MOBS, false, server);
                 command("list");
                 command("status");
-                if (phase == 7) {
+                if (phase == 7 || phase == 11) {
                     command("spawn Atlas");
-                    step = Stage.INITIATIVE;
+                    step = phase == 7 ? Stage.INITIATIVE : Stage.WAYPOINT;
                     return;
                 }
+                if (phase == 15) {
+                    step = Stage.EQUIPMENT;
+                    return;
+                }
+                if (phase == 14) {
+                    command("spawn Atlas");
+                    step = Stage.REPAIR;
+                    return;
+                }
+                if (phase == 13) {
+                    step = Stage.HANDOFF;
+                    return;
+                }
+                if (phase == 10) command("preview starter.schem");
                 if (phase >= 4) {
                     step = Stage.BASE;
                     return;
@@ -176,6 +202,11 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 run("profile fast", false, LevelBasedPermissionSet.ADMIN);
                 command("profile auto");
                 command("sethome Atlas");
+                command("group home");
+                command("cancel Atlas");
+                run("cancel Atlas", false, LevelBasedPermissionSet.ADMIN);
+                command("group mode manual");
+                command("group priority balanced");
                 initialDistance = atlas.distanceTo(observer);
                 lastPosition = atlas.position();
                 command("follow Atlas QA.Observer");
@@ -274,6 +305,23 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 command("spawn Hermes");
                 step = Stage.SURVIVAL;
             }
+            case EQUIPMENT -> {
+                if (equipment.tick(server, this::command)) pass();
+            }
+            case REPAIR -> {
+                if (repair.tick(server, this::command, text -> run(text, false, LevelBasedPermissionSet.ADMIN))) pass();
+            }
+            case HANDOFF -> {
+                if (handoff.tick(server, this::command)) pass();
+            }
+            case WILDERNESS -> {
+                if (wilderness.tick(server, this::command)) pass();
+            }
+            case WAYPOINT -> {
+                if (atlas == null || !waypoint.tick(atlas, this::command)) return;
+                command("remove Atlas");
+                pass();
+            }
             case INITIATIVE -> {
                 if (atlas == null || !atlas.onGround()) return;
                 if (!initiative.tick(atlas, this::command)) return;
@@ -307,6 +355,9 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 LOG.info("NATURAL players=3 logs={}", harvested);
                 check(harvested > 0, "No wood found in a normal generated world");
                 pass();
+            }
+            case ENDURANCE -> {
+                if (endurance.tick(server, this::command)) pass();
             }
             case BASE -> {
                 if (base.tick(server, this::command)) pass();

@@ -17,6 +17,17 @@ final class Claims {
         return existing == null || existing == task;
     }
 
+    /** Avoid having two lumberjacks stand under the same suspended trunk. Uses no block reads. */
+    boolean tree(ServerPlayer player, BlockPos pos, Skill task) {
+        var dimension = player.level().dimension();
+        for (var entry : holders.entrySet()) {
+            var key = entry.getKey();
+            if (entry.getValue() != task && key.dimension() == dimension && key.pos().getX() == pos.getX()
+                    && key.pos().getZ() == pos.getZ() && Math.abs(key.pos().getY() - pos.getY()) <= 8) return false;
+        }
+        return acquire(player, pos, task);
+    }
+
     void release(Skill task) {
         holders.values().removeIf(holder -> holder == task);
     }

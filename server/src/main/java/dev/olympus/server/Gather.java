@@ -34,14 +34,17 @@ final class Gather implements Skill {
     private final Survey survey = new Survey();
     private Stage stage;
     private BlockPos target;
+    private BlockPos lastBroken;
     private BlockState expected;
     private Item drop;
     private int before;
     private int collected;
     private int outstanding;
+    private int missedDrops;
     private int ticks;
     private int stageTicks;
     private int attempts;
+    private int interruptions;
     private Direction side;
     private ItemStack tool;
     private float progress;
@@ -52,7 +55,7 @@ final class Gather implements Skill {
     }
 
     Gather(Claims claims, int requested, BlockPos target, int range) {
-        scout = new Scout(range);
+        scout = new Scout(range, target == null ? claims : null);
         if (requested < 1 || requested > 64) throw new IllegalArgumentException("Expected 1 to 64 logs");
         this.claims = claims;
         this.requested = requested;
@@ -89,8 +92,9 @@ final class Gather implements Skill {
     private Outcome scan(EntityPlayerMPFake player) {
         if (!survey.tick(player)) return Outcome.RUNNING;
         for (var pos : survey.trees(player)) {
-            if (!skipped.contains(pos) && claims.acquire(player, pos, this)) {
+            if (!skipped.contains(pos) && claims.tree(player, pos, this)) {
                 target = pos;
+                interruptions = 0;
                 transition(Stage.APPROACH);
                 return Outcome.RUNNING;
             }
@@ -100,20 +104,26 @@ final class Gather implements Skill {
     }
 
     private Outcome approach(EntityPlayerMPFake player) {
-        if (!Sight.sees(player, target) || !Protection.permits(player, target)
-                || !claims.acquire(player, target, this)) return retry(player, "blocked, hidden or claimed");
+        if (!Sight.sees(player, target) || !Protection.permits(player, target)) {
+            return retry(player, "blocked or hidden");
+        }
         var state = player.level().getBlockState(target);
+        boolean trunk = state.is(BlockTags.OVERWORLD_NATURAL_LOGS);
+        if (!(trunk ? claims.tree(player, target, this) : claims.acquire(player, target, this))) {
+            return retry(player, "target claimed");
+        }
         if (expected != null && state != expected) return fail("target changed");
         expected = state;
-        if (state.is(BlockTags.OVERWORLD_NATURAL_LOGS)) drop = state.getBlock().asItem();
+        if (trunk) drop = state.getBlock().asItem();
         else if (targeted && state.is(Blocks.STONE)) drop = Items.COBBLESTONE;
         else return fail("only visible logs or stone may be mined");
-        if (player.getBoundingBox().intersects(new AABB(target).move(0, 1, 0))) {
+        if (occupied(player)) {
             return retry(player, "cannot mine footing");
         }
         var point = Vec3.atCenterOf(target);
-        if (player.getEyePosition().distanceTo(point) > 4.3) {
-            var goal = Vec3.atBottomCenterOf(target).with(net.minecraft.core.Direction.Axis.Y, player.getY());
+        // From a tree crown, descend before breaking a lower log whose drops could fall out of reach.
+        if (player.getEyePosition().distanceTo(point) > 4.3 || (!targeted && player.getY() > target.getY() + 1.25)) {
+            var goal = Vec3.atBottomCenterOf(target).with(Direction.Axis.Y, Math.min(player.getY(), target.getY()));
             var result = navigator.tick(player, goal, 1.65);
             if (result == Navigator.Result.WALKING) return Outcome.RUNNING;
             return retry(player, "out of reach " + result);
@@ -121,7 +131,10 @@ final class Gather implements Skill {
         navigator.stop(player);
         if (!player.onGround()) return Outcome.RUNNING;
         var hit = Sight.aim(player, target, point);
-        if (hit == null) return retry(player, "no clear swing");
+        if (hit == null) {
+            if (interruptions > 0 && stageTicks <= 25) return Outcome.RUNNING;
+            return retry(player, "no clear swing");
+        }
         var inventory = player.getInventory();
         if (inventory.getFreeSlot() < 0 && inventory.getSlotWithRemainingSpace(new ItemStack(drop)) < 0) {
             return fail("inventory full");
@@ -158,8 +171,17 @@ final class Gather implements Skill {
         return selected >= 0 && Craft.select(player, selected);
     }
 
+    /** Safety veto only. Never use an unseen entity to choose a goal or learn its location. */
+    private boolean occupied(EntityPlayerMPFake player) {
+        var above = new AABB(target.above());
+        return player.getBoundingBox().intersects(above)
+                || !player.level().getEntities(player, above, entity ->
+                entity instanceof net.minecraft.world.entity.LivingEntity && entity.isAlive() && !entity.isSpectator()).isEmpty();
+    }
+
     private Outcome mine(EntityPlayerMPFake player) {
         if (!player.onGround()) return fail("lost footing");
+        if (occupied(player)) return fail("cannot mine occupied footing");
         if (!ItemStack.isSameItemSameComponents(tool, player.getMainHandItem())) {
             // Picking up an earlier drop can fill the selected empty slot. Start a fresh break.
             if (outstanding > 0 && tool.isEmpty() && player.getMainHandItem().is(drop)) {
@@ -171,7 +193,18 @@ final class Gather implements Skill {
             return fail("tool changed");
         }
         if (!player.hasCorrectToolForDrops(expected)) return fail("tool no longer suitable");
-        if (Sight.aim(player, target, Vec3.atCenterOf(target)) == null) return fail("lost crosshair");
+        if (Sight.aim(player, target, Vec3.atCenterOf(target)) == null) {
+            action(player, Action.ABORT_DESTROY_BLOCK);
+            side = null;
+            progress = 0;
+            if (!Protection.permits(player, target) || !Sight.sees(player, target)
+                    || player.level().getBlockState(target) != expected) return fail("lost or changed target");
+            if (++interruptions > 3) return retry(player, "repeatedly obstructed swing");
+            // An animal or another player can cross the ray. Reacquire the same block and start fresh.
+            Olympus.LOG.info("event=harvest_interrupted agent={} attempt={}", player.getGameProfile().name(), interruptions);
+            transition(Stage.APPROACH);
+            return Outcome.RUNNING;
+        }
         if (player.level().getBlockState(target) != expected) return fail("target changed during swing");
         float rate = expected.getDestroyProgress(player, player.level(), target);
         if (!Float.isFinite(rate) || rate <= 0) return fail("unbreakable");
@@ -179,7 +212,10 @@ final class Gather implements Skill {
         swing(player);
         if (progress < 1) return Outcome.RUNNING;
         action(player, Action.STOP_DESTROY_BLOCK);
+        side = null;
         if (!player.level().getBlockState(target).isAir()) return fail("break rejected");
+        lastBroken = target;
+        interruptions = 0;
         outstanding++;
         transition(Stage.PICKUP);
         navigator = new Navigator();
@@ -200,13 +236,13 @@ final class Gather implements Skill {
             transition(Stage.SCAN);
             return Outcome.RUNNING;
         }
-        if (stageTicks > 120) return fail("drop not recovered");
+        if (stageTicks > 120) return recover(player, "drop not recovered");
         // A suspended trunk can hide its own drops. Continue up the same witnessed column,
         // within the requested quantity. Don't credit any outstanding logs until picked up.
         if (!targeted && stageTicks == 15 && outstanding < 4 && collected + outstanding < requested) {
             var above = target.above();
-            if (Sight.sees(player, above) && Protection.permits(player, above)
-                    && player.level().getBlockState(above) == expected && claims.acquire(player, above, this)) {
+            if (!skipped.contains(above) && Sight.sees(player, above) && Protection.permits(player, above)
+                    && player.level().getBlockState(above) == expected && claims.tree(player, above, this)) {
                 navigator.stop(player);
                 target = above;
                 transition(Stage.APPROACH);
@@ -218,7 +254,7 @@ final class Gather implements Skill {
                         && !Protection.blocked(player.level(), item.blockPosition()));
         if (items.isEmpty()) {
             // Walk to the last observed break even when the dropped item is occluded.
-            var base = Vec3.atBottomCenterOf(target).with(Direction.Axis.Y, player.getY());
+            var base = Vec3.atBottomCenterOf(target).with(Direction.Axis.Y, Math.min(player.getY(), target.getY()));
             if (stageTicks > 10 && player.position().distanceTo(base) > 1.1) {
                 navigator.tick(player, base, 1.02);
             } else navigator.stop(player);
@@ -229,9 +265,20 @@ final class Gather implements Skill {
         var result = navigator.tick(player, nearest.position(), stageTicks > 24 ? 0.6 : 1.0);
         if (result != Navigator.Result.ARRIVED && result != Navigator.Result.WALKING) {
             navigator.stop(player);
-            if (stageTicks > 30) return fail("unreachable drop " + result);
+            if (stageTicks > 40) return recover(player, "unreachable drop " + result);
         }
         return Outcome.RUNNING;
+    }
+
+    private Outcome recover(EntityPlayerMPFake player, String message) {
+        if (targeted || ++missedDrops > 3) return fail(message);
+        // Record only matching pickups. Unrecovered drops never satisfy the order.
+        int recovered = Math.clamp(player.getInventory().countItem(drop) - before, 0, outstanding);
+        collected += recovered;
+        outstanding = 0;
+        Olympus.LOG.info("event=harvest_retry agent={} reason={} recovered={}",
+                player.getGameProfile().name(), message, recovered);
+        return retry(player, message);
     }
 
     private void transition(Stage next) {
@@ -240,7 +287,15 @@ final class Gather implements Skill {
     }
 
     private Outcome retry(EntityPlayerMPFake player, String cause) {
-        if (outstanding > 0 || targeted || ++attempts > 3) return fail(cause);
+        if (targeted || ++attempts > 12) return fail(cause);
+        if (outstanding > 0) {
+            // The new, higher target is obstructed. Only the confirmed lower breaks can earn credit.
+            skipped.add(target);
+            target = lastBroken;
+            navigator.stop(player);
+            transition(Stage.PICKUP);
+            return Outcome.RUNNING;
+        }
         stop(player);
         skipped.add(target);
         expected = null;

@@ -22,6 +22,7 @@ final class Tasks {
     }
 
     private final Claims claims = new Claims();
+    private final StorageLedger storage = new StorageLedger();
     private final Map<Agent, Job> jobs = new HashMap<>();
     private final Map<Agent, String> last = new HashMap<>();
 
@@ -82,10 +83,20 @@ final class Tasks {
     }
 
     Skill transfer(String item, int count, boolean deposit, BlockPos chest) {
-        return new AtBlock(claims, chest, new Transfer(item, count, deposit, chest));
+        return new AtBlock(claims, chest, new Transfer(item, count, deposit, chest, storage));
     }
 
-    Skill place(String name, BlockPos pos) {
+    StorageLedger storage() { return storage; }
+
+    Handoff share(String item, int count, BlockPos chest) {
+        return new Handoff(claims, storage, item, count, chest);
+    }
+
+    Skill checkEntrance(BlockPos pos) {
+        return new DoorCheck(claims, pos);
+    }
+
+    Place place(String name, BlockPos pos) {
         return new Place(claims, name, pos);
     }
 

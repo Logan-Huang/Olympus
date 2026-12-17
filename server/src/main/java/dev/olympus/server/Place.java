@@ -20,6 +20,20 @@ final class Place implements Skill {
     private final String item;
     private String detail;
     private int jumpTicks;
+    private BlockPos alternative;
+    private Walk walk;
+    private boolean moved;
+
+    /** Only project work may supply a surveyed adjacent vantage. Never retry after clicking. */
+    Place approachFrom(BlockPos pos) {
+        if (pos.getY() != target.getY() || pos.distManhattan(target) != 1) {
+            throw new IllegalArgumentException("Expected adjacent work space");
+        }
+        alternative = pos;
+        return this;
+    }
+
+    boolean moved() { return moved; }
 
     Place(Claims claims, String item, BlockPos target) {
         if (!item.matches("[a-z_]{1,48}")) throw new IllegalArgumentException("Invalid block name");
@@ -52,23 +66,68 @@ final class Place implements Skill {
 
     static BlockHitResult support(EntityPlayerMPFake player, BlockPos target, boolean floorOnly) {
         if (!Protection.permits(player, target) || !player.isWithinBlockInteractionRange(target, 0)) return null;
+        // A tuft can occupy just one quadrant. Aim at its visible outline or the exposed ground beneath it.
+        // A hit on the ground is also valid when a replaceable plant occupies the cell above.
+        var center = Vec3.atBottomCenterOf(target).add(0, 0.02, 0);
+        var tuft = Sight.aim(player, target, center);
+        if (tuft != null && plant(player, target)) return tuft;
         for (var offset : Direction.values()) {
             if (floorOnly && offset != Direction.DOWN) continue;
             var support = target.relative(offset);
             var point = Vec3.atCenterOf(target).add(offset.getUnitVec3().scale(0.501));
-            var hit = Sight.aim(player, support, point);
-            if (hit == null || hit.getDirection() != offset.getOpposite()) continue;
+            var hit = face(player, support, point, offset);
+            if (hit == null) continue;
             var state = player.level().getBlockState(support);
             if (state.canBeReplaced() || !state.isFaceSturdy(player.level(), support, hit.getDirection())) continue;
             // The ray touched the visible face bordering the exact placement cell.
-            if (!player.level().getBlockState(target).isAir()) return null;
-            return hit;
+            if (player.level().getBlockState(target).isAir() || plant(player, target)) return hit;
+            return null;
+        }
+        if (target.getY() == player.getBlockY()) {
+            for (int dx : new int[]{-1, 1}) {
+                for (int dz : new int[]{-1, 1}) {
+                    tuft = Sight.aim(player, target, center.add(0.25 * dx, 0, 0.25 * dz));
+                    if (tuft != null && plant(player, target)) return tuft;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean plant(EntityPlayerMPFake player, BlockPos pos) {
+        if (!Protection.permits(player, pos.below())) return false;
+        var state = player.level().getBlockState(pos);
+        if (!state.canBeReplaced()) return false;
+        if (state.is(Blocks.SHORT_GRASS) || state.is(Blocks.LEAF_LITTER)) return true;
+        // Both halves will change if a double plant is replaced.
+        return state.is(Blocks.TALL_GRASS) && state.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
+                == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER
+                && Protection.permits(player, pos.above());
+    }
+
+    /** A neighboring door can occlude the center without obscuring the rest of a solid face. */
+    private static BlockHitResult face(EntityPlayerMPFake player, BlockPos support, Vec3 center, Direction toward) {
+        var visible = toward.getOpposite();
+        var hit = Sight.aim(player, support, center);
+        if (hit != null && hit.getDirection() == visible) return hit;
+        for (var side : Direction.values()) {
+            if (side.getAxis() == toward.getAxis()) continue;
+            hit = Sight.aim(player, support, center.add(side.getUnitVec3().scale(0.32)));
+            if (hit != null && hit.getDirection() == visible) return hit;
         }
         return null;
     }
 
     @Override
     public Outcome tick(EntityPlayerMPFake player) {
+        if (walk != null) {
+            var result = walk.tick(player);
+            if (result == Outcome.RUNNING) return result;
+            walk.stop(player);
+            walk = null;
+            if (result == Outcome.FAILED) return fail("cannot reach adjacent work space");
+            return Outcome.RUNNING;
+        }
         if ((!player.onGround() && jumpTicks == 0) || player.isUsingItem() || player.isPassenger() || player.isSleeping()
                 || player.containerMenu != player.inventoryMenu || player.isOnFire()) return fail("unsafe or busy");
         int slot = slot(player);
@@ -86,6 +145,14 @@ final class Place implements Skill {
             if (!new NavigationTerrain(player).at(here).jumpClear()) return fail("no headroom for jump");
             jumpTicks = 1;
             Survival.inputs(player).start(ActionType.JUMP, Action.once());
+            return Outcome.RUNNING;
+        }
+        if (hit == null && alternative != null && !moved && player.getBlockY() == target.getY()
+                && Protection.permits(player, target) && Protection.permits(player, alternative)
+                && player.isWithinBlockInteractionRange(target, 0) && !player.blockPosition().equals(alternative)) {
+            moved = true;
+            walk = new Walk(alternative, 0.25);
+            detail = "moving closer to place " + item;
             return Outcome.RUNNING;
         }
         if (hit == null) return fail("no accessible support");
@@ -117,6 +184,7 @@ final class Place implements Skill {
 
     @Override public String detail() { return detail; }
     @Override public void stop(EntityPlayerMPFake player) {
+        if (walk != null) walk.stop(player);
         claims.release(this);
         if (jumpTicks > 0) Survival.inputs(player).start(ActionType.JUMP, null);
     }

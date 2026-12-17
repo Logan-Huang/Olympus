@@ -2,18 +2,22 @@ package dev.olympus.smoke;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.animal.cow.Cow;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
 import java.util.function.Consumer;
 
 import static dev.olympus.smoke.ServerScenario.check;
 
-/** Only terrain is supplied. Every item must come from an ordinary survival action. */
+/** The fixture supplies terrain and a crossing animal. All items come from survival actions. */
 final class SurvivalProbe {
-    private enum Stage { START, PROTECTED, HIDDEN, CANCEL, LOGS, PLANKS, TABLE, STICKS, PLACE, PICK, STONE, SMELT, LIGHT, VERIFY, DEPOSIT, WITHDRAW, JUMP }
+    private enum Stage { START, PROTECTED, HIDDEN, CANCEL, LOGS, PLANKS, TABLE, STICKS, PLACE, PICK, OCCUPIED, STONE, SMELT, LIGHT, VERIFY, DEPOSIT, WITHDRAW, JUMP }
     private final boolean linked = System.getenv("OLYMPUS_BRIDGE_PORT") != null;
     private Stage step = Stage.START;
     private int elapsed;
@@ -28,6 +32,8 @@ final class SurvivalProbe {
     private BlockPos torch;
     private BlockPos chest;
     private int pickupTick;
+    private Cow crossing;
+    private int crossingTick;
 
     boolean tick(ServerPlayer player, Consumer<String> command) {
         var level = player.level();
@@ -78,7 +84,22 @@ final class SurvivalProbe {
                 step = Stage.LOGS;
             }
             case LOGS -> {
+                if (crossingTick == 0 && player.isSwinging()) {
+                    crossing = EntityTypes.COW.create(level, EntitySpawnReason.EVENT);
+                    check(crossing != null, "No cow for the obstruction test");
+                    crossing.setNoAi(true);
+                    crossing.snapTo(player.position().lerp(Vec3.atBottomCenterOf(tree), 0.5), 0, 0);
+                    check(level.addFreshEntity(crossing), "Cow not loaded");
+                    crossingTick = ticks;
+                }
+                if (crossing != null && ticks - crossingTick >= 11) {
+                    check(level.getBlockState(tree).is(Blocks.OAK_LOG) && !player.isSwinging(),
+                            "Continued mining through the cow");
+                    crossing.discard();
+                    crossing = null;
+                }
                 if (inv.countItem(Items.OAK_LOG) != 4) return false;
+                check(crossingTick != 0 && crossing == null, "Missed the mining obstruction");
                 // Let the gathering skill confirm the last pickup on the next tick.
                 if (pickupTick == 0) pickupTick = ticks;
                 if (ticks - pickupTick < 2) return false;
@@ -117,6 +138,24 @@ final class SurvivalProbe {
                 check(inv.countItem(Items.OAK_PLANKS) == 3 && inv.countItem(Items.STICK) == 2, "Pickaxe cost");
                 stone = player.blockPosition().north(3);
                 level.setBlockAndUpdate(stone, Blocks.STONE.defaultBlockState());
+                command.accept("mine Hermes " + xyz(stone));
+                step = Stage.OCCUPIED;
+            }
+            case OCCUPIED -> {
+                if (crossing == null) {
+                    if (!player.isSwinging()) return false;
+                    crossing = EntityTypes.COW.create(level, EntitySpawnReason.EVENT);
+                    check(crossing != null, "No cow for the occupied stone test");
+                    crossing.setNoAi(true);
+                    crossing.snapTo(Vec3.atBottomCenterOf(stone.above()), 0, 0);
+                    check(level.addFreshEntity(crossing), "Cow not loaded on stone");
+                    crossingTick = ticks;
+                }
+                if (ticks - crossingTick < 35) return false;
+                check(level.getBlockState(stone).is(Blocks.STONE) && inv.countItem(Items.COBBLESTONE) == 0
+                        && !player.isSwinging(), "Mined an occupied block");
+                crossing.discard();
+                crossing = null;
                 command.accept("mine Hermes " + xyz(stone));
                 step = Stage.STONE;
             }

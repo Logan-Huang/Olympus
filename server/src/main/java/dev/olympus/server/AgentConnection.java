@@ -26,7 +26,7 @@ public final class AgentConnection extends FakeClientConnection {
         if (packet instanceof ClientboundPlayerPositionPacket position) positionId = position.id();
     }
 
-    // Confirm only the server's own login or respawn position, as a loading client would.
+    // Only acknowledge pending server-issued positions, including login, respawn and leaving a bed.
     void acknowledgePosition(ServerPlayer player) {
         if (positionId == null) return;
         // In-process joins can finish before the listener's first tick has recorded its baseline.

@@ -9,20 +9,27 @@ final class AtBlock implements Skill {
     private final Claims claims;
     private final BlockPos pos;
     private final Skill interaction;
+    private final Skill holder;
     private final Navigator route = new Navigator();
     private boolean using;
     private int walking;
     private String reason;
 
     AtBlock(Claims claims, BlockPos pos, Skill interaction) {
+        this(claims, pos, interaction, null);
+    }
+
+    /** A paired task retains its own claim across both interactions. */
+    AtBlock(Claims claims, BlockPos pos, Skill interaction, Skill holder) {
         this.claims = claims;
-        this.pos = pos;
+        this.pos = pos.immutable();
         this.interaction = interaction;
+        this.holder = holder == null ? this : holder;
     }
 
     @Override
     public Outcome tick(EntityPlayerMPFake player) {
-        if (!Protection.permits(player, pos) || !claims.acquire(player, pos, this)) return fail("unavailable station");
+        if (!Protection.permits(player, pos) || !claims.acquire(player, pos, holder)) return fail("unavailable station");
         if (!using) {
             if (++walking > 360 || !Sight.sees(player, pos)) return fail("lost station");
             if (player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) > 4.3) {
@@ -46,7 +53,7 @@ final class AtBlock implements Skill {
 
     @Override
     public void stop(EntityPlayerMPFake player) {
-        claims.release(this);
+        if (holder == this) claims.release(this);
         route.stop(player);
         if (using) interaction.stop(player);
     }

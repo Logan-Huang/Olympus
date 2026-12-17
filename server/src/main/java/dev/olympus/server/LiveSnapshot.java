@@ -49,13 +49,15 @@ final class LiveSnapshot implements AutoCloseable {
                  long day, int time, double tps, double mspt, long heapMiB, long maxHeapMiB, String controller,
                  List<String> humans, List<Member> agents, List<LiveTerrain.Cell> terrain,
                  List<ProtectedArea> protectedAreas, List<Event> events, Project project,
-                 String profile, String effectiveProfile, int activeTasks, int loadedChunks, double pathMillis) {
+                 String profile, String effectiveProfile, int activeTasks, int loadedChunks, double pathMillis, String worldId,
+                 List<StorageLedger.Chest> storage) {
         Frame {
             humans = List.copyOf(humans);
             agents = List.copyOf(agents);
             terrain = List.copyOf(terrain);
             protectedAreas = List.copyOf(protectedAreas);
             events = List.copyOf(events);
+            storage = List.copyOf(storage);
         }
     }
 
@@ -73,6 +75,8 @@ final class LiveSnapshot implements AutoCloseable {
     private long lastSample;
     private boolean closed;
     private boolean reported;
+    private String worldId;
+    private List<StorageLedger.Chest> storage = List.of();
 
     LiveSnapshot(MinecraftServer server, Roster roster, Initiative initiative, Performance performance) {
         this.performance = performance;
@@ -94,7 +98,7 @@ final class LiveSnapshot implements AutoCloseable {
         history.addLast(new Event(System.currentTimeMillis(), agent == null ? "Olympus" : agent.alias(), detail, status));
     }
 
-    void tick(boolean stopped, int activeTasks, ControllerLink controller, Function<Agent, EntityPlayerMPFake> online,
+    void tick(boolean stopped, int activeTasks, StorageLedger ledger, ControllerLink controller, Function<Agent, EntityPlayerMPFake> online,
               Function<Agent, String> state, Predicate<Agent> combat, Supplier<Project> project) {
         if (closed) return;
         try {
@@ -125,6 +129,8 @@ final class LiveSnapshot implements AutoCloseable {
             var humans = server.getPlayerList().getPlayers().stream()
                     .filter(player -> !(player instanceof EntityPlayerMPFake))
                     .map(player -> player.getGameProfile().name()).toList();
+            storage = ledger.snapshot();
+            worldId = controller == null ? null : controller.world().toString();
             String link = controller == null ? "off" : controller.ready() ? "ready" : "connecting";
             writer.publish(frame(true, stopped, tps, link, humans, members, project.get(), activeTasks));
             reported = false;
@@ -172,7 +178,7 @@ final class LiveSnapshot implements AutoCloseable {
                 tps, server.getAverageTickTimeNanos() / 1e6,
                 (runtime.totalMemory() - runtime.freeMemory()) / 1_048_576, runtime.maxMemory() / 1_048_576,
                 controller, humans, members, terrain.cells(), Protection.areas(), List.copyOf(history), project,
-                performance.profile(), performance.active().name(), activeTasks, chunks, performance.consumePathMillis());
+                performance.profile(), performance.active().name(), activeTasks, chunks, performance.consumePathMillis(), worldId, storage);
     }
 
     @Override public void close() {

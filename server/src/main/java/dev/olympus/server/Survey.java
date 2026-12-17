@@ -61,6 +61,7 @@ final class Survey {
 
     List<BlockPos> trees(EntityPlayerMPFake player) {
         return logs.stream().filter(pos -> Protection.permits(player, pos) && Sight.sees(player, pos))
+                .filter(pos -> !logs.contains(pos.below()) || !Sight.sees(player, pos.below()))
                 .filter(pos -> leaves.stream().anyMatch(leaf -> leaf.getY() >= pos.getY()
                         && leaf.getY() <= pos.getY() + 8 && Math.abs(leaf.getX() - pos.getX()) <= 2
                         && Math.abs(leaf.getZ() - pos.getZ()) <= 2))

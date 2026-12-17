@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -22,19 +23,32 @@ import java.util.Map;
 /** A one-tick view. Sample only exposed surfaces reached by an unobstructed ray from the eyes. */
 final class NavigationTerrain {
     private static final double[] LEVELS = {0, 1, 0.5, -0.5, -1};
+    private static final double[] DESCENDING = {0, 1, 0.5, -0.5, -1, -2, -3};
     private final EntityPlayerMPFake player;
     private final ServerLevel level;
     private final Vec3 eye;
+    private final boolean descending;
     private final Map<Cell, Surface> observations = new HashMap<>();
 
     NavigationTerrain(EntityPlayerMPFake player) {
+        this(player, false);
+    }
+
+    NavigationTerrain(EntityPlayerMPFake player, boolean descending) {
         this.player = player;
         this.level = player.level();
         this.eye = player.getEyePosition();
+        this.descending = descending;
     }
 
     Surface at(Cell cell) {
         return observations.computeIfAbsent(cell, this::observe);
+    }
+
+    boolean leaves(Cell cell) {
+        var floor = at(cell);
+        return floor.usable() && level.getBlockState(BlockPos.containing(cell.x(), floor.y() - 0.01, cell.z()))
+                .is(BlockTags.LEAVES);
     }
 
     // Guard the entire ray, including intervening chunks on a diagonal.
@@ -54,8 +68,11 @@ final class NavigationTerrain {
         }
         double x = cell.x() + 0.5;
         double z = cell.z() + 0.5;
-        for (double offset : LEVELS) {
-            var hit = cast(x, player.getY() + offset - 0.005, z);
+        for (double offset : descending ? DESCENDING : LEVELS) {
+            // The near lip can hide the center of a lower landing. Look at its far edge first.
+            double px = offset <= -2 ? x + Math.signum(cell.x() - player.getBlockX()) * 0.48 : x;
+            double pz = offset <= -2 ? z + Math.signum(cell.z() - player.getBlockZ()) * 0.48 : z;
+            var hit = cast(px, player.getY() + offset - 0.005, pz);
             if (hit.getType() != HitResult.Type.BLOCK) continue;
             var support = hit.getBlockPos();
             if (support.getX() != cell.x() || support.getZ() != cell.z()) continue;
@@ -66,14 +83,18 @@ final class NavigationTerrain {
                 return Surface.UNKNOWN;
             }
             double y = hit.getLocation().y;
-            if (!clear(x, y + 0.2, z) || !clear(x, y + 1.1, z) || !clear(x, y + 1.85, z)) {
+            if (!clear(px, y + 0.2, pz) || !clear(px, y + 1.1, pz) || !clear(px, y + 1.85, pz)) {
                 return Surface.UNKNOWN;
             }
             var space = new AABB(x - 0.33, y, z - 0.33, x + 0.33, y + 1.8, z + 0.33);
             if ((cell.x() != player.getBlockX() || cell.z() != player.getBlockZ())
                     && !level.getEntities(player, space, e -> e.isPushable() && e.isAlive()
                     && !e.isInvisibleTo(player) && player.hasLineOfSight(e)).isEmpty()) return Surface.UNKNOWN;
-            return new Surface(y, clear(x, y + 2.1, z) && clear(x, y + 3.1, z));
+            boolean headroom = clear(px, y + 2.1, pz) && clear(px, y + 3.1, pz);
+            boolean drop = offset <= -2 && headroom && block.isCollisionShapeFullBlock(level, support)
+                    && player.getY() - y <= player.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
+                    && clear(px, y + 3.85, pz) && (offset > -3 || clear(px, y + 4.85, pz));
+            return new Surface(y, headroom, drop);
         }
         return Surface.UNKNOWN;
     }
@@ -83,7 +104,7 @@ final class NavigationTerrain {
         if (Protection.blocked(level, pos)) return false;
         if (cast(x, y, z).getType() != HitResult.Type.MISS) return false;
         var state = level.getBlockState(pos);
-        return state.isAir() || state.is(Blocks.SHORT_GRASS) || state.is(Blocks.TALL_GRASS)
+        return state.isAir() || state.is(Blocks.SHORT_GRASS) || state.is(Blocks.TALL_GRASS) || state.is(Blocks.LEAF_LITTER)
                 || (state.is(BlockTags.SLABS) && pos.getY() + 0.5 <= y);
     }
 

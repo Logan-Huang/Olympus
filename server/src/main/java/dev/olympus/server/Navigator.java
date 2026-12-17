@@ -66,7 +66,7 @@ final class Navigator {
         }
 
         if (!player.onGround()) return airborne(player);
-        var terrain = new NavigationTerrain(player);
+        var terrain = new NavigationTerrain(player, delta.y < -1);
         var here = new Cell(player.getBlockX(), player.getBlockZ());
         Step next = path.peekFirst();
         if (next != null && next.cell().distance(player.getX(), player.getZ()) < 0.24
@@ -78,6 +78,9 @@ final class Navigator {
             if (corridor == Corridor.DANGER) return Result.UNSAFE;
             if (corridor == Corridor.CLEAR && delta.horizontalDistance() > 0.15 && retried == 0) {
                 steer(player, delta, true);
+                return Result.WALKING;
+            }
+            if (corridor == Corridor.BLOCKED && stalled >= 3 && align(player, terrain, here)) {
                 return Result.WALKING;
             }
             var start = terrain.at(here);
@@ -107,7 +110,8 @@ final class Navigator {
         var corridor = corridor(player, terrain, delta, Math.min(distance, 0.85), step);
         if (corridor == Corridor.DANGER) return Result.UNSAFE;
         if (!destination.usable() || Math.abs(destination.y() - step.y()) > 0.01
-                || Math.abs(rise) > 1.01 || distance > 1.9 || corridor == Corridor.BLOCKED) {
+                || rise > 1.01 || rise < (destination.dropClear() ? -3.01 : -1.01)
+                || distance > 1.9 || corridor == Corridor.BLOCKED) {
             clearPath(); // New obstacle, player displacement or stale surface. Replan next tick.
             return Result.WALKING;
         }
@@ -115,7 +119,7 @@ final class Navigator {
             if (!terrain.at(here).jumpClear()) return Result.UNSAFE;
             Survival.inputs(player).start(ActionType.JUMP, Action.once());
         }
-        // Slow before walking off a one-block step to limit horizontal momentum in the air.
+        // Slow before walking off a step to limit horizontal momentum in the air.
         steer(player, delta, rise >= -0.5 || player.getDeltaMovement().horizontalDistance() < 0.06);
         return Result.WALKING;
     }
@@ -125,8 +129,8 @@ final class Navigator {
         Step next = path.peekFirst();
         if (next == null) return Result.WALKING;
         Vec3 delta = towards(player, next);
-        if (Math.abs(delta.y) > 1.5 || delta.horizontalDistance() > 1.9) return Result.UNSAFE;
-        var landing = new NavigationTerrain(player).at(next.cell());
+        if (delta.y > 1.5 || delta.y < -3.01 || delta.horizontalDistance() > 1.9) return Result.UNSAFE;
+        var landing = new NavigationTerrain(player, delta.y < -1).at(next.cell());
         if (landing == Surface.DANGER) return Result.UNSAFE;
         if (!landing.usable() || Math.abs(landing.y() - next.y()) > 0.01) return Result.WALKING;
         double coast = player.getDeltaMovement().horizontalDistance() * 3;
@@ -136,6 +140,18 @@ final class Navigator {
 
     private static Vec3 towards(EntityPlayerMPFake player, Step step) {
         return new Vec3(step.cell().x() + 0.5, step.y(), step.cell().z() + 0.5).subtract(player.position());
+    }
+
+    /** An overhanging foot can keep an otherwise safe sweep blocked. Center on observed support. */
+    static boolean align(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here) {
+        double dx = here.x() + 0.5 - player.getX();
+        double dz = here.z() + 0.5 - player.getZ();
+        if (Math.max(Math.abs(dx), Math.abs(dz)) <= 0.19) return false;
+        var floor = terrain.at(here);
+        if (!floor.usable() || Math.abs(floor.y() - player.getY()) > 0.01) return false;
+        // Head inward within the current cell only, allowing existing momentum to settle first.
+        steer(player, new Vec3(dx, 0, dz), player.getDeltaMovement().horizontalDistance() < 0.06);
+        return true;
     }
 
     private static Corridor corridor(EntityPlayerMPFake player, NavigationTerrain terrain,

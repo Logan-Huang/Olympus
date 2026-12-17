@@ -16,23 +16,22 @@ final class BuildRow extends JobSteps {
     private final Consumer<Blueprint.Block> verify;
     private int position;
     private int approach;
-    private boolean backedOut;
+    private int vantage = -2;
+    private final BuildLayout layout;
     private boolean landing;
     private boolean tested;
     private Blueprint.Block pending;
 
-    BuildRow(Tasks tasks, BlockPos origin, int column, Blueprint blueprint, Consumer<Blueprint.Block> verify) {
+    BuildRow(Tasks tasks, BlockPos origin, int column, BuildLayout layout, Consumer<Blueprint.Block> verify) {
         this.tasks = tasks;
         this.column = column;
         this.origin = origin;
         this.verify = verify;
-        work = blueprint.blocks().stream().filter(block -> block.x() == column)
-                .sorted(Comparator.comparingInt((Blueprint.Block b) -> switch (b.role()) {
-                    case WALL, ROOF -> 0;
-                    case LIGHT -> 1;
-                    case DOOR -> 2;
-                }).thenComparing(Comparator.comparingInt(Blueprint.Block::z).reversed())
-                        .thenComparingInt(Blueprint.Block::y))
+        this.layout = layout;
+        work = layout.local().blocks().stream().filter(block -> block.x() == column)
+                .sorted(Comparator.comparingInt(Blueprint.Block::z).reversed()
+                        .thenComparingInt(b -> b.role() == Blueprint.Role.DOOR || b.role() == Blueprint.Role.LIGHT
+                                ? 3 : b.y()))
                 .toList();
     }
 
@@ -44,36 +43,38 @@ final class BuildRow extends JobSteps {
             return new Settle();
         }
         if (position == work.size()) {
-            if (column != 1 || tested) return null;
+            if (column != layout.center() || tested) return null;
             tested = true;
-            return new DoorCheck(origin.east());
+            return tasks.checkEntrance(SiteSurvey.at(origin, layout, column, 0, 0));
         }
         if (approach == 0) {
             approach++;
-            return new Walk(origin.offset(column, 0, -2), 0.4);
-        }
-        if (approach == 1) {
-            approach++;
-            return new Walk(origin.offset(column, 0, 0), 0.29);
+            return new Walk(SiteSurvey.at(origin, layout, column, 0, -2), 0.4);
         }
         var block = work.get(position);
-        if (!backedOut && block.z() < 3) {
-            backedOut = true;
-            return new Walk(origin.offset(column, 0, -1), 0.27);
+        int nextVantage = Math.max(-1, block.z() - 3);
+        if (vantage != nextVantage) {
+            vantage = nextVantage;
+            return new Walk(SiteSurvey.at(origin, layout, column, 0, vantage), 0.27);
         }
         String item = block.item();
-        if (block.role() == Blueprint.Role.ROOF || block.role() == Blueprint.Role.WALL) {
+        if (!layout.exact() && (block.role() == Blueprint.Role.ROOF || block.role() == Blueprint.Role.WALL)) {
             item = MenuActions.inventory(player).stream()
                     .filter(stack -> stack.count() > 0 && stack.id().endsWith("_planks") && !stack.id().contains(":"))
                     .map(CraftPlan.Stack::id).findFirst().orElse(null);
             if (item == null) return fail("missing planks");
         }
-        pending = new Blueprint.Block(block.x(), block.y(), block.z(), item, block.role());
-        return tasks.place(item, origin.offset(block.x(), block.y(), block.z()));
+        pending = layout.world(new Blueprint.Block(block.x(), block.y(), block.z(), item, block.role()));
+        var placement = tasks.place(item, origin.offset(pending.x(), pending.y(), pending.z()));
+        if (block.y() == 0 && block.z() > 0) {
+            placement.approachFrom(SiteSurvey.at(origin, layout, column, 0, block.z() - 1));
+        }
+        return placement;
     }
 
     @Override void completed(EntityPlayerMPFake player, Skill child) {
-        if (child instanceof Place) {
+        if (child instanceof Place placement) {
+            if (placement.moved()) vantage = -2;
             // Place has just confirmed the exact target state and a one-item inventory delta.
             verify.accept(pending);
             position++;

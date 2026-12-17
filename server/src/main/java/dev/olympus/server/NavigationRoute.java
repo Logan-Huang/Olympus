@@ -23,12 +23,20 @@ final class NavigationRoute {
         }
     }
 
-    record Surface(double y, boolean jumpClear) {
+    record Surface(double y, boolean jumpClear, boolean dropClear) {
+        Surface(double y, boolean jumpClear) { this(y, jumpClear, false); }
         static final Surface UNKNOWN = new Surface(Double.NaN, false);
         static final Surface DANGER = new Surface(Double.NEGATIVE_INFINITY, false);
 
         boolean usable() {
             return Double.isFinite(y);
+        }
+
+        boolean reachableFrom(Surface from, double goalY) {
+            if (!usable() || !from.usable()) return false;
+            double rise = y - from.y;
+            if (rise < -1) return rise >= -3 && dropClear && goalY <= y + 0.5;
+            return rise <= 1 && (rise <= 0.6 || from.jumpClear);
         }
     }
 
@@ -95,9 +103,8 @@ final class NavigationRoute {
         Cell start = origin.step.cell;
         if (Math.max(Math.abs(cell.x - start.x), Math.abs(cell.z - start.z)) > RANGE) return;
         Surface next = observed.computeIfAbsent(cell, sensor);
-        if (!next.usable()) return;
+        if (!next.reachableFrom(observed.get(from.step.cell), goalY)) return;
         double rise = next.y - from.step.y;
-        if (Math.abs(rise) > 1.0 || (rise > 0.6 && !observed.get(from.step.cell).jumpClear)) return;
         double cost = from.cost + 1 + Math.abs(rise);
         Node previous = cheapest.get(cell);
         if (previous != null && cost >= previous.cost) return;

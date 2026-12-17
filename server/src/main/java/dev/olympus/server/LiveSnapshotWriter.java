@@ -27,6 +27,10 @@ final class LiveSnapshotWriter<T> {
         pending.offer(frame);
     }
 
+    void discard() {
+        worker.interrupt();
+    }
+
     void finish(T offline) {
         enqueue(new Update<>(offline, true));
         try {

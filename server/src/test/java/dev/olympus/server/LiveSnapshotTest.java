@@ -58,6 +58,6 @@ final class LiveSnapshotTest {
     private static LiveSnapshot.Frame frame(int index, boolean online) {
         return new LiveSnapshot.Frame(1, index, online, !online, "test", "minecraft:overworld",
                 0, index, online ? 20 : 0, 5, 100, 512, "off",
-                List.of(), List.of(), List.of(), List.of(), List.of(), null, "auto", "balanced", 0, 0, 0);
+                List.of(), List.of(), List.of(), List.of(), List.of(), null, "auto", "balanced", 0, 0, 0, null, List.of());
     }
 }
