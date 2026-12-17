@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { appendSample, bytes, fresh, humanize, LaunchSchema, lifecycle, LocalModels, MaintenanceSchema, matchModel,
-  position, snapshot, worldTime } from '../src/data.ts';
+  position, snapshot, worldScope, worldTime } from '../src/data.ts';
 import { colorOf, fit, labels, zoomAt } from '../src/mapMath.ts';
 
 const offline = {
@@ -72,6 +72,26 @@ test('allows only known profile settings and bounded inventory', () => {
     { food: 21 }, { inventory: [{ slot: 3, count: -1, item: 'torch' }] }, { equipment: { feet: 'untrusted input' } }]) {
     assert.throws(() => snapshot({ ...offline, agents: [{ ...member, ...changes }] }));
   }
+});
+
+test('inventory slots, roster slots, and player IDs are unambiguous', () => {
+  const torch = { item: 'torch', count: 2, slot: 35 };
+  const read = (inventory: unknown) => snapshot({ ...offline, agents: [{ ...member, inventory }] });
+  assert.equal(read([torch]).agents[0]?.inventory?.[0]?.slot, 35);
+  assert.throws(() => read([{ ...torch, slot: 36 }]));
+  assert.throws(() => read([torch, { ...torch, item: 'stone' }]));
+  const other = { ...member, id: 'd8607d60-e8c9-3c92-b8cb-81f11076a976', slot: 'Athena', alias: 'Athena' };
+  assert.throws(() => snapshot({ ...offline, agents: [member, { ...other, id: member.id }] }));
+  assert.throws(() => snapshot({ ...offline, agents: [member, { ...other, slot: member.slot }] }));
+});
+
+test('snapshot history and map interactions follow world identity across refreshes', () => {
+  const frame = snapshot({ ...offline, worldId: '099f59aa-b213-3acf-a8b9-2b42de59e123' });
+  assert.equal(worldScope(frame), worldScope({ ...frame, timestamp: frame.timestamp + 1 }));
+  assert.notEqual(worldScope(frame), worldScope({ ...frame, worldId: member.id }));
+  assert.notEqual(worldScope(frame), worldScope({ ...frame, dimension: 'minecraft:the_end' }));
+  assert.notEqual(worldScope(frame), worldScope(snapshot(offline)));
+  assert.notEqual(worldScope(frame), worldScope(null));
 });
 
 test('declines malformed frames, duplicate profiles, pathological inputs and inverted protection boxes', () => {

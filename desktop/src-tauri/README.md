@@ -61,7 +61,9 @@ cargo test --locked
 cargo build --locked
 ```
 
-The twenty default native tests use disposable directories, an isolated Node stdin consumer and an actual temporary SQLite database. They cover typed inputs, startup and failure, duplicate ownership, background supervision, automatic backups, interrupted sessions, shutdown, bounded logs, stale memory, environment filtering, interprocess locks, links, rollback and digest failures. They do not start Minecraft or touch a player's world. Verify actual gameplay separately using the [server test plan](../../docs/TESTING.md).
+The 21 default native tests on macOS use disposable directories, an isolated Node stdin consumer and an actual temporary SQLite database. They cover typed inputs, startup and failure, duplicate ownership, background supervision, automatic backups, interrupted sessions, shutdown, bounded logs, stale memory, environment filtering, interprocess locks, links, rollback and digest failures. They do not start Minecraft or touch a player's world. Verify actual gameplay separately using the [server test plan](../../docs/TESTING.md).
+
+On December 17, 2026, concurrent process creation exposed a transient busy error when starting immediately after saving preferences. The host now unlocks explicitly before closing its descriptor. Fifteen consecutive parallel test runs passed after the change. A Unix regression test holds a duplicated descriptor across release and confirms that the next owner can immediately obtain the lock while excluding a third owner.
 
 
 ### Opt-in dedicated server integration

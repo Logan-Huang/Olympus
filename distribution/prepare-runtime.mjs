@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempDisposableSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { nativeLicenses } from './native-licenses.mjs'
 
 export const root = fileURLToPath(new URL('../', import.meta.url))
 export const desktop = join(root, 'desktop')
@@ -114,6 +115,20 @@ function server() {
   })
 }
 
+// Keep attribution for the components embedded in the Vite production bundle.
+function frontendLicenses() {
+  for (const [name, source] of Object.entries({
+    inter: '@fontsource-variable/inter/LICENSE',
+    'jetbrains-mono': '@fontsource-variable/jetbrains-mono/LICENSE',
+    'lucide-react': 'lucide-react/LICENSE',
+    react: 'react/LICENSE',
+    'react-dom': 'react-dom/LICENSE',
+    scheduler: 'scheduler/LICENSE',
+    'tauri-api-mit': '@tauri-apps/api/LICENSE-MIT',
+    'tauri-api-apache': '@tauri-apps/api/LICENSE-APACHE-2.0',
+  })) put(join(desktop, 'node_modules', source), 'licenses/' + name + '.txt')
+}
+
 function manifest() {
   const files = []
   walk(runtime, (file, path) => {
@@ -132,6 +147,8 @@ export function prepare() {
   nodeBinary(tmp.path)
   controller(tmp.path)
   server()
+  frontendLicenses()
+  nativeLicenses(join(desktop, 'src-tauri'), join(runtime, 'licenses'), verifiedDownload)
   manifest()
 }
 

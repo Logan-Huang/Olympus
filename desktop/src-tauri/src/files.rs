@@ -141,7 +141,17 @@ pub fn layout(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn lock_desktop(run: &Path) -> Result<File> {
+/// Release explicitly before closing. A concurrent process launch can temporarily
+/// inherit an open file description until exec, deferring a close-only flock release.
+pub struct DesktopLock(File);
+
+impl Drop for DesktopLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub fn lock_desktop(run: &Path) -> Result<DesktopLock> {
     if !directory(run) {
         return Err("Missing server directory");
     }
@@ -157,7 +167,7 @@ pub fn lock_desktop(run: &Path) -> Result<File> {
         .open(path)
         .map_err(|_| "Cannot acquire desktop lock")?;
     file.try_lock().map_err(|_| DESKTOP_BUSY)?;
-    Ok(file)
+    Ok(DesktopLock(file))
 }
 
 /// Minecraft uses Java NIO and SQLite uses POSIX byte-range locks, not flock on Unix.
@@ -229,4 +239,24 @@ pub fn reserve_world(run: &Path) -> Result<File> {
     let path = run.join("world/session.lock");
     File::create_new(&path).map_err(|_| "Cannot reserve the stopped world")?;
     exclusive(&path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn releasing_desktop_management_is_immediate_even_with_a_duplicated_descriptor() {
+        let run = tempfile::TempDir::new().unwrap();
+        let guard = lock_desktop(run.path()).unwrap();
+        // A descriptor duplicated between fork and exec shares an open file description.
+        let inherited = guard.0.try_clone().unwrap();
+        assert!(lock_desktop(run.path()).is_err());
+        drop(guard);
+        let next = lock_desktop(run.path()).unwrap();
+        drop(inherited);
+        assert!(lock_desktop(run.path()).is_err());
+        drop(next);
+        assert!(lock_desktop(run.path()).is_ok());
+    }
 }

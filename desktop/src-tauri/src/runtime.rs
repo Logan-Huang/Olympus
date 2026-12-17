@@ -5,7 +5,7 @@ use crate::{
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -233,7 +233,7 @@ fn watch(mut reader: impl Read + Send + 'static, output: Arc<Mutex<Output>>) {
 #[derive(Default)]
 struct Session {
     process: Option<Child>,
-    guard: Option<File>,
+    guard: Option<files::DesktopLock>,
     marker: Option<PathBuf>,
     backup_after_exit: Option<PathBuf>,
     checkpoint: Option<thread::JoinHandle<Result<Backup>>>,
@@ -1012,7 +1012,7 @@ mod tests {
         assert!(fresh_memory(root.path(), None, "other").is_none());
         assert!(fresh_memory(root.path(), Some(millis() + 1_000), "active").is_none());
         let old = std::time::SystemTime::now() - Duration::from_secs(11);
-        File::open(&path).unwrap().set_modified(old).unwrap();
+        fs::File::open(&path).unwrap().set_modified(old).unwrap();
         assert!(fresh_memory(root.path(), None, "active").is_none());
         fs::write(&path, format!("{}{{}}", " ".repeat(256 * 1024))).unwrap();
         assert!(fresh_memory(root.path(), None, "active").is_none());

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { appendSample, fresh, LaunchSchema, lifecycle, MaintenanceSchema, matchingMemory,
-  snapshot, type Profile, type Sample, type Snapshot } from './data';
+  snapshot, worldScope, type Profile, type Sample, type Snapshot } from './data';
 import { acceptEula, backupWorld, isNative, restoreWorld, saveLaunch, saveMaintenance, sendAction, startServer, status, stopServer,
   type Action, type Launch, type Maintenance, type ServerStatus } from './runtime';
 
@@ -35,12 +35,9 @@ export function useMonitor() {
       const time = Date.now();
       setHost(server);
       setNow(time);
-      let value: Snapshot | null = null;
-      if (server.live != null) {
-        value = snapshot(server.live);
-        if (value.timestamp === prev.current?.timestamp) value = prev.current;
-      }
-      if (prev.current?.world !== value?.world) setHistory([]);
+      let value = server.live == null ? null : snapshot(server.live);
+      if (worldScope(prev.current) !== worldScope(value)) setHistory([]);
+      else if (value?.timestamp === prev.current?.timestamp) value = prev.current;
       setCurrent(value);
       const live = value !== prev.current && fresh(value, time) ? value : null;
       prev.current = value;

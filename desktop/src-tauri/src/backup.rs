@@ -324,7 +324,11 @@ pub fn offline(root: &Path, restore: Option<&str>) -> Result<Backup> {
 }
 
 /// The host transfers its existing desktop lock directly to a post-shutdown backup.
-pub fn offline_locked(root: &Path, restore: Option<&str>, _desktop: File) -> Result<Backup> {
+pub fn offline_locked(
+    root: &Path,
+    restore: Option<&str>,
+    _desktop: files::DesktopLock,
+) -> Result<Backup> {
     files::layout(root)?;
     let run = root.join("server/run");
     let _session = files::reserve_world(&run)?;

@@ -7,7 +7,7 @@ import { Providers } from './Providers';
 import { Activity, ProfileDrawer, Roster, Timeline } from './Agents';
 import { Atlas } from './Atlas';
 import { Controls, type Request } from './Controls';
-import { dateTime, humanize, worldTime, type Profile } from './data';
+import { dateTime, humanize, worldScope, worldTime, type Profile } from './data';
 import { useMonitor, type Monitor, type Page } from './monitor';
 import { Projects } from './Projects';
 import { More, Mountain, ServerState } from './ui';
@@ -63,6 +63,7 @@ export function App() {
   const input = useRef<HTMLInputElement>(null);
   const open = () => input.current?.click();
   const d = m.data;
+  const mapKey = worldScope(d) + (m.file ? '/' + m.file.timestamp : '/live');
   const canResume = m.canSend && d?.stopped;
   const agent: Profile | undefined = m.agents.find(a => a.alias === who);
   const join = d?.agents.filter(a => a.online).length ?? 0;
@@ -117,6 +118,8 @@ export function App() {
           </div>
         </header>
         {m.fault && !m.file && <div role="alert" className="alert"><AlertCircle size={15}/>{m.fault}</div>}
+        {page === 'Overview' && !m.file && m.host?.prerequisiteError &&
+          <div role="alert" className="alert"><AlertCircle size={15}/>{m.host.prerequisiteError}</div>}
         {d && !m.file && !m.active && <div className="alert"><Clock3 size={16}/>Last known state from {dateTime(d.timestamp)}. Waiting for a fresh update.</div>}
         {m.canSend && d?.stopped && <div className="alert"><OctagonX size={15}/>Agents are stopped. Existing players remain in survival.</div>}
         {page === 'Overview' && <>
@@ -125,7 +128,7 @@ export function App() {
             <div className="split overview">
               <section className="panel map-panel">
                 <div className="panel-title"><h2>World map</h2><More onClick={() => go('World')}>Explore</More></div>
-                <Atlas data={d} inspect={inspect} />
+                <Atlas key={mapKey} data={d} inspect={inspect} />
               </section>
               <section className="panel timeline">
                 <div className="panel-title"><h2>Recent activity</h2>
@@ -145,7 +148,7 @@ export function App() {
         {page === 'Agents' && <Roster monitor={m} inspect={inspect} all />}
         {page === 'World' && <section className="panel">
           <div className="panel-title"><h2>{d ? humanize(d.dimension) : 'World map'}</h2><small>{d?.terrain.length.toLocaleString() ?? '—'} observed columns</small></div>
-          <Atlas full data={d} inspect={inspect} />
+          <Atlas key={mapKey} full data={d} inspect={inspect} />
         </section>}
         {page === 'Projects' && <Projects monitor={m} inspect={inspect} ask={ask} />}
         {page === 'AI providers' && <Providers monitor={m} />}

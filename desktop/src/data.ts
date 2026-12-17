@@ -1,13 +1,14 @@
 import { z } from 'zod';
 
 const text = z.string().max(512).refine(value => !/[\p{Cc}\p{Cf}]/u.test(value));
-const key = z.string().regex(/^(?:[a-z0-9._-]+:)?[a-z0-9_./-]{1,96}$/);
+const key = z.string().regex(/^(?:[a-z0-9._-]{1,64}:)?[a-z0-9_./-]{1,96}$/);
 const alias = z.string().regex(/^[a-zA-Z0-9_]{1,13}$/);
 const coordinate = z.number().min(-30_000_000).max(30_000_000);
 const point = { x: coordinate, y: coordinate, z: coordinate };
 const optionalPoint = { x: coordinate.optional(), y: coordinate.optional(), z: coordinate.optional() };
 const epoch = z.int().min(0).max(8_640_000_000_000_000);
-const inventory = z.object({ item: key, count: z.int().min(1).max(9999), slot: z.int().min(0).max(255) });
+const stack = z.object({ item: key, count: z.int().min(1).max(9999), slot: z.int().min(0).max(35) });
+const inventory = z.array(stack).max(36).refine(items => new Set(items.map(item => item.slot)).size === items.length);
 export const ModeSchema = z.enum(['manual', 'assisted', 'autonomous', 'civilization']);
 export const PrioritySchema = z.enum(['balanced', 'wood', 'stone', 'tools']);
 export const InferenceProfile = z.enum(['eco', 'balanced', 'maximum']);
@@ -39,7 +40,7 @@ const agent = z.object({
   mode: ModeSchema.optional(),
   priority: PrioritySchema.optional(),
   home: z.object({ dimension: key, ...point }).optional(),
-  inventory: z.array(inventory).max(64).optional(), equipment: z.record(key, key).optional(),
+  inventory: inventory.optional(), equipment: z.record(key, key).optional(),
 });
 const event = z.object({ timestamp: epoch, agent: text, detail: text, status: text });
 const project = z.object({
@@ -70,7 +71,8 @@ export const SnapshotSchema = z.object({
   storage: storage.optional(),
   humans: z.array(text).max(256), agents: z.array(agent).max(10), terrain: z.array(cell).max(8192),
   protectedAreas: z.array(area).max(256), events: z.array(event).max(60), project: project.nullish(),
-}).refine(s => new Set(s.agents.map(a => a.alias.toLowerCase())).size === s.agents.length);
+}).refine(s => (['alias', 'slot', 'id'] as const).every(field =>
+  new Set(s.agents.map(a => a[field].toLowerCase())).size === s.agents.length));
 export type Snapshot = z.infer<typeof SnapshotSchema>;
 export type Agent = z.infer<typeof agent>;
 export type Profile = Pick<Agent, 'slot' | 'alias'> & Partial<Agent>;
@@ -130,6 +132,11 @@ export function snapshot(input: unknown): Snapshot {
 
 export function fresh(s: Snapshot | null, now: number) {
   return !!s && s.online && now - s.timestamp <= 12_000 && s.timestamp - now < 5_000;
+}
+
+/** Same-named worlds can have independent histories, map views and project approvals. */
+export function worldScope(s: Snapshot | null) {
+  return s ? JSON.stringify([s.worldId, s.world, s.dimension]) : '';
 }
 
 export function worldTime(ticks: number) {

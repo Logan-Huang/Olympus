@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
 import type { Control, Monitor } from './monitor';
 import { activeProject, BlueprintFile, dateTime, humanize, ModeSchema, previewSignature, PrioritySchema,
-  ShelterSchema, Woods } from './data';
+  ShelterSchema, Woods, worldScope } from './data';
 import { Modal } from './ui';
 
 export type Request = Exclude<Control, { type: 'profile' }> | { type: 'assignment'; agent: string };
@@ -20,6 +20,7 @@ export function Controls({ monitor: m, request, close }: { monitor: Monitor; req
   const [error, fail] = useState('');
   const [task, choose] = useState('gather');
   const [consent, confirm] = useState(false);
+  const [world] = useState(() => worldScope(m.data));
   const [approved] = useState(() => request.type === 'build' ? previewSignature(m.data?.project) : null);
   const agent = 'agent' in request ? request.agent : '';
   const targets = [...(m.data?.humans ?? []), ...(m.data?.agents.filter(a => a.online && a.alias !== agent).map(a => 'AI.' + a.alias) ?? [])];
@@ -54,6 +55,10 @@ export function Controls({ monitor: m, request, close }: { monitor: Monitor; req
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     fail('');
+    if (worldScope(m.data) !== world && !['stopAll', 'stopServer'].includes(request.type)) {
+      fail('The active world changed. Close this window and review the current server before continuing.');
+      return;
+    }
     const form = new FormData(event.currentTarget);
     const field = (key: string) => String(form.get(key) ?? '');
     let action: Control;

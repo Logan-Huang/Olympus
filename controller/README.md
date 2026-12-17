@@ -33,6 +33,9 @@ Optional development environment variables are local to the process. The [provid
 | `OLYMPUS_PROFILE` | `eco`, `balanced` (default) or `maximum`. Changes controller resources only. |
 | `OLYMPUS_PROVIDERS_FILE` | Path to a private JSON routing file. Mutually exclusive with `OLYMPUS_MODEL`. |
 | `OLYMPUS_PAID_SERVICES` | Explicit additional per-launch permission for the comma-separated developer API services in the file. Empty by default. |
+| `OLYMPUS_INSTANCE_DIR` | Absolute, trusted data root for a deliberate development launch. Uses its own `server/run` and `controller/run`. Requires separate EULA acceptance. Ignored by smoke tests. |
+
+The launcher supplies Gradle with an allowlist of operating system, locale, temporary directory, Java home and Gradle user home settings plus the instance path and performance controls. It adds a fresh bridge credential and validated owner and situation IDs. Provider secrets, inherited bridge variables, API routing configuration, proxy settings and JVM startup option variables are excluded. Keep local OS paths and Gradle initialization scripts trusted.
 
 ## Library contract
 
@@ -65,4 +68,6 @@ The launcher injects `OLYMPUS_BRIDGE_PORT` and a fresh 32-byte hexadecimal `OLYM
 
 A new valid session replaces the old one. The server sends `ping`, `request`, `cancel` and `outcome`. The controller returns `pong`, `proposal` or a short `error` code. There are at most 32 pending requests per connection. Cancellation and disconnect abort pending listeners. A malformed frame closes the session unless an invalid request can be identified safely. No arbitrary evaluator or remote management endpoint is exposed.
 
-`npm run check` type-checks. `npm test` builds and runs Node tests against disposable databases, loopback sockets, an HTTP fixture and simulated API responses without reading real credentials. On 2026-12-17, a clean install on Apple Silicon with Node 24.15.0 and npm 11.12.1 passed 26 tests. These tests do not establish live model behavior, OS keyring access, Windows compatibility or survival outcomes. See [server testing](../docs/TESTING.md) for gameplay evidence.
+`npm run check` type-checks. `npm test` builds and runs Node tests against disposable databases, loopback sockets, an HTTP fixture and simulated API responses without reading real credentials. On 2026-12-17, Apple Silicon with Node 24.15.0 and npm 11.12.1 passed 31 tests. These tests do not establish live model behavior, OS keyring access, Windows compatibility or survival outcomes. See [server testing](../docs/TESTING.md) for gameplay evidence.
+
+An isolated `npm run smoke -- --offline` run with a deliberately invalid relative `OLYMPUS_INSTANCE_DIR` also passed on December 17, 2026. The two server processes independently authenticated with the local controller. Their survival checks completed in 390 and 1,854 ticks. The second phase observed deterministic log collection and two crafting decisions. Gradle reported 2 minutes 36 seconds with the local dependency cache, Temurin 25.0.5 and no external inference.

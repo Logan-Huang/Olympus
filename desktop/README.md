@@ -6,7 +6,7 @@ Olympus manages a private, authenticated server on this computer. It starts only
 
 In the packaged app, open **Settings** to review the local installation path and any missing prerequisites. The server needs JDK 25. Review the [Minecraft EULA](https://www.minecraft.net/en-us/eula). If you accept it for this installation, check the affirmation and choose **Save acceptance**. This records consent locally and leaves the server stopped. A development checkout uses the [server setup instructions](../README.md) and its own acceptance file.
 
-Choose **Start server** and verify the interpreter and server profile before confirming. **Performance** shows the startup log. A server managed by another process is read-only.
+Choose **Start server** and verify the interpreter and server profile before confirming. **Performance** shows the startup log. A server managed by another process is read-only. If a launch was interrupted, **Overview** and **Settings** show the host's recovery message. Follow the [recovery guide](src-tauri/README.md) before restarting.
 
 ## Explore a snapshot
 
@@ -45,7 +45,7 @@ While the server is stopped, open **Settings**, choose the desired options and s
 - **Back up after every clean server stop** requests an offline copy of the world and the complete controller memory database, when present. Check disk space and verify the new entry in **World backups** after shutdown. Copies accumulate until removed manually.
 - **Keep Olympus running when I close the window** hides the app while a running server continues. Use the system tray or macOS menu bar to open Olympus or stop the server and quit.
 
-If a live update is stale or malformed, ordinary task submissions are disabled. The managed server still accepts stop requests through the desktop host. Imported snapshot files remain read-only.
+If a live update is stale or malformed, ordinary task submissions are disabled. The managed server still accepts stop requests through the desktop host. Imported snapshot files remain read-only. Switching worlds resets the map and performance history, including when two worlds share a name but have different IDs. Reopen a pending task dialog after switching worlds.
 
 ## Choose an interpreter
 
