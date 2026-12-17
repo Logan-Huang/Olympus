@@ -50,6 +50,8 @@ final class Gather implements Skill {
     private float progress;
     private String reason = "";
 
+    int collected() { return collected; }
+
     Gather(Claims claims, int requested, BlockPos target) {
         this(claims, requested, target, 120);
     }
@@ -129,7 +131,8 @@ final class Gather implements Skill {
             return retry(player, "out of reach " + result);
         }
         navigator.stop(player);
-        if (!player.onGround()) return Outcome.RUNNING;
+        // Wait for the previous walk's momentum to settle before swinging beside a slope.
+        if (!player.onGround() || !targeted && player.getDeltaMovement().horizontalDistance() > 0.035) return Outcome.RUNNING;
         var hit = Sight.aim(player, target, point);
         if (hit == null) {
             if (interruptions > 0 && stageTicks <= 25) return Outcome.RUNNING;
@@ -224,6 +227,7 @@ final class Gather implements Skill {
 
     private Outcome pickup(EntityPlayerMPFake player) {
         if (player.getInventory().countItem(drop) >= before + outstanding) {
+            if (!targeted && outstanding > 0) claims.timberPickup(player);
             collected += outstanding;
             outstanding = 0;
             stop(player);
@@ -274,6 +278,7 @@ final class Gather implements Skill {
         if (targeted || ++missedDrops > 3) return fail(message);
         // Record only matching pickups. Unrecovered drops never satisfy the order.
         int recovered = Math.clamp(player.getInventory().countItem(drop) - before, 0, outstanding);
+        if (recovered > 0) claims.timberPickup(player);
         collected += recovered;
         outstanding = 0;
         Olympus.LOG.info("event=harvest_retry agent={} reason={} recovered={}",

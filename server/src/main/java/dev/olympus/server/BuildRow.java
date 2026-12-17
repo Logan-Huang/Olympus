@@ -18,17 +18,25 @@ final class BuildRow extends JobSteps {
     private int approach;
     private int vantage = -2;
     private final BuildLayout layout;
+    private final HousePalette palette;
+    private final boolean accessColumn;
     private boolean landing;
     private boolean tested;
     private Blueprint.Block pending;
 
-    BuildRow(Tasks tasks, BlockPos origin, int column, BuildLayout layout, Consumer<Blueprint.Block> verify) {
+    BuildRow(Tasks tasks, BlockPos origin, int column, BuildLayout layout, HousePalette palette,
+             Consumer<Blueprint.Block> verify, java.util.Set<Integer> lamps) {
         this.tasks = tasks;
         this.column = column;
         this.origin = origin;
         this.verify = verify;
         this.layout = layout;
-        work = layout.local().blocks().stream().filter(block -> block.x() == column)
+        this.palette = palette;
+        accessColumn = layout.house() && !layout.local().tower() && (column == 0 && !layout.upper(1).isEmpty()
+                || column == layout.local().width() - 1 && !layout.upper(2).isEmpty());
+        work = layout.local().blocks().stream().filter(block -> block.x() == column && block.y() >= 0 && block.y() <= 2
+                        && block.role() != Blueprint.Role.LADDER
+                        && (block.role() != Blueprint.Role.LIGHT || !lamps.contains(column)))
                 .sorted(Comparator.comparingInt(Blueprint.Block::z).reversed()
                         .thenComparingInt(b -> b.role() == Blueprint.Role.DOOR || b.role() == Blueprint.Role.LIGHT
                                 ? 3 : b.y()))
@@ -52,13 +60,17 @@ final class BuildRow extends JobSteps {
             return new Walk(SiteSurvey.at(origin, layout, column, 0, -2), 0.4);
         }
         var block = work.get(position);
-        int nextVantage = Math.max(-1, block.z() - 3);
+        boolean access = accessColumn && block.z() == 0;
+        int nextVantage = access ? 0 : Math.max(-1, block.z() - 3);
         if (vantage != nextVantage) {
             vantage = nextVantage;
-            return new Walk(SiteSurvey.at(origin, layout, column, 0, vantage), 0.27);
+            return new Walk(SiteSurvey.at(origin, layout, column, 0, vantage), access ? 0.16 : 0.27);
         }
         String item = block.item();
-        if (!layout.exact() && (block.role() == Blueprint.Role.ROOF || block.role() == Blueprint.Role.WALL)) {
+        if (layout.house()) {
+            item = HouseTimber.choose(palette.target(block), MenuActions.inventory(player));
+            if (item == null) return fail("missing " + block.item());
+        } else if (!layout.exact() && (block.role() == Blueprint.Role.ROOF || block.role() == Blueprint.Role.WALL)) {
             item = MenuActions.inventory(player).stream()
                     .filter(stack -> stack.count() > 0 && stack.id().endsWith("_planks") && !stack.id().contains(":"))
                     .map(CraftPlan.Stack::id).findFirst().orElse(null);
@@ -66,6 +78,7 @@ final class BuildRow extends JobSteps {
         }
         pending = layout.world(new Blueprint.Block(block.x(), block.y(), block.z(), item, block.role()));
         var placement = tasks.place(item, origin.offset(pending.x(), pending.y(), pending.z()));
+        if (layout.house()) placement.timber(access);
         if (block.y() == 0 && block.z() > 0) {
             placement.approachFrom(SiteSurvey.at(origin, layout, column, 0, block.z() - 1));
         }
@@ -82,7 +95,7 @@ final class BuildRow extends JobSteps {
         }
     }
 
-    private static final class Settle implements Skill {
+    static final class Settle implements Skill {
         int ticks;
         @Override public Outcome tick(EntityPlayerMPFake player) {
             if (player.onGround()) return Outcome.SUCCESS;

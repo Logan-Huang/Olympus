@@ -10,6 +10,9 @@ interface Skill {
 
     String detail();
 
+    /** Opt in only where there is a safe checkpoint and no pending interaction to replay. */
+    default boolean yieldForRetreat(EntityPlayerMPFake player) { return false; }
+
     default String skillName() {
         String name = getClass().getSimpleName();
         return name.isEmpty() ? "follow" : name.toLowerCase(java.util.Locale.ROOT);

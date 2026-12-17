@@ -24,8 +24,10 @@ export class InferenceError extends Error {
 }
 
 type Listener<T> = { resolve: (result: T) => void; reject: (reason: unknown) => void };
+type Circuit = { failures: number; openUntil: number; retryAt: number; active: number };
 type Job<T> = {
   key: string;
+  circuit: Circuit;
   priority: number;
   run: (signal: AbortSignal) => Promise<T>;
   listeners: Set<Listener<T>>;
@@ -41,8 +43,7 @@ export class InferenceQueue<T> {
   private active = 0;
   private intervalUntil = 0;
   private wake?: NodeJS.Timeout;
-  private failures = 0;
-  private openUntil = 0;
+  private readonly circuits = new Map<string, Circuit>();
   private closed = false;
   private readonly counters = { attempts: 0, deduplicated: 0, retries: 0, timeouts: 0 };
 
@@ -51,16 +52,21 @@ export class InferenceQueue<T> {
   }
 
   status() {
+    const { concurrency, capacity, minIntervalMs } = this.options;
+    const routes = [...this.circuits.values()];
     return {
+      concurrency, capacity, minIntervalMs,
       active: this.active, waiting: this.pending.length, closed: this.closed,
-      cooldownMs: Math.max(0, Math.ceil(this.openUntil - performance.now())),
-      consecutiveFailures: this.failures, ...this.counters,
+      cooldownMs: Math.max(0, ...routes.map(c => Math.ceil(c.openUntil - performance.now()))),
+      consecutiveFailures: Math.max(0, ...routes.map(c => c.failures)), ...this.counters,
     };
   }
 
-  async submit(key: string, priority: number, run: Job<T>['run'], signal?: AbortSignal): Promise<T> {
+  async submit(input: string, priority: number, run: Job<T>['run'], signal?: AbortSignal,
+    route = '', timeoutMs = this.options.timeoutMs): Promise<T> {
     signal?.throwIfAborted();
     if (this.closed) throw new InferenceError('closed');
+    const key = JSON.stringify([route, input]);
     const existing = this.jobs.get(key);
     if (existing) {
       if (existing.listeners.size >= 32) throw new InferenceError('capacity');
@@ -68,15 +74,21 @@ export class InferenceQueue<T> {
       existing.priority = Math.max(existing.priority, priority);
       return this.subscribe(existing, signal);
     }
-    if (this.openUntil > performance.now()) throw new InferenceError('circuit_open');
+    let circuit = this.circuits.get(route);
+    if (!circuit) {
+      if (this.circuits.size >= 32) throw new InferenceError('capacity');
+      circuit = { failures: 0, openUntil: 0, retryAt: 0, active: 0 };
+      this.circuits.set(route, circuit);
+    }
+    if (circuit.openUntil > performance.now()) throw new InferenceError('circuit_open');
     if (this.jobs.size >= this.options.capacity) throw new InferenceError('capacity');
     const job: Job<T> = {
-      key, priority, run, attempts: 0, listeners: new Set(), controller: new AbortController(),
+      key, circuit, priority, run, attempts: 0, listeners: new Set(), controller: new AbortController(),
       deadline: setTimeout(() => {
         this.counters.timeouts++;
         this.cancel(job, new InferenceError('deadline'));
-        if (job.attempts > 0) this.fail();
-      }, this.options.timeoutMs),
+        if (job.attempts > 0) this.fail(job.circuit);
+      }, Math.min(this.options.timeoutMs, timeoutMs)),
     };
     this.jobs.set(key, job);
     this.pending.push(job);
@@ -115,57 +127,74 @@ export class InferenceQueue<T> {
     job.listeners.clear();
   }
 
-  private fail() {
-    if (++this.failures < this.options.failureLimit) return;
-    this.openUntil = performance.now() + this.options.cooldownMs;
-    for (const job of [...this.pending]) this.cancel(job, new InferenceError('circuit_open'));
+  private fail(circuit: Circuit) {
+    if (++circuit.failures < this.options.failureLimit) return;
+    circuit.openUntil = performance.now() + this.options.cooldownMs;
+    for (const job of [...this.pending]) {
+      if (job.circuit === circuit) this.cancel(job, new InferenceError('circuit_open'));
+    }
   }
 
   private pump() {
     clearTimeout(this.wake);
     while (this.pending.length && this.active < this.options.concurrency && !this.closed) {
       const now = performance.now();
-      // Admit one probe after a breaker opens. Restore normal capacity only after it succeeds.
-      if (this.openUntil && (this.active > 0 || this.openUntil > now)) return;
       if (this.intervalUntil > now) {
         this.wake = setTimeout(() => this.pump(), Math.ceil(this.intervalUntil - now));
         return;
       }
       this.pending.sort((a, b) => b.priority - a.priority);
-      const job = this.pending.shift();
+      // Backoff and single-probe recovery are local to a route. A broken model
+      // must not stall independent conversations on other healthy models.
+      let earliest = Infinity;
+      const index = this.pending.findIndex(({ circuit }) => {
+        if (circuit.openUntil && circuit.active) return false;
+        const ready = Math.max(circuit.retryAt, circuit.openUntil);
+        earliest = Math.min(earliest, ready);
+        return ready <= now;
+      });
+      if (index < 0) {
+        if (Number.isFinite(earliest)) this.wake = setTimeout(() => this.pump(), Math.ceil(earliest - now));
+        return;
+      }
+      const [job] = this.pending.splice(index, 1);
       if (!job) return;
       this.intervalUntil = now + this.options.minIntervalMs;
       this.active++;
+      job.circuit.active++;
       this.counters.attempts++;
-      void this.execute(job, this.openUntil > 0);
+      void this.execute(job, job.circuit.openUntil > 0);
     }
   }
 
   private async execute(job: Job<T>, probing: boolean) {
+    const { circuit } = job;
     job.attempts++;
     try {
       const result = await job.run(job.controller.signal);
       if (job.controller.signal.aborted) return;
-      if (probing || this.openUntil === 0) {
-        this.openUntil = 0;
-        this.failures = 0;
+      if (probing || circuit.openUntil === 0) {
+        circuit.openUntil = 0;
+        circuit.failures = 0;
+        circuit.retryAt = 0;
       }
       this.remove(job);
       for (const listener of job.listeners) listener.resolve(result);
     } catch (error) {
       if (job.controller.signal.aborted) return;
-      this.fail();
-      if (error instanceof InferenceError && error.transient && !this.openUntil
+      this.fail(circuit);
+      if (error instanceof InferenceError && error.transient && !circuit.openUntil
           && job.attempts <= this.options.retries) {
         this.counters.retries++;
         const delay = this.options.backoffMs * 2 ** (job.attempts - 1);
-        this.intervalUntil = Math.max(this.intervalUntil, performance.now() + delay);
+        circuit.retryAt = Math.max(circuit.retryAt, performance.now() + delay);
         this.pending.push(job);
       } else {
         this.cancel(job, error);
       }
     } finally {
       this.active--;
+      circuit.active--;
       this.pump();
     }
   }

@@ -45,6 +45,8 @@ final class AgentManager {
     private final Maintenance maintenance = new Maintenance();
     private final Set<Agent> paused = new HashSet<>();
     private final ControllerLink controller;
+    private final Conversations conversations;
+    private final PeerCouncil peers;
     private final BlueprintLibrary library = new BlueprintLibrary(
             net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir());
     private BaseProject project;
@@ -57,9 +59,11 @@ final class AgentManager {
         this.journal = new ProjectJournal(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
                 .resolve("olympus-project.json"));
         this.controller = ControllerLink.open(server);
+        this.conversations = new Conversations(server, controller, library, this::team);
         this.initiative = new Initiative(server);
-        this.live = new LiveSnapshot(server, roster, initiative, performance);
-        this.tasks = new Tasks(live, controller);
+        this.live = new LiveSnapshot(server, roster, initiative, performance, journal.settlement());
+        this.tasks = new Tasks(live, controller, journal);
+        this.peers = new PeerCouncil(server, live, initiative, tasks, controller);
     }
 
     boolean owns(EntityPlayerMPFake player) {
@@ -168,6 +172,7 @@ final class AgentManager {
                 tasks.tick(agent, player);
             }
         }
+        conversations.tick();
         if (server.getTickCount() % 20 == 0) {
             var runtime = Runtime.getRuntime();
             performance.sample(server.getAverageTickTimeNanos() / 1e6,
@@ -175,6 +180,11 @@ final class AgentManager {
         }
         if (!stopped && server.getTickCount() % performance.active().decisionInterval() == 0) {
             try {
+                if (planningEnabled && (project == null || !project.active()) && server.getTickCount() % 20 == 0) {
+                    peers.round(active.keySet().stream().filter(a -> !paused.contains(a) && initiative.independent(a)
+                            && !tasks.busy(a) && reflexes.state(a).isEmpty() && !conversations.pending(a)).toList(),
+                            this::online, journal.latest());
+                }
                 plan();
             } catch (RuntimeException failure) {
                 // Suspend new decisions on unexpected errors. Ongoing skills still tick normally.
@@ -189,12 +199,15 @@ final class AgentManager {
     }
 
     private void interrupt(Agent agent, EntityPlayerMPFake player) {
+        peers.forget(agent);
+        conversations.cancel(agent);
         reflexes.stop(agent, player);
         tasks.cancel(agent, player);
     }
 
     void close() {
         stop();
+        conversations.close();
         if (controller != null) controller.close();
         library.close();
         journal.close();
@@ -211,6 +224,20 @@ final class AgentManager {
                 && !Protection.blocked(active.get(a).player().level(), active.get(a).player().blockPosition())).toList();
         if (idle.isEmpty()) return;
         var crew = idle.stream().filter(a -> initiative.mode(a).equals("civilization")).limit(3).toList();
+        var settlement = journal.settlement();
+        if (settlement.pending() > 0 && (project == null || !project.active()) && library.status() == null
+                && !library.loading() && crew.size() == 3) {
+            try {
+                var plan = settlement.next();
+                startProject(crew.get(0), crew.get(1), crew.get(2), null, plan);
+                settlement.assigned();
+                live.event(null, "Settlement crew selected " + plan.name(), "started");
+            } catch (IllegalStateException blocked) {
+                crew.forEach(worker -> initiative.delay(worker, tick));
+                live.event(null, blocked.getMessage(), "deferred");
+            }
+            return;
+        }
         if (project == null && journal.latest() == null && library.status() == null && crew.size() == 3) {
             try {
                 base(crew.get(0), crew.get(1), crew.get(2), null);
@@ -227,7 +254,7 @@ final class AgentManager {
             var player = online(agent);
             initiative.delay(agent, tick);
             Skill skill = initiative.mode(agent).equals("civilization")
-                    ? maintenance.inspect(agent, player, journal.latest(), tasks, tick) : null;
+                    ? maintenance.inspect(agent, player, settlement.completed(), tasks, tick) : null;
             if (skill == null) skill = initiative.choose(agent, player, tasks);
             if (skill == null) {
                 if (controller == null || !controller.canReason(agent) || performance.active() == Performance.ECO) continue;
@@ -241,7 +268,11 @@ final class AgentManager {
                     live.event(agent, "Controller unavailable for review", "deferred");
                 }
             } else {
-                tasks.start(agent, player, UUID.randomUUID(), skill, result -> initiative.outcome(result, server.getTickCount()));
+                String kind = skill.skillName();
+                tasks.start(agent, player, UUID.randomUUID(), skill, result -> {
+                    initiative.outcome(result, server.getTickCount());
+                    peers.observed(kind, result);
+                });
             }
             return;
         }
@@ -306,6 +337,11 @@ final class AgentManager {
         return library.design(width, depth, wood, turns);
     }
 
+    String house(String style, int width, int depth, String wood, int turns) {
+        if (project != null && project.active()) throw new IllegalStateException("Finish the active project first");
+        return library.house(style, width, depth, wood, turns);
+    }
+
     String preview(String file) {
         if (project != null && project.active()) throw new IllegalStateException("Finish the active project first");
         return library.preview(file);
@@ -343,19 +379,38 @@ final class AgentManager {
         return project.status();
     }
 
+    String expand(int count) {
+        if (count > 0 && stopped) throw new IllegalStateException("Resume Olympus before scheduling work");
+        return journal.settlement().expand(count);
+    }
+
     String maintain(Agent agent, boolean enabled) { return maintenance.set(agent, enabled); }
 
     String repair(Agent agent, BlockPos pos) {
         if (project != null && project.active()) throw new IllegalStateException("Finish the active project first");
-        var receipt = journal.latest();
-        if (receipt == null) throw new IllegalStateException("No saved project");
+        var receipt = journal.forRepair(pos.getX(), pos.getY(), pos.getZ());
         var player = ready(agent);
         if (player.level() != server.overworld() || !Protection.permits(player, pos)
                 || !player.isWithinBlockInteractionRange(pos, 0)) {
             throw new IllegalStateException("Stand within reach of an authorized overworld repair");
         }
         var block = receipt.receipt(pos.getX(), pos.getY(), pos.getZ());
-        return start(agent, tasks.place(block.item(), pos));
+        var repair = tasks.place(block.item(), pos);
+        if (block.item().endsWith("_stairs") || block.role() == Blueprint.Role.LADDER) {
+            var door = receipt.cells().stream().filter(b -> b.role() == Blueprint.Role.DOOR).findFirst().orElseThrow();
+            var facing = door.x() == 0 ? net.minecraft.core.Direction.WEST
+                    : door.x() == receipt.width() - 1 ? net.minecraft.core.Direction.EAST
+                    : door.z() == 0 ? net.minecraft.core.Direction.NORTH : net.minecraft.core.Direction.SOUTH;
+            if (block.role() == Blueprint.Role.LADDER) repair.ladder(facing);
+            else if (facing.getStepX() == 0) repair.slope(block.x() < door.x()
+                    ? net.minecraft.core.Direction.EAST : net.minecraft.core.Direction.WEST);
+            else repair.slope(block.z() < door.z() ? net.minecraft.core.Direction.SOUTH : net.minecraft.core.Direction.NORTH);
+        }
+        return start(agent, repair.timber(false));
+    }
+
+    String works(Agent agent, String kind, BlockPos pos, String direction, int length) {
+        return start(agent, tasks.works(WorksPlan.create(kind, length), pos, direction));
     }
 
     String farm(Agent agent, BlockPos pos) { return start(agent, tasks.farm(pos)); }
@@ -365,13 +420,40 @@ final class AgentManager {
         return start(agent, tasks.quarry(count));
     }
 
-    String ask(Agent agent, ServerPlayer sender, String instruction) {
-        return consult(agent, sender, instruction, false);
+    private java.util.List<Consultation.Teammate> team() {
+        return active.keySet().stream().map(a -> new Consultation.Teammate(a.alias(),
+                paused.contains(a) ? "paused" : !reflexes.state(a).isEmpty() ? "survival" : tasks.skill(a))).toList();
     }
 
-    String consult(Agent agent, ServerPlayer sender, String instruction, boolean dialogue) {
+    String inbox(Agent agent, String encoded) {
+        var session = active.get(agent);
+        var player = stopped || paused.contains(agent) || session == null ? null : session.player();
+        return conversations.desktop(agent, player, encoded, project != null && project.active());
+    }
+
+    String architect(Agent agent, ServerPlayer sender, String brief) {
+        if (project != null && project.active()) throw new IllegalStateException("Finish the active project first");
+        if (paused.contains(agent)) throw new IllegalStateException("Resume this agent first");
+        return conversations.ask(agent, ready(agent), sender, "design", brief);
+    }
+
+    String mention(Agent agent, ServerPlayer sender, String instruction) {
+        return switch (ChatIntent.parse(instruction)) {
+            case DESIGN -> architect(agent, sender, instruction);
+            case ORDER -> ask(agent, sender, instruction);
+            case CHAT -> talk(agent, sender, instruction);
+        };
+    }
+
+    String talk(Agent agent, ServerPlayer sender, String instruction) {
+        if (paused.contains(agent)) throw new IllegalStateException("Resume this agent first");
+        return conversations.ask(agent, ready(agent), sender, "talk", instruction);
+    }
+
+    String ask(Agent agent, ServerPlayer sender, String instruction) {
+        if (ChatIntent.parse(instruction) == ChatIntent.DESIGN) return architect(agent, sender, instruction);
         if (sender != null && !Olympus.authorized(sender)) throw new IllegalStateException("Owner access required");
-        if (!dialogue && BaseProject.requested(instruction)) {
+        if (BaseProject.requested(instruction)) {
             var helpers = active.keySet().stream().filter(other -> !other.equals(agent) && !tasks.busy(other)
                     && !paused.contains(other)).limit(2).toList();
             if (helpers.size() != 2) throw new IllegalStateException("Need two additional idle teammates");
@@ -380,7 +462,7 @@ final class AgentManager {
         var player = ready(agent);
         UUID requestId = UUID.randomUUID();
         var decision = new Consultation(tasks, controller, requestId, agent, player, sender, instruction,
-                dialogue, !initiative.mode(agent).equals("manual"));
+                !initiative.mode(agent).equals("manual"));
         paused.remove(agent);
         reflexes.stop(agent, player);
         tasks.start(agent, player, requestId, decision, completion -> {
@@ -431,8 +513,9 @@ final class AgentManager {
             throw new IllegalStateException("Need two idle players in the same dimension");
         }
         var handoff = tasks.share(item, count, chest);
-        tasks.start(donor, first, UUID.randomUUID(), handoff.donor(), ignored -> {});
-        tasks.start(recipient, second, UUID.randomUUID(), handoff.recipient(), ignored -> {});
+        var completion = peers.ownerShare(donor, first, recipient, item, chest);
+        tasks.start(donor, first, UUID.randomUUID(), handoff.donor(), completion);
+        tasks.start(recipient, second, UUID.randomUUID(), handoff.recipient(), completion);
         return donor.alias() + " sharing " + count + " " + item + " with " + recipient.alias();
     }
 
@@ -475,16 +558,18 @@ final class AgentManager {
 
     String cancel(Agent agent) {
         var player = online(agent);
-        if (!tasks.busy(agent)) throw new IllegalStateException("No active task for " + agent.alias());
+        boolean cancelled = conversations.cancel(agent);
+        if (!tasks.busy(agent) && !cancelled) throw new IllegalStateException("No active task for " + agent.alias());
         tasks.cancel(agent, player);
         initiative.delay(agent, server.getTickCount());
         return agent.alias() + " order cancelled";
     }
 
     String cancelAll() {
+        journal.settlement().expand(0);
         int count = 0;
         for (var agent : active.keySet()) {
-            if (!tasks.busy(agent)) continue;
+            if (!tasks.busy(agent) && !conversations.pending(agent)) continue;
             cancel(agent);
             count++;
         }
@@ -531,6 +616,7 @@ final class AgentManager {
 
     String stop() {
         stopped = true;
+        journal.settlement().expand(0);
         pending.values().forEach(login -> login.task().close());
         pending.clear();
         active.forEach((agent, session) -> interrupt(agent, session.player()));

@@ -17,10 +17,11 @@ const frame = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('outcome'), outcome: OutcomeSchema }),
   z.strictObject({ type: z.literal('request'), request: CommandSchema }),
   z.strictObject({ type: z.literal('dialogue'), request: CommandSchema }),
+  z.strictObject({ type: z.literal('architecture'), request: CommandSchema }),
   z.strictObject({ type: z.literal('situation'), request: EventSchema }),
 ]);
 type Query = Extract<z.output<typeof frame>, { request: unknown }>;
-const identifiable = z.object({ type: z.enum(['request', 'dialogue', 'situation']), request: z.object({ requestId: IdSchema }) });
+const identifiable = z.object({ type: z.enum(['request', 'dialogue', 'architecture', 'situation']), request: z.object({ requestId: IdSchema }) });
 
 export interface Bridge {
   readonly port: number;
@@ -94,6 +95,8 @@ function session(socket: Socket, engine: OlympusEngine, observe: Observe, authen
     try {
       const proposal = await (input.type === 'situation'
         ? engine.evaluateSituation(input.request, controller.signal)
+        : input.type === 'architecture'
+          ? engine.designArchitecture(input.request, controller.signal)
         : input.type === 'dialogue'
           ? engine.generateDialogue(input.request, controller.signal)
           : engine.interpretCommand(input.request, controller.signal));
@@ -140,6 +143,7 @@ function session(socket: Socket, engine: OlympusEngine, observe: Observe, authen
         pending.delete(message.requestId);
         break;
       case 'situation':
+      case 'architecture':
       case 'dialogue':
       case 'request':
         void request(message);

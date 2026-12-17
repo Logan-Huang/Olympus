@@ -13,29 +13,50 @@ function plainText(text: string) {
   return !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}§]/u.test(text);
 }
 
-export const ActionKindSchema = z.enum(['wait', 'follow', 'collect_logs', 'craft', 'place', 'speak']);
+export const ActionKindSchema = z.enum(['wait', 'follow', 'collect_logs', 'craft', 'place', 'speak', 'design']);
 export type ActionKind = z.infer<typeof ActionKindSchema>;
 
 const Placement = z.strictObject({ item: Item, ...Position });
 const Speech = z.string().min(1).max(160).refine(text =>
   plainText(text) && text.trim() === text && !/[/\\]/u.test(text.normalize('NFKC')));
 
-export const ActionSchema = z.discriminatedUnion('type', [
+export const Style = z.enum(['medieval', 'nordic', 'rustic', 'japanese', 'modern', 'greek', 'gothic', 'fantasy',
+  'watchtower', 'lodge']);
+export const Wood = z.enum(['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry',
+  'pale_oak', 'poplar', 'crimson', 'warped', 'bamboo']);
+export const Design = z.strictObject({
+  type: z.literal('design'), style: Style, wood: Wood, width: z.literal([5, 7, 15]),
+  depth: z.literal([5, 6, 7, 9]), turns: z.literal([-1, 0, 1, 2, 3]),
+}).refine(d => {
+  if (d.style === 'lodge') return d.width === 15 && d.depth === 9;
+  if (d.style === 'watchtower') return d.width === 7 && d.depth === 7;
+  return d.width !== 15 && d.depth !== 9;
+});
+export type Design = z.infer<typeof Design>;
+const Speak = z.strictObject({ type: z.literal('speak'), text: Speech });
+export const Gameplay = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('wait') }),
   z.strictObject({ type: z.literal('follow'), player: Player }),
   z.strictObject({ type: z.literal('collect_logs'), count: z.int().min(1).max(64) }),
   z.strictObject({ type: z.literal('craft'), recipe: Item, times: z.int().min(1).max(64) }),
   z.strictObject({ type: z.literal('place'), ...Placement.shape }),
-  z.strictObject({ type: z.literal('speak'), text: Speech }),
+  Speak,
 ]);
+export const ActionSchema = z.discriminatedUnion('type', [...Gameplay.options, Design]);
 export type Action = z.infer<typeof ActionSchema>;
 export const PlanSchema = z.strictObject({ action: ActionSchema });
+export const GameplayPlan = z.strictObject({ action: Gameplay });
+export const DialoguePlan = z.strictObject({ action: Speak });
+export const ArchitecturePlan = z.strictObject({ action: Design });
 
 const Scope = { worldId: IdSchema, agentId: IdSchema };
 const Reference = { ...Scope, requestId: IdSchema };
+const Alias = z.string().regex(/^[a-zA-Z0-9_]{1,13}$/);
 export const ObservationSchema = z.strictObject({
   ...Scope,
-  alias: z.string().regex(/^[a-zA-Z0-9_]{1,13}$/),
+  alias: Alias,
+  team: z.array(z.strictObject({ alias: Alias, task: z.string().regex(/^[a-z][a-z0-9_]{0,39}$/u) }))
+    .max(10).refine(entries => new Set(entries.map(row => row.alias.toLowerCase())).size === entries.length).optional(),
   health: z.number().min(0).max(20),
   food: z.int().min(0).max(20),
   inventory: z.record(Item, z.int().min(0).max(4096))
@@ -61,7 +82,7 @@ export type OwnerCommand = z.input<typeof CommandSchema>;
 export const ProposalSchema = z.strictObject({
   ...Reference,
   action: ActionSchema,
-  source: z.enum(['deterministic', 'ollama', 'api', 'fallback']),
+  source: z.enum(['deterministic', 'ollama', 'api', 'chatgpt', 'fallback']),
 });
 export type Proposal = z.infer<typeof ProposalSchema>;
 

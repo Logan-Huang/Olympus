@@ -1,0 +1,79 @@
+package dev.olympus.server;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.text.Normalizer;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.UUID;
+
+/** Short-lived desktop replies. Separate from public activity, memory, world and backup data. */
+final class Inbox implements AutoCloseable {
+    record Message(UUID nonce, String purpose, String body) {}
+    record Reply(UUID nonce, String alias, String purpose, String status, String text, String source,
+                 long elapsedMs, long timestamp) {}
+    record Frame(int version, UUID worldId, long timestamp, List<Reply> replies) {}
+
+    private final UUID world;
+    private final LiveSnapshotWriter<Frame> writer;
+    private final LinkedHashMap<UUID, Reply> replies = new LinkedHashMap<>();
+
+    Inbox(UUID world, Path path) {
+        this.world = world;
+        writer = new LiveSnapshotWriter<>(path);
+        writer.publish(frame());
+    }
+
+    static String validate(String text) {
+        if (text.isBlank() || text.length() > 512 || !Protocol.plain(text)
+                || Normalizer.normalize(text, Normalizer.Form.NFKC).stripLeading().startsWith("/")) {
+            throw new IllegalArgumentException("Use up to 512 characters of plain text");
+        }
+        return text.strip();
+    }
+
+    static Message decode(String data, UUID world) {
+        var parts = data.split(" ", 4);
+        try {
+            if (parts.length == 4 && parts[0].length() == 36 && parts[1].equals(world.toString())
+                    && List.of("talk", "design").contains(parts[2]) && parts[3].matches("[A-Za-z0-9_-]{1,2048}")) {
+                var nonce = UUID.fromString(parts[0]);
+                var bytes = Base64.getUrlDecoder().decode(parts[3]);
+                if (nonce.version() == 4 && nonce.variant() == 2 && nonce.toString().equals(parts[0])
+                        && Base64.getUrlEncoder().withoutPadding().encodeToString(bytes).equals(parts[3])) {
+                    var value = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+                    return new Message(nonce, parts[2], validate(value));
+                }
+            }
+        } catch (IllegalArgumentException | CharacterCodingException rejected) {
+            // Never echo a malformed command, nonce or encoded prompt.
+        }
+        throw new IllegalArgumentException("Invalid private request");
+    }
+
+    void reserve(Message message, Agent agent) {
+        if (replies.containsKey(message.nonce())) throw new IllegalArgumentException("Repeated private request");
+        if (replies.size() == 40) {
+            var first = replies.values().stream().filter(r -> !r.status().equals("pending")).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("Inbox full"));
+            replies.remove(first.nonce());
+        }
+        publish(message.nonce(), agent, message.purpose(), "pending", "", "server", 0);
+    }
+
+    void publish(UUID id, Agent agent, String purpose, String status, String text, String source, long elapsed) {
+        replies.put(id, new Reply(id, agent.alias(), purpose, status, text, source,
+                Math.clamp(elapsed, 0L, 120000L), System.currentTimeMillis()));
+        writer.publish(frame());
+    }
+
+    private Frame frame() { return new Frame(1, world, System.currentTimeMillis(), List.copyOf(replies.values())); }
+
+    @Override public void close() {
+        replies.clear();
+        writer.finish(frame());
+    }
+}

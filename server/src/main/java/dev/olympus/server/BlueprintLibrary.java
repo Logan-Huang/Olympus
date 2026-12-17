@@ -22,6 +22,9 @@ final class BlueprintLibrary implements AutoCloseable {
     private CompletableFuture<Selection> pending;
     private Selection selected;
     private String error;
+    private long revision;
+
+    long revision() { return revision; }
 
     record Selection(String name, Blueprint plan) {
         String state() {
@@ -36,7 +39,7 @@ final class BlueprintLibrary implements AutoCloseable {
             var cells = plan.blocks().stream().map(b ->
                     new LiveSnapshot.Block(b.x(), b.y(), b.z(), b.item(), b.role().name())).toList();
             return new LiveSnapshot.Project(name, state(), List.of(), 0, cells.size(), null, null, null,
-                    plan.materials(), cells);
+                    plan.materials(), cells, List.of(), plan.automatic());
         }
     }
 
@@ -44,6 +47,7 @@ final class BlueprintLibrary implements AutoCloseable {
 
     private void begin() {
         if (pending != null) throw new IllegalStateException("A preview is still loading");
+        revision++;
         selected = null;
         error = null;
     }
@@ -51,6 +55,16 @@ final class BlueprintLibrary implements AutoCloseable {
     String design(int width, int depth, String wood, int turns) {
         begin();
         selected = new Selection("Custom shelter", Blueprint.starter(width, depth, wood, turns));
+        return selected.status();
+    }
+
+    String house(String style, int width, int depth, String wood, int turns) {
+        begin();
+        if (!HouseStyle.accepts(style, width, depth, wood, turns)) {
+            throw new IllegalArgumentException("Use a house 5 or 7 wide and 5–7 deep, a 7×7 watchtower or a 15×9 lodge");
+        }
+        String name = style.equals("lodge") ? "Forest lodge" : Character.toUpperCase(style.charAt(0)) + style.substring(1) + " house";
+        selected = new Selection(name, Blueprint.house(style, width, depth, wood, turns));
         return selected.status();
     }
 
@@ -79,6 +93,7 @@ final class BlueprintLibrary implements AutoCloseable {
     boolean loading() { return pending != null; }
     void clear() {
         if (loading()) throw new IllegalStateException("Wait for the preview to finish");
+        revision++;
         selected = null;
         error = null;
     }

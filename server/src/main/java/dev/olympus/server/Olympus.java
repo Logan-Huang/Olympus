@@ -67,9 +67,19 @@ public final class Olympus implements DedicatedServerModInitializer {
                     }
                     return;
                 }
-                roster.find(text.substring(1, split)).ifPresent(agent -> {
+                String recipient = text.substring(1, split);
+                if (recipient.equalsIgnoreCase("everyone")) {
                     try {
-                        sender.sendSystemMessage(Component.literal(manager.ask(agent, sender, text.substring(split + 1))));
+                        sender.sendSystemMessage(Component.literal(manager.group(a ->
+                                manager.talk(a, sender, text.substring(split + 1)))));
+                    } catch (IllegalArgumentException | IllegalStateException rejected) {
+                        sender.sendSystemMessage(Component.literal(rejected.getMessage()));
+                    }
+                    return;
+                }
+                roster.find(recipient).ifPresent(agent -> {
+                    try {
+                        sender.sendSystemMessage(Component.literal(manager.mention(agent, sender, text.substring(split + 1))));
                     } catch (IllegalArgumentException | IllegalStateException rejected) {
                         sender.sendSystemMessage(Component.literal(rejected.getMessage()));
                     }
@@ -120,9 +130,19 @@ public final class Olympus implements DedicatedServerModInitializer {
                 .then(literal("equip").then(agentArgument().executes(c -> run(c, () -> manager.equip(agent(c))))))
                 .then(literal("combat").then(agentArgument().then(argument("allowed", BooleanArgument.bool())
                         .executes(c -> run(c, () -> manager.combat(agent(c), BooleanArgument.getBool(c, "allowed")))))))
+                .then(literal("inbox").then(agentArgument().then(argument("payload", StringArgument.greedyString())
+                        .executes(c -> run(c, () -> {
+                            if (c.getSource().getEntity() != null) {
+                                throw new IllegalStateException("Desktop requests require the local console");
+                            }
+                            return manager.inbox(agent(c), StringArgument.getString(c, "payload"));
+                        })))))
+                .then(literal("architect").then(agentArgument().then(argument("brief", StringArgument.greedyString())
+                        .executes(c -> run(c, () -> manager.architect(agent(c), c.getSource().getPlayer(),
+                                StringArgument.getString(c, "brief")))))))
                 .then(literal("talk").then(agentArgument().then(argument("message", StringArgument.greedyString())
-                        .executes(c -> run(c, () -> manager.consult(agent(c), c.getSource().getPlayer(),
-                                StringArgument.getString(c, "message"), true))))))
+                        .executes(c -> run(c, () -> manager.talk(agent(c), c.getSource().getPlayer(),
+                                StringArgument.getString(c, "message")))))))
                 .then(literal("ask").then(agentArgument().then(argument("instruction", StringArgument.greedyString())
                         .executes(c -> run(c, () -> manager.ask(agent(c), c.getSource().getPlayer(),
                                 StringArgument.getString(c, "instruction")))))))
@@ -140,6 +160,7 @@ public final class Olympus implements DedicatedServerModInitializer {
                                                         IntegerArgument.getInteger(c, "depth"),
                                                         StringArgument.getString(c, "wood"),
                                                         IntegerArgument.getInteger(c, "turns")))))))))
+                .then(houseCommand())
                 .then(literal("build").then(agentArgument().then(agentArgument("left").then(agentArgument("right")
                         .executes(c -> run(c, () -> manager.build(agent(c), agent(c, "left"), agent(c, "right"),
                                 c.getSource().getPlayer())))))))
@@ -155,6 +176,9 @@ public final class Olympus implements DedicatedServerModInitializer {
                         .executes(c -> run(c, () -> manager.quarry(agent(c), IntegerArgument.getInteger(c, "count")))))))
                 .then(literal("gather").then(agentArgument().then(argument("count", IntegerArgument.integer(1, 64))
                         .executes(c -> run(c, () -> manager.gather(agent(c), IntegerArgument.getInteger(c, "count"), null))))))
+                .then(worksCommand())
+                .then(literal("expand").then(argument("count", IntegerArgument.integer(0, 5))
+                        .executes(c -> run(c, () -> manager.expand(IntegerArgument.getInteger(c, "count"))))))
                 .then(literal("farm").then(agentArgument().then(argument("pos", BlockPosArgument.blockPos())
                         .executes(c -> run(c, () -> manager.farm(agent(c), BlockPosArgument.getBlockPos(c, "pos")))))))
                 .then(literal("feed").then(agentArgument().then(argument("pos", BlockPosArgument.blockPos())
@@ -202,8 +226,35 @@ public final class Olympus implements DedicatedServerModInitializer {
                         .then(agentArgument().executes(c -> run(c, () -> manager.resume(agent(c)))))));
     }
 
+    private com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> worksCommand() {
+        var count = argument("length", IntegerArgument.integer(1, 12)).executes(c -> run(c, () ->
+                manager.works(agent(c), StringArgument.getString(c, "kind"), BlockPosArgument.getBlockPos(c, "pos"),
+                        StringArgument.getString(c, "direction"), IntegerArgument.getInteger(c, "length"))));
+        var direction = argument("direction", StringArgument.word())
+                .suggests(serverOnly((server, context, builder) -> suggest(WorksPlan.BEARINGS, builder))).then(count);
+        return literal("works").then(agentArgument().then(argument("kind", StringArgument.word())
+                .suggests(serverOnly((server, context, builder) -> suggest(WorksPlan.KINDS, builder)))
+                .then(argument("pos", BlockPosArgument.blockPos()).then(direction))));
+    }
+
+    private com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> houseCommand() {
+        var turns = argument("turns", IntegerArgument.integer(-1, 3)).executes(c -> run(c, () ->
+                manager.house(StringArgument.getString(c, "style"), IntegerArgument.getInteger(c, "width"),
+                        IntegerArgument.getInteger(c, "depth"), StringArgument.getString(c, "wood"),
+                        IntegerArgument.getInteger(c, "turns"))));
+        var wood = argument("wood", StringArgument.word())
+                .suggests(serverOnly((server, context, builder) -> suggest(CraftPlan.woods(), builder))).then(turns);
+        return literal("house").then(argument("style", StringArgument.word())
+                .suggests(serverOnly((server, context, builder) -> suggest(HouseStyle.STYLES, builder)))
+                .then(argument("width", IntegerArgument.integer(5, 15))
+                        .then(argument("depth", IntegerArgument.integer(5, 9)).then(wood))));
+    }
+
     private com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> groupCommand() {
         return literal("group")
+                .then(literal("talk").then(argument("message", StringArgument.greedyString()).executes(c ->
+                        run(c, () -> manager.group(a -> manager.talk(a, c.getSource().getPlayer(),
+                                StringArgument.getString(c, "message")))))))
                 .then(literal("home").executes(c -> run(c, () -> manager.group(manager::home))))
                 .then(literal("resume").executes(c -> run(c, () -> manager.group(manager::resume))))
                 .then(literal("follow").then(argument("player", StringArgument.word())

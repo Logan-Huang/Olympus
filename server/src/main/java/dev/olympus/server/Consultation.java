@@ -19,11 +19,18 @@ final class Consultation implements Skill {
     static final UUID CONSOLE = UUID.fromString("00000000-0000-4000-8000-000000000001");
     private static final List<String> ACTIONS = List.of("wait", "follow", "collect_logs", "craft", "place", "speak");
 
-    private record Observation(UUID worldId, UUID agentId, String alias, float health, int food,
+    record Teammate(String alias, String task) {}
+    record Observation(UUID worldId, UUID agentId, String alias, float health, int food,
                                Map<String, Integer> inventory, List<String> visiblePlayers, List<String> recipes,
-                               List<Protocol.Placement> placements, List<String> allowedActions) {}
+                               List<Protocol.Placement> placements, List<String> allowedActions,
+                               List<Teammate> team) {
+        Observation withTeam(List<Teammate> members) {
+            return new Observation(worldId, agentId, alias, health, food, inventory, visiblePlayers, recipes, placements,
+                    allowedActions, List.copyOf(members));
+        }
+    }
     private record Situation(UUID requestId, String trigger, Observation observation) {}
-    private record Request(UUID requestId, UUID ownerId, String ownerName, String instruction, Observation observation) {}
+    record Request(UUID requestId, UUID ownerId, String ownerName, String instruction, Observation observation) {}
 
     private final Tasks tasks;
     private final ControllerLink link;
@@ -31,27 +38,25 @@ final class Consultation implements Skill {
     private final Observation observation;
     private final UUID owner;
     private final boolean automatic;
-    private final boolean dialogue;
     private final boolean assist;
     private final long deadline = System.nanoTime() + 45_000_000_000L;
     private Skill action;
     private String detail = "waiting for controller";
 
     Consultation(Tasks tasks, ControllerLink link, UUID id, Agent agent, EntityPlayerMPFake player,
-                 ServerPlayer sender, String instruction, boolean dialogue, boolean assist) {
+                 ServerPlayer sender, String instruction, boolean assist) {
         if (link == null || !link.ready()) throw new IllegalStateException("Start the local Olympus controller first");
         if (instruction.isBlank() || instruction.length() > 512 || !Protocol.plain(instruction)
                 || instruction.stripLeading().startsWith("/")) throw new IllegalArgumentException("Invalid instruction");
         this.tasks = tasks;
         this.link = link;
         this.owner = sender == null ? CONSOLE : sender.getUUID();
-        this.dialogue = dialogue;
         this.assist = assist;
         this.automatic = false;
-        this.observation = observe(link.world(), agent, player, dialogue ? List.of("wait", "speak") : ACTIONS);
+        this.observation = observe(link.world(), agent, player, ACTIONS);
         var request = new Request(id, owner, sender == null ? null : sender.getGameProfile().name(),
                 instruction.strip(), observation);
-        this.ticket = link.request(id, agent.id(), dialogue ? "dialogue" : "request", request);
+        this.ticket = link.request(id, agent.id(), "request", request);
     }
 
     Consultation(Tasks tasks, ControllerLink link, UUID id, Agent agent, EntityPlayerMPFake player, String trigger) {
@@ -60,15 +65,14 @@ final class Consultation implements Skill {
         this.link = link;
         this.owner = CONSOLE;
         this.automatic = true;
-        this.dialogue = false;
         this.assist = false;
         var view = observe(link.world(), agent, player, List.of("wait", "collect_logs", "craft"));
         this.observation = new Observation(view.worldId(), view.agentId(), view.alias(), view.health(), view.food(),
-                view.inventory(), List.of(), List.of("planks", "sticks", "crafting_table"), List.of(), view.allowedActions());
+                view.inventory(), List.of(), List.of("planks", "sticks", "crafting_table"), List.of(), view.allowedActions(), null);
         this.ticket = link.request(id, agent.id(), "situation", new Situation(id, trigger, observation));
     }
 
-    private static Observation observe(UUID world, Agent agent, EntityPlayerMPFake player, List<String> allowed) {
+    static Observation observe(UUID world, Agent agent, EntityPlayerMPFake player, List<String> allowed) {
         var inventory = new LinkedHashMap<String, Integer>();
         var building = new LinkedHashSet<String>();
         for (int i = 0; i < 36; i++) {
@@ -96,7 +100,7 @@ final class Consultation implements Skill {
             }
         }
         return new Observation(world, agent.id(), agent.alias(), player.getHealth(), player.getFoodData().getFoodLevel(),
-                Map.copyOf(inventory), players, Craft.recipes(), List.copyOf(placements), allowed);
+                Map.copyOf(inventory), players, Craft.recipes(), List.copyOf(placements), allowed, null);
     }
 
     @Override
@@ -111,11 +115,12 @@ final class Consultation implements Skill {
         if (!owner.equals(CONSOLE) && !Olympus.authorized(player.level().getServer().getPlayerList().getPlayer(owner))) {
             return fail("owner unavailable");
         }
-        if (!Protocol.allowed(proposal.action(), automatic, dialogue)) return fail("action outside permitted scope");
+        if (!Protocol.allowed(proposal.action(), automatic, false)) return fail("action outside permitted scope");
         Olympus.LOG.info("event=decision id={} agent={} source={} action={}", proposal.requestId(), observation.alias(),
                 proposal.source(), proposal.action().getClass().getSimpleName());
         try {
             switch (proposal.action()) {
+                case Protocol.Design ignored -> { return fail("preview requires an architecture request"); }
                 case Protocol.Wait ignored -> {
                     if (proposal.source().equals("fallback")) return fail("no supported action available");
                     detail = "waiting";

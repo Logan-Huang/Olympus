@@ -45,8 +45,10 @@ export class MemoryPublisher implements AsyncDisposable {
       const { specialty, goals, traits } = profile;
       this.cache.set(id, { specialty, goals, traits, skills, teammates, mood, recent });
     }
+    const agents = Object.fromEntries([...this.cache].map(([id, bio]) =>
+      [id, { ...bio, inference: this.engine.agentInference(id) }]));
     const data = JSON.stringify({ version: 1, timestamp: Date.now(), worldId,
-      agents: Object.fromEntries(this.cache), ...this.engine.getUsageStatus() });
+      agents, ...this.engine.getUsageStatus() });
     if (Buffer.byteLength(data) > 256 * 1024) throw new Error('Oversize memory snapshot');
     const target = join(this.directory, 'olympus-memory.json');
     const temp = join(this.directory, '.snapshot-' + randomUUID());

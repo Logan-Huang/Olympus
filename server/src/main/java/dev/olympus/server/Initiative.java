@@ -136,18 +136,19 @@ final class Initiative implements AutoCloseable {
             if (stack.is(net.minecraft.tags.ItemTags.PICKAXES)) pick = true;
         }
         var preference = priority(agent);
-        if (preference.equals("wood")) return logs < 8 ? tasks.nearbyWood(8 - logs) : null;
+        int retries = failures.getOrDefault(agent, 0);
+        if (preference.equals("wood")) return logs < 8 ? tasks.forage(agent, player, 8 - logs, retries) : null;
         if (pick && inv.countItem(Items.COBBLESTONE) < 8 && (preference.equals("stone")
                 || preference.equals("balanced") && agent.slot().equals("Hades"))) {
             return tasks.quarry(8 - inv.countItem(Items.COBBLESTONE));
         }
         if (!pick && (preference.equals("tools") || preference.equals("stone"))) {
-            if (boards + logs * 4 < 9) return tasks.nearbyWood(Math.ceilDiv(9 - boards - logs * 4, 4));
+            if (boards + logs * 4 < 9) return tasks.forage(agent, player, Math.ceilDiv(9 - boards - logs * 4, 4), retries);
             if (boards < 9) return tasks.craft("planks", Math.ceilDiv(9 - boards, 4));
             return new ToolWork(tasks);
         }
         if (preference.equals("balanced")) {
-            if (boards + logs * 4 < 12) return tasks.nearbyWood(Math.ceilDiv(12 - boards - logs * 4, 4));
+            if (boards + logs * 4 < 12) return tasks.forage(agent, player, Math.ceilDiv(12 - boards - logs * 4, 4), retries);
             if (boards < 8) return tasks.craft("planks", Math.ceilDiv(8 - boards, 4));
         }
         return null;

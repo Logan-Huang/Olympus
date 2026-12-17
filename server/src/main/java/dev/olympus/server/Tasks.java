@@ -16,12 +16,13 @@ final class Tasks {
     private record Job(UUID id, ResourceKey<Level> dimension, Skill skill, Consumer<Completion> callback) {}
     private final LiveSnapshot live;
     private final ControllerLink controller;
-    Tasks(LiveSnapshot live, ControllerLink controller) {
+    Tasks(LiveSnapshot live, ControllerLink controller, ProjectJournal journal) {
+        this.claims = new Claims(journal);
         this.live = live;
         this.controller = controller;
     }
 
-    private final Claims claims = new Claims();
+    private final Claims claims;
     private final StorageLedger storage = new StorageLedger();
     private final Map<Agent, Job> jobs = new HashMap<>();
     private final Map<Agent, String> last = new HashMap<>();
@@ -31,6 +32,37 @@ final class Tasks {
     }
 
     Skill nearbyWood(int count) { return new Gather(claims, count, null, 16); }
+
+    Skill forage(Agent agent, EntityPlayerMPFake player, int count, int failures) {
+        var server = player.level().getServer();
+        if (player.level() != server.overworld()) return nearbyWood(count);
+        var tip = claims.timberTip(player);
+        int range = GroveMemory.radius(agent.slot(), failures);
+        if (range == 16) return nearbyWood(count);
+        var home = player.blockPosition().immutable();
+        var goal = tip == null ? null : new BlockPos(tip.x(), tip.y(), tip.z());
+        var trip = new Gather(claims, count, null, goal == null ? range : 16);
+        return new JobSteps() {
+            int stage;
+            @Override String name() { return goal == null ? "scouting for wood" : "checking a shared timber site"; }
+            @Override public String skillName() { return "forage"; }
+            @Override Skill next(EntityPlayerMPFake actor) {
+                if (stage == 0) {
+                    stage++;
+                    if (goal != null) return new Walk(goal, 3.5);
+                }
+                if (stage++ == 1) return trip;
+                if (stage == 3 && actor.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(home)) > 64) {
+                    return new Walk(home, 2.5);
+                }
+                return null;
+            }
+        };
+    }
+
+    Skill works(WorksPlan plan, BlockPos pos, String bearing) {
+        return new Groundworks(claims, plan, pos, bearing);
+    }
 
     Skill farm(BlockPos pos) { return new Farm(claims, pos); }
     Skill feed(BlockPos pos) { return new Feed(claims, pos); }
@@ -139,6 +171,11 @@ final class Tasks {
         return jobs.containsKey(agent);
     }
 
+    String skill(Agent agent) {
+        var job = jobs.get(agent);
+        return job == null ? "idle" : job.skill().skillName();
+    }
+
     String state(Agent agent) {
         var job = jobs.get(agent);
         return job == null ? "idle" : job.skill().detail();
@@ -164,6 +201,20 @@ final class Tasks {
             Olympus.LOG.error("event=task_error agent={} id={}", agent.alias(), job.id(), e);
             finish(agent, player, "failed", "unexpected interaction error");
         }
+    }
+
+    UUID yieldForRetreat(Agent agent, EntityPlayerMPFake player) {
+        var job = jobs.get(agent);
+        if (job == null || job.dimension() != player.level().dimension() || !job.skill().yieldForRetreat(player)) return null;
+        Survival.inputs(player).stopAll();
+        live.event(agent, "Taking cover before resuming work", "paused");
+        Olympus.LOG.info("event=task_yield agent={} id={} cause=retreat", agent.alias(), job.id());
+        return job.id();
+    }
+
+    boolean current(Agent agent, UUID id) {
+        var job = jobs.get(agent);
+        return id != null && job != null && id.equals(job.id());
     }
 
     void cancel(Agent agent, EntityPlayerMPFake player) {

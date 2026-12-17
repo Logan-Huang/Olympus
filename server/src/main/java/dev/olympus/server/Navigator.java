@@ -24,6 +24,7 @@ final class Navigator {
     private int stalled;
     private int retried;
     private int elapsed;
+    private boolean centering;
 
     Result tick(EntityPlayerMPFake player, Vec3 goal, double radius) {
         return tick(player, goal, radius, false);
@@ -68,6 +69,13 @@ final class Navigator {
         if (!player.onGround()) return airborne(player);
         var terrain = new NavigationTerrain(player, delta.y < -1);
         var here = new Cell(player.getBlockX(), player.getBlockZ());
+        if ((path.isEmpty() || path.getFirst().y() >= player.getY()) && recoverEdge(player, terrain, here)) {
+            clearPath();
+            centering = true;
+            return Result.WALKING;
+        }
+        if (centering && align(player, terrain, here)) return Result.WALKING;
+        centering = false;
         Step next = path.peekFirst();
         if (next != null && next.cell().distance(player.getX(), player.getZ()) < 0.24
                 && Math.abs(next.y() - player.getY()) < 0.1) path.removeFirst();
@@ -80,7 +88,10 @@ final class Navigator {
                 steer(player, delta, true);
                 return Result.WALKING;
             }
-            if (corridor == Corridor.BLOCKED && stalled >= 3 && align(player, terrain, here)) {
+            // Already inside a small work cell, A* would return an empty path. Center before replanning
+            // when the sweep includes the air beyond a roof edge.
+            boolean sameCell = here.distance(goal.x, goal.z) <= radius;
+            if (corridor == Corridor.BLOCKED && (sameCell || stalled >= 3) && align(player, terrain, here)) {
                 return Result.WALKING;
             }
             var start = terrain.at(here);
@@ -143,6 +154,30 @@ final class Navigator {
     }
 
     /** An overhanging foot can keep an otherwise safe sweep blocked. Center on observed support. */
+    static boolean recoverEdge(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here) {
+        var surface = terrain.at(here);
+        if (surface == Surface.DANGER || surface.usable() && Math.abs(surface.y() - player.getY()) < 0.01) return false;
+        // The center of the player's body can already be over a lower block while the feet still
+        // overlap an edge. Move back onto the visible support underfoot before planning a descent.
+        var bounds = player.getBoundingBox();
+        Cell nearest = null;
+        double best = Double.POSITIVE_INFINITY;
+        for (int x = (int) Math.floor(bounds.minX + 0.001); x <= (int) Math.floor(bounds.maxX - 0.001); x++) {
+            for (int z = (int) Math.floor(bounds.minZ + 0.001); z <= (int) Math.floor(bounds.maxZ - 0.001); z++) {
+                var cell = new Cell(x, z);
+                var observed = terrain.at(cell);
+                if (observed == Surface.DANGER) return false;
+                if (!observed.usable() || Math.abs(observed.y() - player.getY()) > 0.01) continue;
+                double distance = cell.distance(player.getX(), player.getZ());
+                if (distance < best) {
+                    nearest = cell;
+                    best = distance;
+                }
+            }
+        }
+        return nearest != null && align(player, terrain, nearest);
+    }
+
     static boolean align(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here) {
         double dx = here.x() + 0.5 - player.getX();
         double dz = here.z() + 0.5 - player.getZ();
@@ -190,6 +225,7 @@ final class Navigator {
         clearPath();
         previousGoal = null;
         checkpoint = null;
+        centering = false;
         elapsed = stalled = retried = 0;
     }
 }

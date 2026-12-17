@@ -1,6 +1,6 @@
 {
   "name": "@olympus/controller",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -21,6 +21,7 @@
     "test": "npm run build && node --test build/test/*.test.js",
     "check": "tsc --project tsconfig.json --noEmit",
     "dev": "npm run build && node build/src/cli.js dev",
+    "plan": "npm run build && node build/src/plan-cli.js",
     "smoke": "npm run build && node build/src/cli.js smoke",
     "key": "npm run build && node build/src/credential.js"
   },

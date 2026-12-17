@@ -1,0 +1,158 @@
+import { z } from 'zod';
+import { delayFor } from './api.js';
+import type { Action } from './contracts.js';
+import { InferenceError } from './queue.js';
+import { prompt, parseJson, parsePlan, type ReasoningInput, type ReasoningProvider, type ProviderUsage } from './reasoning.js';
+import { slots, slotId } from './profiles.js';
+
+export const slug = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,126}$/u);
+export type TokenSupplier = (signal: AbortSignal) => Promise<string>;
+export const manage = 'https://chatgpt.com/settings/usage';
+const models = z.object({ models: z.array(z.object({
+  visibility: z.string(), slug: z.string(), display_name: z.string(),
+})).max(1000) });
+const completion = z.object({
+  type: z.literal('response.completed'), response: z.object({
+    status: z.literal('completed'),
+    output: z.array(z.discriminatedUnion('type', [
+      z.object({ type: z.literal('reasoning') }),
+      z.object({ type: z.literal('message'), role: z.literal('assistant'),
+        content: z.tuple([z.object({ type: z.literal('output_text'), text: z.string().min(1).max(4096) })]) }),
+    ])).max(8),
+    usage: z.object({ input_tokens: z.int().nonnegative(), output_tokens: z.int().nonnegative() }).optional(),
+  }),
+});
+
+export async function limitedText(response: Response, limit = 512 * 1024) {
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new InferenceError('unavailable');
+  }
+  const decoder = new TextDecoder('utf8', { fatal: true });
+  let result = '';
+  let size = 0;
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > limit) throw new InferenceError('invalid_response');
+      result += decoder.decode(part.value, { stream: true });
+    }
+    return result + decoder.decode();
+  } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+}
+
+export async function catalog(token: TokenSupplier) {
+  const signal = AbortSignal.timeout(15_000);
+  const access = await token(signal);
+  const result = await fetch('https://api.openai.com/v1/models', {
+    redirect: 'error', signal, headers: { authorization: 'Bearer ' + access },
+  });
+  return models.parse(parseJson(await limitedText(result, 2_000_000))).models
+    .filter(row => row.visibility === 'list' && slug.safeParse(row.slug).success
+      && !/[\p{Cc}\p{Cf}]/u.test(row.display_name) && row.display_name.length <= 100);
+}
+
+// No intermediate deltas are displayed or executed. Only a completed, tool-free response is usable.
+function readCompletion(text: string) {
+  let result: z.infer<typeof completion> | undefined;
+  for (const group of text.split(/\r?\n\r?\n/u)) {
+    const data = group.split(/\r?\n/u).filter(line => line.startsWith('data:'))
+      .map(line => line.slice(5).trimStart()).join('\n');
+    if (!data || data.trim() === '[DONE]') continue;
+    const event = parseJson(data);
+    const { type, item } = z.object({ type: z.string(), item: z.object({ type: z.string() }).optional() }).parse(event);
+    if (item && item.type !== 'message' && item.type !== 'reasoning') throw new InferenceError('invalid_response');
+    if (/failed|incomplete|error|tool_call|function_call|refusal/u.test(type)) throw new InferenceError('invalid_response');
+    if (type === 'response.completed') {
+      if (result) throw new InferenceError('invalid_response');
+      result = completion.parse(event);
+    }
+  }
+  const messages = result?.response.output.filter(item => item.type === 'message');
+  if (!result || messages?.length !== 1 || !messages[0]) throw new InferenceError('invalid_response');
+  return { value: parseJson(messages[0].content[0].text), usage: result.response.usage };
+}
+
+/** One account, one confirmed per-launch cap across all assigned models. Never used by automation. */
+export class ChatPlan {
+  readonly assignments = new Map<string, string>();
+  private readonly providers = new Map<string, ReasoningProvider>();
+  private remaining: number;
+  private next = 0;
+
+  constructor(readonly ownerId: string, assignments: ReadonlyMap<string, string>, maxRequests: number,
+      private readonly token: TokenSupplier, private readonly alert?: (reason: 'limit' | 'cap' | 'session') => void) {
+    this.remaining = z.int().min(1).max(100).parse(maxRequests);
+    if (!assignments.size) throw new Error('Choose at least one player');
+    for (const [slot, name] of assignments) {
+      if (!slots.some(s => s === slot)) throw new Error('Unknown player slot');
+      this.assignments.set(slotId(slot), slug.parse(name));
+    }
+  }
+
+  provider(model: string): ReasoningProvider {
+    if (![...this.assignments.values()].includes(model)) throw new Error('Unassigned model');
+    const existing = this.providers.get(model);
+    if (existing) return existing;
+    const usage: ProviderUsage = { model, requests: 0, completed: 0, inputTokens: 0, outputTokens: 0, health: 'unknown' };
+    const provider: ReasoningProvider = {
+      checkAvailability: async () => this.remaining > 0 && this.next <= performance.now(),
+      getUsageStatus: () => ({ ...usage, requestsRemaining: this.remaining,
+        cooldownMs: Math.max(0, Math.ceil(this.next - performance.now())) }),
+      generateStructuredPlan: async (input, signal) => {
+        if (input.task !== 'dialogue' && input.task !== 'architecture') throw new InferenceError('unavailable');
+        if (this.remaining <= 0) throw new InferenceError('budget');
+        if (this.next > performance.now()) throw new InferenceError('unavailable');
+        signal.throwIfAborted();
+        const start = performance.now();
+        this.remaining--;
+        if (this.remaining === 0) this.alert?.('cap');
+        usage.requests++;
+        try {
+          const action = await this.request(input, model, usage, AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
+          usage.completed++;
+          usage.health = 'ready';
+          return action;
+        } catch {
+          signal.throwIfAborted();
+          usage.health = 'error';
+          throw new InferenceError('unavailable');
+        } finally { usage.lastElapsedMs = performance.now() - start; }
+      },
+    };
+    this.providers.set(model, provider);
+    return provider;
+  }
+
+  private async request(input: ReasoningInput, model: string, usage: ProviderUsage, signal: AbortSignal): Promise<Action> {
+    if (!input.remoteContext || Buffer.byteLength(input.remoteContext) > 4096) throw new InferenceError('budget');
+    const access = await this.token(signal);
+    signal.throwIfAborted();
+    const response = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST', redirect: 'error', signal,
+      headers: { authorization: 'Bearer ' + access, 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify({
+        model, stream: true, store: false, instructions: prompt(input).system,
+        input: [{ role: 'user', content: input.remoteContext }],
+      }),
+    });
+    if (response.status === 429) {
+      this.next = Math.max(this.next, performance.now() + delayFor(response.headers.get('retry-after')));
+      this.alert?.('limit');
+    } else if (response.status === 401 || response.status === 403) {
+      this.next = Number.MAX_SAFE_INTEGER;
+      this.alert?.('session');
+    }
+    if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      await response.body?.cancel();
+      throw new InferenceError('invalid_response');
+    }
+    const data = readCompletion(await limitedText(response));
+    usage.inputTokens += data.usage?.input_tokens ?? 0;
+    usage.outputTokens += data.usage?.output_tokens ?? 0;
+    return parsePlan(input, data.value);
+  }
+}

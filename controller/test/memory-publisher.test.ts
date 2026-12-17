@@ -13,7 +13,7 @@ test('desktop feed is limited to the authenticated world and omits command and m
   const ownerId = randomUUID();
   const worldId = randomUUID();
   const agentId = slotId('Atlas');
-  const engine = new OlympusEngine({ database: ':memory:', ownerIds: [ownerId] });
+  const engine = new OlympusEngine({ database: ':memory:', ownerIds: [ownerId], models: { Atlas: 'fixture:1b' } });
   try {
     await using publisher = new MemoryPublisher(engine, dir.path);
     await publisher.publish();
@@ -24,6 +24,10 @@ test('desktop feed is limited to the authenticated world and omits command and m
     const before = JSON.parse(read());
     assert.equal(Object.keys(before.agents).length, 10);
     assert.equal(before.agents[agentId].mood, 'steady');
+    assert.equal(before.agents[agentId].inference.model, 'fixture:1b');
+    assert.equal(before.agents[slotId('Hermes')].inference.health, 'deterministic');
+    assert.equal(before.queue.concurrency, 2);
+    assert.equal(before.queue.capacity, 16);
     const requestId = randomUUID();
     await engine.interpretCommand({ requestId, ownerId, instruction: 'say private reply',
       observation: { worldId, agentId, alias: 'Atlas', health: 20, food: 20, allowedActions: ['speak'] } });
@@ -35,6 +39,8 @@ test('desktop feed is limited to the authenticated world and omits command and m
     assert.doesNotMatch(read(), /private|proposal|ownerId/u);
     const atlas = JSON.parse(read()).agents[agentId];
     assert.equal(atlas.recent[0].detail, 'Placed a door');
+    assert.equal(atlas.inference.completed, 1);
+    assert.equal(atlas.inference.lastSource, 'deterministic');
     assert.equal(atlas.teammates[0].trust, 2 / 3);
     assert.equal(atlas.skills[0].successes, 1);
     publisher.observe(randomUUID());

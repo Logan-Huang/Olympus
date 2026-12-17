@@ -25,8 +25,10 @@ final class LiveSnapshot implements AutoCloseable {
     }
 
     record Project(String name, String status, List<String> workers, int completed, int total,
-                   Integer x, Integer y, Integer z, Map<String, Integer> materials, List<Block> blocks) {
+                   Integer x, Integer y, Integer z, Map<String, Integer> materials, List<Block> blocks,
+                   List<Integer> placedIndices, boolean terrainRotation) {
         Project {
+            placedIndices = List.copyOf(placedIndices);
             workers = List.copyOf(workers);
             materials = Map.copyOf(materials);
             blocks = List.copyOf(blocks);
@@ -50,7 +52,7 @@ final class LiveSnapshot implements AutoCloseable {
                  List<String> humans, List<Member> agents, List<LiveTerrain.Cell> terrain,
                  List<ProtectedArea> protectedAreas, List<Event> events, Project project,
                  String profile, String effectiveProfile, int activeTasks, int loadedChunks, double pathMillis, String worldId,
-                 List<StorageLedger.Chest> storage) {
+                 List<StorageLedger.Chest> storage, List<Settlement.Building> buildings, int expansion) {
         Frame {
             humans = List.copyOf(humans);
             agents = List.copyOf(agents);
@@ -58,12 +60,14 @@ final class LiveSnapshot implements AutoCloseable {
             protectedAreas = List.copyOf(protectedAreas);
             events = List.copyOf(events);
             storage = List.copyOf(storage);
+            buildings = List.copyOf(buildings);
         }
     }
 
     private static final List<EquipmentSlot> GEAR = List.of(EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND,
             EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET);
     private final Initiative initiative;
+    private final Settlement settlement;
     private final Performance performance;
     private final MinecraftServer server;
     private final List<Agent> roster;
@@ -78,7 +82,8 @@ final class LiveSnapshot implements AutoCloseable {
     private String worldId;
     private List<StorageLedger.Chest> storage = List.of();
 
-    LiveSnapshot(MinecraftServer server, Roster roster, Initiative initiative, Performance performance) {
+    LiveSnapshot(MinecraftServer server, Roster roster, Initiative initiative, Performance performance, Settlement settlement) {
+        this.settlement = settlement;
         this.performance = performance;
         this.initiative = initiative;
         this.server = server;
@@ -178,7 +183,8 @@ final class LiveSnapshot implements AutoCloseable {
                 tps, server.getAverageTickTimeNanos() / 1e6,
                 (runtime.totalMemory() - runtime.freeMemory()) / 1_048_576, runtime.maxMemory() / 1_048_576,
                 controller, humans, members, terrain.cells(), Protection.areas(), List.copyOf(history), project,
-                performance.profile(), performance.active().name(), activeTasks, chunks, performance.consumePathMillis(), worldId, storage);
+                performance.profile(), performance.active().name(), activeTasks, chunks, performance.consumePathMillis(), worldId, storage,
+                settlement.buildings(), online ? settlement.pending() : 0);
     }
 
     @Override public void close() {

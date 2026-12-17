@@ -10,10 +10,12 @@ final class BuildLayout {
     record Point(int x, int z) {}
 
     private final Blueprint local;
+    private final Blueprint plan;
     private final int turns;
     private final boolean exact;
 
     BuildLayout(Blueprint blueprint, boolean exact) {
+        plan = blueprint;
         var entrance = blueprint.door();
         turns = entrance.z() == 0 ? 0 : entrance.x() == blueprint.width() - 1 ? 1
                 : entrance.z() == blueprint.depth() - 1 ? 2 : 3;
@@ -22,11 +24,13 @@ final class BuildLayout {
     }
 
     boolean supported() {
-        return local.width() <= 7 && local.depth() <= 7 && local.depth() >= 4
+        return local.lodge() || local.width() <= 7 && local.depth() <= 7 && local.depth() >= 4
                 && (local.light() == null || local.light().x() == center());
     }
 
     boolean exact() { return exact; }
+    boolean house() { return local.house(); }
+    Blueprint plan() { return plan; }
     Blueprint local() { return local; }
     int center() { return local.door().x(); }
 
@@ -53,11 +57,21 @@ final class BuildLayout {
         };
     }
 
+    private boolean assigned(Blueprint.Block block, int worker, List<Integer> columns) {
+        if (block.y() < 0) return worker == 0;
+        if (block.y() > 2) return worker == (!local.tower() && block.x() < center() ? 1 : 2);
+        return columns.contains(block.x());
+    }
+
+    List<Blueprint.Block> upper(int worker) {
+        return local.blocks().stream().filter(b -> b.y() > 2 && assigned(b, worker, List.of())).toList();
+    }
+
     Map<String, Integer> cost(int worker) {
         var columns = columns(worker);
         var cost = new TreeMap<String, Integer>();
         for (var b : local.blocks()) {
-            if (columns.contains(b.x())) cost.merge(b.item(), 1, Integer::sum);
+            if (assigned(b, worker, columns)) cost.merge(b.item(), 1, Integer::sum);
         }
         return Map.copyOf(cost);
     }

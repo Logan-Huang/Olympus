@@ -19,7 +19,22 @@ final class CrewReports {
     private final List<Agent> crew;
     private final UUID owner;
     private int nextChat;
+    private boolean yardOpen;
+    private int outfitting = -1;
+
+    void openYard() { yardOpen = true; }
+
+    boolean bookYard(int worker) {
+        if (!yardOpen || outfitting >= 0) return false;
+        outfitting = worker;
+        return true;
+    }
+
+    void leaveYard(int worker) {
+        if (outfitting == worker) outfitting = -1;
+    }
     private int messages;
+    private final java.util.Set<String> substitutions = new java.util.HashSet<>();
 
     CrewReports(MinecraftServer server, LiveSnapshot live, List<Agent> crew, UUID owner) {
         this.server = server;
@@ -28,12 +43,25 @@ final class CrewReports {
         this.owner = owner;
     }
 
-    void site(int index, BlockPos site) {
-        report(index, "I found level ground at " + site.toShortString() + ". Let's bring the supplies here.");
+    void site(int index, BlockPos site, int fills) {
+        report(index, fills > 0 ? "I found a site at " + site.toShortString() + ". We need " + fills
+                + (fills == 1 ? " foundation block." : " foundation blocks.")
+                : "I found level ground at " + site.toShortString() + ". Let's bring the supplies here.");
+    }
+
+    void material(int index, String requested, String placed) {
+        if (substitutions.add(requested + "/" + placed)) {
+            live.event(crew.get(index), "Used local " + placed + " in place of " + requested, "construction");
+            Olympus.LOG.info("event=local_material requested={} placed={}", requested, placed);
+        }
+    }
+
+    void pickup(int index, BlockPos position) {
+        harvests.put(index, new Source(index, position.immutable(), server.getTickCount()));
     }
 
     void harvested(int index, BlockPos position) {
-        harvests.put(index, new Source(index, position.immutable(), server.getTickCount()));
+        pickup(index, position);
         report(index, "I collected wood near " + position.toShortString() + ". I'll make the planks now.");
     }
 

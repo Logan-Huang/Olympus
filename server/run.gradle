@@ -37,7 +37,26 @@ def registerServer = { String name, int phase ->
                 timeout = Duration.ofSeconds(180 + 2 * duration)
                 systemProperty 'olympus.test.soakSeconds', duration
             } else {
-                timeout = Duration.ofMinutes(phase == 12 ? 12 : phase == 6 ? 6 : 4)
+                timeout = Duration.ofMinutes(phase == 12 || phase == 18 || phase == 20 ? 12 : phase == 6 ? 6 : 4)
+            }
+            if (phase == 12) {
+                def lodge = providers.gradleProperty('wildernessLodge').getOrElse('false')
+                systemProperty 'olympus.test.wildernessLodge', lodge
+                systemProperty 'olympus.test.fastProbe', providers.gradleProperty('fastProbe').getOrElse('false')
+                if (lodge == 'true') timeout = Duration.ofMinutes(52)
+                systemProperty 'olympus.test.wildernessHouse', providers.gradleProperty('wildernessHouse').getOrElse('false')
+            }
+            if (phase == 20) {
+                systemProperty 'olympus.test.lodgeTerrain', providers.gradleProperty('lodgeTerrain').getOrElse('false')
+                systemProperty 'olympus.test.lodgeStone', providers.gradleProperty('lodgeStone').getOrElse('false')
+                systemProperty 'olympus.test.lodgeGather', providers.gradleProperty('lodgeGather').getOrElse('false')
+            }
+            if (phase == 18) {
+                systemProperty 'olympus.test.blockedYard', providers.gradleProperty('blockedYard').getOrElse('false')
+                systemProperty 'olympus.test.houseStyle', providers.gradleProperty('houseStyle').getOrElse('medieval')
+                systemProperty 'olympus.test.woodTrim', providers.gradleProperty('woodTrim').getOrElse('false')
+                systemProperty 'olympus.test.settlement', providers.gradleProperty('settlement').getOrElse('false')
+                systemProperty 'olympus.test.watchtower', providers.gradleProperty('watchtower').getOrElse('false')
             }
             systemProperty 'olympus.test.phase', phase
         } else {
@@ -77,7 +96,8 @@ def registerServer = { String name, int phase ->
                     plans.mkdirs()
                     new File(plans, 'starter.schem').bytes = new File(samples, 'starter.schem').bytes
                 }
-                new File(configDir, 'olympus-protected.txt').text = 'minecraft:overworld -64 -55 -64 64 -55 64'
+                new File(configDir, 'olympus-protected.txt').text = phase == 18 || phase == 20
+                        ? 'minecraft:overworld -64 -50 -64 64 -50 64' : 'minecraft:overworld -64 -55 -64 64 -55 64'
             }
             def settings = new File(directory, 'server.properties')
             def required = [
@@ -142,3 +162,7 @@ registerServer('smokeRepair', 14)
 registerServer('smokeEquipment', 15)
 registerServer('smokeRelief', 16)
 registerServer('smokeEndurance', 17)
+registerServer('smokeArchitecture', 18)
+registerServer('smokeWorks', 19)
+registerServer('smokeLodge', 20)
+registerServer('smokePeers', 24)

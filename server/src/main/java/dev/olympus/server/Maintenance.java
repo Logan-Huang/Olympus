@@ -22,11 +22,12 @@ final class Maintenance {
         return agent.alias() + " automatic shelter repairs " + (value ? "enabled in civilization mode" : "disabled");
     }
 
-    Skill inspect(Agent agent, EntityPlayerMPFake player, ProjectJournal.Entry project, Tasks tasks, int tick) {
-        if (!enabled.contains(agent) || project == null || !project.state().equals("built")
-                || tick < next.getOrDefault(agent, 0) || player.level() != player.level().getServer().overworld()) {
-            return null;
-        }
+    Skill inspect(Agent agent, EntityPlayerMPFake player, java.util.List<ProjectJournal.Entry> completed,
+                  Tasks tasks, int tick) {
+        if (!enabled.contains(agent) || completed.isEmpty() || tick < next.getOrDefault(agent, 0)
+                || player.level() != player.level().getServer().overworld()) return null;
+        var project = completed.stream().min(java.util.Comparator.comparingDouble(p ->
+                player.distanceToSqr(p.x() + p.width() / 2.0, p.y(), p.z() + p.depth() / 2.0))).orElseThrow();
         var cells = project.cells();
         var inventory = MenuActions.inventory(player);
         int start = cursor.computeIfAbsent(agent, ignored -> {
@@ -49,7 +50,8 @@ final class Maintenance {
             int index = (start + i) % cells.size();
             cursor.put(agent, index + 1);
             var b = cells.get(index);
-            if (b.role() != Blueprint.Role.WALL && b.role() != Blueprint.Role.ROOF) continue;
+            if (b.role() != Blueprint.Role.WALL && b.role() != Blueprint.Role.ROOF && b.role() != Blueprint.Role.TRIM) continue;
+            if (!HouseEnvelope.family(b.item(), "_planks")) continue;
             var target = new BlockPos(project.x() + b.x(), project.y() + b.y(), project.z() + b.z());
             if (!player.isWithinBlockInteractionRange(target, 0) || !Protection.permits(player, target)
                     || inventory.stream().noneMatch(s -> s.count() > 0 && s.id().equals(b.item()))) continue;

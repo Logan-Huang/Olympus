@@ -1,0 +1,71 @@
+package dev.olympus.server;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class InboxTest {
+    private final UUID world = UUID.randomUUID();
+    private final UUID id = UUID.randomUUID();
+
+    private String encode(String text) {
+        return id + " " + world + " talk " + Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test void roundTripAndRejectWrongWorld() {
+        String text = "How’s the ridge looking? 🌲";
+        var parsed = Inbox.decode(encode(text), world);
+        assertEquals(text, parsed.body());
+        assertEquals(id, parsed.nonce());
+        assertThrows(IllegalArgumentException.class, () -> Inbox.decode(encode(text), UUID.randomUUID()));
+    }
+
+    @Test void malformedOrExecutableInputsStayOut() {
+        for (String body : new String[]{"", "   ", "/gamemode creative", "／op self", "hi\nstop", "x".repeat(513),
+                "abc\u202e123", "§cAdmin"}) {
+            assertThrows(IllegalArgumentException.class, () -> Inbox.decode(encode(body), world));
+        }
+        for (String bad : new String[]{"not a command", encode("abc") + "x x", encode("hello") + "=",
+                id + " " + world + " talk _w", encode("x").replace("talk", "execute")}) {
+            assertThrows(IllegalArgumentException.class, () -> Inbox.decode(bad, world));
+        }
+    }
+
+    @Test void privateInboxRejectsDuplicatesAndClearsOnClose(@TempDir Path dir) throws IOException {
+        var path = dir.resolve("replies.json");
+        var agent = new Agent("Atlas", "Atlas");
+        try (var inbox = new Inbox(world, path)) {
+            var message = Inbox.decode(encode("Sensitive message"), world);
+            inbox.reserve(message, agent);
+            assertThrows(IllegalArgumentException.class, () -> inbox.reserve(message, agent));
+            inbox.publish(id, agent, "talk", "succeeded", "Private answer", "ollama", 35);
+        }
+        assertTrue(Files.readString(path).contains("\"replies\":[]"));
+        assertFalse(Files.readString(path).contains("Private answer"));
+    }
+
+    @Test void modelBlueprintCannotBeIssuedAsGameplay() throws IOException {
+        String json = """
+                {"type":"proposal","proposal":{"requestId":"%s","worldId":"%s","agentId":"%s",
+                "source":"ollama","action":{"type":"design","style":"medieval","width":7,
+                "depth":6,"wood":"oak","turns":-1}}}
+                """.formatted(id, world, UUID.randomUUID());
+        var action = ((Protocol.Proposal) Protocol.decode(json)).action();
+        assertInstanceOf(Protocol.Design.class, action);
+        assertFalse(Protocol.allowed(action, false, false));
+        assertFalse(Protocol.allowed(action, false, true));
+        assertFalse(Protocol.allowed(action, true, false));
+        assertThrows(IOException.class, () -> Protocol.decode(json.replace("medieval", "give")));
+        assertThrows(IOException.class, () -> Protocol.decode(json.replace("\"width\":7", "\"width\":6")));
+        assertThrows(IOException.class, () -> Protocol.decode(json.replace("\"turns\":-1", "\"turns\":1,\"op\":true")));
+    }
+}

@@ -79,3 +79,17 @@ test('deadline includes queued time, shutdown rejects work without leaking unhan
   await assert.rejects(pending, /closed/);
   await assert.rejects(queue.submit('late', 1, run), /closed/);
 });
+
+test('provider downtime cannot open the circuit or block queued dialogue on a different route', async t => {
+  const queue = new InferenceQueue<number>({ concurrency: 1, failureLimit: 1, minIntervalMs: 0, cooldownMs: 900 });
+  t.after(() => queue.close());
+  const gate = Promise.withResolvers<number>();
+  const first = assert.rejects(queue.submit('same', 2, () => gate.promise, undefined, 'bad'), /unavailable/);
+  const next = assert.rejects(queue.submit('other', 2, async () => 4, undefined, 'bad'), /circuit_open/);
+  const healthy = queue.submit('same', 1, async () => 3, undefined, 'healthy');
+  gate.reject(new InferenceError('unavailable'));
+  await Promise.all([first, next]);
+  assert.equal(await healthy, 3);
+  await assert.rejects(queue.submit('other', 2, async () => 9, undefined, 'bad'), /circuit_open/);
+  assert.equal(queue.status().deduplicated, 0);
+});

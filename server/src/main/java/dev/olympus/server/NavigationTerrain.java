@@ -99,13 +99,21 @@ final class NavigationTerrain {
         return Surface.UNKNOWN;
     }
 
-    private boolean clear(double x, double y, double z) {
+    boolean clear(double x, double y, double z) {
         BlockPos pos = BlockPos.containing(x, y, z);
         if (Protection.blocked(level, pos)) return false;
         if (cast(x, y, z).getType() != HitResult.Type.MISS) return false;
         var state = level.getBlockState(pos);
-        return state.isAir() || state.is(Blocks.SHORT_GRASS) || state.is(Blocks.TALL_GRASS) || state.is(Blocks.LEAF_LITTER)
+        return state.isAir() || cover(state)
                 || (state.is(BlockTags.SLABS) && pos.getY() + 0.5 <= y);
+    }
+
+    /** Ordinary dry, replaceable undergrowth. Exclude crops, berry bushes and planted saplings. */
+    static boolean cover(BlockState state) {
+        return state.getFluidState().isEmpty() && state.canBeReplaced() && (state.is(Blocks.SHORT_GRASS)
+                || state.is(Blocks.TALL_GRASS) || state.is(Blocks.LEAF_LITTER) || state.is(Blocks.FERN)
+                || state.is(Blocks.LARGE_FERN) || state.is(Blocks.SHORT_DRY_GRASS)
+                || state.is(Blocks.TALL_DRY_GRASS) || state.is(Blocks.DEAD_BUSH) || state.is(Blocks.BUSH));
     }
 
     private BlockHitResult cast(double x, double y, double z) {

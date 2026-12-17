@@ -79,6 +79,7 @@ final class Reflexes {
         private Response response = Response.NONE;
         private int now;
         private int started;
+        private java.util.UUID interrupted;
         private int nextMeal;
         private int nextRetreat;
         private Item food;
@@ -148,9 +149,17 @@ final class Reflexes {
         }
 
         private void takeOver(Response next, Agent agent, EntityPlayerMPFake player, Tasks tasks) {
-            if (response == next && !tasks.busy(agent)) return;
-            release(player);
-            tasks.cancel(agent, player);
+            if (response == next) {
+                if (!tasks.busy(agent)) return;
+                if (tasks.current(agent, interrupted) && now - started < 400) return;
+                // A replacement job or a prolonged fight loses the right to resume.
+                release(player);
+                tasks.cancel(agent, player);
+            } else {
+                release(player);
+                if (next == Response.RETREAT) interrupted = tasks.yieldForRetreat(agent, player);
+                if (interrupted == null) tasks.cancel(agent, player);
+            }
             response = next;
             started = now;
             Olympus.LOG.info("event=survival agent={} response={}", agent.alias(), next);
@@ -228,6 +237,7 @@ final class Reflexes {
             stopUse(player);
             navigator.stop(player);
             Survival.inputs(player).stopAll();
+            interrupted = null;
             response = Response.NONE;
         }
     }

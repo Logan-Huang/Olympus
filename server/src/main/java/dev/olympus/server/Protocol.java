@@ -20,6 +20,7 @@ import java.util.UUID;
 /** Version 1 has a closed, deliberately small set of replies. No text reaches a command interpreter. */
 final class Protocol {
     static boolean allowed(Action action, boolean automatic, boolean dialogue) {
+        if (action instanceof Design) return false; // Only explicit preview requests can accept architecture.
         if (action instanceof Wait) return true;
         if (dialogue) return !automatic && action instanceof Speech;
         if (!automatic) return true;
@@ -28,13 +29,18 @@ final class Protocol {
                 && java.util.List.of("planks", "sticks", "crafting_table").contains(item.recipe());
     }
 
-    sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech {}
+    sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech, Design {}
     record Wait() implements Action {}
     record FollowPlayer(String player) implements Action {}
     record Logs(int count) implements Action {}
     record CraftItem(String recipe, int times) implements Action {}
     record Placement(String item, int x, int y, int z) implements Action {}
     record Speech(String text) implements Action {}
+    record Design(String style, int width, int depth, String wood, int turns) implements Action {
+        Design {
+            if (!HouseStyle.accepts(style, width, depth, wood, turns)) throw new IllegalArgumentException("Invalid house");
+        }
+    }
 
     sealed interface Reply permits Proposal, Rejection, Pong {}
     record Proposal(UUID requestId, UUID worldId, UUID agentId, Action action, String source) implements Reply {}
@@ -82,7 +88,7 @@ final class Protocol {
                 var proposal = nested(reply, "proposal");
                 fields(proposal, "requestId", "worldId", "agentId", "source", "action");
                 var source = string(proposal, "source");
-                require(Set.of("deterministic", "ollama", "api", "fallback").contains(source));
+                require(Set.of("deterministic", "ollama", "api", "chatgpt", "fallback").contains(source));
                 yield new Proposal(id(proposal, "requestId"), id(proposal, "worldId"), id(proposal, "agentId"),
                         action(nested(proposal, "action")), source);
             }
@@ -114,6 +120,16 @@ final class Protocol {
                 fields(data, "type", "item", "x", "y", "z");
                 yield new Placement(item(data, "item"), number(data, "x", -29999984, 29999984),
                         number(data, "y", -64, 319), number(data, "z", -29999984, 29999984));
+            }
+            case "design" -> {
+                fields(data, "type", "style", "width", "depth", "wood", "turns");
+                var style = string(data, "style");
+                var wood = string(data, "wood");
+                int width = number(data, "width", 5, 15);
+                int depth = number(data, "depth", 5, 9);
+                int turns = number(data, "turns", -1, 3);
+                require(HouseStyle.accepts(style, width, depth, wood, turns));
+                yield new Design(style, width, depth, wood, turns);
             }
             case "speak" -> {
                 fields(data, "type", "text");

@@ -38,6 +38,35 @@ final class ProjectJournalTest {
         }
     }
 
+    @Test void finishedHousesOutliveNewWorkButAuthorityExpires(@TempDir Path root) {
+        var file = root.resolve("olympus-project.json");
+        var built = entry("built", IntStream.range(0, PLAN.blocks().size()).boxed().toList());
+        try (var journal = new ProjectJournal(file)) {
+            var town = journal.settlement();
+            assertThrows(IllegalStateException.class, town::next);
+            assertThrows(IllegalArgumentException.class, () -> town.expand(6));
+            town.expand(3);
+            assertTrue(town.next().plan().automatic());
+            town.assigned();
+            assertEquals(2, town.pending());
+            journal.record(built);
+            journal.record(built);
+            assertEquals(1, town.buildings().size());
+            journal.record(new ProjectJournal.Entry(1, "Starter base", "building", 60, 68, 50, 3, 4,
+                    CREW, PLAN.blocks(), List.of(1)));
+            assertEquals(built, journal.forRepair(4, 65, -8));
+        }
+        try (var journal = new ProjectJournal(file)) {
+            assertEquals(0, journal.settlement().pending());
+            assertEquals(1, journal.settlement().buildings().size());
+            assertTrue(journal.reserved(4, 65, -8));
+            assertTrue(journal.reserved(61, 68, 51));
+            assertFalse(journal.reserved(7, 65, -8));
+            assertEquals(built, journal.forRepair(4, 65, -8));
+            assertThrows(IllegalArgumentException.class, () -> journal.forRepair(800, 65, -8));
+        }
+    }
+
     @Test void rejectUnprovenCompletionDuplicatedReceiptsAndDamagedFiles(@TempDir Path root) throws IOException {
         assertThrows(IllegalArgumentException.class, () -> entry("built", List.of(2)));
         assertThrows(IllegalArgumentException.class, () -> entry("building", List.of(1, 1)));

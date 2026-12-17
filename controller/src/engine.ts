@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { defaults } from './profiles.js';
+import { performance } from 'node:perf_hooks';
+import { parseBrief, type Brief } from './design.js';
+import type { ChatPlan } from './plan-provider.js';
 import {
   ActionSchema, CommandError, CommandSchema, IdSchema, ObservationSchema, type Action, type MemoryInput,
   type MemoryQuery, type Experience, type Outcome, type OwnerCommand, type Proposal, type ValidatedObservation,
@@ -7,15 +10,15 @@ import {
 import type { ReadCredential } from './api.js';
 import { OllamaOptionsSchema } from './ollama.js';
 import type { ReasoningInput } from './reasoning.js';
-import { ProviderRouter, RoutingSchema, type Decision, type Task } from './router.js';
+import { ModelsSchema, ProviderRouter, RoutingSchema, type Decision, type Task } from './router.js';
 import { directAction, permitted } from './policy.js';
 import { InferenceError, InferenceQueue, QueueOptionsSchema } from './queue.js';
 import { Store, sha256 } from './store.js';
 
 const profiles = {
   eco: { concurrency: 1, capacity: 10, minIntervalMs: 2_000, keepAliveSeconds: 0, contextTokens: 4096 },
-  balanced: { concurrency: 1, capacity: 16, minIntervalMs: 500, keepAliveSeconds: 300, contextTokens: 8192 },
-  maximum: { concurrency: 2, capacity: 32, minIntervalMs: 250, keepAliveSeconds: 600, contextTokens: 16384 },
+  balanced: { concurrency: 2, capacity: 16, minIntervalMs: 50, keepAliveSeconds: 600, contextTokens: 4096 },
+  maximum: { concurrency: 3, capacity: 32, minIntervalMs: 20, keepAliveSeconds: 900, contextTokens: 8192 },
 };
 
 export const ProfileSchema = z.strictObject({
@@ -33,8 +36,9 @@ const EngineOptionsSchema = z.strictObject({
   agents: z.record(IdSchema, ProfileSchema).default({}),
   queue: QueueOptionsSchema.optional(),
   ollama: OllamaOptionsSchema.optional(),
+  models: ModelsSchema.optional(),
   routing: RoutingSchema.optional(),
-}).refine(o => !(o.ollama && o.routing), 'Configure ollama or routing once');
+}).refine(o => !((o.ollama || o.models) && o.routing), 'Configure ollama or routing once');
 export type EngineOptions = z.input<typeof EngineOptionsSchema>;
 
 export const EventSchema = z.strictObject({
@@ -44,29 +48,57 @@ export const EventSchema = z.strictObject({
 });
 export type Situation = z.input<typeof EventSchema>;
 
+interface SlotUsage {
+  pending: number; completed: number; failures: number;
+  lastElapsedMs?: number; lastQueueMs?: number; lastSource?: Proposal['source'];
+}
+
 export class OlympusEngine {
   private readonly options: z.output<typeof EngineOptionsSchema>;
   private readonly store: Store;
   private readonly queue: InferenceQueue<Decision>;
   private readonly provider: ProviderRouter | undefined;
   private readonly pending = new Map<string, { hash: string; callers: number }>();
+  private readonly slotUsage = new Map<string, SlotUsage>();
+  private readonly shutdown = new AbortController();
+  private readonly dialogue = new Map<string, { at: number; turns: { question: string; reply: string }[] }>();
   private closed = false;
 
-  constructor(options: EngineOptions, credential?: ReadCredential) {
+  constructor(options: EngineOptions, credential?: ReadCredential, private readonly plan?: ChatPlan) {
     this.options = EngineOptionsSchema.parse({ ...options, agents: { ...defaults(), ...options.agents } });
     const profile = profiles[this.options.profile];
     const { concurrency, capacity, minIntervalMs, keepAliveSeconds, contextTokens } = profile;
     this.queue = new InferenceQueue({ concurrency, capacity, minIntervalMs, ...options.queue });
-    if (options.ollama) {
-      this.provider = new ProviderRouter({
-        providers: [{ name: 'local', kind: 'ollama', options: { keepAliveSeconds, contextTokens, ...options.ollama } }],
-        routes: { command: ['local'], dialogue: ['local'], situation: ['local'] },
-      });
+    if (options.ollama || options.models) {
+      this.provider = ProviderRouter.local(options.ollama?.model, this.options.models ?? {},
+        { keepAliveSeconds, contextTokens, ...options.ollama });
     } else if (options.routing) {
       this.provider = new ProviderRouter(options.routing, credential);
     }
+    if (plan) {
+      if (options.routing || !this.options.ownerIds.includes(plan.ownerId)) {
+        throw new Error('ChatGPT plan requires an authorized owner and separate provider settings');
+      }
+      this.provider ??= new ProviderRouter();
+      this.provider.attachPlan(plan);
+    }
     this.store = new Store(this.options.database);
   }
+
+  async warmup() {
+    if (this.closed || this.options.routing) return;
+    await this.provider?.warmup({ eco: 0, balanced: 2, maximum: 3 }[this.options.profile], this.shutdown.signal);
+  }
+
+  agentInference(agentId: string) {
+    const target = this.provider?.assignment(agentId, 'dialogue') ?? this.provider?.assignment(agentId, 'command')
+      ?? this.provider?.assignment(agentId, 'architecture') ?? this.provider?.assignment(agentId, 'situation');
+    const stats = this.slotUsage.get(agentId) ?? { pending: 0, completed: 0, failures: 0 };
+    return { ...stats, model: target?.model ?? null, provider: target?.name ?? null,
+      health: target ? target.health ?? 'unknown' : 'deterministic' };
+  }
+
+  allowsSituation(agentId: string) { return this.provider?.enabled('situation', agentId) ?? false; }
 
   async interpretCommand(input: OwnerCommand, signal?: AbortSignal): Promise<Proposal> {
     const command = CommandSchema.parse(input);
@@ -83,13 +115,31 @@ export class OlympusEngine {
   experience(input: Experience) { this.store.experience(input); }
 
   private answer(instruction: string, state: ValidatedObservation): Action | undefined {
-    const text = instruction.trim().replace(/[.!?]$/u, '').toLowerCase();
-    const { worldId, agentId, alias, health, food } = state;
+    const text = instruction.trim().replace(/[.!?]+$/u, '').toLowerCase().replaceAll('’', "'");
+    const { worldId, agentId, alias, health, food, team } = state;
     const profile = this.options.agents[agentId];
     let reply: string;
-    if (profile && ['who are you', 'what is your goal'].includes(text)) {
+    if (/^(?:hi|hello|hey|howdy|good morning|good evening)(?: there)?$/u.test(text)
+        || ['hi ', 'hey ', 'hello '].some(start => text === start + alias.toLowerCase())) {
+      reply = profile ? "Hi, I'm " + alias + '. I focus on ' + profile.specialty + '.' : "Hi, I'm " + alias + '.';
+    } else if (/^(?:what(?:'s| is) (?:the team|everyone|your team) doing|who is working|team status)$/u.test(text)) {
+      reply = team?.length ? team.map(person => person.alias + ' (' + person.task.replaceAll('_', ' ') + ')').join(', ') + '.'
+        : "I don't have a team update right now.";
+    } else if (/^(?:what are you (?:doing|working on|up to)|what(?:'s| is) your (?:job|current task|task)|status)(?: right now)?$/u.test(text)) {
+      const current = team?.find(person => person.alias === alias)?.task;
+      reply = current === 'idle' ? "I'm free for a task." : current ? 'Current task is ' + current.replaceAll('_', ' ') + '.'
+        : "I don't have a current task update.";
+      if (profile) reply += ' I focus on ' + profile.specialty + '.';
+    } else if (['what do you have', 'what are you carrying', 'what is in your inventory', "what's in your inventory",
+      'inventory'].includes(text)) {
+      const items = Object.entries(state.inventory).filter(([, n]) => n > 0).slice(0, 5)
+        .map(([name, count]) => count + ' ' + name.replaceAll('_', ' '));
+      reply = items.length ? "I'm carrying " + items.join(', ') + '.' : "I don't have any supplies to report.";
+    } else if (profile && ['who are you', 'what is your goal', "what's your goal", 'what do you do',
+      'what are your plans', 'what is your role', 'what can you do'].includes(text)) {
       reply = "I'm " + alias + '. I focus on ' + profile.specialty + '. ' + (profile.goals[0] ?? '');
-    } else if (['how are you', 'how are you doing'].includes(text)) {
+    } else if (['how are you', 'how are you doing', 'how is your day', "how's your day", "how's it going",
+      'how are you feeling', 'how is it going'].includes(text)) {
       const mood = this.biography(worldId, agentId).mood;
       reply = "I'm " + mood + '. My health is ' + Math.round(health) + ' and my food level is ' + food + '.';
     } else if (text.startsWith('what do you remember')) {
@@ -108,8 +158,20 @@ export class OlympusEngine {
     if (!this.options.ownerIds.includes(command.ownerId)) throw new CommandError('unauthorized');
     const { requestId, observation, instruction, ownerName } = command;
     observation.allowedActions = observation.allowedActions.filter(kind => kind === 'speak' || kind === 'wait');
-    const direct = this.answer(instruction, observation) ?? directAction(instruction, observation, ownerName);
+    const direct = this.provider?.enabled('dialogue', observation.agentId) ? undefined
+      : this.answer(instruction, observation) ?? directAction(instruction, observation, ownerName);
     return this.decide('dialogue', requestId, observation, command, { instruction, ownerName }, direct, 5, signal);
+  }
+
+  async designArchitecture(input: OwnerCommand, signal?: AbortSignal): Promise<Proposal> {
+    const command = CommandSchema.parse(input);
+    if (!this.options.ownerIds.includes(command.ownerId)) throw new CommandError('unauthorized');
+    const { requestId, observation, instruction, ownerName } = command;
+    observation.allowedActions = observation.allowedActions.filter(kind => kind === 'design' || kind === 'wait');
+    const brief = parseBrief(instruction);
+    const model = brief && Object.keys(brief.fixed).length < 5 && this.provider?.enabled('architecture', observation.agentId);
+    return this.decide('architecture', requestId, observation, command, { instruction, ownerName },
+      model ? undefined : brief?.local ?? null, 6, signal, brief ?? undefined);
   }
 
   /** Only a trusted gameplay event can initiate unattended reasoning. */
@@ -128,12 +190,14 @@ export class OlympusEngine {
 
   private async decide(
     task: Task, requestId: string, state: ValidatedObservation, input: object, objective: { instruction: string; ownerName?: string | undefined; trigger?: string },
-    direct: Action | null | undefined, priority: number, signal?: AbortSignal,
+    direct: Action | null | undefined, priority: number, signal?: AbortSignal, design?: Brief,
   ): Promise<Proposal> {
     if (this.closed) throw new InferenceError('closed');
     signal?.throwIfAborted();
     state.inventory = Object.fromEntries(Object.entries(state.inventory).sort(([a], [b]) => a.localeCompare(b)));
     const { worldId, agentId } = state;
+    if ((task === 'dialogue' || task === 'architecture') && this.plan?.assignments.has(agentId)
+        && (!('ownerId' in input) || input.ownerId !== this.plan.ownerId)) throw new CommandError('unauthorized');
     const ref = { requestId, worldId, agentId };
     const hash = sha256(JSON.stringify([task, input]));
     const existing = this.store.lookup(ref, hash);
@@ -143,27 +207,49 @@ export class OlympusEngine {
     if (current.hash !== hash) throw new CommandError('conflict');
     this.pending.set(key, current);
     current.callers++;
+    const started = performance.now();
+    const owner = 'ownerId' in input ? input.ownerId : undefined;
+    const conversation = JSON.stringify([worldId, agentId, owner]);
+    const usage: SlotUsage = this.slotUsage.get(agentId) ?? { pending: 0, completed: 0, failures: 0 };
+    if (this.options.agents[agentId]) this.slotUsage.set(agentId, usage);
+    usage.pending++;
+    let queued: number | undefined;
     try {
       let action: Action = { type: 'wait' };
       let source: Proposal['source'] = 'fallback';
-      if (direct && permitted(direct, state)) {
+      if (direct && permitted(direct, state, task)) {
         action = direct;
         source = 'deterministic';
-      } else if (direct === undefined && this.provider?.enabled(task) && state.health > 0
+      } else if (direct === undefined && this.provider?.enabled(task, agentId) && state.health > 0
           && state.allowedActions.some(kind => kind !== 'wait')) {
-        const memories = this.summarizeMemory({ worldId, agentId, query: objective.instruction });
         const { alias, health, food, inventory, visiblePlayers, recipes, placements, allowedActions } = state;
-        const context = JSON.stringify({
-          ...objective, alias, health, food, inventory, visiblePlayers, recipes, placements, allowedActions,
-          ...this.biography(worldId, agentId),
+        const brief = task === 'architecture' || task === 'dialogue';
+        const memories = task === 'architecture' ? [] : this.summarizeMemory({
+          worldId, agentId, query: objective.instruction, limit: brief ? 2 : 6,
         });
-        const request: ReasoningInput = { context, memories };
-        const fingerprint = sha256(JSON.stringify([worldId, agentId, task, request]));
+        const { profile, mood } = this.biography(worldId, agentId);
+        const prior = this.dialogue.get(conversation);
+        const history = task === 'dialogue' && prior && started - prior.at < 900_000 ? prior.turns : undefined;
+        const facts = brief ? { instruction: objective.instruction, alias, team: task === 'dialogue' ? state.team : undefined }
+          : { ...objective, alias, health, food, inventory, visiblePlayers, recipes, placements, allowedActions };
+        const context = JSON.stringify(task === 'dialogue' ? { ...facts, profile, mood, health, food, history,
+          inventory: Object.fromEntries(Object.entries(inventory).slice(0, 8)) }
+          : task === 'architecture' ? { ...facts, specialty: profile?.specialty } : { ...facts, profile, mood });
+        const request: ReasoningInput = { task, context, remoteContext: JSON.stringify(facts), memories,
+          ...(design && { fixed: design.fixed }) };
+        const fingerprint = sha256(JSON.stringify([worldId, agentId, owner, task, request]));
         const provider = this.provider;
+        // A slow or unavailable model cannot turn speech into gameplay. Fallback only
+        // reads the authenticated brief and local facts, never the model's output.
+        const fallback = task === 'dialogue' ? this.answer(objective.instruction, state)
+          : design?.local;
+        const budget = fallback ? task === 'dialogue' ? 8000 : 16000 : undefined;
         try {
-          const candidate = await this.queue.submit(fingerprint, priority,
-            token => provider.generateStructuredPlan(task, request, token), signal);
-          if (permitted(candidate.action, state)) {
+          const candidate = await this.queue.submit(fingerprint, priority, token => {
+            queued = Math.round(performance.now() - started);
+            return provider.generateStructuredPlan(task, request, token, agentId);
+          }, signal, provider.assignment(agentId, task)?.name, budget);
+          if (permitted(candidate.action, state, task)) {
             action = ActionSchema.parse(candidate.action);
             source = candidate.source;
           }
@@ -173,11 +259,27 @@ export class OlympusEngine {
             throw error;
           }
         }
+        if (source === 'fallback' && fallback && permitted(fallback, state, task)) action = fallback;
       }
       signal?.throwIfAborted();
       if (this.closed) throw new InferenceError('closed');
-      return this.store.saveProposal({ ...ref, action, source }, hash);
+      const proposal = this.store.saveProposal({ ...ref, action, source }, hash);
+      if (task === 'dialogue' && proposal.action.type === 'speak' && source === 'ollama' && current.callers === 1) {
+        const prior = this.dialogue.get(conversation);
+        const turns = prior && started - prior.at < 900_000 ? prior.turns.slice(-1) : [];
+        turns.push({ question: objective.instruction.slice(0, 180), reply: proposal.action.text });
+        this.dialogue.delete(conversation);
+        this.dialogue.set(conversation, { at: performance.now(), turns });
+        const first = this.dialogue.keys().next().value;
+        if (first && this.dialogue.size > 64) this.dialogue.delete(first);
+      }
+      usage.lastElapsedMs = Math.round(performance.now() - started);
+      usage.lastQueueMs = queued ?? (source === 'fallback' ? usage.lastElapsedMs : 0);
+      usage.lastSource = source;
+      if (source === 'fallback') usage.failures++; else usage.completed++;
+      return proposal;
     } finally {
+      usage.pending--;
       if (--current.callers === 0) this.pending.delete(key);
     }
   }
@@ -189,7 +291,8 @@ export class OlympusEngine {
 
   /** Extractive summary with provenance. The provider trims whole records to its actual budget. */
   summarizeMemory(input: MemoryQuery): string[] {
-    return this.recall(input).map(({ category, text, confidence, source }) =>
+    return this.recall(input).filter(m => !m.source.startsWith('server:') || !/^\{"type":"(?:speak|design)"/u.test(m.text))
+      .map(({ category, text, confidence, source }) =>
       JSON.stringify({ category, text: [...text].slice(0, 256).join(''), confidence, source }));
   }
 
@@ -213,6 +316,8 @@ export class OlympusEngine {
 
   close() {
     this.closed = true;
+    this.shutdown.abort();
+    this.dialogue.clear();
     this.queue.close();
     this.store.close();
   }

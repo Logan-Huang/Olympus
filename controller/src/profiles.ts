@@ -23,6 +23,8 @@ const roster = [
   ['Poseidon', 'coastal exploration', 'adventurous', 'watchful', 'Find safe shoreline routes'],
 ] as const;
 
+export const slots = roster.map(([slot]) => slot);
+
 export function defaults(): Record<string, AgentProfile> {
   return Object.fromEntries(roster.map(([slot, specialty, a, b, goal]) =>
     [slotId(slot), { specialty, traits: [a, b], goals: [goal], autonomy: 'manual' }]));

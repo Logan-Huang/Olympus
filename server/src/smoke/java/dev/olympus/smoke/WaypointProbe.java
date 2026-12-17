@@ -13,13 +13,14 @@ import static dev.olympus.smoke.ServerScenario.check;
 
 /** Disposable flat world only. Place a test player away from a witnessed home and cut an impassable trench. */
 final class WaypointProbe {
-    private enum Stage { SETUP, BEGIN, CANCEL, PAUSE, RETURN, CANOPY }
+    private enum Stage { SETUP, BEGIN, CANCEL, PAUSE, RETURN, EDGE, CANOPY }
     private Stage stage = Stage.SETUP;
     private BlockPos home;
     private Vec3 previous;
     private int elapsed, ticks, settled;
     private double detour;
     private boolean descended;
+    private boolean centered;
     private int firstSwing;
 
     boolean tick(ServerPlayer actor, Consumer<String> command) {
@@ -80,6 +81,29 @@ final class WaypointProbe {
                         "Did not detour and settle at home");
                 LoggerFactory.getLogger("olympus-test").info(
                         "WAYPOINTS home=true stop=true descent=3 startDistance=56 detour={} ticks={}", detour, ticks);
+                previous = null;
+                settled = 0;
+                stage = Stage.EDGE;
+            }
+            case EDGE -> {
+                // Reproduce standing partly over the rim of a remaining stump after a harvest.
+                var stump = home.east(7);
+                if (elapsed == 1) {
+                    level.setBlockAndUpdate(stump, Blocks.OAK_LOG.defaultBlockState());
+                    actor.snapTo(Vec3.atBottomCenterOf(stump.above()).add(-0.58, 0, 0), 0, 0);
+                    actor.connection.resetPosition();
+                }
+                if (elapsed == 15) {
+                    check(actor.onGround() && actor.getY() == home.getY() + 1
+                            && actor.getX() < stump.getX(), "Edge fixture is invalid");
+                    previous = actor.position();
+                    command.accept("home Atlas");
+                }
+                if (actor.getX() >= stump.getX() + 0.15 && actor.onGround()) centered = true;
+                if (elapsed <= 15 || actor.position().distanceTo(Vec3.atBottomCenterOf(home)) > 1.35) return false;
+                if (++settled < 12) return false;
+                check(centered && actor.getHealth() == actor.getMaxHealth(), "No safe return to the support");
+                LoggerFactory.getLogger("olympus-test").info("EDGE centered=true returned=true");
                 previous = null;
                 stage = Stage.CANOPY;
             }

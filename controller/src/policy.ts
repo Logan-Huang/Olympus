@@ -1,10 +1,14 @@
 import { ActionSchema, type Action, type ValidatedObservation } from './contracts.js';
 
 // A final guard on proposals. Actual execution must recheck the live server state.
-export function permitted(action: Action, observation: ValidatedObservation): boolean {
+export function permitted(action: Action, observation: ValidatedObservation, task = 'command'): boolean {
   if (action.type === 'wait') return true;
+  if (task === 'architecture' && action.type !== 'design') return false;
+  if (task === 'dialogue' && action.type !== 'speak') return false;
   if (!observation.allowedActions.includes(action.type) || observation.health <= 0) return false;
   switch (action.type) {
+    case 'design':
+      return task === 'architecture';
     case 'follow':
       return action.player.toLowerCase() !== ('AI.' + observation.alias).toLowerCase()
         && observation.visiblePlayers.includes(action.player);

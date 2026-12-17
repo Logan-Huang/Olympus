@@ -17,6 +17,19 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
 
     record Transfer(int inventorySlot, int cell) {}
 
+    /** Between ticks an item on the ground can enter inventory. No planned ingredient can move or shrink. */
+    static boolean unchangedOrAdded(List<Stack> expected, List<Stack> observed) {
+        if (expected.size() != observed.size()) return false;
+        for (int i = 0; i < expected.size(); ++i) {
+            var before = expected.get(i);
+            var now = observed.get(i);
+            if (before.equals(now)) continue;
+            if (now.count() <= before.count() || now.count() > 64 || now.id().isEmpty() || now.id().contains(":")
+                    || !before.equals(Stack.EMPTY) && !before.id().equals(now.id())) return false;
+        }
+        return true;
+    }
+
     private static final List<String> WOODS = List.of("oak", "spruce", "birch", "jungle", "acacia",
             "dark_oak", "mangrove", "cherry", "pale_oak", "poplar", "crimson", "warped", "bamboo");
     private static final List<String> COLORS = List.of("white", "orange", "magenta", "light_blue", "yellow",

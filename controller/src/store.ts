@@ -188,9 +188,13 @@ export class Store {
       this.db.prepare(`
         UPDATE commands SET outcome=?,finishedAt=? WHERE worldId=? AND agentId=? AND requestId=?
       `).run(serialized, Date.now(), worldId, agentId, requestId);
+      // Private replies and previews belong to their requester, not general agent memories.
+      const summary = action.type === 'speak' ? (status === 'succeeded' ? 'Message delivered' : 'Message ' + status)
+        : action.type === 'design' ? 'Architecture preview ' + status
+        : `${JSON.stringify(action)} ${status}. ${detail}`;
       this.writeMemory({
         worldId, agentId, source: 'server:' + requestId, category: 'episodic',
-        text: `${JSON.stringify(action)} ${status}. ${detail}`,
+        text: summary,
         importance: status === 'failed' ? 0.85 : 0.6, confidence: 1,
       });
     });

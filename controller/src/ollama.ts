@@ -1,10 +1,10 @@
 import { request } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
-import { PlanSchema, type Action } from './contracts.js';
+import type { Action } from './contracts.js';
 import { InferenceError } from './queue.js';
 import {
-  contextFor, format, parseJson, system, type ReasoningInput, type ReasoningProvider, type ProviderUsage,
+  contextFor, prompt, parseJson, parsePlan, type ReasoningInput, type ReasoningProvider, type ProviderUsage,
 } from './reasoning.js';
 
 export const OllamaOptionsSchema = z.strictObject({
@@ -113,6 +113,25 @@ export class OllamaProvider implements ReasoningProvider {
 
   getUsageStatus() { return { ...this.usage }; }
 
+  async warmup(signal: AbortSignal) {
+    const { keepAliveSeconds, contextTokens, port, timeoutMs } = this.options;
+    if (!keepAliveSeconds || this.usage.requests > 0) return;
+    this.usage.health = 'warming';
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(Math.min(30_000, timeoutMs))]);
+    try {
+      const model = await this.localModel(bounded);
+      const data = await localJson(port, '/api/chat', bounded, {
+        model, messages: [], stream: false, keep_alive: keepAliveSeconds, think: false,
+        options: { num_ctx: contextTokens },
+      });
+      const loaded = z.object({ done: z.literal(true), done_reason: z.literal('load'),
+        remote_model: z.never().optional(), remote_host: z.never().optional() }).safeParse(data);
+      if (!this.usage.requests) this.usage.health = loaded.success ? 'ready' : 'error';
+    } catch {
+      if (!this.usage.requests) this.usage.health = 'unavailable';
+    }
+  }
+
   async unload(signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(5000);
     const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -124,15 +143,29 @@ export class OllamaProvider implements ReasoningProvider {
   }
 
   async generateStructuredPlan(input: ReasoningInput, signal: AbortSignal): Promise<Action> {
+    try {
+      const result = await this.generate(input, signal);
+      this.usage.health = 'ready';
+      return result;
+    } catch (error) {
+      if (!signal.aborted || signal.reason instanceof InferenceError && signal.reason.code === 'deadline') {
+        this.usage.health = error instanceof InferenceError && error.code === 'invalid_response'
+        ? 'error' : 'unavailable';
+      }
+      throw error;
+    }
+  }
+
+  private async generate(input: ReasoningInput, signal: AbortSignal): Promise<Action> {
     const { contextTokens, keepAliveSeconds, port, timeoutMs } = this.options;
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-    const output = 192;
+    const { output, format, system } = prompt(input);
     const content = contextFor(input, contextTokens, output);
     const started = performance.now();
     const model = await this.localModel(bounded);
     this.usage.requests++;
     const result = Chat.safeParse(await localJson(port, '/api/chat', bounded, {
-      model, stream: false, format, keep_alive: keepAliveSeconds,
+      model, stream: false, format, keep_alive: keepAliveSeconds, think: false,
       messages: [{ role: 'system', content: system }, { role: 'user', content }],
       options: { temperature: 0, num_ctx: contextTokens, num_predict: output },
     }));
@@ -142,9 +175,8 @@ export class OllamaProvider implements ReasoningProvider {
     this.usage.inputTokens += response.prompt_eval_count ?? 0;
     this.usage.outputTokens += response.eval_count ?? 0;
     if (response.total_duration !== undefined) this.usage.lastModelMs = response.total_duration / 1_000_000;
-    const plan = PlanSchema.safeParse(parseJson(response.message.content));
-    if (!plan.success) throw new InferenceError('invalid_response');
+    const action = parsePlan(input, parseJson(response.message.content));
     this.usage.completed++;
-    return plan.data.action;
+    return action;
   }
 }

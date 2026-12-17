@@ -12,7 +12,7 @@ final class Blueprint {
     static final int MAX_SIDE = 16;
     static final int MAX_BLOCKS = MAX_SIDE * MAX_SIDE + 8 * (MAX_SIDE - 1);
 
-    enum Role { WALL, ROOF, DOOR, LIGHT }
+    enum Role { WALL, ROOF, DOOR, LIGHT, FOUNDATION, POST, WINDOW, TRIM, LADDER, RAILING }
     record Block(int x, int y, int z, String item, Role role) {
         private Cell cell() { return new Cell(x, y, z); }
     }
@@ -25,6 +25,43 @@ final class Blueprint {
     private final Block light;
     private final Map<String, Integer> materials;
     private final Map<Block, List<Block>> supports;
+    private final boolean house;
+    private final boolean auto;
+
+    /** Generated profiles have their own bounded schema. Imported JSON/NBT cannot opt into it. */
+    static Blueprint house(String style, int width, int depth, String wood, int turns) {
+        if (!HouseStyle.accepts(style, width, depth, wood, turns)) {
+            throw new IllegalArgumentException("Invalid house profile, dimensions or palette");
+        }
+        var plan = new Blueprint(width, depth, HouseStyle.generate(style, width, depth, wood), true, turns == -1);
+        return turns > 0 ? plan.rotate(turns) : plan;
+    }
+
+    boolean house() { return house; }
+    boolean automatic() { return auto; }
+    boolean lodge() { return house && ForestLodge.dimensions(width, depth); }
+
+    Blueprint litColumns(java.util.Set<Integer> columns) {
+        if (!lodge()) throw new IllegalArgumentException("Expected lodge");
+        return new Blueprint(width, depth, blocks.stream().filter(b -> b.role != Role.LIGHT
+                || columns.contains(column(b))).toList(), true, false);
+    }
+
+    boolean tower() { return materials.containsKey("ladder"); }
+
+    static Blueprint receipt(int width, int depth, List<Block> blocks) {
+        boolean house = blocks.stream().anyMatch(b -> b.role == Role.POST);
+        return new Blueprint(width, depth, blocks, house, false);
+    }
+
+    Blueprint onFootings(List<Block> footings) {
+        if (!house || footings.size() > HouseEnvelope.MAX_FILLS || footings.stream().anyMatch(b -> b.role != Role.FOUNDATION)) {
+            throw new IllegalArgumentException("Invalid foundation");
+        }
+        var placed = new ArrayList<>(blocks);
+        placed.addAll(footings);
+        return new Blueprint(width, depth, placed, true, false);
+    }
 
     static Blueprint starter(String wood) {
         return starter(wood, true);
@@ -68,8 +105,15 @@ final class Blueprint {
 
     /** The imported order is untrusted. Rebuild the structure and its placement dependencies locally. */
     Blueprint(int width, int depth, List<Block> requested) {
+        this(width, depth, requested, false, false);
+    }
+
+    private Blueprint(int width, int depth, List<Block> requested, boolean house, boolean auto) {
         checkSize(width, depth);
-        if (requested.size() > MAX_BLOCKS) throw new IllegalArgumentException("Too many blocks");
+        boolean lodge = house && ForestLodge.dimensions(width, depth);
+        if (requested.size() > (lodge ? 768 : MAX_BLOCKS)) throw new IllegalArgumentException("Too many blocks");
+        this.house = house;
+        this.auto = auto;
         this.width = width;
         this.depth = depth;
         var occupied = new HashMap<Cell, Block>();
@@ -77,16 +121,17 @@ final class Blueprint {
         Block entrance = null;
         Block torch = null;
         for (var b : requested) {
-            if (b.x < 0 || b.x >= width || b.z < 0 || b.z >= depth || b.y < 0 || b.y > 2) {
+            if (b.x < 0 || b.x >= width || b.z < 0 || b.z >= depth || b.y < (house ? -1 : 0) || b.y > (lodge ? 7 : house ? 5 : 2)) {
                 throw new IllegalArgumentException("Block outside local bounds");
             }
             int edges = (b.x == 0 || b.x == width - 1 ? 1 : 0) + (b.z == 0 || b.z == depth - 1 ? 1 : 0);
-            boolean valid = switch (b.role) {
+            boolean valid = lodge || (house ? HouseEnvelope.valid(b, edges, entrance == null) : switch (b.role) {
                 case DOOR -> entrance == null && b.y == 0 && edges == 1 && isWood(b.item, "_door");
                 case WALL -> b.y < 2 && edges > 0 && isWood(b.item, "_planks");
                 case LIGHT -> torch == null && b.y == 0 && edges == 0 && b.item.equals("torch");
                 case ROOF -> b.y == 2 && isWood(b.item, "_planks");
-            };
+                default -> false;
+            });
             if (!valid) throw new IllegalArgumentException("Invalid shelter block");
             occupy(occupied, b.cell(), b);
             if (b.role == Role.LIGHT) torch = b;
@@ -98,7 +143,10 @@ final class Blueprint {
         }
         // Each admitted cell belongs to the perimeter, roof or one optional interior light.
         int required = width * depth + 2 * (2 * width + 2 * depth - 4);
-        if (entrance == null || occupied.size() != required + (torch == null ? 0 : 1)) {
+        if (house) {
+            if (lodge && entrance != null) ForestLodge.check(width, depth, requested, entrance);
+            else HouseEnvelope.check(width, depth, requested, entrance);
+        } else if (entrance == null || occupied.size() != required + (torch == null ? 0 : 1)) {
             throw new IllegalArgumentException("Incomplete roof, walls or doorway");
         }
         door = entrance;
@@ -120,8 +168,9 @@ final class Blueprint {
 
     private static int layer(Block b) {
         return switch (b.role) {
-            case LIGHT -> -1;
+            case LIGHT -> b.y == 0 ? -1 : b.y;
             case DOOR -> 3;
+            case LADDER -> 6;
             default -> b.y;
         };
     }
@@ -153,7 +202,8 @@ final class Blueprint {
                 if (neighbors.isEmpty()) throw new IllegalArgumentException("Unsupported placement");
             }
             result.put(b, List.copyOf(neighbors));
-            if (b.role == Role.WALL || b.role == Role.ROOF) earlier.put(b.cell(), b);
+            if (b.role != Role.WINDOW && b.role != Role.DOOR && b.role != Role.LIGHT
+                    && b.role != Role.LADDER && b.role != Role.RAILING) earlier.put(b.cell(), b);
         }
         return Map.copyOf(result);
     }
@@ -165,7 +215,7 @@ final class Blueprint {
             for (Block b : result.blocks) {
                 rotated.add(new Block(result.depth - 1 - b.z, b.y, b.x, b.item, b.role));
             }
-            result = new Blueprint(result.depth, result.width, rotated);
+            result = new Blueprint(result.depth, result.width, rotated, house, false);
         }
         return result;
     }

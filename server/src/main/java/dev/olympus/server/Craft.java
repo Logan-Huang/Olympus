@@ -66,9 +66,12 @@ final class Craft implements Skill {
             if (batch.isEmpty()) return fail(player, "Insufficient ingredients");
             plans = batch.get();
         }
-        if (player.containerMenu != menu || !expectedInventory.equals(inventory(player)) || !gridMatches()) {
+        var observed = inventory(player);
+        if (player.containerMenu != menu || !CraftPlan.unchangedOrAdded(expectedInventory, observed) || !gridMatches()) {
             return fail(player, "Menu or ingredients changed");
         }
+        // Keep the original transfers. Each individual click still checks the full synchronous inventory delta.
+        expectedInventory = observed;
 
         var plan = plans.get(completed);
         if (placed < plan.transfers().size()) {

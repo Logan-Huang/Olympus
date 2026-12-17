@@ -208,3 +208,26 @@ test('a trusted event can be evaluated once in the autonomous profile without ex
   }
   peer.socket.end();
 });
+
+test('dedicated architecture frame only provides validated previews and enforces watchtower dimensions', async t => {
+  const { bridge } = await fixture(t);
+  const peer = await authenticate(bridge);
+  for (const [instruction, expected] of [
+    ['Design an oak watchtower', { type: 'design', style: 'watchtower', width: 7, depth: 7, turns: -1, wood: 'oak' }],
+    ['Design a 5x5 watchtower', { type: 'wait' }],
+    ['Design a Forest House in dark oak facing west',
+      { type: 'design', style: 'lodge', width: 15, depth: 9, turns: 3, wood: 'dark_oak' }],
+    ['Design a 7x7 Forest House', { type: 'wait' }],
+    ['Design a spacious Nordic longhouse in spruce 7x6, rotate 90',
+      { type: 'design', style: 'nordic', width: 7, depth: 6, turns: 1, wood: 'spruce' }],
+    ['collect 3 logs', { type: 'wait' }],
+  ] as const) {
+    const requestId = randomUUID();
+    peer.send({ type: 'architecture', request: { ...command, instruction, requestId,
+      observation: { ...command.observation, allowedActions: ['design', 'wait'] } } });
+    assert.deepEqual(await peer.read(), { type: 'proposal', proposal: {
+      ...scope, requestId, source: expected.type === 'wait' ? 'fallback' : 'deterministic', action: expected,
+    } });
+  }
+  peer.socket.end();
+});

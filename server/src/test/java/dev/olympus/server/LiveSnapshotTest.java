@@ -18,7 +18,7 @@ final class LiveSnapshotTest {
         var crew = new ArrayList<>(List.of("Atlas"));
         var materials = new HashMap<>(Map.of("oak_planks", 1));
         var blocks = new ArrayList<>(List.of(new LiveSnapshot.Block(0, 0, 1, "oak_planks", "WALL")));
-        var project = new LiveSnapshot.Project("Shelter", "placing", crew, 0, 1, 2, 3, 4, materials, blocks);
+        var project = new LiveSnapshot.Project("Shelter", "placing", crew, 0, 1, 2, 3, 4, materials, blocks, java.util.List.of(), false);
         var inventory = new ArrayList<>(List.of(new LiveSnapshot.Stack("oak_log", 4, 0)));
         var gear = new HashMap<>(Map.of("mainhand", "oak_log"));
         var member = new LiveSnapshot.Member("Atlas", new Agent("Atlas", "Atlas").id().toString(), "Atlas",
@@ -58,6 +58,6 @@ final class LiveSnapshotTest {
     private static LiveSnapshot.Frame frame(int index, boolean online) {
         return new LiveSnapshot.Frame(1, index, online, !online, "test", "minecraft:overworld",
                 0, index, online ? 20 : 0, 5, 100, 512, "off",
-                List.of(), List.of(), List.of(), List.of(), List.of(), null, "auto", "balanced", 0, 0, 0, null, List.of());
+                List.of(), List.of(), List.of(), List.of(), List.of(), null, "auto", "balanced", 0, 0, 0, null, List.of(), List.of(), 0);
     }
 }

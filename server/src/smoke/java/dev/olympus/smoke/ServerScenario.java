@@ -50,7 +50,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private Vec3 lastPosition;
     private double initialDistance;
     private int ticks;
-    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE, WAYPOINT, WILDERNESS, HANDOFF, REPAIR, EQUIPMENT, ENDURANCE }
+    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE, WAYPOINT, WILDERNESS, HANDOFF, REPAIR, EQUIPMENT, ENDURANCE, ARCHITECTURE, WORKS, LODGE, PEERS }
     private Stage step = Stage.SETUP;
     private InteractionProbe probe;
     private NavigationProbe navigation;
@@ -60,6 +60,10 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final FarmProbe farm = new FarmProbe();
     private final InitiativeProbe initiative = new InitiativeProbe();
     private final WaypointProbe waypoint = new WaypointProbe();
+    private final ArchitectureProbe architecture = new ArchitectureProbe();
+    private final PeerProbe peers = new PeerProbe();
+    private final WorksProbe works = new WorksProbe();
+    private final LodgeProbe lodge = new LodgeProbe();
     private final EnduranceProbe endurance = new EnduranceProbe();
     private final EquipmentProbe equipment = new EquipmentProbe();
     private final RepairProbe repair = new RepairProbe();
@@ -74,12 +78,12 @@ public final class ServerScenario implements DedicatedServerModInitializer {
 
     @Override
     public void onInitializeServer() {
-        check(phase >= 1 && phase <= 17, "Missing test phase");
+        check((phase >= 1 && phase <= 20) || phase == 24, "Missing test phase");
         ServerTickEvents.END_SERVER_TICK.register(current -> {
             if (finished) return;
             server = current;
             try {
-                check(++ticks < (phase == 17 ? endurance.limit() : phase == 12 ? 11950 : phase == 6 ? 5400 : 3200), "Timeout at step " + step);
+                check(++ticks < (phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : 3200), "Timeout at step " + step);
                 advance();
             } catch (Exception | AssertionError failure) {
                 LOG.error("SMOKE FAILED phase={} step={}", phase, step, failure);
@@ -109,6 +113,25 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 server.overworld().getGameRules().set(GameRules.SPAWN_MOBS, false, server);
                 command("list");
                 command("status");
+                if (phase == 24) {
+                    command("spawn Atlas");
+                    command("spawn Hermes");
+                    step = Stage.PEERS;
+                    return;
+                }
+                if (phase == 19) {
+                    command("spawn Apollo");
+                    step = Stage.WORKS;
+                    return;
+                }
+                if (phase == 20) {
+                    step = Stage.LODGE;
+                    return;
+                }
+                if (phase == 18) {
+                    step = Stage.ARCHITECTURE;
+                    return;
+                }
                 if (phase == 7 || phase == 11) {
                     command("spawn Atlas");
                     step = phase == 7 ? Stage.INITIATIVE : Stage.WAYPOINT;
@@ -355,6 +378,19 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 LOG.info("NATURAL players=3 logs={}", harvested);
                 check(harvested > 0, "No wood found in a normal generated world");
                 pass();
+            }
+            case ARCHITECTURE -> {
+                if (architecture.tick(server, this::command)) pass();
+            }
+            case LODGE -> {
+                if (lodge.tick(server, this::command)) pass();
+            }
+            case PEERS -> {
+                if (peers.tick(server, this::command)) pass();
+            }
+            case WORKS -> {
+                var apollo = list.getPlayerByName("AI.Apollo");
+                if (apollo != null && works.tick(apollo, this::command)) pass();
             }
             case ENDURANCE -> {
                 if (endurance.tick(server, this::command)) pass();

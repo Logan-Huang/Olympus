@@ -22,6 +22,7 @@ final class Walk implements Skill {
     private int still;
     private int timeout = 500;
     private Journey journey;
+    private boolean obstructed;
 
     Walk(BlockPos destination, double radius) {
         this.goal = Vec3.atBottomCenterOf(destination);
@@ -38,7 +39,7 @@ final class Walk implements Skill {
                 timeout += (int) Math.ceil(distance * 20);
             }
         }
-        if (++ticks > timeout) return fail("walk timed out");
+        if (++ticks > timeout) return obstruction("walk timed out");
         if (journey != null && !journey.near(player)) {
             still = 0;
             return journey.tick(player);
@@ -61,7 +62,14 @@ final class Walk implements Skill {
             timeout += 500;
             return Outcome.RUNNING;
         }
-        return fail(detail + " " + result);
+        return result == Navigator.Result.UNSAFE ? fail(detail + " " + result) : obstruction(detail + " " + result);
+    }
+
+    boolean obstructed() { return obstructed; }
+
+    private Outcome obstruction(String reason) {
+        obstructed = true;
+        return fail(reason);
     }
 
     private Outcome fail(String reason) {
@@ -104,6 +112,11 @@ final class Walk implements Skill {
                     return Outcome.RUNNING;
                 }
                 var terrain = new NavigationTerrain(player, goal.y < player.getY() - 1);
+                if (Navigator.recoverEdge(player, terrain, here)) {
+                    path.clear();
+                    search = null;
+                    return Outcome.RUNNING;
+                }
                 if (path.isEmpty()) {
                     if (search == null || !here.equals(start.cell()) || Math.abs(start.y() - player.getY()) > 0.01) {
                         var floor = terrain.at(here);
@@ -119,12 +132,12 @@ final class Walk implements Skill {
                     if (!ready) return Outcome.RUNNING;
                     path = search.path();
                     search = null;
-                    if (path.isEmpty()) return fail("no visible route");
+                    if (path.isEmpty()) return obstruction("no visible route");
                     double distance = goal.distanceTo(player.position());
                     if (distance < bestDistance - 0.5) {
                         bestDistance = distance;
                         stale = 0;
-                    } else if (++stale > 16) return fail("no progress toward destination");
+                    } else if (++stale > 16) return obstruction("no progress toward destination");
                 }
                 target = Waypoints.next(path, new Step(here, player.getY()));
                 var floor = terrain.at(target.cell());
@@ -148,7 +161,7 @@ final class Walk implements Skill {
             path.clear();
             failed.add(target.cell());
             target = null;
-            return ++retries <= 3 ? Outcome.RUNNING : fail("waypoint obstructed");
+            return ++retries <= 3 ? Outcome.RUNNING : obstruction("waypoint obstructed");
         }
     }
 

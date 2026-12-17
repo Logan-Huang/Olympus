@@ -1,8 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
-import { PlanSchema, type Action } from './contracts.js';
+import type { Action } from './contracts.js';
 import { InferenceError } from './queue.js';
-import { contextFor, parseJson, system, type ProviderUsage, type ReasoningInput, type ReasoningProvider } from './reasoning.js';
+import { contextFor, parseJson, parsePlan, prompt, type ProviderUsage, type ReasoningInput, type ReasoningProvider } from './reasoning.js';
 
 export const ServiceSchema = z.enum(['openai', 'anthropic', 'moonshot']);
 export type Service = z.infer<typeof ServiceSchema>;
@@ -50,7 +50,7 @@ const moonshotResponse = z.object({
   usage: z.object({ prompt_tokens: count, completion_tokens: count }),
 });
 
-function encode(service: Service, key: string, model: string, content: string) {
+function encode(service: Service, key: string, model: string, content: string, system: string) {
   const user = { role: 'user', content };
   const bearer = { authorization: 'Bearer ' + key };
   switch (service) {
@@ -114,7 +114,7 @@ async function readResponse(response: Response): Promise<unknown> {
   return parseJson(new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks)));
 }
 
-function delayFor(retryAfter: string | null): number {
+export function delayFor(retryAfter: string | null): number {
   if (!retryAfter) return 60_000;
   const seconds = Number(retryAfter);
   const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
@@ -164,7 +164,7 @@ export class ApiProvider implements ReasoningProvider {
     signal.throwIfAborted();
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     // Never include stored player memories in a remote request.
-    const content = contextFor({ context: input.context, memories: [] }, 8192, maxOutput);
+    const content = contextFor({ ...input, context: input.remoteContext ?? input.context, memories: [] }, 8192, maxOutput);
     if (this.usage.requests >= maxRequests) throw new InferenceError('budget');
     if (this.nextRequest > performance.now()) throw new InferenceError('unavailable');
     // Reserve before any await. This also caps concurrent dispatch and keychain prompts.
@@ -172,7 +172,7 @@ export class ApiProvider implements ReasoningProvider {
     const start = performance.now();
     this.nextRequest = start + 1000;
     try {
-      const endpoint = encode(service, await this.key(bounded), model, content);
+      const endpoint = encode(service, await this.key(bounded), model, content, prompt(input).system);
       const response = await fetch(endpoint.url, {
         method: 'POST', redirect: 'error', signal: bounded,
         headers: { ...endpoint.headers, 'content-type': 'application/json' },
@@ -186,11 +186,13 @@ export class ApiProvider implements ReasoningProvider {
       const result = decode(service, await readResponse(response));
       this.usage.inputTokens += result.input_tokens;
       this.usage.outputTokens += result.output_tokens;
-      const plan = PlanSchema.parse(parseJson(result.content));
+      const action = parsePlan(input, parseJson(result.content));
+      this.usage.health = 'ready';
       this.usage.completed++;
-      return plan.action;
+      return action;
     } catch (error) {
       signal.throwIfAborted();
+      this.usage.health = 'error';
       this.nextRequest = Math.max(this.nextRequest, performance.now() + 30_000);
       if (error instanceof InferenceError) throw error;
       throw new InferenceError(error instanceof z.ZodError ? 'invalid_response' : 'unavailable');

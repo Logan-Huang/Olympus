@@ -1,0 +1,78 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
+
+/** Flatten a visible path tile or hoe and sow it. Never dig up an existing crop or structure. */
+final class Cultivate implements Skill {
+    private final Claims claims;
+    private final BlockPos soil;
+    private final boolean plant;
+    private String detail;
+    private boolean tilled;
+
+    Cultivate(Claims claims, BlockPos soil, boolean plant) {
+        this.claims = claims;
+        this.soil = soil;
+        this.plant = plant;
+        detail = plant ? "tilling" : "laying path";
+    }
+
+    static int tool(EntityPlayerMPFake player, boolean plant, int uses) {
+        for (int i = 0; i < 36; ++i) {
+            var stack = player.getInventory().getItem(i);
+            if (stack.is(plant ? ItemTags.HOES : ItemTags.SHOVELS)
+                    && stack.getMaxDamage() - stack.getDamageValue() >= uses) return i;
+        }
+        return -1;
+    }
+
+    @Override public Outcome tick(EntityPlayerMPFake player) {
+        var level = player.level();
+        var above = soil.above();
+        if (!Farm.ready(player) || !player.onGround() || !Protection.permits(player, soil)
+                || !Protection.permits(player, above) || !claims.acquire(player, soil, this)
+                || !claims.acquire(player, above, this)) return fail("plot unavailable");
+        var hit = Sight.aim(player, soil, Vec3.atCenterOf(soil));
+        if (hit == null || hit.getDirection() != Direction.UP || !level.getBlockState(above).isAir()) {
+            return fail("top of soil obstructed");
+        }
+        var base = level.getBlockState(soil);
+        int seeds = Farm.slot(player, Items.WHEAT_SEEDS);
+        if (plant && seeds < 0) return fail("need wheat seeds");
+        if (tilled && !base.is(Blocks.FARMLAND)) return fail("soil changed");
+        if (plant && base.is(Blocks.FARMLAND)) {
+            int before = player.getInventory().countItem(Items.WHEAT_SEEDS);
+            if (!Craft.select(player, seeds) || !player.mayUseItemAt(above, Direction.UP, player.getMainHandItem())) {
+                return fail("cannot sow");
+            }
+            UseBlock.click(player, hit);
+            if (!level.getBlockState(above).is(Blocks.WHEAT)
+                    || player.getInventory().countItem(Items.WHEAT_SEEDS) != before - 1) return fail("sowing unconfirmed");
+            detail = "planted wheat";
+            return Outcome.SUCCESS;
+        }
+        if (!plant && base.is(Blocks.DIRT_PATH)) return Outcome.SUCCESS;
+        if (!base.is(Blocks.GRASS_BLOCK) && !base.is(Blocks.DIRT)) return fail("requires grass or dirt");
+        if (!Craft.select(player, tool(player, plant, 1))
+                || !player.mayUseItemAt(soil, Direction.UP, player.getMainHandItem())) return fail("need a working tool");
+        UseBlock.click(player, hit);
+        if (!level.getBlockState(soil).is(plant ? Blocks.FARMLAND : Blocks.DIRT_PATH)) return fail("tool use unconfirmed");
+        if (plant) {
+            tilled = true;
+            detail = "planting wheat";
+            return Outcome.RUNNING;
+        }
+        detail = "laid path";
+        return Outcome.SUCCESS;
+    }
+
+    private Outcome fail(String reason) { detail = reason; return Outcome.FAILED; }
+    @Override public String detail() { return detail; }
+    @Override public void stop(EntityPlayerMPFake player) { claims.release(this); }
+}
