@@ -1,0 +1,12 @@
+{
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
+    "resources": { "target/olympus/runtime/": "runtime/" },
+    "macOS": { "minimumSystemVersion": "13.5" },
+    "windows": {
+      "webviewInstallMode": { "type": "skip" },
+      "nsis": { "installMode": "currentUser" }
+    }
+  }
+}

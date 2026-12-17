@@ -1,0 +1,205 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod actions;
+mod backup;
+mod files;
+mod package;
+mod runtime;
+mod settings;
+
+use actions::Action;
+use backup::Backup;
+use runtime::{Host, ServerStatus};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{Manager, RunEvent, State, WindowEvent};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+};
+
+type Result<T> = std::result::Result<T, &'static str>;
+type Managed<'a> = State<'a, Arc<Host>>;
+
+fn millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[tauri::command(async)]
+fn save_maintenance(host: Managed<'_>, settings: settings::Maintenance) -> Result<()> {
+    host.save_maintenance(settings)
+}
+
+#[tauri::command(async)]
+fn save_launch(host: Managed<'_>, settings: settings::Launch) -> Result<()> {
+    host.save_launch(settings)
+}
+#[tauri::command]
+async fn list_local_models() -> Result<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(settings::list_models)
+        .await
+        .map_err(|_| "Local model probe failed")?
+}
+#[tauri::command(async)]
+fn open_eula() -> Result<()> {
+    tauri_plugin_opener::open_url("https://www.minecraft.net/en-us/eula", None::<String>)
+        .map_err(|_| "Could not open the Minecraft EULA in your system browser")
+}
+#[tauri::command(async)]
+fn accept_eula(host: Managed<'_>, accepted: bool) -> Result<()> {
+    host.accept_eula(accepted)
+}
+
+#[tauri::command(async)]
+fn server_status(host: Managed<'_>) -> Result<ServerStatus> {
+    host.status()
+}
+#[tauri::command(async)]
+fn start_server(host: Managed<'_>) -> Result<()> {
+    host.start()?;
+    host.inner().monitor();
+    Ok(())
+}
+#[tauri::command(async)]
+fn stop_server(host: Managed<'_>) -> Result<()> {
+    host.stop()
+}
+#[tauri::command(async)]
+fn send_action(host: Managed<'_>, action: Action) -> Result<()> {
+    host.action(action)
+}
+
+async fn snapshot_task(host: Arc<Host>, restore: Option<String>) -> Result<Backup> {
+    tauri::async_runtime::spawn_blocking(move || host.backup(restore.as_deref()))
+        .await
+        .map_err(|_| "Backup operation failed")?
+}
+
+#[tauri::command]
+async fn backup_world(host: Managed<'_>) -> Result<Backup> {
+    snapshot_task(host.inner().clone(), None).await
+}
+
+#[tauri::command]
+async fn restore_world(host: Managed<'_>, id: String) -> Result<Backup> {
+    snapshot_task(host.inner().clone(), Some(id)).await
+}
+
+fn close(app: &tauri::AppHandle) {
+    let host = app.state::<Arc<Host>>().inner().clone();
+    if host.begin_close() {
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            if host.wait_for_exit() {
+                handle.exit(0);
+            } else {
+                restore_window(&handle);
+            }
+        });
+    }
+}
+
+fn restore_window(app: &tauri::AppHandle) {
+    if let Some(main) = app.get_webview_window("main")
+        && main.show().is_ok()
+    {
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+        if let Some(tray) = app.tray_by_id("olympus") {
+            let _ = tray.set_visible(false);
+        }
+    }
+}
+
+/// Only allow hiding if the user opted in and the OS accepted a recovery menu.
+fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(tray) = app.tray_by_id("olympus") {
+        return tray.set_visible(true);
+    }
+    let open = MenuItem::with_id(app, "open-olympus", "Open Olympus", true, None::<&str>)?;
+    let quit = MenuItem::with_id(
+        app,
+        "stop-and-quit",
+        "Stop server and quit Olympus",
+        true,
+        None::<&str>,
+    )?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let icon = app
+        .default_window_icon()
+        .ok_or_else(|| std::io::Error::other("Missing Olympus icon"))?;
+    TrayIconBuilder::with_id("olympus")
+        .icon(icon.clone())
+        .tooltip("Olympus")
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, action| match action.id.as_ref() {
+            "open-olympus" => restore_window(app),
+            "stop-and-quit" => {
+                restore_window(app);
+                close(app)
+            }
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let host = if cfg!(feature = "packaged") {
+                let root = app.path().app_local_data_dir()?;
+                let resources = app.path().resource_dir()?.join("runtime");
+                Host::packaged(root, &resources)
+            } else {
+                Host::new(files::repo()?)
+            };
+            app.manage(Arc::new(host));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            save_maintenance,
+            save_launch,
+            list_local_models,
+            open_eula,
+            accept_eula,
+            server_status,
+            start_server,
+            stop_server,
+            send_action,
+            backup_world,
+            restore_world
+        ])
+        .build(tauri::generate_context!())
+        .expect("Olympus desktop initialization failed")
+        .run(|app, event| match event {
+            RunEvent::WindowEvent {
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } => {
+                api.prevent_close();
+                if app.state::<Arc<Host>>().background() {
+                    if tray(app).is_ok()
+                        && let Some(main) = app.get_webview_window("main")
+                    {
+                        let _ = main.hide();
+                    }
+                } else {
+                    close(app);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => restore_window(app),
+            RunEvent::ExitRequested {
+                api, code: None, ..
+            } => {
+                api.prevent_exit();
+                close(app);
+            }
+            _ => {}
+        });
+}
