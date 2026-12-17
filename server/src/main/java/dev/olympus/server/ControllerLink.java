@@ -163,6 +163,7 @@ final class ControllerLink implements AutoCloseable {
                 Olympus.LOG.info("event=controller_connected version=1");
                 delay = 250;
                 current = new Session();
+                current.send(Map.of("type", "world", "worldId", world));
                 pump(reader, out, current);
             } catch (IOException | RuntimeException failure) {
                 if (current != null && !Thread.currentThread().isInterrupted()) Olympus.LOG.warn("event=controller_disconnected");

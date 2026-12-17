@@ -11,6 +11,7 @@ const hex = z.string().regex(/^[0-9a-f]{64}$/u);
 const hello = z.strictObject({ type: z.literal('hello'), version: z.literal(1), nonce: hex, proof: hex });
 const frame = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('ping') }),
+  z.strictObject({ type: z.literal('world'), worldId: IdSchema }),
   z.strictObject({ type: z.literal('cancel'), requestId: IdSchema }),
   z.strictObject({ type: z.literal('experience'), experience: ExperienceSchema }),
   z.strictObject({ type: z.literal('outcome'), outcome: OutcomeSchema }),
@@ -56,7 +57,9 @@ function readFrames(socket: Socket, receive: (value: unknown) => void) {
   });
 }
 
-function session(socket: Socket, engine: OlympusEngine, authenticate: (input: z.infer<typeof hello>) => string | null) {
+type Observe = (worldId: string, agentId?: string) => void;
+
+function session(socket: Socket, engine: OlympusEngine, observe: Observe, authenticate: (input: z.infer<typeof hello>) => string | null) {
   let authenticated = false;
   const pending = new Map<string, AbortController>();
   const timer = setTimeout(() => socket.destroy(), 2_000);
@@ -126,6 +129,9 @@ function session(socket: Socket, engine: OlympusEngine, authenticate: (input: z.
     }
     const message = parsed.data;
     switch (message.type) {
+      case 'world':
+        observe(message.worldId);
+        break;
       case 'ping':
         send({ type: 'pong' });
         break;
@@ -140,6 +146,7 @@ function session(socket: Socket, engine: OlympusEngine, authenticate: (input: z.
         break;
       case 'experience':
         engine.experience(message.experience);
+        observe(message.experience.worldId, message.experience.agentId);
         break;
       case 'outcome':
         engine.recordOutcome(message.outcome);
@@ -149,7 +156,7 @@ function session(socket: Socket, engine: OlympusEngine, authenticate: (input: z.
 }
 
 /** One trusted server per launch. Reconnecting invalidates the previous session and its work. */
-export async function listenBridge(engine: OlympusEngine): Promise<Bridge> {
+export async function listenBridge(engine: OlympusEngine, observe: Observe = () => {}): Promise<Bridge> {
   const token = randomBytes(32).toString('hex');
   const accepted = new Set<string>();
   const sockets = new Set<Socket>();
@@ -157,7 +164,7 @@ export async function listenBridge(engine: OlympusEngine): Promise<Bridge> {
   const server = createServer({ noDelay: true }, socket => {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
-    session(socket, engine, ({ nonce, proof }) => {
+    session(socket, engine, observe, ({ nonce, proof }) => {
       if (accepted.has(nonce) || accepted.size >= 4096) return null;
       const expected = createHmac('sha256', token).update('java:' + nonce).digest();
       if (!timingSafeEqual(expected, Buffer.from(proof, 'hex'))) return null;

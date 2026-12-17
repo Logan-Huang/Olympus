@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempDisposableSync, readFileSync, statSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MemoryPublisher } from './memory-publisher.js';
 import { listenBridge } from './bridge.js';
 import { IdSchema } from './contracts.js';
 import { RoutingSchema } from './router.js';
@@ -51,11 +52,26 @@ export function configuration(mode: Mode, database: string, env: NodeJS.ProcessE
   };
 }
 
-export function childEnvironment(parent: NodeJS.ProcessEnv) {
-  const env = { ...parent };
-  for (const name of Object.keys(env)) {
-    if (/^(?:OLYMPUS_(?:MODEL|PROFILE|AGENTS_FILE|SITUATION_IDS|PROVIDERS_FILE|PAID_SERVICES|BRIDGE_.*|OWNER_IDS)|(?:OPENAI|ANTHROPIC|CLAUDE|GOOGLE|GEMINI|KIMI|MOONSHOT|OLLAMA)_.*|.*(?:API_KEY|AUTH_TOKEN))$/iu.test(name)) {
-      delete env[name];
+// Start from a narrow OS and runtime environment. Credential names and JVM injection
+// variables are open-ended. Trusted bridge and owner fields are supplied after filtering.
+const forwarded = new Set([
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_CTYPE', 'LC_ALL', 'TZ', 'TERM',
+  'TMP', 'TEMP', 'TMPDIR', 'JAVA_HOME', 'GRADLE_USER_HOME',
+  'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'OS', 'PROGRAMDATA', 'PROGRAMFILES',
+  'PROGRAMFILES(X86)', 'PROGRAMW6432', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE',
+  'USERNAME', 'HOMEDRIVE', 'HOMEPATH', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
+  'OLYMPUS_INSTANCE_DIR', 'OLYMPUS_PERFORMANCE', 'OLYMPUS_TARGET_MSPT',
+]);
+
+export function childEnvironment(parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(parent)) {
+    const upper = name.toUpperCase();
+    if (value !== undefined && forwarded.has(upper)) {
+      if (upper.startsWith('OLYMPUS_') && process.platform !== 'win32' && upper !== name) continue;
+      // Preserve platform spelling (notably ComSpec) but canonicalize instance overrides,
+      // so smoke launches remove them even on a case-insensitive host.
+      env[upper.startsWith('OLYMPUS_') ? upper : name] = value;
     }
   }
   return env;
@@ -82,7 +98,8 @@ export async function launch(mode: Mode, extra: string[]): Promise<number> {
   const options = configuration(mode, join(directory, 'memory.sqlite'), process.env);
   const engine = new OlympusEngine(options, readCredential);
   try {
-    const bridge = await listenBridge(engine);
+    await using publisher = new MemoryPublisher(engine, directory);
+    const bridge = await listenBridge(engine, publisher.observe);
     try {
       const env = childEnvironment(process.env);
       if (mode === 'smoke') delete env['OLYMPUS_INSTANCE_DIR'];

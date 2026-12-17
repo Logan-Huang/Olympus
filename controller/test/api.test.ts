@@ -66,6 +66,21 @@ test('development launcher requires additional service opt-in and strips provide
   assert.equal(configuration('smoke', ':memory:', { ...optedIn, OLYMPUS_PROVIDERS_FILE: 'missing' }).routing, undefined);
 });
 
+test('only OS, JDK and approved runtime settings reach the Gradle child', () => {
+  const safe = {
+    JAVA_HOME: '/jdk', GRADLE_USER_HOME: '/cache', HOME: '/home', Path: '/usr/bin',
+    SystemRoot: 'C:\\Windows', ComSpec: 'cmd.exe', TMP: '/tmp', LANG: 'en_US.UTF-8',
+    OLYMPUS_PERFORMANCE: 'balanced', OLYMPUS_TARGET_MSPT: '38', OLYMPUS_INSTANCE_DIR: '/data',
+  };
+  const inherited = {
+    ...safe, EXAMPLE_PROVIDER_SECRET: fakeKey, SOME_SESSION: fakeKey, GITHUB_TOKEN: fakeKey,
+    SSH_AUTH_SOCK: '/socket', GRADLE_OPTS: fakeKey, JAVA_TOOL_OPTIONS: fakeKey,
+    OLYMPUS_BRIDGE_TOKEN: fakeKey, OLYMPUS_OWNER_IDS: fakeKey, OLYMPUS_MODEL: 'x',
+    NODE_OPTIONS: '--inspect', DYLD_INSERT_LIBRARIES: '/bad', _JAVA_OPTIONS: fakeKey,
+  };
+  assert.deepEqual(childEnvironment(inherited), safe);
+});
+
 test('official API request envelopes and usage are validated locally with fixed hosts and no redirects', async t => {
   const responses = {
     openai: { host: 'api.openai.com/v1/responses', json: plan },

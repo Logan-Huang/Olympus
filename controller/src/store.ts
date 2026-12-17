@@ -37,6 +37,8 @@ const migrations = [
     successes INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(worldId,agentId,teammate)
   ) STRICT;`,
+  `ALTER TABLE experiences ADD COLUMN detail TEXT NOT NULL DEFAULT '';
+   CREATE INDEX recent_experiences ON experiences(worldId,agentId,timestamp DESC);`,
 ];
 
 export function sha256(text: string): string {
@@ -208,8 +210,8 @@ export class Store {
         if (row['fingerprint'] !== fingerprint) throw new CommandError('conflict');
         return;
       }
-      this.db.prepare('INSERT INTO experiences VALUES (?,?,?,?,?,?,?)')
-        .run(worldId, agentId, eventId, fingerprint, skill, status, Date.now());
+      this.db.prepare('INSERT INTO experiences VALUES (?,?,?,?,?,?,?,?)')
+        .run(worldId, agentId, eventId, fingerprint, skill, status, Date.now(), detail);
       const location = [event.dimension, event.x, event.y, event.z].join(' ');
       this.writeMemory({ ...scope, source: 'survival/' + skill, confidence: 1,
         category: status === 'died' ? 'spatial' : 'procedural',
@@ -247,7 +249,11 @@ export class Store {
     const mood = recent[0]?.['status'] === 'died' ? 'shaken'
       : recent.filter(r => r['status'] === 'failed').length >= 2 ? 'discouraged'
       : recent[0]?.['status'] === 'succeeded' ? 'encouraged' : 'steady';
-    return { skills, teammates, mood };
+    const observations = this.db.prepare(`
+      SELECT skill, status, detail, timestamp FROM experiences
+      WHERE worldId=? AND agentId=? AND detail!='' ORDER BY timestamp DESC, rowid DESC LIMIT 5
+    `).all(...keys);
+    return { skills, teammates, mood, recent: observations };
   }
 
   close(): void {
