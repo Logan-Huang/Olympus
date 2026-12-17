@@ -38,7 +38,12 @@ def registerServer = { String name, int phase ->
                 throw new GradleException('Read https://www.minecraft.net/en-us/eula and accept in server/run/eula.txt before launching.')
             }
             directory.mkdirs()
-            if (phase == 1) new File(directory, 'eula.txt').bytes = acceptance.bytes
+            if (phase && phase != 2) new File(directory, 'eula.txt').bytes = acceptance.bytes
+            if (phase) {
+                def configDir = new File(directory, 'config')
+                configDir.mkdirs()
+                new File(configDir, 'olympus-protected.txt').text = 'minecraft:overworld -64 -55 -64 64 -55 64'
+            }
             def settings = new File(directory, 'server.properties')
             def required = [
                 'server-ip':'127.0.0.1', 'online-mode':'true', 'gamemode':'survival',
@@ -60,8 +65,17 @@ def registerServer = { String name, int phase ->
             required.each { key, value ->
                 if (existing.getProperty(key) != value) throw new GradleException("Expected ${key}=${value} in ${settings}")
             }
-            def mods = configurations.apiBundle + configurations.carpet + files(jar)
-            if (phase) mods += files(smokeMod)
+            // Fabric loads classes lazily. Pin this process to private jar copies so that
+            // another local build cannot replace a ZIP underneath a running server.
+            def local = new File(directory, '.olympus-runtime')
+            local.mkdirs()
+            def snapshot = { source ->
+                def target = new File(local, source.name)
+                java.nio.file.Files.copy(source.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                target
+            }
+            def mods = configurations.apiBundle + configurations.carpet + files(snapshot(jar.archiveFile.get().asFile))
+            if (phase) mods += files(snapshot(smokeMod.get().archiveFile.get().asFile))
             systemProperty 'fabric.addMods', mods.asPath
         }
         if (phase) {
@@ -76,3 +90,4 @@ def registerServer = { String name, int phase ->
 registerServer('runServer', 0)
 registerServer('smokeFirst', 1)
 registerServer('smokeTest', 2)
+registerServer('smokeSkills', 3)

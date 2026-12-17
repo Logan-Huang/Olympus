@@ -71,6 +71,7 @@ def extractLibraries = tasks.register('extractLibraries', Sync) {
     into libraries
 }
 dependencies {
+    testRuntimeOnly files(fileTree(libraries) { include '**/gson-*.jar' }).builtBy(extractLibraries)
     compileOnly files(fileTree(libraries) { include '**/*.jar' }).builtBy(extractLibraries)
 }
 

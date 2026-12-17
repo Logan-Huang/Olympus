@@ -1,0 +1,131 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+/** One owner for every player's inputs. Task IDs survive the request/response boundary. */
+final class Tasks {
+    record Completion(UUID id, Agent agent, String status, String detail) {}
+    private record Job(UUID id, ResourceKey<Level> dimension, Skill skill, Consumer<Completion> callback) {}
+    private final Claims claims = new Claims();
+    private final Map<Agent, Job> jobs = new HashMap<>();
+    private final Map<Agent, String> last = new HashMap<>();
+
+    Skill gather(int count, BlockPos pos) {
+        return new Gather(claims, count, pos);
+    }
+
+    Quarry quarry(int count) { return new Quarry(claims, count); }
+
+    Skill craft(String recipe, int times) {
+        var craft = new Craft(recipe, times);
+        return Craft.needsTable(recipe) ? new Workbench(claims, craft) : craft;
+    }
+
+    Skill smelt(String recipe, int times, BlockPos furnace) {
+        return new AtBlock(claims, furnace, new Smelt(recipe, times, furnace));
+    }
+
+    Skill sleep(BlockPos bed) {
+        return new AtBlock(claims, bed, new Sleep(bed));
+    }
+
+    Skill transfer(String item, int count, boolean deposit, BlockPos chest) {
+        return new AtBlock(claims, chest, new Transfer(item, count, deposit, chest));
+    }
+
+    Skill place(String name, BlockPos pos) {
+        return new Place(claims, name, pos);
+    }
+
+    Skill follow(EntityPlayerMPFake player, String name) {
+        var follow = new Follow(player, player.level().getServer().getPlayerList().getPlayerByName(name));
+        return new Skill() {
+            private String detail = "following " + follow.name();
+
+            @Override public Outcome tick(EntityPlayerMPFake walker) {
+                return switch (follow.tick(walker)) {
+                    case NEARBY, WALKING -> Outcome.RUNNING;
+                    case LOST -> fail("lost target");
+                    case TIMEOUT -> fail("timeout");
+                    case STUCK, UNREACHABLE -> fail("unreachable");
+                    case UNSAFE -> fail("unsafe");
+                };
+            }
+
+            private Outcome fail(String cause) {
+                detail = "follow " + cause;
+                return Outcome.FAILED;
+            }
+
+            @Override public void stop(EntityPlayerMPFake walker) { Survival.inputs(walker).stopAll(); }
+            @Override public String detail() { return detail; }
+        };
+    }
+
+    void start(Agent agent, EntityPlayerMPFake player, UUID id, Skill skill, Consumer<Completion> callback) {
+        cancel(agent, player);
+        last.remove(agent);
+        jobs.put(agent, new Job(id, player.level().dimension(), skill, callback));
+        Olympus.LOG.info("event=task_start id={} agent={} task={}", id, agent.alias(), skill.detail());
+    }
+
+    boolean busy(Agent agent) {
+        return jobs.containsKey(agent);
+    }
+
+    String state(Agent agent) {
+        var job = jobs.get(agent);
+        return job == null ? "idle" : job.skill().detail();
+    }
+
+    String report(Agent agent) {
+        return busy(agent) ? state(agent) : last.getOrDefault(agent, "idle");
+    }
+
+    void tick(Agent agent, EntityPlayerMPFake player) {
+        var job = jobs.get(agent);
+        if (job == null) return;
+        if (job.dimension() != player.level().dimension() || Protection.blocked(player.level(), player.blockPosition())) {
+            finish(agent, player, "failed", "dimension changed or inside protected area");
+            return;
+        }
+        try {
+            var result = job.skill().tick(player);
+            if (result != Skill.Outcome.RUNNING) {
+                finish(agent, player, result == Skill.Outcome.SUCCESS ? "succeeded" : "failed", job.skill().detail());
+            }
+        } catch (RuntimeException e) {
+            Olympus.LOG.error("event=task_error agent={} id={}", agent.alias(), job.id(), e);
+            finish(agent, player, "failed", "unexpected interaction error");
+        }
+    }
+
+    void cancel(Agent agent, EntityPlayerMPFake player) {
+        finish(agent, player, "cancelled", state(agent));
+        Survival.inputs(player).stopAll();
+    }
+
+    private void finish(Agent agent, EntityPlayerMPFake player, String status, String detail) {
+        var job = jobs.remove(agent);
+        if (job == null) return;
+        try {
+            job.skill().stop(player);
+        } catch (RuntimeException e) {
+            Olympus.LOG.error("event=cleanup_error agent={} id={}", agent.alias(), job.id(), e);
+        } finally {
+            claims.release(job.skill());
+            Survival.inputs(player).stopAll();
+        }
+        last.put(agent, status + " " + detail);
+        Olympus.LOG.info("event=task_end agent={} id={} status={} detail={}", agent.alias(), job.id(), status, detail);
+        job.callback().accept(new Completion(job.id(), agent, status, detail));
+    }
+}

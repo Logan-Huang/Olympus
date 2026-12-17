@@ -39,3 +39,5 @@ banned-*.json
 *.pem
 *.key
 *.p12
+dist/
+*.tsbuildinfo

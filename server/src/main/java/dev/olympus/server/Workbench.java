@@ -1,0 +1,73 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
+
+/** Locate, approach, open, use and close a real table for a single batch. */
+final class Workbench implements Skill {
+    private final Claims claims;
+    private final Craft craft;
+    private final Survey survey = new Survey();
+    private final Navigator navigation = new Navigator();
+    private BlockPos table;
+    private CraftingMenu opened;
+    private int ticks;
+    private String detail = "looking for crafting table";
+
+    Workbench(Claims claims, Craft craft) {
+        this.claims = claims;
+        this.craft = craft;
+    }
+
+    @Override
+    public Outcome tick(EntityPlayerMPFake player) {
+        if (++ticks > 1800) return fail("workbench timeout");
+        if (opened != null) {
+            if (player.containerMenu != opened || !Protection.permits(player, table)) return fail("lost table");
+            var result = craft.tick(player);
+            detail = craft.detail();
+            return result;
+        }
+        if (table == null) {
+            if (!survey.tick(player)) return Outcome.RUNNING;
+            for (var candidate : survey.tables(player)) {
+                if (claims.acquire(player, candidate, this)) {
+                    table = candidate;
+                    break;
+                }
+            }
+            if (table == null) return fail("no visible unclaimed crafting table");
+        }
+        if (!Sight.sees(player, table) || !Protection.permits(player, table)) return fail("lost table");
+        if (player.getEyePosition().distanceTo(Vec3.atCenterOf(table)) > 4.3) {
+            detail = "walking to crafting table";
+            var result = navigation.tick(player, Vec3.atBottomCenterOf(table), 1.8);
+            if (result != Navigator.Result.WALKING) return fail("cannot reach table");
+            return Outcome.RUNNING;
+        }
+        navigation.stop(player);
+        if (!player.onGround()) return Outcome.RUNNING;
+        if (!UseBlock.open(player, table, Blocks.CRAFTING_TABLE)
+                || !(player.containerMenu instanceof CraftingMenu menu)) return fail("cannot open table");
+        opened = menu;
+        return Outcome.RUNNING;
+    }
+
+    private Outcome fail(String message) {
+        detail = message;
+        return Outcome.FAILED;
+    }
+
+    @Override public String detail() { return detail; }
+
+    @Override
+    public void stop(EntityPlayerMPFake player) {
+        claims.release(this);
+        navigation.stop(player);
+        craft.stop(player);
+        if (opened != null && player.containerMenu == opened && !player.isRemoved()) player.closeContainer();
+    }
+}

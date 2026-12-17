@@ -1,0 +1,71 @@
+package dev.olympus.server;
+
+import dev.olympus.server.SmeltPlan.Stock;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.util.List;
+
+import static dev.olympus.server.SmeltPlan.Material.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class SmeltPlanTest {
+    @Test void reservesRealInputsAcrossSlotsAndPrefersPlanksForSmallBatches() {
+        var stock = List.of(new Stock(COAL, 1), new Stock(LOG, 1), new Stock(OTHER, 64),
+                new Stock(PLANK, 1), new Stock(LOG, 1), new Stock(PLANK, 1));
+        var plan = SmeltPlan.prepare("charcoal", 2, stock).orElseThrow();
+        assertEquals(List.of(1, 4), plan.inputs());
+        assertEquals(List.of(3, 5), plan.fuels());
+        assertTrue(plan.fits("charcoal", stock));
+        assertTrue(SmeltPlan.prepare("charcoal", 3, stock).isEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1,0,1", "3,0,2", "8,1,0", "9,0,6", "11,1,2", "16,2,0", "64,8,0"})
+    void minimizesUnusedBurnTime(int count, int coal, int planks) {
+        var stock = List.of(new Stock(RAW_IRON, 64), new Stock(CHARCOAL, 8), new Stock(PLANK, 64));
+        var plan = SmeltPlan.prepare("iron_ingot", count, stock).orElseThrow();
+        assertEquals(count, plan.inputs().size());
+        assertEquals(coal, plan.fuels().stream().filter(slot -> slot == 1).count());
+        assertEquals(planks, plan.fuels().stream().filter(slot -> slot == 2).count());
+    }
+
+    @Test void exactFuelAndInputBounds() {
+        var stock = List.of(new Stock(LOG, 64), new Stock(PLANK, 2));
+        assertTrue(SmeltPlan.prepare("charcoal", 3, stock).isPresent());
+        assertTrue(SmeltPlan.prepare("charcoal", 4, stock).isEmpty());
+        assertTrue(SmeltPlan.prepare("iron_ingot", 1, stock).isEmpty());
+        assertTrue(SmeltPlan.prepare("charcoal", 1, List.of(new Stock(LOG, 2), new Stock(CHARCOAL, 1))).isEmpty());
+        var enough = List.of(new Stock(LOG, 65), new Stock(COAL, 9));
+        for (int amount : new int[]{-1, 0, 65}) {
+            assertTrue(SmeltPlan.prepare("charcoal", amount, enough).isEmpty());
+        }
+        assertTrue(SmeltPlan.prepare("/give", 1, enough).isEmpty());
+        assertTrue(SmeltPlan.prepare("minecraft:charcoal", 1, enough).isEmpty());
+    }
+
+    @Test void countsOnlyRealCapacityInInventoryAfterTransfers() {
+        var full = List.of(new Stock(RAW_IRON, 4), new Stock(PLANK, 3), new Stock(IRON_INGOT, 62));
+        var plan = SmeltPlan.prepare("iron_ingot", 3, full).orElseThrow();
+        assertFalse(plan.fits("iron_ingot", full));
+        assertTrue(plan.fits("iron_ingot",
+                List.of(new Stock(RAW_IRON, 4), new Stock(PLANK, 3), new Stock(IRON_INGOT, 61))));
+        assertTrue(plan.fits("iron_ingot",
+                List.of(new Stock(RAW_IRON, 4), new Stock(PLANK, 2), new Stock(OTHER, 64))));
+        assertTrue(plan.fits("iron_ingot",
+                List.of(new Stock(RAW_IRON, 4), new Stock(PLANK, 3), new Stock(OTHER, 0))));
+        assertFalse(plan.fits("iron_ingot",
+                List.of(new Stock(RAW_IRON, 4), new Stock(PLANK, 3), new Stock(OTHER, 1))));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"glass,SAND,GLASS", "stone,COBBLESTONE,STONE", "copper_ingot,RAW_COPPER,COPPER_INGOT"})
+    void acceptsOnlyMatchingInputsForBuildingSupplies(String recipe, SmeltPlan.Material input, SmeltPlan.Material output) {
+        var stock = List.of(new Stock(input, 8), new Stock(CHARCOAL, 2), new Stock(output, 63));
+        var plan = SmeltPlan.prepare(recipe, 1, stock).orElseThrow();
+        assertTrue(plan.fits(recipe, stock));
+        assertFalse(SmeltPlan.prepare(recipe, 2, stock).orElseThrow().fits(recipe, stock));
+        assertTrue(SmeltPlan.prepare(recipe, 1, stock.subList(1, 3)).isEmpty());
+    }
+}

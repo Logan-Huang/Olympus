@@ -1,0 +1,52 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
+
+/** Hold one visible workstation while approaching and using it. */
+final class AtBlock implements Skill {
+    private final Claims claims;
+    private final BlockPos pos;
+    private final Skill interaction;
+    private final Navigator route = new Navigator();
+    private boolean using;
+    private int walking;
+    private String reason;
+
+    AtBlock(Claims claims, BlockPos pos, Skill interaction) {
+        this.claims = claims;
+        this.pos = pos;
+        this.interaction = interaction;
+    }
+
+    @Override
+    public Outcome tick(EntityPlayerMPFake player) {
+        if (!Protection.permits(player, pos) || !claims.acquire(player, pos, this)) return fail("unavailable station");
+        if (!using) {
+            if (++walking > 360 || !Sight.sees(player, pos)) return fail("lost station");
+            if (player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) > 4.3) {
+                var result = route.tick(player, Vec3.atBottomCenterOf(pos), 1.75);
+                return result == Navigator.Result.WALKING ? Outcome.RUNNING : fail("cannot reach station");
+            }
+            route.stop(player);
+            if (!player.onGround()) return Outcome.RUNNING;
+            using = true;
+        }
+        return interaction.tick(player);
+    }
+
+    private Outcome fail(String message) {
+        reason = message;
+        return Outcome.FAILED;
+    }
+
+    @Override public String detail() { return reason == null ? interaction.detail() : reason; }
+
+    @Override
+    public void stop(EntityPlayerMPFake player) {
+        claims.release(this);
+        route.stop(player);
+        if (using) interaction.stop(player);
+    }
+}

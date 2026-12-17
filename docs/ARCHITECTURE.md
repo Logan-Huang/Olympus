@@ -2,20 +2,22 @@
 
 ## Running today
 
-The only runtime is a dedicated Fabric server. Gradle launches the packaged mod with production Fabric Loader. See [ADR 0001](DECISIONS/0001-server.md) for compatibility, version pins and the Carpet evaluation.
+A dedicated Fabric server runs alone or with a local Node controller. Gradle launches the packaged mod with production Fabric Loader. See [ADR 0001](DECISIONS/0001-server.md) for compatibility, version pins and the Carpet evaluation.
 
-- `Olympus` loads a validated roster and registers administrator commands and lifecycle hooks. The dedicated process has one manager. No chat listener, network controller, database or AI provider is running.
+- `Olympus` loads a validated roster and registers administrator commands and lifecycle hooks. The dedicated process has one manager. The optional chat path checks signed sender, administrator privilege and an explicit UUID allowlist.
 - `Agent` maps each permanent roster slot to a versioned name-based UUID. Display aliases are separate and use the reserved `AI.` prefix. Saves are private to the current world. `Roster` rejects unknown keys and duplicate or unsafe names.
-- `AgentManager` owns pending logins, live entity references and cancellable follow tasks. Spawn checks conflicts and reserves the slot before waiting for vanilla chunk preparation. Completion rechecks the slot. At most one prepared player joins per tick. Cancel and timeout close the task. A server restart starts with everyone offline.
+- `AgentManager` owns pending logins, live entity references and cancellable survival tasks. Spawn checks conflicts and reserves the slot before waiting for vanilla chunk preparation. Completion rechecks the slot. At most one prepared player joins per tick. Cancel and timeout close the task. A server restart starts with everyone offline.
 - `SpawnMixin` wraps the vanilla constructor in the prepared login task only for an in-process `AgentConnection`. All other connections delegate unchanged. Vanilla loads player data, places the entity and sends updates. The simulated client acknowledges loading. Removal goes through the game listener's disconnect and save path.
 - `Survival` checks profile, permissions, mode and abilities. `DeathMixin` preserves vanilla death and prevents Carpet's post-death health reset for an owned player. The manager requests ordinary respawn and adopts the replacement entity. Old tasks end. Hardcore worlds are unsupported.
 - `Follow` gives Carpet look and forward inputs. The server applies movement. One visible target and a small area immediately ahead bound the work. Unsafe ground, lost visibility, stalled motion or timeout cancel the task. The global stop also locks out new joins and follows until resume.
+- `Tasks` owns a single active skill per agent. `Reflexes` can interrupt work for hazards, food and retreat. `Claims` reserves a visible target in a dimension until cleanup. `Sight` and `Protection` guard interactions. `Survey` records first ray hits. `Navigator` bounds local A* searches to three expansions per tick and 30 per search.
+- `Gather` uses vanilla break actions and requires both block removal and an inventory increase. `Place` uses a crosshair hit and verifies material consumption. `Craft`, `Smelt` and `Transfer` verify live menu slots before and after normal clicks. Stops release inputs and leases. Interrupted work can leave items in a chest or furnace.
 - The independent smoke mod drives commands via the real server and observes state, including encoded player-list entries. It never enters the release jar.
 
-## Intended boundaries
+## Optional controller
 
-The server remains authoritative. Its tick thread will drain a bounded queue, validate requests against current observations, apply inputs and emit outcomes. Deterministic survival reactions preempt longer skills. No inference, remote I/O or unbounded search on the tick thread.
+`controller/` is a strict TypeScript package. Its launcher starts the server with a private port and per-launch secret. The server opens an outbound loopback connection. A mutual HMAC challenge binds both endpoints to the current launch. See [ADR 0002](DECISIONS/0002-controller.md). The server generates a random identity file inside the world. SQLite scopes memory to world and simulated player IDs.
 
-A strict TypeScript controller will manage world-scoped SQLite migrations, agent context, procedural skill state machines, a project scheduler, resource reservations and a shared inference queue. Use versioned, schema-checked local IPC with authentication, request IDs, deduplication, limits, deadlines, cancellation, heartbeats and reconnect reconciliation. Secrets belong in OS credential storage. No generic execute endpoint.
+`Consultation` takes an immutable observation on the game thread. The worker thread exchanges bounded frames. The pending job can be stopped before a reply arrives. An approved action re-enters the ordinary survival skills and checks the live player and world. Completion reports come from the server. No text becomes a command or script.
 
-Each skill must specify preconditions, postconditions, progress, checkpoints, interruption and cancellation rules, reservations, timeouts, bounded retries and failure classifications. Reconcile against observed state after restarts. Provider output is a proposal. Policy and survival checks run independently. Tauri 2, React and Vite will consume actual controller state, with no direct world or database writes from the UI. Defer additional services until measurements justify them.
+Recovery of interrupted jobs, multi-agent settlement management and desktop distribution are separate roadmap milestones.

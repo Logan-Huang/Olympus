@@ -18,4 +18,4 @@ Prioritize playable changes with repeatable checks. Each row builds on earlier f
 | M11 · Operations | Profile throughout development. Validate resource limits, load adaptation, backup and restore, crash recovery and a Windows soak while gaming. |
 | M12 · Distribution | Test clean Windows and macOS installations, consent, dependency setup, upgrade, rollback and documentation. Keep the server portable to Linux. |
 
-Next gates are vanilla-client evidence and safe navigation. Avoid adding an AI controller before physical actions have machine-checkable outcomes.
+See [progress](PROGRESS.md) for evidence by milestone. Extend the playable chain while retaining the human client acceptance gate.

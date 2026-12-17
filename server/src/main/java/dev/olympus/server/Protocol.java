@@ -1,0 +1,197 @@
+package dev.olympus.server;
+
+import com.google.gson.JsonObject;
+import com.google.gson.Strictness;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.text.Normalizer;
+import java.util.HexFormat;
+import java.util.Set;
+import java.util.UUID;
+
+/** Version 1 has a closed, deliberately small set of replies. No text reaches a command interpreter. */
+final class Protocol {
+    sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech {}
+    record Wait() implements Action {}
+    record FollowPlayer(String player) implements Action {}
+    record Logs(int count) implements Action {}
+    record CraftItem(String recipe, int times) implements Action {}
+    record Placement(String item, int x, int y, int z) implements Action {}
+    record Speech(String text) implements Action {}
+
+    sealed interface Reply permits Proposal, Rejection, Pong {}
+    record Proposal(UUID requestId, UUID worldId, UUID agentId, Action action, String source) implements Reply {}
+    record Rejection(UUID requestId, String reason) implements Reply {}
+    record Pong() implements Reply {}
+
+    private Protocol() {}
+
+    static String proof(String token, String challenge) {
+        try {
+            var mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.US_ASCII), "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(challenge.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException error) {
+            throw new IllegalStateException("HMAC-SHA256 unavailable", error);
+        }
+    }
+
+    static void authenticate(String json, String token, String nonce) throws IOException {
+        var reply = parse(json);
+        fields(reply, "type", "version", "proof");
+        require(string(reply, "type").equals("ready"));
+        number(reply, "version", 1, 1);
+        var actual = string(reply, "proof");
+        require(actual.matches("[a-f0-9]{64}") && MessageDigest.isEqual(
+                proof(token, "node:" + nonce).getBytes(StandardCharsets.US_ASCII),
+                actual.getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    static Reply decode(String json) throws IOException {
+        var reply = parse(json);
+        return switch (string(reply, "type")) {
+            case "pong" -> {
+                fields(reply, "type");
+                yield new Pong();
+            }
+            case "error" -> {
+                fields(reply, "type", "requestId", "reason");
+                var reason = string(reply, "reason");
+                require(Set.of("unauthorized", "invalid", "busy", "conflict", "internal").contains(reason));
+                yield new Rejection(id(reply, "requestId"), reason);
+            }
+            case "proposal" -> {
+                fields(reply, "type", "proposal");
+                var proposal = nested(reply, "proposal");
+                fields(proposal, "requestId", "worldId", "agentId", "source", "action");
+                var source = string(proposal, "source");
+                require(Set.of("deterministic", "ollama", "api", "fallback").contains(source));
+                yield new Proposal(id(proposal, "requestId"), id(proposal, "worldId"), id(proposal, "agentId"),
+                        action(nested(proposal, "action")), source);
+            }
+            default -> throw invalid();
+        };
+    }
+
+    private static Action action(JsonObject data) throws IOException {
+        return switch (string(data, "type")) {
+            case "wait" -> {
+                fields(data, "type");
+                yield new Wait();
+            }
+            case "follow" -> {
+                fields(data, "type", "player");
+                String player = string(data, "player");
+                require(player.matches("(?:[A-Za-z0-9_]{1,16}|AI[.][A-Za-z0-9_]{1,13})"));
+                yield new FollowPlayer(player);
+            }
+            case "collect_logs" -> {
+                fields(data, "type", "count");
+                yield new Logs(number(data, "count", 1, 64));
+            }
+            case "craft" -> {
+                fields(data, "type", "recipe", "times");
+                yield new CraftItem(item(data, "recipe"), number(data, "times", 1, 64));
+            }
+            case "place" -> {
+                fields(data, "type", "item", "x", "y", "z");
+                yield new Placement(item(data, "item"), number(data, "x", -29999984, 29999984),
+                        number(data, "y", -64, 319), number(data, "z", -29999984, 29999984));
+            }
+            case "speak" -> {
+                fields(data, "type", "text");
+                String text = string(data, "text");
+                String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC);
+                require(!text.isBlank() && text.strip().equals(text) && text.length() <= 160 && plain(text)
+                        && normalized.indexOf('/') < 0 && normalized.indexOf('\\') < 0);
+                yield new Speech(text);
+            }
+            default -> throw invalid();
+        };
+    }
+
+    static boolean plain(String value) {
+        return value.codePoints().noneMatch(cp -> cp == '§' || switch (Character.getType(cp)) {
+            case Character.CONTROL, Character.FORMAT, Character.SURROGATE,
+                    Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true;
+            default -> false;
+        });
+    }
+
+    private static JsonObject parse(String line) throws IOException {
+        try (var reader = new JsonReader(new StringReader(line))) {
+            reader.setStrictness(Strictness.STRICT);
+            var value = object(reader, 0);
+            require(reader.peek() == JsonToken.END_DOCUMENT);
+            return value;
+        }
+    }
+
+    private static JsonObject object(JsonReader reader, int depth) throws IOException {
+        require(depth <= 2 && reader.peek() == JsonToken.BEGIN_OBJECT);
+        var result = new JsonObject();
+        reader.beginObject();
+        while (reader.hasNext()) {
+            var key = reader.nextName();
+            require(!result.has(key) && result.size() < 6);
+            switch (reader.peek()) {
+                case BEGIN_OBJECT -> result.add(key, object(reader, depth + 1));
+                case STRING -> result.addProperty(key, reader.nextString());
+                case NUMBER -> {
+                    String number = reader.nextString();
+                    require(number.matches("-?(0|[1-9][0-9]{0,7})"));
+                    result.addProperty(key, Integer.parseInt(number));
+                }
+                default -> throw invalid();
+            }
+        }
+        reader.endObject();
+        return result;
+    }
+
+    private static void fields(JsonObject value, String... keys) throws IOException {
+        require(value.keySet().equals(Set.of(keys)));
+    }
+
+    private static JsonObject nested(JsonObject value, String key) throws IOException {
+        require(value.has(key) && value.get(key).isJsonObject());
+        return value.getAsJsonObject(key);
+    }
+
+    private static String string(JsonObject value, String key) throws IOException {
+        var element = value.get(key);
+        require(element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isString());
+        return element.getAsString();
+    }
+
+    private static String item(JsonObject value, String key) throws IOException {
+        var name = string(value, key);
+        require(name.matches("[a-z][a-z0-9_]{0,63}"));
+        return name;
+    }
+
+    private static UUID id(JsonObject value, String key) throws IOException {
+        var text = string(value, key);
+        require(text.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"));
+        return UUID.fromString(text);
+    }
+
+    private static int number(JsonObject value, String key, int min, int max) throws IOException {
+        var element = value.get(key);
+        require(element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber());
+        int n = element.getAsInt();
+        require(n >= min && n <= max);
+        return n;
+    }
+
+    private static IOException invalid() { return new IOException("Rejected controller frame"); }
+    private static void require(boolean condition) throws IOException { if (!condition) throw invalid(); }
+}

@@ -1,0 +1,35 @@
+{
+  "name": "@olympus/controller",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
+  "exports": {
+    ".": {
+      "types": "./build/src/index.d.ts",
+      "import": "./build/src/index.js"
+    }
+  },
+  "files": [
+    "build/src",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "test": "npm run build && node --test build/test/*.test.js",
+    "check": "tsc --project tsconfig.json --noEmit",
+    "dev": "npm run build && node build/src/cli.js dev",
+    "smoke": "npm run build && node build/src/cli.js smoke",
+    "key": "npm run build && node build/src/credential.js"
+  },
+  "dependencies": {
+    "@napi-rs/keyring": "2.1.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "6.0.3"
+  }
+}

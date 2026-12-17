@@ -1,0 +1,34 @@
+package dev.olympus.server;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ProtectedAreaTest {
+    @TempDir Path dir;
+
+    @Test void inclusiveBoundsAndDimensions() throws IOException {
+        var file = dir.resolve("regions");
+        assertTrue(ProtectedArea.read(file).isEmpty());
+        Files.writeString(file, "# Spawn\nminecraft:overworld -7 -64 1 0 319 12\n");
+        var region = ProtectedArea.read(file).getFirst();
+        assertTrue(region.contains("minecraft:overworld", -7, -64, 1));
+        assertTrue(region.contains("minecraft:overworld", 0, 319, 12));
+        assertFalse(region.contains("minecraft:the_nether", 0, 319, 12));
+        assertFalse(region.contains("minecraft:overworld", 0, 319, 13));
+    }
+
+    @Test void neverIgnoreInvalidRegions() throws IOException {
+        var file = dir.resolve("regions");
+        for (String bad : new String[]{"1 2 3", "bad:x 1 0 0 -1 5 5", "no_ns 0 0 0 1 1 1",
+                "minecraft:overworld 0 0 0 1 1 oops", "minecraft:overworld 0 0 0 1 1 1\n".repeat(257)}) {
+            Files.writeString(file, bad);
+            assertThrows(IOException.class, () -> ProtectedArea.read(file));
+        }
+    }
+}

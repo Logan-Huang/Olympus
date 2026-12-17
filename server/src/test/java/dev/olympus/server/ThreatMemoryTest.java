@@ -1,0 +1,33 @@
+package dev.olympus.server;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class ThreatMemoryTest {
+    @Test void alertExpiresEvenIfTheThreatWasOnceClose() {
+        var memory = new ThreatMemory();
+        assertNull(memory.escape(0, 0, 0, 20));
+        memory.observe(20, 3, 0);
+        assertEquals(new ThreatMemory.Escape(-4, 0), memory.escape(39, 0, 0, 20));
+        assertNull(memory.escape(40, 0, 0, 20));
+    }
+
+    @Test void injuredSurvivorsRetreatFartherAndReassessAfterSafety() {
+        var memory = new ThreatMemory();
+        memory.observe(1, 0, 0);
+        assertEquals(new ThreatMemory.Escape(0, 11), memory.escape(2, 0, 8, 6));
+        assertNull(memory.escape(3, 0, 8, 20));
+        assertNull(memory.escape(4, 0, 4, 6));
+    }
+
+    @Test void newObservationChangesTheRouteAndOverlapHasAFiniteFallback() {
+        var memory = new ThreatMemory();
+        memory.observe(1, 0, 0);
+        assertEquals(new ThreatMemory.Escape(7, 0), memory.escape(1, 0, 0, 20));
+        memory.observe(2, 2, 2);
+        var route = memory.escape(3, 0, 0, 20);
+        assertTrue(route.x() < 0 && route.z() < 0);
+        assertEquals(7, Math.hypot(route.x() - 2, route.z() - 2), 0.0001);
+    }
+}

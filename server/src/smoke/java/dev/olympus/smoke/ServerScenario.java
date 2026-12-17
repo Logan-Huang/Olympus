@@ -50,21 +50,26 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private Vec3 lastPosition;
     private double initialDistance;
     private int ticks;
-    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT }
+    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL }
     private Stage step = Stage.SETUP;
     private InteractionProbe probe;
+    private NavigationProbe navigation;
+    private final DefenseProbe defense = new DefenseProbe();
+    private final RecoveryProbe recovery = new RecoveryProbe();
+    private final ReflexProbe reflex = new ReflexProbe();
+    private final SurvivalProbe survival = new SurvivalProbe();
     private int startTick;
     private long startNanos;
     private boolean finished;
 
     @Override
     public void onInitializeServer() {
-        check(phase == 1 || phase == 2, "Missing test phase");
+        check(phase >= 1 && phase <= 3, "Missing test phase");
         ServerTickEvents.END_SERVER_TICK.register(current -> {
             if (finished) return;
             server = current;
             try {
-                check(++ticks < 1800, "Timeout at step " + step);
+                check(++ticks < 3200, "Timeout at step " + step);
                 advance();
             } catch (Exception | AssertionError failure) {
                 LOG.error("SMOKE FAILED phase={} step={}", phase, step, failure);
@@ -83,7 +88,17 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 server.overworld().getGameRules().set(GameRules.SPAWN_MOBS, false, server);
                 command("list");
                 command("status");
+                if (phase == 3) {
+                    command("spawn Hermes");
+                    step = Stage.SURVIVAL;
+                    return;
+                }
                 if (phase == 1) {
+                    int[] forged = {0};
+                    var proxy = server.createCommandSourceStack().withSource(net.minecraft.commands.CommandSource.NULL)
+                            .withCallback((success, value) -> forged[0] = success ? value : 0);
+                    server.getCommands().performPrefixedCommand(proxy, "olympus status");
+                    check(forged[0] == 0, "Untrusted console proxy received admin access");
                     run("spawn Atlas", false, LevelBasedPermissionSet.GAMEMASTER);
                     run("spawn Unknown", false, LevelBasedPermissionSet.OWNER);
                     command("spawn Hermes");
@@ -210,9 +225,36 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             case INTERACT -> {
                 if (!probe.tick(atlas, this::command)) return;
                 LOG.info("INTERACTION avoided magma, broke oak log, collected drop");
+                navigation = new NavigationProbe(atlas, observer);
+                step = Stage.NAVIGATE;
+            }
+            case NAVIGATE -> {
+                if (!navigation.tick(atlas, this::command)) return;
                 observer.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test complete")));
+                step = Stage.DEFENSE;
+            }
+            case DEFENSE -> {
+                if (!defense.tick(atlas, this::command)) return;
+                step = Stage.REFLEX;
+            }
+            case REFLEX -> {
+                if (!reflex.tick(atlas, this::command)) return;
+                step = Stage.RECOVERY;
+            }
+            case RECOVERY -> {
+                if (!recovery.tick(atlas)) return;
                 command("remove Atlas");
                 check(list.getPlayerCount() == 0, "Removal after restart");
+                command("spawn Hermes");
+                step = Stage.SURVIVAL;
+            }
+            case SURVIVAL -> {
+                var hermes = list.getPlayerByName("AI.Hermes");
+                if (hermes == null || !hermes.onGround()) return;
+                validate(hermes);
+                if (!survival.tick(hermes, this::command)) return;
+                command("inspect Hermes");
+                command("remove Hermes");
                 pass();
             }
         }

@@ -1,10 +1,10 @@
 # Olympus
 
-A private Minecraft Java survival server for playing alongside ten persistent simulated players. This first build runs a dedicated Fabric server. It supports administrator-controlled player lifecycles and short, visible walks on level ground. Autonomous reasoning, settlement construction and the desktop app are future milestones.
+A private Minecraft Java survival server for playing alongside ten persistent simulated players. Run a dedicated Fabric server with bounded navigation, survival skills and optional local language control. The server can run by itself. The controller adds typed instructions, local memory and optional model inference. See [current evidence and limits](docs/PROGRESS.md).
 
 ## Run locally
 
-Use a **JDK 25** on your PATH and in `JAVA_HOME`. Use a licensed Minecraft Java Edition **26.4** client for human play. No Node installation or extra accounts for agents are needed. The wrapper downloads Gradle, the official server and server-side dependencies on first use. The server reserves up to 2 GiB of Java heap. See [version pins and rationale](docs/DECISIONS/0001-server.md).
+Use a **JDK 25** on your PATH and in `JAVA_HOME`. Use a licensed Minecraft Java Edition **26.4** client for human play. The standalone server requires neither Node nor extra accounts for agents. The wrapper downloads Gradle, the official server and server-side dependencies on first use. The server reserves up to 2 GiB of Java heap. See [version pins and rationale](docs/DECISIONS/0001-server.md).
 
 From the repository root on macOS or Linux, run the following. On Windows use `.\gradlew.bat` in place of `./gradlew`.
 
@@ -33,15 +33,42 @@ olympus remove Atlas
 | `/olympus list` | Show the ten slots and their current activity. |
 | `/olympus status` | Show the stop state, counts and server tick duration. |
 | `/olympus follow <alias> <player>` | Follow an online, visible player within 32 blocks. Use the full name such as `AI.Hermes` for another simulated player. |
-| `/olympus stop <alias>` | Cancel one task or pending login. |
+| `/olympus inspect <alias>` | Show identity, health, food, block position and work or last result. |
+| `/olympus gather <alias> <count>` | Gather up to 64 visible, naturally foliated logs. Each pickup must increase inventory. |
+| `/olympus mine <alias> <x> <y> <z>` | Approach and mine one visible log or stone block. Stone requires a pickaxe. |
+| `/olympus craft <alias> <recipe> [times]` | Make 1–64 batches. Try `planks`, `sticks`, `crafting_table` or `wooden_pickaxe`. Larger recipes need a visible table. |
+| `/olympus place <alias> <item> <x> <y> <z>` | Use an inventory item on a reachable face to place a plank, dirt, cobblestone, door, torch, table, chest or furnace. |
+| `/olympus smelt <alias> <recipe> <count> <x> <y> <z>` | Use a visible empty cold furnace and carried fuel. Try `charcoal` with a log and plank. |
+| `/olympus deposit <alias> <item> <count> <x> <y> <z>` | Transfer unmodified items into a designated visible single chest. Replace `deposit` with `withdraw` for the reverse direction. |
+| `/olympus sleep <alias> <x> <y> <z>` | Approach a visible overworld bed and try to sleep when vanilla permits. |
+| `/olympus combat <alias> <true or false>` | Opt into or disable melee defense for the session. Off by default. |
+| `/olympus ask <alias> <instruction>` | Request a single typed action through a running controller. See below. |
+| `/olympus stop <alias>` | Cancel one task or pending login and pause reactions until a new order or resume. |
 | `/olympus stop` | Immediately cancel all inputs and pending joins. Block new tasks and joins. Players still experience survival physics and damage. |
 | `/olympus resume` | Unlock commands. Issue new tasks explicitly. |
 
 Use plain **`stop`** in the server console to save the world and shut down. After restart, spawn the desired players again. Identities and inventories persist in the world. Tasks do not resume automatically.
 
-The direct walker stops near 2.5 blocks. It cancels on lost visibility, unsafe footing, low health, an obstruction, lack of progress or a five-minute deadline. There is no obstacle routing yet. Look for `event=follow_ended` in the server log. Avoid enabling Carpet's independent player or scripting controls for ordinary users.
+Following stops near 2.5 blocks. The walker can route around obstacles, jump and step down. Lost visibility, danger, stalls or a five-minute deadline can end following. Look for `event=task_end` in the log. Use absolute coordinates for console orders. Relative coordinates resolve against the command source.
+
+### Optional local controller
+
+Use Node 24.15 or later in the 24.x line. Stop any existing development server first. From the repository root, run these commands.
+
+```sh
+cd controller
+npm ci
+npm test
+npm run dev
+```
+
+Wait for `olympus status` to show `controller=ready`. Spawn Atlas, then try `olympus ask Atlas gather 3 logs` near visible trees. Check `olympus inspect Atlas` before asking `olympus ask Atlas craft 3 planks`. The count means batches of four planks. A new order supersedes the current task. Use `olympus stop` for emergency cancellation.
+
+The server console is authorized by default. To enable in-game instructions, set `OLYMPUS_OWNER_IDS` to comma-separated authenticated player UUIDs before launching. Each must also have administrator permission. Signed chat such as `@Atlas follow me` uses the same owner check. Chat is visible to other players. Use the command for private instructions. No model is required for the built-in phrases. To enable local inference set `OLYMPUS_MODEL` to an installed Ollama model name. Review [providers](docs/PROVIDERS.md) first. The controller stores local SQLite data in `controller/run`.
 
 ## Configure and develop
+
+Protect existing builds **before** allowing work. While stopped, create `server/run/config/olympus-protected.txt` with one inclusive box per line. Use the dimension identifier followed by minimum X Y Z and maximum X Y Z. For example, `minecraft:overworld -10 -64 -10 10 319 10` reserves the column around the origin. An invalid box prevents startup. A visible tree can be part of someone's landscaping. Olympus cannot infer ownership reliably. Keep all administrator, Carpet player and scripting privileges restricted to trusted people.
 
 The default slots are Atlas, Athena, Apollo, Hephaestus, Hades, Demeter, Artemis, Ares, Hermes and Poseidon. To rename a player, create `server/run/config/olympus.properties` while stopped, with one override per line such as `Atlas=Pioneer`. Use 1–13 ASCII letters, digits or underscores and unique aliases. Restart, then use `olympus spawn Pioneer`. The reserved profile becomes `AI.Pioneer` and keeps Atlas's UUID.
 

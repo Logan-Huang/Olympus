@@ -1,0 +1,215 @@
+package dev.olympus.server;
+
+import com.google.gson.Gson;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.storage.LevelResource;
+
+import java.io.BufferedInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
+import java.security.SecureRandom;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** One outbound, mutually authenticated loopback connection. No game objects leave the server thread. */
+final class ControllerLink implements AutoCloseable {
+    private static final Gson JSON = new Gson();
+    private static final int MAX_BYTES = 32768;
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private final UUID world;
+    private final Thread worker;
+    private volatile Session current;
+
+    static final class Ticket {
+        private final UUID id;
+        private final UUID agent;
+        private final UUID world;
+        private final Session session;
+        private final AtomicReference<Protocol.Reply> response = new AtomicReference<>();
+
+        Ticket(UUID id, UUID agent, UUID world, Session session) {
+            this.id = id;
+            this.agent = agent;
+            this.world = world;
+            this.session = session;
+        }
+
+        Protocol.Reply reply() { return response.get(); }
+
+        void finish(Tasks.Completion completion) {
+            session.pending.remove(id, this);
+            if (response.get() instanceof Protocol.Proposal) {
+                session.send(Map.of("type", "outcome", "outcome", Map.of(
+                        "worldId", world, "agentId", agent, "requestId", id,
+                        "status", completion.status(), "detail", completion.detail())));
+            } else if (response.get() == null) {
+                session.send(Map.of("type", "cancel", "requestId", id));
+            }
+        }
+    }
+
+    private static final class Session {
+        private final ArrayBlockingQueue<Object> outbound = new ArrayBlockingQueue<>(64);
+        private final Map<UUID, Ticket> pending = new ConcurrentHashMap<>();
+
+        boolean send(Object message) {
+            return outbound.offer(message);
+        }
+
+        void receive(Protocol.Reply reply) throws IOException {
+            if (reply instanceof Protocol.Pong) return;
+            UUID id = reply instanceof Protocol.Proposal p ? p.requestId() : ((Protocol.Rejection) reply).requestId();
+            var ticket = pending.get(id);
+            if (ticket == null) return; // Late or unsolicited.
+            if (reply instanceof Protocol.Proposal p &&
+                    (!ticket.world.equals(p.worldId()) || !ticket.agent.equals(p.agentId()))) {
+                throw new IOException("Controller reply did not match pending request");
+            }
+            ticket.response.compareAndSet(null, reply);
+        }
+    }
+
+    static ControllerLink open(MinecraftServer server) {
+        String port = System.getenv("OLYMPUS_BRIDGE_PORT");
+        String token = System.getenv("OLYMPUS_BRIDGE_TOKEN");
+        if (port == null && token == null) return null;
+        try {
+            if (port == null || token == null || !token.matches("[a-f0-9]{64}")) throw new IllegalArgumentException();
+            int number = Integer.parseInt(port);
+            if (number < 1 || number > 65535) throw new IllegalArgumentException();
+            var file = server.getWorldPath(LevelResource.ROOT).resolve("olympus-world-id");
+            if (!Files.exists(file)) Files.writeString(file, UUID.randomUUID().toString(), StandardOpenOption.CREATE_NEW);
+            if (Files.size(file) != 36) throw new IllegalArgumentException();
+            return new ControllerLink(UUID.fromString(Files.readString(file)), number, token);
+        } catch (IOException | IllegalArgumentException e) {
+            Olympus.LOG.error("event=controller_disabled reason=invalid_configuration_or_world_identity");
+            return null;
+        }
+    }
+
+    private ControllerLink(UUID world, int port, String token) {
+        this.world = world;
+        worker = Thread.ofVirtual().name("Olympus controller link").start(() -> connect(port, token));
+    }
+
+    UUID world() { return world; }
+    boolean ready() { return current != null; }
+    boolean connected(Ticket ticket) { return current == ticket.session; }
+
+    Ticket request(UUID id, UUID agent, Object request) {
+        var session = current;
+        if (session == null) throw new IllegalStateException("Controller disconnected");
+        var ticket = new Ticket(id, agent, world, session);
+        if (session.pending.putIfAbsent(id, ticket) != null) throw new IllegalStateException("Duplicate request");
+        if (!session.send(Map.of("type", "request", "request", request))) {
+            session.pending.remove(id);
+            throw new IllegalStateException("Controller overloaded");
+        }
+        return ticket;
+    }
+
+    private void connect(int port, String token) {
+        int delay = 250;
+        while (!Thread.currentThread().isInterrupted()) {
+            try (var socket = new Socket()) {
+                socket.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+                socket.setSoTimeout(2000);
+                socket.setTcpNoDelay(true);
+                var out = socket.getOutputStream();
+                var reader = new Frames(new BufferedInputStream(socket.getInputStream()));
+                var bytes = new byte[32];
+                RANDOM.nextBytes(bytes);
+                String nonce = HexFormat.of().formatHex(bytes);
+                write(out, Map.of("type", "hello", "version", 1, "nonce", nonce,
+                        "proof", Protocol.proof(token, "java:" + nonce)));
+                Protocol.authenticate(reader.read(), token, nonce);
+                socket.setSoTimeout(40);
+                Olympus.LOG.info("event=controller_connected version=1");
+                delay = 250;
+                current = new Session();
+                pump(reader, out, current);
+            } catch (IOException | RuntimeException failure) {
+                if (current != null && !Thread.currentThread().isInterrupted()) Olympus.LOG.warn("event=controller_disconnected");
+            } finally {
+                current = null;
+            }
+            try {
+                Thread.sleep(delay);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            delay = Math.min(delay * 2, 10000);
+        }
+    }
+
+    private static void pump(Frames reader, OutputStream out, Session session) throws IOException {
+        long lastPong = System.nanoTime();
+        long lastPing = lastPong;
+        while (!Thread.currentThread().isInterrupted()) {
+            long now = System.nanoTime();
+            if (now - lastPong > 15_000_000_000L) throw new IOException("Controller heartbeat expired");
+            if (now - lastPing > 5_000_000_000L) {
+                write(out, Map.of("type", "ping"));
+                lastPing = now;
+            }
+            for (int i = 0; i < 32; i++) {
+                var next = session.outbound.poll();
+                if (next == null) break;
+                write(out, next);
+            }
+            try {
+                var reply = Protocol.decode(reader.read());
+                if (reply instanceof Protocol.Pong) lastPong = System.nanoTime();
+                else session.receive(reply);
+            } catch (SocketTimeoutException waiting) {
+                // Keep any partially read frame and service the outgoing queue.
+            }
+        }
+    }
+
+    private static void write(OutputStream out, Object message) throws IOException {
+        byte[] bytes = JSON.toJson(message).getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_BYTES) throw new IOException("Oversized controller request");
+        out.write(bytes);
+        out.write('\n');
+        out.flush();
+    }
+
+    static final class Frames {
+        private final InputStream stream;
+        private final byte[] buffer = new byte[MAX_BYTES];
+        private int length;
+
+        Frames(InputStream stream) { this.stream = stream; }
+
+        String read() throws IOException {
+            while (true) {
+                int next = stream.read();
+                if (next < 0) throw new EOFException();
+                if (next == '\n') {
+                    var data = ByteBuffer.wrap(buffer, 0, length);
+                    length = 0;
+                    return StandardCharsets.UTF_8.newDecoder().decode(data).toString();
+                }
+                if (length == buffer.length) throw new IOException("Oversized controller frame");
+                buffer[length++] = (byte) next;
+            }
+        }
+    }
+
+    @Override public void close() { worker.interrupt(); }
+}

@@ -2,38 +2,54 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import com.mojang.authlib.GameProfile;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.config.PrepareSpawnTask;
 import net.minecraft.server.players.NameAndId;
 
+import java.util.HashSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /** All operations, including spawn completion, run on the dedicated server thread. */
 final class AgentManager {
     private record Login(PrepareSpawnTask task, int started) {}
 
+    private record Session(AgentConnection connection, EntityPlayerMPFake player) {
+        Session replace(EntityPlayerMPFake replacement) {
+            connection.acknowledgePosition(replacement);
+            return new Session(connection, replacement);
+        }
+    }
+
     private final MinecraftServer server;
     private final Roster roster;
     private final Map<Agent, Login> pending = new LinkedHashMap<>();
-    private final Map<Agent, EntityPlayerMPFake> active = new LinkedHashMap<>();
-    private final Map<Agent, Follow> following = new LinkedHashMap<>();
+    private final Map<Agent, Session> active = new LinkedHashMap<>();
+    private final Tasks tasks = new Tasks();
+    private final Reflexes reflexes = new Reflexes();
+    private final Set<Agent> paused = new HashSet<>();
+    private final ControllerLink controller;
     private boolean stopped;
 
     AgentManager(MinecraftServer server, Roster roster) {
         this.server = server;
         this.roster = roster;
+        this.controller = ControllerLink.open(server);
     }
 
     boolean owns(EntityPlayerMPFake player) {
-        return active.values().stream().anyMatch(candidate -> candidate == player);
+        return active.values().stream().anyMatch(candidate -> candidate.player() == player);
     }
 
     String spawn(Agent agent) {
@@ -69,8 +85,10 @@ final class AgentManager {
                 if (!Survival.allowed(agent, joined)) {
                     throw new IllegalStateException("Invalid survival profile or abilities");
                 }
+                connection.acknowledgePosition(joined);
                 joined.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
-                active.put(agent, (EntityPlayerMPFake) joined);
+                paused.remove(agent);
+                active.put(agent, new Session(connection, (EntityPlayerMPFake) joined));
                 Olympus.LOG.info("event=joined agent={} uuid={}", agent.alias(), agent.id());
             } catch (RuntimeException e) {
                 // A join hook may fail after vanilla inserted our player into the list.
@@ -89,58 +107,132 @@ final class AgentManager {
         while (iterator.hasNext()) {
             var entry = iterator.next();
             var agent = entry.getKey();
-            var player = entry.getValue();
+            var session = entry.getValue();
+            var player = session.player();
             var current = server.getPlayerList().getPlayer(agent.id());
             if (current != player) {
+                interrupt(agent, player);
                 // A dimension change can replace the entity while retaining the same connection.
                 if (current instanceof EntityPlayerMPFake replacement && current.connection == player.connection) {
                     player = replacement;
-                    entry.setValue(player);
+                    entry.setValue(session.replace(player));
                 } else {
-                    following.remove(agent);
                     iterator.remove();
                     continue;
                 }
             }
             if (!Survival.allowed(agent, player)) {
-                following.remove(agent);
+                interrupt(agent, player);
                 iterator.remove();
                 disconnect(player, "Survival validation failed");
             } else if (player.isDeadOrDying()) {
-                following.remove(agent);
+                var recovery = new Recovery(player);
+                interrupt(agent, player);
                 Survival.inputs(player).stopAll();
                 var listener = player.connection;
                 listener.handleClientCommand(new ServerboundClientCommandPacket(
                         ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+                var replacement = (EntityPlayerMPFake) listener.player;
+                entry.setValue(session.replace(replacement));
                 listener.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
-                entry.setValue((EntityPlayerMPFake) listener.player);
-                Olympus.LOG.info("event=respawned agent={}", agent.alias());
-            } else if (stopped) {
-                Survival.inputs(player).stopAll();
-            } else if (following.containsKey(agent)) {
-                var result = following.get(agent).tick(player);
-                if (result != Follow.Result.WALKING && result != Follow.Result.NEARBY) {
-                    following.remove(agent);
-                    Olympus.LOG.info("event=follow_ended agent={} reason={}", agent.alias(), result);
+                if (!stopped && !paused.contains(agent) && Survival.allowed(agent, replacement) && recovery.available(replacement)) {
+                    tasks.start(agent, replacement, UUID.randomUUID(), recovery, ignored -> {});
                 }
+                Olympus.LOG.info("event=respawned agent={}", agent.alias());
+            } else if (stopped || paused.contains(agent)) {
+                Survival.inputs(player).stopAll();
+            } else if (!reflexes.tick(agent, player, tasks)) {
+                tasks.tick(agent, player);
             }
         }
     }
 
+    private void interrupt(Agent agent, EntityPlayerMPFake player) {
+        reflexes.stop(agent, player);
+        tasks.cancel(agent, player);
+    }
+
+    void close() {
+        stop();
+        if (controller != null) controller.close();
+    }
+
+    String combat(Agent agent, boolean allowed) {
+        reflexes.setCombat(agent, allowed);
+        return agent.alias() + " melee defense " + (reflexes.combat(agent) ? "enabled" : "disabled");
+    }
+
+    String sleep(Agent agent, BlockPos bed) {
+        return start(agent, tasks.sleep(bed));
+    }
+
+    String ask(Agent agent, ServerPlayer sender, String instruction) {
+        if (sender != null && !Olympus.authorized(sender)) throw new IllegalStateException("Owner access required");
+        var player = ready(agent);
+        UUID requestId = UUID.randomUUID();
+        var decision = new Consultation(tasks, controller, requestId, agent, player, sender, instruction);
+        paused.remove(agent);
+        reflexes.stop(agent, player);
+        tasks.start(agent, player, requestId, decision, completion -> {
+            decision.finished(completion);
+            if (sender != null && server.getPlayerList().getPlayer(sender.getUUID()) == sender) {
+                sender.sendSystemMessage(Component.literal(agent.alias() + " " + completion.status() + " " + completion.detail()));
+            }
+        });
+        return agent.alias() + " received the instruction";
+    }
+
     String follow(Agent agent, String name) {
+        return start(agent, tasks.follow(online(agent), name));
+    }
+
+    String gather(Agent agent, int count, BlockPos target) {
+        return start(agent, tasks.gather(count, target));
+    }
+
+    String place(Agent agent, String item, BlockPos pos) {
+        return start(agent, tasks.place(item, pos));
+    }
+
+    String craft(Agent agent, String recipe, int times) {
+        return start(agent, tasks.craft(recipe, times));
+    }
+
+    String smelt(Agent agent, String recipe, int times, BlockPos furnace) {
+        return start(agent, tasks.smelt(recipe, times, furnace));
+    }
+
+    String transfer(Agent agent, String item, int count, boolean deposit, BlockPos chest) {
+        return start(agent, tasks.transfer(item, count, deposit, chest));
+    }
+
+    private EntityPlayerMPFake ready(Agent agent) {
         if (stopped) throw new IllegalStateException("Olympus is stopped. Resume it first.");
         var player = online(agent);
         if (!Survival.allowed(agent, player) || !player.isAlive()) {
-            throw new IllegalStateException("Agent not ready for survival movement");
+            throw new IllegalStateException("Agent not ready for survival work");
         }
-        var task = new Follow(player, server.getPlayerList().getPlayerByName(name));
-        Survival.inputs(player).stopAll();
-        following.put(agent, task);
-        return agent.alias() + " following " + task.name();
+        return player;
+    }
+
+    private String start(Agent agent, Skill skill) {
+        var player = ready(agent);
+        paused.remove(agent);
+        reflexes.stop(agent, player);
+        tasks.start(agent, player, UUID.randomUUID(), skill, ignored -> {});
+        return agent.alias() + " " + skill.detail();
+    }
+
+    String inspect(Agent agent) {
+        var player = online(agent);
+        return String.format(Locale.ROOT, "%s %s | %.1f HP | food=%d | %s | %s", player.getGameProfile().name(),
+                player.getUUID(), player.getHealth(), player.getFoodData().getFoodLevel(),
+                player.blockPosition().toShortString(), state(agent).equals("idle") ? tasks.report(agent) : state(agent));
     }
 
     private EntityPlayerMPFake online(Agent agent) {
-        var player = active.get(agent);
+        var session = active.get(agent);
+        var player = session == null ? null : session.player();
         if (player == null || server.getPlayerList().getPlayer(agent.id()) != player) {
             throw new IllegalStateException(agent.alias() + " is offline");
         }
@@ -149,8 +241,8 @@ final class AgentManager {
 
     String stop(Agent agent) {
         if (pending.containsKey(agent)) return remove(agent);
-        Survival.inputs(online(agent)).stopAll();
-        following.remove(agent);
+        interrupt(agent, online(agent));
+        paused.add(agent);
         return "Stopped " + agent.alias();
     }
 
@@ -162,7 +254,7 @@ final class AgentManager {
         }
         var player = online(agent);
         active.remove(agent);
-        following.remove(agent);
+        interrupt(agent, player);
         disconnect(player, "Removed by Olympus");
         return "Removed " + agent.profileName();
     }
@@ -176,12 +268,12 @@ final class AgentManager {
         stopped = true;
         pending.values().forEach(login -> login.task().close());
         pending.clear();
-        following.clear();
-        active.values().forEach(player -> Survival.inputs(player).stopAll());
+        active.forEach((agent, session) -> interrupt(agent, session.player()));
         return "Olympus stopped. Pending joins cancelled. Players remain in survival.";
     }
 
     String resume() {
+        paused.clear();
         stopped = false;
         return "Olympus ready. Cancelled actions will not restart.";
     }
@@ -194,13 +286,14 @@ final class AgentManager {
     private String state(Agent agent) {
         if (pending.containsKey(agent)) return "joining";
         if (!active.containsKey(agent)) return "offline";
-        if (stopped) return "stopped";
-        if (following.containsKey(agent)) return "following " + following.get(agent).name();
-        return "idle";
+        if (stopped || paused.contains(agent)) return "stopped";
+        if (!reflexes.state(agent).isEmpty()) return reflexes.state(agent);
+        return tasks.state(agent);
     }
 
     String status() {
-        return String.format(Locale.ROOT, "Olympus %s | active=%d joining=%d | server mean=%.2f ms/tick",
-                stopped ? "stopped" : "ready", active.size(), pending.size(), server.getAverageTickTimeNanos() / 1e6);
+        return String.format(Locale.ROOT, "Olympus %s | active=%d joining=%d | server mean=%.2f ms/tick | controller=%s",
+                stopped ? "stopped" : "ready", active.size(), pending.size(), server.getAverageTickTimeNanos() / 1e6,
+                controller == null ? "off" : controller.ready() ? "ready" : "connecting");
     }
 }

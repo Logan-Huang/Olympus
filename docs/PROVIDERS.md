@@ -1,14 +1,76 @@
-# Inference policy
+# Inference providers
 
-No inference backend, authentication flow, model download, billing or AI calls exist in this milestone. The server runs without any cloud provider. No external inference in automated tests by default.
+**Olympus starts with deterministic instructions only.** The [controller](../controller/README.md) accepts one typed proposal at a time for an agent. A model can suggest a bounded action or a private reply. The server owns all effects. Missing configuration, an unavailable route, invalid output or an unsafe proposal leaves the player waiting. Normal tests and the smoke launcher use no external AI.
 
-| Candidate | Intended role | Gate before implementation |
+## Eligibility and supported interfaces
+
+Official documentation reviewed on 2026-12-17. Verify account, model, region and current terms before enabling any service. Olympus does not inspect subscription credentials or start an interactive coding client on behalf of a game agent.
+
+| Family | Interactive development | Olympus inference |
 | --- | --- | --- |
-| Ollama | Shared local inference, first choice for unattended play | Verify the official local API and benchmark available models on both hosts |
-| OpenAI / ChatGPT, Anthropic / Claude, Google / Gemini | Interactive assistance through eligible official interfaces, optional programmatic inference | Check each current subscription, CLI or OAuth workflow and its automation terms separately |
-| Kimi Code | Permitted interactive development | Unattended use stays disabled without explicit official support |
-| Moonshot and other eligible APIs | Optional programmatic inference | Explicit per-provider user opt-in, credential storage and budget limits |
+| OpenAI | Eligible [Codex clients](https://developers.openai.com/codex/auth) support ChatGPT sign-in. Follow the official [non-interactive workflow](https://developers.openai.com/codex/noninteractive) for development automation. | Optional [Responses API](https://developers.openai.com/api/reference/typescript/resources/responses/methods/create) using a developer key, JSON mode, local schema validation and `store: false`. [API billing](https://developers.openai.com/api/docs/quickstart) is separate from ChatGPT. Review the [services agreement](https://openai.com/policies/services-agreement/). |
+| Anthropic | Use Claude Code's native sign-in. [Claude Code credential rules](https://code.claude.com/docs/en/legal-and-compliance) restrict reuse of account credentials in third-party applications. | Optional [Messages API](https://platform.claude.com/docs/en/api/messages/create) using a [developer API key](https://platform.claude.com/docs/en/api/overview) and [version 2023-06-01](https://platform.claude.com/docs/en/api/versioning). Requires a text-only completion under the [commercial terms](https://www.anthropic.com/legal/commercial-terms). |
+| Google | [Antigravity](https://antigravity.google/docs/faq/) supports its unmodified harness and official interfaces. Reusing its tokens or turning the harness into a raw inference proxy is restricted. | No Google runtime adapter. [Gemini API terms](https://ai.google.dev/gemini-api/terms) limit use to professional or business purposes and exclude clients directed toward or likely to reach minors. This private survival game has no established eligibility. |
+| Moonshot | [Kimi Code guidelines](https://www.kimi.com/code/docs/en/kimi-code/community-guidelines.html) restrict subscription use to interactive work. | Optional [Kimi API Platform chat completions](https://platform.kimi.ai/docs/api/chat) with a separate Moonshot API key. No Kimi Code subscription token. |
+| Ollama | The local daemon must be installed and managed by the operator. | Optional loopback [chat](https://docs.ollama.com/api/chat) with [structured outputs](https://docs.ollama.com/capabilities/structured-outputs), installed-model checks and unloading. |
 
-Use the current official documentation at integration time. An interactive subscription does not establish API eligibility. Never scrape consumer sites, capture cookies or session tokens, spoof a client, bypass quotas or silently fall back to paid calls. Keep interactive and unattended capability flags distinct. Store credentials through OS facilities, redact logs and treat external content as untrusted.
+No arbitrary compatible endpoint, subscription session extraction, browser automation, CLI prompt forwarding or OAuth token reuse is implemented. The controller never forwards gameplay text to a process or tool. The provider interface is in [reasoning.ts](../controller/src/reasoning.ts). Architecture generation, automatic hardware-based profile switching and live host benchmarks remain open.
 
-Use one queue for ten separate contexts. Plan for availability and usage reporting, structured command interpretation, dialogue, memory summaries, situation assessment, architecture and planning. Route by task and priority with context budgets, validation, rate and concurrency limits, deduplication, cooldowns, backoff, circuit breakers, timeouts and cancellation. On failure, retain reactive behaviors and safe procedural tasks, or ask for clarification. Use deterministic mock providers in future offline tests.
+## Local Ollama
+
+1. Run a trusted, current Ollama daemon on loopback. Its local API can route to [cloud models](https://docs.ollama.com/cloud). Disable cloud features in the daemon using the [official local-only instructions](https://docs.ollama.com/faq#how-can-i-disable-ollamas-cloud-features) and restart it. One option is `OLLAMA_NO_CLOUD=1` in the daemon environment.
+2. Select a model already installed with local weights. From `controller/`, set `OLYMPUS_MODEL` to the installed name, including its ordinary tag, and run `npm run dev`. Olympus never downloads a model or signs into a cloud account.
+3. Try direct commands first. Free-form owner instructions that do not match the direct grammar can use model inference. Inspect the server's decision source to distinguish local inference, direct interpretation and fallback. A model returning unsupported JSON or an unavailable target cannot start that action.
+
+The client connects to 127.0.0.1, default port 11434, with redirects disabled. It checks [installed tags](https://docs.ollama.com/api/tags) before each generation, requires positive local size, rejects remote metadata and appends the upstream [explicit local selector](https://github.com/ollama/ollama/blob/main/internal/modelref/modelref.go). The [server handler](https://github.com/ollama/ollama/blob/main/server/routes.go) rejects remote models selected as local. Use a daemon supporting this selector. Older versions may reject it. No model or hardware recommendation is made without real measurements.
+
+| Controller profile | Active / total jobs | Minimum spacing | Local context | Keep loaded |
+| --- | --- | --- | --- | --- |
+| eco | 1 / 10 | 2 s | 4,096 | 0 s |
+| balanced | 1 / 16 | 500 ms | 8,192 | 300 s |
+| maximum | 2 / 32 | 250 ms | 16,384 | 600 s |
+
+Context and retention in this table apply to the single-model shortcut. Explicit route entries set their own limits, defaulting to 8,192 tokens and 300 seconds. One queue serves all agents. Owner commands precede dialogue and autonomous events. Equivalent in-flight requests within a world, agent and task share work. The queue deadline includes waiting time and defaults to 40 seconds. Transient local failures have up to two retries with exponential backoff. Three consecutive failures open the circuit for 30 seconds before a single probe. Cancellation of the final subscriber aborts upstream work.
+
+## Task routing and optional paid services
+
+A routing file under the ignored `controller/run/` directory can select installed models for different tasks. Replace illustrative names with actual local tags, set `OLYMPUS_PROVIDERS_FILE` to the file path relative to `controller/` or an absolute path, and leave `OLYMPUS_MODEL` unset.
+
+```json
+{
+  "providers": [
+    { "name": "small", "kind": "ollama", "options": { "model": "small-local-model:latest", "timeoutMs": 8000 } },
+    { "name": "planner", "kind": "ollama", "options": { "model": "planning-model:latest", "contextTokens": 8192 } }
+  ],
+  "routes": {
+    "command": ["planner", "small"],
+    "dialogue": ["small"],
+    "situation": ["planner"]
+  }
+}
+```
+
+Each list runs left to right on transport or validation failure. An omitted task has no model. The game bridge currently uses `command`. The library also exposes `dialogue` and `situation`. There can be at most one paid provider on a route, always first. Paid fallback and paid retries are prohibited. An API may fall back to an explicitly listed local model. Each API service can be configured only once per engine.
+
+**An API request can cost money and transfer private game data.** Only an authorized operator with an eligible developer API account should opt in. Review provider retention rules and get permission to transfer player information first. The outbound prompt includes the instruction, observed player names, agent alias, profile if supplied, vitals, inventory, visible targets, recipes and candidate placements. The controller omits stored memories and internal UUID fields. Free text may still contain sensitive details. Keep secrets out of instructions. OpenAI's [structured output guide](https://developers.openai.com/api/docs/guides/structured-outputs) explains why JSON mode still needs local validation.
+
+1. Set a spending limit in the provider account where available. From `controller/`, run `npm run key -- set openai`, substituting `anthropic` or `moonshot` if appropriate. Supply the developer key only at the hidden terminal prompt. [The native keyring binding](https://github.com/Brooooooklyn/keyring-node) uses the OS credential store under service `dev.olympus.inference`. Linux requires Secret Service. Never put keys in the routing file, command line, repository or server environment.
+2. Add the following object to the providers array, choose an eligible model and explicitly place `external` first on the desired route. The example permits at most five attempts per controller launch. Unattended event use additionally requires `allowAutonomous: true` and an autonomous agent profile.
+3. Set `OLYMPUS_PAID_SERVICES` to the exact comma-separated names of the opted-in services, e.g. `openai`. Run `npm run dev`. Any missing opt-in fails configuration. The API request counter resets on restart. Failed attempts count. **Actual cost depends on model pricing and token usage.**
+4. To disable, stop the controller, remove paid entries from the routing configuration or unset the routing file, and unset `OLYMPUS_PAID_SERVICES`. Use `npm run key -- remove openai` to remove a saved key. Revocation at the provider remains separate.
+
+```json
+{
+  "kind": "api",
+  "name": "external",
+  "options": {
+    "service": "openai",
+    "model": "replace-with-an-eligible-model",
+    "acceptBilling": true,
+    "acceptDataTransfer": true,
+    "maxRequests": 5
+  }
+}
+```
+
+API calls use fixed HTTPS endpoints, reject redirects, limit output to 512 tokens and reject unexpected tool calls, refusals or incomplete responses. Reported usage and queue counters are in-memory telemetry, independent of provider invoices. API readiness checks inspect the remaining local budget, cooldown and credential availability without contacting the provider. Local readiness queries the Ollama tag list. The controller tests use simulated HTTPS responses and a loopback Ollama fixture. No live API key, OS vault operation, paid inference or actual local model was tested.
