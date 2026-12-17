@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dev.olympus.server.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "server": ["SpawnMixin", "DeathMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

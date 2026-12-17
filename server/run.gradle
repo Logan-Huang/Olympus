@@ -1,0 +1,78 @@
+// The fixture jar is passed to disposable worlds only. Never copy it into the dev server.
+def smokeMod = tasks.register('smokeJar', Jar) {
+    from sourceSets.smoke.output
+    archiveFileName = 'olympus-smoke.jar'
+    destinationDirectory = layout.buildDirectory.dir('fixtures')
+}
+
+def development = file('run')
+def disposable = layout.buildDirectory.dir("smoke/${UUID.randomUUID()}").get().asFile
+def acceptance = new File(development, 'eula.txt')
+def readProperties = { File path ->
+    def properties = new Properties()
+    if (path.isFile()) path.withInputStream { properties.load(it) }
+    properties
+}
+
+def registerServer = { String name, int phase ->
+    tasks.register(name, JavaExec) {
+        group = phase ? 'verification' : 'application'
+        description = phase ? "Run isolated survival scenario, phase ${phase}" : 'Run an authenticated localhost server'
+        dependsOn jar
+        if (phase) {
+            dependsOn smokeMod
+            timeout = Duration.ofMinutes(4)
+            systemProperty 'olympus.test.phase', phase
+        } else {
+            standardInput = System.in
+        }
+        if (phase == 2) dependsOn 'smokeFirst'
+        def directory = phase ? disposable : development
+        workingDir directory
+        classpath = configurations.launcher + configurations.minecraft
+        mainClass = 'net.fabricmc.loader.impl.launch.knot.KnotServer'
+        maxHeapSize = '2G'
+        args 'nogui'
+        doFirst {
+            if (readProperties(acceptance).getProperty('eula') != 'true') {
+                throw new GradleException('Read https://www.minecraft.net/en-us/eula and accept in server/run/eula.txt before launching.')
+            }
+            directory.mkdirs()
+            if (phase == 1) new File(directory, 'eula.txt').bytes = acceptance.bytes
+            def settings = new File(directory, 'server.properties')
+            def required = [
+                'server-ip':'127.0.0.1', 'online-mode':'true', 'gamemode':'survival',
+                'enable-rcon':'false', 'enable-query':'false', 'management-server-enabled':'false'
+            ]
+            if (!settings.exists()) {
+                def defaults = new Properties()
+                defaults.putAll(required)
+                defaults.putAll(['server-port': phase ? '0' : '25565', 'view-distance':'6',
+                    'simulation-distance':'5', 'motd':'Olympus', 'pause-when-empty-seconds':'-1'])
+                if (phase) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
+                    'generate-structures':'false', 'difficulty':'normal',
+                    'generator-settings':groovy.json.JsonOutput.toJson([
+                        biome:'minecraft:plains', layers:[[block:'minecraft:bedrock', height:1],
+                            [block:'minecraft:dirt', height:2], [block:'minecraft:grass_block', height:1]]])])
+                settings.withOutputStream { defaults.store(it, 'Olympus private development server') }
+            }
+            def existing = readProperties(settings)
+            required.each { key, value ->
+                if (existing.getProperty(key) != value) throw new GradleException("Expected ${key}=${value} in ${settings}")
+            }
+            def mods = configurations.apiBundle + configurations.carpet + files(jar)
+            if (phase) mods += files(smokeMod)
+            systemProperty 'fabric.addMods', mods.asPath
+        }
+        if (phase) {
+            doLast {
+                if (!new File(directory, "passed-${phase}").isFile()) {
+                    throw new GradleException("Server scenario failed. Inspect ${directory}/logs/latest.log")
+                }
+            }
+        }
+    }
+}
+registerServer('runServer', 0)
+registerServer('smokeFirst', 1)
+registerServer('smokeTest', 2)

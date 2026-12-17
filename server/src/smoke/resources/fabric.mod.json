@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "olympus-smoke",
+  "version": "1.0.0",
+  "name": "Olympus isolated integration tests",
+  "environment": "server",
+  "entrypoints": {
+    "server": ["dev.olympus.smoke.ServerScenario"]
+  },
+  "depends": {
+    "olympus": "*"
+  }
+}

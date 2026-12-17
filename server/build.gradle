@@ -1,0 +1,89 @@
+plugins {
+    id 'java'
+}
+
+group = 'dev.olympus'
+version = '0.1.0'
+base.archivesName = 'olympus'
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+def serverId = '61082a6d523bb729ae1e775a0c3c74bdee576c27'
+
+repositories {
+    // The official, unobfuscated 26.4 server bundle also contains the exact runtime libraries.
+    ivy {
+        url = "https://piston-data.mojang.com/v1/objects/${serverId}/"
+        patternLayout { artifact '[artifact].[ext]' }
+        content { includeModule 'com.mojang', 'server' }
+        metadataSources { artifact() }
+    }
+    maven {
+        url = 'https://maven.fabricmc.net/'
+        content { includeGroupByRegex 'net\\.fabricmc(\\..*)?'; includeGroup 'org.ow2.asm' }
+        metadataSources { artifact() }
+    }
+    ivy {
+        url = 'https://cdn.modrinth.com/data/TQTTVgYE/versions/njLz4gX0/'
+        patternLayout { artifact '[artifact]-[revision].[ext]' }
+        content { includeGroup 'maven.modrinth' }
+        metadataSources { artifact() }
+    }
+    mavenCentral {
+        content { includeGroup 'org.junit.platform' }
+        metadataSources { artifact() }
+    }
+}
+
+configurations {
+    minecraft
+    launcher
+    apiBundle
+    carpet
+    compileOnly.extendsFrom launcher, carpet
+}
+
+sourceSets {
+    smoke {
+        compileClasspath += main.compileClasspath + main.output
+    }
+}
+
+dependencies {
+    minecraft 'com.mojang:server:26.4@jar'
+    // Fabric's dedicated launcher classpath for 26.4. Verify artifacts in gradle/verification-metadata.xml.
+    launcher 'net.fabricmc:fabric-loader:0.20.1@jar'
+    launcher 'net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7@jar'
+    ['asm', 'asm-analysis', 'asm-commons', 'asm-tree', 'asm-util'].each {
+        launcher "org.ow2.asm:${it}:9.10.1@jar"
+    }
+    apiBundle 'net.fabricmc.fabric-api:fabric-api:0.169.4+26.4@jar'
+    carpet 'maven.modrinth:fabric-carpet:26.4+v261209@jar'
+    testImplementation 'org.junit.platform:junit-platform-console-standalone:6.0.3@jar'
+}
+
+def libraries = layout.buildDirectory.dir('libraries')
+def extractLibraries = tasks.register('extractLibraries', Sync) {
+    from({ zipTree(configurations.minecraft.singleFile) }) { include 'META-INF/versions/**/*.jar', 'META-INF/libraries/**/*.jar' }
+    from({ zipTree(configurations.apiBundle.singleFile) }) { include 'META-INF/jars/*.jar' }
+    from({ zipTree(configurations.launcher.files.find { it.name.startsWith('fabric-loader-') }) }) {
+        include 'META-INF/jars/mixinextras-*.jar'
+    }
+    into libraries
+}
+dependencies {
+    compileOnly files(fileTree(libraries) { include '**/*.jar' }).builtBy(extractLibraries)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
+    options.compilerArgs.addAll(['-Xlint:deprecation', '-Xlint:unchecked', '-Werror'])
+}
+processResources {
+    def modVersion = project.version.toString()
+    inputs.property('version', modVersion)
+    filesMatching('fabric.mod.json') { expand(version: modVersion) }
+}
+test { useJUnitPlatform() }
+
+apply from: 'run.gradle'

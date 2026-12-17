@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "olympus",
+  "version": "${version}",
+  "name": "Olympus",
+  "description": "Administrator-managed survival players for a private dedicated server.",
+  "environment": "server",
+  "mixins": ["olympus.mixins.json"],
+  "entrypoints": {
+    "server": ["dev.olympus.server.Olympus"]
+  },
+  "depends": {
+    "java": ">=25",
+    "minecraft": "=26.4",
+    "fabricloader": "=0.20.1",
+    "fabric-api": "=0.169.4+26.4",
+    "carpet": "=26.4+v261209"
+  }
+}

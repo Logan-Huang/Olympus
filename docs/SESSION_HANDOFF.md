@@ -1,0 +1,7 @@
+# Session handoff · December 17, 2026
+
+Read [AGENTS.md](../AGENTS.md), [progress](PROGRESS.md) and [ADR 0001](DECISIONS/0001-server.md). Current code is in `server/src/main/java/dev/olympus/server`. Keep the pinned Minecraft 26.4, Java 25, Fabric and Carpet versions together. Never use Carpet createFake, shadow or an account name lookup for Olympus identities.
+
+Start with `./gradlew clean build`. Use `./gradlew :server:smokeTest --console=plain` for two isolated server launches. This local checkout has owner acceptance in ignored `server/run/eula.txt`. A new installation requires its own acceptance. Use `./gradlew :server:runServer --console=plain`, then `olympus spawn Atlas` and `olympus list` from the console. Stop with `stop`. The development server was stopped with all ten players removed. The saved development world is separate from the tests.
+
+The M0 build, nine unit cases, ten-player lifecycle, death, restart, short follow, stop and fixture-only mining tests passed. The next M1 gate needs a signed-in vanilla client for login, skins and TAB. The next M2 task is to convert the isolated `InteractionProbe` feasibility result into a safe visible-log skill. Add protection, reach, target and tool validation, cancellation and timeout, then verify a legitimate drop and pickup. No direct world writes or fixture inventory setup in production. Preserve the global stop and deterministic roster UUIDs.

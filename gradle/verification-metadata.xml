@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<verification-metadata xmlns="https://schema.gradle.org/dependency-verification">
+   <configuration>
+      <verify-metadata>true</verify-metadata>
+      <verify-signatures>false</verify-signatures>
+   </configuration>
+   <components>
+      <component group="com.mojang" name="server" version="26.4">
+         <artifact name="server-26.4.jar">
+            <sha256 value="1b7108022d738aa558ae4834cc361f9fc0082f63b9d4962f21b191866e62465d"/>
+         </artifact>
+      </component>
+      <component group="maven.modrinth" name="fabric-carpet" version="26.4+v261209">
+         <artifact name="fabric-carpet-26.4+v261209.jar">
+            <sha256 value="fee2a4e4671e6eb259698990bb52aa86ff0c9add2416f842146c9b6b595a79ba"/>
+         </artifact>
+      </component>
+      <component group="net.fabricmc.fabric-api" name="fabric-api" version="0.169.4+26.4">
+         <artifact name="fabric-api-0.169.4+26.4.jar">
+            <sha256 value="789eaeb483dc47eb26946550e3df675c44051d92f7c5d1658a585e9c5fcc29a7"/>
+         </artifact>
+      </component>
+      <component group="net.fabricmc" name="fabric-loader" version="0.20.1">
+         <artifact name="fabric-loader-0.20.1.jar">
+            <sha256 value="d0c5a082e07410aaff9de7ab196aa6b4236002870f9ba3ad5c1260fcce5110ad"/>
+         </artifact>
+      </component>
+      <component group="net.fabricmc" name="sponge-mixin" version="0.17.5+mixin.0.8.7">
+         <artifact name="sponge-mixin-0.17.5+mixin.0.8.7.jar">
+            <sha256 value="03f0065023bfc3045d71bfb99872451d9ad5a0800a5a0dac34ab8c7d5c134f5d"/>
+         </artifact>
+      </component>
+      <component group="org.junit.platform" name="junit-platform-console-standalone" version="6.0.3">
+         <artifact name="junit-platform-console-standalone-6.0.3.jar">
+            <sha256 value="3ba0d6150af79214a1411f9ea2fbef864eef68b68c89a17f672c0b89bff9d3a2"/>
+         </artifact>
+      </component>
+      <component group="org.ow2.asm" name="asm-analysis" version="9.10.1">
+         <artifact name="asm-analysis-9.10.1.jar">
+            <sha256 value="dede75a21306b65974ecd8f87114ff6970f09fb794157a4ca09ab25c888c2bfc"/>
+         </artifact>
+      </component>
+      <component group="org.ow2.asm" name="asm-commons" version="9.10.1">
+         <artifact name="asm-commons-9.10.1.jar">
+            <sha256 value="6d0abefb7cbf972ea16edb37ec14835372505063a45f976ab7ea889ed9497895"/>
+         </artifact>
+      </component>
+      <component group="org.ow2.asm" name="asm-tree" version="9.10.1">
+         <artifact name="asm-tree-9.10.1.jar">
+            <sha256 value="3dfb0d5b6a106cd40b5b250e39935fbf2f927f4477546a5369a3ac609cf0506b"/>
+         </artifact>
+      </component>
+      <component group="org.ow2.asm" name="asm-util" version="9.10.1">
+         <artifact name="asm-util-9.10.1.jar">
+            <sha256 value="1bb99d091fba2597dc6d51193e9bbcf0d8447e7ed96bd8f0198b18152f09655c"/>
+         </artifact>
+      </component>
+      <component group="org.ow2.asm" name="asm" version="9.10.1">
+         <artifact name="asm-9.10.1.jar">
+            <sha256 value="ed825d10ab1399c8c0cb669e688cf0c8c82629b4c8399b58352b68e92ca10fcb"/>
+         </artifact>
+      </component>
+   </components>
+</verification-metadata>
