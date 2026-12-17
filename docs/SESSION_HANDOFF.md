@@ -4,6 +4,8 @@ Read [AGENTS.md](../AGENTS.md), [progress](PROGRESS.md), [play instructions](PLA
 
 ## Reproduce
 
+For Windows, start with the [x64 quick start](WINDOWS.md). The [three Figma directions](brand/README.md) are design options. The 0.2.0 packages retain the original summit.
+
 1. For the desktop on the original Mac, run the ignored `distribution/dist/Play with local models.command` shortcut. The optional `Visit medieval house.command` and `Visit forest lodge.command` use private copies of completed trials. Use one launcher at a time. Stop with plain `stop` for the visitor servers. The [guide](PLAY.md) lists locations and prerequisites.
 2. For a fresh checkout run `./gradlew clean build :server:smokeJar` only when all builds and servers are stopped. Clean removes the disposable test worlds. Follow the [EULA instructions](../README.md) per installation. Use `gradlew.bat` on Windows.
 3. In `controller`, run `npm ci --ignore-scripts`, `npm test` and `npm run smoke -- --offline` with populated Gradle caches. Run `node scripts/verify-conversations.mjs --ten` from the root for the deterministic test. Add `--local` only for the explicit two-model probe with both Ollama tags installed. See [tests](TESTING.md).

@@ -2,6 +2,8 @@
 
 Olympus 0.2 is a private, playable development build. The workflow extends through packaging, with open acceptance checks below. [Play locally](PLAY.md) · [Generate a manor](SCHEMATICS.md) · [Construction evidence](ARCHITECTURE_TRIALS.md) · [Package verification](../distribution/README.md).
 
+[Windows quick start](WINDOWS.md) · [Figma logo studies](brand/README.md). An isolated export of tracked sources passed the Java build and the controller and frontend test suites on macOS. Re-extracting the Windows installer verified all 251 runtime digests and the packaged server inputs against the checkout.
+
 ## Evidence by milestone
 
 | Area | Observed result |
