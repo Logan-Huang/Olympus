@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { appendSample, fresh, LaunchSchema, lifecycle, MaintenanceSchema, matchingMemory,
+import { useInbox } from './useInbox';
+import { appendSample, fresh, LaunchSchema, lifecycle, MaintenanceSchema, matchingMemory, RulesSchema,
   snapshot, worldScope, type Profile, type Sample, type Snapshot } from './data';
-import { acceptEula, backupWorld, isNative, restoreWorld, saveLaunch, saveMaintenance, sendAction, startServer, status, stopServer,
-  type Action, type Launch, type Maintenance, type ServerStatus } from './runtime';
+import { acceptEula, backupWorld, isNative, restoreWorld, saveLaunch, saveMaintenance, saveRules, sendAction, startServer, status, stopServer,
+  type Action, type Launch, type Maintenance, type Rules, type ServerStatus } from './runtime';
 
 export type Control = Action | { type: 'startServer' } | { type: 'stopServer' } | { type: 'backup' } | { type: 'restore'; id: string };
-export type Page = 'Overview' | 'Agents' | 'World' | 'Projects' | 'AI providers' | 'Performance' | 'Settings';
+export type Page = 'Overview' | 'Agents' | 'Messages' | 'World' | 'Projects' | 'Design studio' | 'AI providers' | 'Performance' | 'Settings';
 export type Monitor = ReturnType<typeof useMonitor>;
 const native = isNative();
 
@@ -47,10 +48,12 @@ export function useMonitor() {
           time, tps: live?.tps, mspt: live?.mspt, heap: live?.heapMiB,
           pathMillis: live?.pathMillis, activeTasks: live?.activeTasks, loadedChunks: live?.loadedChunks,
           cpu: system?.cpuPercent, memory: system ? system.usedMemoryBytes / (1024 ** 3) : undefined,
+          gpu: system?.gpu?.percent, vram: system?.gpu?.vramUsedBytes == null ? undefined : system.gpu.vramUsedBytes / (1024 ** 3),
         }));
       }
       setFault('');
     } catch (error) {
+      if (message(error) === 'Another desktop operation is in progress') return;
       setCurrent(null);
       setFault(message(error));
     } finally {
@@ -76,6 +79,8 @@ export function useMonitor() {
   const memory = useMemo(() => managed && current?.controller === 'ready'
     ? matchingMemory(host?.memory, current, now) : null, [managed, current, host?.memory, now]);
   const canSend = active && managed && !busy;
+  const inbox = useInbox(managed ? current?.worldId : undefined, host?.startedAt,
+    !!(canSend && current?.controller === 'ready' && !current.stopped));
   const { stopped, canStart, canBackup, canStop, canHalt, canAccept, canConfigure, needsSetup } = lifecycle(host, busy || !!file, !!fault);
 
   async function updateSettings(allowed: boolean, save: () => Promise<void>, success: string) {
@@ -140,12 +145,14 @@ export function useMonitor() {
   }
 
   const agents: Profile[] = data?.agents ?? host?.roster.map(member => stopped ? { ...member, online: false } : member) ?? [];
-  return { native, host, data, file, memory, active, managed, canSend, canHalt, canStart, canStop, canBackup, busy, notice,
+  return { native, host, data, file, memory, active, managed, inbox, canSend, canHalt, canStart, canStop, canBackup, busy, notice,
     fault, now, perform, canAccept, canConfigure, stopped, needsSetup, loadFile, refresh,
     configure, saveAcceptance: () => updateSettings(canAccept, acceptEula,
       'Minecraft EULA acceptance saved locally. The server remains stopped.'),
     savePreferences: (settings: Maintenance) => updateSettings(canConfigure, () => saveMaintenance(MaintenanceSchema.parse(settings)),
       'Desktop preferences saved locally.'),
+    saveWorldOptions: (settings: Rules) => updateSettings(canConfigure, () => saveRules(RulesSchema.parse(settings)),
+      'Local world settings saved for next launch.'),
     closeFile: () => setFile(null), dismiss: () => setNotice(''),
     emergency: () => { void perform({ type: 'stopAll' }).catch(error => setNotice(message(error))); },
     history: file ? [] : history, agents };

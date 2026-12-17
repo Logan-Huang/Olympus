@@ -148,6 +148,26 @@ fn java_home() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("JAVA_HOME") {
         homes.push(PathBuf::from(home));
     }
+    #[cfg(windows)]
+    if let Some(directory) = std::env::var_os("ProgramFiles").map(PathBuf::from)
+        && directory.is_absolute()
+    {
+        for vendor in ["Eclipse Adoptium", "Java", "Microsoft", "Amazon Corretto"] {
+            let path = directory.join(vendor);
+            if !files::directory(&path) {
+                continue;
+            }
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.take(128).flatten() {
+                    if entry.file_name().to_string_lossy().starts_with("jdk-25")
+                        && files::directory(&entry.path())
+                    {
+                        homes.push(entry.path());
+                    }
+                }
+            }
+        }
+    }
     #[cfg(target_os = "macos")]
     if let Ok(found) = Command::new("/usr/libexec/java_home")
         .args(["-F", "-v", "25"])

@@ -18,7 +18,7 @@ export function Choices<T extends string>({ label, options, selected, choose, di
 }
 
 const limits: Record<Tier, [number, number, number, number, number]> = {
-  eco: [1, 10, 2000, 4096, 0], balanced: [1, 16, 500, 8192, 300], maximum: [2, 32, 250, 16384, 600],
+  eco: [1, 10, 2000, 4096, 0], balanced: [2, 16, 50, 4096, 600], maximum: [3, 32, 20, 8192, 900],
 };
 export function InferenceLimits({ selected, choose, disabled }: {
   selected: Tier; choose: (choice: Tier) => void; disabled: boolean;
@@ -32,6 +32,7 @@ export function InferenceLimits({ selected, choose, disabled }: {
       <div><dt>Minimum spacing</dt><dd>{spacing.toLocaleString()} ms</dd></div>
       <div><dt>Context size</dt><dd>{context.toLocaleString()} tokens</dd></div>
       <div><dt>Keep model loaded</dt><dd>{keep ? (keep / 60) + ' min' : 'Unload after use'}</dd></div>
+      <div><dt>Warm on startup</dt><dd>{keep ? 'Up to ' + concurrency + ' models' : 'Off'}</dd></div>
     </dl>
   </>;
 }
@@ -50,22 +51,24 @@ export function ServerBudget({ monitor: m }: { monitor: Monitor }) {
   const current = m.data?.profile;
   const selected = current ?? saved?.performance;
   if (!selected) return null;
-  return <ProfileSetting key={(current ? 'session' : 'startup') + selected} monitor={m} selected={selected} launch={saved} />;
+  return <ProfileSetting key={(current ? 'session' : 'startup') + selected + saved?.targetMspt} monitor={m} selected={selected} launch={saved} />;
 }
 
 function ProfileSetting({ monitor: m, selected, launch }: { monitor: Monitor; selected: Mode; launch?: Launch }) {
   const [draft, choose] = useState<Mode>(selected);
+  const [targetMspt, threshold] = useState(launch?.targetMspt ?? 38);
   const [error, fail] = useState('');
   const session = !!m.data?.profile;
   const effective = m.data?.effectiveProfile;
   const editable = session ? m.canSend : m.canConfigure;
+  const changed = selected !== draft || (!session && targetMspt !== (launch?.targetMspt ?? 38));
   const viewOnly = m.file || !launch || m.host?.phase === 'external';
   async function apply() {
-    if (!editable || draft === selected || !launch) return;
+    if (!editable || !changed || !launch) return;
     fail('');
     try {
       if (session) await m.perform({ type: 'profile', profile: draft });
-      else await m.configure({ ...launch, performance: draft });
+      else await m.configure({ ...launch, performance: draft, targetMspt });
     } catch (reason) {
       fail(reason instanceof Error ? reason.message : 'Could not apply the server profile.');
     }
@@ -80,11 +83,15 @@ function ProfileSetting({ monitor: m, selected, launch }: { monitor: Monitor; se
     </div>
     {!viewOnly && <div className="row spread wrap">
       <Choices label="Server profile" options={ServerProfile.options} selected={draft} choose={choose} disabled={!editable} />
-      <button className="primary" disabled={!editable || selected === draft} onClick={() => void apply()}>
+      <button className="primary" disabled={!editable || !changed} onClick={() => void apply()}>
         {session ? <><Check size={15}/>Apply to session</> : <><Save size={15}/>Save for next launch</>}
       </button>
     </div>}
     <Workload selected={draft}/>
+    {!viewOnly && draft === 'auto' && <label className="load-limit">High load · {targetMspt} ms per tick or 90% heap
+      {!session && <input type="range" aria-label="High load in milliseconds per tick" min={10} max={50} step={1}
+        value={targetMspt} disabled={!editable} onChange={e => threshold(Number(e.currentTarget.value))}/>}
+    </label>}
     {!viewOnly && session && <small>Session changes leave the next launch set to {humanize(launch.performance)}. Survival reflexes and existing tasks continue.</small>}
     {error && <div role="alert" className="alert">{error}</div>}
   </section>;

@@ -1,97 +1,168 @@
 import { useState } from 'react';
 import { BrainCircuit, Cable, Cpu, RefreshCw, Save, ShieldCheck } from 'lucide-react';
-import { humanize, LocalModels, matchModel } from './data';
+import { AgentSlots, humanize, LocalModels, matchModel, modelFor, type Inference } from './data';
 import type { Monitor } from './monitor';
-import { Choices, InferenceLimits } from './Profiles';
+import { InferenceLimits } from './Profiles';
 import { listLocalModels, type Launch } from './runtime';
-import { StateTag } from './ui';
+import { Mark, StateTag } from './ui';
+import { Dependency } from './Setup';
+
+type Models = NonNullable<Launch['models']>;
+
+function ModelChoice({ label, value, inherit, tags, disabled, choose }: {
+  label: string; value: string | null | undefined; inherit?: string; tags: string[] | null;
+  disabled: boolean; choose: (model: string | null | undefined) => void;
+}) {
+  return <select aria-label={label} title={value ?? inherit} disabled={disabled}
+    value={value === undefined ? '#default' : value ?? '#direct'}
+    onChange={event => {
+      const selection = event.currentTarget.value;
+      choose(selection === '#default' ? undefined : selection === '#direct' ? null : selection);
+    }}>
+    {inherit && <option value="#default">Default · {inherit}</option>}
+    <option value="#direct">Direct instructions</option>
+    {value && !tags?.includes(value) && <option value={value}>{value}</option>}
+    {tags?.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+    {!tags?.length && <option disabled>Check Ollama for models</option>}
+  </select>;
+}
+
+const ms = (value?: number) => value == null ? '—' : Math.round(value).toLocaleString() + ' ms';
+
+function Health({ stats }: { stats?: Inference }) {
+  if (!stats) return <>—</>;
+  const state = stats.health;
+  return <StateTag text={humanize(state)}
+    tone={state === 'ready' ? 'good' : state === 'error' || state === 'unavailable' ? 'danger' : state === 'warming' ? 'amber' : ''}/>;
+}
 
 function Interpreter({ monitor: m, launch }: { monitor: Monitor; launch: Launch }) {
-  const [ollama, enable] = useState(launch.model !== null);
-  const [model, select] = useState(launch.model ?? '');
+  const [model, select] = useState(launch.model);
+  const [models, assign] = useState<Models>(launch.models ?? {});
   const [profile, choose] = useState(launch.profile);
   const [tags, setTags] = useState<string[] | null>(null);
   const [checking, check] = useState(false);
   const [error, fail] = useState('');
   const [unreachable, offline] = useState(false);
   const disabled = !m.canConfigure || checking;
-  const provisional = ollama ? model : null;
-  const hasChanges = provisional !== launch.model || ollama && profile !== launch.profile;
-  const installed = matchModel(tags, model);
-  const valid = !ollama || !!installed || !!model && model === launch.model;
-  const connected = tags !== null;
+  const changed = model !== launch.model || profile !== launch.profile ||
+    AgentSlots.options.some(slot => models[slot] !== launch.models?.[slot]);
+  const connected = tags !== null && !unreachable;
+  const current = { model, models };
+  const active = new Set(AgentSlots.options.map(slot => modelFor(current, slot)).filter(Boolean)).size;
+  const editing = m.stopped;
+  const valid = (!model || launch.model === model || !!matchModel(tags, model)) &&
+    Object.entries(models).every(([slot, value]) => !value || value === launch.models?.[slot] || !!matchModel(tags, value));
+  function setSlot(slot: string, value: string | null | undefined) {
+    const next = { ...models };
+    if (value === undefined) delete next[slot];
+    else next[slot] = value;
+    assign(next);
+  }
   async function probe() {
     if (checking || !m.native || m.file || m.fault) return;
     check(true);
     offline(false);
-    setTags(null);
     try {
-      const names = LocalModels.parse(await listLocalModels());
-      setTags(names);
+      setTags(LocalModels.parse(await listLocalModels()));
     } catch {
       offline(true);
+      setTags(null);
     } finally {
       check(false);
     }
   }
   async function save() {
-    if (disabled || !valid || !hasChanges) return;
+    if (disabled || !valid || !changed) return;
     fail('');
     try {
-      await m.configure({ ...launch, profile: ollama ? profile : launch.profile, model: provisional });
+      await m.configure({ ...launch, profile, model, models });
     } catch (reason) {
-      fail(reason instanceof Error ? reason.message : 'Could not save the interpreter.');
+      fail(reason instanceof Error ? reason.message : 'Could not save model assignments.');
     }
   }
-  return <div className="split providers">
-    <div className="stack">
-      <section className="panel padded launch">
-        <div className="row spread wrap"><h2><BrainCircuit size={17} />Instruction handling</h2><small>Next launch</small></div>
-        <Choices label="Interpreter" options={['direct instructions', 'local Ollama'] as const}
-          selected={ollama ? 'local Ollama' : 'direct instructions'} choose={value => enable(value === 'local Ollama')} disabled={disabled} />
-        <p>Direct instructions come first. {ollama ? 'A shared local model can interpret requests outside the direct grammar.'
-          : 'The controller uses its built-in grammar. Unrecognized requests leave the agent waiting.'}</p>
-        {ollama && <>
-          <label className="model-field">Local model
-            <select value={model} disabled={disabled || !tags?.length} onChange={event => select(event.currentTarget.value)}>
-              <option value="" disabled>{tags?.length ? 'Choose an installed model' : 'Check Ollama for models'}</option>
-              {model && !tags?.includes(model) && <option value={model}>{model}</option>}
-              {tags?.map(tag => <option key={tag} value={tag}>{tag}</option>)}
-            </select>
-          </label>
-          {connected && model && !installed && <div className="alert">The saved model was unavailable at the last check.</div>}
-          <InferenceLimits selected={profile} choose={choose} disabled={disabled} />
-        </>}
-        <div className="row spread wrap">
-          <small>{!m.stopped ? 'Stop the server to change these settings.' : hasChanges ? 'Unsaved changes' : 'Current launch settings'}</small>
-          <button className="primary" disabled={disabled || !valid || !hasChanges} onClick={() => void save()}>
-            <Save size={15}/>Save for next launch</button>
-        </div>
-        {error && <div role="alert" className="alert">{error}</div>}
-      </section>
-      <Privacy/>
-    </div>
-    <div className="stack">
-      <section className="panel padded launch">
-        <div className="row spread wrap">
-          <h2><Cable size={17}/>Ollama</h2>
-          <StateTag text={checking ? 'Checking' : connected ? 'Reached at last check' : unreachable ? 'Unavailable' : 'Unchecked'}
-            tone={connected ? 'good' : unreachable ? 'danger' : ''}/>
-        </div>
-        <div className="row spread wrap">
+  const saveButton = editing && <button className="primary" disabled={disabled || !valid || !changed} onClick={() => void save()}>
+    <Save size={15}/>Save for next launch</button>;
+  return <>
+    <section className="panel padded model-intro">
+      <div className="row spread wrap">
+        <h2><Cable size={17}/>Ollama catalog <StateTag text={checking ? 'Checking' : connected ? 'Reached' : unreachable ? 'Unavailable' : 'Unchecked'}
+          tone={connected ? 'good' : unreachable ? 'danger' : ''}/></h2>
+        <div className="row wrap">
           <code>127.0.0.1:11434</code>
-          <button disabled={checking || !!m.fault || m.busy} onClick={() => void probe()}>
+          {unreachable && <Dependency name="ollama"/>}
+          <button className={!tags?.length ? 'primary' : ''} disabled={checking || !!m.fault || m.busy} onClick={() => void probe()}>
             <RefreshCw size={14}/>{checking ? 'Checking…' : 'Check Ollama'}</button>
         </div>
-        <p role="status">{unreachable ? 'Could not read the local model list. Start a compatible Ollama daemon and check again.'
-          : connected ? tags.length ? tags.length + (tags.length === 1 ? ' local model found.' : ' local models found.') + ' Select Local Ollama to choose a model.'
-            : 'No eligible local models found. Install local weights in Ollama and check again.'
-          : 'Check installed models without sending a prompt. Use a trusted local daemon with cloud features disabled.'}</p>
-      </section>
-      <Controller monitor={m} launch={launch}/>
-      {m.memory && <Usage stats={m.memory}/>}
+      </div>
+      <p role="status">{unreachable ? 'Ollama did not respond. Start it on this computer, then check again.'
+        : connected ? tags.length ? tags.length + (tags.length === 1 ? ' local model found.' : ' local models found.') +
+          (editing ? ' Choose a shared default or assign a model to each player below.' : ' Stop the server to change assignments.')
+          : 'No eligible models found. Install a model in Ollama, then check again.'
+        : 'Run Ollama with local weights and cloud features disabled. Check for installed models without sending a prompt.'}</p>
+    </section>
+    <section className="panel model-panel">
+      <div className="panel-title wrap">
+        <h2><BrainCircuit size={17}/>Player models</h2>
+        <div className="row wrap">
+          <small>{!editing ? 'Stop the server to edit' : changed ? 'Unsaved changes' : 'Next launch'} · {active} distinct {active === 1 ? 'model' : 'models'}</small>
+          {saveButton}
+        </div>
+      </div>
+      {editing && <div className="model-default row spread wrap">
+        <label className="row">Shared default
+          <ModelChoice label="Shared default" value={model} tags={tags} disabled={disabled} choose={next => select(next ?? null)}/>
+        </label>
+        <button disabled={disabled || !Object.keys(models).length} onClick={() => assign({})}>Use default for all</button>
+      </div>}
+      <div className="table-scroll"><table className="model-grid"><thead><tr>
+        <th>Agent</th><th>{editing ? 'Next launch' : 'Model'}</th><th>{editing ? 'Last check' : 'Health'}</th>
+        {editing ? <th>Slot</th> : <><th>Pending</th><th>Queue wait</th><th>Last reply</th><th>Failures</th></>}
+      </tr></thead><tbody>
+        {AgentSlots.options.map(slot => {
+          const agent = m.agents.find(a => a.slot === slot);
+          const name = agent?.alias ?? slot;
+          const stats = agent?.id ? m.memory?.agents[agent.id]?.inference : undefined;
+          const effective = modelFor(current, slot);
+          const installed = effective && matchModel(tags, effective);
+          return <tr key={slot}>
+            <td><span className="row"><Mark slot={slot}/>{name}</span></td>
+            {editing ? <>
+              <td><ModelChoice label={'Model for ' + name} value={models[slot]} tags={tags} disabled={disabled}
+                inherit={model ?? 'Direct instructions'} choose={value => setSlot(slot, value)} /></td>
+              <td>{!effective ? <small>Direct</small> : !connected ? <small>Unchecked</small>
+                : installed ? <StateTag text="Installed" tone="good"/> : <StateTag text="Missing" tone="danger"/>}</td>
+              <td className="dim">{slot}</td>
+            </> : <>
+              <td className="clipped" title={stats?.model ?? effective ?? ''}>{stats ? stats.model ?? 'Direct instructions' : effective ?? 'Direct instructions'}</td>
+              <td><Health stats={stats}/></td>
+              <td>{stats?.pending ?? '—'}</td><td>{ms(stats?.lastQueueMs)}</td>
+              <td title={stats?.lastSource}>{ms(stats?.lastElapsedMs)}</td><td>{stats?.failures ?? '—'}</td>
+            </>}
+          </tr>;
+        })}
+      </tbody></table></div>
+      {editing && <div className="model-default row spread wrap">
+        <small>Assignments follow the roster slot when an agent is renamed.</small>
+      </div>}
+      {error && <div role="alert" className="alert">{error}</div>}
+    </section>
+    <div className="split providers">
+      <div className="stack">
+        <section className="panel padded launch">
+          <InferenceLimits selected={profile} choose={choose} disabled={disabled} />
+          <p>For faster replies, choose small local models that fit together in memory. Sharing a model avoids repeated loading.</p>
+          {editing && changed && <button className="primary" disabled={disabled || !valid} onClick={() => void save()}>
+            <Save size={14}/>Save profile and assignments</button>}
+        </section>
+        <Privacy/>
+      </div>
+      <div className="stack">
+        <Controller monitor={m} launch={launch}/>
+        {m.memory && <Usage stats={m.memory}/>}
+      </div>
     </div>
-  </div>;
+  </>;
 }
 
 function Usage({ stats }: { stats: NonNullable<Monitor['memory']> }) {
@@ -100,6 +171,9 @@ function Usage({ stats }: { stats: NonNullable<Monitor['memory']> }) {
     <h2>Inference this session</h2>
     <dl className="facts">
       <div><dt>Active / waiting</dt><dd>{queue.active} / {queue.waiting}</dd></div>
+      {queue.capacity != null && <div><dt>Total job capacity</dt><dd>{queue.capacity}</dd></div>}
+      {queue.deduplicated != null && <div><dt>Duplicate requests avoided</dt><dd>{queue.deduplicated}</dd></div>}
+      {!!queue.cooldownMs && <div><dt>Cooldown</dt><dd>{ms(queue.cooldownMs)}</dd></div>}
       {queue.attempts != null && <div><dt>Attempts</dt><dd>{queue.attempts}</dd></div>}
       {queue.retries != null && <div><dt>Retries</dt><dd>{queue.retries}</dd></div>}
       {queue.timeouts != null && <div><dt>Timeouts</dt><dd>{queue.timeouts}</dd></div>}
@@ -128,8 +202,8 @@ function Controller({ monitor: m, launch }: { monitor: Monitor; launch?: Launch 
       <StateTag text={link ? humanize(link) : 'Unavailable'} tone={link === 'ready' ? 'good' : ''}/></div>
     <p>The server reports the controller connection. Model availability is checked separately.</p>
     {launch ? <dl className="facts">
-      <div><dt>Launch interpreter</dt><dd>{launch.model ?? 'Direct instructions'}</dd></div>
-      {launch.model && <div><dt>Launch profile</dt><dd>{humanize(launch.profile)}</dd></div>}
+      <div><dt>Default interpreter</dt><dd>{launch.model ?? 'Direct instructions'}</dd></div>
+      <div><dt>Launch profile</dt><dd>{humanize(launch.profile)}</dd></div>
       <div><dt>Paid inference</dt><dd>Disabled</dd></div>
     </dl> : <p>Use the desktop app with a stopped server to configure direct instructions or a local Ollama model.</p>}
   </section>;
@@ -139,7 +213,7 @@ function Privacy() {
   return <section className="panel padded">
     <h2><ShieldCheck size={17}/>Local inference</h2>
     <p>Desktop launches keep paid providers disabled. Ollama receives the instruction and relevant game observations on this computer.</p>
-    <p>The controller checks local weights before generation. A failed request leaves the agent waiting. No models are downloaded by Olympus.</p>
+    <p>The controller checks local weights before generation. A fallback response can appear when a model is unavailable. Olympus downloads no models.</p>
   </section>;
 }
 

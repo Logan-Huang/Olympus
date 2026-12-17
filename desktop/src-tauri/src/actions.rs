@@ -1,4 +1,5 @@
 use crate::{Result, files};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
@@ -69,7 +70,7 @@ fn team(leader: &str, left: &str, right: &str) -> Result<String> {
     ))
 }
 
-const SLOTS: [&str; 10] = [
+pub const SLOTS: [&str; 10] = [
     "Atlas",
     "Athena",
     "Apollo",
@@ -81,6 +82,34 @@ const SLOTS: [&str; 10] = [
     "Hermes",
     "Poseidon",
 ];
+
+fn canonical_uuid(value: &str) -> bool {
+    value.len() == 36 && uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == value)
+}
+
+/// Only fixed fields and an opaque URL-safe token cross the Minecraft console boundary.
+fn message(agent: &str, nonce: &str, world: &str, purpose: &str, text: &str) -> Result<String> {
+    if !canonical_uuid(nonce)
+        || nonce.as_bytes()[14] != b'4'
+        || !matches!(nonce.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
+        || !canonical_uuid(world)
+        || !matches!(purpose, "talk" | "design")
+        || text.trim().is_empty()
+        || text.trim_start().starts_with(['/', '／'])
+        || text.len() > 2048
+        || text.encode_utf16().count() > 512
+        || text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '§' | '\u{2028}' | '\u{2029}'))
+    {
+        return Err("Expected a single line of up to 512 characters for the current world");
+    }
+    let token = URL_SAFE_NO_PAD.encode(text.as_bytes());
+    Ok(format!(
+        "inbox {} {nonce} {world} {purpose} {token}",
+        alias(agent)?
+    ))
+}
 
 #[derive(Serialize, Debug)]
 pub struct Member {
@@ -155,11 +184,79 @@ pub enum Priority {
     Tools,
 }
 
+impl Mode {
+    fn keyword(&self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Assisted => "assisted",
+            Self::Autonomous => "autonomous",
+            Self::Civilization => "civilization",
+        }
+    }
+}
+
+impl Priority {
+    fn keyword(&self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::Wood => "wood",
+            Self::Stone => "stone",
+            Self::Tools => "tools",
+        }
+    }
+}
+
+fn follow_target(name: &str) -> bool {
+    word(name, 16)
+        || name
+            .strip_prefix("AI.")
+            .is_some_and(|value| word(value, 13))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Group {
+    Home {},
+    Resume {},
+    Mode { mode: Mode },
+    Priority { priority: Priority },
+    Follow { player: String },
+}
+
+impl Group {
+    fn command(self) -> Result<String> {
+        Ok(match self {
+            Self::Home {} => "home".into(),
+            Self::Resume {} => "resume".into(),
+            Self::Mode { mode } => format!("mode {}", mode.keyword()),
+            Self::Priority { priority } => format!("priority {}", priority.keyword()),
+            Self::Follow { player } if follow_target(&player) => format!("follow {player}"),
+            Self::Follow { .. } => return Err("Choose a valid player to follow"),
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
+    Group {
+        task: Group,
+    },
     Spawn {
         agent: String,
+    },
+    Join {
+        agents: Vec<String>,
+    },
+    Equip {
+        agent: String,
+    },
+    Inbox {
+        agent: String,
+        nonce: String,
+        world: String,
+        purpose: String,
+        text: String,
     },
     Remove {
         agent: String,
@@ -223,8 +320,27 @@ pub enum Action {
         wood: String,
         turns: u8,
     },
+    House {
+        style: String,
+        width: u8,
+        depth: u8,
+        wood: String,
+        turns: i8,
+    },
     Preview {
         file: String,
+    },
+    Expand {
+        count: u8,
+    },
+    Works {
+        agent: String,
+        kind: String,
+        x: i32,
+        y: i32,
+        z: i32,
+        direction: String,
+        length: u8,
     },
     StopAll {},
     Resume {},
@@ -235,7 +351,61 @@ pub enum Action {
 impl Action {
     pub fn line(self) -> Result<String> {
         let command = match self {
+            Self::Group { task } => format!("group {}", task.command()?),
             Self::Spawn { agent } => format!("spawn {}", alias(&agent)?),
+            Self::Join { agents } if (1..=SLOTS.len()).contains(&agents.len()) => {
+                let mut seen = HashSet::new();
+                let mut commands = String::new();
+                for agent in agents {
+                    let name = alias(&agent)?;
+                    if !seen.insert(name.to_ascii_lowercase()) {
+                        return Err("Choose distinct agents");
+                    }
+                    commands.push_str(&format!("olympus spawn {name}\n"));
+                }
+                return Ok(commands);
+            }
+            Self::Equip { agent } => format!("equip {}", alias(&agent)?),
+            Self::Expand { count } if count <= 5 => format!("expand {count}"),
+            Self::Works {
+                agent,
+                kind,
+                x,
+                y,
+                z,
+                direction,
+                length,
+            } if matches!(
+                kind.as_str(),
+                "road"
+                    | "garden"
+                    | "bench"
+                    | "bridge"
+                    | "wall"
+                    | "lamps"
+                    | "workshop"
+                    | "porch"
+                    | "balcony"
+            ) && matches!(direction.as_str(), "north" | "east" | "south" | "west")
+                && x.unsigned_abs() < 30_000_000
+                && z.unsigned_abs() < 30_000_000
+                && (-64..=319).contains(&y)
+                && (1..=12).contains(&length)
+                && (!matches!(kind.as_str(), "porch" | "balcony") || matches!(length, 5 | 7))
+                && (kind != "workshop" || length == 3) =>
+            {
+                format!(
+                    "works {} {kind} {x} {y} {z} {direction} {length}",
+                    alias(&agent)?
+                )
+            }
+            Self::Inbox {
+                agent,
+                nonce,
+                world,
+                purpose,
+                text,
+            } => message(&agent, &nonce, &world, &purpose, &text)?,
             Self::Remove { agent } => format!("remove {}", alias(&agent)?),
             Self::Inspect { agent } => format!("inspect {}", alias(&agent)?),
             Self::Stop { agent } => format!("stop {}", alias(&agent)?),
@@ -247,30 +417,11 @@ impl Action {
             Self::ResumeAgent { agent } => format!("resume {}", alias(&agent)?),
             Self::SetHome { agent } => format!("sethome {}", alias(&agent)?),
             Self::Home { agent } => format!("home {}", alias(&agent)?),
-            Self::Mode { agent, mode } => {
-                let value = match mode {
-                    Mode::Manual => "manual",
-                    Mode::Assisted => "assisted",
-                    Mode::Autonomous => "autonomous",
-                    Mode::Civilization => "civilization",
-                };
-                format!("mode {} {value}", alias(&agent)?)
-            }
+            Self::Mode { agent, mode } => format!("mode {} {}", alias(&agent)?, mode.keyword()),
             Self::Priority { agent, priority } => {
-                let value = match priority {
-                    Priority::Balanced => "balanced",
-                    Priority::Wood => "wood",
-                    Priority::Stone => "stone",
-                    Priority::Tools => "tools",
-                };
-                format!("priority {} {value}", alias(&agent)?)
+                format!("priority {} {}", alias(&agent)?, priority.keyword())
             }
-            Self::Follow { agent, player }
-                if word(&player, 16)
-                    || player
-                        .strip_prefix("AI.")
-                        .is_some_and(|value| word(value, 13)) =>
-            {
+            Self::Follow { agent, player } if follow_target(&player) => {
                 format!("follow {} {player}", alias(&agent)?)
             }
             Self::Combat { agent, allowed } => format!("combat {} {allowed}", alias(&agent)?),
@@ -312,6 +463,33 @@ impl Action {
                 format!("design {width} {depth} {wood} {turns}")
             }
             Self::Preview { file } if blueprint(&file) => format!("preview {file}"),
+            Self::House {
+                style,
+                width,
+                depth,
+                wood,
+                turns,
+            } if matches!(
+                (style.as_str(), width, depth),
+                ("lodge", 15, 9)
+                    | ("watchtower", 7, 7)
+                    | (
+                        "medieval"
+                            | "nordic"
+                            | "rustic"
+                            | "japanese"
+                            | "modern"
+                            | "greek"
+                            | "gothic"
+                            | "fantasy",
+                        5 | 7,
+                        5..=7
+                    )
+            ) && WOODS.contains(&wood.as_str())
+                && (-1..=3).contains(&turns) =>
+            {
+                format!("house {style} {width} {depth} {wood} {turns}")
+            }
             Self::StopAll {} => "stop".into(),
             Self::Resume {} => "resume".into(),
             Self::List {} => "list".into(),
@@ -326,6 +504,170 @@ impl Action {
 mod tests {
     use super::*;
     use serde_json::{from_value, json};
+
+    #[test]
+    fn inbox_body_is_a_single_opaque_token_with_fixed_routing() {
+        let key = "099f59aa-b213-4acf-a8b9-2b42de59e123";
+        let raw = "Can you say /stop @a? Très bien. 天";
+        let line = message("Atlas", key, key, "talk", raw).unwrap();
+        let token = line.split(' ').next_back().unwrap();
+        assert_eq!(line.split(' ').count(), 6);
+        assert!(
+            token
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        );
+        assert_eq!(URL_SAFE_NO_PAD.decode(token).unwrap(), raw.as_bytes());
+        for text in [
+            "",
+            "  ",
+            " /stop",
+            "／admin",
+            "§ab",
+            "t\nstop",
+            "\r",
+            &"a".repeat(513),
+            &"🌿".repeat(257),
+        ] {
+            assert!(message("Atlas", key, key, "talk", text).is_err());
+        }
+        assert!(message("Atlas", key, key, "execute", raw).is_err());
+        assert!(message("Atlas", "x", key, "talk", raw).is_err());
+        assert!(
+            message(
+                "Atlas",
+                "099f59aa-b213-3acf-a8b9-2b42de59e123",
+                key,
+                "talk",
+                raw
+            )
+            .is_err()
+        );
+        assert!(message("Atlas", key, "x", "talk", raw).is_err());
+        assert!(message("Atlas\nstop", key, key, "talk", raw).is_err());
+    }
+
+    #[test]
+    fn grouped_joins_validate_every_member_before_writing() {
+        let group = |agents: &[&str]| {
+            Action::Join {
+                agents: agents.iter().map(|s| s.to_string()).collect(),
+            }
+            .line()
+        };
+        assert_eq!(
+            group(&["Atlas", "Hermes", "Athena"]).unwrap(),
+            "olympus spawn Atlas\nolympus spawn Hermes\nolympus spawn Athena\n"
+        );
+        assert!(group(&["Atlas", "atlas"]).is_err());
+        assert!(group(&["Atlas", "Ares\nstop"]).is_err());
+        assert!(group(&[]).is_err());
+        assert!(group(&["Atlas"; 11]).is_err());
+    }
+
+    #[test]
+    fn group_accepts_typed_player_settings_only() {
+        let deliver = |json: &str| {
+            serde_json::from_str::<Action>(json)
+                .ok()
+                .and_then(|a| a.line().ok())
+        };
+        assert_eq!(
+            deliver(r#"{"type":"group","task":{"type":"mode","mode":"civilization"}}"#).as_deref(),
+            Some("olympus group mode civilization\n")
+        );
+        assert_eq!(
+            deliver(r#"{"type":"group","task":{"type":"follow","player":"AI.Hermes"}}"#).as_deref(),
+            Some("olympus group follow AI.Hermes\n")
+        );
+        for invalid in [
+            r#"{"type":"group","task":{"type":"talk","text":"foo"}}"#,
+            r#"{"type":"group","task":{"type":"follow","player":"Me\nstop"}}"#,
+            r#"{"type":"group","task":{"type":"follow","player":"@p"}}"#,
+            r#"{"type":"group","task":{"type":"home","extra":3}}"#,
+        ] {
+            assert!(deliver(invalid).is_none())
+        }
+    }
+
+    #[test]
+    fn site_work_accepts_only_known_shapes_bearings_and_coordinates() {
+        let work = |kind: &str, x, y, direction: &str, length| {
+            Action::Works {
+                agent: "Atlas".into(),
+                kind: kind.into(),
+                x,
+                y,
+                z: -1,
+                direction: direction.into(),
+                length,
+            }
+            .line()
+        };
+        assert_eq!(
+            work("workshop", 0, -32, "south", 3).unwrap(),
+            "olympus works Atlas workshop 0 -32 -1 south 3\n"
+        );
+        for span in 1..=12 {
+            assert_eq!(
+                work("balcony", 0, 64, "east", span).is_ok(),
+                matches!(span, 5 | 7)
+            );
+        }
+        for (kind, x, y, direction, length) in [
+            ("bridge", i32::MIN, 64, "east", 1),
+            ("road", 0, -65, "west", 3),
+            ("road", 0, 320, "west", 3),
+            ("garden", 0, 3, "north\nstop", 1),
+            ("workshop", 0, 2, "east", 4),
+            ("porch", 0, 2, "north", 6),
+            ("wall", 0, 2, "west", 13),
+            ("other", 0, 2, "north", 1),
+        ] {
+            assert!(work(kind, x, y, direction, length).is_err());
+        }
+        assert_eq!(
+            Action::Expand { count: 0 }.line().unwrap(),
+            "olympus expand 0\n"
+        );
+        assert!(Action::Expand { count: 6 }.line().is_err());
+    }
+
+    #[test]
+    fn only_bounded_house_arguments_reach_the_console() {
+        let plan = |style: &str, width, depth, wood: &str, turns| {
+            Action::House {
+                style: style.into(),
+                width,
+                depth,
+                wood: wood.into(),
+                turns,
+            }
+            .line()
+        };
+        assert_eq!(
+            plan("rustic", 5, 7, "oak", -1).unwrap(),
+            "olympus house rustic 5 7 oak -1\n"
+        );
+        assert!(plan("watchtower", 7, 7, "spruce", -1).is_ok());
+        for turns in -1..=3 {
+            assert!(plan("lodge", 15, 9, "spruce", turns).is_ok());
+        }
+        for invalid in [
+            plan("lodge", 7, 7, "spruce", -1),
+            plan("lodge", 9, 15, "oak", 2),
+            plan("lodge", 15, 9, "oak", 4),
+            plan("rustic", 15, 9, "oak", 0),
+            plan("watchtower", 5, 7, "spruce", -1),
+            plan("rustic", 6, 7, "oak", -1),
+            plan("custom", 5, 7, "oak", 0),
+            plan("gothic", 7, 8, "oak", 2),
+            plan("rustic", 5, 7, "oak", -2),
+            plan("rustic", 5, 7, "oak\nstop", 0),
+        ] {
+            assert!(invalid.is_err());
+        }
+    }
 
     #[test]
     fn preview_lists_only_safe_unlinked_names_and_validates_actions() {

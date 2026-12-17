@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, Crosshair, Minus, Plus, Scan, Shield, X } from 'lucide-react';
+import { Archive, Crosshair, House, Minus, Plus, Scan, Shield, X } from 'lucide-react';
 import { dateTime, humanize, position, type Agent, type Chest, type Snapshot } from './data';
 import { colorOf, fit, labels, zoomAt, type Point, type View } from './mapMath';
 import { hue, Mark, Mountain } from './ui';
@@ -33,6 +33,7 @@ export function Atlas({ data, full = false, inspect }: Props) {
   const [manual, move] = useState<View | null>(null);
   const [pointer, hover] = useState<Point | null>(null);
   const [zones, showZones] = useState(full);
+  const [structures, showStructures] = useState(true);
   const [chosen, choose] = useState('');
   const [filter, search] = useState('');
   const { width, height } = size;
@@ -45,8 +46,11 @@ export function Atlas({ data, full = false, inspect }: Props) {
   const selected = chests.find(c => position(c) === chosen);
   const matches = filter.trim() ? chests.filter(c => Object.keys(c.items).some(item =>
     humanize(item).toLowerCase().includes(filter.trim().toLowerCase().replaceAll('_', ' ')))) : chests;
-  const available = cells.size > 0 || agents.length > 0 || chests.length > 0;
-  const view = manual ?? fit([...(data?.terrain ?? []), ...agents, ...chests], width, height);
+  const buildings = data?.buildings ?? [];
+  const available = cells.size > 0 || agents.length > 0 || chests.length > 0 || buildings.length > 0;
+  const bounds = structures && full || !cells.size && !agents.length && !chests.length
+    ? buildings.flatMap(b => [b, { x: b.x + b.width, z: b.z + b.depth }]) : [];
+  const view = manual ?? fit([...(data?.terrain ?? []), ...agents, ...chests, ...bounds], width, height);
   const { x, z, zoom } = view;
   const px = (coordinate: number) => (coordinate - x) * zoom + width / 2;
   const pz = (coordinate: number) => (coordinate - z) * zoom + height / 2;
@@ -54,6 +58,8 @@ export function Atlas({ data, full = false, inspect }: Props) {
     .filter(pin => pin.x > 0 && pin.x < width && pin.y > 0 && pin.y < height);
   const tags = labels(pins, width, height);
   const at = pointer && cells.get(pointer.x + '/' + pointer.z);
+  const over = pointer && structures && buildings.findLast(b =>
+    pointer.x >= b.x && pointer.x < b.x + b.width && pointer.z >= b.z && pointer.z < b.z + b.depth);
 
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -90,8 +96,15 @@ export function Atlas({ data, full = false, inspect }: Props) {
     ctx.fillStyle = '#c5cfce13';
     for (let u = px(0) % grid; u < width; u += grid) ctx.fillRect(Math.round(u), 0, 1, height);
     for (let v = pz(0) % grid; v < height; v += grid) ctx.fillRect(0, Math.round(v), width, 1);
+    if (structures) for (const b of data?.buildings ?? []) {
+      const rect = [px(b.x), pz(b.z), b.width * zoom, b.depth * zoom] as const;
+      ctx.fillStyle = b === over ? '#f1ce9060' : '#e8bc772c';
+      ctx.fillRect(...rect);
+      ctx.strokeStyle = '#f2d09b'; ctx.lineWidth = b === over ? 2.5 : 1.5;
+      ctx.strokeRect(...rect);
+    }
     const project = data?.project;
-    if (project && project.x != null && project.z != null && project.blocks.length) {
+    if (project && !project.status.startsWith('built ') && project.x != null && project.z != null && project.blocks.length) {
       const w = 1 + Math.max(...project.blocks.map(block => block.x));
       const d = 1 + Math.max(...project.blocks.map(block => block.z));
       ctx.fillStyle = '#e5af6830';
@@ -111,7 +124,7 @@ export function Atlas({ data, full = false, inspect }: Props) {
       }
     }
     if (at) { ctx.setLineDash([]); ctx.strokeStyle = '#ffdfa1'; ctx.strokeRect(px(at.x), pz(at.z), zoom, zoom); }
-  }, [cells, data, width, height, x, z, zoom, zones, at, available]);
+  }, [cells, data, width, height, x, z, zoom, zones, structures, at, over, available]);
 
   useEffect(() => {
     const surface = canvas.current;
@@ -184,7 +197,7 @@ export function Atlas({ data, full = false, inspect }: Props) {
           <button className="icon" aria-label="Zoom out" onClick={() => move(zoomAt(view, 1 / 1.4))} disabled={zoom <= .125}><Minus /></button>
           <button className="icon" aria-label="Fit map" onClick={() => move(null)}><Scan /></button>
         </div>
-        <div className="map-readout">{at ? humanize(at.block) + ' · ' + position(at) : 'X ' + Math.floor(pointer?.x ?? x) + '   Z ' + Math.floor(pointer?.z ?? z)}</div>
+        <div className="map-readout">{over && over.name + ' · '}{at ? humanize(at.block) + ' · ' + position(at) : 'X ' + Math.floor(pointer?.x ?? x) + '   Z ' + Math.floor(pointer?.z ?? z)}</div>
         {selected && <ChestRecord chest={selected} close={() => choose('')}/>}
       </>}
     </div>
@@ -197,9 +210,18 @@ export function Atlas({ data, full = false, inspect }: Props) {
       {!!areas.length && areas.map((a, i) => <button key={i} className="location" onClick={() =>
         move(fit([{ x: a.minX, z: a.minZ }, { x: a.maxX, z: a.maxZ }], width, height))}>
         <span>Area {i + 1}</span><small>{a.minX}, {a.minZ}</small><Crosshair size={14} /></button>)}
-      {data?.project && data.project.x != null && data.project.z != null &&
+      {data?.project && !data.project.status.startsWith('built ') && data.project.x != null && data.project.z != null &&
         <button className="location" onClick={() => focus({ x: data.project!.x!, z: data.project!.z! })}>
           <span>{data.project.name} plan</span><Crosshair size={14} /></button>}
+      {!!buildings.length && <>
+        <label className="row"><House size={16}/>Buildings ({buildings.length})
+          <input type="checkbox" checked={structures} onChange={() => showStructures(!structures)}/></label>
+        {buildings.map((b,i) => <button key={i} className="location"
+          title={b.blocks + ' blocks · ' + b.workers.join(', ')}
+          onClick={() => { showStructures(true); focus({ x: b.x + b.width / 2, z: b.z + b.depth / 2 }); }}>
+          <span>{b.name}</span><small>{b.x}, {b.z}</small><Crosshair size={14}/></button>)}
+        <p>Recorded at completion. Later changes may affect the building.</p>
+      </>}
       <h3>Agents · {agents.length}</h3>
       {agents.map(agent => <button key={agent.alias} className="location" onClick={() => focus(agent)}>
         <Mark slot={agent.slot} /><span>{agent.alias}</span><Crosshair size={14} /></button>)}

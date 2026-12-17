@@ -1,0 +1,132 @@
+import { useEffect, useRef, useState } from 'react';
+import { Maximize, Minimize, Minus, Orbit, Pause, Plus, RotateCcw } from 'lucide-react';
+import type { StudioPlan } from './types.ts';
+import { home, scene, type Camera } from './studioRender';
+import './scene.css';
+
+const clamp=(v:number,min:number,max:number)=>Math.min(max,Math.max(min,v));
+type Pointer={id:number; x:number; y:number; pan:boolean; start:Camera};
+type Control={draw:()=>void; rotate:(on:boolean)=>void};
+const help='Drag to rotate · Shift-drag to pan · Scroll to zoom · Double-click to reset';
+
+export function StudioScene({plan}:{plan:StudioPlan}) {
+  const canvas=useRef<HTMLCanvasElement>(null),shell=useRef<HTMLDialogElement>(null);
+  const camera=useRef(home()),pointer=useRef<Pointer|null>(null),controls=useRef<Control|null>(null);
+  const [large,maximize]=useState(false), [orbit,spin]=useState(false);
+  const [failure,fail]=useState(''), [loading,load]=useState(true);
+  const [version,retry]=useState(0);
+  const move=(next:Camera)=>{camera.current=next;controls.current?.draw();};
+  const rotate=(on:boolean)=>{spin(on);controls.current?.rotate(on);};
+  const reset=()=>{rotate(false);move(home());};
+  const zoom=(amount:number)=>{
+    const old=camera.current;
+    move({...old,zoom:clamp(old.zoom*Math.exp(amount),.57,3.6)});
+  };
+  const expand=(full:boolean)=>{
+    const el=shell.current;
+    if(!el)return;
+    el.close();
+    if(full)el.showModal();else el.show();
+    maximize(full);
+  };
+  useEffect(()=>{
+    const el=canvas.current!;
+    let drawing:ReturnType<typeof scene>|undefined,frame=0,last=0,running=false,visible=true,blocked=false;
+    const schedule=()=>{if(!frame&&visible&&!document.hidden&&!blocked)frame=requestAnimationFrame(draw);};
+    const draw=(now:number)=>{
+      frame=0;
+      if(!visible||document.hidden||blocked)return;
+      if(!drawing){
+        try {drawing=scene(el,plan);}
+        catch(error){
+          blocked=true;
+          fail(error instanceof Error && error.message.startsWith('WebGL 2') ? error.message :
+            'The graphics renderer could not draw this plan. Reopen the studio to try again.');
+          return;
+        }
+        load(false);
+      }
+      if(running && last) camera.current.yaw+=.000195*Math.min(64,now-last);
+      last=now;
+      drawing.render(camera.current);
+      if(running)schedule();
+    };
+    const lost=(e:Event)=>{
+      e.preventDefault();cancelAnimationFrame(frame);frame=0;blocked=true;
+      drawing?.dispose();drawing=undefined;running=false;spin(false);
+      fail('The graphics connection was interrupted. Waiting to reconnect…');
+    };
+    const restored=()=>retry(n=>n+1);
+    const visibility=()=>{if(!document.hidden)schedule();};
+    const wheel=(e:WheelEvent)=>{
+      if(e.ctrlKey||e.metaKey)return;
+      e.preventDefault();zoom(clamp(-e.deltaY*(e.deltaMode===0?.0014:.052),-.21,.21));
+    };
+    el.addEventListener('wheel',wheel,{passive:false});
+    el.addEventListener('webglcontextlost',lost);
+    el.addEventListener('webglcontextrestored',restored);
+    document.addEventListener('visibilitychange',visibility);
+    const size=new ResizeObserver(schedule);
+    const view=new IntersectionObserver(entries=>{visible=entries.some(item=>item.isIntersecting);if(visible)schedule();});
+    size.observe(el);view.observe(el);
+    controls.current={draw:schedule,rotate:on=>{running=on;last=0;schedule();}};
+    load(true);fail('');spin(false);schedule();
+    return ()=>{
+      size.disconnect();view.disconnect();
+      document.removeEventListener('visibilitychange',visibility);
+      el.removeEventListener('wheel',wheel);
+      el.removeEventListener('webglcontextlost',lost);
+      el.removeEventListener('webglcontextrestored',restored);
+      controls.current=null;cancelAnimationFrame(frame);drawing?.dispose();
+    };
+  },[plan,version]);
+  return <dialog className="villa-view" ref={shell} open role={large?'dialog':'region'} aria-label={plan.name+' in 3D'}
+    onCancel={e=>{e.preventDefault();expand(false);}}
+    onKeyDown={e=>{
+      const old=camera.current;
+      if(e.key==='Home')reset();
+      else if(e.key==='+'||e.key==='=')zoom(.14);
+      else if(e.key==='-')zoom(-.14);
+      else if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)) {
+        rotate(false);
+        move({...old,yaw:old.yaw+(e.key==='ArrowLeft'?-.11:e.key==='ArrowRight'?.11:0),
+          pitch:clamp(old.pitch+(e.key==='ArrowDown'?-.09:e.key==='ArrowUp'?.09:0),-.174,1.54)});
+      } else return;
+      e.preventDefault();
+    }}>
+    <canvas ref={canvas} role="img" aria-label={plan.name+' perspective. '+help+'. Arrow keys rotate. Plus and minus zoom.'}
+      tabIndex={0} onDoubleClick={reset} onContextMenu={e=>e.preventDefault()}
+      onPointerDown={e=>{
+        if(pointer.current)return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        pointer.current={id:e.pointerId,x:e.clientX,y:e.clientY,pan:e.shiftKey||e.button>0,start:{...camera.current}};
+        rotate(false);
+      }}
+      onPointerMove={e=>{
+        const drag=pointer.current;
+        if(!drag||drag.id!==e.pointerId)return;
+        const dx=e.clientX-drag.x,dy=e.clientY-drag.y, start=drag.start;
+        const ratio=55/Math.min(e.currentTarget.clientWidth,e.currentTarget.clientHeight)/start.zoom;
+        if(drag.pan)move({...start,panX:clamp(start.panX-dx*ratio,-28,28),panY:clamp(start.panY+dy*ratio,-15,21)});
+        else move({...start,yaw:start.yaw-dx*.006,pitch:clamp(start.pitch+dy*.004,-.174,1.54)});
+      }}
+      onLostPointerCapture={e=>{if(pointer.current?.id===e.pointerId)pointer.current=null;}}
+    />
+    {failure||loading?<div className="villa-loading" role="status">{failure||'Preparing the model…'}</div>:null}
+    <div className="villa-controls" role="group" aria-label="View controls">
+      {!failure && <>
+        <button onClick={()=>rotate(!orbit)} title={orbit?'Pause':help} aria-pressed={orbit}>
+          {orbit?<Pause size={15}/>:<Orbit size={16}/>}<span>{orbit?'Pause':'Orbit'}</span>
+        </button>
+        <i/>
+        <button onClick={()=>zoom(-.17)} title="Zoom out (−)" aria-label="Zoom out"><Minus size={17}/></button>
+        <button onClick={()=>zoom(.17)} title="Zoom in (+)" aria-label="Zoom in"><Plus size={17}/></button>
+        <i/>
+        <button onClick={reset} title="Reset camera (Home)" aria-label="Reset camera"><RotateCcw size={15}/></button>
+      </>}
+      <button onClick={()=>expand(!large)} title={large?'Exit full view (Esc)':'Full view'} aria-label={large?'Exit full view':'Full view'}>
+        {large?<Minimize size={16}/>:<Maximize size={16}/>}
+      </button>
+    </div>
+  </dialog>;
+}

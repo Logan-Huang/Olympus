@@ -5,9 +5,10 @@ import type { Ask } from './Controls';
 import { Agreement } from './Agreement';
 import type { Monitor } from './monitor';
 import type { Maintenance } from './runtime';
-import { bytes, dateTime, timeOf, type Sample } from './data';
+import { bytes, dateTime, humanize, timeOf, type Sample } from './data';
 import { Empty } from './ui';
 import { ServerBudget } from './Profiles';
+import { Dependency, WorldOptions } from './Setup';
 
 function Facts({ entries }: { entries: [string, ReactNode][] }) {
   return <dl className="facts">{entries.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>;
@@ -65,8 +66,15 @@ export function Performance({ monitor: m }: { monitor: Monitor }) {
       {system && <>
         <Chart name="cpu" label="Host CPU" unit="%" min={100} history={rows} value={system.cpuPercent}/>
         <Chart name="memory" label="Host memory" unit="GiB" min={system.totalMemoryBytes / (1024 ** 3)} history={rows} value={system.usedMemoryBytes / (1024 ** 3)}/>
+        {system.gpu && <Chart name="gpu" label={system.gpu.source === 'NVIDIA 0' ? 'NVIDIA GPU 0' : 'Host GPU'} unit="%" min={100} history={rows} value={system.gpu.percent}/>}
+        {system.gpu?.vramUsedBytes != null && system.gpu.vramTotalBytes != null &&
+          <Chart name="vram" label="GPU 0 memory" unit="GiB" history={rows}
+            min={system.gpu.vramTotalBytes / (1024 ** 3)} value={system.gpu.vramUsedBytes / (1024 ** 3)}/>}
       </>}
     </div>
+    {system && <small>Host counters include other apps.{system.gpu ? (system.gpu.source === 'IOAccelerator'
+      ? ' The first system accelerator reports utilization only.' : ' Graphics readings cover NVIDIA device 0.')
+      : ' No recent GPU counter from the driver.'}</small>}
     {m.native && !m.file && <section className="panel"><div className="panel-title"><h2><Terminal size={16}/>Lifecycle log</h2>
       <input type="search" placeholder="Find in log" aria-label="Filter lifecycle log" value={term} onChange={event => search(event.target.value)} /></div>
       <pre className="logs">{logs.toReversed().join('\n') || (term ? 'No matches.' : 'Waiting for server output.')}</pre></section>}
@@ -76,7 +84,8 @@ export function Performance({ monitor: m }: { monitor: Monitor }) {
 function Preferences({ monitor: m, saved }: { monitor: Monitor; saved: Maintenance }) {
   const [draft, update] = useState(saved);
   const [error, fail] = useState('');
-  const changed = draft.backupOnStop !== saved.backupOnStop || draft.background !== saved.background;
+  const changed = draft.backupOnStop !== saved.backupOnStop || draft.background !== saved.background ||
+    draft.keepAutomatic !== saved.keepAutomatic;
   async function save() {
     if (!changed || !m.canConfigure) return;
     fail('');
@@ -99,9 +108,20 @@ function Preferences({ monitor: m, saved }: { monitor: Monitor; saved: Maintenan
       <input type="checkbox" checked={draft.backupOnStop} disabled={!m.canConfigure}
         onChange={event => update({ ...draft, backupOnStop: event.currentTarget.checked })}/>
       <span>Back up after every clean server stop
-        <small>Includes this world and all controller memories across worlds, when present. Backups stay on disk until removed manually.</small>
+        <small>Includes this world and all controller memories across worlds, when present. The default keeps every copy.</small>
       </span>
     </label>
+    {draft.backupOnStop && <label>
+      <select aria-label="Automatic backup retention" disabled={!m.canConfigure} value={draft.keepAutomatic ?? 0}
+        onChange={event => update({ ...draft, keepAutomatic: Number(event.currentTarget.value) })}>
+        <option value="0">Keep all</option>
+        {[3,7,14,30,60,100].map(n => <option key={n} value={n}>Keep last {n}</option>)}
+      </select>
+      <span>Automatic backups
+        <small>{draft.keepAutomatic ? 'After a new verified backup, permanently delete older automatic copies beyond this count. ' : ''}
+          Manual, upgrade and rollback copies are always kept.</small>
+      </span>
+    </label>}
     <label>
       <input type="checkbox" checked={draft.background} disabled={!m.canConfigure}
         onChange={event => update({ ...draft, background: event.currentTarget.checked })}/>
@@ -117,16 +137,22 @@ export function Settings({ monitor: m, ask }: { monitor: Monitor; ask: Ask }) {
   const host = m.file ? null : m.host;
   return <>
     {host?.prerequisiteError && <div role="alert" className="alert">{host.prerequisiteError}</div>}
+    {host?.prerequisiteError?.includes('JDK 25') && <div className="row wrap"><Dependency name="jdk"/>
+      <small>Choose JDK 25 for this computer. Restart Olympus after installation.</small></div>}
     <Agreement key={host?.eulaPath} monitor={m} />
+    {host?.rules && host.phase !== 'external' && <WorldOptions key={host.rules.revision + String(host.rules.seed == null)}
+      monitor={m} rules={host.rules}/>}
     <div className="split">
       <section className="panel padded">
         <h2><ShieldCheck size={17} />Local server</h2>
+        {host && <p>Join from Minecraft Java 26.4 using Multiplayer → Direct Connection. The default is <code>127.0.0.1:25565</code>.</p>}
         <Facts entries={[
           ['Connection', m.file ? 'Imported snapshot' : m.native ? 'Loopback only' : 'Browser viewer'],
           ['Management', host && host.phase !== 'external' ? 'Desktop' : 'Read only'],
           ['Configured agents', m.agents.length || '—'],
           ['Protected areas', m.data?.protectedAreas.length ?? '—'],
-          ...(host ? [['Minecraft EULA', host.eulaAccepted ? 'Accepted' : 'Action required'],
+          ...(host ? [['Olympus', host.appVersion], ['Runtime', host.runtimeId],
+            ['Minecraft EULA', host.eulaAccepted ? 'Accepted' : 'Action required'],
             ['Controller build', host.controllerBuilt ? 'Available' : 'Missing'],
             ['Launcher process', host.pid ? 'PID ' + host.pid : 'Inactive'],
             ['Started', host.startedAt ? dateTime(host.startedAt) : '—']] as [string, string][] : []),
@@ -149,8 +175,8 @@ export function Settings({ monitor: m, ask }: { monitor: Monitor; ask: Ask }) {
         </div>}</div>
       <div className="padded">
         <p>{host ? 'Stop the server before backing up or restoring. Each backup includes the world and, when present, the entire controller memory database across all worlds.' : 'Backup and restore are available for stopped servers managed in the desktop app.'}</p>
-        {host && (host.backups.length ? <div className="table-scroll"><table><thead><tr><th>Created</th><th>Contents</th><th>Files</th><th>Size</th><th /></tr></thead>
-          <tbody>{host.backups.map(b => <tr key={b.id}><td>{dateTime(b.createdAt)}</td><td>{b.includesMemory ? 'World + all memories' : 'World'}</td>
+        {host && (host.backups.length ? <div className="table-scroll"><table><thead><tr><th>Created</th><th>Type</th><th>Contents</th><th>Files</th><th>Size</th><th /></tr></thead>
+          <tbody>{host.backups.map(b => <tr key={b.id}><td>{dateTime(b.createdAt)}</td><td>{humanize(b.kind ?? 'manual')}</td><td>{b.includesMemory ? 'World + all memories' : 'World'}</td>
             <td>{b.files}</td><td>{bytes(b.bytes)}</td><td><button disabled={!m.canBackup}
               onClick={() => ask({ type: 'restore', id: b.id })}><RotateCcw size={14}/>Restore</button></td></tr>)}</tbody></table></div>
           : <Empty icon={HardDrive} title="No backups yet">Saved copies will appear here.</Empty>)}

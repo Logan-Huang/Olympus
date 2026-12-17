@@ -21,6 +21,17 @@ test('a snapshot can contain an offline profile without coordinates, vitals or e
   assert.equal(fresh(data, data.timestamp), false);
 });
 
+test('bounded large models preserve high roof layers and every distinct placement receipt', () => {
+  const blocks = Array.from({length:768},(_,i)=>({x:i%16, y:Math.floor(i/96), z:Math.floor(i/16)%6,
+    role:'roof', item:'oak_planks'}));
+  const project = { name:'Roof test', workers:[],status:'done',materials:{},blocks,total:768,completed:768,
+    placedIndices:blocks.map((_,i)=>i) };
+  assert.equal(snapshot({...offline,project}).project?.blocks.at(-1)?.y,7);
+  for (const change of [{blocks:[...blocks,blocks[0]]},{placedIndices:[767,767]},{placedIndices:[768]}]) {
+    assert.throws(() => snapshot({...offline,project:{...project,...change}}));
+  }
+});
+
 test('only a recent, online server can supply live data', () => {
   const data = snapshot({ ...offline, online: true });
   assert.equal(fresh(null, data.timestamp), false);
@@ -201,5 +212,15 @@ test('maintenance preferences require two explicit boolean values and exclude un
   for (const value of [{}, { backupOnStop: true }, { ...settings, background: 1 },
     { ...settings, backupOnStop: 'true' }, { ...settings, eulaAccepted: true }]) {
     assert.throws(() => MaintenanceSchema.parse(value));
+  }
+});
+
+test('settlement archive and pending queue are optional and bounded', () => {
+  const building={ name:'Nordic house', x:-16, y:72, z:300, width:5, depth:7, workers:['Atlas','Athena','Hermes'],blocks:129 };
+  const data=snapshot({...offline,buildings:[building],expansion:3});
+  assert.deepEqual(data.buildings,[building]);
+  assert.equal(data.expansion,3);
+  for(const value of [{buildings:Array(33).fill(building)},{buildings:[{...building,width:-1}]},{expansion:6},{expansion:-1}]) {
+    assert.throws(()=>snapshot({...offline,...value}));
   }
 });

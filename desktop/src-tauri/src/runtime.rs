@@ -21,7 +21,7 @@ use crate::{
     Result,
     actions::{self, Action, Member},
     backup::{self, Backup},
-    files, millis,
+    files, gpu, millis, rules, upgrade,
 };
 
 const CLI: &str = "controller/build/src/cli.js";
@@ -95,12 +95,14 @@ struct Metrics {
     cpu_percent: f32,
     used_memory_bytes: u64,
     total_memory_bytes: u64,
+    gpu: Option<gpu::Reading>,
 }
 
 struct Samples {
     system: System,
     last: Instant,
     metrics: Option<Metrics>,
+    gpu: Option<gpu::Probe>,
 }
 
 impl Samples {
@@ -111,6 +113,7 @@ impl Samples {
             system,
             last: Instant::now(),
             metrics: None,
+            gpu: None,
         })
     }
 
@@ -123,6 +126,7 @@ impl Samples {
                 cpu_percent: self.system.global_cpu_usage().clamp(0., 100.),
                 used_memory_bytes: self.system.used_memory(),
                 total_memory_bytes: self.system.total_memory(),
+                gpu: self.gpu.as_ref().and_then(gpu::Probe::latest),
             });
         }
         self.metrics.clone()
@@ -132,6 +136,10 @@ impl Samples {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerStatus {
+    app_version: &'static str,
+    runtime_id: &'static str,
+    upgrade_pending: bool,
+    rules: Option<rules::Rules>,
     phase: Phase,
     pid: Option<u32>,
     started_at: Option<u64>,
@@ -235,7 +243,7 @@ struct Session {
     process: Option<Child>,
     guard: Option<files::DesktopLock>,
     marker: Option<PathBuf>,
-    backup_after_exit: Option<PathBuf>,
+    backup_after_exit: Option<(PathBuf, u16)>,
     checkpoint: Option<thread::JoinHandle<Result<Backup>>>,
     backup_error: bool,
     output: Arc<Mutex<Output>>,
@@ -312,12 +320,12 @@ impl Session {
             if released
                 && !self.failed
                 && started
-                && let (Some(root), Some(guard)) = (self.backup_after_exit.take(), guard)
+                && let (Some((root, keep)), Some(guard)) = (self.backup_after_exit.take(), guard)
             {
                 self.log("Saving an automatic backup after shutdown");
                 match thread::Builder::new()
                     .name("Olympus backup".into())
-                    .spawn(move || backup::offline_locked(&root, None, guard))
+                    .spawn(move || backup::automatic(&root, guard, keep))
                 {
                     Ok(worker) => self.checkpoint = Some(worker),
                     Err(_) => {
@@ -385,6 +393,14 @@ pub struct Host {
 }
 
 impl Host {
+    pub fn enable_counters(&self) {
+        if let Ok(mut source) = self.samples.lock()
+            && let Some(samples) = source.as_mut()
+        {
+            samples.gpu = gpu::Probe::start();
+        }
+    }
+
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
@@ -444,6 +460,15 @@ impl Host {
     }
 
     pub fn save_launch(&self, settings: Launch) -> Result<()> {
+        self.preferences(|run| settings.save(run))
+    }
+
+    pub fn studio_model(&self, slot: &str) -> Result<String> {
+        files::layout(&self.root)?;
+        Launch::load(&self.root.join("server/run"))?.studio_model(slot)
+    }
+
+    pub fn save_rules(&self, settings: rules::Rules) -> Result<()> {
         self.preferences(|run| settings.save(run))
     }
 
@@ -523,9 +548,14 @@ impl Host {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         child_environment(&mut command);
-        Launch::load(&run)?.apply(&mut command);
+        Launch::load(&run)?.apply(&mut command)?;
+        let mut upgraded = false;
         if let Some(Ok(install)) = &self.package {
             install.configure(&mut command, &self.root)?;
+            upgraded = upgrade::prepare(&self.root, &guard, env!("OLYMPUS_MANIFEST_SHA256"))?;
+            if self.closing.load(Ordering::SeqCst) {
+                return Err("Launch cancelled while closing");
+            }
         }
         let marker = files::mark_session(&run)?;
         let mut process = command.spawn().map_err(|_| {
@@ -547,12 +577,17 @@ impl Host {
             process: Some(process),
             guard: Some(guard),
             marker: Some(marker),
-            backup_after_exit: maintenance.backup_on_stop.then(|| self.root.clone()),
+            backup_after_exit: maintenance
+                .backup_on_stop
+                .then(|| (self.root.clone(), maintenance.keep_automatic)),
             checkpoint: None,
             output,
             started_at: Some(millis()),
             ..Session::default()
         };
+        if upgraded {
+            session.log("Verified pre-upgrade backup saved");
+        }
         session.log("Controller process started");
         Ok(())
     }
@@ -610,6 +645,24 @@ impl Host {
         session.last_action = Some(Instant::now());
         session.log("Management request delivered to launcher");
         Ok(())
+    }
+
+    // Separate from periodic server telemetry. Only a waiting private conversation
+    // polls this small file, and only during the same managed server launch.
+    pub fn inbox(&self, world: &str) -> Result<Option<Value>> {
+        let session = self.session()?;
+        if session.phase() != Phase::Running || self.closing.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let started_at = session.started_at;
+        drop(session);
+        Ok(started_at.and_then(|start| {
+            read_replies(
+                &self.root.join("server/run/olympus-inbox.json"),
+                start,
+                world,
+            )
+        }))
     }
 
     pub fn backup(&self, restore: Option<&str>) -> Result<Backup> {
@@ -671,7 +724,14 @@ impl Host {
         } else {
             actions::roster("")?
         };
+        let digest = env!("OLYMPUS_MANIFEST_SHA256");
         Ok(ServerStatus {
+            app_version: env!("CARGO_PKG_VERSION"),
+            runtime_id: &digest[..digest.len().min(12)],
+            upgrade_pending: self.package.is_some()
+                && !session.active()
+                && upgrade::pending(&self.root, digest),
+            rules: rules::load(&run),
             phase,
             pid: session.process.as_ref().map(Child::id),
             started_at: session.started_at,
@@ -733,6 +793,24 @@ fn fresh_snapshot(path: &Path, started: Option<u64>) -> Option<Value> {
     fresh_json(path, started, 15, 2 * 1024 * 1024)
 }
 
+fn read_replies(path: &Path, start: u64, world: &str) -> Option<Value> {
+    let page = fresh_json(path, Some(start), 180, 128 * 1024)?;
+    let timestamp = page["timestamp"].as_u64()?;
+    let replies = page["replies"].as_array()?;
+    if page["version"] != 1
+        || page["worldId"] != world
+        || timestamp < start
+        || millis().checked_sub(timestamp)? > 180_000
+        || replies.len() > 40
+        || replies
+            .iter()
+            .any(|reply| reply["timestamp"].as_u64().is_none_or(|sent| sent < start))
+    {
+        return None;
+    }
+    Some(page)
+}
+
 fn fresh_memory(root: &Path, started: Option<u64>, world: &str) -> Option<Value> {
     let controller = root.join("controller");
     let data = controller.join("run");
@@ -765,6 +843,29 @@ fn fresh_json(path: &Path, started: Option<u64>, age: u64, limit: u64) -> Option
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn replies_do_not_cross_world_or_launcher_boundaries() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("olympus-inbox.json");
+        let started = millis() - 1000;
+        let write = |ts, count| {
+            std::fs::write(
+                &path,
+                serde_json::json!({"worldId":"example","version":1,"timestamp":millis(),
+                "replies":vec![serde_json::json!({"timestamp":ts}); count]})
+                .to_string(),
+            )
+            .unwrap()
+        };
+        write(started, 1);
+        assert!(read_replies(&path, started, "example").is_some());
+        assert!(read_replies(&path, started, "other").is_none());
+        write(started - 1, 1);
+        assert!(read_replies(&path, started, "example").is_none());
+        write(started, 41);
+        assert!(read_replies(&path, started, "example").is_none());
+    }
 
     // A fixed, isolated stdin consumer exercises the launcher contract without running Minecraft.
     fn fixture() -> TempDir {
@@ -891,6 +992,7 @@ mod tests {
         let enabled = Maintenance {
             backup_on_stop: true,
             background: true,
+            keep_automatic: 0,
         };
         host.save_maintenance(enabled).unwrap();
         assert!(host.background());
@@ -934,6 +1036,7 @@ mod tests {
         host.save_maintenance(Maintenance {
             backup_on_stop: true,
             background: false,
+            keep_automatic: 0,
         })
         .unwrap();
         host.start().unwrap();
@@ -979,6 +1082,7 @@ mod tests {
         host.save_maintenance(Maintenance {
             backup_on_stop: true,
             background: false,
+            keep_automatic: 0,
         })
         .unwrap();
         host.start().unwrap();

@@ -16,10 +16,25 @@ export const ServerProfile = z.enum(['auto', ...InferenceProfile.options]);
 // Mirrors the single local model shortcut in controller/src/ollama.ts.
 export const LocalModel = z.string().max(128).regex(/^(?:[\w-]+\/)?[\w.-]+(?::[\w.-]+)?$/u)
   .refine(name => !/(?:^|[-:])(?:cloud|local)$/iu.test(name));
+export const AgentSlots = z.enum(['Atlas', 'Athena', 'Apollo', 'Hephaestus', 'Hades', 'Demeter', 'Artemis', 'Ares', 'Hermes', 'Poseidon']);
 export const LaunchSchema = z.strictObject({
-  model: LocalModel.nullable(), profile: InferenceProfile, performance: ServerProfile,
+  model: LocalModel.nullable(), models: z.partialRecord(AgentSlots, LocalModel.nullable()).optional(),
+  targetMspt: z.int().min(10).max(50).optional(),
+  profile: InferenceProfile, performance: ServerProfile,
 });
-export const MaintenanceSchema = z.strictObject({ backupOnStop: z.boolean(), background: z.boolean() });
+export function modelFor(launch: { model: string | null; models?: Partial<Record<string, string | null>> }, slot: string) {
+  return launch.models && Object.hasOwn(launch.models, slot) ? launch.models[slot] ?? null : launch.model;
+}
+export const MaintenanceSchema = z.strictObject({ backupOnStop: z.boolean(), background: z.boolean(),
+  keepAutomatic: z.union([z.literal(0), z.int().min(3).max(100)]).optional(),
+});
+export const RulesSchema = z.strictObject({
+  revision: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  viewDistance: z.int().min(2).max(32), simulationDistance: z.int().min(2).max(32),
+  maxPlayers: z.int().min(1).max(100),
+  seed: z.string().max(20).refine(value => !value || /^-?\d{1,19}$/.test(value) &&
+    BigInt(value) >= -(2n**63n) && BigInt(value) < 2n**63n).nullable(),
+});
 export const BlueprintFile = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}\.(?:json|nbt|schem|litematic)$/)
   .refine(filename => !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\./i.test(filename));
 export const Woods = z.enum(['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'mangrove',
@@ -28,6 +43,24 @@ const side = z.int().min(3).max(16);
 export const ShelterSchema = z.strictObject({
   width: side, depth: side, wood: Woods, turns: z.int().min(0).max(3),
 }).refine(plan => plan.width !== 3 || plan.depth !== 3);
+export const Styles = z.enum(['lodge', 'medieval', 'nordic', 'rustic', 'japanese', 'modern', 'greek', 'gothic', 'fantasy', 'watchtower']);
+export const WorkKind = z.enum(['road', 'garden', 'bridge', 'wall', 'bench', 'lamps', 'workshop', 'porch', 'balcony']);
+export type Work = z.infer<typeof WorkKind>;
+export const Bearing = z.enum(['north', 'east', 'south', 'west']);
+const horizontal = z.int().gt(-30_000_000).lt(30_000_000);
+export const WorkPlan = z.strictObject({
+  kind: WorkKind, direction: Bearing, agent: alias, length: z.int().min(1).max(12),
+  x: horizontal, y: z.int().min(-64).max(319), z: horizontal,
+}).refine(w => (w.kind !== 'workshop' || w.length === 3)
+  && (!['porch','balcony'].includes(w.kind) || w.length === 5 || w.length === 7));
+export type SiteOrder = z.infer<typeof WorkPlan>;
+export const Expansion = z.int().min(0).max(5);
+export const HouseSchema = z.strictObject({
+  style: Styles, width: z.int(), depth: z.int(),
+  wood: Woods, turns: z.int().min(-1).max(3),
+}).refine(p => p.style === 'lodge' ? p.width === 15 && p.depth === 9
+  : p.style === 'watchtower' ? p.width === 7 && p.depth === 7
+  : (p.width === 5 || p.width === 7) && p.depth >= 5 && p.depth <= 7);
 export const LocalModels = z.array(LocalModel).max(256);
 
 export function matchModel(models: string[] | null, name: string) {
@@ -46,14 +79,18 @@ const event = z.object({ timestamp: epoch, agent: text, detail: text, status: te
 const project = z.object({
   name: text, status: text, workers: z.array(alias).max(10), completed: z.int().nonnegative(),
   total: z.int().nonnegative(), materials: z.record(key, z.int().nonnegative()), ...optionalPoint,
-  blocks: z.array(z.object({ ...point, item: key, role: text })).max(512),
-}).refine(p => p.completed <= p.total);
+  placedIndices: z.array(z.int().nonnegative()).max(768).optional(), terrainRotation: z.boolean().optional(),
+  blocks: z.array(z.object({ ...point, item: key, role: text })).max(768),
+}).refine(p => p.completed <= p.total && (!p.placedIndices || p.placedIndices.every(i => i < p.blocks.length)
+  && new Set(p.placedIndices).size === p.placedIndices.length));
 const area = z.object({
   dimension: key, minX: coordinate, minY: coordinate, minZ: coordinate,
   maxX: coordinate, maxY: coordinate, maxZ: coordinate,
 }).refine(a => a.minX <= a.maxX && a.minY <= a.maxY && a.minZ <= a.maxZ);
 const cell = z.object({ ...point, block: key });
 const blockPos = coordinate.int();
+const building = z.object({ name: text, x: blockPos, y: blockPos, z: blockPos,
+  width: z.int().min(1).max(16), depth: z.int().min(1).max(16), workers: z.array(alias).max(10), blocks: z.int().positive() });
 const chest = z.object({
   dimension: key, x: blockPos, y: blockPos, z: blockPos, observedAt: epoch,
   items: z.record(key, z.int().positive()).refine(items => Object.keys(items).length <= 54),
@@ -69,6 +106,7 @@ export const SnapshotSchema = z.object({
   activeTasks: z.int().nonnegative().optional(), loadedChunks: z.int().nonnegative().optional(),
   pathMillis: z.number().nonnegative().optional(),
   storage: storage.optional(),
+  buildings: z.array(building).max(32).optional(), expansion: Expansion.optional(),
   humans: z.array(text).max(256), agents: z.array(agent).max(10), terrain: z.array(cell).max(8192),
   protectedAreas: z.array(area).max(256), events: z.array(event).max(60), project: project.nullish(),
 }).refine(s => (['alias', 'slot', 'id'] as const).every(field =>
@@ -82,11 +120,20 @@ export type Cell = z.infer<typeof cell>;
 export type Chest = z.infer<typeof chest>;
 
 const count = z.int().nonnegative();
+const source = z.enum(['ollama', 'api', 'chatgpt', 'deterministic', 'fallback']);
+const inference = z.object({
+  model: text.nullable(), provider: text.nullable(),
+  health: z.enum(['deterministic', 'unknown', 'warming', 'ready', 'unavailable', 'error']),
+  pending: count, completed: count, failures: count, lastElapsedMs: z.number().nonnegative().optional(),
+  lastQueueMs: z.number().nonnegative().optional(), lastSource: source.optional(),
+});
+export type Inference = z.infer<typeof inference>;
 const record = { attempts: count, successes: count };
 const skill = z.object({ skill: text, ...record }).refine(row => row.successes <= row.attempts);
 const teammate = z.object({ teammate: z.uuid(), ...record, trust: z.number().min(0).max(1) })
   .refine(row => row.successes <= row.attempts);
 const biography = z.object({
+  inference: inference.optional(),
   specialty: text, traits: z.array(text).max(8), goals: z.array(text).max(5),
   mood: z.enum(['steady', 'shaken', 'encouraged', 'discouraged']),
   skills: z.array(skill).max(20), teammates: z.array(teammate).max(10),
@@ -100,7 +147,9 @@ const usage = z.object({
 const memory = z.object({
   version: z.literal(1), worldId: z.uuid(), timestamp: epoch,
   agents: z.record(z.uuid(), biography).refine(agents => Object.keys(agents).length <= 10),
-  queue: z.object({ active: count, waiting: count, attempts: count.optional(), retries: count.optional(), timeouts: count.optional() }),
+  queue: z.object({ active: count, waiting: count, attempts: count.optional(), retries: count.optional(), timeouts: count.optional(),
+    concurrency: count.optional(), capacity: count.optional(), minIntervalMs: count.optional(), cooldownMs: count.optional(),
+    deduplicated: count.optional(), consecutiveFailures: count.optional(), closed: z.boolean().optional() }),
   providers: z.record(text, usage).optional(),
 });
 export type Biography = z.infer<typeof biography>;
@@ -118,7 +167,7 @@ export function activeProject(project: Project | null | undefined) {
   return !!project && ['survey', 'supply', 'build'].includes(project.status);
 }
 export function previewSignature(project: Project | null | undefined) {
-  return project?.status === 'preview ready' ? JSON.stringify([project.name, project.blocks]) : null;
+  return project?.status === 'preview ready' ? JSON.stringify([project.name, project.blocks, project.terrainRotation]) : null;
 }
 
 export function snapshot(input: unknown): Snapshot {
@@ -159,6 +208,7 @@ export function position({ x, y, z }: { x?: number; y?: number; z?: number }) {
 export interface Sample {
   time: number; tps?: number; mspt?: number; heap?: number; cpu?: number; memory?: number;
   pathMillis?: number; activeTasks?: number; loadedChunks?: number;
+  gpu?: number; vram?: number;
 }
 export function appendSample(history: Sample[], sample: Sample): Sample[] {
   const last = history.at(-1);

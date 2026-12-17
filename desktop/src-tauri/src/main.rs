@@ -3,9 +3,14 @@
 mod actions;
 mod backup;
 mod files;
+mod gpu;
 mod package;
+mod rules;
 mod runtime;
+mod schematic;
 mod settings;
+mod studio;
+mod upgrade;
 
 use actions::Action;
 use backup::Backup;
@@ -34,6 +39,11 @@ fn save_maintenance(host: Managed<'_>, settings: settings::Maintenance) -> Resul
 }
 
 #[tauri::command(async)]
+fn save_rules(host: Managed<'_>, settings: rules::Rules) -> Result<()> {
+    host.save_rules(settings)
+}
+
+#[tauri::command(async)]
 fn save_launch(host: Managed<'_>, settings: settings::Launch) -> Result<()> {
     host.save_launch(settings)
 }
@@ -47,6 +57,17 @@ async fn list_local_models() -> Result<Vec<String>> {
 fn open_eula() -> Result<()> {
     tauri_plugin_opener::open_url("https://www.minecraft.net/en-us/eula", None::<String>)
         .map_err(|_| "Could not open the Minecraft EULA in your system browser")
+}
+
+#[tauri::command(async)]
+fn open_dependency(name: String) -> Result<()> {
+    let url = match name.as_str() {
+        "jdk" => "https://adoptium.net/temurin/releases/?version=25",
+        "ollama" => "https://ollama.com/download",
+        _ => return Err("Unknown dependency"),
+    };
+    tauri_plugin_opener::open_url(url, None::<String>)
+        .map_err(|_| "Could not open the download page in your system browser")
 }
 #[tauri::command(async)]
 fn accept_eula(host: Managed<'_>, accepted: bool) -> Result<()> {
@@ -70,6 +91,11 @@ fn stop_server(host: Managed<'_>) -> Result<()> {
 #[tauri::command(async)]
 fn send_action(host: Managed<'_>, action: Action) -> Result<()> {
     host.action(action)
+}
+
+#[tauri::command(async)]
+fn read_inbox(host: Managed<'_>, world: String) -> Result<Option<serde_json::Value>> {
+    host.inbox(&world)
 }
 
 async fn snapshot_task(host: Arc<Host>, restore: Option<String>) -> Result<Backup> {
@@ -158,19 +184,25 @@ fn main() {
             } else {
                 Host::new(files::repo()?)
             };
+            host.enable_counters();
             app.manage(Arc::new(host));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             save_maintenance,
+            save_rules,
             save_launch,
             list_local_models,
+            studio::studio_brief,
+            schematic::save_schematic,
             open_eula,
+            open_dependency,
             accept_eula,
             server_status,
             start_server,
             stop_server,
             send_action,
+            read_inbox,
             backup_world,
             restore_world
         ])

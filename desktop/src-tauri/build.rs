@@ -16,13 +16,18 @@ fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "save_launch",
         "save_maintenance",
+        "save_rules",
         "list_local_models",
+        "studio_brief",
+        "save_schematic",
         "open_eula",
+        "open_dependency",
         "accept_eula",
         "server_status",
         "start_server",
         "stop_server",
         "send_action",
+        "read_inbox",
         "backup_world",
         "restore_world",
     ]);

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Backpack, ChevronRight, Drumstick, Heart, History, LogOut, Play, Plus, Search, Shield, Square, UserRound, Users } from 'lucide-react';
 import type { Ask } from './Controls';
+import type { StartChat } from './Messages';
 import { dateTime, humanize, position, timeOf, type Biography, type Profile, type WorldEvent } from './data';
 import type { Monitor } from './monitor';
 import { AgentStatus, Empty, EventIcon, Mark, Modal, More, StateTag } from './ui';
@@ -25,7 +26,7 @@ function Vital({ value, food = false }: { value?: number; food?: boolean }) {
   </div>;
 }
 
-export function Roster({ monitor: m, inspect, all, more }: { monitor: Monitor; inspect: (id: string) => void; all?: boolean; more?: () => void }) {
+export function Roster({ monitor: m, inspect, all, more, ask }: { monitor: Monitor; inspect: (id: string) => void; all?: boolean; more?: () => void; ask?: Ask }) {
   const [term, setTerm] = useState('');
   const [filter, setFilter] = useState('All');
   const agents: Profile[] = m.agents;
@@ -36,7 +37,11 @@ export function Roster({ monitor: m, inspect, all, more }: { monitor: Monitor; i
     <div className="panel-title">
       <h2>{all ? 'Agent roster' : 'Agents'} <small className="count">{agents.length}</small></h2>
       {more && <More onClick={more}>All agents</More>}
-      {all && <div className="row"><label className="search"><Search size={14} />
+      {all && <div className="row">
+        {ask && m.managed && !m.data?.stopped && m.agents.some(a => a.online) && <button
+          disabled={!m.canSend} onClick={() => ask({ type: 'group', task: { type: 'resume' } })}>
+          <Users size={14}/>Group order</button>}
+        <label className="search"><Search size={14} />
         <input placeholder="Find an agent" aria-label="Find an agent" value={term} onChange={e => setTerm(e.target.value)} /></label>
         <select aria-label="Agent status" value={filter} onChange={e => setFilter(e.target.value)}>
           {['All', 'Online', 'Offline'].map(f => <option key={f}>{f}</option>)}</select></div>}
@@ -93,7 +98,9 @@ function Experience({ bio, roster }: { bio: Biography; roster: Profile[] }) {
   </div>;
 }
 
-export function ProfileDrawer({ profile, monitor: m, ask, close }: { profile: Profile; monitor: Monitor; ask: Ask; close: () => void }) {
+export function ProfileDrawer({ profile, monitor: m, ask, close, converse }: {
+  profile: Profile; monitor: Monitor; ask: Ask; close: () => void; converse: StartChat;
+}) {
   const agent = profile.alias;
   const [history, show] = useState(false);
   const bio = profile.id ? m.memory?.agents[profile.id] : undefined;
@@ -109,6 +116,8 @@ export function ProfileDrawer({ profile, monitor: m, ask, close }: { profile: Pr
         {profile.online ? <>
           {!m.data?.stopped && <>
             <button className="primary" onClick={() => ask({ type: 'assignment', agent })}><Plus size={15} />Assign task</button>
+            <button onClick={() => converse(agent, 'talk')}>Message</button>
+            <button onClick={() => ask({ type: 'equip', agent })}>Equip gear</button>
             {profile.state === 'stopped' ?
               <button onClick={() => ask({ type: 'resumeAgent', agent })}><Play size={13} />Resume</button> :
               <button onClick={() => ask({ type: 'stop', agent })}><Square size={13} />Stop</button>}
@@ -142,6 +151,12 @@ export function ProfileDrawer({ profile, monitor: m, ask, close }: { profile: Pr
       {profile.online ? <>
         <dl className="facts">
           <div><dt>Task</dt><dd>{humanize(profile.state ?? 'Unknown')}</dd></div>
+          {bio?.inference && <>
+            <div><dt>Model</dt><dd>{bio.inference.model ?? 'Direct instructions'}</dd></div>
+            <div><dt>Provider state</dt><dd>{humanize(bio.inference.health)}</dd></div>
+            {bio.inference.lastElapsedMs != null && <div><dt>Last response</dt><dd>{bio.inference.lastElapsedMs} ms
+              {bio.inference.lastSource && ' · ' + humanize(bio.inference.lastSource)}</dd></div>}
+          </>}
           <div><dt>Position</dt><dd className="mono">{position(profile)}</dd></div>
           <div><dt>Dimension</dt><dd>{humanize(profile.dimension ?? 'Unknown')}</dd></div>
           <div><dt>Melee defense</dt><dd>{profile.combat ? 'Enabled' : 'Off'}</dd></div>

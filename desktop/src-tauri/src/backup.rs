@@ -34,6 +34,18 @@ pub struct Backup {
     bytes: u64,
     files: u64,
     includes_memory: bool,
+    #[serde(default)]
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    #[default]
+    Manual,
+    Automatic,
+    Upgrade,
+    Rollback,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -188,8 +200,16 @@ fn snapshot(
     memory: Option<&mut File>,
     destination: Option<&Path>,
     created_at: u64,
+    kind: Kind,
 ) -> Result<Manifest> {
     let mut stats = CopyStats::default();
+    // Preserve v1 manual digests and bind every other type to its own content.
+    match kind {
+        Kind::Manual => (),
+        Kind::Automatic => stats.hash.update(b"olympus/automatic\0"),
+        Kind::Upgrade => stats.hash.update(b"olympus/upgrade\0"),
+        Kind::Rollback => stats.hash.update(b"olympus/rollback\0"),
+    }
     if !files::regular(&source.join("world/level.dat")) {
         return Err("No complete local world was found");
     }
@@ -225,6 +245,7 @@ fn snapshot(
         bytes: stats.bytes,
         files: stats.files,
         includes_memory,
+        kind,
     };
     Ok(Manifest {
         version: 1,
@@ -248,6 +269,7 @@ fn verify(source: &Path, expected: &Manifest, destination: Option<&Path>) -> Res
         memory.as_mut(),
         destination,
         expected.summary.created_at,
+        expected.summary.kind,
     )?;
     if actual.digest != expected.digest || actual.summary != expected.summary {
         return Err(INVALID);
@@ -255,9 +277,9 @@ fn verify(source: &Path, expected: &Manifest, destination: Option<&Path>) -> Res
     Ok(())
 }
 
-fn save(run: &Path, memory: Option<&mut File>, dir: &Path) -> Result<Backup> {
+fn save(run: &Path, memory: Option<&mut File>, dir: &Path, kind: Kind) -> Result<Backup> {
     let tmp = TempDir::new_in(dir).map_err(|_| IO)?;
-    let data = snapshot(run, memory, Some(tmp.path()), millis())?;
+    let data = snapshot(run, memory, Some(tmp.path()), millis(), kind)?;
     verify(tmp.path(), &data, None)?;
     let mut metadata = File::create_new(tmp.path().join("manifest.json")).map_err(|_| IO)?;
     serde_json::to_writer(&mut metadata, &data).map_err(|_| IO)?;
@@ -320,14 +342,61 @@ fn paused_memory(root: &Path) -> Result<(PathBuf, Option<File>)> {
 pub fn offline(root: &Path, restore: Option<&str>) -> Result<Backup> {
     files::layout(root)?;
     let guard = files::lock_desktop(&root.join("server/run"))?;
-    offline_locked(root, restore, guard)
+    offline_locked(root, restore, &guard, Kind::Manual)
+}
+
+/// Prune only verified, explicitly automatic snapshots. Keep legacy, rollback and
+/// upgrade copies, and refuse directories containing any additional user entries.
+fn trim_automatic(root: &Path, latest: &Backup, keep: u16) -> Result<()> {
+    if keep == 0 {
+        return Ok(());
+    }
+    if !(3..=100).contains(&keep) {
+        return Err(INVALID);
+    }
+    let dir = root.join("backups/desktop");
+    let mut older = fs::read_dir(&dir)
+        .map_err(|_| IO)?
+        .flatten()
+        .filter_map(|item| manifest(&dir, item.file_name().to_str()?).ok())
+        .filter(|data| {
+            data.summary.kind == Kind::Automatic && data.summary.created_at < latest.created_at
+        })
+        .collect::<Vec<_>>();
+    older.sort_unstable_by_key(|data| std::cmp::Reverse(data.summary.created_at));
+    for data in older.into_iter().skip(usize::from(keep) - 1) {
+        let path = dir.join(&data.summary.id);
+        for entry in fs::read_dir(&path).map_err(|_| IO)? {
+            let entry = entry.map_err(|_| IO)?;
+            if !matches!(
+                entry.file_name().to_str(),
+                Some("world" | "manifest.json" | DATABASE)
+            ) {
+                return Err(INVALID);
+            }
+        }
+        if files::present(&path.join("world/session.lock"))? {
+            return Err(INVALID);
+        }
+        verify(&path, &data, None)?;
+        fs::remove_dir_all(path).map_err(|_| IO)?;
+    }
+    Ok(())
+}
+
+pub fn automatic(root: &Path, guard: files::DesktopLock, keep: u16) -> Result<Backup> {
+    let saved = offline_locked(root, None, &guard, Kind::Automatic)?;
+    trim_automatic(root, &saved, keep)
+        .map_err(|_| "New backup saved. Older automatic backups need review")?;
+    Ok(saved)
 }
 
 /// The host transfers its existing desktop lock directly to a post-shutdown backup.
 pub fn offline_locked(
     root: &Path,
     restore: Option<&str>,
-    _desktop: files::DesktopLock,
+    _desktop: &files::DesktopLock,
+    kind: Kind,
 ) -> Result<Backup> {
     files::layout(root)?;
     let run = root.join("server/run");
@@ -337,7 +406,7 @@ pub fn offline_locked(
     files::ensure(&root.join("backups"))?;
     files::ensure(&dir)?;
     let Some(id) = restore else {
-        return save(&run, db.as_mut(), &dir);
+        return save(&run, db.as_mut(), &dir, kind);
     };
     let requested = manifest(&dir, id)?;
     if requested.summary.includes_memory != db.is_some() {
@@ -352,7 +421,7 @@ pub fn offline_locked(
     } else {
         None
     };
-    let rollback = save(&run, db.as_mut(), &dir)?;
+    let rollback = save(&run, db.as_mut(), &dir, Kind::Rollback)?;
     replace(&run, &db_path, stage.path(), db.is_some())?;
     Ok(rollback)
 }
@@ -360,6 +429,58 @@ pub fn offline_locked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retention_only_removes_explicit_automatic_copies() {
+        let tmp = fixture();
+        let root = tmp.path();
+        let guard = || files::lock_desktop(&root.join("server/run")).unwrap();
+        let manual = offline(root, None).unwrap();
+        let saved = offline_locked(root, None, &guard(), Kind::Upgrade).unwrap();
+        let rollback = offline(root, Some(&manual.id)).unwrap();
+        for _ in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            automatic(root, guard(), 0).unwrap();
+        }
+        assert_eq!(list(root).len(), 7);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        automatic(root, guard(), 3).unwrap();
+        let remaining = list(root);
+        assert_eq!(remaining.len(), 6);
+        assert!(
+            remaining.contains(&manual)
+                && remaining.contains(&rollback)
+                && remaining.contains(&saved)
+        );
+        assert_eq!(
+            remaining
+                .iter()
+                .filter(|b| b.kind == Kind::Automatic)
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn retention_preserves_a_modified_backup_for_inspection() {
+        let tmp = fixture();
+        let root = tmp.path();
+        let guard = || files::lock_desktop(&root.join("server/run")).unwrap();
+        let first = automatic(root, guard(), 3).unwrap();
+        let note = root
+            .join("backups/desktop")
+            .join(first.id)
+            .join("notes.txt");
+        fs::write(&note, b"keep").unwrap();
+        for _ in 0..2 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            automatic(root, guard(), 3).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert!(automatic(root, guard(), 3).is_err());
+        assert_eq!(fs::read(note).unwrap(), b"keep");
+        assert_eq!(list(root).len(), 4);
+    }
     use std::process::Command;
 
     #[test]

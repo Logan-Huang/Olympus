@@ -1,7 +1,7 @@
-import { useRef, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { Activity as Pulse, AlertCircle, ArrowUpRight, Bot, Box, ChartNoAxesCombined, ChevronRight, Clock3, Cpu,
-  FileJson2, FolderOpen, Gauge, Globe2, HardDrive, LayoutGrid, Map as MapIcon, Moon, Network, OctagonX, Play,
-  Power, Server, Settings2, Sun, UsersRound, X, type LucideIcon } from 'lucide-react';
+  FileJson2, FolderOpen, Gauge, Globe2, HardDrive, LayoutGrid, Map as MapIcon, MessageCircle, Moon, Network, OctagonX, Play,
+  PenTool, Power, Server, Settings2, Sun, UsersRound, X, type LucideIcon } from 'lucide-react';
 import { Performance, Settings } from './Admin';
 import { Providers } from './Providers';
 import { Activity, ProfileDrawer, Roster, Timeline } from './Agents';
@@ -9,13 +9,19 @@ import { Atlas } from './Atlas';
 import { Controls, type Request } from './Controls';
 import { dateTime, humanize, worldScope, worldTime, type Profile } from './data';
 import { useMonitor, type Monitor, type Page } from './monitor';
+import { Messages, type StartChat } from './Messages';
+import type { Purpose } from './inboxData';
 import { Projects } from './Projects';
+import { Setup } from './Setup';
 import { More, Mountain, ServerState } from './ui';
 import logo from './olympus.svg';
+import { initialBook } from './studio/brief';
+
+const Studio = lazy(() => import('./studio/Studio'));
 
 const navigation: [Page, LucideIcon][] = [
-  ['Overview', LayoutGrid], ['Agents', Bot], ['World', MapIcon], ['Projects', Box],
-  ['AI providers', Network], ['Performance', ChartNoAxesCombined], ['Settings', Settings2],
+  ['Overview', LayoutGrid], ['Agents', Bot], ['Messages', MessageCircle], ['World', MapIcon], ['Projects', Box],
+  ['Design studio', PenTool], ['AI providers', Network], ['Performance', ChartNoAxesCombined], ['Settings', Settings2],
 ];
 
 function Metrics({ monitor: m }: { monitor: Monitor }) {
@@ -33,7 +39,9 @@ function Metrics({ monitor: m }: { monitor: Monitor }) {
       <strong>{value}</strong><small title={unit}>{unit}</small></div>)}</div>;
 }
 
-function Welcome({ monitor: m, open, settings }: { monitor: Monitor; open: () => void; settings: () => void }) {
+function Welcome({ monitor: m, open, settings, studio }: {
+  monitor: Monitor; open: () => void; settings: () => void; studio: () => void;
+}) {
   const external = m.host?.phase === 'external';
   const needs = m.needsSetup;
   const starting = m.host?.phase === 'starting' || m.host?.phase === 'running';
@@ -43,13 +51,16 @@ function Welcome({ monitor: m, open, settings }: { monitor: Monitor; open: () =>
       <h2>{!m.native ? 'Explore a saved world' : external ? 'World in use' : starting ? 'Waiting for the world' : needs ? 'Finish server setup' : 'Server offline'}</h2>
       <p>{!m.native ? 'Open an Olympus snapshot to explore the terrain, inspect agents and review recent events privately on this device.'
         : external ? 'Another process is using this world. Close that process before starting or restoring a server here.'
-        : starting ? 'The first server update will bring the map and agent activity online.'
+        : starting ? 'The first launch may take several minutes to fetch and verify game dependencies. Check Performance for startup progress.'
         : needs ? !m.host?.eulaAccepted ? 'Review the Minecraft EULA in Settings before starting this local server.'
           : 'Check the server prerequisites in Settings.'
         : 'Start the local server to monitor your world and bring agents online.'}</p>
+      <div className="welcome-choices">
       {!m.native ? <button className="primary" onClick={open}><FolderOpen size={16}/>Open snapshot</button>
         : needs && !external ? <button onClick={settings}>{m.host?.eulaAccepted ? 'Review setup' : 'Review Minecraft EULA'}<ChevronRight size={15}/></button>
         : !starting && <button onClick={open}><FileJson2 size={15}/>View a snapshot</button>}
+      <button onClick={studio}><PenTool size={15}/>Open design studio</button>
+      </div>
     </div>
   </section>;
 }
@@ -57,7 +68,14 @@ function Welcome({ monitor: m, open, settings }: { monitor: Monitor; open: () =>
 export function App() {
   const m = useMonitor();
   const [page, go] = useState<Page>('Overview');
+  const [book, edit] = useState(initialBook);
+  const studio = page === 'Design studio';
   const [who, inspect] = useState('');
+  const [chat, select] = useState<{ who: string; purpose: Purpose }>({ who: '', purpose: 'talk' });
+  const converse: StartChat = (who, purpose) => {
+    inspect(''); select({ who, purpose }); go('Messages');
+    document.querySelector('main')?.scrollTo(0, 0);
+  };
   const [timeline, showTimeline] = useState(false);
   const [request, ask] = useState<Request | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -81,7 +99,7 @@ export function App() {
       <div className="brand"><img alt="" width={31} height={29} src={logo} /><span>Olympus</span></div>
       <nav aria-label="Workspace">
         {navigation.map(([name, Icon], index) => <div key={name}>
-          {(index === 0 || index === 4) && <span className="nav-heading">{index ? 'System' : 'Workspace'}</span>}
+          {(index === 0 || name === 'AI providers') && <span className="nav-heading">{index ? 'System' : 'Workspace'}</span>}
           <button aria-label={name} title={name} aria-current={name === page ? 'page' : undefined}
             onClick={() => { go(name); document.querySelector('main')?.scrollTo(0, 0); }}>
             <Icon size={17} /><span>{name}</span>
@@ -98,8 +116,8 @@ export function App() {
       </div>
     </aside>
     <main>
-      <div className="content">
-        <header>
+      <div className={studio ? 'content studio-page' : 'content'}>
+        {!studio && <header>
           <div><div className="heading"><h1>{page}</h1><ServerState monitor={m} /></div>
             <div className="context">
               {d ? <><Globe2 size={14} /><b>{d.world}</b><span>·</span>{humanize(d.dimension)}<span>·</span><Clock size={14}/>{date}</>
@@ -116,12 +134,23 @@ export function App() {
                 : <button className="primary" disabled={!m.canStart} onClick={() => ask({ type: 'startServer' })}><Play size={14} />Start server</button>}
             </>}
           </div>
-        </header>
+        </header>}
+        {studio && <Suspense fallback={<h1>Design studio</h1>}>
+          <Studio monitor={m} book={book} edit={edit} go={go}
+            halt={m.canHalt ? () => canResume ? ask({type:'resume'}) : m.emergency() : undefined}/>
+        </Suspense>}
         {m.fault && !m.file && <div role="alert" className="alert"><AlertCircle size={15}/>{m.fault}</div>}
         {page === 'Overview' && !m.file && m.host?.prerequisiteError &&
           <div role="alert" className="alert"><AlertCircle size={15}/>{m.host.prerequisiteError}</div>}
         {d && !m.file && !m.active && <div className="alert"><Clock3 size={16}/>Last known state from {dateTime(d.timestamp)}. Waiting for a fresh update.</div>}
         {m.canSend && d?.stopped && <div className="alert"><OctagonX size={15}/>Agents are stopped. Existing players remain in survival.</div>}
+        {(page === 'Overview' || page === 'Agents') && m.canSend && !d?.stopped && join < m.agents.length &&
+          <section className="panel crew row spread wrap">
+            <div><h2><UsersRound size={16}/>{join ? 'Add to the crew' : 'Bring your crew online'}</h2>
+              <p>{join < 3 ? 'Start with three agents to build together. Each joins with a persistent survival profile.'
+                : 'Choose additional agents. You can manage up to ten players.'}</p></div>
+            <button className="primary" onClick={() => ask({ type: 'join', agents: [] })}>Choose agents<ChevronRight size={15}/></button>
+          </section>}
         {page === 'Overview' && <>
           {d ? <>
             <Metrics monitor={m}/>
@@ -136,7 +165,9 @@ export function App() {
                 <Activity compact events={d.events} />
               </section>
             </div>
-          </> : <Welcome monitor={m} open={open} settings={setup} />}
+          </> : <><Welcome monitor={m} open={open} settings={setup}
+            studio={()=>{ go('Design studio'); document.querySelector('main')?.scrollTo(0,0); }} />
+            <Setup monitor={m} go={page => { go(page); document.querySelector('main')?.scrollTo(0, 0); }}/></>}
           {m.agents.length > 0 && <Roster monitor={m} inspect={inspect} more={() => go('Agents')} />}
           {!m.native && !d && <div className="viewer-info">
             <h2>Using the viewer</h2>
@@ -145,12 +176,13 @@ export function App() {
             <div><Server size={17}/><span>Use the desktop app for live controls and backup management.</span></div>
           </div>}
         </>}
-        {page === 'Agents' && <Roster monitor={m} inspect={inspect} all />}
+        {page === 'Agents' && <Roster monitor={m} inspect={inspect} all ask={ask} />}
+        {page === 'Messages' && <Messages key={mapKey + m.host?.startedAt} monitor={m} {...chat} select={converse} go={go} ask={ask}/>}
         {page === 'World' && <section className="panel">
           <div className="panel-title"><h2>{d ? humanize(d.dimension) : 'World map'}</h2><small>{d?.terrain.length.toLocaleString() ?? '—'} observed columns</small></div>
           <Atlas key={mapKey} full data={d} inspect={inspect} />
         </section>}
-        {page === 'Projects' && <Projects monitor={m} inspect={inspect} ask={ask} />}
+        {page === 'Projects' && <Projects monitor={m} inspect={inspect} ask={ask} converse={converse} />}
         {page === 'AI providers' && <Providers monitor={m} />}
         {page === 'Performance' && <Performance monitor={m} />}
         {page === 'Settings' && <Settings monitor={m} ask={ask} />}
@@ -162,7 +194,7 @@ export function App() {
           <small className="notice-legal">NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</small>}
       </div>
     </main>
-    {agent && <ProfileDrawer profile={agent} monitor={m} ask={ask} close={() => inspect('')}/>}
+    {agent && <ProfileDrawer profile={agent} monitor={m} ask={ask} converse={converse} close={() => inspect('')}/>}
     {timeline && <Timeline events={d?.events ?? []} close={() => showTimeline(false)}/>}
     {request && <Controls request={request} monitor={m} close={() => ask(null)}/>}
     {m.notice && <div role="status" className="notice">{m.notice}

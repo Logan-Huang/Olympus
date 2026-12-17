@@ -2181,8 +2181,11 @@ dependencies = [
 
 [[package]]
 name = "olympus-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
+ "core-foundation",
+ "flate2",
  "libc",
  "rustix",
  "serde",
@@ -2193,6 +2196,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "tempfile",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 
