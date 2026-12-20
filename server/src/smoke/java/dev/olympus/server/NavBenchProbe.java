@@ -53,7 +53,7 @@ public final class NavBenchProbe {
     private boolean invited;
     private int course = -1, wait, ticks;
     private List<Run> runs = List.of();
-    private int arrived, failed, legs, totalTicks, totalIdle, totalSprint, totalStarts;
+    private int arrived, failed, legs, totalTicks, totalIdle, totalSprint, totalStarts, totalRelays;
     private long totalNanos, peakNanos, walkTicks;
     private double totalDamage;
 
@@ -168,15 +168,16 @@ public final class NavBenchProbe {
         totalIdle += run.idle;
         totalSprint += run.sprint;
         totalStarts += run.starts;
+        totalRelays += run.walk.relayed();
         totalNanos += run.nanos;
         walkTicks += run.ticks;
         peakNanos = Math.max(peakNanos, run.maxNanos);
         totalDamage += damage;
         var line = String.format(java.util.Locale.ROOT,
                 "NAVBENCH course=%s agent=%s result=%s ticks=%d straight=%.1f travelled=%.1f idle=%d restarts=%d sprint=%d"
-                        + " turn=%.0f peakTurn=%.1f damage=%.1f meanMicros=%.1f maxMicros=%.1f detail=\"%s\"",
+                        + " relays=%d turn=%.0f peakTurn=%.1f damage=%.1f meanMicros=%.1f maxMicros=%.1f detail=\"%s\"",
                 course.name, p.getScoreboardName(), ok ? "ARRIVED" : "FAILED", run.ticks, straight, run.travelled,
-                run.idle, run.starts, run.sprint, run.turn, run.peakTurn, damage,
+                run.idle, run.starts, run.sprint, run.walk.relayed(), run.turn, run.peakTurn, damage,
                 run.ticks == 0 ? 0 : run.nanos / 1000.0 / run.ticks, run.maxNanos / 1000.0, run.detail);
         lines.add(line);
         LoggerFactory.getLogger("olympus-test").info(line);
@@ -184,9 +185,9 @@ public final class NavBenchProbe {
 
     private boolean finish() {
         var summary = String.format(java.util.Locale.ROOT,
-                "NAVBENCH_SUMMARY legs=%d arrived=%d failed=%d arrivedTicks=%d idle=%d restarts=%d sprint=%d damage=%.1f"
-                        + " meanMicros=%.1f maxMicros=%.1f",
-                legs, arrived, failed, totalTicks, totalIdle, totalStarts, totalSprint, totalDamage,
+                "NAVBENCH_SUMMARY legs=%d arrived=%d failed=%d arrivedTicks=%d idle=%d restarts=%d sprint=%d relays=%d"
+                        + " damage=%.1f meanMicros=%.1f maxMicros=%.1f",
+                legs, arrived, failed, totalTicks, totalIdle, totalStarts, totalSprint, totalRelays, totalDamage,
                 walkTicks == 0 ? 0 : totalNanos / 1000.0 / walkTicks, peakNanos / 1000.0);
         LoggerFactory.getLogger("olympus-test").info(summary);
         if (totalDamage > 0) throw new AssertionError("A course caused damage");

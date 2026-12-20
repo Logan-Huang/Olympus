@@ -13,8 +13,9 @@ import { parsePlan, prompt, type ReasoningInput } from '../src/reasoning.js';
 const settings = ' · Current settings hearth right clock grand rose timber spruce panel stone_bricks tile mixed';
 const envelope = 'Studio draft Custom 13x20 · A giant castle with stone brick walls as the main theme' + settings;
 const concept = { archetype: 'castle', massing: 'courtyard', roof: 'flat', cap: 'cone', storeys: 3, towers: 4,
-  windows: 'slit', ornament: 'ornate', features: ['battlements', 'gatehouse', 'banners'] } satisfies StudioConcept;
-const code = 'castle/courtyard/flat/cone/3/4/slit/ornate/battlements+gatehouse+banners';
+  windows: 'slit', ornament: 'ornate', features: ['battlements', 'gatehouse', 'banners'],
+  palette: 'royal', floor: 'border', rooms: ['dining', 'library'] } satisfies StudioConcept;
+const code = 'castle/courtyard/flat/cone/3/4/slit/ornate/battlements+gatehouse+banners/royal/border/dining+library';
 const action = { type: 'design', style: 'hearth', width: 13, depth: 20, wood: 'spruce', turns: 0,
   studio: { facade: 'timber', skyline: 'grand', garden: 'meadow' }, finish: { panel: 'stone_bricks', tile: 'mixed' } };
 const { finish: _, ...bare } = action;
@@ -38,9 +39,13 @@ test('the concept code is canonical and closed', () => {
   assert.equal(conceptCode(concept), code);
   assert.deepEqual(parseConceptCode(code), concept);
   for (const bad of ['castle/courtyard/flat/cone/3/4/slit/ornate', code + '/x', code.replace('castle', 'palace'),
-    code.replace('/3/', '/5/'), code.replace('/4/', '/7/'), code.replace('banners', 'banners+banners'),
-    code.replace('banners', 'banners+chimney+porch+bay'), code.toUpperCase(), code + ' ', 'a'.repeat(161)])
+    code.replace('/3/', '/5/'), code.replace('/4/', '/7/'), code.replace('banners/', 'banners+banners/'),
+    code.replace('banners/', 'banners+chimney+porch+bay/'), code.toUpperCase(), code + ' ', 'a'.repeat(161),
+    'castle/courtyard/flat/cone/3/4/slit/ornate/battlements+gatehouse+banners', code.replace('royal', 'gold'),
+    code.replace('border', 'marble'), code.replace('dining+library', 'dining+dining'), code.replace('dining+library', 'spa'),
+    code.replace('dining+library', 'dining+library+bar+lounge')])
     assert.equal(parseConceptCode(bad), undefined, bad);
+  assert.deepEqual(parseConceptCode(code.replace('dining+library', 'none'))?.rooms, []);
   assert.ok(Design.safeParse({ ...action, concept: code }).success);
   assert.ok(!Design.safeParse({ ...action, concept: code.replace('battlements+gatehouse+banners', 'banners+gatehouse+banners') }).success);
   assert.ok(!Design.safeParse({ ...action, studio: undefined, finish: undefined, concept: code }).success);
@@ -55,11 +60,16 @@ test('a requested concept is schema-bound, encoded as a code and required exactl
   assert.deepEqual(props.concept.properties.archetype.enum,
     ['castle', 'tower_house', 'cottage', 'manor', 'longhouse', 'chalet', 'courtyard']);
   assert.equal(props.concept.properties.features.maxItems, 5);
+  assert.deepEqual(props.concept.properties.palette.enum, ['rustic', 'cottage', 'coastal', 'modern', 'royal']);
+  assert.equal(props.concept.properties.rooms.maxItems, 3);
+  assert.ok(props.concept.required.includes('rooms') && props.concept.required.includes('floor'));
   assert.match(built.system, /castle archetype/);
+  assert.match(built.system, /always adds a bedroom with a bed, joins buildings through open doorways/);
   assert.ok(built.output > prompt({ ...input, concept: false }).output);
   assert.deepEqual(parsePlan(input, { action: { ...action, concept } }), { ...action, concept: code });
   for (const change of [{ archetype: 'palace' }, { storeys: 9 }, { towers: -1 }, { features: ['moat'] },
-    { features: ['ivy', 'ivy'] }, { extra: true }])
+    { features: ['ivy', 'ivy'] }, { extra: true }, { palette: 'neon' }, { floor: undefined }, { rooms: ['throne'] },
+    { rooms: ['bar', 'bar'] }, { rooms: ['bar', 'lounge', 'dining', 'library'] }])
     assert.throws(() => parsePlan(input, { action: { ...action, concept: { ...concept, ...change } } }), /invalid_response/);
   assert.throws(() => parsePlan(input, { action }), /invalid_response/);
   assert.throws(() => parsePlan(input, { action: { ...action, concept: code } }), /invalid_response/);

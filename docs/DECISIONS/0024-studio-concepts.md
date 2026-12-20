@@ -12,4 +12,4 @@ The server accepts a concept only for a desktop draft. It appends ` · concept <
 
 Each Astra Generate uses one request from the owner's existing launch cap. No other request is made. Tests mock the provider and never call OpenAI.
 
-Consequences: concept plans can exceed survival build limits, so their materials list and export may include blocks a crew would not place. The receipt format has an optional suffix. The protocol now allows nine keys in an action object. A new concept vocabulary requires a coordinated change in `desktop/src/studio/concept.ts`, `controller/src/concept.ts` and `Protocol.concept`.
+Consequences: concept plans can exceed survival build limits, so their materials list and export may include blocks a crew would not place. The receipt format has an optional suffix. The protocol now allows nine keys in an action object. A new concept vocabulary requires a coordinated change in `desktop/src/studio/concept.ts`, `controller/src/concept.ts` and `Protocol.concept`. [0028](0028-studio-interiors.md) adds interior choices and design checks.

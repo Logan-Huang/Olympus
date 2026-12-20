@@ -11,6 +11,8 @@ The crew checks ordinary stacks on hand. “All” includes eligible carriers in
 
 Choose **Build in survival** in Studio at any time. Projects opens with the blueprint library on top. If the crew is busy, choose **Replace ‹project›** and confirm once; its placed blocks and receipts stay. The design's survival check then runs, and you choose builders. In chat, say **build a house near me** or **make house**. If you have exported a Studio design, the newest one is built on the levelest ground the crew has mapped within about 12 blocks in front of you, by up to five free residents. Otherwise three residents build a cottage, rotating Tide, Briar and Hearth. **Build a starter base** still starts the three-agent shelter. Say **finish the house** to send a crew back to a stopped design or a halted house; only blocks without a receipt are laid.
 
+In Studio, **Interior** picks the room palette (rustic, cottage, coastal, royal or modern colour) and **Floors** picks the floor pattern. Words in your brief such as “modern” or “colourful” choose them too. Every room is furnished: sofas, dining tables, a bar, book walls, planters, beds and lights. A design without a reachable bed, or with a blocked door, is not shown; Studio names the problem instead.
+
 ## The Nether
 
 With a diamond pick, a water bucket, an iron ingot, and lava and gravel in sight, **@Atlas build a nether portal** makes obsidian, crafts flint and steel, and builds and lights a portal. **@Hades get 3 blaze rods** (default 7) crosses a lit portal, finds a fortress by sight, fights blazes with shield, bow and sword, and walks home with the rods. Both jobs have only been tested in built test arenas so far.

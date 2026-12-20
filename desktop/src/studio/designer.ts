@@ -1,7 +1,9 @@
 import { bearings, connects, steps, type Dir } from './blocks.ts';
 import { accent } from './survival.ts';
 import type { StudioBlock, StudioBrief, StudioPlan } from './types.ts';
-import { conceptCode, random, type Concept, type Feature, type Random } from './concept.ts';
+import { random, shellCode, type Concept, type Feature, type FloorPattern, type InteriorPalette, type Random, type RoomKit } from './concept.ts';
+import { furnishRoom, hangable, type Room, type RoomKind } from './interiors.ts';
+import { auditPlan, type DesignFacts, type Opening, type RoomFact } from './audit.ts';
 
 // Composes a Concept into blocks on an exact plot. Each volume carries walls, floors and a roof form.
 // All pitched roofs share one height field, so wings, bays and dormers meet in valleys and hips.
@@ -16,13 +18,14 @@ type Vol = Rect & {
   eave:number; verge:number; skin:Skin; kind:Kind; win:Concept['windows']; cap?:boolean; rr?:Rect;
   windows:boolean; furnish:boolean; outward?:Dir; corbel?:boolean; merlons?:boolean;
 };
-type Door = {x:number;z:number;w:number;vol:Vol};
+/** A door in one wall of a volume. Cells run along the wall from (x,z). */
+type Door = {x:number;z:number;w:number;vol:Vol;face?:Dir;fixed?:boolean};
 type Garden = Rect & {style:'parterre'|'orchard'|'pond'|'kitchen'|'court'};
 type Layout = {
   vols:Vol[]; door:Door; annexDoors:Door[]; gates:(Rect&{h:number})[]; courts:Rect[]; gardens:Garden[];
   chimneys:{x:number;z:number;from:number}[]; balconies:{vol:Vol;level:number;a:number;b:number;depth:number}[];
   porch?:{x0:number;x1:number;z:number;depth:number}; arcades:Rect[]; well?:{x:number;z:number};
-  pathWidth:number; fence:boolean; hedge:boolean;
+  pathWidth:number; fence:boolean; hedge:boolean; doorways:Opening[];
 };
 const MAX_Y=110;
 const back:Record<Dir,Dir>={north:'south',south:'north',east:'west',west:'east'};
@@ -184,7 +187,7 @@ type Ctx = {W:number;D:number;c:Concept;r:Random;west:boolean;skin:Skin;sh:numbe
 
 function layout(door:Door, extra:Partial<Layout>={}):Layout {
   return {vols:[door.vol],door,annexDoors:[],gates:[],courts:[],gardens:[],chimneys:[],balconies:[],arcades:[],
-    pathWidth:1,fence:false,hedge:false,...extra};
+    pathWidth:1,fence:false,hedge:false,doorways:[],...extra};
 }
 const roofFor=(c:Concept):RoofKind=>c.roof==='cross_gable'?'gable':c.roof;
 const capRoof=(c:Concept):RoofKind=>c.cap==='battlement'?'battlement':c.cap;
@@ -294,14 +297,15 @@ function generic(ctx:Ctx):Layout {
   // Outbuildings fill the larger leftover region and keep a yard around them.
   if(c.massing==='cluster') {
     const spots:Rect[]=[];
-    if(shift) spots.push(shift>0?{x0:m,z0:main.z0,x1:main.x0-3,z1:D-1-rear}:{x0:main.x1+3,z0:main.z0,x1:W-1-m,z1:D-1-rear});
-    if(D-1-rear-(main.z1+3)>=6) spots.push({x0:m,z0:main.z1+3,x1:W-1-m,z1:D-1-rear});
+    // Keep a three-block yard between buildings so each outbuilding door has a clear approach.
+    if(shift) spots.push(shift>0?{x0:m,z0:main.z0,x1:main.x0-4,z1:D-1-rear}:{x0:main.x1+4,z0:main.z0,x1:W-1-m,z1:D-1-rear});
+    if(D-1-rear-(main.z1+4)>=5) spots.push({x0:m,z0:main.z1+4,x1:W-1-m,z1:D-1-rear});
     for(const s of spots.slice(0,2)) {
       const w=Math.min(s.x1-s.x0+1,r.int(5,9)), d=Math.min(s.z1-s.z0+1,r.int(5,8));
       if(w<5||d<5) continue;
       const ax=s.x0+Math.floor((s.x1-s.x0+1-w)/2), az=s.z0;
       const annex=vol(ax,az,ax+w-1,az+d-1,{kind:'annex',levels:1,sh:4,roof:r.pick(['gable','gable','hip','gambrel'] as const),
-        skin:ctx.skin==='plaster'?'timber':ctx.skin==='chalet'?'timber':ctx.skin,win:'paired',pitch:1,furnish:false});
+        skin:ctx.skin==='plaster'?'timber':ctx.skin==='chalet'?'timber':ctx.skin,win:'paired',pitch:1,furnish:true});
       vols.push(annex); L.annexDoors.push(centerDoor(annex));
     }
   }
@@ -458,7 +462,7 @@ function castle(ctx:Ctx):Layout {
     if(oz1-oz0>=6&&iw>=15) {
       const bw=5, bx=west?x1-t-bw+1:x0+t;
       vols.push(vol(bx,oz0,bx+bw-1,oz1,{kind:'annex',levels:1,sh:4,roof:'gable',ridge:'z',pitch:1,eave:1,verge:0,skin:'timber',
-        win:'paired',furnish:false}));
+        win:'paired',furnish:true}));
     }
     L.well={x:west?x0+t+4:x1-t-4,z:(z0+inner)>>1};
   } else if(id-kd>=10) L.well={x:west?x1-t-3:x0+t+3,z:(z0+kz)>>1};
@@ -511,7 +515,7 @@ function towerHouse(ctx:Ctx):Layout {
     L.vols.push(towerAt(ctx,west?tw.x0:tw.x1,tw.z1,3,tw.levels+1,{round:false,roof:cap==='battlement'?'battlement':'pyramid'}));
   }
   if(c.massing==='cluster'&&D-rear-1-(tw.z1+3)>=5) {
-    const s=vol(west?W-m-7:m,tw.z1+3,west?W-m-1:m+6,Math.min(D-rear-1,tw.z1+8),{kind:'annex',levels:1,roof:'gable',skin:'timber',furnish:false});
+    const s=vol(west?W-m-7:m,tw.z1+3,west?W-m-1:m+6,Math.min(D-rear-1,tw.z1+8),{kind:'annex',levels:1,roof:'gable',skin:'timber',furnish:true});
     if(s.z1-s.z0>=4&&s.x0>=0) { L.vols.push(s); L.annexDoors.push(centerDoor(s)); }
   }
   if(has('balcony')&&tw.z0>=2&&!tw.round) L.balconies.push({vol:tw,level:tw.levels-1,a:tw.x0+1,b:tw.x1-1,depth:1});
@@ -562,6 +566,11 @@ function courtyard(ctx:Ctx):Layout {
     L.gates[0]!.z0=gh.z0;
     L.door={x:gx-1,z:gh.z0,w:2,vol:gh};
   }
+  // Every range opens onto the court.
+  const cz=mid(court.z0,court.z1), cx=mid(court.x0,court.x1);
+  L.annexDoors.push({x:westR.x1,z:cz,w:1,vol:westR,face:'east',fixed:true},{x:eastR.x0,z:cz,w:1,vol:eastR,face:'west',fixed:true},
+    {x:cx,z:south.z0,w:1,vol:south,face:'north',fixed:true});
+  for(const x of [court.x0+1,court.x1-1]) if(Math.abs(x-gx)>2) L.annexDoors.push({x,z:north.z1,w:1,vol:north,face:'south',fixed:true});
   if((has('arcade')||c.ornament!=='plain')&&court.x1-court.x0>=4&&court.z1-court.z0>=4) L.arcades.push(court);
   L.well={x:mid(court.x0,court.x1),z:mid(court.z0,court.z1)};
   if(has('chimney')) L.chimneys.push({x:X0+2,z:mid(Z1-rd+1,Z1),from:top(south)});
@@ -647,7 +656,7 @@ function fillPlot(ctx:Ctx, L:Layout) {
     }
     if(!best) break;
     const annex=vol(best.x0,best.z0,best.x1,best.z1,{kind:'annex',levels:r.chance(.4)?2:1,sh:4,roof:r.pick(['gable','hip','gambrel'] as const),
-      skin,win:'paired',pitch:1,furnish:false});
+      skin,win:'paired',pitch:1,furnish:true});
     L.vols.push(annex); L.annexDoors.push(centerDoor(annex));
   }
   // A forecourt parterre on each side of the approach.
@@ -679,7 +688,7 @@ function fillPlot(ctx:Ctx, L:Layout) {
 function articulate(b:Build, L:Layout) {
   const {g,m,vols,c}=b;
   const doors=[L.door,...L.annexDoors];
-  const nearDoor=(x:number,z:number)=>doors.some(d=>x>=d.x-2&&x<=d.x+d.w+1&&Math.abs(z-d.z)<=2)
+  const nearDoor=(x:number,z:number)=>doors.some(d=>doorCells(d).some(([cx,cz])=>Math.abs(x-cx)<=2&&Math.abs(z-cz)<=2))
     ||L.gates.some(t=>x>=t.x0-2&&x<=t.x1+2&&z>=t.z0-2&&z<=t.z1+2);
   for(const v of vols) {
     if(v.round||v.kind==='wall'||v.kind==='dormer') continue;
@@ -724,7 +733,7 @@ function articulate(b:Build, L:Layout) {
 }
 
 // ---------------------------------------------------------------- raising volumes
-type Build = {g:Grid; m:Mat; c:Concept; r:Random; vols:Vol[]; noise:(x:number,y:number,z:number)=>number};
+type Build = {g:Grid; m:Mat; c:Concept; r:Random; vols:Vol[]; noise:(x:number,y:number,z:number)=>number; seed:number};
 
 function wallBlock(b:Build, v:Vol, x:number, y:number, z:number):string {
   const {m,c}=b;
@@ -880,22 +889,28 @@ function placeWindows(b:Build, v:Vol) {
   }
 }
 
-function door(b:Build, d:Door, face:Dir='north') {
+/** The wall cells a door occupies. North and south doors run along x, east and west doors along z. */
+function doorCells(d:Door):[number,number][] {
+  const face=d.face??'north', ns=face==='north'||face==='south';
+  return Array.from({length:d.w},(_,i)=>ns?[d.x+i,d.z]:[d.x,d.z+i]);
+}
+function door(b:Build, d:Door) {
   const {g,m}=b;
   const y=d.vol.base+1;
+  const face=d.face??'north';
   const [dx,dz]=steps[face];
-  for(let i=0;i<d.w;i++) {
+  for(const [i,[x,z]] of doorCells(d).entries()) {
     const hinge=d.w===2?(i===0?'left':'right'):'left';
-    const x=d.x+i;
-    g.set(x,y,d.z,m.door+'[facing='+face+',half=lower,hinge='+hinge+']','wall');
-    g.set(x,y+1,d.z,m.door+'[facing='+face+',half=upper,hinge='+hinge+']','wall');
+    g.set(x,y,z,m.door+'[facing='+face+',half=lower,hinge='+hinge+']','wall');
+    g.set(x,y+1,z,m.door+'[facing='+face+',half=upper,hinge='+hinge+']','wall');
+    if(y===1) g.set(x,0,z,m.base,'foundation');
     for(const s of [1,-1]) for(const yy of [y,y+1]) {
-      const ix=x+dx*s, iz=d.z+dz*s;
+      const ix=x+dx*s, iz=z+dz*s;
       const there=g.get(ix,yy,iz);
       if(there&&!/_door|_log|ladder/.test(there)&&g.role(ix,yy,iz)!=='foundation') g.set(ix,yy,iz,'','site');
     }
   }
-  if(b.c.ornament!=='plain'&&(d.vol.skin==='stone'||d.vol.skin==='plaster')) {
+  if(face==='north'&&b.c.ornament!=='plain'&&(d.vol.skin==='stone'||d.vol.skin==='plaster')) {
     for(let i=-1;i<=d.w;i++) {
       const x=d.x+i;
       if(g.get(x,y+2,d.z)&&!/glass|_log/.test(g.get(x,y+2,d.z))) g.set(x,y+2,d.z,i<0?m.trimStair+'[facing=east,half=top]':i===d.w?m.trimStair+'[facing=west,half=top]':m.trim,'wall');
@@ -1116,7 +1131,8 @@ function porchAndBalconies(b:Build, L:Layout) {
       for(let zz=zf+1;zz<z;zz++) g.put(x,3,zz,m.darkSlab+'[type=top]','roof');
       for(let zz=zf;zz<z;zz++) g.set(x,0,zz,m.darkPlanks,'foundation');
     }
-    g.put(x0+1,2,zf+1<z?zf+1:zf,'lantern[hanging=true]','detail');
+    // Lanterns hang beside the door from a beam end, never over its threshold.
+    for(const x of [x0,x1]) if(zf+1<z&&!g.get(x,2,z-1)) { g.set(x,3,z-1,m.darkPlanks,'roof'); g.set(x,2,z-1,'lantern[hanging=true]','detail'); }
   }
   for(const bal of L.balconies) {
     const v=bal.vol, y=v.base+bal.level*v.sh;
@@ -1128,7 +1144,8 @@ function porchAndBalconies(b:Build, L:Layout) {
     }
     for(const a of [bal.a,bal.b]) g.put(a,y-1,v.z0-1,m.darkStair+'[facing=south,half=top]','detail');
     const mid=(bal.a+bal.b)>>1;
-    if(g.get(mid,y+1,v.z0)&&!g.get(mid,y+1,v.z0+1)&&!/_log/.test(g.get(mid,y+1,v.z0))) door(b,{x:mid,z:v.z0,w:1,vol:{...v,base:y}});
+    // A door only where the balcony is deep enough to step out beside its rail.
+    if(bal.depth>=2&&g.get(mid,y+1,v.z0)&&!g.get(mid,y+1,v.z0+1)&&!/_log/.test(g.get(mid,y+1,v.z0))) door(b,{x:mid,z:v.z0,w:1,vol:{...v,base:y}});
   }
 }
 
@@ -1138,7 +1155,8 @@ function arcades(b:Build, L:Layout) {
     for(let x=a.x0;x<=a.x1;x++) for(let z=a.z0;z<=a.z1;z++) {
       if(!(x===a.x0||x===a.x1||z===a.z0||z===a.z1)) continue;
       const corner=(x===a.x0||x===a.x1)&&(z===a.z0||z===a.z1);
-      if(corner||((x-a.x0)%2===0&&(z===a.z0||z===a.z1))||((z-a.z0)%2===0&&(x===a.x0||x===a.x1))) for(let y=1;y<3;y++) g.set(x,y,z,m.trimWall,'wall');
+      const doorway=bearings.some(d=>/_door\[/.test(g.get(x+steps[d][0],1,z+steps[d][1])));
+      if(!doorway&&(corner||((x-a.x0)%2===0&&(z===a.z0||z===a.z1))||((z-a.z0)%2===0&&(x===a.x0||x===a.x1)))) for(let y=1;y<3;y++) g.set(x,y,z,m.trimWall,'wall');
       g.set(x,3,z,m.trimSlab+'[type=bottom]','roof');
       g.set(x,0,z,m.path(x,z),'site');
     }
@@ -1197,39 +1215,19 @@ function openings(b:Build, L:Layout) {
     else if((a.x1===c.x0||c.x1===a.x0)&&zs[1]!>=zs[0]!) { x=a.x1===c.x0?a.x1:a.x0; z=(zs[0]!+zs[1]!)>>1; dir='west'; }
     if(x===undefined||z===undefined||!dir) continue;
     const [dx,dz]=steps[dir];
-    if(g.get(x+dx,1,z+dz)||g.get(x-dx,1,z-dz)||/_log/.test(g.get(x,1,z))) continue;
-    g.set(x,1,z,'','wall'); g.set(x,2,z,'','wall');
-    g.set(x,0,z,m.floor,'foundation');
-  }
-}
-
-function furnish(b:Build) {
-  const {g,m,r}=b;
-  for(const v of b.vols) {
-    if(!v.furnish||v.round||v.x1-v.x0<4||v.z1-v.z0<4) continue;
-    if(v.levels>=2) for(let y=v.base+1;y<=v.base+(v.levels-1)*v.sh+1;y++) g.set(v.x0+1,y,v.z1-1,'ladder[facing=north]','interior');
-    for(let k=0;k<v.levels;k++) {
-      const fy=v.base+k*v.sh+1;
-      const items=k===0?['crafting_table','furnace[facing=north]','barrel[facing=up]','chest[facing=north]','bookshelf','barrel[facing=up]']
-        :['bookshelf','chest[facing=north]','bookshelf','barrel[facing=up]'];
-      let i=0;
-      for(let x=v.x0+3;x<=v.x1-1&&i<items.length;x+=r.int(1,2)) {
-        const z=v.z1-1;
-        if(g.get(x,fy,z)||!g.get(x,fy,z+1)||/_door|glass/.test(g.get(x,fy,z+1))) continue;
-        g.set(x,fy,z,items[i++]!,'interior');
-      }
-      if(k>0||v.levels===1) {
-        const bx=v.x1-2, bz=v.z0+1;
-        if(!g.get(bx,fy,bz)&&!g.get(bx+1,fy,bz)&&g.get(bx+2,fy,bz)&&!/_door/.test(g.get(bx,fy,bz-1)+g.get(bx+1,fy,bz-1))) {
-          g.set(bx,fy,bz,m.bed+'[facing=east,part=foot]','interior');
-          g.set(bx+1,fy,bz,m.bed+'[facing=east,part=head]','interior');
-        }
-      }
-      const cx=(v.x0+v.x1)>>1, cz=(v.z0+v.z1)>>1;
-      if(k===0) for(let z=v.z0+1;z<v.z1;z++) if(!g.get(cx,fy,z)&&g.get(cx,fy-1,z)) g.set(cx,fy,z,m.carpet,'interior');
-      const ceiling=v.base+(k+1)*v.sh;
-      if(k<v.levels-1&&g.get(cx,ceiling,cz)&&!g.get(cx,ceiling-1,cz)) g.set(cx,ceiling-1,cz,'lantern[hanging=true]','interior');
-      else if(!g.get(v.x0+1,fy,v.z0+1)) g.set(v.x0+1,fy,v.z0+1,'lantern','interior');
+    // Try the middle of the shared wall first, then step outward until both sides are open.
+    const span=dir==='north'?xs:zs;
+    const offsets=[0,1,-1,2,-2,3,-3,4,-4];
+    for(const o of offsets) {
+      const cx=dir==='north'?x+o:x, cz=dir==='north'?z:z+o;
+      if((dir==='north'?cx:cz)<span[0]!||(dir==='north'?cx:cz)>span[1]!) continue;
+      if(g.get(cx+dx,1,cz+dz)||g.get(cx-dx,1,cz-dz)||g.get(cx+dx,2,cz+dz)||g.get(cx-dx,2,cz-dz)) continue;
+      if(!g.get(cx,1,cz)&&!g.get(cx,2,cz)) break;
+      if(/_log|_stem|_door|glass/.test(g.get(cx,1,cz)+g.get(cx,2,cz))) continue;
+      g.set(cx,1,cz,'','wall'); g.set(cx,2,cz,'','wall');
+      g.set(cx,0,cz,m.floor,'foundation');
+      L.doorways.push({x:cx,y:1,z:cz,axis:dir==='north'?'z':'x',label:'Doorway '+cx+',1,'+cz});
+      break;
     }
   }
 }
@@ -1243,31 +1241,26 @@ function landscape(b:Build, L:Layout) {
   const foot=(x:number,z:number)=>b.vols.some(v=>inFoot(v,x,z));
   const inGate=(x:number,z:number)=>L.gates.some(gt=>x>=gt.x0&&x<=gt.x1&&z>=gt.z0&&z<=gt.z1);
   const path=new Set<number>();
-  const pave=(x:number,z:number)=>{
+  const pave=(x:number,z:number,force=false)=>{
     if(x<0||z<0||x>=W||z>=D||(foot(x,z)&&!inGate(x,z))) return false;
     path.add(x+64*z);
     if(g.get(x,0,z)==='grass_block') g.set(x,0,z,m.path(x,z),'site');
-    for(let y=1;y<=2;y++) if(g.role(x,y,z)==='site') g.set(x,y,z,'','site');
+    for(let y=1;y<=2;y++) if(g.role(x,y,z)==='site'||force&&clutter(g,x,y,z)) g.set(x,y,z,'','site');
     return true;
   };
   // The approach runs from the door to the street edge, through any gates.
   const d=L.door, half=L.pathWidth>>1;
   const lo=d.x-half+(d.w>=2&&half>0?1:0), hi=d.x+d.w-1+half-(d.w>=2&&half>0?1:0);
   for(let z=d.z-1;z>=0;z--) for(let x=lo;x<=hi;x++) pave(x,z);
-  // Side doors join the approach.
-  for(const a of L.annexDoors) {
-    let z=a.z-1;
-    for(;z>=0&&z>=Math.min(d.z-2,a.z-3);z--) pave(a.x,z);
-    const target=(lo+hi)>>1;
-    for(let x=Math.min(a.x,target);x<=Math.max(a.x,target);x++) pave(x,z+1);
-  }
+  // Each outbuilding door gets its own route through the yard to the approach, around every building.
+  for(const a of L.annexDoors) for(const [x,z] of route(b,L,path,apron(a))) pave(x,z,true);
   for(const C of L.courts) {
     const mx=(C.x0+C.x1)>>1, mz=(C.z0+C.z1)>>1;
     for(let x=C.x0;x<=C.x1;x++) for(let dz=-half;dz<=half;dz++) if(!solidAt(x,mz+dz)) pave(x,mz+dz);
     for(let z=C.z0;z<=C.z1;z++) for(let dx=-half;dx<=half;dx++) if(!solidAt(mx+dx,z)) pave(mx+dx,z);
   }
   const clear=(x0:number,z0:number,x1:number,z1:number)=>{
-    for(let x=x0;x<=x1;x++) for(let z=z0;z<=z1;z++) if(!g.inside(x,1,z)||solidAt(x,z)||foot(x,z)) return false;
+    for(let x=x0;x<=x1;x++) for(let z=z0;z<=z1;z++) if(!g.inside(x,1,z)||solidAt(x,z)||foot(x,z)||path.has(x+64*z)) return false;
     return true;
   };
   const fountain=(x:number,z:number)=>{
@@ -1297,6 +1290,7 @@ function landscape(b:Build, L:Layout) {
       const rr=Math.abs(dx)+Math.abs(dz);
       if(rr>(y===h+1?1:rad+1)||(dx===0&&dz===0&&y<=h)||(Math.abs(dx)===2&&Math.abs(dz)===2)) continue;
       if(rr>=3&&r.chance(.15)) continue;
+      if(y<=2&&path.has(x+dx+64*(z+dz))) continue;
       g.put(x+dx,y,z+dz,m.leaf,'site');
     }
     g.put(x,h+2,z,m.leaf,'site');
@@ -1324,7 +1318,7 @@ function landscape(b:Build, L:Layout) {
     }
     if(G.style==='parterre') {
       for(let x=G.x0;x<=G.x1;x++) for(let z=G.z0;z<=G.z1;z++) {
-        if(foot(x,z)||solidAt(x,z)) continue;
+        if(foot(x,z)||solidAt(x,z)||path.has(x+64*z)) continue;
         const ring=x===G.x0||x===G.x1||z===G.z0||z===G.z1, cross=Math.abs(x-mx)<=half||Math.abs(z-mz)<=half;
         if(ring||cross) { pave(x,z); continue; }
         const edge=x===G.x0+1||x===G.x1-1||z===G.z0+1||z===G.z1-1||Math.abs(x-mx)===half+1||Math.abs(z-mz)===half+1;
@@ -1336,7 +1330,7 @@ function landscape(b:Build, L:Layout) {
     if(G.style==='pond') {
       const rx=Math.max(2,(gw>>1)-2), rz=Math.max(2,Math.min(gd>>1,8)-2);
       for(let x=G.x0;x<=G.x1;x++) for(let z=G.z0;z<=G.z1;z++) {
-        if(((x-mx)/rx)**2+((z-mz)/rz)**2>1||solidAt(x,z)||foot(x,z)) continue;
+        if(((x-mx)/rx)**2+((z-mz)/rz)**2>1||solidAt(x,z)||foot(x,z)||path.has(x+64*z)) continue;
         g.set(x,0,z,'water','site');
         if(b.noise(x,4,z)<.12) g.set(x,1,z,'lily_pad','site');
       }
@@ -1345,7 +1339,7 @@ function landscape(b:Build, L:Layout) {
     if(G.style==='kitchen') {
       const kx0=G.x0+1, kx1=Math.min(G.x1-1,G.x0+12), kz0=G.z0+1, kz1=Math.min(G.z1-1,G.z0+8);
       for(let x=kx0;x<=kx1;x++) for(let z=kz0;z<=kz1;z++) {
-        if(solidAt(x,z)||foot(x,z)) continue;
+        if(solidAt(x,z)||foot(x,z)||path.has(x+64*z)) continue;
         if(x===kx0||x===kx1||z===kz0||z===kz1) { if(!(z===kz0&&x===((kx0+kx1)>>1))) g.set(x,1,z,m.fence,'site'); continue; }
         const row=(z-kz0)%2===1;
         g.set(x,0,z,row?'coarse_dirt':'dirt_path','site');
@@ -1399,15 +1393,447 @@ function landscape(b:Build, L:Layout) {
     if(n<.04) g.set(x,1,z,m.flowers[Math.floor(b.noise(z,3,x)*m.flowers.length)]!,'site');
     else if(n<.1) g.set(x,1,z,'short_grass','site');
   }
-  // Lamp posts along the approach.
-  if(c.features.includes('lanterns')||c.ornament==='ornate') {
-    for(let z=d.z-2;z>=1;z-=5) for(const x of [lo-1,hi+1]) {
-      if(!g.inside(x,1,z)||foot(x,z)||path.has(x+64*z)||g.get(x,2,z)||g.get(x,3,z)) continue;
-      if(g.get(x,1,z)&&!/flower|tulip|poppy|daisy|grass|allium|orchid|bluet|cornflower|dandelion/.test(g.get(x,1,z))) continue;
+  // Lamp posts light every path, beside it and never on it: closer together with the lanterns feature.
+  const spacing=c.features.includes('lanterns')||c.ornament==='ornate'?4:5;
+  const posts:[number,number][]=[];
+  const soft=/flower|tulip|poppy|daisy|grass|allium|orchid|bluet|cornflower|dandelion|fern/;
+  const cells=[...path].map(k=>[k%64,Math.floor(k/64)] as [number,number]).sort((a,e)=>e[1]-a[1]||a[0]-e[0]);
+  for(const [px,pz] of cells) {
+    if(posts.some(([x,z])=>Math.max(Math.abs(x-px),Math.abs(z-pz))<spacing)) continue;
+    for(const [x,z] of [[px-1,pz],[px+1,pz],[px,pz-1],[px,pz+1]] as const) {
+      if(!g.inside(x,1,z)||x<1||z<1||x>W-2||z>D-2||foot(x,z)||path.has(x+64*z)||g.get(x,2,z)||g.get(x,3,z)) continue;
+      if(g.get(x,1,z)&&!soft.test(g.get(x,1,z))) continue;
       if(g.get(x,0,z)==='water'||!g.get(x,0,z)) continue;
+      if([...L.annexDoors,L.door].some(dr=>doorCells(dr).some(([cx,cz])=>Math.abs(cx-x)+Math.abs(cz-z)<=2))) continue;
       g.set(x,1,z,m.darkFence,'detail'); g.set(x,2,z,m.darkFence,'detail'); g.set(x,3,z,'lantern','detail');
+      posts.push([x,z]);
+      break;
     }
   }
+  return {path,entrance:Array.from({length:hi-lo+1},(_,i)=>({x:lo+i,z:0}))};
+}
+
+// ---------------------------------------------------------------- access, dressing and checks
+/** Anything outside the structure that may be cleared for a path: sills, plinth steps, plants, posts. */
+function clutter(g:Grid, x:number, y:number, z:number) {
+  const role=g.role(x,y,z), s=g.get(x,y,z);
+  return !!s&&role!=='wall'&&role!=='roof'&&!/_door\[/.test(s);
+}
+/** The outside cell in front of a door. */
+function apron(d:Door):[number,number] {
+  const [x,z]=doorCells(d)[0]!, [dx,dz]=steps[d.face??'north'];
+  return [x+dx,z+dz];
+}
+/** Picks the wall of an outbuilding that opens onto a yard joined to the street, preferring the deepest yard.
+ * When no wall can reach the street, the door faces the nearest building, which gains a back door. */
+function orientDoor(ctx:Ctx, L:Layout, v:Vol):Door[] {
+  const {W,D}=ctx;
+  const gate=(x:number,z:number)=>L.gates.some(t=>x>=t.x0&&x<=t.x1&&z>=t.z0&&z<=t.z1);
+  const built=(x:number,z:number)=>!gate(x,z)&&(L.vols.some(o=>inFoot(o,x,z))||L.chimneys.some(ch=>ch.x===x&&ch.z===z));
+  const taken=(x:number,z:number)=>x<1||z<1||x>W-2||z>D-2||built(x,z);
+  // Open ground joined to the street edge.
+  const street=new Set<number>(), q:number[]=[];
+  for(let x=0;x<W;x++) if(!built(x,0)) { street.add(x); q.push(x); }
+  for(let i=0;i<q.length;i++) {
+    const k=q[i]!, x=k%64, z=Math.floor(k/64);
+    for(const d of bearings) { const nx=x+steps[d][0], nz=z+steps[d][1], nk=nx+64*nz; if(nx>=0&&nz>=0&&nx<W&&nz<D&&!street.has(nk)&&!built(nx,nz)) { street.add(nk); q.push(nk); } }
+  }
+  const home=L.door, hx=home.x, hz=home.z;
+  let best:Door=centerDoor(v), score=-Infinity;
+  for(const face of bearings) {
+    const x=face==='west'?v.x0:face==='east'?v.x1:(v.x0+v.x1)>>1;
+    const z=face==='north'?v.z0:face==='south'?v.z1:(v.z0+v.z1)>>1;
+    const [dx,dz]=steps[face], [lx,lz]=[dz,dx];
+    let depth=0;
+    for(let k=1;k<=4;k++) {
+      if(taken(x+dx*k,z+dz*k)||k<=2&&(taken(x+dx*k+lx,z+dz*k+lz)||taken(x+dx*k-lx,z+dz*k-lz))) break;
+      depth=k;
+    }
+    const joined=depth>0&&street.has(x+dx+64*(z+dz));
+    const toward=Math.sign(hx-x)*dx+Math.sign(hz-z)*dz;
+    const s=(joined?100:0)+depth*4+(face==='north'?2:0)+(toward>0?1:0);
+    if(s>score) { score=s; best={x,z,w:1,vol:v,face}; }
+  }
+  if(score>=100) return [best];
+  // Shut in: face the nearest building across a yard and give it a back door onto that yard.
+  for(const face of bearings) {
+    const x=face==='west'?v.x0:face==='east'?v.x1:(v.x0+v.x1)>>1;
+    const z=face==='north'?v.z0:face==='south'?v.z1:(v.z0+v.z1)>>1;
+    const [dx,dz]=steps[face];
+    for(let k=2;k<=5;k++) {
+      const wx=x+dx*k, wz=z+dz*k;
+      const host=L.vols.find(o=>inFoot(o,wx,wz));
+      if(!host) continue;
+      if(!['main','wing','annex'].includes(host.kind)||host.round||!isEdge(host,wx,wz)
+        ||[1,-1].some(sg=>!inFoot(host,wx+dz*sg,wz+dx*sg))) break;
+      for(let j=1;j<k;j++) if(built(x+dx*j,z+dz*j)) return [best];
+      return [{x,z,w:1,vol:v,face},{x:wx,z:wz,w:1,vol:host,face:back[face],fixed:true}];
+    }
+  }
+  return [best];
+}
+/** Path cells joined to the street edge over open ground. */
+function streetCells(b:Build, path:Set<number>) {
+  const {g}=b;
+  const open=(x:number,z:number)=>path.has(x+64*z)&&g.get(x,0,z)!==''&&g.get(x,0,z)!=='water'
+    &&[1,2].every(y=>{ const s=g.get(x,y,z); return !s||/_carpet|_fence_gate|_door\[|_pressure_plate/.test(s); });
+  const seen=new Set<number>(), q:number[]=[];
+  for(const k of path) if(Math.floor(k/64)===0&&open(k%64,0)) { seen.add(k); q.push(k); }
+  for(let i=0;i<q.length;i++) {
+    const k=q[i]!, x=k%64, z=Math.floor(k/64);
+    for(const d of bearings) { const nx=x+steps[d][0], nz=z+steps[d][1], nk=nx+64*nz; if(!seen.has(nk)&&open(nx,nz)) { seen.add(nk); q.push(nk); } }
+  }
+  return seen;
+}
+/** Cheapest walk from a door to the street-joined path network, or straight to the street edge through a new gap in the boundary.
+ * It goes around buildings, chimneys and water and prefers open yard. */
+function route(b:Build, L:Layout, path:Set<number>, start:[number,number]):[number,number][] {
+  const {g}=b, W=g.w, D=g.d;
+  const goal=streetCells(b,path);
+  const inGate=(x:number,z:number)=>L.gates.some(gt=>x>=gt.x0&&x<=gt.x1&&z>=gt.z0&&z<=gt.z1);
+  const foot=(x:number,z:number)=>!inGate(x,z)&&b.vols.some(v=>inFoot(v,x,z));
+  const cost=(x:number,z:number)=>{
+    if(goal.has(x+64*z)) return 1;
+    if(foot(x,z)&&!/_door\[/.test(g.get(x,1,z))||!g.get(x,0,z)||g.get(x,0,z)==='water') return Infinity;
+    let c=1;
+    for(const y of [1,2]) { const s=g.get(x,y,z); if(!s||/_fence_gate|_carpet|_door\[/.test(s)) continue; if(!clutter(g,x,y,z)) return Infinity; c+=3; }
+    if(x===0||z===0||x===W-1||z===D-1) c+=4;
+    if(bearings.some(d=>foot(x+steps[d][0],z+steps[d][1]))) c+=2;
+    return c;
+  };
+  const dist=new Map<number,number>(), prev=new Map<number,number>();
+  const heap:[number,number][]=[];
+  const push=(d:number,k:number)=>{ heap.push([d,k]); let i=heap.length-1; while(i>0) { const p=(i-1)>>1; if(heap[p]![0]<=d) break; [heap[p],heap[i]]=[heap[i]!,heap[p]!]; i=p; } };
+  const pop=()=>{ const top=heap[0]!, last=heap.pop()!; if(heap.length) { heap[0]=last; let i=0; for(;;) { const l=2*i+1, r=l+1; let m=i;
+    if(l<heap.length&&heap[l]![0]<heap[m]![0]) m=l; if(r<heap.length&&heap[r]![0]<heap[m]![0]) m=r; if(m===i) break; [heap[m],heap[i]]=[heap[i]!,heap[m]!]; i=m; } } return top; };
+  const s0=start[0]+64*start[1];
+  if(start[0]<0||start[1]<0||start[0]>=W||start[1]>=D) return [];
+  dist.set(s0,0); push(0,s0);
+  while(heap.length) {
+    const [d,k]=pop();
+    if(d>(dist.get(k)??Infinity)) continue;
+    const x=k%64, z=Math.floor(k/64);
+    if(goal.has(k)||z===0&&cost(x,z)<Infinity) {
+      const out:[number,number][]=[];
+      for(let c:number|undefined=k;c!==undefined;c=prev.get(c)) out.push([c%64,Math.floor(c/64)]);
+      return out;
+    }
+    for(const dir of bearings) {
+      const nx=x+steps[dir][0], nz=z+steps[dir][1];
+      if(nx<0||nz<0||nx>=W||nz>=D) continue;
+      const nk=nx+64*nz, c=cost(nx,nz);
+      if(c===Infinity) continue;
+      if(d+c<(dist.get(nk)??Infinity)) { dist.set(nk,d+c); prev.set(nk,k); push(d+c,nk); }
+    }
+  }
+  return [start];
+}
+
+const potsFor:Record<StudioBrief['garden'],string[]>={rose:['potted_poppy','potted_red_tulip','potted_pink_tulip'],
+  lavender:['potted_allium','potted_cornflower','potted_blue_orchid'],meadow:['potted_dandelion','potted_oxeye_daisy','potted_cornflower']};
+/** Window boxes under every window, lanterns beside every outside door and a lit gate in the boundary. */
+function dress(b:Build, L:Layout, path:Set<number>, garden:StudioBrief['garden']) {
+  const {g,m,c}=b;
+  const pots=potsFor[garden];
+  const doors=[L.door,...L.annexDoors];
+  const nearDoor=(x:number,z:number)=>doors.some(d=>doorCells(d).some(([cx,cz])=>Math.abs(cx-x)+Math.abs(cz-z)<=1));
+  for(const v of b.vols) {
+    if(v.kind==='wall'||v.kind==='dormer'||v.round) continue;
+    for(let x=v.x0;x<=v.x1;x++) for(let z=v.z0;z<=v.z1;z++) {
+      if(!isEdge(v,x,z)) continue;
+      const dir=sideOf(v,x,z);
+      if(!dir) continue;
+      const ox=x+steps[dir][0], oz=z+steps[dir][1];
+      if(b.vols.some(o=>inFoot(o,ox,oz))||path.has(ox+64*oz)||nearDoor(ox,oz)) continue;
+      for(let y=2;y<top(v);y++) {
+        if(!/glass/.test(g.get(x,y,z))||/glass/.test(g.get(x,y-1,z))) continue;
+        const sill=g.get(ox,y-1,oz);
+        if(!sill) { if(!g.inside(ox,y-1,oz)||g.get(ox,y,oz)) continue; g.set(ox,y-1,oz,(v.skin==='timber'||v.skin==='chalet'?m.darkSlab:m.trimSlab)+'[type=top]','detail'); }
+        else if(!/_slab\[type=top\]/.test(sill)) continue;
+        if(c.ornament==='ornate'||(ox+oz)%2===0) g.put(ox,y,oz,pots[(ox*3+oz+y)%pots.length]!,'detail');
+      }
+    }
+  }
+  // A lantern on each side of every ground-floor door, under a bracket or the porch roof.
+  for(const d of doors) {
+    if(d.vol.base!==0) continue;
+    const face=d.face??'north', [dx,dz]=steps[face], cells=doorCells(d);
+    const ns=face==='north'||face==='south', [ax,az]=ns?[1,0]:[0,1];
+    const first=cells[0]!, last=cells[cells.length-1]!;
+    const beside=[[first[0]-ax,first[1]-az],[last[0]+ax,last[1]+az]] as const;
+    let lit=0;
+    for(const [wx,wz] of beside) {
+      const lx=wx+dx, lz=wz+dz;
+      if(!g.inside(lx,3,lz)||path.has(lx+64*lz)&&L.pathWidth<3||g.get(lx,2,lz)) continue;
+      if(g.get(lx,3,lz)) { if(hangable(g.get(lx,3,lz))) { g.set(lx,2,lz,'lantern[hanging=true]','detail'); lit++; } continue; }
+      const wall=g.get(wx,3,wz);
+      if(!wall||/glass|_door|_pane|lantern/.test(wall)) continue;
+      // A fence bracket from the wall carries the lantern.
+      g.set(lx,3,lz,m.darkFence,'detail');
+      g.set(lx,2,lz,'lantern[hanging=true]','detail');
+      lit++;
+    }
+    // Otherwise a torch on the wall beside the door, at head height or just above.
+    const solid=(s:string)=>!!s&&!/_stairs|_slab|_fence|_wall\[|glass|_pane|_door|_trapdoor|_leaves|ladder|lantern|torch|vine|_banner/.test(s);
+    for(const [wx,wz] of beside) for(const y of [2,3]) {
+      if(lit) break;
+      const lx=wx+dx, lz=wz+dz;
+      if(!g.inside(lx,y,lz)||g.get(lx,y,lz)||!solid(g.get(wx,y,wz))||b.vols.some(v=>inFoot(v,lx,lz))) continue;
+      g.set(lx,y,lz,'wall_torch[facing='+face+']','detail');
+      lit++;
+    }
+    // Last, a lamp post in the yard close to the door.
+    const [ax0,az0]=apron(d);
+    const soft=/^(?:short_grass|fern|poppy|dandelion|oxeye_daisy|allium|cornflower|azure_bluet|blue_orchid|[a-z_]*_tulip)$/;
+    for(let rr=1;rr<=3&&!lit;rr++) for(let px=ax0-rr;px<=ax0+rr&&!lit;px++) for(let pz=az0-rr;pz<=az0+rr&&!lit;pz++) {
+      if(Math.max(Math.abs(px-ax0),Math.abs(pz-az0))!==rr||!g.inside(px,3,pz)) continue;
+      if(path.has(px+64*pz)||b.vols.some(v=>inFoot(v,px,pz))||!g.get(px,0,pz)||g.get(px,0,pz)==='water') continue;
+      if(g.get(px,1,pz)&&!soft.test(g.get(px,1,pz))||g.get(px,2,pz)||g.get(px,3,pz)) continue;
+      if(doors.some(o=>doorCells(o).some(([cx,cz])=>{ const [ox,oz]=steps[o.face??'north']; return cx+ox===px&&cz+oz===pz; }))) continue;
+      g.set(px,1,pz,m.darkFence,'detail'); g.set(px,2,pz,m.darkFence,'detail'); g.set(px,3,pz,'lantern','detail');
+      lit++;
+    }
+  }
+  // A gate in a timber fence, with lanterns on its posts.
+  if(L.fence&&!L.hedge) for(const k of path) {
+    const x=k%64, z=Math.floor(k/64);
+    if(z!==0) continue;
+    g.set(x,1,z,m.fence.replace('_fence','_fence_gate')+'[facing=north,in_wall=false,open=false,powered=false]','site');
+    for(const px of [x-1,x+1]) if(!path.has(px+64*z)&&/_fence$/.test(g.get(px,1,z))&&!g.get(px,2,z)) g.set(px,2,z,'lantern','detail');
+  }
+}
+
+/** Last pass before shapes and pruning: every door and doorway keeps clear floor-level and head-height cells on both sides. */
+function repair(b:Build, L:Layout, path:Set<number>) {
+  const {g,m}=b;
+  const sides:{x:number;y:number;z:number;dx:number;dz:number}[]=[];
+  for(const [k,cell] of g.cells) {
+    if(!/_door\[/.test(cell.state)||!cell.state.includes('half=lower')) continue;
+    const [x,y,z]=decode(k), f=facingOf(cell.state)??'north';
+    sides.push({x,y,z,dx:steps[f][0],dz:steps[f][1]});
+  }
+  for(const o of L.doorways) sides.push({x:o.x,y:o.y,z:o.z,dx:o.axis==='x'?1:0,dz:o.axis==='z'?1:0});
+  for(const d of sides) for(const s of [1,-1]) {
+    const x=d.x+d.dx*s, z=d.z+d.dz*s;
+    for(const y of [d.y,d.y+1]) { const at=g.get(x,y,z); if(at&&!at.endsWith('_carpet')&&clutter(g,x,y,z)) g.set(x,y,z,'',g.role(x,y,z)??'site'); }
+    if(d.y===1&&g.inside(x,0,z)&&(!g.get(x,0,z)||g.get(x,0,z)==='water')) g.set(x,0,z,b.vols.some(v=>inFoot(v,x,z))?m.floor:m.path(x,z),'site');
+  }
+  // Outside doors that still have no walk to the approach get a cleared route.
+  for(const d of [L.door,...L.annexDoors]) {
+    if(d.vol.base!==0) continue;
+    const [ax,az]=apron(d);
+    if(streetCells(b,path).has(ax+64*az)) continue;
+    for(const [x,z] of route(b,L,path,[ax,az])) {
+      path.add(x+64*z);
+      if(g.get(x,0,z)==='grass_block'||!g.get(x,0,z)) g.set(x,0,z,m.path(x,z),'site');
+      for(const y of [1,2]) if(clutter(g,x,y,z)) g.set(x,y,z,'','site');
+    }
+  }
+}
+// ---------------------------------------------------------------- interiors
+type InteriorChoice = {palette:InteriorPalette;floor:FloorPattern;rooms:RoomKit[]};
+const roomDefaults:Record<Concept['archetype'],RoomKit[]>={
+  castle:['dining','library','bar','workshop','kitchen'], tower_house:['library','workshop','lounge'], cottage:['lounge','kitchen','library'],
+  manor:['lounge','dining','library','bar','kitchen'], longhouse:['dining','kitchen','workshop'], chalet:['lounge','kitchen','library'],
+  courtyard:['dining','lounge','garden','library'],
+};
+export function interiorChoice(c:Concept, theme:StudioBrief['theme']):InteriorChoice {
+  const palette=c.palette??(c.archetype==='cottage'||c.archetype==='chalet'?'cottage':c.archetype==='castle'||c.archetype==='manor'?(theme==='tide'?'coastal':'royal')
+    :theme==='tide'?'coastal':'rustic');
+  return {palette,floor:c.floor??(palette==='modern'?'checker':palette==='royal'?'border':'boards'),rooms:c.rooms??[]};
+}
+const walkable=(s:string)=>s===''||s.endsWith('_carpet')||/^(?:ladder|[a-z_]*_door|[a-z_]*_pressure_plate)(?:\[|$)/.test(s);
+/** Interior floor on one level reached from the seeds, after cutting doorways through inner walls into any closed-off part. */
+function joinFloor(b:Build, L:Layout, y:number, seeds:[number,number][]) {
+  const {g,m}=b;
+  const W=g.w, D=g.d;
+  const rooms=b.vols.filter(v=>['main','wing','annex','bay','pavilion'].includes(v.kind)&&v.base<y&&y<top(v));
+  const within=(x:number,z:number)=>rooms.some(v=>inFoot(v,x,z)&&!isEdge(v,x,z))||L.doorways.some(o=>o.y===y&&o.x===x&&o.z===z);
+  const open=(x:number,z:number)=>x>=0&&z>=0&&x<W&&z<D&&within(x,z)&&walkable(g.get(x,y,z))&&walkable(g.get(x,y+1,z))
+    &&!!g.get(x,y-1,z)&&g.get(x,y-1,z)!=='water';
+  const key=(x:number,z:number)=>x+64*z;
+  const grow=(from:[number,number][], into:Set<number>)=>{
+    const q=from.filter(([x,z])=>open(x,z)&&!into.has(key(x,z))).map(([x,z])=>key(x,z));
+    for(const k of q) into.add(k);
+    for(let i=0;i<q.length;i++) {
+      const k=q[i]!, x=k%64, z=Math.floor(k/64);
+      for(const d of bearings) { const nx=x+steps[d][0], nz=z+steps[d][1], nk=key(nx,nz); if(!into.has(nk)&&open(nx,nz)) { into.add(nk); q.push(nk); } }
+    }
+  };
+  const reach=new Set<number>();
+  grow(seeds,reach);
+  if(!reach.size) return reach;
+  // Closed-off parts of at least six cells are worth a doorway. Smaller pockets stay closed.
+  const big=new Set<number>();
+  {
+    const seen=new Set<number>(reach);
+    for(let x=1;x<W-1;x++) for(let z=1;z<D-1;z++) {
+      if(seen.has(key(x,z))||!open(x,z)) continue;
+      const part=new Set<number>();
+      grow([[x,z]],part);
+      for(const k of part) seen.add(k);
+      if(part.size>=6) for(const k of part) big.add(k);
+    }
+  }
+  for(let pass=0;pass<12;pass++) {
+    let best:{x:number;z:number;axis:'x'|'z';score:number}|undefined;
+    for(let x=1;x<W-1;x++) for(let z=1;z<D-1;z++) {
+      if(!big.has(key(x,z))||reach.has(key(x,z))) continue;
+      for(const d of bearings) {
+        const wx=x+steps[d][0], wz=z+steps[d][1], ox=wx+steps[d][0], oz=wz+steps[d][1];
+        if(!reach.has(key(ox,oz))||/ladder/.test(g.get(x,y-1,z)+g.get(ox,y-1,oz)+g.get(x,y,z)+g.get(ox,y,oz))) continue;
+        const lo=g.get(wx,y,wz), hi=g.get(wx,y+1,wz);
+        if(!lo||!hi||g.role(wx,y,wz)!=='wall'||/_door|ladder/.test(lo+hi)||!g.get(wx,y-1,wz)) continue;
+        // Plain wall first, then timber posts, then glass. Keep clear of corners.
+        const side:[number,number]=[steps[d][1],steps[d][0]];
+        const corner=[1,-1].some(sg=>!g.get(wx+side[0]*sg,y,wz+side[1]*sg)&&!within(wx+side[0]*sg,wz+side[1]*sg));
+        const score=(/_log|_stem|_wood|_hyphae/.test(lo+hi)?4:0)+(/glass|_pane/.test(lo+hi)?2:0)+(corner?8:0);
+        if(!best||score<best.score) best={x:wx,z:wz,axis:steps[d][0]?'x':'z',score};
+      }
+    }
+    if(!best) break;
+    g.set(best.x,y,best.z,'','wall'); g.set(best.x,y+1,best.z,'','wall');
+    if(g.role(best.x,y-1,best.z)==='wall') g.set(best.x,y-1,best.z,y===1?m.floor:m.planks,'foundation');
+    L.doorways.push({x:best.x,y,z:best.z,axis:best.axis,label:'Doorway '+best.x+','+y+','+best.z});
+    grow([[best.x,best.z]],reach);
+  }
+  return reach;
+}
+/** Ladders, rooms and furniture for every furnished volume. A bed is guaranteed before anything else is placed. */
+function interiors(b:Build, L:Layout, brief:StudioBrief, wood:string):RoomFact[] {
+  const {g,m,c,r}=b;
+  const choice=interiorChoice(c,brief.theme);
+  const homes=b.vols.filter(v=>v.furnish&&v.x1-v.x0>=4&&v.z1-v.z0>=4&&['main','wing','annex'].includes(v.kind));
+  const inside=(v:Vol)=>(x:number,z:number)=>inFoot(v,x,z)&&!isEdge(v,x,z)&&!L.gates.some(t=>x>=t.x0&&x<=t.x1&&z>=t.z0&&z<=t.z1);
+  // Ground floors are entered from every outside door. Closed-off parts get a doorway; what stays closed is left empty.
+  const reach=new Map<number,Set<number>>();
+  const insideOf=(d:Door):[number,number][]=>doorCells(d).map(([x,z])=>[x-steps[d.face??'north'][0],z-steps[d.face??'north'][1]]);
+  reach.set(1,joinFloor(b,L,1,[L.door,...L.annexDoors].filter(d=>d.vol.base===0).flatMap(insideOf)));
+  const reached=(x:number,y:number,z:number)=>reach.get(y)?.has(x+64*z)??false;
+  // A ladder against the outer wall, corners first, with solid wall behind it at every height. Windows behind it become wall.
+  const ladders:[Vol,number,number][]=[];
+  for(const v of [...homes].sort((a,e)=>a.base-e.base)) {
+    if(v.levels<2||!reached(v.x0,v.base+1,v.z0)&&![...Array(v.x1-v.x0+1).keys()].some(i=>[...Array(v.z1-v.z0+1).keys()].some(j=>reached(v.x0+i,v.base+1,v.z0+j)))) continue;
+    const yTop=v.base+(v.levels-1)*v.sh+1, open=inside(v);
+    const spots:[number,number,Dir][]=[];
+    for(let x=v.x0+1;x<v.x1;x++) for(let z=v.z0+1;z<v.z1;z++) for(const f of bearings) {
+      const bx=x-steps[f][0], bz=z-steps[f][1];
+      if(open(x,z)&&isEdge(v,bx,bz)) spots.push([x,z,f]);
+    }
+    const corner=([x,z]:[number,number,Dir])=>Math.min(x-v.x0,v.x1-x)+Math.min(z-v.z0,v.z1-z)+(z<(v.z0+v.z1)/2?1:0);
+    spots.sort((a,e)=>corner(a)-corner(e));
+    const behind=(x:number,z:number,f:Dir)=>[x-steps[f][0],z-steps[f][1]] as const;
+    const nearDoor=(x:number,z:number)=>bearings.some(d=>/_door|^$/.test(g.get(x+steps[d][0],v.base+1,z+steps[d][1]))&&!open(x+steps[d][0],z+steps[d][1]));
+    const fits=([x,z,f]:[number,number,Dir], strict:boolean)=>{
+      const [bx,bz]=behind(x,z,f);
+      if(!reached(x,v.base+1,z)) return false;
+      for(let y=v.base+1;y<=yTop;y++) {
+        const w=g.get(bx,y,bz);
+        if(g.get(x,y,z)&&g.role(x,y,z)!=='foundation'||!w||/_door|ladder/.test(w)||strict&&/glass|_pane/.test(w)) return false;
+      }
+      return !nearDoor(x,z);
+    };
+    const spot=spots.find(s=>fits(s,true))??spots.find(s=>fits(s,false));
+    if(!spot) continue;
+    const [x,z,f]=spot, [bx,bz]=behind(x,z,f);
+    for(let y=v.base+1;y<=yTop;y++) {
+      if(/glass|_pane/.test(g.get(bx,y,bz))) g.set(bx,y,bz,wallBlock(b,v,bx,y,bz),'wall');
+      g.set(x,y,z,'ladder[facing='+f+']','interior');
+    }
+    ladders.push([v,x,z]);
+  }
+  // Each upper floor is entered from a ladder, once every ladder stands.
+  for(const [v,x,z] of ladders) for(let k=1;k<v.levels;k++) {
+    const y=v.base+k*v.sh+1, got=joinFloor(b,L,y,[[x,z]]);
+    const into=reach.get(y)??new Set<number>();
+    for(const c of got) into.add(c);
+    reach.set(y,into);
+  }
+  type Slot = Room & {vol:Vol;k:number;cells:Set<number>};
+  const slots:Slot[]=[];
+  const doorVol=L.door.vol.kind==='bay'||L.door.vol.kind==='pavilion'?homes.find(v=>v.kind==='main')??homes[0]:L.door.vol;
+  const front=insideOf(L.door).map(([x,z])=>x+64*z);
+  // A room is one connected stretch of reachable floor on one level. Doorways and gate passages stay clear.
+  for(const [y,cells] of [...reach].sort((a,e)=>a[0]-e[0])) {
+    const ways=new Set(L.doorways.filter(o=>o.y===y).map(o=>o.x+64*o.z));
+    const free=new Set([...cells].filter(k=>!ways.has(k)&&!L.gates.some(t=>k%64>=t.x0&&k%64<=t.x1&&Math.floor(k/64)>=t.z0&&Math.floor(k/64)<=t.z1)));
+    const done=new Set<number>();
+    for(const k0 of free) {
+      if(done.has(k0)) continue;
+      const part=new Set([k0]), q=[k0];
+      for(let i=0;i<q.length;i++) {
+        const k=q[i]!;
+        for(const d of bearings) { const n=k+steps[d][0]+64*steps[d][1]; if(free.has(n)&&!part.has(n)&&Math.abs(n%64-k%64)<=1) { part.add(n); q.push(n); } }
+      }
+      for(const k of part) done.add(k);
+      if(part.size<4) continue;
+      const xs=[...part].map(k=>k%64), zs=[...part].map(k=>Math.floor(k/64));
+      const tally=(v:Vol)=>[...part].filter(k=>inFoot(v,k%64,Math.floor(k/64))).length;
+      const host=[...b.vols].filter(v=>v.base<y&&y<top(v)).sort((a,e)=>tally(e)-tally(a)||(homes.includes(e)?1:0)-(homes.includes(a)?1:0))[0];
+      if(!host) continue;
+      const k=Math.max(0,Math.min(host.levels-1,Math.floor((y-1-host.base)/host.sh)));
+      const h=k<host.levels-1||!sloped(host.roof)?host.sh-1:host.sh;
+      const x0=Math.min(...xs), z0=Math.min(...zs);
+      slots.push({label:(host.kind==='annex'?'Outbuilding':host.kind==='wing'?'Wing':host.kind==='main'?'House':'Hall')+' '
+        +(y===1?'ground floor':'floor '+(k+1))+' '+x0+','+z0,
+        kind:'lounge',x0,z0,x1:Math.max(...xs),z1:Math.max(...zs),y,h,ground:y===1,main:y===1&&front.some(f=>part.has(f)),
+        accent:slots.length,vol:host,k,cells:part,mask:(x:number,z:number)=>part.has(x+64*z)});
+    }
+  }
+  if(!slots.length) return [];
+  const area=(s:Slot)=>s.cells.size;
+  // Narrow strips and vestibules are halls. The main room is then the largest ground-floor room of the house.
+  const narrow=(s:Slot)=>s.cells.size<12||Math.min(s.x1-s.x0,s.z1-s.z0)<2;
+  const halls=new Set(slots.filter(narrow));
+  if(slots.some(s=>s.main&&halls.has(s))||!slots.some(s=>s.main)) {
+    for(const s of slots) s.main=false;
+    const rank=(list:Slot[])=>list.sort((a,e)=>(e.vol===doorVol?1:0)-(a.vol===doorVol?1:0)||area(e)-area(a))[0];
+    // A house too small for anything but a hall lives in that hall.
+    const main=rank(slots.filter(s=>s.ground&&!halls.has(s)))??rank(slots.filter(s=>s.ground))??rank([...slots]);
+    if(main) { main.main=true; halls.delete(main); }
+  }
+  // The bedroom: upstairs in the house, else a wing or outbuilding, else a sleeping corner in the only room.
+  const order=[...slots].sort((a,e)=>{
+    const rank=(s:Slot)=>halls.has(s)?11:s.vol.kind==='annex'?10:s.main?9:s.k>0&&s.vol===doorVol?0:s.k>0?1:s.vol.kind==='wing'?2:4;
+    return rank(a)-rank(e)||area(a)-area(e);
+  });
+  // A house with one room sleeps in a corner of it; outbuildings only take the bed when the house cannot.
+  const bedroom=order.find(s=>!halls.has(s)&&!s.main&&s.vol.kind!=='annex');
+  const wanted=[...choice.rooms.filter(k=>k!=='bedroom'),...roomDefaults[c.archetype].filter(k=>!choice.rooms.includes(k))];
+  const kinds=new Map<Slot,RoomKind>();
+  for(const s of halls) if(s!==bedroom) kinds.set(s,'hall');
+  if(bedroom) kinds.set(bedroom,'bedroom');
+  const main=slots.find(s=>s.main)??slots[0]!;
+  if(!kinds.has(main)) kinds.set(main,slots.length===1?'studio':wanted.shift()??'lounge');
+  const annexKinds:RoomKit[]=['workshop','kitchen','garden','bar'];
+  for(const s of [...slots].sort((a,e)=>area(e)-area(a))) {
+    if(kinds.has(s)) continue;
+    let kind:RoomKind|undefined;
+    if(s.vol.kind==='annex') { const i=wanted.findIndex(k=>annexKinds.includes(k)); kind=i>=0?wanted.splice(i,1)[0]:'workshop'; }
+    else if(s.k>0&&!choice.rooms.length) kind=[...kinds.values()].includes('bedroom')&&r.chance(.5)?'library':'bedroom';
+    kind??=wanted.shift()??(r.chance(.5)?'bedroom':'library');
+    kinds.set(s,kind);
+  }
+  const facts:RoomFact[]=[];
+  const furnished=new Set<Slot>();
+  let bed=false;
+  const fill=(s:Slot, requireBed:boolean)=>{
+    const room:Room={...s,kind:kinds.get(s)!};
+    const result=furnishRoom(g,room,choice.palette,choice.floor,brief.theme,wood,m.dark,random(b.seed,'room/'+s.label),requireBed);
+    furnished.add(s);
+    if(result.bed) bed=true;
+    facts.push({label:s.label,kind:room.kind,x0:s.x0,z0:s.z0,x1:s.x1,z1:s.z1,y:s.y,h:s.h,main:s.main,pieces:result.pieces,features:result.features,
+      mask:s.mask});
+    return result.bed;
+  };
+  // Bed first: the bedroom, then any other room in bedroom order until one takes a bed.
+  const sleepers=[...(bedroom?[bedroom]:[]),...order.filter(s=>s!==bedroom)];
+  for(const s of sleepers) {
+    if(bed) break;
+    fill(s,true);
+  }
+  for(const s of slots) if(!furnished.has(s)) fill(s,false);
+  return facts;
 }
 
 // ---------------------------------------------------------------- finishing passes
@@ -1465,7 +1891,7 @@ function settle(g:Grid) {
     if(plant.test(s)) bad=!ground.test(below);
     else if(s==='lily_pad') bad=below!=='water';
     else if(s==='lantern') bad=!below||plant.test(below)||below.endsWith('_carpet')||below.includes('_door')||below==='water';
-    else if(s==='lantern[hanging=true]') bad=!above||above.startsWith('lantern');
+    else if(s==='lantern[hanging=true]') bad=!hangable(above);
     else if(s.endsWith('_carpet')) bad=!below||below.endsWith('_carpet');
     else if(s.startsWith('vine[')) { const dir=/(north|south|east|west)=true/.exec(s)?.[1] as Dir; bad=!g.get(x+steps[dir][0],y,z+steps[dir][1]); }
     else if(s.includes('_door[')&&s.includes('half=lower')) bad=!below||!above.includes('_door');
@@ -1511,7 +1937,7 @@ export function composeConcept(c:Concept, brief:StudioBrief, width:number, depth
   if(![width,depth].every(n=>Number.isInteger(n)&&n>=7&&n<=64)) throw new RangeError('Each side must be 7–64 blocks');
   if(!Number.isInteger(brief.seed)||brief.seed<0) throw new RangeError('Seed must be a non-negative integer');
   const seed=brief.seed;
-  const r=random(seed,conceptCode(c)+'/'+width+'x'+depth+'/'+wood+'/'+brief.theme+'/'+brief.tower);
+  const r=random(seed,shellCode(c)+'/'+width+'x'+depth+'/'+wood+'/'+brief.theme+'/'+brief.tower);
   const noise=(x:number,y:number,z:number)=>{
     let n=Math.imul(x+117,0x2c1b3c6d)^Math.imul(y+793,0x297a2d39)^Math.imul(z+11,0x9e3779b9|0)^seed;
     n=Math.imul(n^(n>>>16),0x7feb352d); n=Math.imul(n^(n>>>15),0x846ca68b|0);
@@ -1536,8 +1962,9 @@ export function composeConcept(c:Concept, brief:StudioBrief, width:number, depth
   }
   for(const v of vols) if(v.rr) v.rr={x0:Math.max(0,v.rr.x0),z0:Math.max(0,v.rr.z0),x1:Math.min(width-1,v.rr.x1),z1:Math.min(depth-1,v.rr.z1)};
   L.vols=vols;
-  L.annexDoors=L.annexDoors.filter(a=>vols.includes(a.vol));
-  const b:Build={g,m,c,r,vols,noise};
+  // Outbuilding doors face the deepest open yard, never a neighbouring wall.
+  L.annexDoors=L.annexDoors.filter(a=>vols.includes(a.vol)).flatMap(a=>a.fixed?[a]:orientDoor(ctx,L,a.vol));
+  const b:Build={g,m,c,r,vols,noise,seed};
   for(let x=0;x<width;x++) for(let z=0;z<depth;z++) g.set(x,0,z,'grass_block','site');
   const order=(v:Vol)=>v.kind==='wall'?0:v.kind==='main'||v.kind==='annex'?1:v.kind==='wing'?2:v.kind==='bay'||v.kind==='pavilion'?3:v.kind==='gate'?4:v.kind==='tower'?5:6;
   for(const v of [...vols].sort((a,e)=>order(a)-order(e))) raise(b,v);
@@ -1554,8 +1981,10 @@ export function composeConcept(c:Concept, brief:StudioBrief, width:number, depth
   articulate(b,L);
   banners(b,L);
   ivy(b);
-  furnish(b);
-  landscape(b,L);
+  const rooms=interiors(b,L,brief,wood);
+  const {path,entrance}=landscape(b,L);
+  dress(b,L,path,brief.garden);
+  repair(b,L,path);
   stairShapes(g);
   connections(g);
   const pruned=settle(g);
@@ -1568,10 +1997,24 @@ export function composeConcept(c:Concept, brief:StudioBrief, width:number, depth
   }
   blocks.sort((a,e)=>a.y-e.y||a.z-e.z||a.x-e.x);
   const d=L.door;
-  return {plan:{name:designName(c,seed),width,depth,height,blocks} as StudioPlan,pruned,
-    door:{x:d.x,y:d.vol.base+1,z:d.z,w:d.w}};
+  const plan={name:designName(c,seed),width,depth,height,blocks} as StudioPlan;
+  const streets=[...path].filter(k=>Math.floor(k/64)===0).map(k=>({x:k%64,z:0}));
+  const facts:DesignFacts={entrance:streets.length?streets:entrance,openings:L.doorways,rooms,
+    buildings:vols.filter(v=>v.kind!=='wall'&&v.kind!=='dormer').map(v=>({x0:v.x0,z0:v.z0,x1:v.x1,z1:v.z1,label:v.kind}))};
+  const audit=auditPlan(plan,facts);
+  return {plan,pruned,door:{x:d.x,y:d.vol.base+1,z:d.z,w:d.w},facts,audit};
 }
 
+/** A design that fails the walk, door or bed check is not shown or exported. The error names the problem. */
+export class DesignCheckError extends Error {
+  readonly problems:string[];
+  constructor(problems:string[]) { super('This design failed its checks: '+problems.join(' ')); this.name='DesignCheckError'; this.problems=problems; }
+}
+export function checkedConcept(c:Concept, brief:StudioBrief, width:number, depth:number, wood:string) {
+  const out=composeConcept(c,brief,width,depth,wood);
+  if(out.audit.problems.length) throw new DesignCheckError(out.audit.problems);
+  return out;
+}
 export function conceptHouse(c:Concept, brief:StudioBrief, width:number, depth:number, wood:string):StudioPlan {
-  return composeConcept(c,brief,width,depth,wood).plan;
+  return checkedConcept(c,brief,width,depth,wood).plan;
 }

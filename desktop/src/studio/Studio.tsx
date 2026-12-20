@@ -19,9 +19,9 @@ import { plotDesign } from './plotBrief';
 import { customHouse } from './custom';
 import { areaCenter, areaSize, dimensions, HouseSize, selectPlot, suggestedSize, sizeText, type StudioPlot, type StudioSize } from '../houseSize';
 import { blueprintName, exportSchematic, schematicBytes } from './schematic';
-import { archetypeNames, archetypes, describe, designConcept, massingNames, massings, profiles, roofForms, roofNames,
-  type Concept } from './concept';
-import { conceptHouse, designName } from './designer';
+import { archetypeNames, archetypes, describe, designConcept, floorNames, floorPatterns, massingNames, massings, paletteNames, palettes,
+  profiles, roofForms, roofNames, type Concept } from './concept';
+import { conceptHouse, DesignCheckError, designName, interiorChoice } from './designer';
 import { designRequest, studioReceipt } from './architect';
 import { timber } from './survival';
 import './studio.css';
@@ -119,14 +119,17 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
   const [ground,showGround]=useState(true);
   // Plot concepts go to the general schematic builder through Projects. The survival frame is the tested shelter path.
   const concept=span&&!edition.frame?edition.concept:undefined;
-  const plain=useMemo(()=>{
-    if (mountain) return chalet(current,exampleSlope);
+  const {plan:plain,refused}=useMemo(():{plan:StudioPlan;refused?:string}=>{
+    if (mountain) return {plan:chalet(current,exampleSlope)};
+    let refused:string|undefined;
     if (span&&concept) {
       const {width,depth}=dimensions(span);
-      try { return conceptHouse(concept,current,width,depth,edition.wood??timber(current)); }
-      catch { /* Show the survival frame instead of an empty stage. */ }
+      // A concept that fails its bed, door or path checks never reaches the preview or an export.
+      try { return {plan:conceptHouse(concept,current,width,depth,edition.wood??timber(current))}; }
+      catch (e) { refused=e instanceof DesignCheckError?e.message:'This concept could not be composed for the plot.'; }
     }
-    return typeof span==='object'?customHouse(current,span.width,span.depth,edition.wood):generate(current,span,edition.wood);
+    const frame=typeof span==='object'?customHouse(current,span.width,span.depth,edition.wood):generate(current,span,edition.wood);
+    return refused?{plan:frame,refused}:{plan:frame};
   },[current,mountain,exampleSlope,span,edition.wood,concept]);
   const [surveying,survey]=useState(false);
   const [site,setSite]=useState<{scope:string; grade:Grade}>();
@@ -338,7 +341,8 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
             <i>·</i>{plan.blocks.length.toLocaleString()} blocks</small>
             {mountain&&!grade&&<small>Example hillside · {exampleSlope.high-exampleSlope.low} blocks of rise</small>}
             {grade&&<small>Study origin {grade.x}, {grade.low+1}, {grade.z-(plan.depth-plain.depth)}
-              <i>·</i>{grade.observed}/{grade.surface.length} columns observed</small>}</div>
+              <i>·</i>{grade.observed}/{grade.surface.length} columns observed</small>}
+            {refused&&<small className="studio-feedback" role="alert">{refused} Showing the survival frame instead.</small>}</div>
           <div className="actions">
             {mountain&&<button aria-pressed={ground} onClick={()=>showGround(!ground)}>{ground?'Hide terrain':'Show terrain'}</button>}
             <button className="icon" aria-label="Undo design" title="Undo" disabled={busy || !book.index} onClick={()=>move(book.index-1)}><Undo2/></button>
@@ -439,6 +443,13 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
                   {roofForms.map(a=><option key={a} value={a}>{roofNames[a]}</option>)}</select></label>
                 <label>Storeys<select value={concept.storeys} onChange={e=>setConcept({storeys:Number(e.currentTarget.value)})}>
                   {[1,2,3,4].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+                {/* The interior palette, floor pattern and rooms are chosen together. */}
+                <label>Interior<select value={interiorChoice(concept,current.theme).palette} onChange={e=>setConcept({...interiorChoice(concept,current.theme),
+                  palette:palettes.find(a=>a===e.currentTarget.value)??interiorChoice(concept,current.theme).palette})}>
+                  {palettes.map(a=><option key={a} value={a}>{paletteNames[a]}</option>)}</select></label>
+                <label>Floors<select value={interiorChoice(concept,current.theme).floor} onChange={e=>setConcept({...interiorChoice(concept,current.theme),
+                  floor:floorPatterns.find(a=>a===e.currentTarget.value)??interiorChoice(concept,current.theme).floor})}>
+                  {floorPatterns.map(a=><option key={a} value={a}>{floorNames[a]}</option>)}</select></label>
               </div>
               <small>Build in survival sends this design to Projects for a feasibility check first. The survival frame below is the tested shelter path.</small>
             </>}

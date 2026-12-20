@@ -9,6 +9,7 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
@@ -52,6 +53,10 @@ final class Walk implements Skill {
     private boolean flightTried;
     private Swim swim;
     private int swims, swimCheck = -100;
+    private int relayed;
+
+    /** Legs entered without a settled stop because they were planned on the way. */
+    int relayed() { return relayed; }
 
     /** Keep a failed hillside approach in memory across the short sideways walk.
      * Reset the exclusions with the work order, never mark permanent obstacles. */
@@ -188,6 +193,7 @@ final class Walk implements Skill {
                 journey.target = null;
                 journey.search = null;
                 journey.path.clear();
+                journey.forgetAhead();
             }
             return Outcome.RUNNING;
         }
@@ -283,6 +289,9 @@ final class Walk implements Skill {
                 e -> e.isPushable() && e.isAlive() && !e.isInvisibleTo(player) && player.hasLineOfSight(e)).isEmpty();
     }
 
+    /** Plan the next leg once the last target of this one is within this many blocks. */
+    private static final double LOOK_AHEAD = 5;
+
     private final class Journey {
         private final Deque<Cell> recent = new ArrayDeque<>();
         private final Set<Cell> failed = new HashSet<>();
@@ -301,6 +310,19 @@ final class Walk implements Skill {
         // Cells walked since the last real gain, and the patches that already led nowhere.
         private final Set<Cell> since = new HashSet<>();
         private final List<Set<Cell>> pockets = new ArrayList<>();
+        // The next leg, planned from the end of this one over terrain seen while walking there (ADR 0029).
+        private Waypoints ahead;
+        private Step aheadFrom;
+        // A finished next leg the relay declined. The settled look takes it instead of searching the same ground again.
+        private Waypoints kept;
+        private Step keptFrom;
+
+        private void forgetAhead() {
+            ahead = null;
+            aheadFrom = null;
+            kept = null;
+            keptFrom = null;
+        }
 
         private boolean near(EntityPlayerMPFake player) {
             return Math.abs(goal.y - player.getY()) <= NavigationRoute.verticalTolerance(radius)
@@ -343,15 +365,23 @@ final class Walk implements Skill {
                     target = null;
                     search = null;
                     path.clear();
+                    forgetAhead();
                 }
             }
             if (target == null) {
                 if (!recovery && travel && search == null && failed.isEmpty() && banks.isEmpty() && stale < 2) {
                     var delta = goal.subtract(player.position());
                     var lookahead = player.position().add(delta.horizontal().normalize().scale(1.6));
-                    var ahead = new Cell((int) Math.floor(lookahead.x), (int) Math.floor(lookahead.z));
-                    if (!recent.contains(ahead) && Waypoints.forward(path, new Step(here, player.getY()), delta.x, delta.z)
+                    var front = new Cell((int) Math.floor(lookahead.x), (int) Math.floor(lookahead.z));
+                    if (!recent.contains(front) && Waypoints.forward(path, new Step(here, player.getY()), delta.x, delta.z)
                             && navigator.openLane(player, delta, radius)) {
+                        path.clear();
+                        forgetAhead();
+                        return Outcome.RUNNING;
+                    }
+                }
+                if (path.isEmpty() && ahead != null) {
+                    if (relay(player, here) && detour(here) && crossWater(player, false)) {
                         path.clear();
                         return Outcome.RUNNING;
                     }
@@ -377,32 +407,32 @@ final class Walk implements Skill {
                         var floor = terrain.at(here);
                         if (!floor.usable()) return fail("no visible safe footing");
                         start = new Step(here, floor.y());
-                        boolean canopy = floorLimit != Integer.MIN_VALUE && goal.y + 1.25 < floor.y()
-                                && (clearing != null || here.distance(goal.x, goal.z) < 12) && terrain.leaves(here);
-                        var boxes = pockets.stream().map(Waypoints.Pocket::of).toList();
-                        var leave = boxes.reversed().stream().filter(box -> box.contains(here)).findFirst().orElse(null);
-                        search = new Waypoints(here, floor, goal.x, goal.y, goal.z, radius, recent, canopy, boxes, leave);
+                        search = kept != null && here.equals(keptFrom.cell()) && Math.abs(keptFrom.y() - floor.y()) <= 0.01
+                                ? kept : legFrom(here, floor, terrain, recent);
+                        kept = null;
+                        keptFrom = null;
                     }
                     if (!plan(search, terrain)) return Outcome.RUNNING;
                     path = search.path();
                     search = null;
+                    forgetAhead();
                     double distance = goal.distanceTo(player.position());
-                    if (distance < bestDistance - 0.5) {
+                    if (distance < bestDistance - LegRelay.GAIN) {
                         bestDistance = distance;
                         stale = 0;
                         since.clear();
                         since.add(here);
                     } else if (++stale > 16) return obstruction("no progress toward destination");
-                    else if (stale >= 3 && pocketable()) {
+                    else if (stale >= LegRelay.POCKET && pocketable()) {
                         // Three looks without a gain: the walked patch is a pocket. Plan wider from it,
                         // and stop choosing ends inside it. Only cells this walker stood on mark it.
                         // Separate stalls keep separate pockets, so two far-apart traps never span the land between.
-                        if (stale == 3) {
+                        if (stale == LegRelay.POCKET) {
                             pockets.add(new HashSet<>());
                             if (pockets.size() > 4) pockets.removeFirst();
                         }
                         pockets.getLast().addAll(since);
-                        if (stale == 3) {
+                        if (stale == LegRelay.POCKET) {
                             Olympus.LOG.info("event=route_pocket agent={} at={} cells={}", player.getScoreboardName(),
                                     player.blockPosition().toShortString(), pockets.getLast().size());
                             path.clear();
@@ -411,7 +441,7 @@ final class Walk implements Skill {
                     }
                     // A broad crown may hide every route down. After a stalled search, try an
                     // adjacent natural leaf. Re-observe after each bounded cut.
-                    if (clearing != null && goal.y + 1.25 < player.getY() && (path.isEmpty() || stale >= 2)
+                    if (clearing != null && goal.y + 1.25 < player.getY() && (path.isEmpty() || stale >= LegRelay.CROWN)
                             && path.stream().noneMatch(step -> step.y() < player.getY())
                             && clearing.begin(player, terrain, goal.subtract(player.position()))) {
                         path.clear();
@@ -439,7 +469,7 @@ final class Walk implements Skill {
                     }
                     if (path.isEmpty() && crossWater(player, true)) return Outcome.RUNNING;
                     // Stalled looks mean the land route is not getting closer: a crossing then needs no saving to win.
-                    if (!path.isEmpty() && (stale >= 3 || detour(here)) && crossWater(player, stale >= 3)) {
+                    if (!path.isEmpty() && (stale >= LegRelay.POCKET || detour(here)) && crossWater(player, stale >= LegRelay.POCKET)) {
                         path.clear();
                         return Outcome.RUNNING;
                     }
@@ -468,11 +498,14 @@ final class Walk implements Skill {
                 legTicks = 0;
             }
             var point = new Vec3(target.cell().x() + 0.5, target.y(), target.cell().z() + 0.5);
-            // A queued step lets the walker run through this target.
-            navigator.onward(!recovery && !path.isEmpty());
+            lookAhead(player, point);
+            // A queued step, or a following leg already planned that would be taken without a stop, lets the walker
+            // run through this target.
+            navigator.onward(!recovery && (!path.isEmpty() || relayReady(point)));
             var result = recovery ? navigator.recover(player, point, 0.28) : navigator.leg(player, point, travel);
             navigator.onward(false);
             if (result == Navigator.Result.ARRIVED) {
+                if (path.isEmpty() && !target.equals(aheadFrom)) forgetAhead();
                 target = null;
                 retries = 0;
                 failed.clear();
@@ -487,6 +520,78 @@ final class Walk implements Skill {
             }
             if (result == Navigator.Result.WALKING && ++legTicks <= 125) return Outcome.RUNNING;
             return retry(player);
+        }
+
+        private Waypoints legFrom(Cell from, Surface floor, NavigationTerrain terrain, Collection<Cell> walked) {
+            boolean canopy = floorLimit != Integer.MIN_VALUE && goal.y + 1.25 < floor.y()
+                    && (clearing != null || from.distance(goal.x, goal.z) < 12) && terrain.leaves(from);
+            var boxes = pockets.stream().map(Waypoints.Pocket::of).toList();
+            var leave = boxes.reversed().stream().filter(box -> box.contains(from)).findFirst().orElse(null);
+            return new Waypoints(from, floor, goal.x, goal.y, goal.z, radius, walked, canopy, boxes, leave);
+        }
+
+        /**
+         * Walking the last target of a leg, plan the next leg from that target with this tick's search budget,
+         * so a settled stop is not needed to look again. Only terrain seen from the walking body is used, the
+         * same exclusions apply, and nothing runs while the navigator's own search holds this tick's budget.
+         */
+        private void lookAhead(EntityPlayerMPFake player, Vec3 point) {
+            if (!path.isEmpty() || recovery || mineStairs || mineApproach || !travel || navigator.searching()
+                    || clearing != null && clearing.active()) return;
+            if (ahead != null && !target.equals(aheadFrom)) forgetAhead();
+            if (ahead != null && ahead.done()) return;
+            if (ahead == null && (point.subtract(player.position()).horizontalDistance() > LOOK_AHEAD || !player.onGround())) return;
+            var terrain = view(player);
+            if (ahead == null) {
+                var floor = terrain.at(target.cell());
+                if (!floor.level(target.y())) return;
+                // The rest of this leg counts as walked, as it will be by the time the next leg starts.
+                var walked = new ArrayList<Cell>(recent);
+                walked.addAll(Sweep.cells(player.getX(), player.getZ(), point.x - player.getX(), point.z - player.getZ(), 0));
+                ahead = legFrom(target.cell(), floor, terrain, walked);
+                aheadFrom = target;
+            }
+            plan(ahead, terrain);
+        }
+
+        /** The following leg is ready and arriving would not call for a settled look: no stop is needed there. */
+        private boolean relayReady(Vec3 point) {
+            return ahead != null && ahead.done() && target.equals(aheadFrom) && ahead.hasPath()
+                    && LegRelay.judge(goal.distanceTo(point), bestDistance, stale, clearing != null) != LegRelay.Verdict.LOOK;
+        }
+
+        /**
+         * Arrived at the end of a leg and with no open lane to the goal, walk straight into the leg planned on the
+         * way when it is ready and the body stands on its first tread, keeping the same stall books as a settled
+         * look. A look that would mark a pocket or clear a crown, and every crossing, shelf and backtrack rule,
+         * still runs standing still.
+         */
+        private boolean relay(EntityPlayerMPFake player, Cell here) {
+            var plan = ahead;
+            var from = aheadFrom;
+            forgetAhead();
+            if (plan == null || !plan.done() || !plan.hasPath()) return false;
+            double distance = goal.distanceTo(player.position());
+            if (!player.onGround() || !here.equals(from.cell()) || Math.abs(from.y() - player.getY()) > 0.01) return false;
+            var verdict = crowded(player) ? LegRelay.Verdict.LOOK : LegRelay.judge(distance, bestDistance, stale, clearing != null);
+            switch (verdict) {
+                case LOOK -> {
+                    // Stop and keep every stall rule, but the settled look need not search this ground again.
+                    kept = plan;
+                    keptFrom = from;
+                    return false;
+                }
+                case GAINED -> {
+                    bestDistance = distance;
+                    stale = 0;
+                    since.clear();
+                    since.add(here);
+                }
+                case CONTINUE -> stale++;
+            }
+            path = plan.path();
+            relayed++;
+            return true;
         }
 
         private NavigationTerrain view(EntityPlayerMPFake player) {
@@ -543,6 +648,7 @@ final class Walk implements Skill {
         private Outcome retry(EntityPlayerMPFake player) {
             navigator.stop(player);
             path.clear();
+            forgetAhead();
             failed.add(target.cell());
             target = null;
             return ++retries <= 3 ? Outcome.RUNNING : obstruction("waypoint obstructed");

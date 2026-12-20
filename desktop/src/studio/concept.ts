@@ -10,6 +10,13 @@ export const windowStyles = ['slit','paired','tall','arched'] as const;
 export const ornaments = ['plain','trimmed','ornate'] as const;
 export const features = ['chimney','buttress','battlements','gatehouse','dormers','balcony','porch','bay',
   'arcade','banners','lanterns','ivy'] as const;
+// Interiors: a palette, a floor pattern and up to three room kits. The composer guarantees a bedroom.
+export const palettes = ['rustic','cottage','coastal','modern','royal'] as const;
+export const floorPatterns = ['boards','checker','border','tiles','stripes'] as const;
+export const roomKits = ['lounge','dining','bedroom','kitchen','library','bar','workshop','garden'] as const;
+export type InteriorPalette = typeof palettes[number];
+export type FloorPattern = typeof floorPatterns[number];
+export type RoomKit = typeof roomKits[number];
 export type Archetype = typeof archetypes[number];
 export type Massing = typeof massings[number];
 export type RoofForm = typeof roofForms[number];
@@ -21,7 +28,10 @@ export const Concept = z.strictObject({
   storeys:z.int().min(1).max(4), towers:z.int().min(0).max(6), windows:z.enum(windowStyles),
   ornament:z.enum(ornaments),
   features:z.array(z.enum(features)).max(5).refine(list=>new Set(list).size===list.length),
-});
+  palette:z.enum(palettes).optional(), floor:z.enum(floorPatterns).optional(),
+  rooms:z.array(z.enum(roomKits)).max(3).refine(list=>new Set(list).size===list.length).optional(),
+}).refine(c=>(c.palette===undefined)===(c.floor===undefined)&&(c.palette===undefined)===(c.rooms===undefined),
+  'Palette, floor and rooms come together');
 export type Concept = z.infer<typeof Concept>;
 
 export const archetypeNames:Record<Archetype,string> = {
@@ -35,20 +45,30 @@ export const roofNames:Record<RoofForm,string> = {
   gable:'Gable', hip:'Hip', cross_gable:'Cross gable', gambrel:'Gambrel', mansard:'Mansard', flat:'Flat with parapet',
 };
 export const capNames:Record<Cap,string> = { cone:'Conical', pyramid:'Pyramid', spire:'Spire', battlement:'Battlements' };
+export const paletteNames:Record<InteriorPalette,string> = {
+  rustic:'Rustic timber', cottage:'Cottage pastel', coastal:'Coastal white and blue', modern:'Modern colour', royal:'Royal dark and gold',
+};
+export const floorNames:Record<FloorPattern,string> = { boards:'Inlaid boards', checker:'Checkerboard', border:'Bordered', tiles:'Grid tiles', stripes:'Stripes' };
 
-/** Canonical receipt token. The server writes the same order and separators. */
-export function conceptCode(c:Concept) {
+/** The exterior part of the code. Layout randomness keys on it, so changing only the interior keeps the building. */
+export function shellCode(c:Concept) {
   return [c.archetype,c.massing,c.roof,c.cap,c.storeys,c.towers,c.windows,c.ornament,
     c.features.length?c.features.join('+'):'none'].join('/');
 }
+/** Canonical receipt token. The server writes the same order and separators. */
+export function conceptCode(c:Concept) {
+  return c.palette===undefined?shellCode(c):[shellCode(c),c.palette,c.floor,c.rooms?.length?c.rooms.join('+'):'none'].join('/');
+}
+export const maxConceptCode=160;
 export function parseConceptCode(code:string):Concept|undefined {
-  if(code.length>200||!/^[a-z_0-9/+]+$/.test(code)) return;
+  if(code.length>maxConceptCode||!/^[a-z_0-9/+]+$/.test(code)) return;
   const parts=code.split('/');
-  if(parts.length!==9) return;
-  const [archetype,massing,roof,cap,storeys,towers,windows,ornament,list]=parts;
+  if(parts.length!==9&&parts.length!==12) return;
+  const [archetype,massing,roof,cap,storeys,towers,windows,ornament,list,palette,floor,rooms]=parts;
   if(!/^\d$/.test(storeys!)||!/^\d$/.test(towers!)) return;
   return Concept.safeParse({archetype,massing,roof,cap,storeys:Number(storeys),towers:Number(towers),windows,ornament,
-    features:list==='none'?[]:list!.split('+')}).data;
+    features:list==='none'?[]:list!.split('+'),
+    ...(parts.length===12?{palette,floor,rooms:rooms==='none'?[]:rooms!.split('+')}:{})}).data;
 }
 
 export function describe(c:Concept) {
@@ -56,6 +76,7 @@ export function describe(c:Concept) {
     c.storeys+(c.storeys===1?' storey':' storeys')];
   if(c.towers) parts.push(c.towers+(c.towers===1?' tower':' towers')+' · '+capNames[c.cap].toLowerCase()+' caps');
   if(c.features.length) parts.push(c.features.join(', '));
+  if(c.palette) parts.push(paletteNames[c.palette].toLowerCase()+' interior'+(c.rooms?.length?' with '+c.rooms.join(', '):''));
   return parts.join(' · ');
 }
 
@@ -121,6 +142,23 @@ const cues = {
     arcade:/\b(?:arcades?|colonnades?|cloisters?|columns|pillars)\b/, banners:/\b(?:banners?|flags?|pennants?|heraldry)\b/,
     lanterns:/\b(?:lanterns?|lamps?|lights|lit)\b/, ivy:/\b(?:ivy|vines?|overgrown|mossy|moss)\b/,
   } as Record<Feature,RegExp>,
+  palette:{
+    modern:/\b(?:modern|contemporary|colou?rful|vibrant|bright|minimalist|sleek|neon|pop)\b/,
+    coastal:/\b(?:coastal|beach|seaside|ocean|nautical|harbou?r|lake ?house|marine)\b/,
+    royal:/\b(?:royal|regal|palatial|luxur\w*|opulent|throne|noble|gilded)\b/,
+    cottage:/\b(?:pastel|floral|cottagecore|quaint|whimsical|fairy ?tale)\b/,
+    rustic:/\b(?:rustic|farm\w*|log cabin|cabin|viking|norse|medieval|timber)\b/,
+  } as Record<InteriorPalette,RegExp>,
+  floor:{
+    checker:/\b(?:checker\w*|chequer\w*|chess ?board)\b/, tiles:/\b(?:tiled?|tiles|mosaic)\b/, stripes:/\b(?:stripe[sd]?|striped)\b/,
+    border:/\b(?:bordered|inlaid|inlay|border)\b/, boards:/\b(?:parquet|floorboards?|planked)\b/,
+  } as Record<FloorPattern,RegExp>,
+  room:{
+    lounge:/\b(?:lounge|living ?room|sitting ?room|den|parlou?r|sofas?|couch)\b/, dining:/\b(?:dining|banquet|feast\w*|dinner)\b/,
+    bedroom:/\b(?:bed ?rooms?|bedchambers?|master suite)\b/, kitchen:/\b(?:kitchens?|cook\w*|bakery)\b/,
+    library:/\b(?:library|study|books?|reading)\b/, bar:/\b(?:bars?|tavern|pub|inn|saloon)\b/,
+    workshop:/\b(?:workshop|forge|smithy|craft\w*|workbench)\b/, garden:/\b(?:indoor garden|conservatory|greenhouse|garden room|planters?|pool)\b/,
+  } as Record<RoomKit,RegExp>,
 };
 const numbers:Record<string,number>={one:1,single:1,two:2,double:2,twin:2,three:3,triple:3,four:4,five:5,six:6};
 
@@ -144,12 +182,24 @@ export function readConcept(brief:string) {
     ?'ornate':/\b(?:plain|simple|humble|minimal|rustic|modest)\b/.test(text)?'plain':undefined;
   const big=/\b(?:giant|huge|massive|enormous|grand|tall|towering|epic|large)\b/.test(text);
   const wanted=(Object.keys(cues.feature) as Feature[]).filter(f=>cues.feature[f].test(text));
+  const rooms=(Object.keys(cues.room) as RoomKit[]).filter(k=>cues.room[k].test(text)).slice(0,3);
   return {archetype,massing,roof,cap,windows,ornament,big,towers,
-    storeys:storey?numbers[storey[1]!]??Number(storey[1]):undefined, features:wanted};
+    storeys:storey?numbers[storey[1]!]??Number(storey[1]):undefined, features:wanted,
+    palette:first(cues.palette,text), floor:first(cues.floor,text), rooms};
 }
 
 type Profile = {massing:readonly Massing[];roof:readonly RoofForm[];cap:readonly Cap[];windows:readonly (typeof windowStyles[number])[];
   storeys:[number,number];towers:[number,number];features:readonly Feature[];always:readonly Feature[]};
+/** Interior palettes and room kits that suit each archetype when the brief names none. */
+export const interiorProfiles:Record<Archetype,{palette:readonly InteriorPalette[];rooms:readonly RoomKit[]}> = {
+  castle:{palette:['royal','royal','rustic','modern'],rooms:['dining','library','bar','workshop','kitchen']},
+  tower_house:{palette:['royal','rustic','modern','coastal'],rooms:['library','lounge','workshop','bar']},
+  cottage:{palette:['cottage','rustic','cottage','coastal','modern'],rooms:['lounge','kitchen','library','garden','dining']},
+  manor:{palette:['royal','modern','coastal','cottage','modern'],rooms:['lounge','dining','library','bar','garden']},
+  longhouse:{palette:['rustic','rustic','royal'],rooms:['dining','kitchen','workshop','bar']},
+  chalet:{palette:['rustic','cottage','modern','coastal'],rooms:['lounge','kitchen','library','bar']},
+  courtyard:{palette:['coastal','modern','royal','cottage'],rooms:['dining','lounge','garden','library','bar']},
+};
 export const profiles:Record<Archetype,Profile> = {
   castle:{massing:['courtyard','courtyard','single','u','cluster'],roof:['flat','hip','gable','cross_gable'],cap:['battlement','cone','cone','pyramid','spire'],
     windows:['slit','arched'],storeys:[2,4],towers:[2,6],features:['buttress','banners','lanterns','ivy','gatehouse'],always:['battlements']},
@@ -198,10 +248,15 @@ export function designConcept(brief:string, width:number, depth:number, seed:num
     extra.length=Math.min(extra.length,r.int(1,3));
     const list=[...new Set<Feature>([...cue.features,...p.always,...extra])].slice(0,5);
     if(cap==='battlement'&&!list.includes('battlements')&&list.length<5) list.push('battlements');
+    // Interior choices draw from their own stream, so they never change the building itself.
+    const ri=random(seed+attempt*7919,'interior'), ip=interiorProfiles[archetype];
+    const rooms=[...cue.rooms];
+    const pool=ip.rooms.filter(k=>!rooms.includes(k));
+    while(rooms.length<Math.min(3,ri.int(2,3))&&pool.length) rooms.push(pool.splice(ri.int(0,pool.length-1),1)[0]!);
     const concept=Concept.parse({
       archetype, massing:cue.massing??r.pick(p.massing), roof, cap, storeys, towers,
       windows:cue.windows??r.pick(p.windows), ornament:cue.ornament??r.pick(['trimmed','ornate','trimmed','plain'] as const),
-      features:list,
+      features:list, palette:cue.palette??ri.pick(ip.palette), floor:cue.floor??ri.pick(floorPatterns), rooms,
     });
     best??=concept;
     if(!previous||conceptCode(concept)!==conceptCode(previous)) return concept;

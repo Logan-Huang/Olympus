@@ -93,6 +93,33 @@ class ProtocolTest {
         assertTrue(Protocol.studioReceipt(longest, true).length() <= 320);
     }
 
+    @Test void studioConceptMayNameAClosedInterior() throws IOException {
+        String shell = "manor/l/hip/pyramid/2/0/tall/trimmed/porch+lanterns";
+        String code = shell + "/modern/checker/lounge+dining+bar";
+        String frame = PROPOSAL.formatted("""
+                {"type":"design","style":"hearth","width":24,"depth":24,"wood":"oak","turns":0,
+                "studio":{"facade":"timber","skyline":"grand","garden":"meadow"},"concept":"%s"}""".formatted(code));
+        assertEquals(code, ((Protocol.Design) ((Protocol.Proposal) Protocol.decode(frame)).action()).concept());
+        assertTrue(Protocol.concept(shell + "/royal/border/none"));
+        assertTrue(Protocol.concept(shell));
+        for (var bad : java.util.List.of(shell + "/modern", shell + "/modern/checker", shell + "/gold/checker/bar",
+                shell + "/modern/marble/bar", shell + "/modern/checker/spa", shell + "/modern/checker/bar+bar",
+                shell + "/modern/checker/bar+lounge+dining+library", shell + "/modern/checker/bar/x", shell + "/modern/checker/chimney"))
+            assertThrows(IOException.class, () -> Protocol.decode(frame.replace(code, bad)), bad);
+        // When the longest finish meets the longest concept, the receipt keeps the building and drops the interior.
+        var shellOnly = "tower_house/courtyard/cross_gable/battlement/4/6/arched/trimmed/battlements+gatehouse+buttress+lanterns+dormers";
+        var longest = new Protocol.Design("hearthwest", 64, 64, "dark_oak", 0, null, null,
+                new Protocol.StudioDecor("timber", "country", "lavender"),
+                new Protocol.Finish("cracked_polished_blackstone_bricks", "polished_blackstone_bricks"),
+                shellOnly + "/coastal/stripes/workshop+library+kitchen");
+        var receipt = Protocol.studioReceipt(longest, true);
+        assertTrue(receipt.length() <= 320, receipt);
+        assertTrue(receipt.endsWith(" · concept " + shellOnly + ". Draft only in Design studio."), receipt);
+        var fits = new Protocol.Design("hearth", 24, 24, "oak", 0, null, null, new Protocol.StudioDecor("timber", "grand", "meadow"),
+                null, code);
+        assertTrue(Protocol.studioReceipt(fits, true).contains(" · concept " + code + ". "));
+    }
+
     @Test
     void checksProofDirectionAndFreshness() throws IOException {
         String frame = """

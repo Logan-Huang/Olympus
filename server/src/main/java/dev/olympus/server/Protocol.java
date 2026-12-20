@@ -62,20 +62,27 @@ final class Protocol {
                     || (!tile.equals("mixed") && !StudioPalette.roof(tile))) throw new IllegalArgumentException("Unknown finish");
         }
     }
-    /** A closed Design studio concept code. The desktop composes its blocks locally; the server never builds it. */
+    /** A closed Design studio concept code. The desktop composes its blocks locally; the server never builds it.
+     * Newer codes add the interior: a palette, a floor pattern and up to three room kits. */
     private static final java.util.regex.Pattern CONCEPT = java.util.regex.Pattern.compile(
             "(castle|tower_house|cottage|manor|longhouse|chalet|courtyard)/(single|l|t|u|courtyard|cluster)/"
                     + "(gable|hip|cross_gable|gambrel|mansard|flat)/(cone|pyramid|spire|battlement)/[1-4]/[0-6]/"
-                    + "(slit|paired|tall|arched)/(plain|trimmed|ornate)/(none|[a-z]+(?:\\+[a-z]+){0,4})");
+                    + "(slit|paired|tall|arched)/(plain|trimmed|ornate)/(none|[a-z]+(?:\\+[a-z]+){0,4})"
+                    + "(?:/(rustic|cottage|coastal|modern|royal)/(boards|checker|border|tiles|stripes)/(none|[a-z]+(?:\\+[a-z]+){0,2}))?");
     private static final Set<String> FEATURES = Set.of("chimney", "buttress", "battlements", "gatehouse", "dormers",
             "balcony", "porch", "bay", "arcade", "banners", "lanterns", "ivy");
+    private static final Set<String> ROOMS = Set.of("lounge", "dining", "bedroom", "kitchen", "library", "bar", "workshop", "garden");
 
     static boolean concept(String code) {
-        if (code == null || code.length() > 160 || !CONCEPT.matcher(code).matches()) return false;
-        var list = code.substring(code.lastIndexOf('/') + 1);
+        if (code == null || code.length() > 160) return false;
+        var match = CONCEPT.matcher(code);
+        return match.matches() && closedList(match.group(7), FEATURES) && (match.group(10) == null || closedList(match.group(10), ROOMS));
+    }
+
+    private static boolean closedList(String list, Set<String> allowed) {
         if (list.equals("none")) return true;
         var parts = list.split("\\+");
-        return java.util.Arrays.stream(parts).allMatch(FEATURES::contains)
+        return java.util.Arrays.stream(parts).allMatch(allowed::contains)
                 && java.util.Arrays.stream(parts).distinct().count() == parts.length;
     }
 
@@ -99,12 +106,16 @@ final class Protocol {
         var decor = design.studio();
         var finish = design.finish();
         if (decor == null || design.concept() != null && !draft) throw new IllegalArgumentException("Not a Studio draft");
-        var text = "Studio · " + design.style() + " · " + design.width() + " × " + design.depth()
+        var head = "Studio · " + design.style() + " · " + design.width() + " × " + design.depth()
                 + " · " + design.wood() + " · " + decor.facade() + " · " + decor.skyline() + " · " + decor.garden()
-                + (finish == null ? "" : " · " + finish.panel() + " · " + finish.tile())
-                + (design.concept() == null ? "" : " · concept " + design.concept())
-                + (draft ? ". Draft only in Design studio." : ". Review the survival preview in Projects.");
-        // The desktop inbox accepts at most 320 characters per reply.
+                + (finish == null ? "" : " · " + finish.panel() + " · " + finish.tile());
+        var tail = draft ? ". Draft only in Design studio." : ". Review the survival preview in Projects.";
+        var concept = design.concept();
+        var text = head + (concept == null ? "" : " · concept " + concept) + tail;
+        // The desktop inbox accepts at most 320 characters per reply. When the longest finish and
+        // concept meet, the interior choices are dropped and the desktop furnishes from its defaults.
+        if (text.length() > 320 && concept != null && concept.split("/").length == 12)
+            text = head + " · concept " + String.join("/", java.util.Arrays.copyOf(concept.split("/"), 9)) + tail;
         if (text.length() > 320) throw new IllegalArgumentException("Receipt too long");
         return text;
     }

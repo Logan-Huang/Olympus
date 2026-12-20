@@ -120,6 +120,9 @@ final class Waypoints {
     /** A finished search keeps its answer. Further calls spend nothing. */
     boolean done() { return done; }
 
+    /** The answer so far leaves the origin. */
+    boolean hasPath() { return best != null && best != start; }
+
     boolean advance(Function<Cell, Surface> sensor, int budget) {
         if (done) return true;
         done = search(sensor, budget);

@@ -18,6 +18,9 @@
 | `:server:smokeEndPortal` (192) | Test code places a vanilla portal room with 3 preset eyes and its spawner. With 5 eyes the job refuses and spends none. Given 5 more, it lights all 9 portal blocks and keeps 1 eye. |
 | `:server:smokeEnterEnd` (193) | The same room, with 9 eyes and 32 cobblestone. Hades lights the portal, pillars to frame height and arrives in the End. |
 
+| `desktop/test/studioInteriors.test.ts` | Composes 336 designs (7 archetypes × 8 sizes × 3 themes × 2 seeds). Requires no check problems; a reachable bed; clear and reachable doors and doorways; room density at least 0.15 (0.35 overall); at least 6 block types per room; every room lit; patterned floors in rooms big enough; a feature in every main room; at least 95% of ground doors lit; and survival blocks only. Optional registry check: after `:server:extractLibraries`, write each design's plan `.json` beside its `.schem` and run `desktop/test/minecraft/VerifyStudio.java` with JDK 25 in that folder. |
+| `:server:smokeNavBench` (92) | 18 legs across flat, stair, crowd, pillar and gap courses. All 18 arrive with no damage. Reports `NAVBENCH_SUMMARY` arrivals, ticks, idle, restarts, sprint ticks and `relays` (legs entered without a settled stop, ADR 0029). Every course is deterministic except crowd4, which has two stable outcomes, so compare totals within the same outcome. `-PnavCourses=` limits the courses. |
+
 `smokeForestry` (phase 62) is flaky on 0434b73 too (2 of 3); rerun a failure before treating it as a regression.
 
 ## December 19 · Combat, movement, behaviour, building and End checks

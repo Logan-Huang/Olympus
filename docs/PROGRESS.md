@@ -27,6 +27,34 @@ Getting to the End. `ender_pearls` (default 12, counted), `eyes_of_ender`, `stro
 - Unit tests: 706, with 1 skipped. Desktop 153 of 153, native 50 passed with 5 ignored.
 - `smokeTest`, `smokeCombat`, seed-1 wilderness and `smokeRequestPickaxe`: passed.
 
+Studio interiors (ADR 0028). The owner saw a Studio cottage with no bed, a blocked door to its second building and bare rooms. The causes were in `designer.ts`:
+
+- There was one fixed bed spot, skipped without notice when a tower took it.
+- Outbuildings were never furnished.
+- Each outbuilding sat 2 blocks behind the house with its door facing the back wall, in a gap that filled with sills, plinth stairs and flowers.
+
+Concept designs now furnish every room from closed kits (`interiors.ts`): five palettes, including a modern palette with an accent colour per room; five floor patterns with contrasting edges; and kits for lounge, dining room, bedroom, kitchen, library, bar, workshop and garden. The kits include stair-and-trapdoor sofas, long tables with place settings, a bar with stools, book walls, planters, a sunken pool, double beds and hanging lanterns. Every piece keeps its room walkable. `audit.ts` checks every design for a reachable bed, clear doors and doorways, and a walk from the street to every door before preview or export. A failing design shows its reason in an alert and the survival frame instead.
+
+The model only names a palette, a floor and up to three rooms, all from closed lists, and the desktop composes every block. Results over 672 surveyed designs:
+
+| Measure | Before | After |
+|---|---|---|
+| Designs with no reachable bed | 27.1% | 0 |
+| Designs with a blocked door | 7.7% | 0 |
+| Doors you can't walk to from the street | 6.4% | 0 |
+| Furnished cells per 100 floor cells | 8.4 | 64.9 |
+| Distinct interior block types per design | 8.6 | 28.0 |
+| Lit ground doors | 26% | 98.8% |
+
+The Minecraft 26.4 block registry check passed 216 exports with no unsupported blocks. The old code had 178: lanterns under slabs, covered dirt paths and loose ladders. No agent has built a new concept design in game yet, and the reference look has only been judged from flat renders.
+
+Movement from minecraft-pathfinding (ADR 0029). We studied the MIT `@nxg-org/mineflayer-pathfinder` and ported two ideas, not code:
+
+- A long walk plans its next leg while walking the end of the current one (`LegRelay`). It uses the same search, exclusions and budget over terrain seen from the walking body, and walks straight into the new leg from its first tread.
+- On long, open, level lanes it has seen, a well-fed sprinter sprint-jumps when `Stride`'s vanilla-physics arc plus braking room fits. That is about 7 m/s against 5.7 m/s sprinting.
+
+In its worktree, `:server:smokeNavBench` (three runs each, same crowd outcome) went from 3,907 to 3,656 ticks, 546 to 426 stationary ticks and 135 to 120 restarts, with 18 of 18 arrivals and no damage. Individual courses: long110 539 → 444, open40 148 → 125, wall 362 → 317, pocket 426 → 379. Descent (225 → 233) and pillars (189 → 195) are slightly slower. The wood benchmark was unchanged, at 5.33 → 5.31 logs per agent-minute. We rejected hidden terrain reads, digging or placing as path moves, parkour and wall-clock search budgets.
+
 Integration. On the merged tree: `gradlew.bat build` passed 686 unit tests (one long-standing skip); desktop `npm test` 153 of 153; controller 90 of 90; `cargo test --locked` 50 passed and 5 ignored; the Studio check passed. A full smoke pass ran on the snapshot before the leaf change. Of 50 tasks, 49 passed, including `smokeWilderness -PwildernessSeed=1 -PfastProbe=true` 3 of 3, every house, request, Nether, End, schematic, farm, flight, combat and navigation suite, and `smokeLavaFace`. The failure was the flaky `smokeForestry`. After the leaf change, the tree and core suites ran again and all 13 passed: `smokeForestry` 2 of 2, `smokeWoodPool`, `smokeTest`, `smokeBase`, seed-1 wilderness 2 of 2, `smokeSalvage`, `smokeRequestPlanks`, `smokeRequestPickaxe`, `smokeNavBench` (18 of 18), `smokeSchematicGather` and `smokeRealStart`. That one 15-player real-start run reached 8 of 15 wooden picks, 5 stone and 1 iron pick, with no deaths.
 
 ## December 19 · Combat, movement, everyday behaviour and new survival jobs

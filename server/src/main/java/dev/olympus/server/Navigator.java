@@ -82,6 +82,9 @@ final class Navigator {
      * target when the straight run beyond it is clear, and keep the inputs on arrival. */
     void onward(boolean continuing) { onward = continuing; }
 
+    /** A local search holds this tick's planning budget. */
+    boolean searching() { return search != null; }
+
     Result tick(EntityPlayerMPFake player, Vec3 goal, double radius) {
         return tick(player, goal, radius, false, radius >= 0.5);
     }
@@ -139,6 +142,19 @@ final class Navigator {
     // player brake at each short A* frontier. Revalidate the whole stopping
     // distance every tick. No movement is issued on a blocked or unknown sweep.
     boolean openLane(EntityPlayerMPFake player, Vec3 delta, double radius) {
+        if (hop > 0 && !player.onGround()) {
+            // Airborne in a sprint jump whose whole arc and braking room were checked at takeoff. Hold the stride.
+            if (--hop == 0 || mineStairs || player.isInLiquid() || player.isUsingItem()
+                    || !Double.isFinite(delta.lengthSqr())) {
+                hop = 0;
+                return false;
+            }
+            prepare(player);
+            walk(player, delta, true);
+            sprint = player.isSprinting();
+            return true;
+        }
+        hop = 0;
         if (mineStairs || !player.onGround() || player.horizontalCollision || player.isUsingItem()
                 || delta.horizontalDistance() - radius < BRAKING_ROOM || Math.abs(delta.y) > 5
                 || !Double.isFinite(delta.lengthSqr())) return false;
@@ -153,7 +169,46 @@ final class Navigator {
         prepare(player);
         walk(player, delta, true);
         sprint = canSprint(player, delta, false);
+        if (sprint && player.isSprinting() && --hopWait <= 0) {
+            if (hopClear(player, terrain, delta, radius)) {
+                Survival.inputs(player).start(ActionType.JUMP, Action.once());
+                hop = Stride.AIRTIME + 2;
+                hopWait = 0;
+            } else hopWait = HOP_RECHECK; // The sweep is the costliest check here. Do not repeat it every tick.
+        }
         if (sprint != player.isSprinting()) Survival.inputs(player).setSprinting(sprint);
+        return true;
+    }
+
+    /** Sprint jumps need this much food in reserve. Each costs a twentieth of a food point. */
+    static final int HOP_FOOD = 14;
+    private static final int HOP_RECHECK = 4;
+    private int hop, hopWait;
+
+    /**
+     * A sprint jump on a long, level lane is a quarter faster than a sprint once chained. Jump only from a steady
+     * sprint, uncrowded and well fed, when every cell the body crosses from takeoff to the end of the braking room
+     * after touchdown is seen, level, free of hazards and has headroom for the arc. Nothing in the air is replanned.
+     */
+    private boolean hopClear(EntityPlayerMPFake player, NavigationTerrain terrain, Vec3 delta, double radius) {
+        if (urgent || player.getFoodData().getFoodLevel() < HOP_FOOD || player.getHealth() < 12
+                || player.isInLiquid() || Walk.crowded(player)) return false;
+        var heading = delta.horizontal().normalize();
+        float course = (float) Math.toDegrees(Math.atan2(-heading.x, heading.z));
+        if (Math.abs(Heading.difference(course, player.getYRot())) > 4) return false;
+        var motion = player.getDeltaMovement();
+        double carried = motion.x * heading.x + motion.z * heading.z;
+        if (!(carried >= 0.12)) return false; // Also refuses an unknown velocity.
+        var arc = Stride.sprintJump(carried);
+        double room = arc.length() + BRAKING_ROOM;
+        if (delta.horizontalDistance() - radius < room) return false;
+        var reach = heading.scale(room);
+        var box = player.getBoundingBox();
+        if (!player.level().getWorldBorder().isWithinBounds(box.expandTowards(reach.x, 2, reach.z))) return false;
+        for (var cell : Sweep.cells(player.getX(), player.getZ(), reach.x, reach.z, (box.maxX - box.minX) / 2 + 0.15)) {
+            var surface = terrain.at(cell);
+            if (!sameTread(surface, player) || !surface.jumpClear() || terrain.leaves(cell)) return false;
+        }
         return true;
     }
 
@@ -485,5 +540,6 @@ final class Navigator {
         reset();
         sprint = false;
         onward = false;
+        hop = hopWait = 0;
     }
 }
