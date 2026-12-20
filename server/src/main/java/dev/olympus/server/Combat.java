@@ -434,6 +434,8 @@ final class Combat {
             boolean hitMe = p.getLastHurtByMob() == mob && p.getLastHurtByMobTimestamp() != baseline
                     && p.tickCount - p.getLastHurtByMobTimestamp() <= RETALIATE;
             boolean ally = attackers.contains(mob.getId());
+            // An enderman hunt fights endermen itself from a roofed stance. Combat's guard looks at eyes.
+            if (EnderHunt.owns(p, mob)) continue;
             boolean creepy = mob instanceof Enderman enderman && enderman.isCreepy() && distance <= 6;
             // Neutral mobs, and spiders in daylight, are left alone unless they attack. No ray is spent on them.
             boolean calm = kind.kind() == Kind.NEUTRAL || kind.shy() && !mob.isAggressive();

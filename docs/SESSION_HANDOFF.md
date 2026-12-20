@@ -9,6 +9,7 @@ What changed and where:
 - Owner house orders (ADR 0026): Projects' Replace button, `olympus project replace`, `AgentManager.houseNear` for plain house phrases and `finishHome` resumes. Per-step setbacks are in `BaseProject`, and the occupied-stance lane shift is in `BuildRow`. “Build a starter base” still uses the three-agent shelter (`ChatIntent.shelter`).
 - The Nether: `NetherPortal`, `BlazeRods`, `NetherFight`, `NetherWalk` and `NetherSafety`. `Navigator.lavaMargin()` and `hardy()` are opt-in and used only by those jobs.
 - Woodcutting: `Sight.throughLeaves` and `Sight.spots` are for spotting logs only; `Sight.aim` still requires a clear crosshair. `Gather.leafInFront`, `Gather.columnFloor` and the existing trunk lift reach the top logs. `LeafShake`, crew-wide `Salvage` backoff and `HopGuard` (shared `Navigator` change: four takeoffs from one spot within 200 ticks give `STUCK`).
+- The End: `EnderHunt`, `EnderEyes`, `EyeBearing`, `StrongholdSearch`, `StrongholdDescent`, `DescentPlan`, `HillClimb`, `StrongholdView`, `StrongholdExplore`, `FramePlan`, `PortalLight`, `Nudge` and `Pillar`. `Combat`, `MeleeDefense` and `Reflexes` leave an enderman to an active hunt (`EnderHunt.owns`). Blaze rods, pearls and eyes share one count path, from chat through `AgentManager` to `WorkBoard.make`, and `/olympus work <agent> <job> [count]` accepts 1–64. `Tasks` treats `PortalLight`'s End arrival as expected, and `Excavate` has a BREACH kind for stair rock and masonry.
 - JVM: `run.gradle` excludes `PickupRoute.approach` from C2 on every server launch, `runServer` included, after three EXCEPTION_ACCESS_VIOLATION crashes on Temurin 25.0.5.1+2. Use `-Pc2Workaround=false` to test a newer JDK.
 
 Open questions and next priorities:
@@ -18,7 +19,9 @@ Open questions and next priorities:
 4. Nether jobs are untested in a generated Nether. Shield wear caps large rod counts.
 5. Wood: large branching oaks on hilltops still leave branch logs, and sapling pickups cause most remaining jumps in place. Wood per minute fell from the tree worktree's 5.51 to 4.74 because the tops are finished now. Only 4–10 of 15 agents make a wooden pick within 12,000 ticks.
 6. `smokeForestry` (phase 62) is flaky on 0434b73 as well (2 of 3). Its failures vary: bench packing races a second crafter, and spruce drops roll down a bank.
-7. Ender pearls, eyes of ender and the stronghold portal (phases 190–194) are still in progress in their own worktree. Dragon (200–204) and enchanting (210–214) are paused, and the enchanting work is unreviewed.
+7. `smokeStronghold` passed 0 of 2 on the merged tree (3 of 3 in its worktree), and `smokeBlazeRods` 1 of 3 (5 of 5 before). Rerun both with no other smoke servers running before changing code. If they still fail, check chunk-load timing in the walk legs and the shield-wear retreat timing near the portal.
+8. The stronghold stair floods where an aquifer lies above the stronghold (seed 20261217, Y 34–35). Recover by abandoning that column or swimming to a seen ledge, so that phase 191 reaches masonry. Then measure the walk to the portal room in a generated stronghold. `smokeCombat` failed once in the stronghold worktree, when the creeper was left alive 32 blocks away, and passed on rerun.
+9. Dragon (200–204) and enchanting (210–214) are paused, and the enchanting work is unreviewed. Studio interiors (beds, open doors, furnishing kits) and movement ideas from the Minecraft-Pathfinding project are in progress in their own worktrees.
 
 ## December 19 · Parallel feature round: integration notes and next priorities
 

@@ -520,6 +520,11 @@ impl Action {
                         | "beacon"
                         | "nether_portal"
                         | "blaze_rods"
+                        | "ender_pearls"
+                        | "eyes_of_ender"
+                        | "stronghold"
+                        | "end_portal"
+                        | "enter_end"
                 ) =>
             {
                 format!("work {} {job}", alias(&agent)?)
@@ -943,6 +948,11 @@ mod tests {
             let nether: Action = from_value(json!({"type":"work","agent":"Hades","job":job})).unwrap();
             assert_eq!(nether.line().unwrap(), format!("olympus work Hades {job}\n"));
         }
+        for job in ["ender_pearls", "eyes_of_ender", "stronghold", "end_portal", "enter_end"] {
+            let end: Action = from_value(json!({"type":"work","agent":"Hades","job":job})).unwrap();
+            assert_eq!(end.line().unwrap(), format!("olympus work Hades {job}\n"));
+        }
+        assert!(Action::Work { agent: "Hades".into(), job: "end_portal stop".into() }.line().is_err());
         for invalid in [
             json!({"type":"stopAll","command":"op"}),
             json!({"type":"run","text":"help"}),

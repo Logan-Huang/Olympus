@@ -340,6 +340,8 @@ final class Reflexes {
                         || !player.hasLineOfSight(mob) || barter && PiglinBarter.safePartner(player, mob)) continue;
                 // A calm enderman is neutral. The angry, open-mouth pose is visible to other players.
                 if (mob instanceof Enderman enderman && !enderman.isCreepy()) continue;
+                // An angry enderman under an enderman hunt is the hunt's quarry, not a reason to flee.
+                if (EnderHunt.owns(player, mob)) continue;
                 if (MeleeDefense.spider(mob) && !MeleeDefense.threateningSpider(player, mob)) continue;
                 witnessed++;
                 if (!RangedCover.threat(mob) && distance <= nearestGround) {

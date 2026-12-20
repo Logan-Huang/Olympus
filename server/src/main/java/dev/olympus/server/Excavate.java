@@ -22,7 +22,7 @@ final class Excavate implements Skill {
     private final BlockPos pos;
     private final BlockState seen;
     private final Vec3 point;
-    private enum Kind { ORDINARY, DEBRIS, TUNNEL, COLLECTOR, RECLAIM, ESCAPE, PANEL, HAUL, RUNG, BOARD, SPRIG, REED, UNBURY, KILN, GENERATOR }
+    private enum Kind { ORDINARY, DEBRIS, TUNNEL, COLLECTOR, RECLAIM, ESCAPE, PANEL, HAUL, RUNG, BOARD, SPRIG, REED, UNBURY, KILN, GENERATOR, BREACH }
     private FieldKilns.Receipt kiln;
 
     static Excavate packKiln(Claims claims, FieldKilns.Receipt receipt, BlockState state) {
@@ -105,6 +105,27 @@ final class Excavate implements Skill {
     static boolean stairRock(BlockState state) {
         return state.is(Blocks.STONE) || state.is(Blocks.ANDESITE) || state.is(Blocks.DIORITE)
                 || state.is(Blocks.GRANITE) || state.is(Blocks.TUFF) || state.is(Blocks.DEEPSLATE);
+    }
+
+    /** A stronghold search may cut the natural rock of its stair and, once found, the stronghold's own masonry. */
+    static Excavate breach(Claims claims, BlockPos pos, BlockState state, Vec3 point) {
+        if (!breachable(state)) throw new IllegalArgumentException("Expected rock or stronghold masonry");
+        return new Excavate(claims, pos, state, point, Kind.BREACH, null);
+    }
+
+    static boolean masonry(BlockState state) {
+        return state.is(Blocks.STONE_BRICKS) || state.is(Blocks.MOSSY_STONE_BRICKS) || state.is(Blocks.CRACKED_STONE_BRICKS)
+                || state.is(Blocks.CHISELED_STONE_BRICKS) || state.is(Blocks.INFESTED_STONE_BRICKS)
+                || state.is(Blocks.INFESTED_MOSSY_STONE_BRICKS) || state.is(Blocks.INFESTED_CRACKED_STONE_BRICKS)
+                || state.is(Blocks.INFESTED_CHISELED_STONE_BRICKS) || state.is(Blocks.STONE_BRICK_STAIRS)
+                || state.is(Blocks.STONE_BRICK_SLAB) || state.is(Blocks.SMOOTH_STONE_SLAB) || state.is(Blocks.IRON_BARS);
+    }
+
+    static boolean breachable(BlockState state) {
+        return allowed(state) || masonry(state) || state.is(Blocks.SPAWNER) || state.is(Blocks.CALCITE)
+                || state.is(Blocks.DRIPSTONE_BLOCK) || state.is(Blocks.SMOOTH_BASALT) || state.is(Blocks.COBBLESTONE)
+                || state.is(Blocks.MOSSY_COBBLESTONE) || state.is(Blocks.COBBLED_DEEPSLATE)
+                || state.is(Blocks.INFESTED_STONE) || state.is(Blocks.INFESTED_DEEPSLATE) || state.is(Blocks.INFESTED_COBBLESTONE);
     }
 
     static Excavate debris(Claims claims, BlockPos pos, BlockState state) {
@@ -297,7 +318,7 @@ final class Excavate implements Skill {
             case UNBURY -> player.level() == player.level().getServer().overworld()
                     && player.blockPosition().equals(pos) && loose(seen) && !claims.inYard(pos)
                     && player.getBoundingBox().intersects(new AABB(pos));
-            case ORDINARY, RECLAIM, GENERATOR -> player.level() == player.level().getServer().overworld();
+            case ORDINARY, RECLAIM, GENERATOR, BREACH -> player.level() == player.level().getServer().overworld();
             case KILN -> player.level() == player.level().getServer().overworld() && !claims.inYard(pos)
                     && MenuActions.hasRoom(player, new ItemStack(Items.FURNACE));
             case PANEL -> player.level() == player.level().getServer().overworld() && claims.inYard(pos)

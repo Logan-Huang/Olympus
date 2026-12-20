@@ -18,6 +18,11 @@ An authorized player can ask for one local job at a time in Minecraft chat. An o
 | Go through an End gateway | `end_gateway` | Start in the End after the dragon fight, with at least one ender pearl and some plain blocks. The worker finds a visible gateway, builds up to a stance three blocks out, level with the opening, and throws a pearl into it. It remembers the gateway and where it landed. |
 | Raid an End city for an elytra | `end_city`, or "get an elytra" | Start on an outer island with a pickaxe, a weapon, a shield in the offhand, armor and food. No live dragon may be within 160 blocks. See [The End](#the-end-gateways-ships-and-elytra). |
 | Leave the End | `end_exit` | Start on the main island within sight of the exit-portal fountain. The worker walks to a rim cell, steps in, sits through the credits and respawns in the Overworld. |
+| Get 12 ender pearls, hunt endermen | `ender_pearls`, optionally with a count (`/olympus work Hades ender_pearls 4`) | Combat must be on. Bring a sword or axe, at least 14 health, food and 11 cobblestone or dirt. On open, level ground the worker roofs a 3 × 3 stance two blocks above its feet, which an enderman cannot get under. It waits for dark, meets a distant enderman's eyes until it is angry, looks away and strikes its body from cover. It collects only pearls that its own kills drop. It gives up after a few nights. Default 12. See [Getting to the End](#getting-to-the-end). |
+| Craft eyes of ender | `eyes_of_ender`, optionally with a count | Carry the pearls and the blaze rods or powder. The worker grinds only the rods it needs and crafts in the 2 × 2 grid. A shortfall is named before anything is spent. Default 12. |
+| Find the stronghold, find the End portal | `stronghold` | Start on the Overworld surface with eyes of ender, a pickaxe, blocks to seal fluids, food and armor. See [Getting to the End](#getting-to-the-end). |
+| Light the End portal | `end_portal` | Stand in the stronghold, ideally after `stronghold`. Carry enough eyes for the empty frames. The worker counts the frames that already hold eyes and refuses, without spending any, when its eyes are too few. |
+| Go to the End | `enter_end` | As `end_portal`, plus three cobblestone, cobbled deepslate or dirt to climb to frame height from the room floor. The worker then walks over a frame into the lit portal. Arrival is the end of the job. The dragon is alive and is not fought. |
 
 A workshop needs a visible table for the larger recipes. Put the furnace within three blocks, idle, empty and cool. A worker can place a carried furnace or craft one from cobblestone if a table is available. Only ordinary ingredients are spent. Renamed items are excluded.
 
@@ -115,16 +120,23 @@ The jobs are separate requests: `end_gateway` out, `end_city`, `end_gateway` bac
 
 ### Getting to the End
 
-What the crew can already do:
+What the crew can do:
 
-- Craft eyes of ender: blaze rods give blaze powder, and powder with a pearl gives an eye. Both recipes fit the 2×2 grid.
+- **Hunt endermen** (`ender_pearls`). The stance roof is a post on the east side and nine blocks at head height plus one. The worker places each block from the cell below it, against a face it can see. It uses a seen natural ceiling instead when all nine cells above are solid. While the hunt runs, generic combat, melee defense and danger retreat leave endermen to the hunt, because their guard looks at a target's eyes. The hunt provokes only from 7 blocks or more and averts its eyes when one comes closer. Vanilla teleports a stared-at enderman within four blocks. Beside the roof an enderman's head is above the roof's underside, so the worker watches and strikes the middle or lower body it can see, never the head.
+- **Craft eyes of ender** (`eyes_of_ender`). Blaze rods give blaze powder, and powder with a pearl gives an eye. Both recipes fit the 2×2 grid.
+- **Find the stronghold** (`stronghold`). The worker throws an eye with the ordinary use-item action and follows the visible eye entity. It reads the bearing from the eye's horizontal run and whether the eye rose or sank. It picks up an eye that drops, including one that fell out of sight and comes into view later on the way; about one in five shatters, as in vanilla. Throwing starts a use with no end in vanilla, so the worker lets go of the use key after each throw. It walks along the bearing in walks of up to 48 blocks and throws again after 180 blocks, or 8 blocks short of an estimate. Two readable throws more than 64 blocks apart are intersected to estimate the distance. Progress counts only distance gained along the bearing. After a few walks without gain it cuts a straight stair up a bank in its way, up to 24 blocks high, and after nine it throws again from where it stands; two fruitless rethrows end the search. An eye that flew out of sight is followed ten blocks the way it went before the next throw. When an eye sinks within about 12 blocks, or sinks into the ground out of sight, the worker walks there and cuts a spiral stair down. Each tread has a seen floor and a headroom of three, drops are at most three blocks onto seen ground, fluids beside an opened cell are sealed with a carried block, and the stair turns away from any fluid. It cuts from the middle of each tread. Where the tread hides the bottom of an opening it sneaks to the edge and looks straight down. When every side opens onto water or too deep a drop it walks down into a cave toward the lowest floor it sees, or steps back up three treads and drifts ten blocks sideways through rock before digging down again. It stops at the first seen stronghold masonry: stone bricks, their mossy, cracked and infested forms, iron bars, a portal frame or a spawner. It cuts through into the corridor below. Inside, it explores by sight. It walks to the nearest seen floor it has not yet walked near, opens closed wooden doors and presses the buttons of iron doors, until it sees the portal frames. The route is kept as a trail. The server's own structure lookup is never used. Only what the worker's eye rays touched is read.
+- **Light the portal** (`end_portal`). The worker reads all twelve frames by sight and counts the eyes they already hold. It breaks the silverfish spawner when it can stand within reach. It plans a few stances outside the opening that together reach every empty frame, walks to each and places one eye per tick with an ordinary click. A stance from which a planned frame turns out to be hidden is refused and the plan is redone. A frame that stays hidden from three floor stances is filled from frame height: the worker pillars up to three carried plain blocks just outside that side of the ring. When only some frames are in view and walks toward them run out, it looks over the ring from up to four other sides. An exploration cut short by a fight does not count against its budget. It counts the portal as lit when it sees every frame holding an eye and at least one portal block. Vanilla fills all nine at once, and from the room floor only part of the opening shows.
+- **Go to the End** (`enter_end`). After lighting, the worker goes to a seen floor just outside one side of the ring, preferring the middle of a side and the least climb. From the room floor it pillars up to three carried plain blocks to frame height, jumping and placing each under its feet on a seen top face. It then faces the opening and walks over the frame into the portal. Arrival in the End is the job's expected dimension change.
 - Build and light a Nether portal (`nether_portal`) and fetch blaze rods from a fortress it finds by sight (`blaze_rods`). See [The Nether](#the-nether-portals-and-blaze-rods).
-- Fight shulkers. The raid fights its own. Outside it, the combat engine treats a shulker as a ranged enemy instead of avoiding it.
+- **Fight shulkers.** The raid fights its own. Outside it, the combat engine treats a shulker as a ranged enemy instead of avoiding it.
 
 What still needs a human or another job:
 
-- No job hunts endermen for pearls.
-- No job locates a stronghold, fills or lights the portal frame, or fights the dragon. The dragon stays an avoided boss.
+- Blaze rods come from the Nether job, not from these.
+- The stair down has not yet reached a stronghold on a generated world. On the tested seed an aquifer lies between the surface and the stronghold. Cutting into it lets water into the stair, the survival reflex swims for air, and the job ends when the worker finds no footing within 800 ticks.
+- Inside a generated stronghold, the walk from the first masonry to the portal room has not been measured. The fixture rooms below start in a corridor of a placed portal room.
+- No job fights the dragon. The dragon stays an avoided boss, and `enter_end` ends on arrival.
+- The pearl hunt has no piglin-barter fallback.
 - An elytra comes back in the bag. Gliding is the flight skill's job. `Elytra.available` tells it whether one can be worn.
 
 ### Measured on December 19, 2026
@@ -147,9 +159,28 @@ These are controlled layouts, not a generated outer island. They do not show:
 - an enderman fight;
 - the new eye-of-ender recipes in a live game. They have unit tests only.
 
+### Getting to the End: measured on December 19, 2026
+
+Windows, Java 25, Minecraft Java 26.4, normal difficulty, disposable worlds, no model. Each probe gives Hades fixed gear in test code. Mob AI, eye flight, frame placement and the portal are vanilla.
+
+| Probe | Result |
+| --- | --- |
+| `:server:smokeEnderPearls` (phase 190) | Passed 3 of 3 runs on the final hunt code. A flat field at midnight, one enderman at a time spawned 16 to 20 blocks away, goal 2 pearls. The hunt took 1,213, 1,564 and 8,320 ticks: 3 kills, 21 or 22 strikes and 3 provokes per run, 4 or 5 endermen spawned. Health never fell below 20. The roof used 11 blocks. |
+| `:server:smokeStronghold` (phase 191) | Passed 3 of 3 runs, seed 20261217, a dry start about 180 blocks from the stronghold. The first bearing was 0.20° off each time. The dig site was 3.9, 8.4 and 3.9 blocks from the stronghold's start piece. Hades walked 1,030 to 1,584 blocks, including detours and lakes, and threw 2 to 5 eyes. 1 or 2 shattered or were lost, and up to 3 were picked up again. Health stayed at 20. The runs ended at 13,684 to 18,887 ticks. These passes do not include the stair down. In the two runs that counted treads, it cut 36 and 40 and stopped at Y 34 or 35, where an aquifer flooded it. The earlier check required masonry. Under it, 13 runs failed while the travel, bank climbing and stair were being fixed. |
+| `:server:smokeEndPortal` (phase 192) | Passed 3 of 3 runs on the final code, and 5 of 6 in all. A vanilla portal room placed by test code holds 3 preset eyes and its spawner. With 5 eyes the job refused in 767 to 888 ticks without spending any ("need 4 more eyes"). Given 5 more, it lit all 9 portal blocks in 193 to 314 ticks with 1 eye left, and broke the spawner on the way. Health stayed at 20. The failure came before the last fix. Fights with silverfish used up the walks toward the ring and it saw only 9 of 12 frames. |
+| `:server:smokeEnterEnd` (phase 193) | Passed 3 of 3 runs on the final code, and 5 of 6 in all. The same room, 9 eyes and 32 cobblestone. It lit the portal, pillared 3 blocks to frame height, walked in and arrived in the End at 100, 49, 0, 1,154 to 1,406 ticks from the order. The lowest health was 19.58. The failure came before the last fix: one frame stayed hidden from every floor stance. |
+
+What is not yet measured:
+
+- a stair that reaches a generated stronghold's masonry;
+- exploring a generated stronghold to its portal room;
+- a hunt in a generated world or across nights;
+- crafting eyes in a live game (unit tests only);
+- more than one worker on these jobs at once.
+
 ## Boundaries
 
-Only `nether_portal` creates or lights a portal, and only in the Overworld. The jobs do not summon bosses, fight the dragon, transport villagers, guarantee an enchantment roll or install a beacon pyramid. The mining order does not use beds, TNT or underground scans. A branch may end at an obstruction or without finding a vein. Lava and enemies are still dangerous. A portal can lead to an unsafe destination. Begin a new task after a dimension change. Only an active portal trip, an End exit or the portal trips inside `blaze_rods` may continue across their own expected crossing.
+Only `nether_portal` creates and lights a portal, and only in the Overworld; `end_portal` only fills the frames of a portal room that already exists. The jobs do not summon bosses, fight the dragon, transport villagers, guarantee an enchantment roll or install a beacon pyramid. The mining order does not use beds, TNT or underground scans. A branch may end at an obstruction or without finding a vein. Lava and enemies are still dangerous. A portal can lead to an unsafe destination. Begin a new task after a dimension change. Only an active portal trip, an End exit, the portal trips inside `blaze_rods` or `enter_end` may continue across their own expected crossing.
 
 ## Reproduction
 

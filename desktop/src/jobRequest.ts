@@ -21,6 +21,11 @@ export const jobs = {
   beacon: ['Craft a beacon', 'Bring a Nether star, three obsidian and five glass or sand to smelt.'],
   nether_portal: ['Build a Nether portal', 'Mine ten obsidian with a diamond pick, or pour water on visible lava. Needs iron, gravel for flint and four building blocks. Places a lit portal on level ground nearby.'],
   blaze_rods: ['Fetch seven blaze rods', 'Walk through a nearby lit portal and look for a fortress. Fights blazes with a shield, sword and bow. Comes home hurt at four hearts. The Nether can kill.'],
+  ender_pearls: ['Hunt endermen for pearls', 'Needs combat on, a sword and 11 cobblestone or dirt for a roofed stance. Waits for dark and gets 12 pearls.'],
+  eyes_of_ender: ['Craft eyes of ender', 'Grinds carried blaze rods to powder and crafts 12 eyes from carried pearls.'],
+  stronghold: ['Find the stronghold', 'Throws eyes of ender and follows them, digs a stair down where one sinks and explores to the portal room. Eyes can break.'],
+  end_portal: ['Light the End portal', 'Fills every empty frame in a visible portal room with carried eyes. Refuses if the eyes are too few.'],
+  enter_end: ['Go to the End', 'Lights the visible End portal if needed, climbs to the frames with 3 carried cobblestone or dirt and steps in. The dragon waits on arrival.'],
 } as const;
 
 export type Job = keyof typeof jobs;
@@ -48,6 +53,11 @@ const requests: readonly [Job, RegExp][] = [
   ['beacon', /^(?:get|make|craft|build|bring|fetch) (?:me |us )?(?:a |one |the )?beacon$/u],
   ['nether_portal', /^(?:build|make|light|craft) (?:me |us )?(?:a |an |the )?(?:nether )?portal(?: to the nether)?$/u],
   ['blaze_rods', /^(?:get|fetch|bring|collect|gather|farm|hunt) (?:me |us )?(?:some |the )?blaze rods?$/u],
+  ['ender_pearls', /^(?:(?:get|hunt|collect|gather|farm|bring|fetch) (?:me |us )?(?:some )?ender ?pearls?|(?:hunt|kill|fight) (?:some )?endermen(?: for (?:ender ?)?pearls)?)$/u],
+  ['eyes_of_ender', /^(?:craft|make) (?:me |us )?(?:some |an? )?(?:eyes? of ender|ender eyes?)$/u],
+  ['stronghold', /^(?:find|locate|look for|search for) (?:me |us )?(?:the |a |an )?(?:stronghold|end portal)$/u],
+  ['end_portal', /^(?:light|fill|activate|open|power) (?:the |an |a )?end portal$/u],
+  ['enter_end', /^(?:(?:travel|head|jump) )?(?:in)?to the end$|^enter the end$/u],
 ];
 
 /** User-entered shortcuts only open typed review dialogs. Replies never pass through here. */

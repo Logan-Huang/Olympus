@@ -13,6 +13,11 @@
 | `:server:smokeBlazeRods` (181, `-PblazeRods=N`, default 7) | Atlas starts with test-given armour, shield, sword, bow, arrows, golden helmet and food. He crosses a test portal into a sealed Nether hall with a vanilla blaze spawner, a fence rail and a lava lake. He must return through the portal with N rods and no death. |
 | `:server:smokeTimberField` (220) | Wood benchmark on seed 7028296076307901882 (`-PwildernessSeed=` overrides), normal generation and difficulty, mobs on. Four empty workers (`-PtimberCrew=3..6`) on priority wood for `-PtimberTicks=7200` at `-PtimberRate=60`. The smoke-only fixture postpones the first house and banks logs above a 3-log reserve. Reports `TIMBER_FIELD`: logs per agent per game minute, trees touched, complete and abandoned, logs left, floating, idle share, still jumps, deaths and task outcomes. Also reports `TIMBER_LEFT` shapes. `-PtimberTrace=true` adds positions and `TIMBER_STILL` lines. It never fails on these numbers. Compare at least three runs made with the same flags, because single runs vary widely. |
 
+| `:server:smokeEnderPearls` (190) | Flat field at midnight, clock held. Real AI endermen spawn one at a time 16–20 blocks away. Hades roofs a 3 × 3 stance with its own cobblestone and collects 2 pearls from its own kills. Fails on death or after 30,000 ticks. |
+| `:server:smokeStronghold` (191) | Generated world, seed 20261217, from a dry start about 180 blocks away. Only the fixture asks where the stronghold is. Passes when the first bearing is within 3° and the dig site within 24 blocks, and the eyes left match those thrown, broken and recovered. Treads, masonry and the portal room are logged but not required. 30-minute timeout. |
+| `:server:smokeEndPortal` (192) | Test code places a vanilla portal room with 3 preset eyes and its spawner. With 5 eyes the job refuses and spends none. Given 5 more, it lights all 9 portal blocks and keeps 1 eye. |
+| `:server:smokeEnterEnd` (193) | The same room, with 9 eyes and 32 cobblestone. Hades lights the portal, pillars to frame height and arrives in the End. |
+
 `smokeForestry` (phase 62) is flaky on 0434b73 too (2 of 3); rerun a failure before treating it as a regression.
 
 ## December 19 · Combat, movement, behaviour, building and End checks

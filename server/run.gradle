@@ -57,6 +57,7 @@ def registerServer = { String name, int phase ->
             } else {
                 timeout = Duration.ofMinutes(phase == 12 || phase == 27 || phase == 18 || phase == 20 || phase == 64 || phase == 130 || phase == 100 ? 12
                         : phase >= 160 && phase <= 169 ? 12 : phase >= 170 && phase <= 179 ? 10 : phase >= 180 && phase <= 184 ? 16
+                        : phase == 191 ? 30 : phase >= 190 && phase <= 194 ? 15
                         : phase >= 230 && phase <= 234 ? 10 : phase == 6 ? 6 : 4)
             }
             if (phase == 220) {
@@ -298,6 +299,8 @@ def registerServer = { String name, int phase ->
                 else if (phase >= 240 && phase <= 244) defaults.putAll(['level-seed':'7028296076307901882', 'difficulty':'normal'])
                 else if (phase == 220) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal'])
                 else if (phase == 6 || phase == 17) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
+                // The stronghold search needs generated terrain with real strongholds; the probe picks the start.
+                else if (phase == 191) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 else if (phase) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
                     'generate-structures':'false', 'difficulty':'normal',
                     'generator-settings':groovy.json.JsonOutput.toJson([
@@ -440,6 +443,10 @@ registerServer('smokeCobbleGenerator', 163)
 registerServer('smokeEndCity', 170)
 registerServer('smokeEndStop', 171)
 registerServer('smokeEndGateway', 172)
+registerServer('smokeEnderPearls', 190)
+registerServer('smokeStronghold', 191)
+registerServer('smokeEndPortal', 192)
+registerServer('smokeEnterEnd', 193)
 registerServer('smokeCraters', 100)
 registerServer('smokeSwim', 150)
 registerServer('smokeFlight', 151)

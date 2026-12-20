@@ -126,7 +126,7 @@ public final class Olympus implements DedicatedServerModInitializer {
                                 : supply != null ? manager.supply(sender,target,supply)
                                 : order == null ? manager.requestStatus(sender, cancel)
                                 : order == WorkOrder.BLAZE_RODS ? manager.rods(sender, target, WorkOrder.rods(body))
-                                : manager.request(sender, target, order);
+                                : manager.request(sender, target, order, WorkOrder.count(body));
                         sender.sendSystemMessage(Component.literal(reply));
                         return;
                     }
@@ -258,10 +258,11 @@ public final class Olympus implements DedicatedServerModInitializer {
                         .suggests(serverOnly((server, context, builder) -> suggest(WorkOrder.ids(), builder)))
                         .executes(c -> run(c, () -> manager.work(agent(c), WorkOrder.named(
                                 StringArgument.getString(c, "job")), null)))
-                        // Only blaze_rods takes a count, for example /olympus work Hades blaze_rods 3.
-                        .then(argument("count", IntegerArgument.integer(1, NetherRules.MAX_RODS))
+                        // Counted jobs (blaze_rods, ender_pearls, eyes_of_ender) take an optional amount,
+                        // for example /olympus work Hades blaze_rods 3.
+                        .then(argument("count", IntegerArgument.integer(1, 64))
                                 .executes(c -> run(c, () -> manager.work(agent(c), WorkOrder.named(
-                                        StringArgument.getString(c, "job")), IntegerArgument.getInteger(c, "count"))))))))
+                                        StringArgument.getString(c, "job")), null, IntegerArgument.getInteger(c, "count"))))))))
                 .then(literal("diamonds").then(agentArgument().then(argument("count", IntegerArgument.integer(1, DiamondOrder.MAX))
                         .executes(c -> run(c, () -> manager.diamonds(agent(c), IntegerArgument.getInteger(c, "count"), null))))))
                 .then(literal("list").executes(c -> run(c, () -> manager.list())))

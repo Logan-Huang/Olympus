@@ -164,7 +164,8 @@ final class MeleeDefense {
     }
 
     private static boolean eligible(EntityPlayerMPFake player, Mob mob) {
-        return player.distanceToSqr(mob) <= 9 && visibleHostile(player, mob);
+        // An enderman hunt fights from its own roofed stance and never meets the target's eyes.
+        return player.distanceToSqr(mob) <= 9 && visibleHostile(player, mob) && !EnderHunt.owns(player, mob);
     }
 
     static boolean spider(Mob mob) {

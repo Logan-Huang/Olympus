@@ -264,7 +264,9 @@ final class Tasks {
                 && (job.skill() instanceof PortalTrip portal && portal.arrived(player)
                 || job.skill() instanceof EndExit exit && exit.arrived(player)
                 // The blaze job crosses through its own portal trips.
-                || job.skill() instanceof BlazeRods rods && rods.arrived(player));
+                || job.skill() instanceof BlazeRods rods && rods.arrived(player)
+                // Stepping into a lit End portal is the enter_end job's own arrival.
+                || job.skill() instanceof PortalLight light && light.arrived(player));
     }
 
     void tick(Agent agent, EntityPlayerMPFake player) {

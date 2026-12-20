@@ -33,9 +33,10 @@ final class WorkBoard {
         return make(order, tasks, agent, p, 0);
     }
 
-    /** A count only sizes a counted job. Zero means the job's own default. */
+    /** A count only sizes a counted job (blaze rods, pearls, eyes). Zero means the job's own default. */
     Skill make(WorkOrder order, Tasks tasks, Agent agent, EntityPlayerMPFake p, int count) {
-        if (count != 0 && order != WorkOrder.BLAZE_RODS) throw new IllegalArgumentException("That job takes no count");
+        if (count != 0 && order != WorkOrder.BLAZE_RODS && order != WorkOrder.ENDER_PEARLS && order != WorkOrder.EYES_OF_ENDER)
+            throw new IllegalArgumentException("That job takes no count");
         return switch (order) {
             case NETHER, OVERWORLD -> new PortalTrip(tasks, order == WorkOrder.NETHER);
             case REDSTONE, MOB_FARM, GOLD_FARM -> Engineering.create(tasks, Engineering.Plan.valueOf(order.name()));
@@ -55,6 +56,10 @@ final class WorkBoard {
             case END_EXIT -> new EndExit();
             case NETHER_PORTAL -> new NetherPortal(tasks, p);
             case BLAZE_RODS -> new BlazeRods(tasks, count == 0 ? NetherRules.DEFAULT_RODS : count);
+            case ENDER_PEARLS -> new EnderHunt(tasks.claims(), count > 0 ? count : EnderHunt.DEFAULT);
+            case EYES_OF_ENDER -> new EnderEyes(tasks, count > 0 ? count : EnderEyes.DEFAULT);
+            case STRONGHOLD -> new StrongholdSearch(tasks.claims());
+            case END_PORTAL, ENTER_END -> new PortalLight(tasks.claims(), StrongholdView.recall(p), order == WorkOrder.ENTER_END);
         };
     }
 
@@ -78,6 +83,12 @@ final class WorkBoard {
                     + (FieldKit.diamondPick(p) ? 20 : 0) + (p.getInventory().countItem(net.minecraft.world.item.Items.WATER_BUCKET) > 0 ? 10 : 0);
             case BLAZE_RODS -> (int) p.getHealth() + (p.getInventory().countItem(net.minecraft.world.item.Items.SHIELD) > 0 ? 20 : 0)
                     + (p.getInventory().countItem(net.minecraft.world.item.Items.BOW) > 0 ? 10 : 0) + (NetherSafety.carriesGold(p) ? 10 : 0);
+            case ENDER_PEARLS -> (int) p.getHealth() + Math.min(11, Progression.count(p, net.minecraft.world.item.Items.COBBLESTONE)
+                    + Progression.count(p, net.minecraft.world.item.Items.DIRT));
+            case EYES_OF_ENDER -> 4 * Math.min(Progression.count(p, net.minecraft.world.item.Items.ENDER_PEARL),
+                    2 * Progression.count(p, net.minecraft.world.item.Items.BLAZE_ROD) + Progression.count(p, net.minecraft.world.item.Items.BLAZE_POWDER));
+            case STRONGHOLD, END_PORTAL, ENTER_END -> p.level().dimension() == net.minecraft.world.level.Level.OVERWORLD
+                    ? 8 * Progression.count(p, net.minecraft.world.item.Items.ENDER_EYE) + (int) p.getHealth() : 0;
         };
     }
 }

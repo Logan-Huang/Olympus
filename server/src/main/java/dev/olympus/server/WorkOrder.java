@@ -38,7 +38,15 @@ enum WorkOrder {
     NETHER_PORTAL("Build a Nether portal", "Get obsidian from seen obsidian or lava", "Make flint and steel",
             "Build the frame on level ground", "Light the portal"),
     BLAZE_RODS("Fetch blaze rods", "Wear gold and ready the shield", "Walk through the portal",
-            "Find a fortress by sight", "Fight blazes for rods", "Walk the trail home");
+            "Find a fortress by sight", "Fight blazes for rods", "Walk the trail home"),
+    ENDER_PEARLS("Hunt endermen for pearls", "Roof a stance and wait for dark", "Provoke and fight from cover",
+            "Collect the pearls"),
+    EYES_OF_ENDER("Craft eyes of ender", "Grind blaze rods to powder", "Craft the eyes", "Check the count"),
+    STRONGHOLD("Find the stronghold", "Throw an eye and watch it", "Follow its bearing", "Dig down where it sinks",
+            "Explore to the portal room"),
+    END_PORTAL("Light the End portal", "Count the frames with eyes", "Fill every empty frame", "Check that it is lit"),
+    ENTER_END("Go to the End", "Count the frames with eyes", "Fill every empty frame", "Check that it is lit",
+            "Step into the portal");
 
     final String title;
     final List<String> steps;
@@ -64,6 +72,11 @@ enum WorkOrder {
 
     private static final Pattern RODS = Pattern.compile(
             "(?:get|fetch|bring|collect|gather|farm|hunt) (?:me |us )?(?:some |the )?(?:([1-9][0-9]?) )?blaze rods?");
+    private static final Pattern PEARLS = Pattern.compile(
+            "(?:get|hunt|collect|gather|farm|bring|fetch) (?:me |us )?(?:some |(\\d{1,2}) )?ender ?pearls?(?: for (?:me|us))?"
+                    + "|(?:hunt|kill|fight) (?:some )?endermen(?: for (?:ender ?)?pearls)?");
+    private static final Pattern EYES = Pattern.compile(
+            "(?:craft|make) (?:me |us )?(?:some |an? |(\\d{1,2}) )?(?:eyes? of ender|ender eyes?)(?: for (?:me|us))?");
 
     private static String normalize(String line) {
         if (line == null || line.length() > 160 || line.indexOf('\n') >= 0) return null;
@@ -83,12 +96,29 @@ enum WorkOrder {
         return count >= 1 && count <= NetherRules.MAX_RODS ? count : null;
     }
 
+    /** The number in a counted request such as "get 12 ender pearls", or 0 for the job's default. */
+    static int count(String line) {
+        String s = normalize(line);
+        if (s == null) return 0;
+        for (var pattern : new Pattern[]{PEARLS, EYES}) {
+            var match = pattern.matcher(s);
+            if (match.matches() && match.group(1) != null) return Math.min(64, Integer.parseInt(match.group(1)));
+        }
+        return 0;
+    }
+
     static WorkOrder parse(String line) {
         String s = normalize(line);
         if (s == null) return null;
         if (rods(line) != null) return BLAZE_RODS;
         if (s.matches("(?:build|make|light|craft) (?:me |us )?(?:a |an |the )?(?:nether )?portal(?: to the nether)?"))
             return NETHER_PORTAL;
+        if (PEARLS.matcher(s).matches()) return ENDER_PEARLS;
+        if (EYES.matcher(s).matches()) return EYES_OF_ENDER;
+        if (s.matches("(?:find|locate|look for|search for) (?:me |us )?(?:the |a |an )?(?:stronghold|end portal)")) return STRONGHOLD;
+        if (s.matches("(?:light|fill|activate|open|power) (?:the |an |a )?end portal")) return END_PORTAL;
+        // The prefix already dropped a leading "go".
+        if (s.matches("(?:(?:travel|head|jump) )?(?:in)?to the end|enter the end|through the end portal")) return ENTER_END;
         if (s.matches("(?:craft|make) (?:me |us )?(?:a |one |the )?bed(?: for (?:me|us))?")) return BED;
         if (s.matches("(?:craft|make|get|forge) (?:me |us )?(?:an? |one |the )?iron (?:pickaxe|pick)")) return IRON_PICKAXE;
         // Mining verbs only. "Give me / get me / find / collect 3 diamonds" is a hand-over to the speaker

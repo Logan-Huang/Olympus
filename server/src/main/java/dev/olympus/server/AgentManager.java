@@ -1848,57 +1848,38 @@ final class AgentManager {
     }
 
     String request(ServerPlayer sender, String alias, WorkOrder order) {
-        return request(sender, alias, java.util.Objects.requireNonNull(order), 0);
+        return request(sender, alias, order, 0);
+    }
+
+    /** A work order with an optional count for counted jobs such as pearls or eyes; 0 keeps the default. */
+    String request(ServerPlayer sender, String alias, WorkOrder order, int count) {
+        return request(sender, alias, java.util.Objects.requireNonNull(order), 0, null, count);
     }
 
     String gunpowder(ServerPlayer sender, String alias, int count) {
         if (count < 1 || count > 64) throw new IllegalArgumentException("Request 1 to 64 gunpowder.");
-        return request(sender, alias, null, count, null);
+        return request(sender, alias, null, count, null, 0);
     }
 
     /** A counted mob-drop order from chat. Gunpowder keeps its own daytime order. */
     String drops(ServerPlayer sender, String alias, MobDrops.Request want) {
         if (want.item().equals("gunpowder")) return gunpowder(sender, alias, want.count());
-        return request(sender, alias, null, 0, java.util.Objects.requireNonNull(want));
+        return request(sender, alias, null, 0, java.util.Objects.requireNonNull(want), 0);
     }
 
     /** The same order for one named agent, without a requesting player. */
     String drops(Agent agent, MobDrops.Request want) {
         return work(agent, null, null, want.item().equals("gunpowder") ? want.count() : 0,
-                want.item().equals("gunpowder") ? null : want);
-    }
-
-    private String request(ServerPlayer sender, String alias, WorkOrder order, int powder) {
-        return request(sender, alias, order, powder, null);
+                want.item().equals("gunpowder") ? null : want, 0);
     }
 
     /** A counted blaze rod order from chat. The count only sizes the job. */
     String rods(ServerPlayer sender, String alias, int count) {
         NetherRules.rods(count);
-        rodCount = count;
-        try {
-            return request(sender, alias, WorkOrder.BLAZE_RODS, 0, null);
-        } finally {
-            rodCount = 0;
-        }
+        return request(sender, alias, WorkOrder.BLAZE_RODS, 0, null, count);
     }
 
-    /** The same order for one named agent from the management command. */
-    String work(Agent agent, WorkOrder order, int count) {
-        NetherRules.rods(count);
-        if (order != WorkOrder.BLAZE_RODS) throw new IllegalArgumentException("Only blaze_rods takes a count");
-        rodCount = count;
-        try {
-            return work(agent, order, null, 0, null);
-        } finally {
-            rodCount = 0;
-        }
-    }
-
-    // Set only for the duration of one synchronous counted request on the server thread.
-    private int rodCount;
-
-    private String request(ServerPlayer sender, String alias, WorkOrder order, int powder, MobDrops.Request drops) {
+    private String request(ServerPlayer sender, String alias, WorkOrder order, int powder, MobDrops.Request drops, int count) {
         if (!Olympus.canRequest(sender)) throw new IllegalStateException("Request permit required");
         if (stopped || !sender.isAlive() || sender.isSpectator()) throw new IllegalStateException("Work is stopped or player unavailable.");
         admitRequest(sender.getUUID());
@@ -1940,24 +1921,28 @@ final class AgentManager {
             var missing = BedOrder.missing(actor);
             if (!missing.isEmpty()) return "[" + selected.profileName() + "] I can't make a bed yet. " + missing;
         }
-        return work(selected, order, sender, powder, drops);
+        return work(selected, order, sender, powder, drops, count);
     }
 
     String work(Agent agent, WorkOrder order, ServerPlayer sender) {
-        return work(agent, order, sender, 0, null);
+        return work(agent, order, sender, 0, null, 0);
+    }
+
+    String work(Agent agent, WorkOrder order, ServerPlayer sender, int count) {
+        return work(agent, java.util.Objects.requireNonNull(order), sender, 0, null, count);
     }
 
     /** A counted diamond order (1 to 64) for one agent, or for a chat request about to be matched this tick. */
     String diamonds(Agent agent, int count, ServerPlayer sender) {
         diamondCount(count);
-        return work(agent, WorkOrder.DIAMONDS, sender, 0, null);
+        return work(agent, WorkOrder.DIAMONDS, sender, 0, null, 0);
     }
 
     void diamondCount(int count) {
         jobs.diamonds(DiamondOrder.checked(count), server.getTickCount());
     }
 
-    private String work(Agent agent, WorkOrder order, ServerPlayer sender, int powder, MobDrops.Request drops) {
+    private String work(Agent agent, WorkOrder order, ServerPlayer sender, int powder, MobDrops.Request drops, int count) {
         var player = ready(agent);
         if (paused.contains(agent) || !reflexes.state(agent).isEmpty()
                 || tasks.busy(agent) && (sender == null || !tasks.current(agent, independentForage.get(agent)))
@@ -1982,7 +1967,11 @@ final class AgentManager {
             job = collect;
             title = "Collect " + powder + " gunpowder";
         } else {
-            job = jobs.make(order, tasks, agent, player, order == WorkOrder.BLAZE_RODS ? rodCount : 0);
+            // Endermen are hunted at night beside other hostiles; the general fight reflex must cover the hunter.
+            if (order == WorkOrder.ENDER_PEARLS && !reflexes.combat(agent))
+                throw new IllegalStateException(agent.alias() + " needs combat turned on to hunt endermen.");
+            if (order == WorkOrder.BLAZE_RODS && count != 0) NetherRules.rods(count);
+            job = jobs.make(order, tasks, agent, player, count);
             initiative.requested(agent, order, job);
             title = order.title;
         }
