@@ -194,7 +194,10 @@ final class LandingSite {
                 && player.hasLineOfSight(e)).isEmpty();
     }
 
-    /** No neighbour of the touchdown is seen standing higher. A raised edge would catch a slow glide. */
+    /**
+     * No neighbour of the touchdown stands higher, and nothing seen within two cells of it is more than a block higher.
+     * A raised edge would catch a slow glide.
+     */
     private static boolean level(EntityPlayerMPFake player, SkyView view, BlockPos feet) {
         var eye = player.getEyePosition();
         for (var side : Direction.Plane.HORIZONTAL) {
@@ -203,6 +206,12 @@ final class LandingSite {
             if (hit == null) return false;
             // Anything at or above the feet beside the pad is a raised edge or an obstacle.
             if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().getY() >= feet.getY()) return false;
+        }
+        // A slow touchdown still slides a block or so. Keep clear of fences, walls, trunks and other tall things
+        // already seen two cells out from the pad, where that slide would end. Memory only: no further rays.
+        for (int dx = -2; dx <= 2; dx++) for (int dz = -2; dz <= 2; dz++) {
+            int x = feet.getX() + dx, z = feet.getZ() + dz;
+            if ((dx != 0 || dz != 0) && view.seen(x, z) && view.top(x, z) > feet.getY() + 1.01) return false;
         }
         return true;
     }

@@ -34,6 +34,15 @@ final class FlightPlan {
     static final double MARGIN = 3.5;
     /** Horizontal distance from the site centre that counts as the touchdown zone. */
     static final double ZONE = 2.2;
+    /** Half the width of a player's body. Its footprint, not just its centre, has to touch down on clear ground. */
+    static final double HALF_WIDTH = 0.3;
+    /**
+     * With no keys held a body that touches down keeps sliding. Ordinary ground keeps 0.546 of the speed each tick,
+     * so it comes to rest within about 2.2 ticks' worth of its touchdown speed.
+     */
+    static final double SLIDE = 2.2;
+    /** A touchdown whose slide would meet a raised edge, a fence or a drop. Far below a strike, far above any fair landing. */
+    static final double BUMP = 2e4;
     static final double ROCKET_COST = 55;
     static final double FALL_COST = 40;
     /** Any plan at or above this cost touches terrain outside the landing zone. */
@@ -105,15 +114,20 @@ final class FlightPlan {
             lean += Math.clamp(pitch - lean, -PITCH_RATE, PITCH_RATE);
             p = GlidePhysics.step(p, view, lean, k <= boost);
             double d = Math.hypot(s.siteX - p.x(), s.siteZ - p.z());
-            double top = ground.top((int) Math.floor(p.x()), (int) Math.floor(p.z()));
+            // Near the site the whole footprint counts: a body passing a fence or a wall edge clips it with a side.
+            double top = d < ZONE + 6 ? footprint(ground, p.x(), p.z())
+                    : ground.top((int) Math.floor(p.x()), (int) Math.floor(p.z()));
             if (Double.isNaN(top)) top = s.cruiseTop - CRUISE_CLEARANCE;
             double clear = p.y() - top;
             boolean zone = d <= ZONE && Math.abs(top - s.siteY) < 0.01;
             if (clear <= 0) {
                 if (zone) {
-                    // Touchdown. Land gently and slowly, inside the zone.
+                    // Touchdown. Land gently and slowly, inside the zone, and come to rest near the site centre
+                    // with the whole body and its slide on clear, level ground.
                     cost += GlidePhysics.landingDamage(p.fall()) > 0 ? 1e6 : 0;
-                    cost += 120 * p.horizontal() * p.horizontal() + 40 * d;
+                    double restX = p.x() + p.vx() * SLIDE, restZ = p.z() + p.vz() * SLIDE;
+                    if (!clearRollout(ground, p.x(), p.z(), restX, restZ, s.siteY)) cost += BUMP;
+                    cost += 120 * p.horizontal() * p.horizontal() + 40 * Math.hypot(s.siteX - restX, s.siteZ - restZ);
                     return new Choice(yaw, pitch, rocket, cost, minClear);
                 }
                 // Striking terrain anywhere else, or a premature landing.
@@ -141,6 +155,33 @@ final class FlightPlan {
         double d = Math.hypot(s.siteX - p.x(), s.siteZ - p.z());
         cost += 3 * d;
         return new Choice(yaw, pitch, rocket, cost, minClear);
+    }
+
+    /** The highest seen surface under a body's footprint, or {@code NaN} when none of it was seen. */
+    static double footprint(Ground ground, double x, double z) {
+        double best = Double.NaN;
+        for (int corner = 0; corner < 4; corner++) {
+            double top = ground.top((int) Math.floor(x + ((corner & 1) == 0 ? -HALF_WIDTH : HALF_WIDTH)),
+                    (int) Math.floor(z + ((corner & 2) == 0 ? -HALF_WIDTH : HALF_WIDTH)));
+            if (!Double.isNaN(top) && !(top <= best)) best = top;
+        }
+        return best;
+    }
+
+    /**
+     * Whether the body's footprint stays on seen ground level with the site from touchdown to rest: nothing more than
+     * a step-up higher, nothing more than a block lower. Unseen columns are left to the site checks.
+     */
+    static boolean clearRollout(Ground ground, double x, double z, double restX, double restZ, double siteY) {
+        for (int i = 0; i <= 2; i++) {
+            double cx = x + (restX - x) * i / 2, cz = z + (restZ - z) * i / 2;
+            for (int corner = 0; corner < 4; corner++) {
+                double top = ground.top((int) Math.floor(cx + ((corner & 1) == 0 ? -HALF_WIDTH : HALF_WIDTH)),
+                        (int) Math.floor(cz + ((corner & 2) == 0 ? -HALF_WIDTH : HALF_WIDTH)));
+                if (!Double.isNaN(top) && (top > siteY + 0.6 || top < siteY - 1.01)) return false;
+            }
+        }
+        return true;
     }
 
     /** Ticks needed to reach the site at the planned speeds, for durability and rocket budgets. */

@@ -167,10 +167,10 @@ public final class FlightProbe {
         var chest = p.getItemBySlot(EquipmentSlot.CHEST);
         var line = String.format(Locale.ROOT,
                 "FLIGHT trial=%s flightTicks=%d flown=%.0f speed=%.2f rockets=%d landingMiss=%.1f finalMiss=%.1f damage=%.1f"
-                        + " hurts=%d maxFall=%.2f lowFall=%.2f maxY=%.1f touchdownSink=%.2f elytraLeft=%.0f chest=%s stopToGround=%d at=%s",
+                        + " hurts=%d maxFall=%.2f lowFall=%.2f maxY=%.1f touchdownSink=%.2f elytraLeft=%.0f chest=%s stopToGround=%d touchdown=%.2f,%.2f,%.2f at=%s",
                 trial.kind, flightTicks, flown, flightTicks == 0 ? 0 : flown / flightTicks, used, miss, finalMiss, damage,
                 hurts, maxFall, lowFall, maxY, sink, elytraLeftAtTouchdown, chest.getItem(), stopAt < 0 ? -1 : touchdown - stopAt,
-                p.blockPosition().toShortString());
+                touchdownAt.x, touchdownAt.y, touchdownAt.z, p.blockPosition().toShortString());
         lines.add(line);
         LoggerFactory.getLogger("olympus-test").info(line);
         if (damage > 0 || hurts > 0) throw new AssertionError(trial.kind + " hurt the flyer: " + line);

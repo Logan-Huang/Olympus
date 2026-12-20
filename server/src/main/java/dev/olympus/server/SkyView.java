@@ -13,7 +13,8 @@ import java.util.Map;
 
 /**
  * Terrain a flyer has actually seen. Each tick casts a capped fan of rays from the eyes along and below the
- * flight path, stops at unloaded chunks, and remembers the highest surface seen in each column. Unseen
+ * flight path, stops at unloaded chunks, and remembers the highest surface seen in each column. A wall seen only
+ * from the side is taken to stand one block higher until a top face at least that high shows in its column. Unseen
  * columns borrow the highest sighting in their 8 by 8 tile and its neighbours.
  */
 final class SkyView implements FlightPlan.Ground {
@@ -25,6 +26,8 @@ final class SkyView implements FlightPlan.Ground {
     private static final double[] FAN = {14, 6, 0, -5, -11, -19, -30, -48, -70, -89};
     private static final double[] SIDES = {0, 24, -24, 48, -48};
     private final Map<Long, Double> tops = new HashMap<>();
+    // The highest top face actually seen in each column. A higher side hit still needs its guess.
+    private final Map<Long, Double> faces = new HashMap<>();
     private final Map<Long, Double> tiles = new HashMap<>();
     private int sweep;
     private int rays;
@@ -34,12 +37,16 @@ final class SkyView implements FlightPlan.Ground {
     /** Keep what an earlier pilot of the same body saw. */
     void copyFrom(SkyView other) {
         tops.putAll(other.tops);
+        faces.putAll(other.faces);
         tiles.putAll(other.tiles);
     }
 
     @Override public double top(int x, int z) {
         var seen = tops.get(key(x, z));
-        if (seen != null) return seen;
+        if (seen != null) {
+            var face = faces.get(key(x, z));
+            return face != null && face >= seen - 1e-6 ? seen : seen + 1;
+        }
         double best = Double.NaN;
         int tx = x >> TILE, tz = z >> TILE;
         for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
@@ -52,13 +59,16 @@ final class SkyView implements FlightPlan.Ground {
     /** Whether this exact column was seen. */
     boolean seen(int x, int z) { return tops.containsKey(key(x, z)); }
 
-    void remember(int x, int z, double y) {
+    /** {@code face}: the top of the column was seen at {@code y}. Otherwise the column reaches at least that high. */
+    void remember(int x, int z, double y, boolean face) {
         if (tops.size() > LIMIT) {
             tops.clear();
+            faces.clear();
             tiles.clear();
         }
         tops.merge(key(x, z), y, Math::max);
-        tiles.merge(key(x >> TILE, z >> TILE), y, Math::max);
+        if (face) faces.merge(key(x, z), y, Math::max);
+        tiles.merge(key(x >> TILE, z >> TILE), face ? y : y + 1, Math::max);
     }
 
     /** Look ahead along the heading, then under the predicted path. Bounded by {@link #RAYS_PER_TICK}. */
@@ -88,13 +98,14 @@ final class SkyView implements FlightPlan.Ground {
         var pos = hit.getBlockPos();
         if (Protection.blocked(player.level(), pos)) {
             // Protected ground is never a landing. Treat it as tall terrain.
-            remember(pos.getX(), pos.getZ(), pos.getY() + 6);
+            remember(pos.getX(), pos.getZ(), pos.getY() + 6, true);
             return hit;
         }
+        var side = hit.getDirection().getAxis().isHorizontal();
+        // A wall reaches at least this high. Its top is guessed one block higher until it is seen.
         double y = hit.getDirection() == Direction.UP ? hit.getLocation().y
-                // A wall reaches at least this high. Assume another block above until its top is seen.
-                : hit.getDirection() == Direction.DOWN ? pos.getY() + 1 : Math.max(hit.getLocation().y, pos.getY() + 1) + 1;
-        remember(pos.getX(), pos.getZ(), y);
+                : side ? Math.max(hit.getLocation().y, pos.getY() + 1) : pos.getY() + 1;
+        remember(pos.getX(), pos.getZ(), y, !side);
         return hit;
     }
 

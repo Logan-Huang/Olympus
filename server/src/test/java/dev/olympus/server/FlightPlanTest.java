@@ -9,7 +9,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Closed-loop flights with the vanilla glide model, a rate-limited view and random rocket lifetimes. */
 final class FlightPlanTest {
-    private record Flight(int ticks, double miss, int damage, int rockets, boolean struck, double speed, double sink) {}
+    private record Flight(int ticks, double miss, int damage, int rockets, boolean struck, double speed, double sink,
+                          State touchdown) {}
 
     private static Flight fly(FlightPlan.Ground terrain, State start, double sx, double sz, boolean rockets,
                               FlightPlan.Mode mode) {
@@ -39,7 +40,7 @@ final class FlightPlanTest {
             if (s.y() <= top) {
                 boolean struck = top > before.y() + 0.01;
                 return new Flight(tick, Math.hypot(sx - s.x(), sz - s.z()), GlidePhysics.landingDamage(s.fall()), used,
-                        struck, s.horizontal(), s.vy());
+                        struck, s.horizontal(), s.vy(), s);
             }
         }
         return fail("no touchdown");
@@ -83,6 +84,30 @@ final class FlightPlanTest {
         landsSoftly(fly(site, new State(0.5, 72, 0.5, 0, 0.6, 0.3, 0), 0.5, 300.5, true, FlightPlan.Mode.CRUISE), 2.5, 6);
         FlightPlan.Ground wall = (x, z) -> z > 330 && z < 336 ? 90 : 64;
         landsSoftly(fly(wall, new State(0.5, 72, 0.5, 0, 0.6, 0.3, 0), 0.5, 320.5, true, FlightPlan.Mode.CRUISE), 2.5, 5);
+    }
+
+    @Test void touchdownSlideStopsShortOfAFenceBeyondThePad() {
+        // A fence a cell and a half past the pad centre, square across the approach. The body slides on after
+        // touchdown and must come to rest with its front clear of the fence column.
+        FlightPlan.Ground fenced = (x, z) -> z == 322 && Math.abs(x) <= 4 ? 65.5 : 64;
+        var flight = fly(fenced, new State(0.5, 72, 0.5, 0, 0.6, 0.3, 0), 0.5, 320.5, true, FlightPlan.Mode.CRUISE);
+        landsSoftly(flight, 2.5, 5);
+        var at = flight.touchdown();
+        double front = at.z() + Math.max(0, at.vz()) * FlightPlan.SLIDE + FlightPlan.HALF_WIDTH;
+        assertTrue(front < 322, "slid into the fence " + flight + " front=" + front);
+    }
+
+    @Test void footprintAndRolloutCoverTheWholeBody() {
+        FlightPlan.Ground post = (x, z) -> x == 3 && z == 0 ? 65.5 : 64;
+        assertEquals(65.5, FlightPlan.footprint(post, 2.8, 0.5));
+        assertEquals(64, FlightPlan.footprint(post, 2.6, 0.5));
+        assertTrue(FlightPlan.clearRollout(post, 0.5, 0.5, 1.5, 0.5, 64));
+        assertFalse(FlightPlan.clearRollout(post, 1.5, 0.5, 2.9, 0.5, 64));
+        FlightPlan.Ground drop = (x, z) -> x >= 3 ? 60 : 64;
+        assertFalse(FlightPlan.clearRollout(drop, 1.5, 0.5, 2.9, 0.5, 64));
+        FlightPlan.Ground unseen = (x, z) -> x >= 3 ? Double.NaN : 64;
+        assertTrue(FlightPlan.clearRollout(unseen, 1.5, 0.5, 2.9, 0.5, 64));
+        assertTrue(Double.isNaN(FlightPlan.footprint((x, z) -> Double.NaN, 0.5, 0.5)));
     }
 
     @Test void arrivingHighAndCloseStillTouchesDownGently() {
