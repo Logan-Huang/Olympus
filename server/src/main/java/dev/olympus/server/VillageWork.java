@@ -193,7 +193,9 @@ final class VillageWork {
             return kit(2, stone, want, tasks.quarry(Math.min(3, want - stone)));
         }
         var here = p.blockPosition();
+        // Prospect now digs a staircase through soil, but never beside the homes or the yard: walk out first.
         if (!trail.active() && (p.getHealth() < 12 || p.getFoodData().getFoodLevel() < 10 || p.getBlockY() < 48
+                || tasks.claims().nearSettlement(here)
                 || settlement.completed().stream().anyMatch(e -> here.distSqr(new net.minecraft.core.BlockPos(
                 e.x() + e.width() / 2, e.y(), e.z() + e.depth() / 2)) < 24 * 24)))
             return kit(2, stone, want, new Relocate(tasks.claims()));

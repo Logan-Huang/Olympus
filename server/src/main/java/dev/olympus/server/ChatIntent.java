@@ -13,6 +13,12 @@ enum ChatIntent {
             + "|place [a-z][a-z0-9_ ]{0,63} at -?[0-9]{1,8} -?[0-9]{1,4} -?[0-9]{1,8}");
 
     static boolean starter(String input) {
+        // Requests: plain house phrases ("build a house near me", "make house") start a house too.
+        return shelter(input) || PlainRequest.buildHouse(input);
+    }
+
+    /** The original three-agent starter base phrase. Plain house phrases are an owner house order instead. */
+    static boolean shelter(String input) {
         return input.strip().toLowerCase(Locale.ROOT)
                 .matches("build (?:us )?a starter (?:base|shelter)(?: before nightfall)?[.!]?");
     }

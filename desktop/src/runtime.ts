@@ -23,6 +23,7 @@ export type Action =
   | { type: 'preview'; file: string }
   | { type: 'technical'; code: string }
   | { type: 'technicalApprove' | 'technicalClear' }
+  | { type: 'replaceProject' }
   | { type: 'technicalKill'; agent: string }
   | { type: 'expand'; count: number }
   | { type: 'works'; agent: string; kind: string; x: number; y: number; z: number; direction: string; length: number }

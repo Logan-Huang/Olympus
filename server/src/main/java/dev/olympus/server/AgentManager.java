@@ -81,6 +81,8 @@ final class AgentManager {
     private final Map<Agent, Integer> stoneCooldown = new LinkedHashMap<>();
     private final Map<Agent, Integer> meetingTrips = new LinkedHashMap<>();
     private final Map<Agent, UUID> independentForage = new LinkedHashMap<>();
+    // Requests: jobs the agent chose for itself in the decision loop. A player's supply order may preempt these.
+    private final Map<Agent, UUID> autonomous = new LinkedHashMap<>();
     private Agent returningBuilder;
     private final DecisionTurns turns = new DecisionTurns();
     private int nextSurvey;
@@ -109,7 +111,9 @@ final class AgentManager {
         conversations.technical(technical);
         this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()));
         Craters.track(server.overworld(), journal, tasks.claims(), founding);
-        this.supplies = new CrewSupplies(tasks);
+        // Requests: a registered job (for example "diamonds") can obtain an item before the hand-over.
+        this.supplies = new CrewSupplies(tasks, (id, agent, p) -> WorkOrder.ids().contains(id)
+                ? jobs.make(WorkOrder.named(id), tasks, agent, p) : null);
         this.district = new DistrictJobs(server,tasks,live);
         this.tasks.claims().vision.sharePalette(live.palette());
         this.peers = new PeerCouncil(server, live, initiative, tasks, controller, chat);
@@ -187,6 +191,7 @@ final class AgentManager {
             Olympus.LOG.info("event=preview result={}", loaded);
             live.event(null, loaded, library.hasPlan() ? "preview" : "rejected");
         }
+        if (siteOrder != null && !library.loading()) startSiteOrder();
         if (technical.revision() != technicalShown || server.getTickCount() % 100 == 0) {
             technicalShown = technical.revision();
             live.technical(technical.view(server));
@@ -827,7 +832,8 @@ final class AgentManager {
             }
             return;
         }
-        if (tick >= nextSurvey && !building() && project == null && journal.latest() == null && library.status() == null && crew.size() == 3) {
+        // The owner's own house order replaces the automatic founding home for this session.
+        if (tick >= nextSurvey && !ownerHouse && !building() && project == null && journal.latest() == null && library.status() == null && crew.size() == 3) {
             try {
                 var firstHome = StudioHouses.commission(Settlement.foundingHome(residents, surveyRotation),
                         live.palette().choices().woods());
@@ -879,8 +885,10 @@ final class AgentManager {
                 UUID id = UUID.randomUUID();
                 if (skill instanceof Gather || skill instanceof Relocate || skill instanceof SurveyTrip || kind.equals("forage"))
                     independentForage.put(agent, id);
+                autonomous.put(agent, id);
                 tasks.start(agent, player, id, skill, result -> {
                     independentForage.remove(agent, id);
+                    autonomous.remove(agent, id);
                     initiative.outcome(result, server.getTickCount());
                     peers.observed(kind, result);
                 });
@@ -980,8 +988,13 @@ final class AgentManager {
         return start(agent, tasks.sleep(bed));
     }
 
+    /** Requests: idle, or only doing work it chose for itself, which a player's request may interrupt. */
+    private boolean free(Agent a) {
+        return !tasks.busy(a) || tasks.current(a, autonomous.get(a));
+    }
+
     String starterRequest(ServerPlayer sender, String text) {
-        Agent leader = active.keySet().stream().filter(other -> !tasks.busy(other) && !paused.contains(other))
+        Agent leader = active.keySet().stream().filter(other -> free(other) && !paused.contains(other))
                 .findFirst().orElseThrow(() -> new IllegalStateException("Need an idle leader"));
         return ask(leader, sender, text);
     }
@@ -1077,6 +1090,18 @@ final class AgentManager {
 
     SchematicBuild schematicBuild() { return schematic; }
 
+    // The owner chose these builders for a Studio design. Autonomous work at a safe checkpoint
+    // (no open menu, pending click or other unrepeatable step) gives way, as a person would stop.
+    private boolean interruptible(Agent worker, EntityPlayerMPFake p) {
+        if (tasks.surveyingTimber(worker, independentForage.get(worker))) return true;
+        var job = tasks.job(worker);
+        return job != null && !projectMember(worker) && !conversations.pending(worker) && job.yieldForRetreat(p);
+    }
+
+    private void interrupt(java.util.List<Agent> crew) {
+        for (var worker : crew) if (tasks.busy(worker)) tasks.cancel(worker, online(worker));
+    }
+
     private String schematicBuild(java.util.List<Agent> crew, BlockPos center) {
         if (roofing || building()) throw new IllegalStateException("Finish the active project first");
         var plan = library.schematic();
@@ -1107,11 +1132,12 @@ final class AgentManager {
             var p = ready(worker);
             if (p.level() != server.overworld() || p.blockPosition().distSqr(focus) > 96 * 96 || !p.onGround()
                     || !reflexes.state(worker).isEmpty() || tasks.busy(worker)
-                    && !tasks.surveyingTimber(worker, independentForage.get(worker)))
+                    && !interruptible(worker, p))
                 throw new IllegalStateException(worker.alias() + " needs to be free on solid ground within 96 Overworld blocks");
         }
         var assignment = new SchematicBuild(plan, origin, crew, tasks, schematics, library.recipesBook(), resume);
         releaseScouts(crew);
+        interrupt(crew);
         clearMeeting();
         autoProject = houseSurvey = false;
         project = null;
@@ -1137,12 +1163,13 @@ final class AgentManager {
             var p=ready(worker);
             if (p.level()!=server.overworld() || p.blockPosition().distSqr(center)>96*96 || !p.onGround()
                     || !reflexes.state(worker).isEmpty() || tasks.busy(worker)
-                    && !tasks.surveyingTimber(worker, independentForage.get(worker)))
+                    && !interruptible(worker, p))
                 throw new IllegalStateException(worker.alias()+" needs to be free on solid ground within 96 Overworld blocks");
         }
         var assignment=new CustomBuild(plan,center,crew,tasks);
         schematic=null;
         releaseScouts(crew);
+        interrupt(crew);
         clearMeeting();
         autoProject=houseSurvey=false;
         project=null;
@@ -1191,11 +1218,213 @@ final class AgentManager {
         return assignProject();
     }
 
+    // ---- Owner house orders (house fix, 2026-12-19) ----------------------------------------
+    // "build a house near me", "finish the house" and the desktop Replace button end here.
+    // Server thread only. Reading a design file stays on the library's worker thread.
+    static final int SITE_CREW = 5;
+    private static final java.util.List<String> NEAR_HOMES =
+            java.util.List.of("tide", "briar", "hearth", "tidewest", "briarwest", "hearthwest");
+    private record SiteOrder(UUID owner, String file, BlockPos stand, net.minecraft.core.Direction facing, boolean resume) {}
+    private SiteOrder siteOrder;
+    private boolean ownerHouse;
+    private int nearHomes;
+
+    private boolean projectMember(Agent agent) {
+        if (project != null && project.working(agent)) return true;
+        if (schematic != null && schematic.active() && schematic.snapshot().workers().contains(agent.alias())) return true;
+        return custom != null && custom.active() && custom.snapshot().workers().contains(agent.alias());
+    }
+
+    private String activeProjectName() {
+        if (project != null && project.active()) return project.snapshot().name();
+        if (schematic != null && schematic.active()) return schematic.snapshot().name();
+        return custom != null && custom.active() ? custom.snapshot().name() : "the project";
+    }
+
+    /** Stop the active project for the owner's own build. Placed blocks and receipts stay for "finish the house". */
+    String replaceProject() {
+        if (!building()) throw new IllegalStateException("No active project");
+        String name = activeProjectName();
+        autoProject = houseSurvey = false;
+        ownerHouse = true;
+        var crew = active.keySet().stream().filter(this::projectMember).toList();
+        // Cancelling one builder ends a house and frees the rest, so count the crew first.
+        int stopped = crew.size();
+        for (var agent : crew) if (projectMember(agent) && tasks.busy(agent)) tasks.cancel(agent, online(agent));
+        Olympus.LOG.info("event=project_replaced name={} stopped={} active={}", name, stopped, building());
+        return "Stopped " + name + " and freed " + (stopped == 1 ? "its builder" : "its " + stopped + " builders") + ". Its placed blocks stay. Say \"finish the house\" to return to it later.";
+    }
+
+    /** Free residents near a site, idle ones first. Autonomous work is taken only at a safe checkpoint. */
+    private java.util.List<Agent> recruit(BlockPos center, int max) {
+        var ranked = new java.util.ArrayList<Agent>();
+        for (var agent : active.keySet()) {
+            if (paused.contains(agent) || conversations.pending(agent) || !reflexes.state(agent).isEmpty()
+                    || initiative.onExpedition(agent) || projectMember(agent)) continue;
+            var p = online(agent);
+            if (p.level() != server.overworld() || !p.onGround() || p.isInLiquid() || p.getHealth() <= 6
+                    || p.blockPosition().distSqr(center) > 90 * 90 || Protection.blocked(p.level(), p.blockPosition())) continue;
+            if (tasks.busy(agent) && !tasks.surveyingTimber(agent, independentForage.get(agent))) {
+                var job = tasks.job(agent);
+                if (job == null || !job.yieldForRetreat(p)) continue;
+            }
+            ranked.add(agent);
+        }
+        ranked.sort(java.util.Comparator.comparingInt((Agent a) -> tasks.busy(a) ? 1 : 0)
+                .thenComparingDouble(a -> online(a).blockPosition().distSqr(center)));
+        var crew = java.util.List.copyOf(ranked.subList(0, Math.min(max, ranked.size())));
+        for (var agent : crew) if (tasks.busy(agent)) tasks.cancel(agent, online(agent));
+        return crew;
+    }
+
+    private static java.nio.file.Path blueprints() { return net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir(); }
+
+    /**
+     * "build a house near me". The owner's newest Studio export is built in front of them by up to
+     * five free residents. Without one, three residents build a generated Studio cottage nearby,
+     * rotating Tide, Briar, Hearth and their west-door variants. An automatic settlement house yields.
+     */
+    String houseNear(ServerPlayer owner) {
+        if (!Olympus.canRequest(owner) || owner.isSpectator() || !owner.isAlive() || owner.level() != server.overworld())
+            throw new IllegalStateException("A living Overworld player with a work permit can order a house.");
+        if (stopped) throw new IllegalStateException("Agents are stopped. Resume them first.");
+        checkChatRate(owner, false);
+        if (!owner.onGround()) throw new IllegalStateException("Stand on the ground where the house should go.");
+        return orderHouse(owner.getUUID(), owner.blockPosition(), owner.getDirection());
+    }
+
+    /** The order itself, after the owner's permission checks. The smoke suite starts here. */
+    private String orderHouse(UUID requester, BlockPos stand, net.minecraft.core.Direction facing) {
+        if (building() && !autoProject) return "The crew is building " + activeProjectName()
+                + ". Finish it, or stop it with Replace in Projects, before ordering another house.";
+        if (library.loading() || siteOrder != null) throw new IllegalStateException("Wait for the current plan to finish loading");
+        admitRequest(requester);
+        String replaced = building() ? replaceProject() + " " : "";
+        ownerHouse = true;
+        var owner = server.getPlayerList().getPlayer(requester);
+        var design = StudioDesigns.newest(blueprints());
+        if (design != null) {
+            library.recipes(SchematicRecipes.capture(server));
+            library.preview(design);
+            siteOrder = new SiteOrder(requester, design, stand, facing, false);
+            Olympus.LOG.info("event=house_near design={} at={} facing={}", design, stand.toShortString(), facing.getName());
+            return replaced + "Checking your Studio design " + StudioDesigns.title(design)
+                    + ". The crew builds it in front of you as soon as the plan is ready.";
+        }
+        String style = NEAR_HOMES.get(Math.floorMod(journal.settlement().completed().size() + nearHomes++, NEAR_HOMES.size()));
+        String title = Character.toUpperCase(style.charAt(0)) + style.substring(1) + " house";
+        var choice = StudioHouses.commission(new BlueprintLibrary.Selection(title, Blueprint.cottage(style, 7, 7, "oak", -1)),
+                live.palette().choices().woods());
+        var at = stand.relative(facing, 8);
+        var crew = recruit(at, 3);
+        if (crew.size() < 3) throw new IllegalStateException("Need three free builders on solid ground within 90 blocks of you");
+        if (library.hasPlan()) library.clear();
+        Olympus.LOG.info("event=house_near design={} at={}", title, at.toShortString());
+        String status = startProject(crew.get(0), crew.get(1), crew.get(2), owner, choice, new FoundingSite(at.getX(), at.getY(), at.getZ()));
+        return replaced + "No Studio design is saved, so " + String.join(", ", crew.stream().map(Agent::alias).toList())
+                + " will build a " + title + " near you. " + status;
+    }
+
+    private void startSiteOrder() {
+        var order = siteOrder;
+        siteOrder = null;
+        var owner = server.getPlayerList().getPlayer(order.owner());
+        String title = StudioDesigns.title(order.file());
+        String reply;
+        try {
+            var plan = library.schematic();
+            if (plan == null) throw new IllegalStateException(String.valueOf(library.status()));
+            if (building()) throw new IllegalStateException("Another project started first");
+            // In front of the owner on the levelest ground the crew has mapped within 12 blocks, the bottom
+            // layer replacing the surface. With too little of the ground mapped, flush with the owner's ground.
+            var center = order.resume() ? order.stand() : site(order, plan.width(), plan.length());
+            var crew = recruit(center, SITE_CREW);
+            if (crew.isEmpty()) throw new IllegalStateException("Nobody is free on solid ground within 90 blocks of the site");
+            String status = schematicBuild(crew, center);
+            reply = (order.resume() ? "Back to " : "Building ") + title + " with "
+                    + String.join(", ", crew.stream().map(Agent::alias).toList()) + ". " + status;
+        } catch (IllegalArgumentException | IllegalStateException blocked) {
+            // The preview stays in Projects, where the owner can choose a crew by hand.
+            reply = "I couldn't start " + title + ". " + blocked.getMessage();
+        }
+        Olympus.LOG.info("event=site_order file={} resume={} result=\"{}\"", order.file(), order.resume(), reply);
+        live.event(null, reply, building() ? "started" : "deferred");
+        if (owner != null) owner.sendSystemMessage(Component.literal(reply));
+    }
+
+    private BlockPos site(SiteOrder order, int w, int l) {
+        var ahead = order.stand().relative(order.facing(), Math.max(w, l) / 2 + 3);
+        var homes = journal.settlement().buildings().stream()
+                .map(b -> new StudioSite.Area(b.x(), b.z(), b.width(), b.depth())).toList();
+        var origin = StudioSite.pick(live.districtChart(), order.stand().getX(), order.stand().getZ(),
+                ahead.getX(), ahead.getZ(), w, l, homes);
+        Olympus.LOG.info("event=studio_site stand={} origin={}", order.stand().toShortString(), origin == null ? "unmapped" : origin);
+        if (origin == null) return ahead.below();
+        return new BlockPos(origin.x() + (w - 1) / 2, origin.y(), origin.z() + (l - 1) / 2);
+    }
+
+    private SchematicArchive schematicArchive() {
+        if (schematics == null) schematics = new SchematicArchive(server.getWorldPath(
+                net.minecraft.world.level.storage.LevelResource.ROOT).resolve("olympus-schematics.json"));
+        return schematics;
+    }
+
+    /** The schematic to resume: one stopped this session, else the newest unfinished receipt with no later house. */
+    private SchematicArchive.Site unfinishedSchematic(ProjectJournal.Entry house) {
+        var site = schematicArchive().latestUnfinished();
+        if (site == null) return null;
+        boolean stoppedHere = schematic != null && !schematic.active() && !schematic.built();
+        return stoppedHere || house == null || house.state().equals("built") ? site : null;
+    }
+
+    private String resumeSchematic(ServerPlayer sender, SchematicArchive.Site site) {
+        var center = new BlockPos(site.x() + site.width() / 2, site.y(), site.z() + site.length() / 2);
+        String title = StudioDesigns.title(site.name());
+        if (sender.blockPosition().distSqr(center) > 96 * 96)
+            return title + " stopped at " + center.toShortString() + ". Come within 96 blocks to restart the crew.";
+        if (library.loading() || siteOrder != null) throw new IllegalStateException("Wait for the current plan to finish loading");
+        try {
+            BlueprintLibrary.locate(blueprints(), site.name());
+        } catch (java.io.IOException missing) {
+            return title + " stopped, but its design file is no longer in the blueprint library.";
+        }
+        admitRequest(sender.getUUID());
+        library.recipes(SchematicRecipes.capture(server));
+        library.preview(site.name());
+        siteOrder = new SiteOrder(sender.getUUID(), site.name(), center, null, true);
+        return "Returning to " + title + " at " + center.toShortString() + ". The crew keeps every placed block.";
+    }
+
+    /** Any halted house: return to its recorded site with free residents and lay only the unreceipted blocks. */
+    private String resumeSite(ProjectJournal.Entry entry) {
+        if (stopped || roofing || building() || library.loading())
+            throw new IllegalStateException("Wait for the current work to finish.");
+        var layout = new BuildLayout(Blueprint.receipt(entry.width(), entry.depth(), entry.cells()), false,
+                entry.lockedWood() || StudioMasonry.edition(entry.name()));
+        if (!layout.supported() || !layout.local().house()) throw new IllegalArgumentException("This project has no house plan to resume.");
+        var at = new BlockPos(entry.x(), entry.y(), entry.z());
+        var crew = recruit(at, 3);
+        if (crew.size() < 3) throw new IllegalStateException("Need three free builders on solid ground within 90 blocks of the house.");
+        releaseScouts(crew);
+        clearMeeting();
+        autoProject = houseSurvey = false;
+        if (library.hasPlan()) library.clear();
+        var plan = new BlueprintLibrary.Selection(entry.name(), layout.plan(), false, null, entry.decor(), entry.lockedWood());
+        project = new BaseProject(server, tasks, crew, null, controller, plan, journal, live);
+        project.continueSite(entry);
+        String status = assignProject();
+        return "I've called " + String.join(", ", crew.stream().map(Agent::alias).toList()) + " back to " + entry.name()
+                + " at " + at.toShortString() + ". " + status;
+    }
+
     String finishHome(ServerPlayer sender) {
         if (!Olympus.canRequest(sender) || sender.isSpectator() || !sender.isAlive() || sender.level() != server.overworld())
             throw new IllegalStateException("A living Overworld player with a work permit can resume a house.");
         checkChatRate(sender, false);
         var entry = journal.latest();
+        // A design or other schematic stopped this session, or one with no later house, resumes from its receipts.
+        var stoppedSchematic = building() ? null : unfinishedSchematic(entry);
+        if (stoppedSchematic != null) return resumeSchematic(sender, stoppedSchematic);
         if (entry == null || entry.state().equals("built") || building()) return houseReport();
         if (sender.blockPosition().distSqr(new BlockPos(entry.x(), entry.y(), entry.z())) > 96 * 96)
             return houseReport() + " Come within 96 blocks to restart the crew.";
@@ -1207,7 +1436,14 @@ final class AgentManager {
             return "I've called " + String.join(", ", project.builders().stream().map(Agent::alias).toList())
                     + " back to the house. " + project.houseReport();
         } catch (IllegalArgumentException | IllegalStateException blocked) {
-            return houseReport() + " I couldn't restart it. " + blocked.getMessage();
+            // Not an entrance or gallery checkpoint, or its crew is busy: return to the recorded site
+            // with any free residents and lay only the blocks without a receipt.
+            Olympus.LOG.info("event=site_return_fallback reason=\"{}\"", blocked.getMessage());
+            try {
+                return resumeSite(entry);
+            } catch (IllegalArgumentException | IllegalStateException also) {
+                return houseReport() + " I couldn't restart it. " + also.getMessage();
+            }
         }
     }
 
@@ -1586,8 +1822,9 @@ final class AgentManager {
     }
 
     private EntityPlayerMPFake carrier(Agent a) {
+        // Requests: a player's supply order may interrupt work the agent picked for itself, never assigned work.
         if (!active.containsKey(a) || paused.contains(a) || !reflexes.state(a).isEmpty()
-                || tasks.busy(a) && !tasks.surveyingTimber(a,independentForage.get(a))
+                || !free(a) && !tasks.surveyingTimber(a,independentForage.get(a))
                 || project!=null && project.working(a)) return null;
         var p=active.get(a).player();
         return Survival.allowed(a,p) && Farm.ready(p) && p.onGround() && Protection.permits(p,p.blockPosition())
@@ -1598,12 +1835,16 @@ final class AgentManager {
         if (!Olympus.canRequest(sender)) throw new IllegalStateException("Request permit required");
         if (stopped || !sender.isAlive() || sender.isSpectator())
             throw new IllegalStateException("Work is stopped or player unavailable.");
-        admitRequest(sender.getUUID());
         var order=new CrewSupplies.Order(sender,request,server.getTickCount());
         boolean crew=alias==null || alias.equalsIgnoreCase("everyone") || alias.equalsIgnoreCase("crew");
         for (var a:active.keySet()) if (!paused.contains(a) && (crew || a.alias().equalsIgnoreCase(alias)))
             order.consider(a,active.get(a).player());
-        return supplies.submit(order);
+        // Requests: a mob drop nobody carries is hunted by the existing counted drop order instead.
+        if (request.kind()==SupplyRequest.Kind.GIVE && order.carried()<request.count() && MobDrops.TABLE.containsKey(request.item())
+                && request.count()<=MobDrops.MAX)
+            return "Nobody is carrying "+request.label()+". "+drops(sender,alias,new MobDrops.Request(request.item(),request.count()));
+        admitRequest(sender.getUUID());
+        return supplies.submit(order,this::carrier,server.getTickCount());
     }
 
     String request(ServerPlayer sender, String alias, WorkOrder order) {
@@ -1630,6 +1871,32 @@ final class AgentManager {
     private String request(ServerPlayer sender, String alias, WorkOrder order, int powder) {
         return request(sender, alias, order, powder, null);
     }
+
+    /** A counted blaze rod order from chat. The count only sizes the job. */
+    String rods(ServerPlayer sender, String alias, int count) {
+        NetherRules.rods(count);
+        rodCount = count;
+        try {
+            return request(sender, alias, WorkOrder.BLAZE_RODS, 0, null);
+        } finally {
+            rodCount = 0;
+        }
+    }
+
+    /** The same order for one named agent from the management command. */
+    String work(Agent agent, WorkOrder order, int count) {
+        NetherRules.rods(count);
+        if (order != WorkOrder.BLAZE_RODS) throw new IllegalArgumentException("Only blaze_rods takes a count");
+        rodCount = count;
+        try {
+            return work(agent, order, null, 0, null);
+        } finally {
+            rodCount = 0;
+        }
+    }
+
+    // Set only for the duration of one synchronous counted request on the server thread.
+    private int rodCount;
 
     private String request(ServerPlayer sender, String alias, WorkOrder order, int powder, MobDrops.Request drops) {
         if (!Olympus.canRequest(sender)) throw new IllegalStateException("Request permit required");
@@ -1680,6 +1947,16 @@ final class AgentManager {
         return work(agent, order, sender, 0, null);
     }
 
+    /** A counted diamond order (1 to 64) for one agent, or for a chat request about to be matched this tick. */
+    String diamonds(Agent agent, int count, ServerPlayer sender) {
+        diamondCount(count);
+        return work(agent, WorkOrder.DIAMONDS, sender, 0, null);
+    }
+
+    void diamondCount(int count) {
+        jobs.diamonds(DiamondOrder.checked(count), server.getTickCount());
+    }
+
     private String work(Agent agent, WorkOrder order, ServerPlayer sender, int powder, MobDrops.Request drops) {
         var player = ready(agent);
         if (paused.contains(agent) || !reflexes.state(agent).isEmpty()
@@ -1705,7 +1982,7 @@ final class AgentManager {
             job = collect;
             title = "Collect " + powder + " gunpowder";
         } else {
-            job = jobs.make(order, tasks, agent, player);
+            job = jobs.make(order, tasks, agent, player, order == WorkOrder.BLAZE_RODS ? rodCount : 0);
             initiative.requested(agent, order, job);
             title = order.title;
         }
@@ -1777,7 +2054,7 @@ final class AgentManager {
         if (sender != null && !Olympus.authorized(sender)) throw new IllegalStateException("Owner access required");
         if (BaseProject.requested(instruction)) {
             // Keep the requested agent on the crew. A teammate in the middle can lead a spread-out group.
-            var candidates = active.keySet().stream().filter(a -> !tasks.busy(a) && !paused.contains(a)
+            var candidates = active.keySet().stream().filter(a -> free(a) && !paused.contains(a)
                     && reflexes.state(a).isEmpty() && online(a).isAlive() && online(a).onGround()
                     && online(a).level() == server.overworld() && !Protection.blocked(online(a).level(), online(a).blockPosition()))
                     .sorted(java.util.Comparator.comparing(a -> !a.equals(agent))).toList();

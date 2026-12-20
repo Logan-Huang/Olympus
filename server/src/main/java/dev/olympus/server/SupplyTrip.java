@@ -18,14 +18,43 @@ final class SupplyTrip extends JobSteps {
     private HandOver hand;
     private Transfer deposit;
     private boolean assembled;
+    // Obtain-then-deliver: nobody carried enough, so this worker makes, chops, smelts or mines it first.
+    private final Procure.Jobs jobs;
+    private final boolean obtain;
+    private Procure procure;
+    private boolean obtained;
 
     SupplyTrip(Tasks tasks, Agent agent, ServerPlayer sender, SupplyRequest request, DeliveryChest chest, int count) {
-        this.tasks=tasks; this.agent=agent; this.sender=sender;
-        this.request=request; this.chest=chest; quantity=count;
+        this(tasks,agent,sender,request,chest,count,false,null);
     }
 
+    SupplyTrip(Tasks tasks, Agent agent, ServerPlayer sender, SupplyRequest request, DeliveryChest chest, int count,
+               boolean obtain, Procure.Jobs jobs) {
+        this.tasks=tasks; this.agent=agent; this.sender=sender;
+        this.request=request; this.chest=chest; quantity=count;
+        this.obtain=obtain && request.kind()==SupplyRequest.Kind.GIVE && chest==null;
+        this.jobs=jobs;
+    }
+
+    /** Carried plain stock. Generic requests ("wood", "planks", "food") count every member of the group. */
     static int stock(EntityPlayerMPFake p, String id) {
-        return MenuActions.inventory(p).stream().filter(s->s.id().equals(id)).mapToInt(CraftPlan.Stack::count).sum();
+        return Procurement.count(MenuActions.inventory(p), id);
+    }
+
+    /** The concrete item to hand over next: the id itself, or the most plentiful member of a generic group. */
+    static String concrete(EntityPlayerMPFake p, String id) {
+        String best=null;
+        int most=0;
+        var totals=new java.util.LinkedHashMap<String,Integer>();
+        for (var s:MenuActions.inventory(p)) if (Procurement.member(id,s.id())) totals.merge(s.id(),s.count(),Integer::sum);
+        for (var e:totals.entrySet()) if (e.getValue()>most) { best=e.getKey(); most=e.getValue(); }
+        return best;
+    }
+
+    /** What this trip is doing now, for "my request". */
+    String stage() {
+        if (procure!=null && !obtained) return procure.detail();
+        return hand!=null || deposit!=null ? "handing over" : obtain && !obtained ? "getting ready" : "on the way";
     }
 
     static int fit(EntityPlayerMPFake p, SupplyRequest r) {
@@ -48,10 +77,14 @@ final class SupplyTrip extends JobSteps {
                 .mapToInt(CraftPlan.Stack::count).sum();
     }
 
-    @Override String name() { return request.label()+" "+confirmed()+"/"+quantity; }
+    @Override String name() {
+        return (obtain?"getting "+ItemNames.label(request.item(),quantity)+" for "+sender.getGameProfile().name()
+                :request.label())+" "+confirmed()+"/"+quantity;
+    }
     int confirmed() { return delivered+(hand!=null?hand.confirmed():deposit!=null?deposit.verified():0); }
 
     @Override void completed(EntityPlayerMPFake p, Skill child) {
+        if (child==procure) obtained=true;
         if (deposit!=null || hand!=null) {
             delivered=confirmed();
             hand=null;
@@ -61,9 +94,14 @@ final class SupplyTrip extends JobSteps {
 
     @Override Skill next(EntityPlayerMPFake p) {
         if (delivered>=quantity) return null;
-        if (++steps>512 || !sender.isAlive() || sender.isRemoved() || sender.level()!=p.level())
+        if (++steps>(obtain?2048:512) || !sender.isAlive() || sender.isRemoved() || sender.level()!=p.level())
             return fail("requester unavailable or travel budget reached");
         boolean tool=request.kind()==SupplyRequest.Kind.TOOL;
+        if (obtain && !obtained) {
+            // Procure succeeds only once the pack holds the full amount. Its failure ends this trip with the reason.
+            if (stock(p,request.item())>=quantity-delivered) obtained=true;
+            else return procure=new Procure(tasks,agent,request.item(),quantity-delivered,trail,jobs);
+        }
         if (tool && stock(p,request.item())==0) {
             if(assembled || FieldTools.redundant(p,request.item())) return fail("already carrying an equivalent or better tool");
             return prepare(p);
@@ -84,7 +122,11 @@ final class SupplyTrip extends JobSteps {
             return new Walk(goal,chest==null?2.25:1.45).surfaceTrip(p.blockPosition());
         }
         int n=Math.min(64,quantity-delivered);
-        if (chest==null) return hand=new HandOver(sender,request.item(),n);
+        if (chest==null) {
+            String id=concrete(p,request.item());
+            if (id==null) return fail("no "+request.label()+" left to hand over");
+            return hand=new HandOver(sender,id,Math.min(n,stock(p,id)));
+        }
         deposit=Transfer.delivery(request.item(),n,chest,tasks.storage());
         return new AtBlock(tasks.claims(),chest.at(),deposit);
     }

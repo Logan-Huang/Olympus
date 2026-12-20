@@ -30,6 +30,14 @@ final class Craft implements Skill {
     private int placed;
     private boolean touched;
     private FrameKit.Batch frame;
+    /** Requests: one tool made to hand to a player, so the crafter's own equal tool does not block it. */
+    private boolean gift;
+
+    static Craft gift(String recipe) {
+        var craft = new Craft(recipe, 1);
+        craft.gift = true;
+        return craft;
+    }
 
     Craft(String recipe, int times) {
         if (!recipes().contains(recipe) && !CraftPlan.kitRecipe(recipe)) throw new IllegalArgumentException("Unsupported craft recipe");
@@ -70,7 +78,7 @@ final class Craft implements Skill {
         if (outcome != Outcome.RUNNING) return outcome;
         if (!ready(player)) return fail(player, "No valid crafting menu");
         if (menu == null) {
-            if (FieldTools.tier(recipe) > 0 && (times != 1 || FieldTools.redundant(player, recipe)))
+            if (FieldTools.tier(recipe) > 0 && (times != 1 || !gift && FieldTools.redundant(player, recipe)))
                 return fail(player, "Already equipped or more than one tool requested");
             menu = (AbstractCraftingMenu) player.containerMenu;
             if (!empty(menu)) return fail(player, "Crafting grid in use");

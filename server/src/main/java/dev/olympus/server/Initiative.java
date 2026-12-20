@@ -656,6 +656,14 @@ final class Initiative implements AutoCloseable {
                     if (shift != null) decision = shift;
                 }
             }
+            // Progression: a free crew member with its timber stocked and nothing else to do keeps playing like
+            // a person (stone tools, iron, then diamonds on its own staircase) instead of idling or scouting.
+            if (decision.action() == null && !Civilization.miner(agent) && pick && retries < 6
+                    && player.getHealth() >= 12 && player.getFoodData().getFoodLevel() > 8
+                    && !tasks.claims().inYard(player.blockPosition())) {
+                var progress = Civilization.diamonds(agent, player, tasks, retries, bearing, trail, landmarks);
+                if (progress.action() != null) decision = progress;
+            }
             if (decision.action() == null && !trail.active() && !settlement.completed().isEmpty()
                     && player.getHealth() >= 12 && player.getFoodData().getFoodLevel() > 8
                     && Farm.ready(player) && !CaveAscent.minePassage(player)) {

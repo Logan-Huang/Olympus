@@ -111,8 +111,9 @@ final class Treetops {
             seen.put(next, state);
         }
 
+        /** Seen the way a player sees a trunk: through the leaves of its crown, never through wood or stone. */
         static boolean visible(EntityPlayerMPFake p, BlockPos pos) {
-            return Sight.sees(p, pos) || Sight.hits(Sight.ray(p, Vec3.atBottomCenterOf(pos).add(0,.012,0)), pos);
+            return Sight.spots(p, pos) || Sight.hits(Sight.throughLeaves(p, Vec3.atBottomCenterOf(pos).add(0,.012,0)), pos);
         }
     }
 }

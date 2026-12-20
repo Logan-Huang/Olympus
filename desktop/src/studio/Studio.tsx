@@ -287,10 +287,11 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
     } finally { setSaving(false); }
   }
   // The server previews the file with its general schematic reader before any crew is assigned.
-  const buildable=!!build && m.canImport && m.canSend && !activeProject(m.data?.project) && m.previewResult?.kind!=='pending';
+  // An active project no longer blocks this button. Projects offers to replace it with one confirmation.
+  const buildable=!!build && m.canImport && m.canSend && m.previewResult?.kind!=='pending';
   const buildNote=!m.native?'Open the desktop app to send designs to a crew.'
     : !m.canSend?'Start the server from this dashboard to build designs.'
-    : activeProject(m.data?.project)?'Finish the active project to build another design.'
+    : activeProject(m.data?.project)?'Opens Projects, where you can replace '+m.data?.project?.name+' with this design.'
     : 'Check survival feasibility, then choose a crew in Projects.';
   async function send() {
     if (busy || !buildable || !build) return;

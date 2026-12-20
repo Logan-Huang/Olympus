@@ -115,12 +115,33 @@ final class Landmarks implements AutoCloseable {
                 : List.of(Kind.DIAMOND, Kind.CAVE, Kind.IRON, Kind.ROCK);
         for (var kind : priorities) {
             var report = nearest(p, kind, true);
-            if (report != null) return visit(p, tasks, trail, report);
+            // A long walk to plain rock or a distant cave costs more than digging a staircase here.
+            if (report != null && reach(p, report) <= range(kind, stage)) return visit(p, tasks, trail, report);
         }
-        // Inspect a bounded sector before moving. Do not cut through turf to start a shaft.
-        return new Civilization.Decision(new Civilization.Goal("Look for a cave entrance",
-                List.of("Inspect exposed rock", "Move to a fresh viewpoint"), failures == 0 ? 0 : 1,
-                "No nearby report for this trip", ""), new Search(tasks, priorities));
+        // No worthwhile report: a player digs a staircase down where they stand (Prospect cuts through turf
+        // and soil to the rock). Only near the settlement walk out first, so no pits open beside the homes.
+        if (tasks.claims().nearSettlement(p.blockPosition()) || failures >= 3)
+            return new Civilization.Decision(new Civilization.Goal("Look for a mining site",
+                    List.of("Walk away from the homes", "Dig a staircase down"), 0,
+                    "No nearby report for this trip", ""), new Relocate(tasks.claims()));
+        return null;
+    }
+
+    private static double reach(EntityPlayerMPFake p, Report report) {
+        double dx = report.approach().x() + 0.5 - p.getX(), dz = report.approach().z() + 0.5 - p.getZ();
+        return Math.sqrt(dx * dx + dz * dz);
+    }
+
+    // Horizontal blocks worth walking for each report on this stage of the mining plan.
+    private static int range(Kind kind, int stage) {
+        return switch (kind) {
+            case DIAMOND -> 96;
+            case IRON -> stage == 5 ? 64 : 32;
+            case CAVE -> stage == 3 ? 32 : 48;
+            case COAL -> 32;
+            case ROCK -> stage == 3 ? 24 : 16;
+            default -> 24;
+        };
     }
 
     private Civilization.Decision visit(EntityPlayerMPFake player, Tasks tasks, MineTrail trail, Report report) {
@@ -129,35 +150,6 @@ final class Landmarks implements AutoCloseable {
         return new Civilization.Decision(new Civilization.Goal(goal,
                 List.of("Walk to the observation point", "Verify the report", "Use the confirmed site"),
                 0, block(report.target()).toShortString(), ""), new Visit(tasks, trail, report, player.getUUID()));
-    }
-
-    private final class Search extends JobSteps {
-        private final Tasks tasks;
-        private final List<Kind> wanted;
-        private int sample;
-        Search(Tasks tasks, List<Kind> wanted) { this.tasks = tasks; this.wanted = wanted; }
-        @Override String name() { return sample < 40 ? "looking for a cave" : "seeking another viewpoint"; }
-
-        @Override public Outcome tick(EntityPlayerMPFake p) {
-            if (sample < 40) {
-                if (!safe(p)) { fail("unsafe vantage"); return Outcome.FAILED; }
-                var sight = new LandmarkSight(p, tasks.claims());
-                var direction = CARDINAL[sample % 4];
-                remember(sight.mouth(p.blockPosition().relative(direction, sample / 4), direction));
-                for (int i = 0; i < 3; i++) remember(sight.face((sample * 3 + i) * 3, sample % 2 == 0 ? 5 : 15));
-                remember(sight.face(sample * 9, sample % 2 == 0 ? 28 : 45));
-                sample++;
-                if (sample % 10 == 0) book.flush(p.level().getGameTime());
-                return Outcome.RUNNING;
-            }
-            return super.tick(p);
-        }
-
-        @Override Skill next(EntityPlayerMPFake p) {
-            if (sample++ != 40) return null;
-            for (var kind : wanted) if (nearest(p, kind, true) != null) return null;
-            return new Relocate(tasks.claims(), tasks.claims().prospect(p));
-        }
     }
 
     private final class Visit extends JobSteps {

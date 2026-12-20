@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileBox, FileCheck2, FileUp, FolderOpen, TriangleAlert } from 'lucide-react';
+import { FileBox, FileCheck2, FileUp, FolderOpen, RefreshCw, TriangleAlert } from 'lucide-react';
 import { activeProject, BlueprintFile } from './data';
 import { blueprintExtensions } from './blueprintImport';
 import type { Monitor } from './monitor';
 import type { Ask } from './Controls';
+import { designTitle, studioHandoff } from './studioHandoff';
 import './blueprintLibrary.css';
 
 export function BlueprintLibrary({ monitor: m, ask, incoming, received }: { monitor: Monitor; ask: Ask;
@@ -14,6 +15,8 @@ export function BlueprintLibrary({ monitor: m, ask, incoming, received }: { moni
   const [saved, remember] = useState('');
   const [error, reject] = useState('');
   const [copying, copy] = useState(false);
+  // A design sent with Build in survival waits here while another project is active.
+  const [waiting, hold] = useState<string>();
   const files = m.host?.blueprintFiles.filter(name => BlueprintFile.safeParse(name).success) ?? [];
   const busy = activeProject(m.data?.project);
   const pending = m.previewResult?.kind === 'pending';
@@ -27,19 +30,25 @@ export function BlueprintLibrary({ monitor: m, ask, incoming, received }: { moni
     reject('');
     review.current = m.host && m.managed ? { name: incoming, session: m.host.startedAt } : null;
     remember(incoming);
+    hold(incoming);
   }, [incoming, received, m.host, m.managed]);
 
-  // The native list may arrive one poll after the save. Never reopen a dialog in another launch.
+  // The native list may arrive one poll after the save. Never reopen a check in another launch.
+  // While a project is active the design stays queued, and the owner can replace that project below.
   useEffect(() => {
     const queued = review.current;
     if (!queued || saved !== queued.name) return;
-    if (queued.session !== m.host?.startedAt || !m.managed || busy) {
+    if (queued.session !== m.host?.startedAt || !m.managed) {
       review.current = null;
+      hold(undefined);
     } else if (ready && m.host.blueprintFiles.includes(queued.name)) {
       review.current = null;
-      ask({ type: 'preview', file: queued.name });
+      hold(undefined);
+      // The owner already asked for this design. Check it now, then choose a crew in its review.
+      m.perform({ type: 'preview', file: queued.name })
+        .catch(reason => reject(reason instanceof Error ? reason.message : 'The server did not accept this preview.'));
     }
-  }, [ask, busy, ready, saved, m.host, m.managed]);
+  }, [busy, ready, saved, m]);
 
   async function choose(file: File) {
     reject('');
@@ -60,9 +69,19 @@ export function BlueprintLibrary({ monitor: m, ask, incoming, received }: { moni
   const result = m.previewResult;
   const problem = result && ['timeout', 'rejected', 'unsupported'].includes(result.kind);
   const note = !m.managed ? 'Start the server from this dashboard to preview and build.'
-    : busy ? 'Finish the active project to preview another file.'
+    : busy ? 'Replace the active project to preview another file.'
     : 'The server checks each plan before you can assign a crew.';
+  const handoff = waiting ? studioHandoff(m.data?.project, m.canSend && m.managed, pending) : null;
   return <section className="panel padded blueprint-library" aria-label="Blueprint library">
+    {waiting && handoff?.kind === 'replace' && <div className="library-feedback library-handoff" role="alert" data-tone="warning">
+      <TriangleAlert size={15}/>
+      <div><strong>{designTitle(waiting)}</strong> is ready to build. {handoff.detail}
+        <div className="row wrap">
+          <button className="primary" disabled={!m.canSend || m.busy} onClick={() => ask({ type: 'replaceProject' })}>
+            <RefreshCw size={15}/>Replace {handoff.active}</button>
+          <button onClick={() => { review.current = null; hold(undefined); }}>Keep {handoff.active}</button>
+        </div></div>
+    </div>}
     <div className="row spread wrap">
       <div className="row">
         <span className="library-icon"><FileBox size={22}/></span>

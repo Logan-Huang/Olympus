@@ -48,6 +48,13 @@ final class TimberDrops {
         Navigator.Result approach(EntityPlayerMPFake p, Navigator navigator, ItemEntity drop, int age) {
             return route.approach(p, navigator, drop, age);
         }
+        /** Release a swing at a supporting leaf when the pickup ends early. */
+        void halt(EntityPlayerMPFake p) { route.stop(p); }
+        boolean opening() { return route.opening(); }
+        /** The drop is hidden in the cut column. Open a stance beside it, one leaf at a time. */
+        boolean openPocket(EntityPlayerMPFake p, BlockPos cut) {
+            return route.continueOpening(p) || route.openPocket(p, cut);
+        }
         private long retry;
         private int misses;
 
@@ -88,7 +95,7 @@ final class TimberDrops {
     }
 
     /** Called immediately after STOP_DESTROY_BLOCK and verification that the target is air. */
-    Lot witnessed(EntityPlayerMPFake p, Item item, BlockPos block, Lot previous) {
+    Lot witnessed(EntityPlayerMPFake p, Item item, BlockPos block, Lot previous, Claims claims) {
         var fresh = new ArrayList<ItemEntity>();
         p.level().getEntities(ITEMS, new AABB(block), Entity::isAlive, fresh, 12);
         ItemEntity found = null;
@@ -108,7 +115,7 @@ final class TimberDrops {
         }
         lot.drops.add(found.getUUID());
         lot.last = block.immutable();
-        lot.route = new PickupRoute();
+        lot.route = new PickupRoute(claims);
         return lot;
     }
 
@@ -147,7 +154,8 @@ final class TimberDrops {
         private Walk back;
         private int age;
         private int unseen;
-        private boolean saw;
+        private boolean saw, failed, looked;
+        private UUID sighted;
 
         Recover(Lot lot, Claims claims, int before) {
             this.lot = lot;
@@ -156,6 +164,12 @@ final class TimberDrops {
         }
 
         @Override public Outcome tick(EntityPlayerMPFake p) {
+            var result = step(p);
+            failed = result == Outcome.FAILED;
+            return result;
+        }
+
+        private Outcome step(EntityPlayerMPFake p) {
             if (!lot.matches(p) || !safe(p) || ++age > 480) return Outcome.FAILED;
             var stack = lot.nearest(p);
             int gained = p.getInventory().countItem(lot.item) - before;
@@ -169,6 +183,12 @@ final class TimberDrops {
             if (stack == null) {
                 if (saw || lot.stance.distSqr(p.blockPosition()) <= 1) {
                     navigator.stop(p);
+                    // The crown can hide a stack in the cut column. Open a leaf beside it and look again.
+                    if (lot.openPocket(p, lot.last)) {
+                        unseen = 0;
+                        return Outcome.RUNNING;
+                    }
+                    looked |= !saw;
                     return ++unseen > 20 ? Outcome.FAILED : Outcome.RUNNING;
                 }
                 if (back == null) back = new Walk(lot.stance, 0.6).surfaceTrip(p.blockPosition());
@@ -176,6 +196,7 @@ final class TimberDrops {
             }
             if (back != null) { back.stop(p); back = null; }
             saw = true;
+            sighted = stack.getUUID();
             unseen = 0;
             if (p.getBoundingBox().inflate(1, 0.5, 1).intersects(stack.getBoundingBox())) {
                 navigator.stop(p);
@@ -188,8 +209,14 @@ final class TimberDrops {
 
         @Override public void stop(EntityPlayerMPFake p) {
             if (back != null) back.stop(p);
+            lot.halt(p);
             navigator.stop(p);
-            if (room(p, lot.item)) lot.retry = p.level().getGameTime() + 100L * ++lot.misses;
+            // Back where we cut, and no stack of ours is in sight: it was taken, merged or
+            // has gone. Close the receipt instead of walking back to look twice more.
+            if (failed && looked && !saw) clear(lot);
+            else if (room(p, lot.item)) lot.retry = p.level().getGameTime() + 100L * ++lot.misses;
+            // We stood near it and could not pick it up. Spare the crew the same walk.
+            if (failed && sighted != null) claims.salvage.strand(sighted, p.level().getServer().getTickCount());
         }
         @Override public String detail() { return "recovering dropped logs"; }
     }

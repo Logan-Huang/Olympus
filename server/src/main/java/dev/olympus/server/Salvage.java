@@ -35,7 +35,20 @@ final class Salvage {
     private record Attempt(UUID worker, UUID item) {}
     private record Retry(int count, int next) {}
     private final Map<Attempt, Retry> missed = new HashMap<>();
+    /** Stacks a crew member walked to and could not reach. Shared, so that the rest of
+     * the crew does not make the same trip in turn. The stack itself is not forgotten. */
+    private final Map<UUID, Retry> stranded = new HashMap<>();
     private int round, scans;
+
+    void strand(UUID item, int tick) {
+        int count = Math.min(4, stranded.getOrDefault(item, new Retry(0, 0)).count + 1);
+        stranded.put(item, new Retry(count, tick + 600 * count * count));
+    }
+
+    boolean stranded(ItemEntity drop, int tick) {
+        var retry = stranded.get(drop.getUUID());
+        return retry != null && retry.next > tick;
+    }
 
     Recovery witness(EntityPlayerMPFake dead, boolean civic) {
         var receipt = new Recovery(dead, civic, this);
@@ -135,6 +148,7 @@ final class Salvage {
         if (++scans > 2) return null;
         next.put(p.getUUID(), tick + 10);
         missed.values().removeIf(previous -> tick >= previous.next + 1200);
+        stranded.values().removeIf(previous -> tick >= previous.next + 12000);
         reports.removeIf(r -> r.expired(p.level().getGameTime()));
         var drops = new ArrayList<ItemEntity>();
         p.level().getEntities(ITEMS, p.getBoundingBox().inflate(24, 10, 24), Entity::isAlive, drops, 64);
@@ -143,7 +157,8 @@ final class Salvage {
         String kind = "";
         for (var drop : drops) {
             var attempt = missed.get(new Attempt(p.getUUID(), drop.getUUID()));
-            if (p.distanceToSqr(drop) > 24 * 24 || attempt != null && attempt.next > tick || !Recovery.visible(p, drop)
+            if (p.distanceToSqr(drop) > 24 * 24 || attempt != null && attempt.next > tick || stranded(drop, tick)
+                    || !Recovery.visible(p, drop)
                     || drop.hasPickUpDelay() || !drop.onGround()
                     || !unclaimed(drop) || protectedDrop(drop) || reserved(p, drop) || claims.harvesting(p, drop.blockPosition())
                     || !MenuActions.hasRoom(p, drop.getItem().copyWithCount(1))) continue;
@@ -166,7 +181,7 @@ final class Salvage {
             kind = personal ? "personal" : report != null ? "crew" : "loose";
         }
         if (selected != null) {
-            var trip = new Trip(selected, kind);
+            var trip = new Trip(selected, kind, claims);
             trips.put(selected.getUUID(), trip);
             return trip;
         }
@@ -195,12 +210,13 @@ final class Salvage {
         final String source;
         final ItemStack stack;
         final Navigator navigator = new Navigator();
-        final PickupRoute route = new PickupRoute();
+        final PickupRoute route;
         int age, before, possible, unseen;
         String reason = "";
-        boolean gained;
+        boolean gained, unreachable, canopy;
 
-        Trip(ItemEntity drop, String source) {
+        Trip(ItemEntity drop, String source, Claims claims) {
+            route = new PickupRoute(claims);
             this.drop = drop;
             this.source = source;
             world = drop.level().dimension();
@@ -220,9 +236,15 @@ final class Salvage {
             return Outcome.FAILED;
         }
 
+        /** Walked toward it and could not get it: a reason for the whole crew to wait. */
+        private Outcome stranded(String message) {
+            unreachable = true;
+            return fail(message);
+        }
+
         @Override public Outcome tick(EntityPlayerMPFake p) {
             if (p.level().dimension() != world || !Farm.ready(p)) return fail("unsafe to collect");
-            if (++age > 240) return fail("pickup timed out");
+            if (++age > 240) return stranded("pickup timed out");
             int now = count(p);
             if (possible > 0 && now > before && (!drop.isAlive() || Recovery.visible(p, drop)
                     && drop.getItem().getCount() < possible)) {
@@ -240,17 +262,20 @@ final class Salvage {
                 // stack. Continue toward the last sighting only. A hidden item
                 // cannot redirect the walk or establish a pickup receipt.
                 possible = 0;
-                if (++unseen > 60 || p.distanceToSqr(seen) > 26 * 26) return fail("lost sight of stack");
+                if (++unseen > 60 || p.distanceToSqr(seen) > 26 * 26) return stranded("lost sight of stack");
                 if (!Protection.permits(p, BlockPos.containing(seen)) || !safePath(p, seen))
                     return fail("unsafe approach");
-                return navigator.tick(p, seen, 0.8) == Navigator.Result.WALKING
-                        ? Outcome.RUNNING : fail("stack out of sight at last location");
+                // A stack seen on a crown is hidden from below. Walk under its last sighting.
+                var under = canopy ? new Vec3(seen.x, p.getY(), seen.z) : seen;
+                return navigator.tick(p, under, 0.8) == Navigator.Result.WALKING
+                        ? Outcome.RUNNING : stranded("stack out of sight at last location");
             }
             unseen = 0;
             if (p.distanceToSqr(drop) > 26 * 26 || !safe(p, drop)) return fail("unsafe approach");
             if (!ItemStack.isSameItemSameComponents(drop.getItem(), stack) || drop.getItem().getCount() > stack.getCount())
                 return fail("stack changed");
             seen = drop.position();
+            canopy = PickupRoute.inCanopy(p, drop);
             before = now;
             possible = p.getBoundingBox().inflate(1.35, .75, 1.35).intersects(drop.getBoundingBox())
                     ? drop.getItem().getCount() : 0;
@@ -258,12 +283,14 @@ final class Salvage {
             // adjacent-stance search a chance before marking the pile unreachable.
             var move = route.approach(p, navigator, drop, age + 18);
             return move == Navigator.Result.WALKING || move == Navigator.Result.ARRIVED
-                    ? Outcome.RUNNING : fail("cannot reach stack · " + move);
+                    ? Outcome.RUNNING : stranded("cannot reach stack · " + move);
         }
 
         @Override public String detail() { return "collecting " + source + " supplies · " + stack.getItem() + reason; }
         @Override public void stop(EntityPlayerMPFake p) {
+            route.stop(p);
             navigator.stop(p);
+            if (!gained && unreachable) strand(drop.getUUID(), p.level().getServer().getTickCount());
             trips.remove(drop.getUUID(), this);
             next.remove(p.getUUID());
             var key = new Attempt(p.getUUID(), drop.getUUID());

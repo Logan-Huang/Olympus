@@ -25,7 +25,7 @@ const labels: Record<StandardRequest['type'], string> = {
   house: 'Design house', join: 'Bring agents online', equip: 'Equip gear', finishRoof: 'Finish roof',
   expand: 'Set house queue', group: 'Group order', continueGallery: 'Continue house',
   technical: 'Preview technical build', technicalApprove: 'Approve technical build', technicalClear: 'Clear technical build',
-  technicalKill: 'Work the kill window',
+  technicalKill: 'Work the kill window', replaceProject: 'Replace project',
 };
 
 export function Controls({ monitor: m, request, close }: { monitor: Monitor; request: Request; close: () => void }) {
@@ -87,6 +87,7 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
   const remove = ['restore', 'remove', 'stopServer', 'stopAll'].includes(request.type);
   const restore = request.type === 'restore';
   const description: Partial<Record<Request['type'], string>> = {
+    replaceProject: 'Stop ' + (plan?.name ?? 'the active project') + ' now. Its placed blocks and receipts stay, and "finish the house" in chat sends a crew back later. Your design is checked for survival next.',
     continueGallery: !plan || changedHouse ? 'The project changed. Open Projects and review the current house again.'
       : houseProgress(plan) + '. ' + (continuation?.action
       ? 'Builders will return to the recorded entrance with their own supplies. ' + continuation.detail

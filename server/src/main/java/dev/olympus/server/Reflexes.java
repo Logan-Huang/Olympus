@@ -148,8 +148,12 @@ final class Reflexes {
             }
             if (player.getInBlockState().is(BlockTags.FIRE)) flame = new AABB(player.blockPosition());
             if (flame != null && !player.getBoundingBox().intersects(flame)) flame = null;
-            if (player.isInWater() || player.isInLava() || player.isOnFire() || flame != null) {
-                boolean liquid = player.isInWater() || player.isInLava();
+            boolean liquid = player.isInWater() || player.isInLava();
+            // Burning in the Nether away from fire blocks and liquid: stepping aside cannot put it out, and the
+            // blaze job keeps its shield raised instead. Liquid and fire blocks still take over at once.
+            boolean burningGuarded = !liquid && flame == null && player.isOnFire() && tasks.busy(agent)
+                    && NetherSafety.guarded(tasks.skill(agent), player) && !NetherSafety.touchingFire(player);
+            if ((liquid || player.isOnFire() || flame != null) && !burningGuarded) {
                 takeOver(liquid ? Response.SURFACE : Response.ESCAPE_FIRE, agent, player, tasks);
                 exit.escape(player, liquid);
                 return true;
@@ -159,7 +163,9 @@ final class Reflexes {
             exit.remember(player, now);
             // The End jobs fight shulkers, hold through levitation and retreat along their own checked cells.
             // Generic fight, retreat, cover and food-search movement is not void-safe there. Meals still apply.
-            boolean guarded = tasks.busy(agent) && EndCity.guarded(tasks.skill(agent), player);
+            // The blaze job does the same in the Nether, where generic movement is not lava-safe (NetherSafety).
+            boolean guarded = tasks.busy(agent) && (EndCity.guarded(tasks.skill(agent), player)
+                    || NetherSafety.guarded(tasks.skill(agent), player));
             if (guarded && response != Response.NONE && response != Response.EAT) release(player);
             var creeper = combat && !guarded ? creepers.observe(player, now) : null;
             if (creeper != null && fighter.holds(player, creeper)) creeper = null;

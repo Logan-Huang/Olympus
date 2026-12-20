@@ -19,6 +19,8 @@ export const jobs = {
   mending: ['Buy a Mending book', 'Look for a librarian or use a lectern with an unemployed villager. A successful trade spends emeralds and a book.'],
   trading_hall: ['Build a trading hall', 'Set up two lit workstations with lecterns. Villagers need access to the stalls.'],
   beacon: ['Craft a beacon', 'Bring a Nether star, three obsidian and five glass or sand to smelt.'],
+  nether_portal: ['Build a Nether portal', 'Mine ten obsidian with a diamond pick, or pour water on visible lava. Needs iron, gravel for flint and four building blocks. Places a lit portal on level ground nearby.'],
+  blaze_rods: ['Fetch seven blaze rods', 'Walk through a nearby lit portal and look for a fortress. Fights blazes with a shield, sword and bow. Comes home hurt at four hearts. The Nether can kill.'],
 } as const;
 
 export type Job = keyof typeof jobs;
@@ -44,6 +46,8 @@ const requests: readonly [Job, RegExp][] = [
   ['mending', /^(?:get|find|make|set up) (?:me |us )?(?:a |the )?mending (?:villager|librarian|trade)$/u],
   ['trading_hall', /^(?:build|make|construct|set up) (?:a |the )?(?:villager )?trading hall$/u],
   ['beacon', /^(?:get|make|craft|build|bring|fetch) (?:me |us )?(?:a |one |the )?beacon$/u],
+  ['nether_portal', /^(?:build|make|light|craft) (?:me |us )?(?:a |an |the )?(?:nether )?portal(?: to the nether)?$/u],
+  ['blaze_rods', /^(?:get|fetch|bring|collect|gather|farm|hunt) (?:me |us )?(?:some |the )?blaze rods?$/u],
 ];
 
 /** User-entered shortcuts only open typed review dialogs. Replies never pass through here. */

@@ -262,7 +262,9 @@ final class Tasks {
         var job = jobs.get(agent);
         return job != null && job.dimension() != player.level().dimension()
                 && (job.skill() instanceof PortalTrip portal && portal.arrived(player)
-                || job.skill() instanceof EndExit exit && exit.arrived(player));
+                || job.skill() instanceof EndExit exit && exit.arrived(player)
+                // The blaze job crosses through its own portal trips.
+                || job.skill() instanceof BlazeRods rods && rods.arrived(player));
     }
 
     void tick(Agent agent, EntityPlayerMPFake player) {

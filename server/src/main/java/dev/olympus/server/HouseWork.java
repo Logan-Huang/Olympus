@@ -91,6 +91,16 @@ final class HouseWork extends JobSteps {
                         .thenComparingInt(Blueprint.Block::y)).toList();
     }
 
+    /** A resumed site never replays a verified placement at the same position. */
+    void skipPlaced(java.util.Collection<Blueprint.Block> placed) {
+        var taken = new java.util.HashSet<Long>();
+        for (var b : placed) taken.add(BlockPos.asLong(b.x(), b.y(), b.z()));
+        cells.removeIf(b -> {
+            var w = layout.world(b);
+            return taken.contains(BlockPos.asLong(w.x(), w.y(), w.z()));
+        });
+    }
+
     void resumeGallery(GalleryFrame frame, BlockPos exit) {
         if (!roof || !layout.local().galleries()) throw new IllegalStateException("Expected a gallery slope");
         recoveryExit = exit;

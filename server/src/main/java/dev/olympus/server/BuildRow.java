@@ -26,6 +26,10 @@ final class BuildRow extends JobSteps {
     private boolean steppedBack;
     private final java.util.Set<BlockPos> trimmed = new java.util.HashSet<>();
     private Blueprint.Block pending;
+    // A stance another body stands on, an idle teammate or the owner for example, cannot be entered, so
+    // the navigator reports it UNREACHABLE (live 2026-12-19). Step one lane aside instead.
+    private BlockPos stance;
+    private int shift;
 
     BuildRow(Tasks tasks, BlockPos origin, int column, BuildLayout layout, HousePalette palette,
              Consumer<Blueprint.Block> verify, java.util.Set<Integer> lamps) {
@@ -44,6 +48,16 @@ final class BuildRow extends JobSteps {
         work = work.stream().filter(b -> !done.contains(layout.world(b))).toList();
     }
 
+    /** After a retried step, never replay a verified placement at the same position. */
+    void skipPlaced(java.util.Collection<Blueprint.Block> placed) {
+        var taken = new java.util.HashSet<Long>();
+        for (var b : placed) taken.add(BlockPos.asLong(b.x(), b.y(), b.z()));
+        work = work.stream().filter(b -> {
+            var w = layout.world(b);
+            return !taken.contains(BlockPos.asLong(w.x(), w.y(), w.z()));
+        }).toList();
+    }
+
     void funded(List<Blueprint.Block> cells, java.util.Set<Blueprint.Block> panes) {
         if (cells.isEmpty() || cells.size() > work.size() || !work.subList(0, cells.size()).equals(cells))
             throw new IllegalArgumentException("Unordered gallery section");
@@ -54,6 +68,14 @@ final class BuildRow extends JobSteps {
     @Override String name() { return "building column " + (column + 1) + " " + position + "/" + work.size(); }
 
     @Override boolean reposition(EntityPlayerMPFake player, Walk failed) {
+        if (stance != null && occupied(player, stance) && Math.abs(shift) < 2 && player.onGround()) {
+            shift = shift == 0 ? 1 : shift > 0 ? -shift : -shift + 1;
+            Olympus.LOG.info("event=row_stance agent={} column={} occupied={} shift={}", player.getScoreboardName(),
+                    column, stance.toShortString(), shift);
+            approach = 0;
+            vantage = Integer.MIN_VALUE;
+            return true;
+        }
         if (detours >= 3 || !player.onGround() || player.getHealth() <= 6 || player.isInLiquid()
                 || failed.detail().contains("UNSAFE") || layout.house() && (layout.local().lodge() || layout.local().tower())) return false;
         // Do not replay any placement. Re-enter the surveyed yard through another aisle.
@@ -62,6 +84,33 @@ final class BuildRow extends JobSteps {
         approach = 0;
         vantage = -2;
         return true;
+    }
+
+    // A door test that cannot reach or see the door is tried again from the next spot in front of it.
+    @Override boolean recover(EntityPlayerMPFake player, Skill failed) {
+        if (!(failed instanceof DoorCheck) || detours >= 3 || !player.onGround()) return false;
+        detours++;
+        approach = 0;
+        tested = false;
+        return true;
+    }
+
+    private static boolean occupied(EntityPlayerMPFake player, BlockPos feet) {
+        return !player.level().getEntitiesOfClass(net.minecraft.world.entity.player.Player.class,
+                new net.minecraft.world.phys.AABB(feet), other -> other != player && other.isAlive()).isEmpty();
+    }
+
+    /** A yard lane shifted aside from x, kept inside the surveyed width. */
+    private int lane(int x) {
+        int width = layout.local().width();
+        int moved = x + shift;
+        if (moved < 0 || moved >= width) moved = x - shift;
+        return Math.clamp(moved, 0, width - 1);
+    }
+
+    private Walk walk(BlockPos to, double radius) {
+        stance = to;
+        return new Walk(to, radius);
     }
 
     @Override Skill next(EntityPlayerMPFake player) {
@@ -81,27 +130,35 @@ final class BuildRow extends JobSteps {
                 return new Walk(SiteSurvey.at(origin, layout, column, 0, -2), 0.24);
             }
             if (tested) return null;
+            // A column finished by an earlier crew still has its door tested from outside, in front of it.
+            // A teammate standing on that spot sends the tester to the next one.
+            if (approach == 0) {
+                approach++;
+                int[][] spots = {{0, -1}, {0, -2}, {-1, -1}, {1, -1}};
+                var spot = spots[Math.min(detours, spots.length - 1)];
+                return walk(SiteSurvey.at(origin, layout, column + spot[0], 0, spot[1]), 0.4);
+            }
             tested = true;
             return tasks.checkEntrance(SiteSurvey.at(origin, layout, column, 0, 0));
         }
         if (approach == 0) {
             approach++;
-            return new Walk(SiteSurvey.at(origin, layout, column, 0, -2), 0.4);
+            return walk(SiteSurvey.at(origin, layout, lane(column), 0, -2), 0.4);
         }
         var block = work.get(position);
         boolean access = accessColumn && block.z() == 0;
         int nextVantage = access ? 0 : Math.max(-1, block.z() - 3);
         if (vantage != (block.x() != column ? -3 : nextVantage)) {
-            var stance = SiteSurvey.at(origin, layout, block.x(), 0, nextVantage);
-            if (layout.house() && !trimmed.contains(stance)) {
-                var clear = Place.openStance(player, tasks.claims(), stance);
+            var spot = SiteSurvey.at(origin, layout, lane(block.x()), 0, nextVantage);
+            if (layout.house() && !trimmed.contains(spot)) {
+                var clear = Place.openStance(player, tasks.claims(), spot);
                 if (clear != null) {
-                    trimmed.add(stance);
+                    trimmed.add(spot);
                     return clear;
                 }
             }
             vantage = block.x() != column ? -3 : nextVantage;
-            return new Walk(stance, access ? 0.16 : 0.27);
+            return walk(spot, access ? 0.16 : 0.27);
         }
         String item = block.item();
         if (layout.house() && !layout.exact()) {

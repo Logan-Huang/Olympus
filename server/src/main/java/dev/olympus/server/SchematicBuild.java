@@ -166,6 +166,7 @@ final class SchematicBuild {
         if (active()) return blocker != null && idleAll() ? "waiting" : "build";
         return failure != null ? "stopped" : done.cardinality() == n && outstanding.isEmpty() ? "built" : "stopped";
     }
+    boolean built() { return !active() && state().equals("built"); }
     private boolean idleAll() { return members.stream().allMatch(m -> m.job == null && m.child == null); }
 
     String status() {
@@ -184,7 +185,7 @@ final class SchematicBuild {
             if (top.size() >= 48) break;
             top.put(e.getKey(), e.getValue());
         }
-        return new LiveSnapshot.Project(plan.name, state(), roster, done.cardinality(), n, origin.getX(), origin.getY(),
+        return new LiveSnapshot.Project(StudioDesigns.title(plan.name), state(), roster, done.cardinality(), n, origin.getX(), origin.getY(),
                 origin.getZ(), top, List.of(), List.of(), false, null, null, null, null, null, null, null, null,
                 plan.report);
     }
@@ -684,6 +685,20 @@ final class SchematicBuild {
         return t >= 0 && !done.get(t);
     }
 
+    /** Horizontal distance from a position to the footprint, zero inside it. */
+    private int away(BlockPos pos) {
+        int dx = Math.max(0, Math.max(origin.getX() - pos.getX(), pos.getX() - (origin.getX() + plan.width() - 1)));
+        int dz = Math.max(0, Math.max(origin.getZ() - pos.getZ(), pos.getZ() - (origin.getZ() + plan.length() - 1)));
+        return Math.max(dx, dz);
+    }
+
+    /** The point three blocks outside the footprint nearest to a position, at floor level. */
+    private BlockPos arrival(BlockPos from) {
+        int x = Math.clamp(from.getX(), origin.getX() - 3, origin.getX() + plan.width() + 2);
+        int z = Math.clamp(from.getZ(), origin.getZ() - 3, origin.getZ() + plan.length() + 2);
+        return new BlockPos(x, origin.getY() + 1, z);
+    }
+
     boolean standable(EntityPlayerMPFake p, BlockPos feet) {
         if (!inSite(feet) || !Protection.permits(p, feet)) return false;
         return !Double.isNaN(ground().stand(cell(feet)));
@@ -787,6 +802,7 @@ final class SchematicBuild {
         /** Footing where this worker keeps deferring work, for example stranded on a wall top. */
         private BlockPos stuckAt;
         private int stuckDefers, peeks;
+        private int approaches;
         private int boards;
         /** The pillar being climbed is a lookout over unseen work. Pause on top so the view rays sweep it. */
         private boolean looking;
@@ -962,6 +978,17 @@ final class SchematicBuild {
                         reason = "looking down over the edge";
                         return Outcome.RUNNING;
                     }
+                }
+                // A crew ordered from a distance, "build a house near me" from up a hill for example, first walks
+                // to the site. Its ground is planned only from what the crew has seen, within 16 blocks.
+                if (pillarTop == null && p.onGround() && approaches < 3 && away(p.blockPosition()) > 10) {
+                    approaches++;
+                    var arrival = arrival(p.blockPosition());
+                    Olympus.LOG.info("event=schematic_approach agent={} from={} to={} attempt={}", agent.alias(),
+                            p.blockPosition().toShortString(), arrival.toShortString(), approaches);
+                    child = new Walk(arrival, 3.0).surfaceTrip(p.blockPosition());
+                    reason = "walking to the site";
+                    return Outcome.RUNNING;
                 }
                 job = select(this, p);
                 cursor = columnCursor = attempts = supplies = missed = sourcingDue = scouted = exits = boards = 0;

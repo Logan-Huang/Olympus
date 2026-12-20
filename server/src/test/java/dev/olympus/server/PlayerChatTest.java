@@ -33,7 +33,8 @@ class PlayerChatTest {
         assertTrue(PlayerChat.endEscort(PlayerChat.parse("stop following me").body()));
         assertNull(PlayerChat.parse("follow me").alias());
         for (String line : new String[]{"Apollo is following me", "Apollo follow me /op", "Apollo follow Omitron_",
-                "Apollo make me a sword", "Is someone following me?", "Apollo follow me\nstop", "Apollo follow me to town"})
+                // "make me a sword" is now an item request (stone sword), so the unsupported example is a castle.
+                "Apollo make me a castle", "Is someone following me?", "Apollo follow me\nstop", "Apollo follow me to town"})
             assertNull(PlayerChat.parse(line), line);
     }
 

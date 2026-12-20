@@ -227,6 +227,44 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
         return RECIPES.get(recipe).getFirst().fits(size);
     }
 
+    /**
+     * Inputs of one craft of {@code recipe} that yields {@code output}, for planning only. Keys are item ids or
+     * the families {@code #planks}, {@code #stone}, {@code #coal}, {@code #logs}, {@code #slabs} and
+     * {@code log:<wood>} (any log of that wood). Empty when no shape of the recipe yields that output.
+     */
+    record Bill(String recipe, String output, int count, Map<String, Integer> inputs) {}
+
+    static Optional<Bill> bill(String recipe, String output) {
+        var shapes = RECIPES.get(recipe);
+        if (shapes == null) return Optional.empty();
+        for (var shape : shapes) {
+            if (output != null && !shape.output().equals(output)) continue;
+            var inputs = new LinkedHashMap<String, Integer>();
+            for (var row : shape.rows()) for (char symbol : row.toCharArray()) {
+                String key = switch (symbol) {
+                    case ' ' -> null;
+                    case 'S' -> "stick";
+                    case 'L' -> "log:" + shape.primary();
+                    case 'Y' -> shape.secondary();
+                    case 'Z' -> shape.tertiary();
+                    default -> shape.primary();
+                };
+                if (key != null) inputs.merge(key, 1, Integer::sum);
+            }
+            return Optional.of(new Bill(recipe, shape.output(), shape.count(), java.util.Collections.unmodifiableMap(inputs)));
+        }
+        return Optional.empty();
+    }
+
+    /** The recipe whose shapes yield {@code output}, preferring the advertised name used by {@link Craft}. */
+    static String recipeFor(String output) {
+        if (output.equals("stick")) return "sticks";
+        if (output.endsWith("_planks") && WOODS.contains(output.substring(0, output.length() - 7))) return "planks";
+        for (var recipe : ADVERTISED)
+            for (var shape : RECIPES.get(recipe)) if (shape.output().equals(output)) return recipe;
+        return KIT.contains(output) ? output : null;
+    }
+
     /** Reserve inputs across the entire requested batch before touching the menu. */
     static Optional<List<CraftPlan>> prepare(String recipe, int times, int size, List<Stack> inventory) {
         if (!RECIPES.containsKey(recipe) || times < 1 || times > 64 || (size != 2 && size != 3)

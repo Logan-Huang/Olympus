@@ -20,6 +20,24 @@ final class Navigator {
 
     void roofTrip() { roof = true; }
     boolean onRoof() { return roof; }
+    private boolean lavaMargin;
+
+    /** Nether jobs keep one cell between every step and seen lava. See NavigationTerrain.lavaMargin. */
+    Navigator lavaMargin() {
+        lavaMargin = true;
+        return this;
+    }
+
+    private boolean hardy;
+
+    /**
+     * A Nether job keeps walking while burning or hurt: standing still under blaze fire is worse than walking
+     * its checked cells. Liquids and an empty food bar still stop it. Terrain rules do not change.
+     */
+    Navigator hardy() {
+        hardy = true;
+        return this;
+    }
     private int minimumY = Integer.MIN_VALUE;
 
     void minimumY(int y) { minimumY = y; }
@@ -41,6 +59,7 @@ final class Navigator {
     private Vec3 checkpoint;
     private int stalled;
     private int retried;
+    private static final HopGuard HOPS = new HopGuard();
     private int elapsed;
     private boolean centering;
     private boolean sprint;
@@ -150,9 +169,9 @@ final class Navigator {
     }
 
     private Result travel(EntityPlayerMPFake player, Vec3 goal, double radius, boolean emergency, boolean run) {
-        if (!player.isAlive() || player.isPassenger() || player.isSleeping() || player.isOnFire()
+        if (!player.isAlive() || player.isPassenger() || player.isSleeping() || player.isOnFire() && !hardy
                 || player.isInWater() || player.isInLava()
-                || (!emergency && (player.getHealth() <= 6 || player.getFoodData().getFoodLevel() <= 0))) {
+                || (!emergency && (player.getHealth() <= 6 && !hardy || player.getFoodData().getFoodLevel() <= 0))) {
             return Result.UNSAFE;
         }
         Vec3 delta = goal.subtract(player.position());
@@ -184,6 +203,7 @@ final class Navigator {
         var terrain = new NavigationTerrain(player, !emergency && delta.y < -1, mineStairs && delta.y > 0 && delta.y <= 1.01);
         if (surfaceOnly && !emergency) terrain.surfaceTrip();
         if (roof && !emergency) terrain.roofTrip();
+        if (lavaMargin) terrain.lavaMargin();
         var here = new Cell(player.getBlockX(), player.getBlockZ());
         if (roof && !emergency && terrain.crossTread(goal)) {
             clearPath();
@@ -282,7 +302,19 @@ final class Navigator {
         boolean jump = rise > 0.6 && distance <= 1.15;
         if (jump && !terrain.at(here).jumpClear()) return Result.UNSAFE;
         boolean moving = walk(player, delta, rise >= -0.5 || player.getDeltaMovement().horizontalDistance() < 0.06);
-        if (jump && moving) Survival.inputs(player).start(ActionType.JUMP, Action.once());
+        if (jump && moving) {
+            // A jump that lands where it took off is not progress. After a few, report a
+            // real failure so the caller picks another stance instead of bobbing in place.
+            var verdict = HOPS.takeoff(player.getUUID(), player.getX(), player.getZ(),
+                    player.level().getServer().getTickCount(), player.onGround());
+            if (verdict == HopGuard.Verdict.BLOCKED) {
+                stop(player);
+                return Result.STUCK;
+            }
+            if (verdict == HopGuard.Verdict.LAST) Olympus.LOG.info("event=hop_stuck agent={} at={} step={},{}",
+                    player.getScoreboardName(), player.blockPosition().toShortString(), step.cell().x(), step.cell().z());
+            Survival.inputs(player).start(ActionType.JUMP, Action.once());
+        }
         return Result.WALKING;
     }
 

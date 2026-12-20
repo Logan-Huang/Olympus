@@ -2,9 +2,18 @@
 
 ## Ask for supplies and tools
 
-Try **give me 64 cobblestone**, **put all the cobblestone in the double chest near me**, **craft a wooden pickaxe** or **get me a diamond pickaxe**. You can address one worker with **@Orion**. Stay nearby for a handoff. For a deposit, stand within reach and look at the chest so both halves are visible. Use **my request** or **cancel my request** to check or stop it. As with other work requests, the speaker needs the local request permit.
+Ask in plain words: **give me 32 oak planks**, **get me a stone pickaxe**, **I need 16 torches**, **give me wood**, **get me diamonds**, **put all the cobblestone in the double chest near me**, or **craft a stone pickaxe** for a worker's own upgrade. Counts can be words (“thirty two”), “a stack” or left out. Close spellings are accepted and named in the reply. If nobody carries it, a free teammate chops, crafts, quarries, smelts or mines it, then brings it to you. Mob drops become a hunt, and items without a survival route get an honest reply. **Mine diamonds** or **mine 5 diamonds** sends a worker to mine for the crew instead. Address one worker with **@Orion**. Stay nearby for a handoff. For a deposit, stand within reach and look at the chest so both halves are visible. Use **my request** or **cancel my request** to check or stop. The speaker needs the local request permit.
 
 The crew checks ordinary stacks on hand. “All” includes eligible carriers in your dimension at the time you ask. Storage, tools in use and another player's inventory are separate. The crew sends one available carrier at a time and reports the confirmed amount if danger, space or access stops the job. Tool orders without “me” prepare the tool for the worker. A worker with an equal or better usable tool avoids making a spare. At a crew-owned storage room, workers can put away older plain tools, including damaged ones.
+
+
+## Build your Studio design or a house near you
+
+Choose **Build in survival** in Studio at any time. Projects opens with the blueprint library on top. If the crew is busy, choose **Replace ‹project›** and confirm once; its placed blocks and receipts stay. The design's survival check then runs, and you choose builders. In chat, say **build a house near me** or **make house**. If you have exported a Studio design, the newest one is built on the levelest ground the crew has mapped within about 12 blocks in front of you, by up to five free residents. Otherwise three residents build a cottage, rotating Tide, Briar and Hearth. **Build a starter base** still starts the three-agent shelter. Say **finish the house** to send a crew back to a stopped design or a halted house; only blocks without a receipt are laid.
+
+## The Nether
+
+With a diamond pick, a water bucket, an iron ingot, and lava and gravel in sight, **@Atlas build a nether portal** makes obsidian, crafts flint and steel, and builds and lights a portal. **@Hades get 3 blaze rods** (default 7) crosses a lit portal, finds a fortress by sight, fights blazes with shield, bow and sword, and walks home with the rods. Both jobs have only been tested in built test arenas so far.
 
 ## Build to the size of a saved area
 

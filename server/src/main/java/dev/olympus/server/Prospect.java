@@ -33,7 +33,8 @@ final class Prospect extends JobSteps {
         if (product == Items.RAW_IRON) return carried < 27 ? 6 : 0;
         if (product == Items.COAL) return carried < 12 ? 3 : 0;
         if (goal == Goal.IRON || carried >= 64) return 0;
-        if (product == Items.RAW_COPPER) return carried < 24 ? 1 : 0;
+        // Copper only slows the way to iron. Leave it in the wall until the iron pick is made.
+        if (product == Items.RAW_COPPER) return carried < 24 && FieldKit.advancedPick(p) ? 1 : 0;
         return product == Items.RAW_GOLD ? 5 : 4;
     }
 
@@ -61,6 +62,8 @@ final class Prospect extends JobSteps {
     private Direction passage;
     private Direction attempted;
     private int caveSteps;
+    // Lava seen beside the working face: step back once along the witnessed stairs, then give up the branch.
+    private BlockPos fleeing;
 
     Prospect(Tasks tasks, Direction forward, boolean detour, MineTrail trail) {
         this(tasks, forward, detour, trail, Goal.STONE);
@@ -82,8 +85,12 @@ final class Prospect extends JobSteps {
     @Override public Outcome tick(EntityPlayerMPFake p) {
         if (++age > 2400) { fail("expedition timeout"); return Outcome.FAILED; }
         if (settling > 0) {
-            settling--;
-            return Outcome.RUNNING;
+            // A cut can open a lava pocket. Lava spreads one block per 30 ticks, so react before the settle wait ends.
+            if (age % 3 == 0 && p.onGround() && LavaWatch.visible(p, p.blockPosition(), 2) != null) settling = 0;
+            else {
+                settling--;
+                return Outcome.RUNNING;
+            }
         }
         var result = super.tick(p);
         if (result == Outcome.FAILED && p.onGround() && !p.isInLiquid()) trail.blocked(p.blockPosition(), attempted == null ? forward : attempted);
@@ -120,7 +127,21 @@ final class Prospect extends JobSteps {
             firstStone = stone(p);
             firstIron = inv.countItem(Items.RAW_IRON);
         }
+        if (fleeing != null) return fail("lava beside the face at " + fleeing.toShortString());
         if (!p.onGround() || p.isInLiquid() || p.getHealth() <= 6) return fail("need footing and health");
+        // Never keep cutting or step on with visible lava within two blocks. Back off along witnessed treads
+        // until clear of where it can still flow (3 blocks on level Overworld ground, 7 in the Nether) and
+        // abandon this heading; the trail marks it as a dead end.
+        var lava = LavaWatch.visible(p, p.blockPosition(), 2);
+        if (lava != null) {
+            fleeing = lava;
+            Olympus.LOG.info("event=lava_seen agent={} lava={} feet={} cuts={}", p.getScoreboardName(),
+                    lava.toShortString(), p.blockPosition().toShortString(), cuts);
+            var back = trail.retreat(p.blockPosition(), lava, LavaClearance.blocks(
+                    p.level().dimension() == net.minecraft.world.level.Level.NETHER));
+            if (back != null) return new Walk(back, 0.4, true);
+            return fail("lava beside the face at " + lava.toShortString());
+        }
         trail.record(p.blockPosition());
         trail.departure(firstDiamonds);
         boolean iron = goal != Goal.IRON && FieldKit.advancedPick(p);
@@ -218,10 +239,13 @@ final class Prospect extends JobSteps {
         }
         // Cross level for a few steps beyond the last span. Cutting into the first
         // solid block of the far bank would open another gap under the landing.
-        // A grass field is not a mine. Above the lowlands keep to exposed vertical rock
-        // faces until a natural ceiling is actually visible over the miner's head.
+        // On open ground a player with a pick digs a three-block staircase straight down through
+        // turf and soil to the rock below, never a shaft. Yards, buildings and protected ground are
+        // refused cell by cell below. Keep away from visible water at the lip.
         boolean exposed = depth >= 48 && !underRock(p);
-        boolean descend = !exposed && !(detour && strides < 3) && !trail.nearBridge(here) && depth > (iron ? -53 : 16);
+        if (exposed && cuts == 0 && wet(p, ahead)) return fail("water beside the stair site");
+        if (exposed && cuts == 0 && claims.nearSettlement(ahead)) return fail("no stair pits beside the settlement");
+        boolean descend = !(detour && strides < 3) && !trail.nearBridge(here) && depth > (iron ? -53 : 16);
         for (int y = 1; y >= (descend ? -1 : 0); y--) {
             var pos = ahead.above(y);
             if (y == -1 && water(p, pos)) return riseOverWater(p, here, ahead);
@@ -231,7 +255,6 @@ final class Prospect extends JobSteps {
             if (hit.getType() == HitResult.Type.MISS) {
                 var clear = p.level().getBlockState(pos);
                 if (clear.isAir()) continue;
-                if (exposed) return fail("no exposed working face");
                 if (Excavate.brush(clear)) {
                     // Thin vegetation can miss the centre ray. Aim for the actual visible outline.
                     for (double x : new double[]{0, -0.32, 0.32}) for (double z : new double[]{0, -0.32, 0.32}) {
@@ -243,7 +266,6 @@ final class Prospect extends JobSteps {
             }
             if (!Sight.hits(hit, pos)) return fail("lost sight of the next step");
             var state = p.level().getBlockState(pos);
-            if (exposed && !CaveRoute.natural(state)) return fail("no exposed working face");
             // Walk across a previously built bridge instead of trying to mine its floor.
             // The two clear cells above were checked this tick. Revalidate the landing below.
             if (y == -1 && (state.is(Blocks.COBBLESTONE) || state.is(Blocks.COBBLED_DEEPSLATE))) {
@@ -256,10 +278,27 @@ final class Prospect extends JobSteps {
             return new Excavate(claims, pos, state, point);
         }
         var floor = new NavigationTerrain(p).at(new NavigationRoute.Cell(ahead.getX(), ahead.getZ()));
-        if (exposed && (cuts == 0 || !floor.level(depth))) return fail("look for a new entrance");
+        if (exposed && !descend && (cuts == 0 || !floor.level(depth))) return fail("look for a new entrance");
         var landing = descend ? ahead.below() : ahead;
         if (!floor.usable() || floor.y() != landing.getY()) {
             if (water(p, ahead.below())) return riseOverWater(p, here, ahead);
+            // Underground, a stair that opens onto a cave floor two or three blocks lower is followed down the
+            // way a player would: an ordinary safe drop onto witnessed natural rock with no lava in view. The
+            // stairs behind now have a climb in them, so the return route starts again from the cave floor.
+            // (Benchmark: a diamond order at Y 41 failed 20 times on "no dry bridge approach" at such a ledge.)
+            if (goal != Goal.STONE && !exposed && depth < 48 && floor.usable() && floor.y() == Math.rint(floor.y())
+                    && floor.y() < landing.getY() && depth - floor.y() >= 2 && depth - floor.y() <= 3 && floor.y() > -54) {
+                var drop = new BlockPos(ahead.getX(), (int) floor.y(), ahead.getZ());
+                var origin = new NavigationTerrain(p).at(new NavigationRoute.Cell(here.getX(), here.getZ()));
+                if (floor.reachableFrom(origin, floor.y()) && CaveRoute.natural(p.level().getBlockState(drop.below()))
+                        && Protection.permits(p, drop) && !claims.building(drop) && !water(p, drop.below())
+                        && LavaWatch.visible(p, drop, 2) == null) {
+                    Olympus.LOG.info("event=cave_drop agent={} from={} to={}", p.getScoreboardName(),
+                            here.toShortString(), drop.toShortString());
+                    trail.reset();
+                    return new Walk(drop, 0.4);
+                }
+            }
             // A dry step onto a visible bank is preferable to extending a bridge over it.
             if (!descend && floor.usable() && floor.y() == depth - 1 && trail.nearBridge(here))
                 return new Walk(ahead.below(), 0.4, true);
@@ -306,6 +345,16 @@ final class Prospect extends JobSteps {
         var pos = hit.getBlockPos();
         return Protection.permits(p, pos) && !claims.inYard(pos) && !claims.building(pos)
                 && CaveRoute.natural(p.level().getBlockState(pos));
+    }
+
+    // Visible water within a block of the next three cuts: a surface stair there would flood.
+    private static boolean wet(EntityPlayerMPFake p, BlockPos ahead) {
+        for (var pos : BlockPos.betweenClosed(ahead.offset(-1, -2, -1), ahead.offset(1, 1, 1))) {
+            if (!p.level().getBlockState(pos).is(Blocks.WATER)) continue;
+            var hit = Sight.ray(p, Vec3.atCenterOf(pos), 6, net.minecraft.world.level.ClipContext.Fluid.ANY);
+            if (Sight.hits(hit, pos)) return true;
+        }
+        return false;
     }
 
     private static boolean water(EntityPlayerMPFake p, BlockPos pos) {

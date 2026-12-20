@@ -470,7 +470,7 @@ final class SchematicPlan {
             if (top.size() >= 48) break;
             top.put(e.getKey(), e.getValue());
         }
-        return new LiveSnapshot.Project(name, "preview ready", List.of(), 0, targets.size(), null, null, null, top,
+        return new LiveSnapshot.Project(StudioDesigns.title(name), "preview ready", List.of(), 0, targets.size(), null, null, null, top,
                 List.of(), List.of(), false, null, null, null, null, null, null, null, null, report);
     }
 

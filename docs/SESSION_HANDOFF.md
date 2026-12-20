@@ -1,5 +1,25 @@
 # Session handoff · December 19, 2026
 
+## December 19 · Live-play fixes: integration notes and next priorities
+
+What changed and where:
+- Plain requests: parsing in `SupplyRequest` and `ItemNames`, planning in `Procurement`, execution in `Procure`, obtain-then-deliver in `SupplyTrip` and `CrewSupplies`, and house, place and help routing in `PlainRequest` and `Olympus` (ADR 0022 amendment). A player's request may interrupt work an agent chose for itself (`AgentManager.autonomous`), never assigned work.
+- Diamonds: “find/collect/get me diamonds” is a hand-over that mines through the `diamonds` job when nobody carries any. “Mine diamonds” is the job itself.
+- Mining: staircases through soil where the miner stands (`Prospect`), near-only landmark visits (`Landmarks`), copper after iron (`FieldKit`), and non-miners continuing the plan (`Initiative`). `LavaWatch` spots visible lava. `LavaClearance` and `MineTrail.retreat` back off 5 blocks (8 in the Nether). `EmergencyExit.fleeLava` is never yet triggered in a run.
+- Owner house orders (ADR 0026): Projects' Replace button, `olympus project replace`, `AgentManager.houseNear` for plain house phrases and `finishHome` resumes. Per-step setbacks are in `BaseProject`, and the occupied-stance lane shift is in `BuildRow`. “Build a starter base” still uses the three-agent shelter (`ChatIntent.shelter`).
+- The Nether: `NetherPortal`, `BlazeRods`, `NetherFight`, `NetherWalk` and `NetherSafety`. `Navigator.lavaMargin()` and `hardy()` are opt-in and used only by those jobs.
+- Woodcutting: `Sight.throughLeaves` and `Sight.spots` are for spotting logs only; `Sight.aim` still requires a clear crosshair. `Gather.leafInFront`, `Gather.columnFloor` and the existing trunk lift reach the top logs. `LeafShake`, crew-wide `Salvage` backoff and `HopGuard` (shared `Navigator` change: four takeoffs from one spot within 200 ticks give `STUCK`).
+- JVM: `run.gradle` excludes `PickupRoute.approach` from C2 on every server launch, `runServer` included, after three EXCEPTION_ACCESS_VIOLATION crashes on Temurin 25.0.5.1+2. Use `-Pc2Workaround=false` to test a newer JDK.
+
+Open questions and next priorities:
+1. Try the live phrases on the owner's world after this restart: “get me diamonds”, “give me 32 oak planks”, “build a house near me” (newest Studio export, Emberridge Cottage), “finish the house”. The chat path to a chosen worker has parser unit tests only.
+2. The `diamonds` job reached Y −40 but no diamond: deep cave gaps (“no dry bridge approach”), dungeons and sculk stop it.
+3. The grading and floor retries in house builds have not run in a smoke. Every owner-seed site chose foundation piers. Studio designs on slopes with more than 4 blocks of relief are unverified, and the owner-order flag is not persisted.
+4. Nether jobs are untested in a generated Nether. Shield wear caps large rod counts.
+5. Wood: large branching oaks on hilltops still leave branch logs, and sapling pickups cause most remaining jumps in place. Wood per minute fell from the tree worktree's 5.51 to 4.74 because the tops are finished now. Only 4–10 of 15 agents make a wooden pick within 12,000 ticks.
+6. `smokeForestry` (phase 62) is flaky on 0434b73 as well (2 of 3). Its failures vary: bench packing races a second crafter, and spruce drops roll down a bank.
+7. Ender pearls, eyes of ender and the stronghold portal (phases 190–194) are still in progress in their own worktree. Dragon (200–204) and enchanting (210–214) are paused, and the enchanting work is unreviewed.
+
 ## December 19 · Parallel feature round: integration notes and next priorities
 
 Nothing from this round has run on the owner's save. The owner's live processes (server, controller, desktop, Ollama, game client) were left running from the main checkout and were never rebuilt or restarted; the new code takes effect only after a normal restart with a fresh build. All changes are uncommitted in the working tree. Each feature was built in its own worktree under `.work/worktrees/` from a snapshot of the working tree and merged back with a three-way merge against that snapshot; only the smoke phase lists, `run.gradle` registrations and a few shared hubs needed hand resolution.

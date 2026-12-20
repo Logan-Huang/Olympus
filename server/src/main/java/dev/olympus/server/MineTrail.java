@@ -138,6 +138,20 @@ final class MineTrail {
     // The solid block below each remembered position is part of the route home.
     boolean tread(BlockPos block) { return path.contains(block.above()); }
 
+    /** The witnessed step before the miner's current one, for a short retreat from revealed lava. */
+    /**
+     * Where to back off to from seen lava: the first earlier tread, walking back at most 12, that is at
+     * least {@code clearance} blocks from it. Lava keeps spreading after it is seen, so one tread is not
+     * enough. Without such a tread, the farthest earlier tread that is further from the lava than here.
+     */
+    BlockPos retreat(BlockPos here, BlockPos lava, int clearance) {
+        int at = path.lastIndexOf(here);
+        var away = new double[path.size()];
+        for (int i = 0; i < away.length; i++) away[i] = path.get(i).distSqr(lava);
+        int pick = LavaClearance.retreat(away, at < 0 ? path.size() : at, here.distSqr(lava), clearance);
+        return pick < 0 ? null : path.get(pick);
+    }
+
     Skill backtrack(Tasks tasks, EntityPlayerMPFake p) {
         if (returning || path.size() < 2 || path.getLast().distSqr(p.blockPosition()) > 9) return null;
         // Mark the spent segment so the next branch starts away from the failed face.

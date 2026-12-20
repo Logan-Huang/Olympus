@@ -22,6 +22,9 @@ final class Grade extends JobSteps {
     private int trims;
     private int sidesteps;
     private final java.util.Set<BlockPos> plot = new java.util.HashSet<>();
+    // Skip-and-return on a hillside: one awkward cut or fill waits behind the rest of the plot.
+    static final int DEFERRALS = 3;
+    private final java.util.Map<BlockPos, Integer> deferrals = new java.util.HashMap<>();
 
     // Visible soil can be inspected through a non-colliding plant but an actual
     // swing stops on its outline. Only trim the cover of a surveyed work cell.
@@ -77,6 +80,8 @@ final class Grade extends JobSteps {
         return null;
     }
 
+    int graded() { return index; }
+
     @Override String name() { return "leveling ground " + index + "/" + changes.size(); }
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
@@ -85,6 +90,32 @@ final class Grade extends JobSteps {
             return Outcome.FAILED;
         }
         return super.tick(player);
+    }
+
+    /** Postpone the current change. False once it has waited enough, so the caller fails. */
+    private boolean postpone(EntityPlayerMPFake p, String reason) {
+        var change = changes.get(index);
+        int count = deferrals.merge(change.feet(), 1, Integer::sum);
+        if (count > DEFERRALS) return false;
+        changes.remove(index);
+        changes.add(change);
+        verify = approached = checking = false;
+        trims = sidesteps = 0;
+        brush = null;
+        Olympus.LOG.info("event=grade_deferred agent={} feet={} attempt={} reason={}", p.getGameProfile().name(),
+                change.feet().toShortString(), count, reason);
+        return true;
+    }
+
+    private Skill retry(EntityPlayerMPFake p, String reason) {
+        return postpone(p, reason) ? new StudioFloor.Pause(10) : fail(reason);
+    }
+
+    // A failed approach, swing or drop changed nothing. Come back to that soil later.
+    @Override boolean recover(EntityPlayerMPFake p, Skill failed) {
+        if (index >= changes.size() || !(failed instanceof Excavate || failed instanceof Walk || failed instanceof Place)) return false;
+        if (failed instanceof Walk && failed.detail().contains("UNSAFE")) return false;
+        return postpone(p, failed.detail());
     }
 
     @Override void completed(EntityPlayerMPFake p, Skill skill) {
@@ -116,6 +147,14 @@ final class Grade extends JobSteps {
         var cell = new NavigationRoute.Cell(feet.getX(), feet.getZ());
         var terrain = NavigationTerrain.grade(p);
         var surface = terrain.at(cell);
+        if (!verify && !approached && surface.level(feet.getY()) && surface.jumpClear() && Protection.permits(p, feet.below())) {
+            Olympus.LOG.info("event=graded agent={} change={} feet={} retained=true", p.getGameProfile().name(),
+                    change.cut() ? "cut" : "fill", feet.toShortString());
+            index++;
+            trims = sidesteps = 0;
+            checking = false;
+            return next(p);
+        }
         if (verify) {
             if (!surface.usable() || surface.y() != feet.getY() || !surface.jumpClear()) {
                 // The next column may obscure the newly exposed floor. Walk to a visible
@@ -125,7 +164,7 @@ final class Grade extends JobSteps {
                     var step = beside(p, feet, terrain);
                     if (step != null) return step;
                 }
-                return fail("could not verify level support");
+                return retry(p, "could not verify level support");
             }
             if (!Protection.permits(p, feet.below()) || terrain.leaves(cell)) return fail("unsafe exposed footing");
             if (change.cut()) lastDrop = feet;
@@ -143,10 +182,10 @@ final class Grade extends JobSteps {
         int y = feet.getY() + (change.cut() ? 1 : -1);
         var target = change.cut() ? feet : feet.below();
         if (change.cut() && p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(feet.above()))) {
-            if (approached) return fail("standing on the next cut");
+            if (approached) return retry(p, "standing on the next cut");
             approached = true;
             var step = beside(p, feet, terrain);
-            return step == null ? fail("no safe step off bank") : step;
+            return step == null ? retry(p, "no safe step off bank") : step;
         }
         if (!approached && (!surface.usable() || !p.isWithinBlockInteractionRange(target, 0))) {
             approached = true;
@@ -158,8 +197,8 @@ final class Grade extends JobSteps {
             return new Walk(feet, change.cut() ? 2.5 : 1.25);
         }
         if (!surface.usable() || surface.y() != y || !surface.jumpClear() || !Protection.permits(p, target)
-                || terrain.leaves(cell) || tasks.claims().building(target)) return fail("changed or protected site");
-        if (!p.isWithinBlockInteractionRange(target, 0)) return fail("out of reach");
+                || terrain.leaves(cell) || tasks.claims().building(target)) return retry(p, "changed or protected site");
+        if (!p.isWithinBlockInteractionRange(target, 0)) return retry(p, "out of reach");
         if (change.cut()) {
             var point = Vec3.atCenterOf(target).add(0, 0.45, 0);
             // Range to a block's nearest corner can pass when the actual crosshair hit
@@ -178,10 +217,10 @@ final class Grade extends JobSteps {
                     }
                 }
                 if (edge == null) {
-                    if (++sidesteps > 2) return fail("lost sight of soil at " + feet.toShortString());
+                    if (++sidesteps > 2) return retry(p, "lost sight of soil at " + feet.toShortString());
                     var step = beside(p, feet, terrain);
                     if (step != null) return step;
-                    if (approached) return fail("no clear angle on soil at " + feet.toShortString());
+                    if (approached) return retry(p, "no clear angle on soil at " + feet.toShortString());
                     approached = true;
                     return new Walk(feet, 1.75);
                 }
@@ -194,11 +233,12 @@ final class Grade extends JobSteps {
             if (!Protection.permits(p, target.above()) || !Protection.permits(p, target.above(2)))
                 return fail("protected cover");
             var cover = p.level().getBlockState(target.above());
-            if (!cover.isAir() && !NavigationTerrain.cover(cover)) return fail("occupied surface");
+            if (!cover.isAir() && !NavigationTerrain.cover(cover)) return retry(p, "occupied surface");
             return new Excavate(tasks.claims(), target, soil, point);
         }
         if (p.getInventory().countItem(Items.DIRT) == 0) {
-            if (lastDrop == null) return fail("need dirt for the foundation");
+            // A postponed cut can still be holding the dirt for this fill.
+            if (lastDrop == null) return retry(p, "need dirt for the foundation");
             var pickup = lastDrop;
             lastDrop = null;
             approached = false;

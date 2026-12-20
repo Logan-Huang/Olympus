@@ -75,7 +75,8 @@ final class FieldKit {
         return FieldTools.level(p, "pickaxe") >= FieldTools.tier("diamond_pickaxe");
     }
 
-    private static Order request(EntityPlayerMPFake p, List<CraftPlan.Stack> stock, int planks, boolean combat) {
+    private static Order request(EntityPlayerMPFake p, List<CraftPlan.Stack> stock, int planks, boolean combat,
+                                 boolean underway) {
         var vacant = EnumSet.noneOf(Part.class);
         var upgrade = EnumSet.noneOf(Part.class);
         for (var part : Part.values()) {
@@ -104,7 +105,10 @@ final class FieldKit {
         int ingots = count(stock, "iron_ingot"), raw = count(stock, "raw_iron");
         var order = armor(vacant, "iron", ingots, raw, reserve);
         if (order != null) return order;
-        order = armor(vacant, "copper", count(stock, "copper_ingot"), count(stock, "raw_copper"), 0);
+        // Smelting a copper suit costs a furnace stop of over a minute per piece. Like a speedrunner, reach
+        // the iron pick first and never stop a mining trip for it; until then the furnace is for iron only.
+        order = advancedPick(p) && !underway
+                ? armor(vacant, "copper", count(stock, "copper_ingot"), count(stock, "raw_copper"), 0) : null;
         if (order != null) return order;
         order = armor(vacant, "leather", count(stock, "leather"), 0, 0);
         if (order != null) return order;
@@ -126,7 +130,7 @@ final class FieldKit {
         var stock = MenuActions.inventory(p);
         int boards = 0;
         for (var s : stock) if (s.id().endsWith("_planks") && !s.id().contains(":")) boards += s.count();
-        var order = request(p, stock, boards, combat);
+        var order = request(p, stock, boards, combat, trail.active());
         if (order == null) return null;
 
         String label = "Make " + order.recipe().replace('_', ' ');

@@ -257,6 +257,10 @@ final class BlueprintLibrary implements AutoCloseable {
         return selected == null ? null : selected.status();
     }
 
+    static boolean valid(String name) {
+        return name != null && FILE.matcher(name).matches() && !DEVICE.matcher(name).matches();
+    }
+
     private static void validate(String name) {
         if (name == null || !FILE.matcher(name).matches() || DEVICE.matcher(name).matches()) {
             throw new IllegalArgumentException("Use a simple file name ending in .json, .nbt, .schem or .litematic");

@@ -35,3 +35,5 @@
 .blueprint-library summary { color: var(--body); cursor: pointer; }
 .blueprint-library details { margin-top: 6px; }
 .blueprint-library details p { max-width: 85ch; margin: 8px 0 0 14px; }
+.library-handoff { margin-bottom: 10px; }
+.library-handoff .row { margin-top: 8px; gap: 8px; }

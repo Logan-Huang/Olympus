@@ -392,6 +392,8 @@ pub enum Action {
     },
     TechnicalApprove {},
     TechnicalClear {},
+    /// Stop the active project for the owner's Studio design. Its receipts stay for "finish the house".
+    ReplaceProject {},
     TechnicalKill {
         agent: String,
     },
@@ -516,6 +518,8 @@ impl Action {
                         | "mending"
                         | "trading_hall"
                         | "beacon"
+                        | "nether_portal"
+                        | "blaze_rods"
                 ) =>
             {
                 format!("work {} {job}", alias(&agent)?)
@@ -593,6 +597,7 @@ impl Action {
             Self::Technical { code } if technical(&code) => format!("technical preview {code}"),
             Self::TechnicalApprove {} => "technical approve".into(),
             Self::TechnicalClear {} => "technical clear".into(),
+            Self::ReplaceProject {} => "project replace".into(),
             Self::TechnicalKill { agent } => format!("technical kill {}", alias(&agent)?),
             Self::House {
                 style,
@@ -916,6 +921,9 @@ mod tests {
         assert_eq!(approve.line().unwrap(), "olympus technical approve\n");
         let clear: Action = from_value(json!({ "type": "technicalClear" })).unwrap();
         assert_eq!(clear.line().unwrap(), "olympus technical clear\n");
+        let replace: Action = from_value(json!({ "type": "replaceProject" })).unwrap();
+        assert_eq!(replace.line().unwrap(), "olympus project replace\n");
+        assert!(from_value::<Action>(json!({ "type": "replaceProject", "file": "x" })).is_err());
         let kill: Action = from_value(json!({ "type": "technicalKill", "agent": "Atlas" })).unwrap();
         assert_eq!(kill.line().unwrap(), "olympus technical kill Atlas\n");
         assert!(Action::TechnicalKill { agent: "Atlas stop".into() }.line().is_err());
@@ -931,6 +939,10 @@ mod tests {
         let delivery: Action =
             from_value(json!({"type":"work","agent":"Atlas","job":"water_chest"})).unwrap();
         assert_eq!(delivery.line().unwrap(), "olympus work Atlas water_chest\n");
+        for job in ["nether_portal", "blaze_rods"] {
+            let nether: Action = from_value(json!({"type":"work","agent":"Hades","job":job})).unwrap();
+            assert_eq!(nether.line().unwrap(), format!("olympus work Hades {job}\n"));
+        }
         for invalid in [
             json!({"type":"stopAll","command":"op"}),
             json!({"type":"run","text":"help"}),

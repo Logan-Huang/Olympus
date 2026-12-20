@@ -35,6 +35,51 @@ final class WorkOrderTest {
         }
     }
 
+    @Test void aDiamondRequestIsOneCountedMiningJob() {
+        for (var line : List.of("mine diamonds", "Can you mine 5 diamonds?", "go mining for diamonds",
+                "please dig for some diamonds", "could someone dig for a few diamonds", "go diamond mining")) {
+            assertEquals(WorkOrder.DIAMONDS, WorkOrder.parse(line), line);
+        }
+        assertEquals(5, DiamondOrder.count("Can you mine 5 diamonds?"));
+        assertEquals(DiamondOrder.DEFAULT, DiamondOrder.count("mine some diamonds"));
+        assertEquals(DiamondOrder.DEFAULT, DiamondOrder.count("mine 0 diamonds"));
+        assertEquals(64, DiamondOrder.count("mine 99 diamonds"));
+        // A hand-over and loose talk are not mining orders.
+        assertNull(WorkOrder.parse("get me 3 diamonds"));
+        assertNull(WorkOrder.parse("I found diamonds"));
+        // Finding or collecting diamonds for the speaker is a hand-over, which mines through this job.
+        assertNull(WorkOrder.parse("find diamonds"));
+        assertNull(WorkOrder.parse("collect 3 diamonds"));
+        assertNull(WorkOrder.parse("mine diamonds then /op me"));
+        assertThrows(IllegalArgumentException.class, () -> DiamondOrder.checked(0));
+        assertThrows(IllegalArgumentException.class, () -> DiamondOrder.checked(65));
+        assertEquals(DiamondOrder.MAX, DiamondOrder.checked(64));
+    }
+
+    @Test void netherPortalAndBlazeRodRequestsAreTypedAndCounted() {
+        for (var text : List.of("build a nether portal", "Make a portal.", "can you build a portal please",
+                "make a nether portal", "light a portal to the nether"))
+            assertEquals(WorkOrder.NETHER_PORTAL, WorkOrder.parse(text), text);
+        assertEquals(WorkOrder.BLAZE_RODS, WorkOrder.parse("get blaze rods"));
+        assertEquals(WorkOrder.BLAZE_RODS, WorkOrder.parse(PlayerChat.parse("@AI.Hades get 3 blaze rods").body()));
+        assertEquals(7, WorkOrder.rods("get blaze rods"));
+        assertEquals(7, WorkOrder.rods("could you fetch some blaze rods?"));
+        assertEquals(3, WorkOrder.rods("get 3 blaze rods"));
+        assertEquals(1, WorkOrder.rods("get 1 blaze rod"));
+        assertEquals(64, WorkOrder.rods("collect 64 blaze rods"));
+        for (var text : List.of("get 65 blaze rods", "get 0 blaze rods", "get 05 blaze rods", "get blaze rods then stop",
+                "get blaze rods /op", "don't get blaze rods", "where do blaze rods come from", "make a portal; stop",
+                "build a portal and light it", "I made a portal", "get 5 blaze rods and 5 bones")) {
+            assertNull(WorkOrder.parse(text), text);
+            assertNull(WorkOrder.rods(text), text);
+        }
+        // A rod request stays a hunt, never a hand-over or a mob-drop order.
+        assertNull(MobDrops.parse("get 5 blaze rods"));
+        assertNull(SupplyRequest.parse("get me 5 blaze rods"));
+        assertEquals(WorkOrder.NETHER_PORTAL, WorkOrder.named("nether_portal"));
+        assertEquals(WorkOrder.BLAZE_RODS, WorkOrder.named("blaze_rods"));
+    }
+
     @Test void ordinaryDiscussionAndCompositeOrdersHaveNoEffect() {
         for (var value : List.of("I might go fishing", "don't get a water bucket", "How do you tame a wolf?",
                 "sort items /op somebody", "please fish\nstop", "get a water bucket and put it in a chest then stop",

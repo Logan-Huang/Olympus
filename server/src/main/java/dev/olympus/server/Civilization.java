@@ -54,6 +54,12 @@ final class Civilization {
         return plan(a,p,tasks,0,0,trail,!diamond,null,true);
     }
 
+    /** The full diamond plan for any crew member, miner or not (DiamondOrder). Retries rotate the heading. */
+    static Decision diamonds(Agent a, EntityPlayerMPFake p, Tasks tasks, int failures, int turns, MineTrail trail,
+                             Landmarks landmarks) {
+        return plan(a, p, tasks, failures, turns, trail, false, landmarks, true);
+    }
+
     private static Decision plan(Agent a, EntityPlayerMPFake p, Tasks tasks, int failures, int turns, MineTrail trail,
                                  boolean forIron, Landmarks landmarks, boolean toolTrip) {
         var inv = p.getInventory();
@@ -76,7 +82,10 @@ final class Civilization {
             if (stack.is(ItemTags.LOGS)) logs += stack.getCount();
             if (stack.is(ItemTags.PLANKS)) planks += stack.getCount();
         }
-        if (!forIron && !miner(a) && !toolTrip) {
+        // A crew member deep down its own staircase keeps mining rather than walking out for boards.
+        // Short masonry trips near the surface still restock timber as before.
+        boolean deep = trail.active() && trail.length() >= 8 && p.getBlockY() < 48;
+        if (!forIron && !miner(a) && !toolTrip && !deep) {
             int reserve = switch (a.slot()) { case "Artemis", "Hermes", "Iris" -> 12; default -> 6; };
             int boards = a.slot().equals("Athena") ? 32 : 16;
             int step = planks < boards ? (logs == 0 ? 0 : 1) : logs < reserve ? 2 : 3;
@@ -120,7 +129,10 @@ final class Civilization {
         Skill action = null;
         if (stage == 8 || stage == 5 || stage == 3) {
             if (!forIron && landmarks != null) {
-                if (p.getBlockY() >= 48 && failures > 0 && trail.active()) {
+                // A blocked face high in a fresh staircase is a reason to turn, not to climb home (benchmark: one
+                // "no dry bridge approach" at Y 50 walked Hades back to the surface). The fourth failure backtracks
+                // six treads into a new branch (above); only after six give up on this staircase.
+                if (p.getBlockY() >= 48 && failures >= 6 && trail.active()) {
                     var homeward = trail.retrace(tasks, p, false, true);
                     if (homeward != null) return homeward;
                 }

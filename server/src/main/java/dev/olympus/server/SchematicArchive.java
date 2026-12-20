@@ -73,6 +73,12 @@ final class SchematicArchive implements AutoCloseable {
         return null;
     }
 
+    /** The newest unfinished receipt. Sites are kept in the order they were last recorded. */
+    Site latestUnfinished() {
+        for (int i = snapshot.sites.size() - 1; i >= 0; i--) if (!snapshot.sites.get(i).complete()) return snapshot.sites.get(i);
+        return null;
+    }
+
     /** Refuse a new site over a different recorded build. */
     boolean occupied(String fingerprint, int x, int y, int z, int w, int h, int l) {
         for (var site : snapshot.sites)

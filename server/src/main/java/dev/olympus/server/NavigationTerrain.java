@@ -106,7 +106,34 @@ final class NavigationTerrain {
     }
 
     Surface at(Cell cell) {
-        return observations.computeIfAbsent(cell, this::observe);
+        var surface = observations.computeIfAbsent(cell, this::observe);
+        if (!lavaMargin || !surface.usable() || cell.x() == player.getBlockX() && cell.z() == player.getBlockZ()) return surface;
+        return margins.computeIfAbsent(cell, this::besideHazard) ? Surface.UNKNOWN : surface;
+    }
+
+    // Nether jobs opt in. A floor with a seen hazard on any of its eight sides, or a seen drop onto lava,
+    // is never a step, so a route keeps one cell between the body and lava. The occupied cell is exempt.
+    private boolean lavaMargin;
+    private final Map<Cell, Boolean> margins = new HashMap<>();
+
+    NavigationTerrain lavaMargin() {
+        lavaMargin = true;
+        return this;
+    }
+
+    private boolean besideHazard(Cell cell) {
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            if (dx == 0 && dz == 0) continue;
+            var side = new Cell(cell.x() + dx, cell.z() + dz);
+            var near = observations.computeIfAbsent(side, this::observe);
+            if (near == Surface.DANGER) return true;
+            if (near.usable()) continue;
+            // An unseen floor may be the lip of a lava lake. Look down past it.
+            var hit = cast(side.x() + 0.5, player.getY() - 8, side.z() + 0.5);
+            if (hit.getType() == HitResult.Type.BLOCK
+                    && level.getBlockState(hit.getBlockPos()).is(Blocks.LAVA)) return true;
+        }
+        return false;
     }
 
     /** A dry player's toes can hang over water while their heels are still on shore. */

@@ -55,10 +55,11 @@ public final class Olympus implements DedicatedServerModInitializer {
         ServerMessageEvents.CHAT_MESSAGE.register((message, sender, parameters) -> {
             if (!message.hasSignatureFrom(sender.getUUID()) || message.hasExpiredServer(java.time.Instant.now())) return;
             String text = message.signedContent();
-            boolean starter = BaseProject.requested(text);
             boolean endSpar = text.strip().equalsIgnoreCase("stop sparring");
             PlayerChat chat = PlayerChat.parse(text);
             String body = chat == null ? text : chat.body();
+            // Requests: "@crew build a house" starts the house flow too, not only the unaddressed phrase.
+            boolean starter = BaseProject.requested(text) || chat != null && isCrew(chat.alias()) && BaseProject.requested(body);
             String district = TownRequest.parse(body);
             WorkOrder order = WorkOrder.parse(body);
             SupplyRequest supply = SupplyRequest.parse(body);
@@ -68,8 +69,12 @@ public final class Olympus implements DedicatedServerModInitializer {
             MobDrops.Request drops = powder > 0 || supply != null ? null : MobDrops.parse(body);
             boolean cancel = "cancel my request".equalsIgnoreCase(text.strip());
             boolean status = "my request".equalsIgnoreCase(text.strip());
+            // Requests: house phrases, places and a help reply for anything else that reads like an instruction.
+            // Addressed talk and the existing factual answers ("where is the house?") keep their own routes.
+            PlainRequest plain = starter || order != null || supply != null || drops != null || powder > 0 || district != null
+                    || cancel || status || endSpar ? null : PlainRequest.route(body, chat != null, PlayerChat.factual(body));
             if (!endSpar && !starter && chat == null && order == null && !cancel && !status && district == null
-                    && supply == null && !unmatched && drops == null) {
+                    && supply == null && !unmatched && drops == null && plain == null) {
                 unaddressed(sender, text);
                 return;
             }
@@ -91,7 +96,7 @@ public final class Olympus implements DedicatedServerModInitializer {
                         triage.unaddressed(name, text);
                         return;
                     }
-                    if (chat != null && PlayerChat.finishHome(body)) {
+                    if (chat != null && PlayerChat.finishHome(body) || plain != null && plain.kind() == PlainRequest.Kind.FINISH_HOUSE) {
                         sender.sendSystemMessage(Component.literal(manager.finishHome(sender)));
                         return;
                     }
@@ -113,21 +118,33 @@ public final class Olympus implements DedicatedServerModInitializer {
                             return;
                         }
                         String target = chat == null ? null : chat.alias();
+                        // "mine 5 diamonds": only a 1-2 digit count is read from the sentence.
+                        if (order == WorkOrder.DIAMONDS && supply == null && drops == null && powder == 0)
+                            manager.diamondCount(DiamondOrder.count(body));
                         String reply = powder > 0 ? manager.gunpowder(sender, target, powder)
                                 : drops != null ? manager.drops(sender, target, drops)
                                 : supply != null ? manager.supply(sender,target,supply)
                                 : order == null ? manager.requestStatus(sender, cancel)
+                                : order == WorkOrder.BLAZE_RODS ? manager.rods(sender, target, WorkOrder.rods(body))
                                 : manager.request(sender, target, order);
                         sender.sendSystemMessage(Component.literal(reply));
                         return;
                     }
                     if (starter) {
-                        sender.sendSystemMessage(Component.literal(owner ? manager.starterRequest(sender, text)
-                                : manager.greet(sender, "house progress")));
+                        // "build a starter base" keeps the three-agent shelter; "build a house near me" builds the
+                        // owner's newest Studio design (or a rotating cottage) on level ground in front of them.
+                        boolean shelter = ChatIntent.shelter(text) || chat != null && ChatIntent.shelter(body);
+                        sender.sendSystemMessage(Component.literal(!owner ? manager.greet(sender, "house progress")
+                                : shelter ? manager.starterRequest(sender, text) : manager.houseNear(sender)));
+                        return;
+                    }
+                    if (plain != null && plain.kind() == PlainRequest.Kind.PLACE) {
+                        sender.sendSystemMessage(Component.literal(place(sender, chat == null ? null : chat.alias(), plain.subject())));
                         return;
                     }
                     if (chat==null || unmatched && !PlayerChat.factual(body) && !(owner && chat.alias()!=null)) {
-                        sender.sendSystemMessage(Component.literal("I couldn't match that order. Try “give me 64 cobblestone”, “craft a stone pickaxe” or “put all oak planks in the chest near me”."));
+                        if (chat == null) triage.unaddressed(name, text);
+                        sender.sendSystemMessage(Component.literal(PlainRequest.help()));
                         return;
                     }
                     // Recognized jobs have already been admitted above. Do not let an
@@ -185,6 +202,21 @@ public final class Olympus implements DedicatedServerModInitializer {
 
     static Performance performance() { return manager == null ? null : manager.performance; }
 
+    private static boolean isCrew(String alias) {
+        return alias == null || alias.equalsIgnoreCase("crew") || alias.equalsIgnoreCase("everyone");
+    }
+
+    /** Requests: a named place. A registered job by name, a known landmark answer, or an honest reply. Server thread. */
+    private static String place(ServerPlayer sender, String alias, String place) {
+        String job = PlainRequest.PLACE_JOBS.get(place);
+        if (job != null && WorkOrder.ids().contains(job)) {
+            if (!canRequest(sender)) return "Crew work needs a local request permit.";
+            return manager.request(sender, isCrew(alias) ? null : alias, WorkOrder.named(job));
+        }
+        String question = PlainRequest.landmarkQuestion(place);
+        return question != null ? manager.greet(sender, question) : PlainRequest.unsupported(place);
+    }
+
     /** Signed chat that no crew path accepts. Only eligible human players reach the local categorizer. */
     private static void unaddressed(ServerPlayer sender, String text) {
         var current = manager;
@@ -225,7 +257,13 @@ public final class Olympus implements DedicatedServerModInitializer {
                 .then(literal("work").then(agentArgument().then(argument("job", StringArgument.word())
                         .suggests(serverOnly((server, context, builder) -> suggest(WorkOrder.ids(), builder)))
                         .executes(c -> run(c, () -> manager.work(agent(c), WorkOrder.named(
-                                StringArgument.getString(c, "job")), null))))))
+                                StringArgument.getString(c, "job")), null)))
+                        // Only blaze_rods takes a count, for example /olympus work Hades blaze_rods 3.
+                        .then(argument("count", IntegerArgument.integer(1, NetherRules.MAX_RODS))
+                                .executes(c -> run(c, () -> manager.work(agent(c), WorkOrder.named(
+                                        StringArgument.getString(c, "job")), IntegerArgument.getInteger(c, "count"))))))))
+                .then(literal("diamonds").then(agentArgument().then(argument("count", IntegerArgument.integer(1, DiamondOrder.MAX))
+                        .executes(c -> run(c, () -> manager.diamonds(agent(c), IntegerArgument.getInteger(c, "count"), null))))))
                 .then(literal("list").executes(c -> run(c, () -> manager.list())))
                 .then(literal("status").executes(c -> run(c, () -> manager.status())))
                 .then(literal("packfurnace").executes(c -> run(c, () -> manager.packFurnace(c.getSource().getPlayer()))))
@@ -295,7 +333,9 @@ public final class Olympus implements DedicatedServerModInitializer {
                         .then(literal("near").then(argument("pos", BlockPosArgument.blockPos())
                                 .executes(c -> run(c, () -> manager.buildNear(agent(c), agent(c, "left"), agent(c, "right"),
                                         c.getSource().getPlayer(), BlockPosArgument.getBlockPos(c, "pos"))))))))))
-                .then(literal("project").executes(c -> run(c, () -> manager.projectStatus())))
+                .then(literal("project").executes(c -> run(c, () -> manager.projectStatus()))
+                        // Stop the active project for the owner's own design. Receipts stay for "finish the house".
+                        .then(literal("replace").executes(c -> run(c, () -> manager.replaceProject()))))
                 .then(literal("base").then(agentArgument().then(agentArgument("left").then(agentArgument("right")
                         .executes(c -> run(c, () -> manager.base(agent(c), agent(c, "left"), agent(c, "right"),
                                 c.getSource().getPlayer())))))))

@@ -1,6 +1,6 @@
 # Survival contract
 
-A completed action needs evidence from the authoritative server. A request, attempt or animation alone is insufficient. Agents learn through their senses, prior experience or attributed communication. They may remember a vein they saw. They may not inspect hidden ores, unexplored terrain, arbitrary inventories or container contents through walls.
+A completed action needs evidence from the authoritative server. A request, attempt or animation alone is insufficient. Agents learn through their senses, prior experience or attributed communication. They may remember a vein they saw. They may not inspect hidden ores, unexplored terrain, arbitrary inventories or container contents through walls. Leaves are cutout blocks that never occlude, so a trunk seen through a crown counts as seen; breaking still needs the target under the crosshair, so a leaf in the way is broken first.
 
 1. Create only dedicated, recognizable simulated identities. Never attach to a human session, inherit a human profile, grant operator rights, change authentication or start with free supplies. A normal join, saved location and vanilla respawn are the only placement mechanisms used today.
 2. Require survival mode and ordinary abilities. Apply hunger, damage, drops, knockback, reach, collisions, equipment, inventory limits and durability. Stop on invalid state. Never heal or move a player as a substitute for recovery.

@@ -1,0 +1,160 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.NetherWartBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Break one seen block with the ordinary start, swing and finish packets and the best carried tool.
+ * Portal work may cut obsidian, gravel, plain ground and its own scaffold, and ripe nether wart.
+ * Never a lit portal's frame, a container, bedrock or fluid.
+ */
+final class BlockCut implements Skill {
+    private final BlockPos pos;
+    private final Vec3 point;
+    private BlockState seen;
+    private Direction side;
+    private ItemStack tool;
+    private float progress;
+    private int ticks;
+    private String detail;
+
+    BlockCut(BlockPos pos, Vec3 point) {
+        this.pos = pos.immutable();
+        this.point = point;
+        detail = "cut " + pos.toShortString();
+    }
+
+    /** Aim at the top of the block under the feet: the scaffold comes down one block at a time. */
+    static BlockCut under(BlockPos pos) {
+        return new BlockCut(pos, Vec3.atCenterOf(pos).add(0, 0.499, 0));
+    }
+
+    static boolean ground(BlockState state) {
+        return Excavate.soil(state) || state.is(Blocks.DIRT_PATH) || state.is(Blocks.NETHERRACK)
+                || state.is(Blocks.SOUL_SOIL) || state.is(Blocks.STONE) || state.is(Blocks.DEEPSLATE)
+                || state.is(Blocks.COBBLESTONE) || state.is(Blocks.COBBLED_DEEPSLATE) || state.is(Blocks.SAND)
+                || state.is(Blocks.RED_SAND) || state.is(Blocks.ANDESITE) || state.is(Blocks.DIORITE)
+                || state.is(Blocks.GRANITE) || state.is(Blocks.TUFF);
+    }
+
+    static boolean cuttable(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
+        if (state.isAir() || state.hasBlockEntity() || !state.getFluidState().isEmpty()) return false;
+        if (state.is(Blocks.OBSIDIAN)) {
+            // Never take a block out of a lit portal's frame.
+            for (var side : Direction.values())
+                if (p.level().getBlockState(pos.relative(side)).is(Blocks.NETHER_PORTAL)) return false;
+            return true;
+        }
+        if (state.is(Blocks.NETHER_WART)) return state.getValue(NetherWartBlock.AGE) >= NetherWartBlock.MAX_AGE;
+        return state.is(Blocks.GRAVEL) || ground(state);
+    }
+
+    private static int toolFor(EntityPlayerMPFake player, BlockState state) {
+        var inventory = player.getInventory();
+        int best = -1;
+        float speed = 0;
+        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+            var stack = inventory.getItem(i);
+            if (stack.isEmpty() || state.requiresCorrectToolForDrops() && !stack.isCorrectToolForDrops(state)) continue;
+            if (stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= 2) continue;
+            float s = stack.getDestroySpeed(state);
+            if (s > speed) {
+                speed = s;
+                best = i;
+            }
+        }
+        if (best < 0 && !state.requiresCorrectToolForDrops()) {
+            best = inventory.getFreeSlot();
+            // A full pack still breaks soft blocks with whatever plain item is in hand.
+            if (best < 0) best = inventory.getSelectedSlot();
+        }
+        return best;
+    }
+
+    static boolean hasTool(EntityPlayerMPFake player, BlockState state) {
+        return !state.requiresCorrectToolForDrops() || toolFor(player, state) >= 0;
+    }
+
+    @Override
+    public Outcome tick(EntityPlayerMPFake player) {
+        int limit = seen != null && seen.is(Blocks.OBSIDIAN) ? 600 : 240;
+        if (++ticks > limit || !player.isAlive() || player.containerMenu != player.inventoryMenu
+                || player.isPassenger() || !Protection.permits(player, pos)) return fail("unsafe cut");
+        var current = player.level().getBlockState(pos);
+        if (seen == null) {
+            if (!cuttable(player, pos, current)) return fail("not a block to cut at " + pos.toShortString());
+            seen = current;
+        }
+        var hit = Sight.aim(player, pos, point);
+        if (hit == null) return fail("cannot aim at " + pos.toShortString());
+        if (current != seen) return fail("block changed");
+        if (side == null) {
+            int slot = toolFor(player, seen);
+            if (slot < 0 || !Craft.select(player, slot)) return fail("need the right tool");
+            tool = player.getMainHandItem().copy();
+            side = hit.getDirection();
+            boolean instant = seen.getDestroyProgress(player, player.level(), pos) >= 1;
+            send(player, Action.START_DESTROY_BLOCK);
+            if (instant) {
+                player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+                side = null;
+                return verify(player);
+            }
+        } else {
+            if (!ItemStack.isSameItemSameComponents(tool, player.getMainHandItem())) return fail("tool changed");
+            float speed = seen.getDestroyProgress(player, player.level(), pos);
+            if (!Float.isFinite(speed) || speed <= 0) return fail("unbreakable");
+            progress += speed;
+        }
+        player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+        if (progress < 1) {
+            detail = "cutting " + pos.toShortString();
+            return Outcome.RUNNING;
+        }
+        send(player, Action.STOP_DESTROY_BLOCK);
+        side = null;
+        return verify(player);
+    }
+
+    private Outcome verify(EntityPlayerMPFake player) {
+        if (!player.level().getBlockState(pos).isAir()) return fail("break rejected");
+        detail = "cut " + pos.toShortString();
+        return Outcome.SUCCESS;
+    }
+
+    private void send(EntityPlayerMPFake player, Action action) {
+        player.connection.handlePlayerAction(new ServerboundPlayerActionPacket(action, pos, side, 0));
+    }
+
+    private Outcome fail(String reason) {
+        detail = reason;
+        return Outcome.FAILED;
+    }
+
+    @Override public String detail() { return detail; }
+
+    /** A cut restarts from nothing after an interruption, as a player's would. */
+    @Override public boolean yieldForRetreat(EntityPlayerMPFake player) {
+        stop(player);
+        ticks = 0;
+        seen = null;
+        return true;
+    }
+
+    @Override public void stop(EntityPlayerMPFake player) {
+        if (side != null && !player.isRemoved()) send(player, Action.ABORT_DESTROY_BLOCK);
+        side = null;
+        progress = 0;
+    }
+}

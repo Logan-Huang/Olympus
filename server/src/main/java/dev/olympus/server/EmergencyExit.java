@@ -83,6 +83,7 @@ final class EmergencyExit {
             landingTicks = 0;
             inputs.start(ActionType.JUMP, Action.continuous());
         }
+        if (player.isInLava() && fleeLava(player)) return;
         if (player.isUnderWater()) return;
         var terrain = new NavigationTerrain(player);
         if (shore != null) {
@@ -111,6 +112,37 @@ final class EmergencyExit {
         if (shore != null) Navigator.steer(player, shore.subtract(player.position()), true);
         else if (player.isInWater() && !player.isInLava() && !player.isOnFire() && !toBank(player)) swim(player, terrain);
     }
+
+    /**
+     * Eye rays start inside the lava and see nothing, so the shore search finds no exit and the player
+     * would only bob in place. Head straight back to the dry tile last stood on, or the one before it if
+     * lava has flowed over that, holding jump to climb the lip. The glow of an adjacent lava cell is in
+     * plain view, so its fluid is read directly. Lava kills in about 2.5 seconds; never wait for a ray.
+     */
+    private boolean fleeLava(EntityPlayerMPFake p) {
+        BlockPos refuge = null;
+        for (var cell : new BlockPos[]{current, previous}) {
+            if (cell == null || cell.equals(p.blockPosition()) || Protection.blocked(p.level(), cell)) continue;
+            var delta = Vec3.atBottomCenterOf(cell).subtract(p.position());
+            if (delta.horizontalDistance() > 3 || delta.y > 1.2 || delta.y < -1.5
+                    || p.level().getBlockState(cell).is(net.minecraft.world.level.block.Blocks.LAVA)
+                    || p.level().getBlockState(cell.above()).is(net.minecraft.world.level.block.Blocks.LAVA)) continue;
+            refuge = cell;
+            break;
+        }
+        if (refuge == null) return false;
+        var inputs = Survival.inputs(p);
+        inputs.start(ActionType.JUMP, Action.continuous());
+        Navigator.steer(p, Vec3.atBottomCenterOf(refuge).subtract(p.position()), true);
+        inputs.setSprinting(p.getFoodData().getFoodLevel() > 6);
+        if (lavaLogged != p.tickCount / 20) {
+            lavaLogged = p.tickCount / 20;
+            Olympus.LOG.info("event=lava_escape agent={} from={} refuge={}", p.getScoreboardName(),
+                    p.blockPosition().toShortString(), refuge.toShortString());
+        }
+        return true;
+    }
+    private int lavaLogged = -1;
 
     /** Head for the nearest seen bank that a swimmer can climb, crabbing against any current. Give up on one that gets no closer. */
     private boolean toBank(EntityPlayerMPFake p) {

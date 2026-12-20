@@ -1,5 +1,20 @@
 # Testing
 
+## December 19 · Requests, mining, house orders, Nether and wood checks
+
+| Task | Checks |
+|---|---|
+| `:server:smokeRequestPickaxe` (230), `smokeRequestPlanks` (231), `smokeRequestTorches` (232), `smokeRequestStock` (233), `smokeRequestIron` (234) | Chat text parsed as typed, obtained the survival way and handed to a second agent. Covers a stone pickaxe from an empty pack, with placed trees and a stone ledge; 32 oak planks; 4 torches through a crafted, placed furnace and charcoal; carried wood and “sixteen torchs” without gathering; and 3 iron ingots from carried raw iron. Fixtures place only the trees, the ledge and the starting stock. |
+| `:server:smokeRealStart` (225) | 15 empty players at the natural spawn of `-PwildernessSeed` (default 7028296076307901882), normal difficulty, spawn protection on. Runs `-PrealTicks` (12000) at `-PrealRate` (100) with `-PrealCrew` (15). Prints `REALSTART` milestones (wooden, stone and iron pick, ingot, diamond), deaths and idle share. Measurement only; it always passes. |
+| `:server:smokeRealDiamonds` (226) | Same world. `-PrealCrew` (default 1, Atlas) is switched to manual and given `diamonds <n>` (`-PrealDiamonds`, default 1), with a 36,000-tick budget. Ends when the order finishes. |
+| `:server:smokeLavaFace` (227) | Test-only sealed stone block at Y −41 with a stone pick and a hidden lava source two blocks ahead. Passes when the opened lava never touches or ignites Hades and he has at least 14 health 600 ticks later. Run it three times; the one-tread retreat failed it once on the merged tree. |
+| `:server:smokeHillHouse` (240), `smokeStudioNear` (241), `smokeHouseResume` (242), `smokeHillGrade` (243) | Owner's seed, crew beside −10, 94, 27, supplied kits. 240 and 243: a Hearth house built with no halt, every receipt checked in the world, and the site must need cuts, fills or piers. 241: the newest `Studio-*.schem` ordered as “build a house near me” is built within 12 blocks ahead, with every target exact or tolerated and no temporary blocks. 242: Replace at 24 receipts, then resume from receipts to 191 of 191 with the door re-tested. Repeat each three times. |
+| `:server:smokeNetherPortal` (180) | Flat world. Atlas pours water on a test lava pool, mines the obsidian, digs test gravel for flint, crafts flint and steel, and builds and lights a portal. Passes with exactly six portal blocks and no death. |
+| `:server:smokeBlazeRods` (181, `-PblazeRods=N`, default 7) | Atlas starts with test-given armour, shield, sword, bow, arrows, golden helmet and food. He crosses a test portal into a sealed Nether hall with a vanilla blaze spawner, a fence rail and a lava lake. He must return through the portal with N rods and no death. |
+| `:server:smokeTimberField` (220) | Wood benchmark on seed 7028296076307901882 (`-PwildernessSeed=` overrides), normal generation and difficulty, mobs on. Four empty workers (`-PtimberCrew=3..6`) on priority wood for `-PtimberTicks=7200` at `-PtimberRate=60`. The smoke-only fixture postpones the first house and banks logs above a 3-log reserve. Reports `TIMBER_FIELD`: logs per agent per game minute, trees touched, complete and abandoned, logs left, floating, idle share, still jumps, deaths and task outcomes. Also reports `TIMBER_LEFT` shapes. `-PtimberTrace=true` adds positions and `TIMBER_STILL` lines. It never fails on these numbers. Compare at least three runs made with the same flags, because single runs vary widely. |
+
+`smokeForestry` (phase 62) is flaky on 0434b73 too (2 of 3); rerun a failure before treating it as a regression.
+
 ## December 19 · Combat, movement, behaviour, building and End checks
 
 All of these run on disposable loopback worlds with no external AI. Fixture setup (gear, mob placement, clock, test-only farm placement, phantom rest stat, slime culling, random tick speed) lives only in the smoke source set. Each smoke task holds its own world; run at most two or three at once on one machine.

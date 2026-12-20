@@ -10,6 +10,13 @@ final class WorkBoard {
     private final DeliveryStore store = new DeliveryStore();
     private final Map<UUID, Agent> requests = new HashMap<>();
     private final Map<UUID, Integer> last = new HashMap<>();
+    // A counted diamond request applies only to the order made on the same server tick.
+    private int diamonds = DiamondOrder.DEFAULT, diamondTick = -1;
+
+    void diamonds(int count, int tick) {
+        diamonds = count;
+        diamondTick = tick;
+    }
 
     Agent current(UUID player) { return requests.get(player); }
 
@@ -23,12 +30,20 @@ final class WorkBoard {
     void finished(UUID player, Agent agent) { requests.remove(player, agent); }
 
     Skill make(WorkOrder order, Tasks tasks, Agent agent, EntityPlayerMPFake p) {
+        return make(order, tasks, agent, p, 0);
+    }
+
+    /** A count only sizes a counted job. Zero means the job's own default. */
+    Skill make(WorkOrder order, Tasks tasks, Agent agent, EntityPlayerMPFake p, int count) {
+        if (count != 0 && order != WorkOrder.BLAZE_RODS) throw new IllegalArgumentException("That job takes no count");
         return switch (order) {
             case NETHER, OVERWORLD -> new PortalTrip(tasks, order == WorkOrder.NETHER);
             case REDSTONE, MOB_FARM, GOLD_FARM -> Engineering.create(tasks, Engineering.Plan.valueOf(order.name()));
             case BARTER, NETHERITE, MENDING, TRADING_HALL, BEACON -> Progression.plan(order.id(), tasks, p);
             case BED -> new BedOrder(tasks, p);
             case IRON_PICKAXE -> new IronPickOrder(tasks, agent);
+            case DIAMONDS -> new DiamondOrder(tasks, agent,
+                    diamondTick == p.level().getServer().getTickCount() ? diamonds : DiamondOrder.DEFAULT);
             case FISH -> Husbandry.fish(tasks);
             case TAME, TAME_WOLF, TAME_CAT, TAME_PARROT -> Husbandry.tame(tasks,
                     order == WorkOrder.TAME ? "any" : order.id().substring(5));
@@ -38,6 +53,8 @@ final class WorkBoard {
             case END_GATEWAY -> new GatewayUse();
             case END_CITY -> new EndCity();
             case END_EXIT -> new EndExit();
+            case NETHER_PORTAL -> new NetherPortal(tasks, p);
+            case BLAZE_RODS -> new BlazeRods(tasks, count == 0 ? NetherRules.DEFAULT_RODS : count);
         };
     }
 
@@ -48,12 +65,19 @@ final class WorkBoard {
             case BARTER, NETHERITE, MENDING, TRADING_HALL, BEACON -> Progression.score(order.id(), p);
             case BED -> BedOrder.score(MenuActions.inventory(p));
             case IRON_PICKAXE -> 12 * Math.min(3, p.getInventory().countItem(net.minecraft.world.item.Items.IRON_INGOT));
+            // Prefer a worker already holding an iron pick, then stone, then anyone.
+            case DIAMONDS -> FieldKit.advancedPick(p) ? 60 : FieldTools.redundant(p, "stone_pickaxe") ? 30
+                    : (int) p.getHealth();
             case WATER, WATER_CHEST -> WaterDelivery.score(p, order == WorkOrder.WATER_CHEST, store);
             case SORT_CHEST -> store.nearby(p) != null ? 100 : 0;
             case SORT -> (int) MenuActions.inventory(p).stream().filter(s -> s.count() > 0).count();
             case FISH, TAME, TAME_WOLF, TAME_CAT, TAME_PARROT -> Husbandry.score(order, p);
             case END_GATEWAY, END_CITY, END_EXIT -> p.level().dimension() == net.minecraft.world.level.Level.END
                     ? (int) p.getHealth() + EndCut.blocks(p) / 4 : 0;
+            case NETHER_PORTAL -> Math.min(10, p.getInventory().countItem(net.minecraft.world.item.Items.OBSIDIAN)) * 6
+                    + (FieldKit.diamondPick(p) ? 20 : 0) + (p.getInventory().countItem(net.minecraft.world.item.Items.WATER_BUCKET) > 0 ? 10 : 0);
+            case BLAZE_RODS -> (int) p.getHealth() + (p.getInventory().countItem(net.minecraft.world.item.Items.SHIELD) > 0 ? 20 : 0)
+                    + (p.getInventory().countItem(net.minecraft.world.item.Items.BOW) > 0 ? 10 : 0) + (NetherSafety.carriesGold(p) ? 10 : 0);
         };
     }
 }

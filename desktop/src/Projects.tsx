@@ -131,14 +131,15 @@ export function Projects({ monitor: m, inspect, ask, converse, studio, areas, in
   // An approved technical build waits here until the Blueprint library requests its preview.
   const [technical, queue] = useState<string>();
   const plan = m.data?.project;
-  const planner = <><section className="panel padded row spread wrap">
+  // The library comes first: a design sent from the Studio is reviewed, or replaces the active project, here.
+  const planner = <><BlueprintLibrary monitor={m} ask={ask} incoming={incoming ?? technical}
+      received={() => { received?.(); queue(undefined); }}/><section className="panel padded row spread wrap">
     <div><h2>Design studio</h2><small>Choose a cottage, gallery or manor. Fit the design to your map with Astra.</small></div>
     <div className="row wrap"><button onClick={areas} disabled={!m.data}><MapPin size={15}/>Plan an area</button>
       <button className="primary" onClick={studio}>Open Design studio</button></div>
     <DistrictGuide/>
   </section><DistrictBoard data={m.data} inspect={inspect}/>
-    <BlueprintLibrary monitor={m} ask={ask} incoming={incoming ?? technical}
-      received={() => { received?.(); queue(undefined); }}/><TechnicalBuilds monitor={m} build={queue}/><Planner monitor={m} ask={ask} converse={converse}/></>;
+    <TechnicalBuilds monitor={m} build={queue}/><Planner monitor={m} ask={ask} converse={converse}/></>;
   if (!plan) return <>{planner}{!m.data?.projects?.length&&<section className="panel blank">
     <Empty icon={Boxes} title="No construction project">
       {m.managed ? 'Design a shelter, preview a local blueprint or start the standard three-agent build.'

@@ -290,6 +290,9 @@ final class BaseSupplies extends JobSteps {
                 }
                 case INSTALL -> {
                     stage = Stage.SHOVEL;
+                    // A crew returning to a stopped site finds the yard workbench the first crew placed.
+                    if (player.level().getBlockState(SiteSurvey.at(origin, layout, layout.center() - 2, 0, -3))
+                            .is(net.minecraft.world.level.block.Blocks.CRAFTING_TABLE)) continue;
                     return tasks.place("crafting_table", SiteSurvey.at(origin, layout, layout.center() - 2, 0, -3))
                             .approachFrom(SiteSurvey.at(origin, layout, layout.center() - 1, 0, -3));
                 }
@@ -324,6 +327,11 @@ final class BaseSupplies extends JobSteps {
                 }
                 case FURNACE -> {
                     stage = Stage.SET;
+                    // The first crew's yard furnace still stands at a resumed site.
+                    if (player.level().getBlockState(furnace).is(net.minecraft.world.level.block.Blocks.FURNACE)) {
+                        stage = Stage.SMELT;
+                        continue;
+                    }
                     return tasks.craft("furnace", 1);
                 }
                 case SET -> {

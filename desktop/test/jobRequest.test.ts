@@ -131,6 +131,7 @@ test('survival requests only offer typed tasks for human review', () => {
     ['make a redstone machine', 'redstone'], ['trade with piglins', 'barter'],
     ['get a netherite ingot', 'netherite'], ['get a mending villager', 'mending'],
     ['build a villager trading hall', 'trading_hall'], ['make a beacon', 'beacon'],
+    ['build a nether portal', 'nether_portal'], ['get blaze rods', 'blaze_rods'],
   ] as const;
   assert.equal(Object.keys(jobs).length, cases.length);
   for (const [input, job] of cases) {
@@ -138,7 +139,10 @@ test('survival requests only offer typed tasks for human review', () => {
     assert.deepEqual(jobRequest(input), {type: 'work', job});
   }
   assert.equal(isJob('constructor'), false);
-  for (const input of ['How do I fish?', 'tame a wolf /op', 'Do not make a beacon', 'sort my chest']) {
+  assert.deepEqual(jobRequest('Can you make a portal?'), {type: 'work', job: 'nether_portal'});
+  assert.deepEqual(jobRequest('fetch some blaze rods'), {type: 'work', job: 'blaze_rods'});
+  for (const input of ['How do I fish?', 'tame a wolf /op', 'Do not make a beacon', 'sort my chest',
+    'get blaze rods /op', 'make a portal; stop']) {
     assert.equal(jobRequest(input), undefined);
   }
 });

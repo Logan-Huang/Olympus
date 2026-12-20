@@ -9,6 +9,8 @@ import java.util.regex.Pattern;
 enum WorkOrder {
     BED("Craft a bed", "Check matching wool and planks", "Prepare the materials", "Craft and verify the bed"),
     IRON_PICKAXE("Make an iron pickaxe", "Mine and smelt three ingots", "Return and prepare handles", "Craft the pick"),
+    DIAMONDS("Mine diamonds", "Make wooden, stone and iron picks", "Stair down to diamond level",
+            "Strip mine and collect the diamonds", "Climb back up the stairs"),
     WATER("Fetch water", "Prepare a bucket", "Collect source water"),
     WATER_CHEST("Deliver a water bucket", "Prepare supplies", "Collect water", "Stock a single chest"),
     SORT("Sort carried items", "Group ordinary stacks", "Verify the inventory"),
@@ -32,7 +34,11 @@ enum WorkOrder {
             "Arrive on the other side"),
     END_CITY("Raid an End city for an elytra", "Cut End stone to bridge with", "Find the ship by sight",
             "Bridge across the void", "Breach the hold and fight", "Take the elytra and loot", "Walk back to the gateway"),
-    END_EXIT("Leave the End", "Find the exit portal", "Walk to the fountain", "Step in and respawn at home");
+    END_EXIT("Leave the End", "Find the exit portal", "Walk to the fountain", "Step in and respawn at home"),
+    NETHER_PORTAL("Build a Nether portal", "Get obsidian from seen obsidian or lava", "Make flint and steel",
+            "Build the frame on level ground", "Light the portal"),
+    BLAZE_RODS("Fetch blaze rods", "Wear gold and ready the shield", "Walk through the portal",
+            "Find a fortress by sight", "Fight blazes for rods", "Walk the trail home");
 
     final String title;
     final List<String> steps;
@@ -56,13 +62,40 @@ enum WorkOrder {
             "(?:get|fetch|bring|make|craft|collect) (?:me |us )?(?:a |one |the )?(?:water bucket|bucket of water)"
                     + "((?: and)? (?:(?:put|place|store|leave|drop|deposit) (?:it )?)?(?:in|into|inside) (?:a |the |our )?chest)?");
 
-    static WorkOrder parse(String line) {
+    private static final Pattern RODS = Pattern.compile(
+            "(?:get|fetch|bring|collect|gather|farm|hunt) (?:me |us )?(?:some |the )?(?:([1-9][0-9]?) )?blaze rods?");
+
+    private static String normalize(String line) {
         if (line == null || line.length() > 160 || line.indexOf('\n') >= 0) return null;
         String s = line.strip().toLowerCase(Locale.ROOT).replaceAll(" +", " ")
                 .replaceFirst("[?!.]+$", "").replaceFirst(",? please$", "");
-        s = PREFIX.matcher(s).replaceFirst("");
+        return PREFIX.matcher(s).replaceFirst("");
+    }
+
+    /** The count in a blaze rod request, the default when none is named, or null for any other line. */
+    static Integer rods(String line) {
+        String s = normalize(line);
+        if (s == null) return null;
+        var rods = RODS.matcher(s);
+        if (!rods.matches()) return null;
+        if (rods.group(1) == null) return NetherRules.DEFAULT_RODS;
+        int count = Integer.parseInt(rods.group(1));
+        return count >= 1 && count <= NetherRules.MAX_RODS ? count : null;
+    }
+
+    static WorkOrder parse(String line) {
+        String s = normalize(line);
+        if (s == null) return null;
+        if (rods(line) != null) return BLAZE_RODS;
+        if (s.matches("(?:build|make|light|craft) (?:me |us )?(?:a |an |the )?(?:nether )?portal(?: to the nether)?"))
+            return NETHER_PORTAL;
         if (s.matches("(?:craft|make) (?:me |us )?(?:a |one |the )?bed(?: for (?:me|us))?")) return BED;
         if (s.matches("(?:craft|make|get|forge) (?:me |us )?(?:an? |one |the )?iron (?:pickaxe|pick)")) return IRON_PICKAXE;
+        // Mining verbs only. "Give me / get me / find / collect 3 diamonds" is a hand-over to the speaker
+        // (SupplyRequest), which mines through this job when nobody carries enough and then delivers.
+        if (s.matches("(?:mine|dig up|dig for|go mine|go dig for|go mining for) (?:me |us )?"
+                + "(?:some |a few |[1-9][0-9]? )?diamonds?(?: for (?:me|us))?")
+                || s.matches("(?:go )?(?:diamond mining|mining for diamonds|look for diamonds|search for diamonds)")) return DIAMONDS;
         var water = WATER_REQUEST.matcher(s);
         if (water.matches()) return water.group(1) == null ? WATER : WATER_CHEST;
         if (s.matches("(?:make|build|construct|set up) (?:me |us )?(?:a |an |the )?(?:(?:automatic|automated|auto) )?gold farm")) return GOLD_FARM;

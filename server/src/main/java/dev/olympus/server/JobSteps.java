@@ -17,6 +17,10 @@ abstract class JobSteps implements Skill {
     // Only reversible approaches with no block or menu interaction may be retried.
     boolean reposition(EntityPlayerMPFake player, Walk failed) { return false; }
 
+    // A failed child that changed no block, item or menu can be handed back to the job, which
+    // may postpone that piece of work instead of failing. Grading uses this on a hillside.
+    boolean recover(EntityPlayerMPFake player, Skill failed) { return false; }
+
     Skill fail(String reason) {
         failure = reason;
         return null;
@@ -57,6 +61,7 @@ abstract class JobSteps implements Skill {
         child.stop(player);
         if (result == Outcome.FAILED) {
             if (child instanceof Walk walk && reposition(player, walk)) return Outcome.RUNNING;
+            if (recover(player, child)) return Outcome.RUNNING;
             fail(child.detail());
             return Outcome.FAILED;
         }

@@ -29,6 +29,12 @@ def registerServer = { String name, int phase ->
         group = phase ? 'verification' : 'application'
         description = phase ? "Run isolated survival scenario, phase ${phase}" : 'Run an authenticated localhost server'
         dependsOn jar
+        // Temurin 25.0.5.1 crashed (EXCEPTION_ACCESS_VIOLATION reading 0x20 on the server thread) inside
+        // C2-compiled PickupRoute.approach in 3 of 4 fifteen-player runs. The method is plain Java, so this is
+        // treated as a JIT fault: that one method stays interpreted on every server, the live one included.
+        // -Pc2Workaround=false turns it off to check a newer JDK.
+        if (providers.gradleProperty('c2Workaround').orElse(providers.gradleProperty('realC2Workaround')).getOrElse('true').toBoolean())
+            jvmArgs '-XX:CompileCommand=quiet', '-XX:CompileCommand=exclude,dev.olympus.server.PickupRoute::approach'
         if (phase) {
             dependsOn smokeMod
             if (phase == 90 && providers.gradleProperty('customHall').getOrElse('false').toBoolean()) {
@@ -38,6 +44,9 @@ def registerServer = { String name, int phase ->
                 timeout = Duration.ofMinutes(phase == 95 ? 40 : 15)
                 systemProperty 'olympus.test.schematicCrew', providers.gradleProperty('schematicCrew').getOrElse('3')
                 systemProperty 'olympus.test.schematicTicks', providers.gradleProperty('schematicTicks').getOrElse('0')
+            } else if (phase >= 240 && phase <= 244) {
+                // Owner-seed hillside houses (HouseProbe). A 7x7 cottage on real terrain at 100x ticks.
+                timeout = Duration.ofMinutes(25)
             } else if (phase == 17) {
                 int duration = providers.gradleProperty('olympusSoakSeconds').getOrElse('180').toInteger()
                 if (duration < 15 || duration > 86400 || duration % 5 != 0) {
@@ -47,7 +56,17 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.soakSeconds', duration
             } else {
                 timeout = Duration.ofMinutes(phase == 12 || phase == 27 || phase == 18 || phase == 20 || phase == 64 || phase == 130 || phase == 100 ? 12
-                        : phase >= 160 && phase <= 169 ? 12 : phase >= 170 && phase <= 179 ? 10 : phase == 6 ? 6 : 4)
+                        : phase >= 160 && phase <= 169 ? 12 : phase >= 170 && phase <= 179 ? 10 : phase >= 180 && phase <= 184 ? 16
+                        : phase >= 230 && phase <= 234 ? 10 : phase == 6 ? 6 : 4)
+            }
+            if (phase == 220) {
+                // Wood benchmark on the owner's generated seed. Ticks are game ticks at the fixture's tick rate.
+                timeout = Duration.ofMinutes(20)
+                systemProperty 'olympus.test.timberCrew', providers.gradleProperty('timberCrew').getOrElse('4')
+                systemProperty 'olympus.test.timberTicks', providers.gradleProperty('timberTicks').getOrElse('7200')
+                systemProperty 'olympus.test.timberPriority', providers.gradleProperty('timberPriority').getOrElse('wood')
+                systemProperty 'olympus.test.timberRate', providers.gradleProperty('timberRate').getOrElse('60')
+                systemProperty 'olympus.test.timberTrace', providers.gradleProperty('timberTrace').getOrElse('false')
             }
             if (phase == 2) systemProperty 'olympus.test.distantRecovery', providers.gradleProperty('distantRecovery').getOrElse('false')
             if (phase == 2) systemProperty 'olympus.test.recoveryMeal', providers.gradleProperty('recoveryMeal').getOrElse('false')
@@ -100,6 +119,16 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.foodTrip', providers.gradleProperty('foodTrip').getOrElse('field')
                 timeout = Duration.ofMinutes(9)
             }
+            // Real-terrain progression benchmarks: a fixed tick budget on a generated world.
+            if (phase >= 225 && phase <= 229) {
+                // Phase 226 gives each resident one counted diamond order (default Atlas, one diamond).
+                systemProperty 'olympus.test.realTicks', providers.gradleProperty('realTicks').getOrElse(phase == 226 ? '36000' : '12000')
+                systemProperty 'olympus.test.realCrew', providers.gradleProperty('realCrew').getOrElse(phase == 226 ? '1' : '15')
+                systemProperty 'olympus.test.realRate', providers.gradleProperty('realRate').getOrElse('100')
+                systemProperty 'olympus.test.realDiamonds', phase == 226 ? providers.gradleProperty('realDiamonds').getOrElse('1') : '0'
+                timeout = Duration.ofMinutes(40)
+            }
+            if (phase == 181) systemProperty 'olympus.test.blazeRods', providers.gradleProperty('blazeRods').getOrElse('7')
             if (phase == 160) systemProperty 'olympus.test.creeperTicks', providers.gradleProperty('creeperTicks').getOrElse('12000')
             if (phase >= 150 && phase <= 152) timeout = Duration.ofMinutes(10)
             if (phase == 150) systemProperty 'olympus.test.swimTrials', providers.gradleProperty('swimTrials').getOrElse('')
@@ -230,6 +259,10 @@ def registerServer = { String name, int phase ->
             }
             directory.mkdirs()
             if (phase && phase != 2) new File(directory, 'eula.txt').bytes = acceptance.bytes
+            // The owner's world has an operator, which turns on vanilla spawn protection. The benchmark
+            // lists an offline placeholder operator so the same protected spawn applies to the crew.
+            if (phase >= 225 && phase <= 226 && providers.gradleProperty('realSpawnProtection').getOrElse('true').toBoolean())
+                new File(directory, 'ops.json').text = '[{"uuid":"6f1d1a52-9a64-4e43-9f43-2b3a2c0de225","name":"QA_Owner","level":4,"bypassesPlayerLimit":false}]'
             if (phase) {
                 def configDir = new File(directory, 'config')
                 configDir.mkdirs()
@@ -260,6 +293,10 @@ def registerServer = { String name, int phase ->
                 defaults.putAll(['server-port': phase ? '0' : '25565', 'view-distance':'6',
                     'simulation-distance':'5', 'motd':'Olympus', 'pause-when-empty-seconds':'-1'])
                 if (phase == 12 || phase == 27) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('8675309'), 'difficulty':'normal'])
+                else if (phase >= 225 && phase <= 229) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal'])
+                // The live owner world's seed. Its hillside near -10, 90, 40 halted a Hearth house three times.
+                else if (phase >= 240 && phase <= 244) defaults.putAll(['level-seed':'7028296076307901882', 'difficulty':'normal'])
+                else if (phase == 220) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal'])
                 else if (phase == 6 || phase == 17) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 else if (phase) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
                     'generate-structures':'false', 'difficulty':'normal',
@@ -407,3 +444,19 @@ registerServer('smokeCraters', 100)
 registerServer('smokeSwim', 150)
 registerServer('smokeFlight', 151)
 registerServer('smokeGlide', 152)
+// Plain item requests obtained the survival way, then handed over (ADR 0022).
+registerServer('smokeRequestPickaxe', 230)
+registerServer('smokeRequestPlanks', 231)
+registerServer('smokeRequestTorches', 232)
+registerServer('smokeRequestStock', 233)
+registerServer('smokeRequestIron', 234)
+registerServer('smokeRealStart', 225)
+registerServer('smokeRealDiamonds', 226)
+registerServer('smokeLavaFace', 227)
+registerServer('smokeHillHouse', 240)
+registerServer('smokeStudioNear', 241)
+registerServer('smokeHouseResume', 242)
+registerServer('smokeHillGrade', 243)
+registerServer('smokeNetherPortal', 180)
+registerServer('smokeBlazeRods', 181)
+registerServer('smokeTimberField', 220)

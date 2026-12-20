@@ -35,6 +35,18 @@ final class PortalTrip implements Skill {
         target = nether ? Level.NETHER : Level.OVERWORLD;
     }
 
+    private boolean escaping;
+
+    /**
+     * The blaze job's way home: a hurt or burning agent still walks into its own portal, because waiting
+     * beside it under fire is worse. Liquids, menus and riding still stop the trip.
+     */
+    PortalTrip escape() {
+        escaping = true;
+        route.hardy();
+        return this;
+    }
+
     @Override public String skillName() { return target == Level.NETHER ? "nether" : "overworld"; }
     @Override public int step() { return crossed > 0 ? 2 : portal == null ? 0 : 1; }
 
@@ -44,7 +56,9 @@ final class PortalTrip implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (++ticks > 1000 || !Farm.ready(p)) return fail("portal trip unsafe or timed out");
+        boolean ready = escaping ? MenuActions.canUseMenu(p) && p.containerMenu == p.inventoryMenu && !p.isPassenger()
+                && !p.isInLiquid() : Farm.ready(p);
+        if (++ticks > 1000 || !ready) return fail("portal trip unsafe or timed out");
         if (arrived(p)) return leave(p);
         if (p.level().dimension() != (target == Level.NETHER ? Level.OVERWORLD : Level.NETHER))
             return fail("wrong departure dimension");

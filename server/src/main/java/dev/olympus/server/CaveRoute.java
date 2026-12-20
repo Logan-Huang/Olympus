@@ -32,6 +32,8 @@ final class CaveRoute {
             if (!Sight.hits(Sight.ray(p, Vec3.atCenterOf(support).add(0, 0.49, 0)), support)) continue;
             var rock = p.level().getBlockState(support);
             if (!natural(rock)) continue;
+            // Never step beside visible lava. Poseidon died after a cave step left lava one block ahead.
+            if (LavaWatch.visible(p, feet, 2) != null) continue;
 
             // Sight lines end at the first solid face. A visible vein takes priority over digging.
             int ore = 0;

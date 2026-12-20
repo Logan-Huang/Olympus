@@ -74,6 +74,8 @@ final class BaseProject {
     private boolean reassigned;
     private int grader;
     private Grade grade;
+    // Restarts of one failed step before the project halts. See Worker.setback.
+    static final int RETRIES = 4;
     private GroundPlan.Decision terrain;
     private int supplied;
     private int finished;
@@ -140,6 +142,24 @@ final class BaseProject {
         }
         tasks.claims().reserveYard(origin, blueprint);
         Olympus.LOG.info("event=entrance_return origin={} receipts={}", origin.toShortString(), placed.size());
+    }
+
+    // Any other halted house (live 2026-12-19: a Hearth house with 7 of 188 receipts). The site was
+    // surveyed and graded, so the new crew supplies, then lays only the cells without a receipt.
+    private boolean resumedSite;
+
+    void continueSite(ProjectJournal.Entry entry) {
+        origin = new BlockPos(entry.x(), entry.y(), entry.z());
+        for (int i : entry.verified()) placed.add(entry.cells().get(i));
+        if (layout.house()) {
+            priceLayout();
+            if (studio && !layout.exact()) floor = new StudioFloor(tasks.claims(), layout, origin, name);
+        }
+        resumedSite = true;
+        phase = Phase.SUPPLY;
+        tasks.claims().reserveYard(origin, blueprint);
+        Olympus.LOG.info("event=site_return origin={} receipts={} total={}", origin.toShortString(), placed.size(),
+                blueprint.blocks().size());
     }
 
     void continueGallery(GalleryReturn trip) {
@@ -479,10 +499,18 @@ final class BaseProject {
         private boolean deferLoss;
         private boolean parallel;
         private String cause;
+        // One failed step pauses this worker and restarts that step on the same site instead of
+        // halting the whole project (live 2026-12-19: a short UNREACHABLE walk and a hillside
+        // cut each stopped a house). Only repeated failures without a new receipt halt.
+        private int setbacks;
+        private int setbackProgress = -1;
+        private int resumeAt;
+        private boolean rebuilt;
 
         Worker(int index) {
             this.index = index;
             this.columns = new ArrayList<>(layout.columns(index));
+            rebuilt = resumedSite;
             if (returning != null) arrival = returning.arrive(tasks, index);
             if (retained(index)) {
                 ready = true;
@@ -512,6 +540,7 @@ final class BaseProject {
             if (ticks - progressAt > deadline || ticks > 3 * deadline)
                 return fail((phase == Phase.SUPPLY ? "timed out gathering materials." + shortages()
                         : "timed out during " + phase.name().toLowerCase(Locale.ROOT) + "."));
+            if (ticks < resumeAt) return Outcome.RUNNING;
             if (paidEntrance != null && arrival != null) {
                 if (!arrival.done()) return progress(arrival.tick(player));
                 arrival.stop(player);
@@ -629,7 +658,13 @@ final class BaseProject {
                     return Outcome.RUNNING;
                 }
                 var result = grade.tick(player);
-                if (result == Outcome.FAILED) return fail(grade.detail());
+                if (result == Outcome.FAILED) {
+                    var changes = survey.changes();
+                    return setback(player, grade.detail(), () -> {
+                        grade.stop(player);
+                        grade = new Grade(tasks, changes);
+                    });
+                }
                 if (result == Outcome.SUCCESS) {
                     grade.stop(player);
                     grade = null;
@@ -802,6 +837,13 @@ final class BaseProject {
                             && !layout.local().tower() && index > 0 && !reassigned
                             && (!members[0].ready || members[0].startedStrip())
                             && ++supportWait <= supportBudget()) return Outcome.RUNNING;
+                    // One failed supply step, a workbench with no clear spot for example, is retried
+                    // after a pause from a fresh supply plan instead of halting the house.
+                    if (result == Outcome.FAILED) return setback(player, supplies.detail(), () -> {
+                        supplies.stop(player);
+                        supplies = null;
+                        supplyTicks = 0;
+                    });
                     return result;
                 }
                 // Finish checking out any borrowed column before pricing the final kit.
@@ -975,13 +1017,28 @@ final class BaseProject {
             if (paidEntrance != null && index == 0 && coverage < 0) return finishStructure();
             if (layout.house()) {
                 var kit = returning == null ? supplies.timber() : returning.kits().get(index);
-                if (preparation == null) preparation = new HouseWork(tasks, layout, origin, this::placedBlock,
-                        coverage >= 0 && early != null ? coverage : index, kit, false);
+                if (preparation == null) {
+                    preparation = new HouseWork(tasks, layout, origin, this::placedBlock,
+                            coverage >= 0 && early != null ? coverage : index, kit, false);
+                    if (rebuilt) preparation.skipPlaced(placed);
+                }
                 if (!preparation.done()) {
                     var state = preparation.tick(player);
-                    return state == Outcome.FAILED ? state : Outcome.RUNNING;
+                    if (state != Outcome.FAILED) return Outcome.RUNNING;
+                    // A wall or fitting step that failed is planned again from the receipts.
+                    return setback(player, preparation.detail(), () -> {
+                        preparation.stop(player);
+                        preparation = null;
+                        rebuilt = true;
+                    });
                 }
-                if (index == 0 && floor != null && !floor.done()) return progress(floor.tick(player));
+                if (index == 0 && floor != null && !floor.done()) {
+                    if (floor.tick(player) != Outcome.FAILED) return Outcome.RUNNING;
+                    return setback(player, floor.detail(), () -> {
+                        floor.stop(player);
+                        floor = new StudioFloor(tasks.claims(), layout, origin, name);
+                    });
+                }
                 if (palette == null) {
                     palette = layout.exact() || layout.lockedWood() ? HousePalette.PLAIN
                             : HousePalette.plan(layout.local(), columns, MenuActions.inventory(player));
@@ -1004,9 +1061,15 @@ final class BaseProject {
                     if (index == 0 && coverage < 0) return finishStructure();
                     if (roof == null) {
                         roof = new HouseWork(tasks, layout, origin, this::placedBlock, side, kit, true);
+                        if (rebuilt) roof.skipPlaced(placed);
                         if (galleryAccess != null) roof.resumeGallery(frame, galleryAccess.exit());
                     }
                     var result = roof.tick(player);
+                    if (result == Outcome.FAILED && galleryAccess == null) return setback(player, roof.detail(), () -> {
+                        roof.stop(player);
+                        roof = null;
+                        rebuilt = true;
+                    });
                     if (result != Outcome.SUCCESS) return result;
                     if (galleryAccess != null) {
                         if (recoverRungs == null) recoverRungs = galleryAccess.collect();
@@ -1024,8 +1087,16 @@ final class BaseProject {
                 if (returning != null) build.skipReceipts(returning.receipts());
                 if (frame != null) build.skipReceipts(frame.receipts());
                 else if (paidEntrance != null) build.skipReceipts(paidEntrance.receipts());
+                if (rebuilt) build.skipPlaced(placed);
             }
             var result = build.tick(player);
+            if (result == Outcome.FAILED && layout.house()) {
+                return setback(player, build.detail(), () -> {
+                    build.stop(player);
+                    build = null;
+                    rebuilt = true;
+                });
+            }
             if (result != Outcome.SUCCESS || !layout.house() && currentColumn + 1 == columns.size()) return result;
             build.stop(player);
             build = null;
@@ -1163,6 +1234,21 @@ final class BaseProject {
             Olympus.LOG.info("event=project_reassigned from={} to={} extraBoards={}", crew.get(index).alias(),
                     crew.get(other.index).alias(), other.extraPlanks);
             return true;
+        }
+
+        private Outcome setback(EntityPlayerMPFake player, String detail, Runnable restart) {
+            if (!layout.house()) return fail(detail);
+            int progress = placed.size() + (grade == null ? 0 : grade.graded());
+            if (progress != setbackProgress) {
+                setbackProgress = progress;
+                setbacks = 0;
+            }
+            if (++setbacks > RETRIES) return fail(detail);
+            Olympus.LOG.info("event=project_retry agent={} attempt={} phase={} detail={}", crew.get(index).alias(),
+                    setbacks, phase.name().toLowerCase(Locale.ROOT), detail);
+            restart.run();
+            resumeAt = ticks + 20 + 40 * setbacks;
+            return Outcome.RUNNING;
         }
 
         private Outcome fail(String message) {

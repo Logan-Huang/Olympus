@@ -69,6 +69,14 @@ final class Workshop {
         return new BenchJob(tasks, p.blockPosition().immutable(), forward, recipe, times, trail);
     }
 
+    /** Requests: craft one tool for a player, at a visible or portable table. See {@link Craft#gift}. */
+    static Skill gift(Tasks tasks, EntityPlayerMPFake p, Direction forward, String recipe, MineTrail trail) {
+        if (!Craft.needsTable(recipe)) return Craft.gift(recipe);
+        var job = new BenchJob(tasks, p.blockPosition().immutable(), forward, recipe, 1, trail);
+        job.gift = true;
+        return job;
+    }
+
     static Skill craft(Tasks tasks, EntityPlayerMPFake p, Direction forward, FrameKit.Batch batch) {
         if (!Craft.needsTable(batch.recipe())) return new Craft(batch);
         var job = new BenchJob(tasks, p.blockPosition().immutable(), forward, batch.recipe(), batch.times(), null);
@@ -85,6 +93,7 @@ final class Workshop {
         private final int times;
         private final MineTrail trail;
         private FrameKit.Batch exact;
+        private boolean gift;
         private EntityPlayerMPFake owner;
         private BlockPos placed;
         private BlockPos candidate;
@@ -122,7 +131,7 @@ final class Workshop {
             if (++preparations > 8) return fail("cannot prepare portable workbench");
             var table = placed != null ? placed : visible(actor, Blocks.CRAFTING_TABLE);
             if (table != null) return new Workbench(tasks.claims(),
-                    exact == null ? new Craft(recipe, times) : new Craft(exact), table, this);
+                    exact != null ? new Craft(exact) : gift ? Craft.gift(recipe) : new Craft(recipe, times), table, this);
             var step = installation(tasks, actor, forward, false, trail);
             candidate = step.placement();
             if (candidate != null) {

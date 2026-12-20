@@ -3,12 +3,17 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 /** Inspect the first visible surface only. Never cause a chunk load while looking. */
 final class Sight {
@@ -35,8 +40,27 @@ final class Sight {
         return hit != null && hit.getType() == HitResult.Type.MISS;
     }
 
+    /**
+     * Leaves are cutout blocks that never occlude: a player sees a trunk through a crown. This ray, for
+     * spotting only, passes through leaf blocks and stops at the first other surface. Breaking or placing
+     * still aims with {@link #aim}, where a leaf in the way is the block under the crosshair.
+     */
+    static BlockHitResult throughLeaves(ServerPlayer player, Vec3 to) {
+        return ray(player, to, VIEW, ClipContext.Fluid.NONE, ClipContext.Block.OUTLINE, true);
+    }
+
+    /** True when {@code pos} is the first non-leaf surface on the line of sight to its centre. */
+    static boolean spots(ServerPlayer player, BlockPos pos) {
+        return hits(throughLeaves(player, Vec3.atCenterOf(pos)), pos);
+    }
+
     private static BlockHitResult ray(ServerPlayer player, Vec3 to, int range, ClipContext.Fluid fluids,
                                       ClipContext.Block shape) {
+        return ray(player, to, range, fluids, shape, false);
+    }
+
+    private static BlockHitResult ray(ServerPlayer player, Vec3 to, int range, ClipContext.Fluid fluids,
+                                      ClipContext.Block shape, boolean leafless) {
         var level = player.level();
         var eye = player.getEyePosition();
         if (range < 1 || range > VIEW || eye.distanceToSqr(to) > Math.min(VIEW * VIEW + 0.01, (range + 1) * (range + 1))) return null;
@@ -52,7 +76,7 @@ final class Sight {
                 end = BlockPos.containing(to);
             } while (length > 8 && !NavigationTerrain.loaded(level, from, end));
             // A clipped miss is never evidence of empty space beyond the loaded area.
-            var clipped = ray(player, to, length, fluids, shape);
+            var clipped = ray(player, to, length, fluids, shape, leafless);
             return clipped != null && clipped.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK ? clipped : null;
         }
         for (int x = Math.min(from.getX(), end.getX()) >> 4; x <= Math.max(from.getX(), end.getX()) >> 4; x++) {
@@ -60,7 +84,18 @@ final class Sight {
                 if (level.getChunkSource().getChunkNow(x, z) == null) return null;
             }
         }
-        return level.clip(new ClipContext(eye, to, shape, fluids, player));
+        return level.clip(leafless ? new Leafless(eye, to, shape, fluids, player) : new ClipContext(eye, to, shape, fluids, player));
+    }
+
+    /** A clip that treats leaf blocks as empty space, the way they render. */
+    private static final class Leafless extends ClipContext {
+        Leafless(Vec3 from, Vec3 to, ClipContext.Block shape, ClipContext.Fluid fluids, Entity entity) {
+            super(from, to, shape, fluids, entity);
+        }
+
+        @Override public VoxelShape getBlockShape(BlockState state, BlockGetter level, BlockPos pos) {
+            return state.is(BlockTags.LEAVES) ? Shapes.empty() : super.getBlockShape(state, level, pos);
+        }
     }
 
     static boolean sees(ServerPlayer player, BlockPos pos) {

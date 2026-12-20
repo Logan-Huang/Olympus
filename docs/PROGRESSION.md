@@ -8,6 +8,8 @@ An authorized player can ask for one local job at a time in Minecraft chat. An o
 | --- | --- | --- |
 | Enter the Nether | `nether` | Start in the Overworld near a lit, accessible Nether portal. Leave a clear entrance, an exposed obsidian sill and a dry landing at the far end. |
 | Return through the portal | `overworld` | Start in the Nether. The worker waits out the ordinary portal cooldown and looks for a visible portal. |
+| Build a Nether portal | `nether_portal`, or "build a nether portal", "make a portal" | Start in the Overworld with a diamond pickaxe, an iron ingot and four cobblestone or dirt. Bring ten obsidian, or a water bucket with a still lava pool in view. Gravel in view supplies flint. Level open ground in view takes the frame. See [The Nether](#the-nether-portals-and-blaze-rods). |
+| Fetch blaze rods | `blaze_rods`, or "get blaze rods", "get 3 blaze rods" | Start beside a lit portal in the Overworld, or anywhere in the Nether. Bring a sword or a bow with arrows, a shield, armor, food and a gold piece to wear. Ask for 1 to 64 rods. The default is 7. An operator can add the count: `/olympus work Hades blaze_rods 3`. See [The Nether](#the-nether-portals-and-blaze-rods). |
 | Get a netherite ingot | `netherite` | Four scraps or four ancient debris and four gold ingots. A worker in the Nether at Y 8–23 with a diamond or netherite pick can open a level branch up to 24 blocks long, mine exposed debris and walk back. Bring food, fuel, a table and a furnace. Gold nuggets can be packed into ingots. Raw gold can be smelted. |
 | Trade with a piglin | `barter` | Equip gold armor and bring an ingot. A nearby neutral adult piglin with a free hand receives one ingot. The worker waits for that piglin's throw and checks for the same stack in its pack. A lost return never triggers a second payment. |
 | Get a Mending villager | `mending` | Start near adult villagers. Bring a book and enough emeralds to buy one Mending book. The worker checks visible librarians through their menus. During work hours it can place a lectern for an unemployed adult. For another attempt it will recover only its own empty, unchanged station, with a single visible novice and no previous trade experience. Up to 12 assignments per request. |
@@ -48,6 +50,52 @@ The `:server:smokeExpedition -PsplitStair=true` variant adds a two-block setback
 
 A miner who cannot gather timber at Y 50 or below, lacks boards and logs and has no active trail checks for uphill steps under a visible natural ceiling. Without a pick, the miner can clear stone, deepslate, tuff, andesite, diorite or granite with an empty hand on this return only. The server applies normal mining time and awards no rock. Ore, the step underfoot, building claims and yards remain off limits. Starting requires safe footing, at least 12 health and 10 food, and three free inventory slots. An escape can still fail in cliffs, water, lava, a full pack or combat.
 
+### Staircases, lava and diamonds (December 19)
+
+A player with a pick digs a three-block-per-step staircase down through turf and soil to rock, never a shaft. It avoids the yard, the settlement margin, protected ground and visible water. Reports of rock or caves are visited only when nearby. Underground, a stair that opens onto a cave floor 2–3 blocks lower follows it down. With visible lava within two blocks, the miner stops cutting, abandons the heading and walks back along its own tunnel until it is at least 5 blocks from the lava (8 in the Nether). Cave steps never land beside visible lava. A player caught in lava heads straight back to the last dry tile it stood on. Copper is left in the wall, and copper armor is not smelted, until the iron pick exists, and never during a mine trip. Once its timber is stocked, a non-miner with nothing else to do continues the miners' plan. `diamonds` is a counted job (1–64, default 3) for any crew member: tools in order, stairs to Y −53, a strip mine, then the climb home. “Mine diamonds” starts it for the crew. “Get me diamonds” and “find diamonds” are hand-overs that use it when nobody carries any. It has reached Y −40 but no diamond yet. Deep cave gaps, dungeons and sculk stop it.
+
+## The Nether: portals and blaze rods
+
+`nether_portal` builds and lights a standard portal in the Overworld:
+
+1. **Look.** The worker sweeps a bounded number of eye rays each tick for obsidian, still lava, gravel and open ground. It uses only blocks it saw.
+2. **Cast obsidian.** Without ten obsidian, it picks the rim of a seen lava pool where poured water covers the most seen sources. It stands on a one-block scaffold that is never beside lava, pours, waits for the water to run, scoops it back and climbs down. Lava sources the water reached turn to obsidian.
+3. **Mine.** It mines seen obsidian with a diamond pick, never next to a lit portal, and refuses a cell whose opening would let seen lava run in.
+4. **Make flint and steel.** It digs seen gravel, setting it down again until flint drops, and crafts flint and steel in the inventory grid.
+5. **Build.** It checks a level 4 × 5 site in view, sets the bottom row into the ground so the portal is flush with the floor, raises a two-block scaffold behind the frame, and places both columns, two filler top corners and the lintel. Every block goes on a seen face.
+6. **Light.** It strikes flint and steel inside the frame, checks that the portal is lit and takes the scaffold down.
+
+`blaze_rods` fetches rods from a fortress:
+
+1. **Gear up.** It equips its best armor, puts on one gold piece if it carries any and moves a shield to the offhand.
+2. **Cross.** It walks into a lit portal it can see. It records the Nether arrival point and every cell it stands on after that.
+3. **Find the fortress by sight.** It sweeps rays up to 64 blocks for nether brick, fences, stairs and spawners, and counts a blaze in sight as a sign of one. With nothing in view, it walks to the open bearing with the longest seen floor and looks again, up to 14 legs and 140 blocks from the arrival point.
+4. **Stand off.** It picks a seen floor cell about 12 blocks from the spawner, inside the range that wakes it. It prefers nether brick, where a missed fireball's fire burns out.
+5. **Fight.** It raises the shield toward a fireball that will pass through its body, and through the volley of a glowing blaze within 6.5 blocks. Between volleys it draws the bow and leads its target, or strikes with a charged sword in reach. Wither skeletons are shot first. Ghasts are blocked while they charge. Neutral piglins and endermen are never attacked, and no shot is loosed through one.
+6. **Collect.** Between fights it walks to seen rods within 26 blocks. Arrows knock blazes back, so a rod against a fence is taken from the nearest seen floor beside it.
+7. **Return.** With the rods, at health 8 or less, with the shield worn to a quarter, or after 20 minutes, it walks its recorded trail back to the arrival point. On the way it only raises the shield. It does not stop to shoot or strike, and it keeps walking between blocks. It then steps back through the portal, even when hurt or burning.
+
+Every step of both jobs keeps one cell between the body and seen lava, including a seen drop onto lava past the edge of unseen floor. While `blaze_rods` runs in the Nether, generic fight, retreat, cover and food-search movement is off, as in the End. Meals still happen. During that job, burning with no fire block touching the body does not send the worker running, because stepping aside cannot put it out. A fire block touching the body, or water or lava, still takes over at once.
+
+### Measured on December 19, 2026
+
+Windows, Java 25, Minecraft Java 26.4, disposable flat world, seed 20261217, 75 target TPS, no model.
+
+| Probe | Result |
+| --- | --- |
+| `:server:smokeNetherPortal` (phase 180) | Passed 4 of 4 runs after the last portal fix, the last with the final code. Each took 2,690 to 2,714 ticks from the work order. Each run Atlas: <ul><li>poured once from a one-block scaffold over 16 seen lava sources, all of which turned to obsidian, and scooped the water back;</li><li>mined 10 obsidian;</li><li>got flint on the fifth gravel dig and crafted flint and steel;</li><li>built the frame on the first site it checked, lit it and took the scaffold down;</li><li>left exactly 6 portal blocks and took no damage.</li></ul>Five earlier runs that day failed while the job was being fixed. Aim points beyond reach, a gravel list cleared after a pit, a hole floor hidden by its rim and a jump started with walking momentum each stopped a run with a reason. None hurt the worker. | |
+| `:server:smokeBlazeRods` (phase 181) | Passed 3 of 3 runs with the final code. Each took 4,310 to 5,953 ticks from the work order, 4,197 to 5,840 of them in the Nether. Each run Atlas: <ul><li>saw fortress brick on the first look from the arrival point, about 30 blocks away;</li><li>walked around the lava lake to a standoff about 12 blocks from the spawner;</li><li>killed 19 to 21 of the 19 to 22 blazes the spawner made, with 58 to 65 arrows and at most one sword strike;</li><li>picked up every rod that dropped, 7 per run, and walked his trail back through the portal;</li><li>finished alive in the Overworld, beside the portal.</li></ul>Damage taken was 0, 13 and 15.5. The lowest health was 9.8. The shield ended at 41 to 73 percent. Earlier runs that day, with earlier code, ended in three deaths: once burning against the fence in a fire block, once fireballed while it had no shield to raise and once burning by the portal while waiting to heal. Two runs came home alive without enough rods. In the instrumented one, 9 rods had dropped against the far fence, beyond the 16-block pickup search used then. Two more passed. | |
+
+The fixtures are test-only. The portal probe gives Atlas a diamond pickaxe, a water bucket, an iron ingot, 16 cobblestone and bread. It builds a 6 × 3 lava pool flush with the flat ground and twelve gravel blocks nearby. The blaze probe builds a sealed netherrack hall at Y 14–27 in the Nether, with a nether-brick floor and fence rail, two brick pillars, a vanilla blaze spawner, a 6 × 9 lava lake across the straight line from the portal, and a lava fall in a far corner. It builds a lit portal pair and places Atlas beside the Overworld side. Atlas has iron armor, a diamond sword, a bow, 128 arrows, a shield, a golden helmet and cooked beef. Real blaze AI spawns from the vanilla spawner and fights.
+
+These are controlled layouts. They do not show:
+
+- reliability in a generated Nether or a real fortress, with bridges, open drops, lava lakes below, magma cubes or ghasts over open lava;
+- a fortress found from beyond 64 blocks, or a search that walks more than a few legs;
+- wither skeletons, which are only prioritized in code;
+- a portal built on uneven ground, or from obsidian found rather than cast;
+- the chat phrases on a live server. Unit tests cover them.
+
 ## The End: gateways, ships and elytra
 
 `end_city` is one job with these stages:
@@ -70,11 +118,12 @@ The jobs are separate requests: `end_gateway` out, `end_city`, `end_gateway` bac
 What the crew can already do:
 
 - Craft eyes of ender: blaze rods give blaze powder, and powder with a pearl gives an eye. Both recipes fit the 2×2 grid.
+- Build and light a Nether portal (`nether_portal`) and fetch blaze rods from a fortress it finds by sight (`blaze_rods`). See [The Nether](#the-nether-portals-and-blaze-rods).
 - Fight shulkers. The raid fights its own. Outside it, the combat engine treats a shulker as a ranged enemy instead of avoiding it.
 
 What still needs a human or another job:
 
-- No job hunts blazes for rods or endermen for pearls.
+- No job hunts endermen for pearls.
 - No job locates a stronghold, fills or lights the portal frame, or fights the dragon. The dragon stays an avoided boss.
 - An elytra comes back in the bag. Gliding is the flight skill's job. `Elytra.available` tells it whether one can be worn.
 
@@ -100,7 +149,7 @@ These are controlled layouts, not a generated outer island. They do not show:
 
 ## Boundaries
 
-These jobs do not create or light portals, summon bosses, fight the dragon, transport villagers, guarantee an enchantment roll or install a beacon pyramid. The mining order does not use beds, TNT or underground scans. A branch may end at an obstruction or without finding a vein. Lava and enemies are still dangerous. A portal can lead to an unsafe destination. Begin a new task after a dimension change. Only an active portal trip or End exit may continue across its own expected crossing.
+Only `nether_portal` creates or lights a portal, and only in the Overworld. The jobs do not summon bosses, fight the dragon, transport villagers, guarantee an enchantment roll or install a beacon pyramid. The mining order does not use beds, TNT or underground scans. A branch may end at an obstruction or without finding a vein. Lava and enemies are still dangerous. A portal can lead to an unsafe destination. Begin a new task after a dimension change. Only an active portal trip, an End exit or the portal trips inside `blaze_rods` may continue across their own expected crossing.
 
 ## Reproduction
 
@@ -109,6 +158,8 @@ Use the normal [isolated test workflow](TESTING.md). On Windows run the Gradle w
 - `:server:smokeProgression` exercises a supplied workshop, one exposed debris, three carried scraps, a star, beacon ingredients, a controlled librarian offer, two stations built from planks and books, and a normal piglin barter. The Overworld piglin fixture prevents conversion. A separate booth holds an unemployed adult in place. Vanilla assigns and releases its job. The fixture fixes the first and second offers so the worker must recover the lectern once before purchasing a book.
 - `:server:smokeNether` starts Hades in a test workshop at Y 15 in the Nether with a diamond pick, fuel and four gold. Four concealed debris blocks are behind a solid netherrack face. The probe checks actual excavation, return to the workshop, smelting and inventory changes.
 - `:server:smokePortal` provides a linked portal pair. It checks contact on both sides, a dimension change in each direction, the original connection and safe exits.
+- `:server:smokeNetherPortal` checks that Atlas casts and mines obsidian, makes flint and steel and lights a portal with exactly six portal blocks, with no death.
+- `:server:smokeBlazeRods` checks that Atlas crosses, finds the spawner, fights real blazes and comes back through the portal to within 8 blocks of the start with at least the requested rods, with no death. Add `-PblazeRods=3` to ask for another count.
 
 On December 18, the Windows isolation runs finished at server ticks 1,097 for the supplied workshop and apprentice, 1,579 for the Nether mine and 269 for the portal round trip. The miner walked six blocks into the face and returned with all four debris. The apprentice sold one Mending book for eight emeralds and a book after the second assignment. Earlier attempts revealed that a lectern drop could land beyond pickup range and a villager could defer a second job for over a minute. The worker now checks the landing, steps toward the drop and waits longer for reassignment. Lava flooded an earlier unsealed portal fixture. The controlled landing is now enclosed.
 
