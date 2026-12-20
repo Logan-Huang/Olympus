@@ -22,19 +22,83 @@ import java.util.Map;
 
 /** A one-tick view. Sample only exposed surfaces reached by an unobstructed ray from the eyes. */
 final class NavigationTerrain {
-    private static final double[] LEVELS = {0, 1, 0.5, -0.5, -1};
-    private static final double[] DESCENDING = {0, 1, 0.5, -0.5, -1, -2, -3};
+    private static final double[] LEVELS = {0, 1, 0.5, -1.0 / 16, -0.5, -1};
+    private static final double[] DESCENDING = {0, 1, 0.5, -1.0 / 16, -0.5, -1, -2, -3};
     private final EntityPlayerMPFake player;
     private final ServerLevel level;
     private final Vec3 eye;
     private final boolean descending;
+    private final boolean mineStairs;
+    private final boolean passing;
+    private boolean survey;
+    private boolean surfaceOnly;
+    private boolean roof;
+    void roofTrip() { roof = true; }
+
+    /** When feet straddle two treads, finish a descent toward the lower one
+     * or step onto the verified high half to resume a climb. */
+    boolean crossTread(Vec3 goal) {
+        if (Math.abs(player.getY() - player.getBlockY() - 0.5) > 0.01) return false;
+        var box = player.getBoundingBox();
+        for (int x = (int)Math.floor(box.minX + 0.001); x < box.maxX - 0.001; x++) {
+            for (int z = (int)Math.floor(box.minZ + 0.001); z < box.maxZ - 0.001; z++) {
+                var top = at(new Cell(x,z));
+                if (!top.usable() || Math.abs(top.y() - player.getY() - 0.5) > 0.01) continue;
+                var pos = new BlockPos(x,player.getBlockY(),z);
+                var stair = level.getBlockState(pos);
+                if (!stair.is(BlockTags.STAIRS)) continue;
+                var down = stair.getValue(net.minecraft.world.level.block.StairBlock.FACING).getOpposite();
+                var low = pos.relative(down);
+                var center = Vec3.atBottomCenterOf(pos);
+                if (goal.y < player.getY() && goal.subtract(center).dot(down.getUnitVec3()) > 0.3) {
+                    var landing = at(new Cell(low.getX(),low.getZ()));
+                    if (landing.usable() && Math.abs(landing.y() - player.getY() + 0.5) < 0.01)
+                        center = Vec3.atBottomCenterOf(low);
+                }
+                Navigator.steer(player, center.subtract(player.position()), true);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    NavigationTerrain surfaceTrip() {
+        surfaceOnly = true;
+        return this;
+    }
+    private Cell occupiedLip;
     private final Map<Cell, Surface> observations = new HashMap<>();
 
     NavigationTerrain(EntityPlayerMPFake player) {
-        this(player, false);
+        // Surveys and construction checks must still reject planted flowers.
+        this(player, false, false, false);
+    }
+
+    // Mobile occupants do not change the shape of the land. All movement, mining
+    // and placement checks still use ordinary terrain and their own occupancy vetoes.
+    static NavigationTerrain site(EntityPlayerMPFake player) {
+        var terrain = grade(player);
+        terrain.survey = true;
+        return terrain;
+    }
+
+    /** The lip of a three-block bank can see the lower level. Preserve full occupancy
+     * and plant checks during execution, and never use this to authorize a drop. */
+    static NavigationTerrain grade(EntityPlayerMPFake player) {
+        return new NavigationTerrain(player, true, false, false);
     }
 
     NavigationTerrain(EntityPlayerMPFake player, boolean descending) {
+        this(player, descending, false);
+    }
+
+    NavigationTerrain(EntityPlayerMPFake player, boolean descending, boolean mineStairs) {
+        this(player, descending, mineStairs, true);
+    }
+
+    private NavigationTerrain(EntityPlayerMPFake player, boolean descending, boolean mineStairs, boolean passing) {
+        this.passing = passing;
+        this.mineStairs = mineStairs;
         this.player = player;
         this.level = player.level();
         this.eye = player.getEyePosition();
@@ -43,6 +107,16 @@ final class NavigationTerrain {
 
     Surface at(Cell cell) {
         return observations.computeIfAbsent(cell, this::observe);
+    }
+
+    /** A dry player's toes can hang over water while their heels are still on shore. */
+    boolean waterBelowFeet() {
+        if (!player.onGround() || player.isInLiquid()) return false;
+        var feet = player.blockPosition();
+        if (!Protection.permits(player, feet) || !Protection.permits(player, feet.below())) return false;
+        var hit = cast(player.getX(), player.getY() - 0.99, player.getZ());
+        return hit.getType() == HitResult.Type.BLOCK && hit.getDirection() == Direction.UP
+                && hit.getBlockPos().equals(feet.below()) && level.getBlockState(feet.below()).is(Blocks.WATER);
     }
 
     boolean leaves(Cell cell) {
@@ -76,10 +150,28 @@ final class NavigationTerrain {
             if (hit.getType() != HitResult.Type.BLOCK) continue;
             var support = hit.getBlockPos();
             if (support.getX() != cell.x() || support.getZ() != cell.z()) continue;
+            if (Protection.blocked(level, support)) return Surface.DANGER;
             var block = level.getBlockState(support);
-            if (dangerous(block) || Protection.blocked(level, support)) return Surface.DANGER;
+            if (dangerous(block)) return Surface.DANGER;
             if (hit.getDirection() != Direction.UP) continue;
-            if (!block.isCollisionShapeFullBlock(level, support) && !block.is(BlockTags.SLABS)) {
+            // Paths sit one sixteenth below grass. Use the ray's actual contact point for the
+            // step and headroom tests. They still cannot serve as long-drop landing pads.
+            boolean tread = roof && !survey && block.is(BlockTags.STAIRS) && block.getFluidState().isEmpty()
+                    && block.getValue(net.minecraft.world.level.block.StairBlock.SHAPE)
+                    == net.minecraft.world.level.block.state.properties.StairsShape.STRAIGHT
+                    && block.getValue(net.minecraft.world.level.block.StairBlock.HALF)
+                    == net.minecraft.world.level.block.state.properties.Half.BOTTOM;
+            if (tread) {
+                // A ray down the center can touch the half tread. Only walk the full,
+                // dry top after confirming it directly on the high side of the step.
+                var facing=block.getValue(net.minecraft.world.level.block.StairBlock.FACING);
+                var high=cast(x+0.10*facing.getStepX(),support.getY()+0.995,z+0.10*facing.getStepZ());
+                if(!Sight.hits(high,support) || high.getDirection()!=Direction.UP
+                        || Math.abs(high.getLocation().y-support.getY()-1)>0.01) continue;
+                hit=high;
+            }
+            if (!tread && !block.isCollisionShapeFullBlock(level, support) && !block.is(BlockTags.SLABS)
+                    && !block.is(Blocks.DIRT_PATH) && !bedUnderfoot(support,block)) {
                 return Surface.UNKNOWN;
             }
             double y = hit.getLocation().y;
@@ -87,10 +179,32 @@ final class NavigationTerrain {
                 return Surface.UNKNOWN;
             }
             var space = new AABB(x - 0.33, y, z - 0.33, x + 0.33, y + 1.8, z + 0.33);
-            if ((cell.x() != player.getBlockX() || cell.z() != player.getBlockZ())
-                    && !level.getEntities(player, space, e -> e.isPushable() && e.isAlive()
-                    && !e.isInvisibleTo(player) && player.hasLineOfSight(e)).isEmpty()) return Surface.UNKNOWN;
-            boolean headroom = clear(px, y + 2.1, pz) && clear(px, y + 3.1, pz);
+            if (!survey && (cell.x() != player.getBlockX() || cell.z() != player.getBlockZ()) && occupied(space)) {
+                // Keep the cell impassable. Remember only a witnessed, level tread for edge recovery.
+                if (Math.abs(y - player.getY()) <= 0.01) occupiedLip = cell;
+                return Surface.UNKNOWN;
+            }
+            boolean takeoff = mineStairs && offset == 0 && player.getBlockX() == cell.x() && player.getBlockZ() == cell.z();
+            boolean above = clear(px, y + 2.1, pz, takeoff);
+            boolean headroom = above && clear(px, y + 3.1, pz, takeoff);
+            // A surface route may skirt a bank. Don't step down beneath the
+            // visible stone or soil roof of a shaft to take a shortcut.
+            if (surfaceOnly && offset <= -1 && !headroom) {
+                var cap = cast(px, y + 3.1, pz);
+                if (cap.getType() == HitResult.Type.BLOCK && cap.getDirection() == Direction.DOWN
+                        && Protection.permits(player, cap.getBlockPos())
+                        && CaveAscent.passageWall(level.getBlockState(cap.getBlockPos()))) return Surface.UNKNOWN;
+            }
+            // A normal jump under a three-block tunnel ceiling can still climb a one-block tread.
+            // Only the miner's own takeoff cell gets this check. Never relax the drop test.
+            if (!headroom && takeoff && above && clear(px, y + 2.99, pz, true)) {
+                var cap = cast(px, y + 3.1, pz);
+                if (cap.getType() == HitResult.Type.BLOCK && cap.getDirection() == Direction.DOWN
+                        && cap.getBlockPos().equals(pos.above(3)) && Protection.permits(player, cap.getBlockPos())) {
+                    var roof = level.getBlockState(cap.getBlockPos());
+                    headroom = !dangerous(roof) && roof.isCollisionShapeFullBlock(level, cap.getBlockPos());
+                }
+            }
             boolean drop = offset <= -2 && headroom && block.isCollisionShapeFullBlock(level, support)
                     && player.getY() - y <= player.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
                     && clear(px, y + 3.85, pz) && (offset > -3 || clear(px, y + 4.85, pz));
@@ -99,13 +213,88 @@ final class NavigationTerrain {
         return Surface.UNKNOWN;
     }
 
+    /** Emergency route only. Require the exposed top of a full natural block and
+     * recheck the entire drop column, including liquids and mobile occupants. */
+    boolean landing(BlockPos feet, Direction side) {
+        var support = feet.below();
+        if (!loaded(level, player.blockPosition(), support) || !level.getWorldBorder().isWithinBounds(support)
+                || Protection.blocked(level, support)) return false;
+        double x = feet.getX() + 0.5, z = feet.getZ() + 0.5;
+        double px = x + side.getStepX() * 0.47, pz = z + side.getStepZ() * 0.47;
+        var hit = cast(px, feet.getY() - 0.005, pz);
+        if (!Sight.hits(hit, support) || hit.getDirection() != Direction.UP) return false;
+        var state = level.getBlockState(support);
+        if (!(state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT) || state.is(Blocks.STONE))
+                || dangerous(state)) return false;
+        for (int i = 0; i < 6; i++) {
+            if (!clear(px, feet.getY() + i + 0.4, pz)) return false;
+        }
+        return !occupied(new AABB(x - .46, feet.getY(), z - .46, x + .46, feet.getY() + 6, z + .46));
+    }
+
+    private boolean occupied(AABB space) {
+        return !level.getEntities(player, space, e -> e.isPushable() && e.isAlive()
+                && !e.isInvisibleTo(player) && player.hasLineOfSight(e)).isEmpty();
+    }
+
+    /** Only finish a one-block step into our own column when another body prevents
+     * recentering on the single visible tread under our heels. Never enter that tread. */
+    boolean canLeaveCrowdedLip(Cell here, Cell lip) {
+        if (!passing || mineStairs || !lip.equals(occupiedLip) || here.blocks(lip) != 1
+                || !player.onGround() || player.isInLiquid() || player.isCrouching()
+                || player.getAttributeValue(Attributes.SAFE_FALL_DISTANCE) < 1) return false;
+        var floor = at(here);
+        if (!floor.level(player.getY() - 1) || !floor.jumpClear()) return false;
+        var support = BlockPos.containing(here.x(), floor.y() - 0.01, here.z());
+        // observe() has already checked the protected areas. Walking off a spawn
+        // block does not require breaking or placing permission there.
+        if (!level.getBlockState(support).isCollisionShapeFullBlock(level, support)) return false;
+        var sweep = player.getBoundingBox().expandTowards(here.x() + 0.5 - player.getX(), -1,
+                here.z() + 0.5 - player.getZ());
+        return level.getWorldBorder().isWithinBounds(sweep) && !occupied(sweep);
+    }
+
+    /** A recent terrain report may be used only when another column now hides its surface. */
+    boolean hiddenBehindBank(Cell cell, double y) {
+        var top = BlockPos.containing(cell.x(), y - 0.01, cell.z());
+        if (!loaded(level, player.blockPosition(), top) || !Protection.permits(player, top)) return false;
+        var hit = cast(cell.x() + 0.5, y - 0.005, cell.z() + 0.5);
+        var wall = hit.getBlockPos();
+        return hit.getType() == HitResult.Type.BLOCK && (wall.getX() != cell.x() || wall.getZ() != cell.z())
+                && !Protection.blocked(level, wall) && !dangerous(level.getBlockState(wall));
+    }
+
     boolean clear(double x, double y, double z) {
+        return clear(x, y, z, false);
+    }
+
+    private boolean clear(double x, double y, double z, boolean takeoff) {
         BlockPos pos = BlockPos.containing(x, y, z);
         if (Protection.blocked(level, pos)) return false;
         if (cast(x, y, z).getType() != HitResult.Type.MISS) return false;
         var state = level.getBlockState(pos);
-        return state.isAir() || cover(state)
-                || (state.is(BlockTags.SLABS) && pos.getY() + 0.5 <= y);
+        // These dry attachments can line a whole lit stair, including its
+        // landings. Keep them out of building surveys and all placement checks.
+        if ((passing || takeoff) && (state.is(Blocks.GLOW_LICHEN) || state.is(Blocks.SCULK_VEIN)
+                || state.is(Blocks.WALL_TORCH) || state.is(Blocks.SOUL_WALL_TORCH))) {
+            return !dangerous(state) && state.getCollisionShape(level, pos).isEmpty()
+                    && Protection.permits(player, pos);
+        }
+        // Walking into a patch does not authorize a builder to replace or break it.
+        return state.isAir() || state.is(Blocks.TORCH) || cover(state)
+                || passing && (state.is(Blocks.WILDFLOWERS) || state.is(Blocks.PINK_PETALS) || state.is(Blocks.SUGAR_CANE))
+                && state.getFluidState().isEmpty() && state.getCollisionShape(level, pos).isEmpty()
+                || state.is(BlockTags.WOODEN_DOORS) && state.getValue(net.minecraft.world.level.block.DoorBlock.OPEN)
+                || (state.is(BlockTags.SLABS) && pos.getY() + 0.5 <= y)
+                || bedUnderfoot(pos,state) && y >= player.getY();
+    }
+
+    // A player can step sideways onto a mattress while fitting furniture.
+    // Allow an exit from its observed 9/16 top without routing across other beds.
+    private boolean bedUnderfoot(BlockPos pos,BlockState state) {
+        return passing && !survey && state.is(BlockTags.BEDS) && player.onGround()
+                && Math.abs(player.getY()-pos.getY()-9.0/16)<0.01
+                && player.getBoundingBox().intersects(new AABB(pos)) && !dangerous(state);
     }
 
     /** Ordinary dry, replaceable undergrowth. Exclude crops, berry bushes and planted saplings. */

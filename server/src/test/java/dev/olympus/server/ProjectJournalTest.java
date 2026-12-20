@@ -20,6 +20,37 @@ final class ProjectJournalTest {
                 CREW, PLAN.blocks(), receipts);
     }
 
+    @Test void roofRecoveryAcceptsOnlyOneOutstandingPitchedSideInAnyRotation() {
+        for (int turns = 0; turns < 4; turns++) {
+            // Previous saves include the shallow 5 × 5 cap. Recreate that receipt, including its old gaps.
+            var old = Blueprint.house("rustic", 5, 5, "birch", 0).blocks().stream()
+                    .filter(b -> b.y() < 3 || b.y() == 3 && b.z() != 0 && b.z() != 4)
+                    .map(b -> b.y() == 3 && b.x() == 2
+                            ? new Blueprint.Block(2, 3, b.z(), "birch_slab", b.role()) : b).toList();
+            var plan = Blueprint.receipt(5, 5, old).rotate(turns);
+            var layout = new BuildLayout(plan, true);
+            var gaps = layout.upper(2).stream().map(layout::world).toList();
+            var done = new java.util.ArrayList<Integer>();
+            for (int i = 0; i < plan.blocks().size(); i++) if (!gaps.contains(plan.blocks().get(i))) done.add(i);
+            var saved = new ProjectJournal.Entry(1, "Rustic house", "halted", 0, 64, 0, 5, 5, CREW, plan.blocks(), done);
+            var all = IntStream.range(0, plan.blocks().size()).boxed().toList();
+            var finished = new ProjectJournal.Entry(1, "Rustic house", "built", 0, 64, 0, 5, 5, CREW, plan.blocks(), all);
+            assertThrows(IllegalArgumentException.class, () -> RoofRecovery.Strip.from(finished));
+            var strip = RoofRecovery.Strip.from(saved);
+            assertEquals(2, strip.side());
+            assertEquals(java.util.Set.copyOf(gaps), strip.gaps());
+            var both = new java.util.ArrayList<>(done);
+            both.remove(Integer.valueOf(plan.blocks().indexOf(layout.world(layout.upper(1).getFirst()))));
+            assertThrows(IllegalArgumentException.class, () -> RoofRecovery.Strip.from(
+                    new ProjectJournal.Entry(1, "Rustic house", "halted", 0, 64, 0, 5, 5, CREW, plan.blocks(), both)));
+            done.removeFirst();
+            assertThrows(IllegalArgumentException.class, () -> RoofRecovery.Strip.from(
+                    new ProjectJournal.Entry(1, "Rustic house", "halted", 0, 64, 0, 5, 5, CREW, plan.blocks(), done)));
+        }
+        assertThrows(IllegalArgumentException.class, () -> RoofRecovery.Strip.from(null));
+        assertThrows(IllegalArgumentException.class, () -> RoofRecovery.Strip.from(entry("building", List.of())));
+    }
+
     @Test void aRestartRestoresOnlyProvenCellsAndNoRunningWork(@TempDir Path root) {
         var file = root.resolve("olympus-project.json");
         try (var journal = new ProjectJournal(file)) {

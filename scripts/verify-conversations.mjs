@@ -12,13 +12,14 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const args = process.argv.slice(2)
 const house = args[0] === '--house'
-const ten = args[0] === '--ten'
-if (house || ten) args.shift()
+const crew = args[0] === '--fifteen' ? 15 : args[0] === '--ten' ? 10 : 3
+if (house || crew > 3) args.shift()
 let completed
-if (args.length && (args[0] !== '--local' || args.length > 3)) throw new Error('Usage: [--house | --ten] [--local [ATLAS_MODEL [ATHENA_MODEL]]]')
+if (args.length && (args[0] !== '--local' || args.length > 3)) throw new Error('Usage: [--house | --ten | --fifteen] [--local [ATLAS_MODEL [ATHENA_MODEL]]]')
 const models = args.length ? { Atlas: args[1] ?? 'qwen3:0.6b', Athena: args[2] ?? 'qwen2.5:1.5b' } : {}
-const others = ['Hermes', 'Hephaestus', 'Hades', 'Demeter', 'Artemis', 'Ares', 'Apollo', 'Poseidon']
-if (ten && args.length) others.forEach((name, i) => { models[name] = i % 2 ? models.Athena : models.Atlas })
+const others = ['Hermes', 'Hephaestus', 'Hades', 'Demeter', 'Artemis', 'Ares', 'Apollo', 'Poseidon',
+  'Iris', 'Daedalus', 'Persephone', 'Orion', 'Hestia'].slice(0, crew - 2)
+if (crew > 3 && args.length) others.forEach((name, i) => { models[name] = i % 2 ? models.Athena : models.Atlas })
 const cli = join(root, 'controller/build/src/cli.js')
 assert.ok(existsSync(cli), 'Build controller first')
 const acceptance = readFileSync(join(root, 'server/run/eula.txt'), 'utf8')
@@ -93,7 +94,12 @@ try {
     return live?.online && live.controller === 'ready' && live.worldId
   }, 180_000)
   const names = ['Atlas', 'Athena', 'Hermes']
-  for (const name of names) send('olympus spawn ' + name)
+  // Preserve the isolated reference inventory and keep autonomous builds out of preview checks.
+  function joinForOrders(name) {
+    send('olympus mode ' + name + ' manual')
+    send('olympus spawn ' + name)
+  }
+  for (const name of names) joinForOrders(name)
   await until('three logins', () => read('live').agents.filter(a => a.online && names.includes(a.alias)).length === 3)
   console.info('Three survival profiles online', models)
   // A work order must survive delivery of a concurrent private response.
@@ -150,10 +156,10 @@ try {
     const median = (timings[midpoint] + timings[Math.ceil(timings.length / 2) - 1]) / 2
     console.info('Local inference', timings.length, 'requests. Median', median, 'ms, max', timings.at(-1), 'ms')
   }
-  if (ten) {
-    for (const name of others.slice(1)) send('olympus spawn ' + name)
+  if (crew > 3) {
+    for (const name of others.slice(1)) joinForOrders(name)
     const all = ['Atlas', 'Athena', ...others]
-    await until('ten logins', () => read('live').agents.filter(a => a.online && all.includes(a.alias)).length === 10)
+    await until(crew + ' logins', () => read('live').agents.filter(a => a.online && all.includes(a.alias)).length === crew)
     const start = performance.now()
     const burst = await Promise.all(all.map(name => message(name, 'How are you feeling?')))
     const elapsed = performance.now() - start
@@ -163,7 +169,8 @@ try {
       assert.equal(reply.source, args.length ? 'ollama' : 'deterministic')
     }
     const times = burst.map(r => r.elapsedMs).sort((a, b) => a - b)
-    console.info('Ten simultaneous replies. Median', (times[4] + times[5]) / 2, 'ms, max', times[9],
+    const mid = Math.floor(times.length / 2)
+    console.info(crew, 'simultaneous replies. Median', (times[mid] + times[times.length - 1 - mid]) / 2, 'ms, max', times.at(-1),
       'ms, wall including polling', Math.round(elapsed), 'ms')
     const custom = await message('Athena', 'Design a beautiful Forest House with terrain alignment.', 'design')
     assert.equal(custom.status, 'succeeded')

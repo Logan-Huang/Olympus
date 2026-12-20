@@ -18,7 +18,15 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 final class Place implements Skill {
+    static final int MAX_PER_TICK = 4;
     private final Claims claims;
+    private boolean portableKiln;
+
+    Place portableKiln() {
+        if (!item.equals("furnace")) throw new IllegalStateException("Expected a field furnace");
+        portableKiln = true;
+        return this;
+    }
     private final BlockPos target;
     private final String item;
     private String detail;
@@ -26,15 +34,48 @@ final class Place implements Skill {
     private BlockPos alternative;
     private Walk walk;
     private boolean moved;
+    private boolean trimmed;
+    private int waiting;
     private boolean timber;
     private boolean pillar;
+    private boolean raisedSpan;
     private Direction slope;
     private Direction backing;
+    private boolean southEntry;
+    private boolean underBeam;
+
+    /** Permit a jump beneath a verified three-high solid ceiling. */
+    void underBeam() { underBeam = true; }
+
+    /** A north porch has a south-facing door with its hinge on the east jamb. */
+    void southEntry() { southEntry = true; }
+    private boolean workstation;
+
+    /** Villager projects permit one additional material, outside the general placement catalogue. */
+    Place lectern() {
+        if (!item.equals("lectern")) throw new IllegalArgumentException("Expected lectern");
+        workstation = true;
+        return this;
+    }
 
     /** Used only after validating a generated house and its access post. */
     Place timber(boolean climb) {
         timber = true;
         pillar = climb;
+        return this;
+    }
+
+    /** Jump from a stranded, dry support. Never replace a water block or plant. */
+    private boolean rescue;
+    Place escapeStep() {
+        rescue = true;
+        return raiseSpan();
+    }
+
+    Place raiseSpan() {
+        if (!item.equals("cobblestone") && !item.equals("cobbled_deepslate") && !item.equals("dirt"))
+            throw new IllegalArgumentException("Expected a solid climbing block");
+        raisedSpan = pillar = true;
         return this;
     }
 
@@ -47,7 +88,8 @@ final class Place implements Skill {
 
     /** Only project work may supply a surveyed adjacent vantage. Never retry after clicking. */
     Place approachFrom(BlockPos pos) {
-        if (pos.getY() != target.getY() || pos.distManhattan(target) != 1) {
+        int rise = target.getY() - pos.getY();
+        if (rise < 0 || rise > 1 || pos.atY(target.getY()).distManhattan(target) != 1) {
             throw new IllegalArgumentException("Expected adjacent work space");
         }
         alternative = pos;
@@ -72,22 +114,49 @@ final class Place implements Skill {
         var state = block.defaultBlockState();
         return state.is(BlockTags.PLANKS) || state.is(BlockTags.WOODEN_DOORS)
                 || block == Blocks.CRAFTING_TABLE || block == Blocks.FURNACE || block == Blocks.CHEST
-                || block == Blocks.COBBLESTONE || block == Blocks.TORCH || block == Blocks.DIRT;
+                || block == Blocks.COBBLESTONE || block == Blocks.COBBLED_DEEPSLATE
+                || block == Blocks.TORCH || block == Blocks.DIRT;
     }
 
     private int slot(EntityPlayerMPFake player) {
         for (int i = 0; i < 36; i++) {
             var stack = player.getInventory().getItem(i);
             boolean structural = timber && !stack.isEmpty() && stack.getComponentsPatch().isEmpty()
-                    && stack.getItem() instanceof BlockItem && (HouseEnvelope.log(item) || HouseEnvelope.family(item, "_fence")
-                    || HouseEnvelope.family(item, "_slab") || slope != null && HouseEnvelope.family(item, "_stairs"));
+                    && stack.getItem() instanceof BlockItem && (FramePalette.post(item) || FramePalette.window(item)
+                    || FramePalette.panel(item) || StudioPalette.solid(item) || FramePalette.slab(item)
+                    || slope != null && FramePalette.stair(item));
+            structural |= timber && stack.is(Blocks.BARREL.asItem()) && stack.getComponentsPatch().isEmpty();
             structural |= backing != null && stack.is(Blocks.LADDER.asItem()) && stack.getComponentsPatch().isEmpty();
+            structural |= workstation && stack.is(Blocks.LECTERN.asItem()) && stack.getComponentsPatch().isEmpty();
             if ((permittedItem(stack) || structural)
                     && BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().equals("minecraft:" + item)) {
                 return i;
             }
         }
         return -1;
+    }
+
+    static boolean occupied(EntityPlayerMPFake player, BlockPos target) {
+        var bounds = new net.minecraft.world.phys.AABB(target);
+        return !player.level().getEntities(player, bounds, other -> other.isAlive() && !other.isSpectator()
+                && other instanceof net.minecraft.world.entity.LivingEntity).isEmpty();
+    }
+
+    /** Tall grass around the work lane can put the builder's eyes inside its outline.
+     * Trim it from outside before stepping in. Never accept an inside hit or bypass a recorded structure. */
+    static Excavate openStance(EntityPlayerMPFake p, Claims claims, BlockPos feet) {
+        var top = feet.above();
+        if (!claims.inYard(feet) || claims.building(feet) || claims.building(top)
+                || !Protection.permits(p, feet) || !Protection.permits(p, top) || !Protection.permits(p, feet.below())
+                || !p.isWithinBlockInteractionRange(top, 0) || p.blockPosition().equals(feet)) return null;
+        var aim = Vec3.atCenterOf(top);
+        if (!Sight.hits(Sight.ray(p, aim), top)) return null;
+        var tuft = p.level().getBlockState(top);
+        if (!tuft.is(Blocks.TALL_GRASS) || !NavigationTerrain.cover(tuft)
+                || tuft.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
+                != net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER
+                || occupied(p, feet) || occupied(p, top) || Sight.aim(p, top, aim) == null) return null;
+        return new Excavate(claims, top, tuft, aim);
     }
 
     static BlockHitResult support(EntityPlayerMPFake player, BlockPos target, boolean floorOnly) {
@@ -132,6 +201,10 @@ final class Place implements Skill {
         if (!vertical || hit.getDirection() == Direction.UP) return hit;
         // The side of a replaceable tuft still controls the axis of a log placed in its cell.
         // Aim at the top of its actual visible outline before committing a single click.
+        return coverTop(player, pos);
+    }
+
+    private static BlockHitResult coverTop(EntityPlayerMPFake player, BlockPos pos) {
         var shape = player.level().getBlockState(pos).getShape(player.level(), pos);
         for (var part : shape.toAabbs()) {
             var top = part.getCenter().add(pos.getX(), pos.getY() + part.getYsize() / 2 - 0.001, pos.getZ());
@@ -182,12 +255,16 @@ final class Place implements Skill {
         Block block = ((BlockItem) player.getInventory().getItem(slot).getItem()).getBlock();
         boolean door = block.defaultBlockState().is(BlockTags.WOODEN_DOORS);
         if (pillar) {
+            if (raisedSpan && (claims.inYard(target) || claims.building(target)
+                    || !(rescue ? MenuActions.canUseMenu(player) && !player.isInLiquid() : Farm.ready(player))
+                    || !Protection.permits(player, target) || !player.level().getBlockState(target).isAir()
+                    || occupied(player, target))) return fail("unsafe bridge start");
             if (!Protection.permits(player, target) || !claims.acquire(player, target, this)
                     || Math.abs(player.getX() - target.getX() - 0.5) > 0.19
                     || Math.abs(player.getZ() - target.getZ() - 0.5) > 0.19) return fail("off post");
             if (jumpTicks == 0) {
                 var here = new NavigationRoute.Cell(player.getBlockX(), player.getBlockZ());
-                if (!player.blockPosition().equals(target) || !new NavigationTerrain(player).at(here).jumpClear()
+                if (!player.blockPosition().equals(target) || !new NavigationTerrain(player, false, raisedSpan).at(here).jumpClear()
                         || support(player, target, true) == null) return fail("blocked post");
                 Survival.inputs(player).start(ActionType.JUMP, Action.once());
                 jumpTicks++;
@@ -198,7 +275,61 @@ final class Place implements Skill {
         }
         boolean slab = timber && item.endsWith("_slab");
         var hit = backing == null ? support(player, target, door || block == Blocks.TORCH || pillar || slab || slope != null
-                || timber && HouseEnvelope.log(item)) : anchor(player);
+                || timber && FramePalette.post(item)) : anchor(player);
+        if (hit != null && !pillar && jumpTicks == 0) {
+            // A settled player can overlap the next post even from the correct
+            // adjacent cell. Re-center before spending anything or cutting cover.
+            if (timber && player.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(target))) {
+                var stance = alternative != null ? alternative : player.blockPosition();
+                if (moved || stance.getY() != player.getBlockY() || !Protection.permits(player, stance)
+                        || stance.atY(target.getY()).distManhattan(target) != 1)
+                    return fail("standing in the placement cell");
+                moved = true;
+                walk = new Walk(stance, 0.17);
+                detail = "stepping clear to place " + item;
+                return Outcome.RUNNING;
+            }
+            if (occupied(player, target)) {
+                if (++waiting > 60) {
+                    if (timber) Olympus.LOG.info("event=work_space_occupied agent={} at={}",
+                            player.getScoreboardName(), target.toShortString());
+                    return fail("work space occupied");
+                }
+                detail = "waiting for a clear work space";
+                return Outcome.RUNNING;
+            }
+        }
+        // Leaf litter can cover just a corner. The crosshair may reach the floor,
+        // but the litter can still prevent placement. Aim at its visible outline.
+        if (hit != null && !trimmed && jumpTicks == 0 && !pillar && claims.inYard(target)
+                && !hit.getBlockPos().equals(target) && player.level().getBlockState(target).is(Blocks.LEAF_LITTER)
+                && plant(player, target)) {
+            hit = coverTop(player, target);
+        }
+        // Cut the visible tuft first, then recompute the floor face next tick.
+        // Never cut from a jump or retry a use action after an ambiguous receipt.
+        if (hit != null && !trimmed && jumpTicks == 0 && hit.getBlockPos().equals(target)
+                && player.level().getBlockState(target).getDestroyProgress(player, player.level(), target) >= 1
+                && plant(player, target) && (!timber || !pillar && claims.inYard(target)
+                && (player.level().getBlockState(target).is(Blocks.SHORT_GRASS)
+                || player.level().getBlockState(target).is(Blocks.LEAF_LITTER)))) {
+            var state = player.level().getBlockState(target);
+            var inside = hit.getLocation().subtract(hit.getDirection().getUnitVec3().scale(0.001));
+            if (BlockPos.containing(inside).equals(target) && Sight.hits(Sight.ray(player, inside), target)) {
+                trimmed = true;
+                // An earlier approach may already own this cell. The synchronous cut
+                // takes its own claim and releases it before the next placement tick.
+                claims.release(this);
+                var clear = new Excavate(claims, target, state, inside).forPlacement();
+                try {
+                    if (clear.tick(player) != Outcome.SUCCESS) return fail(clear.detail());
+                } finally {
+                    clear.stop(player);
+                }
+                if (!claims.acquire(player, target, this)) return fail("target claimed");
+                return Outcome.RUNNING;
+            }
+        }
         if (!claims.acquire(player, target, this)) return fail("target claimed");
         if (hit == null && jumpTicks > 0 && jumpTicks++ < 10) return Outcome.RUNNING;
         if (hit == null && jumpTicks == 0 && player.onGround() && !door && (timber || block != Blocks.TORCH)
@@ -206,20 +337,27 @@ final class Place implements Skill {
                 && player.isWithinBlockInteractionRange(target, 0) && Sight.sees(player, target.below())) {
             // A wall top above eye level requires a real jump and a new crosshair check in midair.
             var here = new NavigationRoute.Cell(player.getBlockX(), player.getBlockZ());
-            if (!new NavigationTerrain(player).at(here).jumpClear()) return fail("no headroom for jump");
+            var terrain = underBeam ? new NavigationTerrain(player,false,true) : new NavigationTerrain(player);
+            if (!terrain.at(here).jumpClear()) return fail("no headroom for jump");
             jumpTicks = 1;
             Survival.inputs(player).start(ActionType.JUMP, Action.once());
             return Outcome.RUNNING;
         }
-        if (hit == null && alternative != null && !moved && player.getBlockY() == target.getY()
+        if (hit == null && alternative != null && !moved && player.getBlockY() == alternative.getY()
                 && Protection.permits(player, target) && Protection.permits(player, alternative)
                 && player.isWithinBlockInteractionRange(target, 0) && !player.blockPosition().equals(alternative)) {
             moved = true;
-            walk = new Walk(alternative, 0.25);
+            walk = new Walk(alternative, 0.17);
             detail = "moving closer to place " + item;
             return Outcome.RUNNING;
         }
-        if (hit == null) return fail("no accessible support");
+        if (hit == null) return fail("no accessible support at " + target.toShortString() + " from " + player.blockPosition().toShortString());
+        if (southEntry) {
+            // A center click is ambiguous after the aim vector is rounded to player angles.
+            hit = Sight.aim(player, target.below(), Vec3.atBottomCenterOf(target).add(0.25,-0.001,0));
+            if (!door || hit == null || hit.getDirection() != Direction.UP || player.getDirection() != Direction.SOUTH
+                    || hit.getLocation().x <= target.getX() + 0.5) return fail("cannot face the left door jamb");
+        }
         if (slope != null && (hit.getDirection() != Direction.UP || player.getDirection() != slope)) {
             return fail("cannot face the ridge");
         }
@@ -227,9 +365,11 @@ final class Place implements Skill {
                 && (!Protection.permits(player, target.above()) || !claims.acquire(player, target.above(), this))) {
             return fail("upper cell protected or claimed");
         }
+        if (jumpTicks>0 && occupied(player,target)) return fail("work space occupied during jump");
         if (!Craft.select(player, slot) || !player.mayUseItemAt(target, hit.getDirection(), player.getMainHandItem())) {
             return fail("cannot select or use material");
         }
+        var prior = player.level().getBlockState(target);
         int before = player.getInventory().countItem(block.asItem());
         var input = Survival.inputs(player);
         input.setSneaking(true);
@@ -240,17 +380,29 @@ final class Place implements Skill {
         }
         var level = player.level();
         if (!level.getBlockState(target).is(block) || (door && !level.getBlockState(target.above()).is(block))
-                || player.getInventory().countItem(block.asItem()) != before - 1) return fail("placement unconfirmed");
+                || player.getInventory().countItem(block.asItem()) != before - 1) {
+            Olympus.LOG.info("event=placement_unconfirmed agent={} target={} hit={} face={} material={} prior={} consumed={} feet={}",
+                    player.getGameProfile().name(), target.toShortString(), hit.getBlockPos().toShortString(),
+                    hit.getDirection(), item, BuiltInRegistries.BLOCK.getKey(prior.getBlock()),
+                    before - player.getInventory().countItem(block.asItem()), player.position());
+            return fail("placement unconfirmed");
+        }
         var result = level.getBlockState(target);
+        if (southEntry && (result.getValue(BlockStateProperties.HORIZONTAL_FACING) != Direction.SOUTH
+                || result.getValue(BlockStateProperties.DOOR_HINGE)
+                != net.minecraft.world.level.block.state.properties.DoorHingeSide.LEFT)) return fail("incorrect door swing");
         if (backing != null && result.getValue(BlockStateProperties.HORIZONTAL_FACING) != backing.getOpposite()) {
             return fail("incorrect ladder alignment");
         }
         if (slope != null && (result.getValue(BlockStateProperties.HORIZONTAL_FACING) != slope
                 || result.getValue(BlockStateProperties.HALF) != Half.BOTTOM)) return fail("incorrect roof pitch");
         if (slab && result.getValue(BlockStateProperties.SLAB_TYPE) != SlabType.BOTTOM) return fail("incorrect slab height");
-        if (timber && HouseEnvelope.log(item) && result.getValue(BlockStateProperties.AXIS) != Direction.Axis.Y) {
+        if (timber && FramePalette.post(item) && result.getValue(BlockStateProperties.AXIS) != Direction.Axis.Y) {
             return fail("post not vertical");
         }
+        if (block == Blocks.CHEST || block == Blocks.BARREL)
+            StockArchive.of(player.level()).placed(player, target);
+        if (portableKiln) claims.kilns.placed(player, target);
         detail = "placed " + item + " at " + target.toShortString();
         return Outcome.SUCCESS;
     }
@@ -270,6 +422,13 @@ final class Place implements Skill {
     }
 
     @Override public String detail() { return detail; }
+    @Override public boolean yieldForRetreat(EntityPlayerMPFake player) {
+        // A successful click and its receipt are synchronous. Never repeat a jump in midair.
+        if (jumpTicks > 0 || player.containerMenu != player.inventoryMenu) return false;
+        stop(player);
+        return true;
+    }
+
     @Override public void stop(EntityPlayerMPFake player) {
         if (walk != null) walk.stop(player);
         claims.release(this);

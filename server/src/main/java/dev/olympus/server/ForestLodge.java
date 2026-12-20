@@ -98,7 +98,7 @@ final class ForestLodge {
         return List.copyOf(plan);
     }
 
-    // Reconstruct the approved geometry on load. Only timber species, observed footings and lamps may vary.
+    // Reconstruct the approved geometry. A Studio roof can also have paid stone stairs and slabs.
     static void check(int width, int depth, List<Block> blocks, Block door) {
         int turns = door.z() == 0 ? 0 : door.x() == width - 1 ? 1 : door.z() == depth - 1 ? 2 : 3;
         if (width != (turns % 2 == 0 ? WIDTH : DEPTH)) throw invalid();
@@ -111,24 +111,41 @@ final class ForestLodge {
                         || ++feet > HouseEnvelope.MAX_FILLS) throw invalid();
             } else actual.put(new Cell(b.x(), b.y(), b.z()), b);
         }
-        for (var b : generate("spruce")) {
+        for (var pattern : Patterns.ALL) {
+            int count = 0;
+            for (var b : pattern) {
             int x = b.x(), z = b.z();
             for (int t = 0; t < turns; t++) {
                 int prior = x;
                 x = (t % 2 == 0 ? DEPTH : WIDTH) - 1 - z;
                 z = prior;
             }
-            var found = actual.remove(new Cell(x, b.y(), z));
+            var found = actual.get(new Cell(x, b.y(), z));
             if (found == null && b.role() == Role.LIGHT) continue;
-            if (found == null || found.role() != b.role()) throw invalid();
-            boolean correct = switch (b.role()) {
+            if (found == null || found.role() != b.role()) { count = -1; break; }
+            boolean correct = StudioMasonry.preferred(b.item()) || pattern != Patterns.LODGE && StudioMasonry.roofCut(b)
+                    ? StudioMasonry.compatible(b.item(), found.item())
+                    : switch (b.role()) {
                 case POST -> HouseEnvelope.log(found.item());
+                case WINDOW -> FramePalette.window(found.item());
                 case LIGHT -> found.item().equals("torch");
+                case ROOF -> (HouseEnvelope.family(found.item(), b.item().substring(b.item().lastIndexOf('_')))
+                        || pattern != Patterns.LODGE && GalleryRoof.traditional(found.item())
+                        && b.item().endsWith(found.item().endsWith("_stairs") ? "_stairs" : "_slab"));
                 default -> HouseEnvelope.family(found.item(), b.item().substring(b.item().lastIndexOf('_')));
             };
-            if (!correct) throw invalid();
+            if (!correct) { count = -1; break; }
+            count++;
+            }
+            if (count == actual.size()) return;
         }
-        if (!actual.isEmpty()) throw invalid();
+        throw invalid();
+    }
+
+    private static final class Patterns {
+        static final List<Block> LODGE = generate("spruce");
+        static final List<List<Block>> ALL = java.util.stream.Stream.concat(java.util.stream.Stream.of(LODGE),
+                StudioHouses.patterns(WIDTH).stream()).toList();
     }
 
     private static IllegalArgumentException invalid() {

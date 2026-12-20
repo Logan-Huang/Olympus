@@ -6,10 +6,14 @@ import { Performance, Settings } from './Admin';
 import { Providers } from './Providers';
 import { Activity, ProfileDrawer, Roster, Timeline } from './Agents';
 import { Atlas } from './Atlas';
+import { WorldMap } from './AreaPlanner';
+import { DistrictBoard } from './DistrictBoard';
+import { selectPlot, suggestedSize, type StudioPlot } from './houseSize';
 import { Controls, type Request } from './Controls';
 import { dateTime, humanize, worldScope, worldTime, type Profile } from './data';
 import { useMonitor, type Monitor, type Page } from './monitor';
 import { Messages, type StartChat } from './Messages';
+import { PublicChat } from './PublicChat';
 import type { Purpose } from './inboxData';
 import { Projects } from './Projects';
 import { Setup } from './Setup';
@@ -67,7 +71,15 @@ function Welcome({ monitor: m, open, settings, studio }: {
 
 export function App() {
   const m = useMonitor();
-  const [page, go] = useState<Page>('Overview');
+  const [page, navigate] = useState<Page>('Overview');
+  const [planning,setPlanning] = useState(false);
+  const [target,setTarget] = useState<{scope:string;plot:StudioPlot}>();
+  // A Studio design saved to the blueprint library, waiting for Projects to request its preview.
+  const [studioFile, sendStudio] = useState<string>();
+  function go(next:Page) {
+    navigate(next);
+    setPlanning(false);
+  }
   const [book, edit] = useState(initialBook);
   const studio = page === 'Design studio';
   const [who, inspect] = useState('');
@@ -136,7 +148,10 @@ export function App() {
           </div>
         </header>}
         {studio && <Suspense fallback={<h1>Design studio</h1>}>
-          <Studio monitor={m} book={book} edit={edit} go={go}
+          <Studio monitor={m} book={book} edit={edit} go={go} plot={target?.scope===mapKey?target.plot:{span:suggestedSize}}
+            areas={()=>{go('World');setPlanning(true);document.querySelector('main')?.scrollTo(0,0);}}
+            editPlot={plot=>setTarget({scope:mapKey,plot})}
+            build={file=>{sendStudio(file);go('Projects');document.querySelector('main')?.scrollTo(0,0);}}
             halt={m.canHalt ? () => canResume ? ask({type:'resume'}) : m.emergency() : undefined}/>
         </Suspense>}
         {m.fault && !m.file && <div role="alert" className="alert"><AlertCircle size={15}/>{m.fault}</div>}
@@ -147,13 +162,14 @@ export function App() {
         {(page === 'Overview' || page === 'Agents') && m.canSend && !d?.stopped && join < m.agents.length &&
           <section className="panel crew row spread wrap">
             <div><h2><UsersRound size={16}/>{join ? 'Add to the crew' : 'Bring your crew online'}</h2>
-              <p>{join < 3 ? 'Start with three agents to build together. Each joins with a persistent survival profile.'
-                : 'Choose additional agents. You can manage up to ten players.'}</p></div>
+              <p>{join < 3 ? 'Three agents can start a house. Each new player joins in Civilization mode with melee defense.'
+                : `Choose from ${m.agents.length} persistent players. New players start in Civilization mode with melee defense.`}</p></div>
             <button className="primary" onClick={() => ask({ type: 'join', agents: [] })}>Choose agents<ChevronRight size={15}/></button>
           </section>}
         {page === 'Overview' && <>
           {d ? <>
             <Metrics monitor={m}/>
+            <DistrictBoard data={d} open={()=>go('Projects')}/>
             <div className="split overview">
               <section className="panel map-panel">
                 <div className="panel-title"><h2>World map</h2><More onClick={() => go('World')}>Explore</More></div>
@@ -178,11 +194,13 @@ export function App() {
         </>}
         {page === 'Agents' && <Roster monitor={m} inspect={inspect} all ask={ask} />}
         {page === 'Messages' && <Messages key={mapKey + m.host?.startedAt} monitor={m} {...chat} select={converse} go={go} ask={ask}/>}
-        {page === 'World' && <section className="panel">
-          <div className="panel-title"><h2>{d ? humanize(d.dimension) : 'World map'}</h2><small>{d?.terrain.length.toLocaleString() ?? '—'} observed columns</small></div>
-          <Atlas key={mapKey} full data={d} inspect={inspect} />
-        </section>}
-        {page === 'Projects' && <Projects monitor={m} inspect={inspect} ask={ask} converse={converse} />}
+        {page === 'Messages' && <PublicChat key={'chat' + mapKey + m.host?.startedAt} monitor={m}/>}
+        {page === 'World' && <WorldMap key={mapKey} m={m} inspect={inspect} ask={ask} initiallyOpen={planning}
+          design={point=>{go('Design studio');setTarget({scope:mapKey,plot:selectPlot(point)});document.querySelector('main')?.scrollTo(0,0);}}/>}
+        {page === 'Projects' && <Projects monitor={m} inspect={inspect} ask={ask} converse={converse}
+          incoming={studioFile} received={()=>sendStudio(undefined)}
+          areas={()=>{go('World');setPlanning(true);document.querySelector('main')?.scrollTo(0,0);}}
+          studio={()=>{ go('Design studio'); document.querySelector('main')?.scrollTo(0,0); }} />}
         {page === 'AI providers' && <Providers monitor={m} />}
         {page === 'Performance' && <Performance monitor={m} />}
         {page === 'Settings' && <Settings monitor={m} ask={ask} />}

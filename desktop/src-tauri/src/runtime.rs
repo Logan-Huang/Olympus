@@ -1,5 +1,6 @@
 use crate::{
     package::Package,
+    plan,
     settings::{Launch, Maintenance},
 };
 use serde::Serialize;
@@ -136,6 +137,8 @@ impl Samples {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerStatus {
+    plan: Option<plan::Active>,
+    require_astra: bool,
     app_version: &'static str,
     runtime_id: &'static str,
     upgrade_pending: bool,
@@ -198,6 +201,12 @@ impl Output {
             "Minecraft server stopping"
         } else if rest.starts_with("[Server thread/INFO]: Saving worlds") {
             "Saving worlds"
+        } else if line == "Olympus plan limit" {
+            "ChatGPT usage limit reached. Manage usage in AI providers"
+        } else if line == "Olympus plan cap" {
+            "Last authorized ChatGPT request this launch"
+        } else if line == "Olympus plan session" {
+            "Reconnect ChatGPT in AI providers after stopping the server"
         } else if line.starts_with("BUILD FAILED") {
             self.startup_failure = true;
             "Gradle failed. Inspect local build output"
@@ -240,6 +249,7 @@ fn watch(mut reader: impl Read + Send + 'static, output: Arc<Mutex<Output>>) {
 
 #[derive(Default)]
 struct Session {
+    plan: Option<plan::Active>,
     process: Option<Child>,
     guard: Option<files::DesktopLock>,
     marker: Option<PathBuf>,
@@ -295,6 +305,7 @@ impl Session {
             self.process = None;
             let guard = self.guard.take();
             self.started_at = None;
+            self.plan = None;
             self.stopping = false;
             let (started, startup_failure) = self
                 .output
@@ -389,6 +400,7 @@ pub struct Host {
     package: Option<Result<Package>>,
     current: Mutex<Session>,
     samples: Mutex<Option<Samples>>,
+    account: Mutex<()>,
     closing: AtomicBool,
 }
 
@@ -407,6 +419,7 @@ impl Host {
             package: None,
             current: Mutex::default(),
             samples: Mutex::new(Samples::new()),
+            account: Mutex::new(()),
             closing: AtomicBool::new(false),
         }
     }
@@ -463,7 +476,14 @@ impl Host {
         self.preferences(|run| settings.save(run))
     }
 
+    fn astra_required(&self) -> bool {
+        self.root.join("controller/run/astra-designs-only").exists()
+    }
+
     pub fn studio_model(&self, slot: &str) -> Result<String> {
+        if self.astra_required() || self.session()?.plan.as_ref().is_some_and(|p| p.design_only) {
+            return Err("Request agent designs through Messages with Astra");
+        }
         files::layout(&self.root)?;
         Launch::load(&self.root.join("server/run"))?.studio_model(slot)
     }
@@ -474,6 +494,24 @@ impl Host {
 
     pub fn save_maintenance(&self, settings: Maintenance) -> Result<()> {
         self.preferences(|run| settings.save(run))
+    }
+
+    pub fn import_blueprint(&self, file: crate::blueprint::Import) -> Result<String> {
+        let session = self.session()?;
+        if self.closing.load(Ordering::SeqCst)
+            || (session.active() && session.phase() != Phase::Running)
+        {
+            return Err("Wait for the server to finish starting or stopping");
+        }
+        let run = self.root.join("server/run");
+        files::ensure(&run)?;
+        // A managed launch already owns this installation. Offline imports must take the same locks.
+        let _offline = if session.active() {
+            None
+        } else {
+            Some((files::lock_desktop(&run)?, files::lock_world(&run)?))
+        };
+        file.save(&run)
     }
 
     pub fn background(&self) -> bool {
@@ -511,7 +549,49 @@ impl Host {
             && files::regular(&self.code().join(CLI))
     }
 
+    fn node_command(&self) -> Result<Command> {
+        let mut command = match &self.package {
+            Some(Ok(install)) => Command::new(install.node()),
+            Some(Err(error)) => return Err(error),
+            None => Command::new("node"),
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        command.current_dir(self.code());
+        child_environment(&mut command);
+        Ok(command)
+    }
+
+    pub fn plan_account(&self, action: plan::Action) -> Result<plan::Summary> {
+        let _guard = self
+            .account
+            .try_lock()
+            .map_err(|_| "Finish the current account request first")?;
+        if self.session()?.plan.is_some() || self.closing.load(Ordering::SeqCst) {
+            return Err("Stop the plan session before changing accounts");
+        }
+        plan::account(self.node_command()?, action, || {
+            self.closing.load(Ordering::SeqCst)
+        })
+    }
+
     pub fn start(&self) -> Result<()> {
+        self.start_with_plan(None)
+    }
+
+    pub fn start_with_plan(&self, options: Option<plan::Launch>) -> Result<()> {
+        let _guard = if options.is_some() {
+            Some(
+                self.account
+                    .try_lock()
+                    .map_err(|_| "Finish the current account request first")?,
+            )
+        } else {
+            None
+        };
         let mut session = self.session()?;
         if session.active() || self.closing.load(Ordering::SeqCst) {
             return Err("Launcher already active or closing");
@@ -531,23 +611,18 @@ impl Host {
         let guard = files::lock_desktop(&run)?;
         files::lock_world(&run)?;
         let maintenance = Maintenance::load(&run)?;
-        let mut command = match &self.package {
-            Some(Ok(install)) => Command::new(install.node()),
-            Some(Err(error)) => return Err(error),
-            None => Command::new("node"),
+        let mut command = self.node_command()?;
+        let plan = match options {
+            Some(options) => Some(options.apply(&mut command)?),
+            None => {
+                command.args([CLI, "dev"]);
+                None
+            }
         };
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
         command
-            .current_dir(self.code())
-            .args([CLI, "dev"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        child_environment(&mut command);
         Launch::load(&run)?.apply(&mut command)?;
         let mut upgraded = false;
         if let Some(Ok(install)) = &self.package {
@@ -582,6 +657,7 @@ impl Host {
                 .then(|| (self.root.clone(), maintenance.keep_automatic)),
             checkpoint: None,
             output,
+            plan,
             started_at: Some(millis()),
             ..Session::default()
         };
@@ -734,6 +810,8 @@ impl Host {
             rules: rules::load(&run),
             phase,
             pid: session.process.as_ref().map(Child::id),
+            plan: session.plan.clone(),
+            require_astra: self.astra_required() || session.plan.as_ref().is_some_and(|p| p.design_only),
             started_at: session.started_at,
             exit_code: session.exit_code,
             eula_path: eula.to_string_lossy().into_owned(),
@@ -790,7 +868,7 @@ impl Host {
 }
 
 fn fresh_snapshot(path: &Path, started: Option<u64>) -> Option<Value> {
-    fresh_json(path, started, 15, 2 * 1024 * 1024)
+    fresh_json(path, started, 15, 8 * 1024 * 1024)
 }
 
 fn read_replies(path: &Path, start: u64, world: &str) -> Option<Value> {
@@ -1116,7 +1194,12 @@ mod tests {
         assert!(fresh_memory(root.path(), None, "other").is_none());
         assert!(fresh_memory(root.path(), Some(millis() + 1_000), "active").is_none());
         let old = std::time::SystemTime::now() - Duration::from_secs(11);
-        fs::File::open(&path).unwrap().set_modified(old).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         assert!(fresh_memory(root.path(), None, "active").is_none());
         fs::write(&path, format!("{}{{}}", " ".repeat(256 * 1024))).unwrap();
         assert!(fresh_memory(root.path(), None, "active").is_none());
@@ -1126,7 +1209,7 @@ mod tests {
     fn bounded_live_data_log_buffer_and_freshness() {
         let root = fixture();
         let file = root.path().join(SNAPSHOT);
-        for raw in ["{".to_string(), " ".repeat(2 * 1024 * 1024) + "{}"] {
+        for raw in ["{".to_string(), " ".repeat(8 * 1024 * 1024) + "{}"] {
             fs::write(&file, raw).unwrap();
             assert!(fresh_snapshot(&file, None).is_none());
         }

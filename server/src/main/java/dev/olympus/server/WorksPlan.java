@@ -75,6 +75,21 @@ record WorksPlan(String kind, int length, List<Step> steps) {
         return new WorksPlan(kind, length, steps);
     }
 
+    /** Keep the protective two-block course. The style controls the parapet silhouette. */
+    WorksPlan styled(String style) {
+        if (!kind.equals("wall") || style.equals("site") || style.startsWith("hearth")) return this;
+        // Tide uses paired merlons, Briar widely spaced sentinels. The work never extends beyond the surveyed row.
+        int period = style.startsWith("tide") ? 4 : 3;
+        var fitted = new ArrayList<Step>();
+        for (var step : steps) {
+            if (step.height() == 2) continue;
+            fitted.add(step);
+            int i = style.endsWith("west") ? length-1-step.along() : step.along();
+            if (step.height() == 1 && i % period < period-2) fitted.add(new Step(step.along(),2,"cobblestone"));
+        }
+        return new WorksPlan(kind,length,fitted);
+    }
+
     Map<String, Integer> demand() {
         var needs = new TreeMap<String, Integer>();
         for (var step : steps) needs.merge(step.material(), 1, Integer::sum);

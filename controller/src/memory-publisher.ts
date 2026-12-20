@@ -6,7 +6,10 @@ import { defaults } from './profiles.js';
 
 const roster = Object.keys(defaults());
 
-/** Local read model. Cache unchanged bios and omit owner commands, model text and arbitrary notes. */
+/**
+ * Local read model. Cache unchanged bios and omit owner commands, model text and arbitrary notes. The one
+ * exception is the bounded list of unanswered public chat with its local category and label (ADR 0023).
+ */
 export class MemoryPublisher implements AsyncDisposable {
   private readonly timer: NodeJS.Timeout;
   private readonly cache = new Map<string, object>();
@@ -47,8 +50,9 @@ export class MemoryPublisher implements AsyncDisposable {
     }
     const agents = Object.fromEntries([...this.cache].map(([id, bio]) =>
       [id, { ...bio, inference: this.engine.agentInference(id) }]));
+    // Recent unanswered public chat and its informational categories for the owner's desktop only.
     const data = JSON.stringify({ version: 1, timestamp: Date.now(), worldId,
-      agents, ...this.engine.getUsageStatus() });
+      agents, ...this.engine.getUsageStatus(), chat: this.engine.chatTriage(worldId) });
     if (Buffer.byteLength(data) > 256 * 1024) throw new Error('Oversize memory snapshot');
     const target = join(this.directory, 'olympus-memory.json');
     const temp = join(this.directory, '.snapshot-' + randomUUID());

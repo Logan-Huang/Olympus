@@ -16,7 +16,9 @@ test('model overrides follow canonical slots and distinguish inheritance from di
   assert.equal(modelFor(launch, 'Atlas'), 'small:1b');
   assert.equal(modelFor(launch, 'Hermes'), null);
   assert.equal(modelFor(launch, 'Athena'), 'default:latest');
-  assert.equal(AgentSlots.options.length, 10);
+  assert.equal(AgentSlots.options.length, 15);
+  const roster = LaunchSchema.parse({ ...config, models: Object.fromEntries(AgentSlots.options.map(s => [s, 'tiny:1b'])) });
+  for (const slot of AgentSlots.options) assert.equal(modelFor(roster, slot), 'tiny:1b');
   for (const models of [{ Zeus: 'small:1b' }, { atlas: 'small' }, { Atlas: 'host:cloud' }, { Athena: 'x\nstop' }]) {
     assert.throws(() => LaunchSchema.parse({ ...config, models }));
   }
@@ -26,7 +28,17 @@ test('architecture accepts only buildable sizes, known styles and valid orientat
   const plan = { style: 'greek', width: 7, depth: 5, turns: -1, wood: 'pale_oak' };
   for (const style of Styles.options) assert.equal(HouseSchema.parse({ ...plan, style, width:style === 'lodge'?15:7, depth:style === 'lodge'?9:7 }).style, style);
   assert.throws(() => HouseSchema.parse({ ...plan, style: 'watchtower' }));
+  for (const style of Styles.options) {
+    const gallery = { ...plan, style, width: 11, depth: 7 };
+    assert.equal(HouseSchema.safeParse(gallery).success, !['watchtower', 'lodge'].includes(style));
+    assert.throws(() => HouseSchema.parse({ ...gallery, depth: 6 }));
+  }
   const lodge = {...plan, style:'lodge', width:15, depth:9};
+  for (const style of ['hearth','hearthwest','tide','tidewest','briar','briarwest']) {
+    assert.equal(HouseSchema.parse({...lodge,style}).width,15);
+    assert.throws(()=>HouseSchema.parse({...lodge,style,depth:7}));
+    assert.throws(()=>HouseSchema.parse({...plan,style}));
+  }
   for (const turns of [-1,0,1,2,3]) HouseSchema.parse({...lodge,turns});
   for (const invalid of [{width:9,depth:15}, {width:7,depth:7}, {style:'greek'}, {turns:4}]) {
     assert.throws(() => HouseSchema.parse({...lodge,...invalid}));

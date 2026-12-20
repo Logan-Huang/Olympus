@@ -6,9 +6,10 @@ export type Surface = {id:string; finish?:Finish; emission?:number};
 type Shapes = {
   box:(lo:V3, hi:V3, surface?:Surface)=>void;
   cross:(bottom:number, height:number,width:number, surface:Surface)=>void;
-  lamp:(height:number,cold?:boolean,power?:number)=>void;
+  lamp:(height:number,cold?:boolean,power?:number,dx?:number,dz?:number)=>void;
 };
 export function opaque(id:string) {
+  if(id==='chest'||id==='trapped_chest'||id==='ender_chest')return false;
   return !/(_stairs|_slab|_wall|_fence|_gate|_door|_trapdoor|_pane|glass|iron_bars|lantern|chain|ladder|lightning_rod|_leaves|azalea|_button|_plate|carpet|_rail|_banner|_sign|campfire|torch|pot|^potted_.*|_bed|_sapling|^vine|^water|^lily_pad|^rail|^grass|_grass|fern|poppy|tulip|peony|allium|cornflower|tall_grass|lilac|bush|daisy|orchid|bluet|petals|dandelion|sunflower|_mushroom)$/.test(id);
 }
 export function sculpt(id:string, props:Record<string,string>, {box,cross,lamp}:Shapes) {
@@ -24,7 +25,13 @@ export function sculpt(id:string, props:Record<string,string>, {box,cross,lamp}:
     const top=props.half==='top';
     box([0,top?.5:0,0],[1,top?1:.5,1]);
     const [dx,dz]=dir;
-    box([dx>0?.5:0,top?0:.5,dz>0?.5:0],[dx<0?.5:1,top?.5:1,dz<0?.5:1]);
+    const rise=(x:number,z:number)=>box([x>0?.5:0,top?0:.5,z>0?.5:0],[x<0?.5:1,top?.5:1,z<0?.5:1]);
+    const hand=props.shape?.endsWith('_left')?-1:1;
+    if(props.shape?.startsWith('outer_'))rise(dx-hand*dz,dz+hand*dx);
+    else {
+      rise(dx,dz);
+      if(props.shape?.startsWith('inner_'))rise(-dx-hand*dz,-dz+hand*dx);
+    }
   } else if(id.endsWith('_slab')){
     const top=props.type==='top';
     box([0,top?.5:0,0],[1,top||props.type==='double'?1:.5,1]);
@@ -35,7 +42,7 @@ export function sculpt(id:string, props:Record<string,string>, {box,cross,lamp}:
       const link=props[side];
       if(link!=='true' && link!=='low' && link!=='tall') continue;
       if(wall) panel(.3125,0,.5,.375,link==='tall'?1:.875,.5,{id},side);
-      else for(const y of [.375,.75]) panel(.41,y,.625,.18,.16,.375,plank,side);
+      else for(const y of [.375,.75]) panel(.4375,y,.625,.125,.1875,.375,plank,side);
     }
   } else if(id.endsWith('_pane')||id==='iron_bars'){
     const bars=id==='iron_bars';
@@ -68,9 +75,10 @@ export function sculpt(id:string, props:Record<string,string>, {box,cross,lamp}:
   } else if(id.endsWith('_door')){
     const upper=props.half==='upper';
     const face=props.open==='true'?bearings[(bearings.indexOf(facing)+(props.hinge==='right'?1:3))%4]!:facing;
-    panel(0,0,0,1,1,.16,{id,finish:'door'},face);
-    if(!upper) for (const depth of [-.08,.16]) {
-      panel(props.hinge==='right'?.14:.78,.72,depth,.10,.12,.09,{id:'brass'},face);
+    panel(0,0,0,1,1,.1875,{id,finish:upper?'upperDoor':'door'},face);
+    if(!upper) for (const depth of [-.08,.1875]) {
+      const right=(props.hinge==='right')!==(face==='north'||face==='east');
+      panel(right?.14:.76,.72,depth,.10,.12,.09,{id:'brass'},face);
     }
   } else if(id.endsWith('lantern')){
     const hanging=props.hanging==='true', y=hanging?.21:0;
@@ -80,18 +88,35 @@ export function sculpt(id:string, props:Record<string,string>, {box,cross,lamp}:
     box([.373,y+.58,.373],[.627,y+.68,.627],iron);
     box([.455,y+.68,.455],[.545,y+.79,.545],iron);
     lamp(y+.3,id.startsWith('soul'));
+  } else if(id.endsWith('wall_torch')){
+    const cold=id.startsWith('soul');
+    for(let step=0;step<4;step++)panel(.4375,.19+step*.125,step*.0625,.125,.16,.125,{id:'oak'});
+    panel(.422,.69,.23,.156,.125,.156,{id:cold?'soul_lantern':'embers',emission:1.1});
+    panel(.45,.815,.26,.1,.075,.1,{id:cold?'soul_lantern':'flame',emission:1.5});
+    lamp(.8,cold,.86,-dir[0]*.19,-dir[1]*.19);
   } else if(id.endsWith('lightning_rod') || id.endsWith('chain') || id.endsWith('torch')){
     const rod=id.endsWith('rod'), torch=id.endsWith('torch');
     const metal=rod?{id}:torch?{id:'oak'}:iron;
     if(props.axis==='x') box([0,.436,.436],[1,.564,.564],metal);
     else if(props.axis==='z') box([.436,.436,0],[.564,.564,1],metal);
-    else box([.432,0,.432],[.568,torch?.57:1,.568],metal);
-    if(rod||torch) box([.383,torch?.49:.77,.383],[.617,torch?.76:1,.617],torch?{id:'flame',emission:1.5}:metal);
-    if(torch) lamp(.6,id.startsWith('soul'),.7);
+    else box([.4375,0,.4375],[.5625,torch?.5:1,.5625],metal);
+    if(rod)box([.383,.77,.383],[.617,1,.617],metal);
+    if(torch) {
+      const cold=id.startsWith('soul');
+      box([.422,.5,.422],[.578,.625,.578],{id:cold?'soul_lantern':'embers',emission:1.1});
+      box([.45,.625,.45],[.55,.7,.55],{id:cold?'soul_lantern':'flame',emission:1.5});
+      lamp(.6,cold,.86);
+    }
   } else if(id==='ladder'){
     for(const x of [.11,.8]) panel(x,0,.02,.09,1,.1,{id:'oak'});
     for(const y of [.08,.41,.74]) panel(.07,y,.12,.86,.084,.073,{id:'oak'});
-  } else if(id==='barrel'||id==='chest'||id==='composter'){
+  } else if(id==='chest'||id==='trapped_chest'||id==='ender_chest'){
+    const timber:Surface={id:id==='ender_chest'?'blackstone':'chest',finish:'wood'};
+    box([.0625,0,.0625],[.9375,.56,.9375],timber);
+    box([.08,.56,.08],[.92,.625,.92],iron);
+    box([.0625,.625,.0625],[.9375,.875,.9375],timber);
+    panel(.4375,.4375,.9375,.125,.25,.0625,{id:'brass'});
+  } else if(id==='barrel'||id==='composter'){
     box([.012,0,.012],[.988,1,.988],{id,finish:'wood'});
     for(const y of [.14,.78]) box([0,y,0],[1,y+.085,1],iron);
     panel(.38,.38,.97,.23,.23,.03,{id:'brass'});
@@ -124,8 +149,11 @@ export function sculpt(id:string, props:Record<string,string>, {box,cross,lamp}:
   } else if(id.endsWith('_banner')||id.endsWith('_sign')){
     panel(.035,0,.04,.93,.97,.07,{id});
   } else if(id.endsWith('_bed')){
-    box([0,.25,0],[1,.56,1],{id:props.part==='head'?'white_wool':id});
-    for(const x of [.02,.84]) box([x,0,.04],[x+.14,.25,.18],{id:'oak'});
+    const head=props.part==='head';
+    panel(0,.1875,0,1,.125,1,{id:'oak_planks',finish:'board'});
+    panel(0,.3125,0,1,.25,head?.625:1,{id});
+    if(head)panel(0,.3125,.625,1,.25,.375,{id:'white_wool'});
+    for(const x of [0,.8125]) panel(x,0,head?.8125:0,.1875,.1875,.1875,{id:'oak'});
   } else if(!opaque(id)) {
     const grass=/_grass|^grass|fern/.test(id);
     cross(0,props.half||grass?1:.93,1.1,{id,finish:grass?'grass':props.half==='lower'?'lower':props.half==='upper'?'upper':'flower'});

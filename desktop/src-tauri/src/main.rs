@@ -2,14 +2,17 @@
 
 mod actions;
 mod backup;
+mod blueprint;
 mod files;
 mod gpu;
 mod package;
+mod plan;
 mod rules;
 mod runtime;
 mod schematic;
 mod settings;
 mod studio;
+mod textures;
 mod upgrade;
 
 use actions::Action;
@@ -62,6 +65,7 @@ fn open_eula() -> Result<()> {
 #[tauri::command(async)]
 fn open_dependency(name: String) -> Result<()> {
     let url = match name.as_str() {
+        "usage" => "https://chatgpt.com/settings/usage",
         "jdk" => "https://adoptium.net/temurin/releases/?version=25",
         "ollama" => "https://ollama.com/download",
         _ => return Err("Unknown dependency"),
@@ -79,8 +83,16 @@ fn server_status(host: Managed<'_>) -> Result<ServerStatus> {
     host.status()
 }
 #[tauri::command(async)]
-fn start_server(host: Managed<'_>) -> Result<()> {
-    host.start()?;
+fn plan_account(host: Managed<'_>, action: plan::Action) -> Result<plan::Summary> {
+    host.plan_account(action)
+}
+#[tauri::command(async)]
+fn start_server(host: Managed<'_>, plan: Option<plan::Launch>) -> Result<()> {
+    if let Some(options) = plan {
+        host.start_with_plan(Some(options))?;
+    } else {
+        host.start()?;
+    }
     host.inner().monitor();
     Ok(())
 }
@@ -91,6 +103,11 @@ fn stop_server(host: Managed<'_>) -> Result<()> {
 #[tauri::command(async)]
 fn send_action(host: Managed<'_>, action: Action) -> Result<()> {
     host.action(action)
+}
+
+#[tauri::command(async)]
+fn import_blueprint(host: Managed<'_>, name: String, data: String) -> Result<String> {
+    host.import_blueprint(blueprint::Import::decode(&name, &data)?)
 }
 
 #[tauri::command(async)]
@@ -194,11 +211,14 @@ fn main() {
             save_launch,
             list_local_models,
             studio::studio_brief,
+            textures::installed_textures,
             schematic::save_schematic,
+            import_blueprint,
             open_eula,
             open_dependency,
             accept_eula,
             server_status,
+            plan_account,
             start_server,
             stop_server,
             send_action,

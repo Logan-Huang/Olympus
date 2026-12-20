@@ -26,6 +26,7 @@ final class WorksProbe {
     private int settled;
     private boolean sawSupport;
     private boolean climbed;
+    private boolean concurrent;
 
     private boolean finished(ServerPlayer actor, boolean placed) {
         if (!placed || !actor.onGround()) settled = 0;
@@ -33,9 +34,12 @@ final class WorksProbe {
     }
 
     boolean tick(ServerPlayer actor, Consumer<String> command) {
+        var second = actor.level().getServer().getPlayerList().getPlayerByName("AI.Atlas");
+        if (second == null) return false;
         if (origin == null) {
             if (!actor.onGround()) return false;
             origin = actor.blockPosition();
+            second.snapTo(Vec3.atBottomCenterOf(origin.north(6)),0,0);
             command.accept(order("road", 1, 4));
             return false;
         }
@@ -60,6 +64,9 @@ final class WorksProbe {
                 inventory.setItem(7, new ItemStack(Items.CRAFTING_TABLE));
                 inventory.setItem(8, new ItemStack(Items.CHEST));
                 inventory.setItem(9, new ItemStack(Items.BIRCH_PLANKS, 4));
+                second.getInventory().setItem(0, new ItemStack(Items.WOODEN_SHOVEL));
+                var side = cell(1).north(6);
+                command.accept("works Atlas road " + side.getX() + " " + side.getY() + " " + side.getZ() + " east 4");
                 world.setBlockAndUpdate(cell(6).north().below(), Blocks.WATER.defaultBlockState());
                 for (int i = 18; i <= 20; i++) {
                     for (int z = -1; z <= 1; z++) {
@@ -72,6 +79,10 @@ final class WorksProbe {
                 stage = Stage.ROAD;
             }
             case ROAD -> {
+                int first = inventory.getItem(0).getDamageValue();
+                int other = second.getInventory().getItem(0).getDamageValue();
+                concurrent |= first > 0 && first < 4 && other > 0 && other < 4;
+                if (other < 4) return false;
                 if (!finished(actor, world.getBlockState(cell(4).below()).is(Blocks.DIRT_PATH))) return false;
                 for (int i = 1; i <= 4; i++) check(world.getBlockState(cell(i).below()).is(Blocks.DIRT_PATH), "Missing path");
                 check(inventory.getItem(0).getDamageValue() == 4, "Shovel durability");
@@ -79,6 +90,9 @@ final class WorksProbe {
                 stage = Stage.GARDEN;
             }
             case GARDEN -> {
+                check(concurrent && second.getInventory().getItem(0).getDamageValue() == 4
+                        && world.getBlockState(cell(4).north(6).below()).is(Blocks.DIRT_PATH),"No simultaneous road work");
+                if (ticks == 1) LoggerFactory.getLogger("olympus-test").info("event=district_parallel roads=2 workers=2");
                 if (!finished(actor, world.getBlockState(cell(7)).is(Blocks.WHEAT))) return false;
                 for (int i = 5; i <= 7; ++i) {
                     check(world.getBlockState(cell(i).below()).is(Blocks.FARMLAND)
@@ -111,7 +125,9 @@ final class WorksProbe {
                 if (!finished(actor, world.getBlockState(cell(16)).is(Blocks.CHEST))) return false;
                 check(world.getBlockState(cell(14)).is(Blocks.CRAFTING_TABLE)
                         && world.getBlockState(cell(15).above()).is(Blocks.TORCH), "Workshop incomplete");
-                command.accept(order("bridge", 18, 3));
+                if (Boolean.getBoolean("olympus.test.district"))
+                    dev.olympus.server.DistrictProbe.submit(actor,origin.east(17));
+                else command.accept(order("bridge", 18, 3));
                 stage = Stage.BRIDGE;
             }
             case BRIDGE -> {
@@ -121,6 +137,7 @@ final class WorksProbe {
                             && world.getBlockState(origin.east(i).below(2)).isAir(), "Unsupported bridge test invalid");
                 }
                 check(inventory.countItem(Items.BIRCH_PLANKS) == 0, "Bridge cost");
+                if (Boolean.getBoolean("olympus.test.district")) LoggerFactory.getLogger("Olympus").info("DISTRICT_WORKS spent=3 bridge=3");
                 stage = Stage.CHECK;
             }
             case CHECK -> {

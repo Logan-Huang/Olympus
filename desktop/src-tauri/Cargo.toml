@@ -13,6 +13,8 @@ sha2 = "=0.11.3"
 [dependencies]
 base64 = "=0.23.1"
 flate2 = "=1.1.11"
+png = "=0.18.1"
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 uuid = "=1.29.3"
 tauri-plugin-opener = "=2.7.3"
 tauri = { version = "=2.13.1", features = ["tray-icon"] }

@@ -12,7 +12,7 @@ The direct control surface requires the original console or an administrator act
 
 ## Tradeoffs
 
-A single local process can schedule work for all ten players and retain memory in SQLite without installing a database server. A new world ID scopes records across restarts. An exact copy of a world also copies this ID. Give independent forks separate controller data. The server must reacquire all live observations and inventory facts after interruption. No completion claim can be made from an inference result alone.
+A single local process can schedule work for all fifteen players and retain memory in SQLite without installing a database server. A new world ID scopes records across restarts. An exact copy of a world also copies this ID. Give independent forks separate controller data. The server must reacquire all live observations and inventory facts after interruption. No completion claim can be made from an inference result alone.
 
 ## Verification
 

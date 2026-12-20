@@ -14,7 +14,7 @@ export const QueueOptionsSchema = z.strictObject({
 export type QueueOptions = z.input<typeof QueueOptionsSchema>;
 
 export type FailureCode = 'capacity' | 'circuit_open' | 'deadline' | 'unavailable'
-  | 'invalid_response' | 'wrong_model' | 'budget' | 'closed';
+  | 'invalid_response' | 'wrong_model' | 'budget' | 'closed' | 'preempted';
 
 export class InferenceError extends Error {
   constructor(readonly code: FailureCode, readonly transient = false) {
@@ -34,6 +34,7 @@ type Job<T> = {
   controller: AbortController;
   deadline: NodeJS.Timeout;
   attempts: number;
+  background: boolean;
 };
 
 export class InferenceQueue<T> {
@@ -62,10 +63,26 @@ export class InferenceQueue<T> {
     };
   }
 
-  async submit(input: string, priority: number, run: Job<T>['run'], signal?: AbortSignal,
-    route = '', timeoutMs = this.options.timeoutMs): Promise<T> {
+  /**
+   * Auxiliary local work, such as chat categories. It starts only while the queue is idle, never retries here,
+   * keeps its own route circuit and yields to any later request. Callers retry 'capacity' and 'preempted'.
+   */
+  async background<R>(input: string, run: (signal: AbortSignal) => Promise<R>, signal: AbortSignal | undefined,
+    route: string, timeoutMs: number): Promise<R> {
     signal?.throwIfAborted();
     if (this.closed) throw new InferenceError('closed');
+    if (this.active || this.pending.length || this.jobs.size) throw new InferenceError('capacity', true);
+    // The queue never inspects results, so a background result can share the job bookkeeping.
+    return this.submit(input, -1, run as unknown as Job<T>['run'], signal, route, timeoutMs, true) as unknown as Promise<R>;
+  }
+
+  async submit(input: string, priority: number, run: Job<T>['run'], signal?: AbortSignal,
+    route = '', timeoutMs = this.options.timeoutMs, background = false): Promise<T> {
+    signal?.throwIfAborted();
+    if (this.closed) throw new InferenceError('closed');
+    if (!background) {
+      for (const job of [...this.jobs.values()]) if (job.background) this.cancel(job, new InferenceError('preempted', true));
+    }
     const key = JSON.stringify([route, input]);
     const existing = this.jobs.get(key);
     if (existing) {
@@ -83,7 +100,7 @@ export class InferenceQueue<T> {
     if (circuit.openUntil > performance.now()) throw new InferenceError('circuit_open');
     if (this.jobs.size >= this.options.capacity) throw new InferenceError('capacity');
     const job: Job<T> = {
-      key, circuit, priority, run, attempts: 0, listeners: new Set(), controller: new AbortController(),
+      key, circuit, priority, run, attempts: 0, background, listeners: new Set(), controller: new AbortController(),
       deadline: setTimeout(() => {
         this.counters.timeouts++;
         this.cancel(job, new InferenceError('deadline'));
@@ -159,7 +176,7 @@ export class InferenceQueue<T> {
       }
       const [job] = this.pending.splice(index, 1);
       if (!job) return;
-      this.intervalUntil = now + this.options.minIntervalMs;
+      if (!job.background) this.intervalUntil = now + this.options.minIntervalMs;
       this.active++;
       job.circuit.active++;
       this.counters.attempts++;
@@ -183,7 +200,7 @@ export class InferenceQueue<T> {
     } catch (error) {
       if (job.controller.signal.aborted) return;
       this.fail(circuit);
-      if (error instanceof InferenceError && error.transient && !circuit.openUntil
+      if (error instanceof InferenceError && error.transient && !circuit.openUntil && !job.background
           && job.attempts <= this.options.retries) {
         this.counters.retries++;
         const delay = this.options.backoffMs * 2 ** (job.attempts - 1);

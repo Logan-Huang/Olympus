@@ -1,0 +1,228 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.List;
+
+/** Only one player grades a surveyed site. Reobserve each exposed surface before and after. */
+final class Grade extends JobSteps {
+    record Change(BlockPos feet, boolean cut) {}
+    private final List<Change> changes;
+    private final Tasks tasks;
+    private int index;
+    private boolean verify;
+    private boolean approached;
+    private BlockPos lastDrop;
+    private int elapsed;
+    private boolean checking;
+    private Skill brush;
+    private int trims;
+    private int sidesteps;
+    private final java.util.Set<BlockPos> plot = new java.util.HashSet<>();
+
+    // Visible soil can be inspected through a non-colliding plant but an actual
+    // swing stops on its outline. Only trim the cover of a surveyed work cell.
+    private Skill clearGrass(EntityPlayerMPFake player, BlockPos soil, Vec3 aim) {
+        var hit = Sight.ray(player, aim);
+        if (hit == null || hit.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK || hit.isInside()) return null;
+        var pos = hit.getBlockPos();
+        if (!plot.contains(pos) || !Protection.permits(player, pos) || tasks.claims().building(pos)
+                || !player.isWithinBlockInteractionRange(pos, 0) || soil.equals(pos)) return null;
+        var state = player.level().getBlockState(pos);
+        if (!NavigationTerrain.cover(state)) return null;
+        var inside = hit.getLocation().subtract(hit.getDirection().getUnitVec3().scale(0.001));
+        if (!BlockPos.containing(inside).equals(pos) || Sight.aim(player, pos, inside) == null) return null;
+        return new Excavate(tasks.claims(), pos, state, inside);
+    }
+    private final boolean layered;
+    private final int fills;
+
+    Grade(Tasks tasks, List<Change> changes) {
+        this.tasks = tasks;
+        this.changes = new java.util.ArrayList<>(changes.stream()
+                .sorted(java.util.Comparator.comparing(Change::cut)
+                        .thenComparingInt(c -> c.feet().getY()).reversed()).toList());
+        for (var change : changes) {
+            var cover = change.cut() ? change.feet().above() : change.feet().below();
+            plot.add(cover);
+            plot.add(cover.above());
+        }
+        layered = this.changes.stream().filter(Change::cut).map(c -> c.feet().getY()).distinct().limit(2).count() > 1;
+        fills = (int) this.changes.stream().filter(c -> !c.cut()).count();
+    }
+
+    Skill helper(EntityPlayerMPFake p, BuildLayout layout, BlockPos origin, int worker) {
+        int shortfall = layout.plankCount(worker);
+        for (var stack : p.getInventory().getNonEquipmentItems()) {
+            if (stack.is(net.minecraft.tags.ItemTags.LOGS)) shortfall -= 4 * stack.getCount();
+            if (stack.is(net.minecraft.tags.ItemTags.PLANKS)) shortfall -= stack.getCount();
+        }
+        if (shortfall > 0 && Farm.ready(p) && p.getHealth() >= 12 && p.getFoodData().getFoodLevel() >= 10
+                && p.getInventory().getFreeSlot() >= 0)
+            return new Gather(tasks.claims(), Math.min(4, Math.ceilDiv(shortfall, 4)), null, 16);
+        // Stay off all the surveyed cuts instead of blocking the shovel with our feet.
+        if (!plot.contains(p.blockPosition())) return null;
+        var terrain = new NavigationTerrain(p);
+        int wing = worker == 1 ? 0 : layout.local().width() - 1;
+        for (int dz = -2; dz >= -5; --dz) {
+            var pos = SiteSurvey.at(origin, layout, wing, 0, dz);
+            var floor = terrain.at(new NavigationRoute.Cell(pos.getX(), pos.getZ()));
+            if (!floor.usable() || !floor.jumpClear() || floor.y() != Math.rint(floor.y())) continue;
+            var landing = pos.atY((int) floor.y());
+            if (!plot.contains(landing) && Protection.permits(p, landing)) return new Walk(landing, 0.28);
+        }
+        return null;
+    }
+
+    @Override String name() { return "leveling ground " + index + "/" + changes.size(); }
+
+    @Override public Outcome tick(EntityPlayerMPFake player) {
+        if (++elapsed > 1400 + changes.size() * 95) {
+            fail("grading deadline");
+            return Outcome.FAILED;
+        }
+        return super.tick(player);
+    }
+
+    @Override void completed(EntityPlayerMPFake p, Skill skill) {
+        if (skill == brush) brush = null;
+        else if (skill instanceof Excavate || skill instanceof Place) verify = true;
+    }
+
+    @Override Skill next(EntityPlayerMPFake p) {
+        if (index == changes.size()) return null;
+        if (!approached && !verify && (layered || changes.size() > 8)) {
+            // Peel the bank from the nearest exposed edge. Do not target the soil
+            // supporting our own feet. Deliver the fill after collecting the cuts.
+            int next = index;
+            double best = Double.POSITIVE_INFINITY;
+            for (int i = index; i < changes.size() && changes.get(i).cut() == changes.get(index).cut(); i++) {
+                var point = changes.get(i).feet();
+                if (point.getY() != changes.get(index).feet().getY()) break; // Finish each exposed layer first.
+                if (p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(point.above()))) continue;
+                double distance = p.position().distanceToSqr(Vec3.atCenterOf(point));
+                if (distance < best) {
+                    next = i;
+                    best = distance;
+                }
+            }
+            java.util.Collections.swap(changes, index, next);
+        }
+        var change = changes.get(index);
+        var feet = change.feet();
+        var cell = new NavigationRoute.Cell(feet.getX(), feet.getZ());
+        var terrain = NavigationTerrain.grade(p);
+        var surface = terrain.at(cell);
+        if (verify) {
+            if (!surface.usable() || surface.y() != feet.getY() || !surface.jumpClear()) {
+                // The next column may obscure the newly exposed floor. Walk to a visible
+                // adjacent ledge once, never dig farther while awaiting verification.
+                if (!checking && surface == NavigationRoute.Surface.UNKNOWN) {
+                    checking = true;
+                    var step = beside(p, feet, terrain);
+                    if (step != null) return step;
+                }
+                return fail("could not verify level support");
+            }
+            if (!Protection.permits(p, feet.below()) || terrain.leaves(cell)) return fail("unsafe exposed footing");
+            if (change.cut()) lastDrop = feet;
+            Olympus.LOG.info("event=graded agent={} change={} feet={}", p.getGameProfile().name(),
+                    change.cut() ? "cut" : "fill", feet.toShortString());
+            index++;
+            verify = approached = checking = false;
+            trims = sidesteps = 0;
+            if (change.cut() && p.getInventory().countItem(Items.DIRT) < fills) {
+                lastDrop = null;
+                return new Walk(feet, 0.45);
+            }
+            return next(p);
+        }
+        int y = feet.getY() + (change.cut() ? 1 : -1);
+        var target = change.cut() ? feet : feet.below();
+        if (change.cut() && p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(feet.above()))) {
+            if (approached) return fail("standing on the next cut");
+            approached = true;
+            var step = beside(p, feet, terrain);
+            return step == null ? fail("no safe step off bank") : step;
+        }
+        if (!approached && (!surface.usable() || !p.isWithinBlockInteractionRange(target, 0))) {
+            approached = true;
+            // The lip of a shallow depression hides its floor from across the yard.
+            if (change.cut()) {
+                var step = beside(p, feet, terrain);
+                if (step != null) return step;
+            }
+            return new Walk(feet, change.cut() ? 2.5 : 1.25);
+        }
+        if (!surface.usable() || surface.y() != y || !surface.jumpClear() || !Protection.permits(p, target)
+                || terrain.leaves(cell) || tasks.claims().building(target)) return fail("changed or protected site");
+        if (!p.isWithinBlockInteractionRange(target, 0)) return fail("out of reach");
+        if (change.cut()) {
+            var point = Vec3.atCenterOf(target).add(0, 0.45, 0);
+            // Range to a block's nearest corner can pass when the actual crosshair hit
+            // is too far away. Move in before attempting the first swing and check again.
+            if (Sight.aim(p, target, point) == null) {
+                if (trims < 4 && (brush = clearGrass(p, target, point)) != null) {
+                    ++trims;
+                    return brush;
+                }
+                Vec3 edge = null;
+                for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                    var corner = point.add(side.getUnitVec3().scale(0.41));
+                    if (Sight.aim(p, target, corner) != null) {
+                        edge = corner;
+                        break;
+                    }
+                }
+                if (edge == null) {
+                    if (++sidesteps > 2) return fail("lost sight of soil at " + feet.toShortString());
+                    var step = beside(p, feet, terrain);
+                    if (step != null) return step;
+                    if (approached) return fail("no clear angle on soil at " + feet.toShortString());
+                    approached = true;
+                    return new Walk(feet, 1.75);
+                }
+                point = edge;
+            }
+            var soil = p.level().getBlockState(target);
+            if (!Excavate.soil(soil)) return fail("only exposed soil may be trimmed");
+            // Navigation checked the clear space above this exposed surface. Torches
+            // are walkable, but their support may not be removed as landscaping.
+            if (!Protection.permits(p, target.above()) || !Protection.permits(p, target.above(2)))
+                return fail("protected cover");
+            var cover = p.level().getBlockState(target.above());
+            if (!cover.isAir() && !NavigationTerrain.cover(cover)) return fail("occupied surface");
+            return new Excavate(tasks.claims(), target, soil, point);
+        }
+        if (p.getInventory().countItem(Items.DIRT) == 0) {
+            if (lastDrop == null) return fail("need dirt for the foundation");
+            var pickup = lastDrop;
+            lastDrop = null;
+            approached = false;
+            return new Walk(pickup, 0.55);
+        }
+        return tasks.place("dirt", target);
+    }
+
+    private static Walk beside(EntityPlayerMPFake p, BlockPos feet, NavigationTerrain terrain) {
+        BlockPos best = null;
+        double distance = Double.POSITIVE_INFINITY;
+        for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            var near = feet.relative(side);
+            var floor = terrain.at(new NavigationRoute.Cell(near.getX(), near.getZ()));
+            if (!floor.usable() || !floor.jumpClear() || floor.y() < feet.getY() || floor.y() > feet.getY() + 1
+                    || floor.y() != Math.rint(floor.y())) continue;
+            near = near.atY((int) floor.y());
+            if (!Protection.permits(p, near) || !Protection.permits(p, near.below())) continue;
+            double cost = p.position().distanceToSqr(Vec3.atBottomCenterOf(near));
+            if (cost > 0.1 && cost < distance) {
+                best = near;
+                distance = cost;
+            }
+        }
+        return best == null ? null : new Walk(best, 0.22);
+    }
+}

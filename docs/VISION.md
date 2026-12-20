@@ -1,6 +1,6 @@
 # Olympus product vision
 
-A human opens Olympus, hosts a private Java Edition SMP and plays with about ten recognizable, persistent companions. They continue useful work while the owner is away, explain failures, ask for help and coordinate without constant prompting. Every accomplishment is earned on the server. The owner can intervene immediately.
+A human opens Olympus, hosts a private Java Edition SMP and plays with fifteen recognizable, persistent companions. They continue useful work while the owner is away, explain failures, ask for help and coordinate without constant prompting. Every accomplishment is earned on the server. The owner can intervene immediately.
 
 ## Playable acceptance scenarios
 
@@ -22,10 +22,15 @@ A human opens Olympus, hosts a private Java Edition SMP and plays with about ten
 | Ares | Combat, defense and safety |
 | Hermes | Logistics, deliveries and storage |
 | Poseidon | Fishing, exploration and water travel |
+| Iris | Supply runs and delivery to builders |
+| Daedalus | Carpentry, framing and masonry |
+| Persephone | Food stores and provisions |
+| Orion | Cave mining and routes back to town |
+| Hestia | Furnishings and shared storage |
 
 Roles influence preferences. Everyone learns general survival. Each companion needs a configurable identity and skin, physical animations and equipment, inventory, health, hunger, experience, sleep, death and respawn. Maintain personal motivations, emotional state, intentions, skills, home, known locations, relationships and trust. Conversations should be occasional and useful, with cooldowns, relevance tests and explicit endings. Support disagreement, trade, social initiative and requests for assistance.
 
-Manual agents maintain essential survival while awaiting orders. Assisted agents derive supporting steps. Autonomous agents select useful personal or settlement work. Civilization mode coordinates generations of projects, supply chains and expansion. Offer individual and global pause, resume, stop, cancel, return home, follow, emergency stop, autonomy and priority controls independent of inference.
+New players start in Civilization mode with automatic melee defense. Manual agents maintain essential survival while awaiting orders. Assisted agents derive supporting steps. Autonomous agents select useful personal or settlement work. Civilization mode coordinates generations of projects, supply chains and expansion. Offer individual and global pause, resume, stop, cancel, return home, follow, emergency stop, autonomy and priority controls independent of inference.
 
 ## Intelligence, knowledge and construction
 

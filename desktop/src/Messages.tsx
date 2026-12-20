@@ -1,10 +1,14 @@
+import { Goal } from './Goal';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowUp, Box, LockKeyhole, MessageCircle, PenTool, UsersRound } from 'lucide-react';
 import type { Monitor, Page } from './monitor';
-import { activeProject, humanize, timeOf } from './data';
+import { activityLabel, activeProject, humanize, suggestedCrew, timeOf } from './data';
 import { pending, type Note, type Purpose } from './inboxData';
 import { Choices } from './Profiles';
 import { Empty, Mark, StateTag } from './ui';
+import { UsageLink } from './ChatGPT';
+import { jobRequest } from './jobRequest';
+import { houseContinuation, houseProgress } from './houseContinuation';
 import type { Ask } from './Controls';
 
 export type StartChat = (who: string, purpose: Purpose) => void;
@@ -37,27 +41,65 @@ export function Messages({ monitor: m, who, purpose, select, go, ask }: {
   const [sending, send] = useState(false);
   const log = useRef<HTMLDivElement>(null);
   const online = m.agents.filter(a => a.online);
-  const agent = online.find(a => a.alias === who) ?? online[0];
+  const contacts = [...online,...m.agents.filter(a=>!a.online && m.inbox.notes.some(n=>n.slot===a.slot))];
+  const agent = contacts.find(a => a.alias === who) ?? contacts[0];
   const name = agent?.alias ?? '';
-  const field = name + '/' + purpose;
+  const field = (m.data?.worldId??'') + '/' + agent?.slot + '/' + purpose;
   const input = draft[field] ?? '';
-  const notes = m.inbox.notes.filter(n => n.alias === name);
+  const notes = m.inbox.notes.filter(n => n.slot === agent?.slot);
   const waiting = notes.some(pending);
   const design = purpose === 'design';
-  const disabled = sending || waiting || !m.canSend || !m.data?.worldId || m.data.controller !== 'ready'
+  const job = design ? undefined : jobRequest(input);
+  const plan = m.data?.project;
+  const finish = job?.type === 'continueGallery';
+  const continuation = finish ? houseContinuation(plan, m.agents, m.canSend, !!m.data?.stopped) : undefined;
+  const status = finish && plan && !plan.status.startsWith('preview') && plan.total > 0
+    ? houseProgress(plan) + '. ' : '';
+  const disabled = !m.inbox.ready || !agent?.online || sending || waiting || !m.canSend || !m.data?.worldId || m.data.controller !== 'ready'
     || m.data.stopped || agent?.state === 'stopped' || (design && activeProject(m.data.project));
   const set = (value: string) => write(prev => ({ ...prev, [field]: value }));
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [name, notes.length, waiting]);
   function open(alias: string, mode: Purpose) { fail(''); select(alias, mode); }
+  const preview = m.data?.project?.status === 'preview ready';
+  function build(type:'base'|'build') {
+    const plan = m.data?.project;
+    const workers = suggestedCrew(online, name, type === 'build' ? plan?.crewMaterials : undefined,
+      type === 'build' && plan?.blocks.some(b => b.role.toLowerCase() === 'post'));
+    if (activeProject(m.data?.project)) return fail('A project is underway. Open Projects to check its progress.');
+    if (type === 'build' && !preview) return fail('Request a design first. Only a ready preview can be built.');
+    if (type==='build' && plan?.custom) {
+      if (!workers.length) return fail('A builder needs to be available to start the house.');
+      return ask({type:'hallCrew',agents:workers.slice(0,3)});
+    }
+    if (workers.length < 3) return fail('This plan needs three workers to start. Other residents can join as work opens up.');
+    ask({type,leader:workers[0]!,left:workers[1]!,right:workers[2]!});
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (disabled || !input.trim()) return;
     fail('');
+    if (continuation?.action) {
+      ask(continuation.action);
+      set('');
+      return;
+    }
+    if (job?.type === 'work') {
+      ask({type: 'assignment', agent: name, job: job.job});
+      set('');
+      return;
+    }
+    if (job?.type === 'gather') {
+      ask({type:'assignment',agent:name,logs:job.count});
+      set('');
+      return;
+    }
+    if (job?.type === 'build' || job?.type === 'base') { build(job.type); return; }
+    if (job?.type === 'design' && activeProject(m.data?.project)) return fail('A project is underway. Check Projects first.');
     send(true);
     try {
-      await m.inbox.post(name, purpose, input);
+      await m.inbox.post(agent!.slot,name, job?.type === 'design' ? 'design' : purpose, input);
       set('');
     } catch (reason) {
       fail(reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : 'Could not deliver the message.');
@@ -65,7 +107,7 @@ export function Messages({ monitor: m, who, purpose, select, go, ask }: {
       send(false);
     }
   }
-  if (!m.managed || !agent) return <section className="panel blank">
+  if (!agent || !m.managed && !notes.length) return <section className="panel blank">
     <Empty icon={MessageCircle} title={m.managed ? 'No agents online' : 'Conversations need a local server'}>
       {m.managed ? 'Bring an agent online to talk or ask for a house design.' :
         'Private messages are available only while this app manages the server. They stay out of imported snapshots.'}
@@ -74,23 +116,29 @@ export function Messages({ monitor: m, who, purpose, select, go, ask }: {
     </Empty>
   </section>;
   const stats = agent.id ? m.memory?.agents[agent.id]?.inference : null;
-  const prompt = design ? 'Design a 5 by 7 Japanese house in dark oak.' : 'How are you doing?';
+  const lastWork = m.data?.events.findLast(e=>e.agent===name && ['succeeded','failed','cancelled'].includes(e.status));
+  const isDesign = design || job?.type === 'design';
+  const usesPlan = m.host?.plan?.slots.includes(agent.slot) && (!m.host.plan.designOnly || isDesign);
+  const prompt = design ? 'Design an 11 by 7 Nordic house in birch with covered porches.' : 'How are you doing?';
   return <section className="panel messages">
     <div className="contacts">
-      <h3>Online <small>{online.length}</small></h3>
-      {online.map(a => {
-        const last = m.inbox.notes.findLast(n => n.alias === a.alias);
+      <h3>{online.length ? 'Online' : 'Saved'} <small>{online.length || contacts.length}</small></h3>
+      {contacts.map(a => {
+        const last = m.inbox.notes.findLast(n => n.slot === a.slot);
         return <button key={a.slot} aria-pressed={a.slot === agent.slot} onClick={() => open(a.alias, purpose)}>
           <Mark slot={a.slot}/>
-          <div><strong>{a.alias}</strong><small>{last && pending(last) ? 'Waiting for reply' : humanize(a.state ?? 'Online')}</small></div>
+          <div><strong>{a.alias}</strong><small>{last && pending(last) ? 'Waiting for reply' : a.online ? activityLabel(a) : 'Saved · offline'}</small></div>
         </button>;
       })}
     </div>
     <div className="thread">
+      <div>
       <div className="panel-title">
-        <h2><Mark slot={agent.slot}/>{name}</h2>
-        {stats && <div className="row"><small title={stats.model ?? ''}>{stats.model ?? 'Direct instructions'}</small>
+        <h2><Mark slot={agent.slot}/>{name} <small>{agent.online ? humanize(agent.mode ?? 'manual') + ' · ' + activityLabel(agent) : 'Saved · offline'}</small></h2>
+        {isDesign && m.host?.requireAstra ? <small>{usesPlan ? 'GPT-6.3 Astra · Design' : 'Design paused · Launch with Astra'}</small> : stats && <div className="row"><small title={stats.model ?? ''}>{stats.model ?? 'Direct instructions'}</small>
           <StateTag text={humanize(stats.health)} tone={stats.health === 'ready' ? 'good' : ''}/></div>}
+      </div>
+      {agent.online && agent.goal && <Goal key={agent.slot} compact goal={agent.goal}/>}
       </div>
       <div className="conversation" ref={log} role="log" aria-label={'Private conversation with ' + name}>
         {notes.length ? notes.map(n => <Exchange key={n.nonce} note={n} projects={() => go('Projects')}/>) :
@@ -98,16 +146,29 @@ export function Messages({ monitor: m, who, purpose, select, go, ask }: {
             {design ? <PenTool size={26}/> : <MessageCircle size={26}/>}
             <h2>{design ? 'Describe a house for ' + name : 'Talk with ' + name}</h2>
             <p>{design ? 'Ask for a style, footprint or wood. Review the plan before choosing a crew.'
-              : 'Talk without interrupting current work. Use Assign task on the agent profile for instructions.'}</p>
+              : 'Try “gather 8 logs” to review a job or “build a giant house” to request a plan.'}</p>
             <button disabled={disabled} onClick={() => set(prompt)}>{prompt}</button>
           </div>}
       </div>
-      <form className="compose" onSubmit={event => void submit(event)}>
+      {!agent.online ? <div className="compose"><small>Saved on this computer. Bring {name} online to continue.</small></div> : <form className="compose" onSubmit={event => void submit(event)}>
+        {m.inbox.warning && <small role="alert">{m.inbox.warning}</small>}
         <div className="row spread wrap">
           <Choices label="Message type" options={['talk','design'] as const} selected={purpose}
             choose={mode => open(name, mode)} disabled={sending}/>
-          <small>{design ? 'Preview only · replaces the previous plan' : 'Keeps the current task running'}</small>
+          <div className="row wrap">
+            {agent.mode==='manual' && <button type="button" disabled={!m.canSend}
+              onClick={()=>ask({type:'mode',agent:name,mode:'civilization'})}>Enable civilization</button>}
+            <button type="button" disabled={!m.canSend} onClick={()=>ask({type:'assignment',agent:name})}>Assign task</button>
+            {preview && <button type="button" className="primary" disabled={!m.canSend} onClick={()=>build('build')}>Build preview</button>}
+          </div>
         </div>
+        <small role="status">{isDesign ? 'Makes a preview. Choose Build preview to start construction.'
+          : continuation?.action ? status + 'Review the saved house and confirm before construction resumes.'
+          : finish ? status + (continuation?.detail ?? (activeProject(plan) ? 'Work is underway.' : 'No continuation is available.')) + ' Send to ask for an update.'
+          : job?.type === 'work' ? 'Review this survival task before starting it.'
+          : job?.type === 'gather' ? 'Review a log gathering job before sending.' :
+          'Chat alone keeps the current task. Use Assign task to send a job.'}</small>
+        {lastWork && agent.state==='idle' && <small role="status">Last job · {timeOf(lastWork.timestamp)} · {humanize(lastWork.status)} · {lastWork.detail}</small>}
         {m.data?.controller !== 'ready' ? <small>Waiting for the local controller.</small>
           : design && activeProject(m.data.project) ? <small>Finish the current build before requesting a new design.</small>
           : m.data.stopped ? <small>Resume agents to send messages.</small>
@@ -117,10 +178,12 @@ export function Messages({ monitor: m, who, purpose, select, go, ask }: {
           <input aria-label={design ? 'Describe your design' : 'Private message'} value={input} maxLength={512} disabled={sending}
             onChange={e => set(e.currentTarget.value)} placeholder={design ? 'Describe a house…' : 'Message ' + name + '…'}/>
           <small>{input.length} / 512</small>
-          <button className="primary" aria-label="Send message" type="submit" disabled={disabled || !input.trim()}><ArrowUp size={16}/></button>
+          <button className="primary" aria-label={continuation?.action ? 'Review house continuation' : 'Send message'} type="submit" disabled={disabled || !input.trim()}><ArrowUp size={16}/></button>
         </div>
-        <small className="row"><LockKeyhole size={12}/>Private to this installation. Controller memory may retain messages.</small>
-      </form>
+        <small className="row">{continuation?.action ? <><LockKeyhole size={12}/>Opens a local review. No message is sent.</>
+          : usesPlan ? <>ChatGPT plan · {isDesign ? 'Brief and alias' : 'Messages and team context'} go to OpenAI. <UsageLink/></>
+          : <><LockKeyhole size={12}/>Saved on this computer for this world and agent.</>}</small>
+      </form>}
     </div>
   </section>;
 }

@@ -8,9 +8,8 @@ import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Map;
+import java.util.List;
 import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.Function;
@@ -19,44 +18,118 @@ import java.util.function.Function;
 final class Waypoints {
     static final int SPAN = 7;
     static final int LIMIT = 36;
-    static final int PER_TICK = 2;
+    // A walker that keeps returning to the same patch looks further before choosing again.
+    static final int WIDE_SPAN = 12;
+    static final int WIDE_LIMIT = 120;
+    // Ending a leg inside a patch that already failed to lead anywhere costs this many blocks of score.
+    static final double TRAP = 25;
+    // Honors the server profile: eco 1, balanced 3, maximum 5 expansions per search tick.
+    static final int PER_TICK = 5;
     private record Node(Step step, Node parent, int depth, double remaining, double penalty) {
         double estimate() { return remaining + depth * 0.18 + penalty; }
     }
 
     private final double x, y, z, radius;
+    private final boolean canopy;
     private final Set<Cell> recent;
+    private final List<Pocket> pockets;
+    private final Pocket leave;
+    private final int span, limit;
     private final Set<Cell> reached = new HashSet<>();
-    private final Map<Cell, Surface> observed = new HashMap<>();
+    private final NavigationRoute.Neighbors neighbors;
     private final PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::estimate)
             .thenComparingInt(n -> n.step.cell().x()).thenComparingInt(n -> n.step.cell().z()));
     private final Node start;
     private Node best;
     private double bestScore = Double.NEGATIVE_INFINITY;
     private int expanded;
+    private boolean done;
 
     Waypoints(Cell origin, Surface floor, double x, double y, double z, double radius, Collection<Cell> recent) {
+        this(origin, floor, x, y, z, radius, recent, false);
+    }
+
+    Waypoints(Cell origin, Surface floor, double x, double y, double z, double radius,
+              Collection<Cell> recent, boolean canopy) {
+        this(origin, floor, x, y, z, radius, recent, canopy, List.of(), null);
+    }
+
+    /**
+     * The rectangle around cells walked without progress, with their centre. Cells inside it that were
+     * never stood on still count: the unvisited floor of a pocket leads nowhere either.
+     */
+    record Pocket(int minX, int minZ, int maxX, int maxZ, double x, double z, boolean empty) {
+        static final Pocket NONE = new Pocket(0, 0, -1, -1, 0, 0, true);
+
+        static Pocket of(Collection<Cell> cells) {
+            if (cells.isEmpty()) return NONE;
+            int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+            double x = 0, z = 0;
+            for (var cell : cells) {
+                minX = Math.min(minX, cell.x());
+                minZ = Math.min(minZ, cell.z());
+                maxX = Math.max(maxX, cell.x());
+                maxZ = Math.max(maxZ, cell.z());
+                x += cell.x() + 0.5;
+                z += cell.z() + 0.5;
+            }
+            return new Pocket(minX, minZ, maxX, maxZ, x / cells.size(), z / cells.size(), false);
+        }
+
+        boolean contains(Cell cell) {
+            return !empty && cell.x() >= minX && cell.x() <= maxX && cell.z() >= minZ && cell.z() <= maxZ;
+        }
+    }
+
+    /** A leg can pass through a pocket but should not end there. Given a pocket to {@code leave}, the
+     * search looks twelve blocks out with a larger expansion limit, still a few per tick, and leans
+     * away from that pocket's centre. */
+    Waypoints(Cell origin, Surface floor, double x, double y, double z, double radius,
+              Collection<Cell> recent, boolean canopy, List<Pocket> pockets, Pocket leave) {
+        this.pockets = List.copyOf(pockets);
+        this.leave = leave;
+        this.span = leave != null ? WIDE_SPAN : SPAN;
+        this.limit = leave != null ? WIDE_LIMIT : LIMIT;
+        this.canopy = canopy;
         this.x = x;
         this.y = y;
         this.z = z;
         this.radius = radius;
         this.recent = Set.copyOf(recent);
         start = new Node(new Step(origin, floor.y()), null, 0, remaining(origin, floor.y()), 0);
+        neighbors = new NavigationRoute.Neighbors(origin, floor, span);
         if (floor.usable()) {
-            observed.put(origin, floor);
             reached.add(origin);
             open.add(start);
         }
     }
 
     private double remaining(Cell cell, double height) {
+        // The trunk of a reported tree can be directly underneath its crown. A visible
+        // lower landing on the outside is a better approach than circling above the trunk.
+        double elevation = Math.max(0, Math.abs(height - y) - NavigationRoute.verticalTolerance(radius));
         return Math.max(0, cell.distance(x, z) - radius)
-                + Math.max(0, Math.abs(height - y) - NavigationRoute.verticalTolerance(radius));
+                + (canopy ? 3.5 : 1) * elevation;
     }
 
+    private boolean trapped(Cell cell) {
+        for (var pocket : pockets) if (pocket.contains(cell)) return true;
+        return false;
+    }
+
+    /** A finished search keeps its answer. Further calls spend nothing. */
+    boolean done() { return done; }
+
     boolean advance(Function<Cell, Surface> sensor, int budget) {
+        if (done) return true;
+        done = search(sensor, budget);
+        return done;
+    }
+
+    private boolean search(Function<Cell, Surface> sensor, int budget) {
         int steps = Math.clamp(budget, 1, PER_TICK);
-        for (int i = 0; i < steps && expanded < LIMIT && !open.isEmpty(); i++) {
+        neighbors.budget(steps);
+        for (int i = 0; i < steps && expanded < limit && !open.isEmpty(); i++) {
             Node node = open.remove();
             expanded++;
             Cell cell = node.step.cell();
@@ -69,31 +142,50 @@ final class Waypoints {
                 double distance = cell.distance(start.step.cell().x() + 0.5, start.step.cell().z() + 0.5);
                 // Prefer new viewpoints even if moving along the edge briefly increases distance.
                 double score = 1.4 * progress + distance - node.penalty;
+                // On a crown, stepping back into the same shallow pocket can look like
+                // progress forever. Keep the way through it open but seek a fresh endpoint.
+                if (canopy && recent.contains(cell)) score -= 18;
+                if (trapped(cell)) score -= TRAP;
+                // Leaving a pocket first means getting clear of it, even while that costs distance to the goal.
+                if (leave != null) score += 1.5 * (cell.distance(leave.x(), leave.z())
+                        - start.step.cell().distance(leave.x(), leave.z()));
                 if (score > bestScore) {
                     best = node;
                     bestScore = score;
                 }
-                if (node.depth == SPAN && progress >= 3) return true;
+                if ((node.depth == span || cell.blocks(start.step.cell()) == span) && progress >= 3
+                        && !trapped(cell)) return true;
             }
-            if (node.depth == SPAN) continue;
-            visit(node, new Cell(cell.x() + 1, cell.z()), sensor);
-            visit(node, new Cell(cell.x() - 1, cell.z()), sensor);
-            visit(node, new Cell(cell.x(), cell.z() + 1), sensor);
-            visit(node, new Cell(cell.x(), cell.z() - 1), sensor);
+            if (node.depth == span) continue;
+            if (!neighbors.prepare(node.step, sensor)) {
+                open.add(node);
+                // Even an incomplete neighborhood spends a planning slot.
+                return expanded >= limit;
+            }
+            for (int n = 0; n < neighbors.count(); n++) visit(node, neighbors.cell(n));
         }
-        return open.isEmpty() || expanded == LIMIT;
+        return open.isEmpty() || expanded == limit;
     }
 
-    private void visit(Node from, Cell cell, Function<Cell, Surface> sensor) {
+    private void visit(Node from, Cell cell) {
         if (reached.contains(cell)) return;
-        var floor = observed.computeIfAbsent(cell, sensor);
-        if (!floor.reachableFrom(observed.get(from.step.cell()), y)) return;
+        var floor = neighbors.floor(cell);
+        // A report can be one block above the surrounding ground. Accept a landing
+        // inside its normal arrival band. The observed fall limit and headroom still apply.
+        double approach = canopy && Math.abs(floor.y() - y) <= NavigationRoute.verticalTolerance(radius)
+                ? floor.y() : y;
+        if (!floor.reachableFrom(neighbors.floor(from.step.cell()), approach)) return;
         double rise = floor.y() - from.step.y();
         reached.add(cell);
-        double penalty = from.penalty + Math.abs(rise) * 0.35 + (recent.contains(cell) ? 4 : 0);
+        // Walking back out of a pocket crosses cells already visited. Its ends are scored instead.
+        double penalty = from.penalty + Math.abs(rise) * 0.35
+                + (recent.contains(cell) && !(leave != null && trapped(cell)) ? 4 : 0);
+        var here = from.step.cell();
+        if (here.diagonal(cell)) penalty += (Math.sqrt(2) - 1) * 0.18;
         if (from.parent != null) {
             Cell before = from.parent.step.cell();
-            if (before.x() != cell.x() && before.z() != cell.z()) penalty += 0.4;
+            if (here.x() - before.x() != cell.x() - here.x()
+                    || here.z() - before.z() != cell.z() - here.z()) penalty += 0.4;
         }
         open.add(new Node(new Step(cell, floor.y()), from, from.depth + 1, remaining(cell, floor.y()), penalty));
     }
@@ -104,13 +196,53 @@ final class Waypoints {
         return path;
     }
 
+    /** A single retreat can be useful. Two identical reversals in succession
+     * mean the present first edge needs to be excluded for one local plan. */
+    static Cell repeatedEdge(Deque<Cell> recent) {
+        if (recent.size() < 5) return null;
+        var it = recent.descendingIterator();
+        var at = it.next();
+        var other = it.next();
+        return !at.equals(other) && at.equals(it.next()) && other.equals(it.next()) && at.equals(it.next())
+                ? other : null;
+    }
+
+    /** Once the next leg faces the goal, the walker can check for a continuous,
+     * straight approach. Retain any planned climb, descent or lateral detour. */
+    static boolean forward(Deque<Step> path, Step from, double dx, double dz) {
+        if (path.isEmpty()) return true;
+        var next = path.getFirst();
+        if (Math.abs(next.y() - from.y()) > 0.01) return false;
+        double x = next.cell().x() - from.cell().x(), z = next.cell().z() - from.cell().z();
+        double dot = dx * x + dz * z;
+        return dot > 0 && 2 * dot * dot >= (x * x + z * z) * (dx * dx + dz * dz);
+    }
+
+    /** A dead end can leave only approaches excluded during the outward trip.
+     * Retrace a previously occupied cardinal neighbour only after a fresh safety check.
+     * No drops, guessed diagonal corners or return into a rejected bank. */
+    static Step backtrack(Deque<Cell> trail, Cell here, Function<Cell, Surface> observe,
+                          Set<Cell> banks, Set<Cell> deadEnds, double minimum) {
+        Surface from = observe.apply(here);
+        var previous = trail.descendingIterator();
+        int checked = 0;
+        while (previous.hasNext() && checked++ < 12) {
+            Cell cell = previous.next();
+            if (here.blocks(cell) != 1 || banks.contains(cell) || deadEnds.contains(cell)) continue;
+            Surface floor = observe.apply(cell);
+            if (floor.y() >= minimum && floor.y() >= from.y() - 1 && floor.reachableFrom(from, floor.y()))
+                return new Step(cell, floor.y());
+        }
+        return null;
+    }
+
     /** Skip intermediate targets only on straight, level runs. Keep every turn and elevation change. */
     static Step next(Deque<Step> path, Step from) {
         var next = path.removeFirst();
         if (next.y() != from.y()) return next;
         int dx = next.cell().x() - from.cell().x();
         int dz = next.cell().z() - from.cell().z();
-        if (Math.abs(dx) + Math.abs(dz) != 1) return next;
+        if (Math.max(Math.abs(dx), Math.abs(dz)) != 1) return next;
         while (!path.isEmpty()) {
             var after = path.getFirst();
             if (after.y() != next.y() || after.cell().x() != next.cell().x() + dx

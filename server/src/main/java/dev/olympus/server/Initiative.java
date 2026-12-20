@@ -7,6 +7,7 @@ import com.google.gson.reflect.TypeToken;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
 
 import java.io.IOException;
@@ -30,6 +31,13 @@ final class Initiative implements AutoCloseable {
         BlockPos position() { return new BlockPos(x, y, z); }
     }
 
+    private final Map<Agent, MineTrail> trails = new HashMap<>();
+    private final Landmarks landmarks;
+    private final VillageWork village = new VillageWork();
+    private final Porch porch = new Porch();
+    private final CourtyardWork courtyard = new CourtyardWork();
+    private final Hunt.Supplies game = new Hunt.Supplies();
+    private final Commons commons = new Commons();
     private final Map<UUID, Home> homes = new HashMap<>();
     private final Map<Agent, String> modes = new HashMap<>();
     private final Map<Agent, String> priorities = new HashMap<>();
@@ -37,26 +45,52 @@ final class Initiative implements AutoCloseable {
     private final Map<Agent, String> triggers = new HashMap<>();
     private final Map<Agent, Integer> lastReview = new HashMap<>();
     private final Map<Agent, Integer> reviews = new HashMap<>();
+    private final Map<Agent, Civilization.Goal> goals = new HashMap<>();
+    private final Map<Agent, BlockPos> assembly = new HashMap<>();
+    private final Map<Agent, Integer> rallied = new HashMap<>();
+    private final Map<Agent, Integer> turns = new HashMap<>();
+    private final Map<Agent, String> obstacles = new HashMap<>();
+    private record Attempt(BlockPos origin, int tick, int inventory) {}
+    private final Map<Agent, Attempt> attempts = new HashMap<>();
     private final Map<Agent, Integer> failures = new HashMap<>();
     private final LiveSnapshotWriter<Map<UUID, Home>> writer;
+    private final Map<UUID, FieldNotes> fieldNotes = new HashMap<>();
+    private final LiveSnapshotWriter<Map<UUID, FieldNotes>> fieldWriter;
+
+    private final MinecraftServer server;
+    List<FinishReceipt> finishes(Tasks tasks, ProjectJournal.Entry home) {
+        if (home == null || tasks == null) return List.of();
+        return FinishReceipt.archive(server.overworld()).forHome(home);
+    }
 
     Initiative(MinecraftServer server) {
+        this.server = server;
         var file = server.getWorldPath(LevelResource.ROOT).resolve("olympus-homes.json");
         try {
             if (Files.exists(file)) {
                 if (Files.size(file) > 16384) throw new IOException("Home file too large");
                 var parser = new GsonBuilder().setStrictness(Strictness.STRICT).create();
                 var records = parser.fromJson(Files.readString(file), new TypeToken<Map<UUID, Home>>() {});
-                if (records == null || records.size() > 10) throw new IOException("Invalid homes");
+                if (records == null || records.size() > Roster.SLOTS.size()) throw new IOException("Invalid homes");
                 homes.putAll(Map.copyOf(records));
             }
         } catch (RuntimeException | IOException failure) {
             throw new IllegalStateException("Cannot validate olympus-homes.json. Preserve the file for recovery.", failure);
         }
+        var fieldFile = server.getWorldPath(LevelResource.ROOT).resolve("olympus-field-notes.json");
+        fieldNotes.putAll(FieldNotes.read(fieldFile));
+        landmarks = new Landmarks(server.getWorldPath(LevelResource.ROOT));
+        fieldWriter = new LiveSnapshotWriter<>(fieldFile);
         writer = new LiveSnapshotWriter<>(file);
     }
 
-    String mode(Agent agent) { return modes.getOrDefault(agent, "manual"); }
+    String mode(Agent agent) { return modes.getOrDefault(agent, "civilization"); }
+
+    void joined(Agent agent, int tick) {
+        // Let grouped logins settle before picking the crew. Explicit operator settings
+        // persist across reconnects on this server. Reflexes are active immediately.
+        if (!modes.containsKey(agent)) mode(agent, "civilization", tick);
+    }
     String priority(Agent agent) { return priorities.getOrDefault(agent, "balanced"); }
     Home home(Agent agent) { return homes.get(agent.id()); }
     boolean independent(Agent agent) {
@@ -66,6 +100,9 @@ final class Initiative implements AutoCloseable {
     void mode(Agent agent, String value, int tick) {
         if (!MODES.contains(value)) throw new IllegalArgumentException("Unknown autonomy level");
         modes.put(agent, value);
+        attempts.remove(agent);
+        goals.remove(agent);
+        obstacles.remove(agent);
         triggers.remove(agent);
         if (independent(agent)) triggers.put(agent, "opportunity");
         failures.remove(agent);
@@ -75,6 +112,8 @@ final class Initiative implements AutoCloseable {
     void priority(Agent agent, String value) {
         if (!PRIORITIES.contains(value)) throw new IllegalArgumentException("Unknown priority");
         priorities.put(agent, value);
+        goals.remove(agent);
+        obstacles.remove(agent);
         failures.remove(agent);
         next.remove(agent);
     }
@@ -95,14 +134,139 @@ final class Initiative implements AutoCloseable {
         if (home == null || !home.dimension().equals(player.level().dimension().identifier().toString())) {
             throw new IllegalStateException("No home in this dimension");
         }
-        return new Walk(home.position(), 1.35);
+        return new Walk(home.position(), 1.35).homeward();
     }
 
     boolean due(Agent agent, int tick) {
-        return independent(agent) && failures.getOrDefault(agent, 0) < 3 && tick >= next.getOrDefault(agent, 0);
+        return independent(agent) && (mode(agent).equals("civilization") || failures.getOrDefault(agent, 0) < 3) && tick >= next.getOrDefault(agent, 0);
     }
 
     void delay(Agent agent, int tick) { next.put(agent, tick + 400); }
+
+    /** A quiet decision round is not a cancellation. Recheck supplies and work within a second. */
+    void nextDecision(Agent agent, int tick) { next.put(agent, tick + 20); }
+
+    private record Request(String title, List<String> steps, Skill job) {}
+    private final Map<Agent, Request> requests = new HashMap<>();
+
+    void requested(Agent agent, WorkOrder order, Skill job) {
+        requests.put(agent, new Request(order.title, order.steps, job));
+    }
+
+    void powderRequested(Agent agent, int count, GunpowderOrder job) {
+        requests.put(agent, new Request("Collect " + count + " gunpowder", List.of("Look for safe sources of gunpowder"), job));
+    }
+    void collectRequested(Agent agent, String title, MobDropOrder job) {
+        requests.put(agent, new Request(title, List.of("Wait near home for dark", "Hunt and collect my own drops", "Return home"), job));
+    }
+    void fulfilled(Agent agent) { requests.remove(agent); }
+
+    Civilization.Goal goal(Agent agent, String state) {
+        var request = requests.get(agent);
+        if (request != null) {
+            int step = request.job().step();
+            return new Civilization.Goal(request.title(), request.steps(), Math.min(step, request.steps().size() - 1),
+                    state.substring(0, Math.min(110, state.length())), "");
+        }
+        if (state.startsWith("survival RECOVER") && mode(agent).equals("civilization")) {
+            return new Civilization.Goal("Recover health", List.of("Find visible food", "Eat and rest", "Resume work"),
+                    0, state.startsWith("survival RECOVER · ") ? state.substring("survival RECOVER · ".length())
+                    : "Looking for a safe meal", "Low health or hunger");
+        }
+        var goal = goals.get(agent);
+        if (goal == null || !mode(agent).equals("civilization")) return null;
+        if (state.startsWith("survival ")) return goal.waiting(state);
+        return goal.waiting(obstacles.getOrDefault(agent, ""));
+    }
+
+    private MineTrail restore(Agent a, BlockPos here) {
+        var trail = new MineTrail();
+        var saved = fieldNotes.get(a.id());
+        if (saved != null) {
+            trail.restore(saved, here);
+            turns.put(a, saved.turns());
+            village.gardenFor(a).restore(saved.plots());
+        }
+        return trail;
+    }
+
+    private void rememberTrip(Agent a, MineTrail trail) {
+        var notes = trail.snapshot(turns.getOrDefault(a, 0), village.gardenFor(a).sown());
+        if (!notes.equals(fieldNotes.put(a.id(), notes))) fieldWriter.publish(Map.copyOf(fieldNotes));
+    }
+
+    void respawn(Agent a) {
+        assembly.remove(a);
+        rallied.remove(a);
+        trails.remove(a);
+        rememberTrip(a, new MineTrail());
+        goals.remove(a);
+        obstacles.remove(a);
+        failures.remove(a);
+        next.remove(a);
+    }
+
+    boolean onExpedition(Agent a) { return trails.containsKey(a) && trails.get(a).active(); }
+    void observe(Agent agent, EntityPlayerMPFake player, Tasks tasks) {
+        tasks.claims().vision.observe(player);
+        landmarks.observe(agent, player, tasks.claims());
+    }
+    BlockPos nearestCave(net.minecraft.server.level.ServerPlayer observer) { return landmarks.nearestCave(observer); }
+    boolean provisioned() { return commons.provisioned(); }
+
+    void contribute(Agent agent) {
+        goals.put(agent, new Civilization.Goal("Supply the house builders",
+                List.of("Carry spare timber to a builder who needs it"), 0, "On my way to the crew", ""));
+        obstacles.remove(agent);
+    }
+
+    void packRock(Agent miner, String detail) {
+        goals.put(miner, new Civilization.Goal("Make room in the pack",
+                List.of("Pack materials at home", "Check for a free slot"), 0, detail, ""));
+        obstacles.remove(miner);
+    }
+
+    void shareRock(Agent miner, Agent recipient) {
+        goals.put(miner, new Civilization.Goal("Unload mining supplies", List.of("Bring stone to " + recipient.alias()),
+                0, "Freeing a slot for tools", ""));
+        goals.put(recipient, new Civilization.Goal("Collect stone for tools", List.of("Meet " + miner.alias()),
+                0, "Collecting a spare stack", ""));
+        obstacles.remove(miner);
+        obstacles.remove(recipient);
+    }
+
+    void salvage(Agent agent) {
+        goals.put(agent, new Civilization.Goal("Recover loose supplies",
+                List.of("Approach the drop", "Collect it safely"), 0, "Saving gear before it despawns", ""));
+        obstacles.remove(agent);
+    }
+
+    void provision(Agent agent, String detail) {
+        goals.put(agent, new Civilization.Goal("Find my next meal",
+                List.of("Get food", "Eat and return to work"), 0, detail, ""));
+        obstacles.remove(agent);
+    }
+
+    void relief(Agent agent, Agent recipient, boolean gather) {
+        goals.put(agent, new Civilization.Goal("Bring food to " + recipient.alias(),
+                gather ? List.of("Find food", "Bring it back to " + recipient.alias())
+                        : List.of("Approach safely and toss one spare ration"),
+                0, "Responding to a request for food", ""));
+        obstacles.remove(agent);
+    }
+
+    void finishBuilding(Agent a, int tick) {
+        var current = goals.get(a);
+        if (current != null && current.steps().equals(Civilization.HOUSE)) goals.remove(a);
+        next.put(a, tick + 1);
+    }
+
+    void building(Agent agent, int step, String progress) {
+        if (mode(agent).equals("civilization")) {
+            obstacles.remove(agent);
+            goals.put(agent, new Civilization.Goal("Build a shared home", Civilization.HOUSE, step, progress, ""));
+        }
+    }
 
     String review(Agent agent, int tick) {
         if (reviews.getOrDefault(agent, 0) >= 3 || tick - lastReview.getOrDefault(agent, -1200) < 1200) return null;
@@ -121,11 +285,107 @@ final class Initiative implements AutoCloseable {
         boolean failed = result.status().equals("failed");
         int attempts = failed ? failures.merge(result.agent(), 1, Integer::sum) : 0;
         if (!failed) failures.remove(result.agent());
-        next.put(result.agent(), tick + (failed ? 400 * attempts : 100));
+        if (mode(result.agent()).equals("civilization")) {
+            if (failed) {
+                obstacles.put(result.agent(), result.detail());
+                if (result.detail().startsWith("prospecting") || result.detail().startsWith("installing")
+                        || attempts >= 2 && !result.detail().startsWith("scouting a different route")) turns.merge(result.agent(), 1, Integer::sum);
+            } else obstacles.remove(result.agent());
+            var trail = trails.get(result.agent());
+            if (trail != null) rememberTrip(result.agent(), trail);
+            // Each failed resource or landing has its own cooldown. Keep the worker available
+            // for a different assignment, with a bounded backoff for instant failures.
+            next.put(result.agent(), tick + (failed ? Math.min(40, 5 * attempts) : 1));
+        } else next.put(result.agent(), tick + (failed ? 400 * attempts : 100));
+    }
+
+    /** Keep a stranded surface worker ahead of chores, timber gifts and scouting.
+     * Miners still own their recorded waypoints, including right after login. */
+    Skill clearStairs(Agent agent, EntityPlayerMPFake player, Tasks tasks, Settlement settlement) {
+        if (!mode(agent).equals("civilization") || !player.onGround() || !Farm.ready(player)
+                || player.level() != player.level().getServer().overworld()) return null;
+        var release = Excavate.freeFeet(player, tasks.claims());
+        if (release != null) {
+            goals.put(agent, new Civilization.Goal("Free my feet",
+                    List.of("Clear the fallen block", "Recheck the way out"), 0,
+                    "Loose material is blocking my legs", ""));
+            obstacles.remove(agent);
+            return release;
+        }
+        if (tasks.claims().building(player.blockPosition())) return null;
+        boolean queue = LoadedReturn.hasClimberBelow(player);
+        int attempts = failures.getOrDefault(agent, 0);
+        if (!CaveAscent.minePassage(player) && !(CaveAscent.underBank(player)
+                && (attempts > 0 || queue))) return null;
+        var trail = trails.computeIfAbsent(agent, a -> restore(a, player.blockPosition()));
+        // A working breadcrumb trail has priority. If a turn stays blocked
+        // after two retraces, follow the currently visible ascent instead.
+        boolean stalledTrail = trail.returning() && attempts >= 2
+                && obstacles.getOrDefault(agent, "").startsWith("returning from the mine");
+        if (trail.active() && !stalledTrail) return null;
+        // A supply trip may end at a waypoint still under the mountain.
+        // Continue up the visible stairs before mining or refitting.
+        boolean clearTrip = stalledTrail || trail.restock();
+        if (!clearTrip && Civilization.miner(agent) && !queue) return null;
+        // A natural alcove can be a dead end. Periodically allow ordinary ledge
+        // recovery after failed searches, but keep a visible queue moving first.
+        if (attempts >= 2 && attempts % 3 == 2 && !queue && !clearTrip) return null;
+        BlockPos at = tasks.claims().meetingPoint();
+        if (at == null) at = player.blockPosition();
+        if (!settlement.completed().isEmpty()) {
+            var home = settlement.completed().getFirst();
+            at = new BlockPos(home.x() + home.width() / 2, home.y(), home.z() + home.depth() / 2);
+        }
+        goals.put(agent, new Civilization.Goal("Return to the surface",
+                List.of("Climb the existing stairs", "Rejoin the settlement"), 0,
+                "Clearing the mine passage before outdoor work", ""));
+        obstacles.remove(agent);
+        if (!settlement.completed().isEmpty() && Civilization.miner(agent)
+                && (player.getInventory().getFreeSlot() < 0 || Prospect.packHeavy(player)))
+            return new LoadedReturn(tasks, at).fromTunnel(trail.tunnelSide());
+        return LoadedReturn.passage(tasks, at, settlement.completed().isEmpty()).fromTunnel(trail.tunnelSide());
     }
 
     /** One low-cost decision per idle opportunity. Goals are inventory thresholds, never endless gathering. */
-    Skill choose(Agent agent, EntityPlayerMPFake player, Tasks tasks) {
+    Skill choose(Agent agent, EntityPlayerMPFake player, Tasks tasks, Settlement settlement, boolean defense) {
+        if (mode(agent).equals("civilization") && Farm.ready(player) && player.onGround()
+                && player.level() == server.overworld() && !requests.containsKey(agent)) {
+            var previous = attempts.get(agent);
+            int tick = server.getTickCount();
+            int changes = player.getInventory().getTimesChanged();
+            var here = player.blockPosition();
+            if (previous == null || previous.inventory() != changes || here.distSqr(previous.origin()) > 9) {
+                attempts.put(agent, new Attempt(here, tick, changes));
+            } else if (tick - previous.tick() > 400 && failures.getOrDefault(agent, 0) >= 2) {
+                attempts.remove(agent);
+                int direction = turns.merge(agent, 1, Integer::sum);
+                Skill rescue = CaveAscent.rescue(player, tasks, direction);
+                if (rescue == null && !onExpedition(agent)) rescue = new Relocate(tasks.claims());
+                if (rescue != null) {
+                    goals.put(agent, new Civilization.Goal("Leave the blocked route",
+                            List.of("Find another approach", "Resume work"), 0, "Repeated attempts at the same spot", ""));
+                    obstacles.remove(agent);
+                    return rescue;
+                }
+            }
+        }
+        if (independent(agent) && !onExpedition(agent)) {
+            var pickup = tasks.claims().timberDrops.plan(player, tasks.claims());
+            if (pickup != null) {
+                goals.put(agent, new Civilization.Goal("Recover cut timber",
+                        List.of("Return to the tree", "Pick up my logs"), 0, "Checking my last harvest", ""));
+                obstacles.remove(agent);
+                return pickup;
+            }
+            var finish = tasks.claims().treetops.resume(player, tasks.claims());
+            if (finish != null) {
+                goals.put(agent, new Civilization.Goal("Finish my tree",
+                        List.of("Return to the trunk", "Clear the crown", "Recover the logs"), 0,
+                        "Checking my unfinished harvest", ""));
+                obstacles.remove(agent);
+                return finish;
+            }
+        }
         var inv = player.getInventory();
         int logs = 0;
         int boards = 0;
@@ -133,19 +393,310 @@ final class Initiative implements AutoCloseable {
         for (var stack : inv.getNonEquipmentItems()) {
             if (stack.is(net.minecraft.tags.ItemTags.LOGS)) logs += stack.getCount();
             if (stack.is(net.minecraft.tags.ItemTags.PLANKS)) boards += stack.getCount();
-            if (stack.is(net.minecraft.tags.ItemTags.PICKAXES)) pick = true;
+            if (stack.is(net.minecraft.tags.ItemTags.PICKAXES) && FieldTools.usable(stack)) pick = true;
         }
         var preference = priority(agent);
         int retries = failures.getOrDefault(agent, 0);
+        if (mode(agent).equals("civilization") && preference.equals("balanced")
+                && player.level() == player.level().getServer().overworld()) {
+            var exit = ShelterExit.plan(player, settlement, tasks.claims());
+            if (exit != null && retries < 3) {
+                goals.put(agent, exit.goal());
+                obstacles.remove(agent);
+                return exit.action();
+            }
+            if (Provisions.count(player) == 0 && Provisions.nearby(player, 12) != null && retries == 0) {
+                goals.put(agent, new Civilization.Goal("Collect food", List.of("Approach a visible meal", "Pick it up"),
+                        0, "Saving provisions", ""));
+                return new Provisions(tasks.claims(), false);
+            }
+            var trail = trails.computeIfAbsent(agent, a -> restore(a, player.blockPosition()));
+            // A woodcutting trip can end up on the same underground landing as an ore haul.
+            // Take the visible stairs first. Never authorize a quarry cut for this trip.
+            if (!trail.active() && !settlement.completed().isEmpty() && player.onGround() && Farm.ready(player)
+                    && (!Civilization.miner(agent) || inv.getFreeSlot() >= 0)) {
+                var home = settlement.completed().getFirst();
+                var at = new BlockPos(home.x() + home.width() / 2, home.y(), home.z() + home.depth() / 2);
+                int returnRange = Civilization.miner(agent) ? 96 : 128;
+                int rise = at.getY() - player.getBlockY();
+                double horizontalSquared = player.blockPosition().atY(at.getY()).distSqr(at);
+                boolean timber = !Civilization.miner(agent) && (logs >= 5 || boards >= 16);
+                if (LoadedReturn.Evidence.inStairRange(rise, horizontalSquared, returnRange)
+                        && CaveAscent.rockAbove(player) && (timber || retries < 2 || retries % 3 == 0)
+                        && (!Civilization.miner(agent) || !pick || retries > 0 || LoadedReturn.hasClimberBelow(player))) {
+                    goals.put(agent, new Civilization.Goal("Return to the surface",
+                            List.of("Climb the existing stairs", "Rejoin the settlement"), 0,
+                            "Looking for higher ground on the way home", ""));
+                    obstacles.remove(agent);
+                    return LoadedReturn.stairs(tasks, at);
+                }
+            }
+            if (!trail.active() && retries >= 2 && (retries == 2 || retries % 5 == 0)) {
+                var climb = LedgeExit.plan(player, tasks);
+                if (climb != null) {
+                    goals.put(agent, new Civilization.Goal("Get off the ledge",
+                            List.of("Climb using carried blocks", "Step onto the bank"), 0, "No usable route", ""));
+                    obstacles.remove(agent);
+                    return climb;
+                }
+                if (!CaveAscent.underBank(player) && Farm.ready(player)
+                        && player.getHealth() >= 12 && player.getFoodData().getFoodLevel() > 8) {
+                    var watch = tasks.claims().vision.patrol(player, player.blockPosition(), tasks.claims());
+                    if (watch != null) {
+                        goals.put(agent, new Civilization.Goal("Find another approach",
+                                List.of("Walk to open ground", "Check nearby supplies"), 0, watch.detail(), ""));
+                        obstacles.remove(agent);
+                        return watch;
+                    }
+                }
+            }
+            if (!trail.active() && retries > 0 && retries < 4) {
+                var exitBank = CaveAscent.bankExit(player, tasks,
+                        Civilization.heading(agent, agent.slot().hashCode() + retries), obstacles.get(agent));
+                if (exitBank != null) {
+                    goals.put(agent, exitBank.goal());
+                    obstacles.remove(agent);
+                    return exitBank.action();
+                }
+            }
+            if (Civilization.miner(agent) && !trail.active() && retries > 0) {
+                var escape = CaveAscent.strandedMiner(player, tasks,
+                        Civilization.heading(agent, turns.getOrDefault(agent, 0)), obstacles.get(agent));
+                if (escape != null) {
+                    goals.put(agent, escape.goal());
+                    obstacles.remove(agent);
+                    return escape.action();
+                }
+            }
+            if (!Civilization.miner(agent) && !trail.active() && retries < 3) {
+                var ascent = CaveAscent.plan(player, tasks, settlement, home(agent));
+                if (ascent != null) {
+                    goals.put(agent, ascent.goal());
+                    return ascent.action();
+                }
+            }
+            if (Civilization.miner(agent) && trail.newGems(inv.countItem(Items.DIAMOND))) {
+                var homeward = trail.retrace(tasks, player, true, false);
+                if (homeward != null) {
+                    goals.put(agent, homeward.goal());
+                    return homeward.action();
+                }
+            }
+            int bearing = turns.getOrDefault(agent, 0);
+            if (!Civilization.miner(agent) && trail.active()) {
+                var shift = village.outfit(agent, player, tasks, settlement, bearing, retries, trail, defense);
+                if (shift != null) {
+                    goals.put(agent, shift.goal());
+                    return shift.action();
+                }
+            }
+            if (!trail.active() && retries < 3) {
+                var provisions = game.choose(agent, player, tasks, settlement, defense);
+                if (provisions != null) {
+                    goals.put(agent, provisions.goal());
+                    obstacles.remove(agent);
+                    return provisions.action();
+                }
+            }
+            boolean loadedMiner = Civilization.miner(agent) && !settlement.completed().isEmpty()
+                    && (inv.getFreeSlot() < 0 || Prospect.packHeavy(player)
+                    || trail.restock() && Prospect.stone(player) >= 192);
+            if (!trail.active() && settlement.completed().isEmpty() && home(agent) == null
+                    && player.level().getServer().isUnderSpawnProtection(player.level(), player.blockPosition(), player)
+                    && player.onGround() && Farm.ready(player)) {
+                var yard = tasks.claims().meetingPoint();
+                int now = player.level().getServer().getTickCount();
+                if (yard != null && now >= rallied.getOrDefault(agent, 0) && yard.distSqr(player.blockPosition()) > 8 * 8) {
+                    rallied.put(agent, now + 100);
+                    goals.put(agent, new Civilization.Goal("Leave protected spawn",
+                            List.of("Walk toward the crew", "Set up tools outside spawn"), 0,
+                            "Meeting near " + yard.toShortString(), ""));
+                    return ForestReturn.homeward(tasks, player, yard, 6);
+                }
+            }
+            if ((!Civilization.miner(agent) || loadedMiner) && !trail.active()) {
+                var point = assembly.computeIfAbsent(agent, key -> player.blockPosition().immutable());
+                if (home(agent) != null && home(agent).dimension().equals(player.level().dimension().identifier().toString()))
+                    point = home(agent).position();
+                else if (!settlement.completed().isEmpty()) {
+                    var home = settlement.completed().getFirst();
+                    point = new BlockPos(home.x() + home.width() / 2, home.y(), home.z() + home.depth() / 2);
+                }
+                else if (player.level().getServer().isUnderSpawnProtection(player.level(), point, player)) {
+                    // The first assembly location may be the player's original spawn.
+                    // Don't haul wood back to a place where the table can't be installed.
+                    var yard = tasks.claims().meetingPoint();
+                    point = yard == null ? player.blockPosition() : yard;
+                }
+                int tick = player.level().getServer().getTickCount();
+                double distance = player.blockPosition().distSqr(point);
+                // A worker beginning a shift at a quarry should finish the local job before hauling.
+                // Only a trip away from its starting point (or a failed approach) calls for a short leash.
+                boolean travelled = assembly.get(agent).distSqr(player.blockPosition()) >= 12 * 12;
+                boolean loaded = logs >= 5 || boards >= 16 || Prospect.stone(player) >= 12;
+                // A miner directly under the settlement can still have many stairs left.
+                // Hand off to storage once the approach is on the settlement's level.
+                boolean belowHome = loadedMiner && LoadedReturn.Evidence.below(player.getBlockY(), point.getY());
+                int radius = loadedMiner || travelled && loaded || retries >= 2 ? 24 : 56;
+                if ((belowHome || distance > radius * radius) && distance <= 128 * 128 && tick >= rallied.getOrDefault(agent, 0)) {
+                    rallied.put(agent, tick + (loadedMiner ? 80 : 900));
+                    goals.put(agent, new Civilization.Goal("Regroup at the settlement",
+                            List.of("Walk back with supplies", "Check the next household job"), 0,
+                            "Meeting point " + point.toShortString(), ""));
+                    obstacles.remove(agent);
+                    return loadedMiner ? new LoadedReturn(tasks, point).fromTunnel(trail.tunnelSide())
+                            : ForestReturn.homeward(tasks, player, point, 8);
+                }
+            }
+            if (!trail.active() && !settlement.completed().isEmpty()) {
+                if (FieldTools.spare(player) >= 0) {
+                    var stow = tasks.furnishings.store(agent, player, tasks, settlement);
+                    if (stow != null) {
+                        goals.put(agent, stow.goal());
+                        return stow.action();
+                    }
+                }
+                // Bring usable materials inside before depositing them or landscaping
+                // the entrance. Leave a heavily loaded miner's handoff uninterrupted.
+                if (!loadedMiner) {
+                    var fitting = tasks.furnishings.plan(agent, player, tasks, settlement, defense);
+                    if (fitting != null) {
+                        goals.put(agent, fitting.goal());
+                        obstacles.remove(agent);
+                        return fitting.action();
+                    }
+                }
+                var deposit = tasks.furnishings.store(agent, player, tasks, settlement);
+                if (deposit != null) {
+                    goals.put(agent, deposit.goal());
+                    obstacles.remove(agent);
+                    return deposit.action();
+                }
+            }
+            if (Civilization.miner(agent) && !trail.active() && inv.getFreeSlot() < 0) {
+                goals.put(agent, new Civilization.Goal("Unload mining supplies",
+                        List.of("Return to shared storage", "Deposit spare stone"), 0,
+                        "All 36 slots are full", "No accessible shared chest"));
+                return null;
+            }
+            // Save a full planting batch before committing the gardener to field work.
+            boolean grower = agent.slot().equals("Persephone") || agent.slot().equals("Demeter") || agent.slot().equals("Apollo") || agent.slot().equals("Artemis");
+            boolean seedTrip = !agent.slot().equals("Artemis") || logs >= 12 && boards >= 16
+                    || RiversideGarden.seeds(player) >= GardenLayout.SEEDS || !village.gardenFor(agent).sown().isEmpty();
+            if (grower && seedTrip && (Cultivate.tool(player, true, 1) >= 0 || KitchenGarden.canBegin(player, boards, logs))
+                    && (retries == 0 || retries % 4 != 0)) {
+                var field = village.gardenFor(agent).plan(agent, player, tasks, bearing);
+                if (field.action() != null) {
+                    goals.put(agent, field.goal());
+                    obstacles.remove(agent);
+                    return field.action();
+                }
+            }
+            var kit = FieldKit.plan(agent, player, tasks, Civilization.heading(agent, bearing), trail, defense, retries);
+            if (kit != null) {
+                goals.put(agent, kit.goal());
+                obstacles.remove(agent);
+                return kit.action();
+            }
+            if (!Civilization.miner(agent)) {
+                // Toolmaking should help the crew found a home even when the first site is rejected.
+                if (!trail.active() && retries < 2 && !tasks.claims().inYard(player.blockPosition())
+                        && (pick || Prospect.stone(player) >= 3) && (boards >= 6 || inv.countItem(Items.STICK) >= 2)
+                        && (!FieldTools.redundant(player, "stone_pickaxe") || !FieldTools.redundant(player, "stone_axe"))) {
+                    var nextTool = village.outfit(agent, player, tasks, settlement, bearing, retries, trail, defense);
+                    if (nextTool != null) {
+                        goals.put(agent, nextTool.goal());
+                        return nextTool.action();
+                    }
+                }
+                if (defense && (!grower || agent.slot().equals("Artemis"))) {
+                    var tools = village.firstTools(agent, player, tasks, trail, bearing, retries, boards, pick);
+                    if (tools != null) {
+                        goals.put(agent, tools.goal());
+                        obstacles.remove(agent);
+                        return tools.action();
+                    }
+                }
+                var lighting = porch.plan(player, tasks, settlement, logs, boards);
+                if (lighting != null) {
+                    goals.put(agent, lighting.goal());
+                    obstacles.remove(agent);
+                    return lighting.action();
+                }
+                var link = courtyard.plan(agent, player, tasks, settlement);
+                if (link != null) {
+                    goals.put(agent, link.goal());
+                    obstacles.remove(agent);
+                    return link.action();
+                }
+            }
+            var decision = Civilization.plan(agent, player, tasks, retries, bearing, trail, false, landmarks);
+            if (decision.action() == null && !Civilization.miner(agent)) {
+                var contribution = commons.next(agent, player, tasks, settlement);
+                if (contribution != null) decision = contribution;
+                else {
+                    boolean independentShift = settlement.pending() == 0 && (defense || !settlement.completed().isEmpty());
+                    var shift = !independentShift || settlement.completed().isEmpty() ? null
+                            : village.next(agent, player, tasks, bearing, retries, defense);
+                    // Finish a partly stocked masonry or tool run before leaving the ledge for timber.
+                    boolean finishingStone = independentShift && retries == 0 && Prospect.stone(player) >= 3;
+                    if (shift == null && finishingStone)
+                        shift = village.outfit(agent, player, tasks, settlement, bearing, retries, trail, defense);
+                    if (shift == null) shift = village.restock(agent, player, tasks, logs, boards, retries, trail);
+                    if (shift == null && independentShift && !finishingStone)
+                        shift = village.outfit(agent, player, tasks, settlement, bearing, retries, trail, defense);
+                    if (shift == null && pick && !trail.active() && defense && retries > 0
+                            && player.getHealth() >= 12 && player.getFoodData().getFoodLevel() >= 10
+                            && !tasks.claims().inYard(player.blockPosition()) && player.getInventory().getFreeSlot() >= 0) {
+                        // A loaded worker can check a reported surface deposit while a timber patch recovers.
+                        shift = landmarks.station(player, tasks, LandmarkBook.Kind.IRON);
+                        if (shift == null && inv.countItem(Items.COAL) < 8)
+                            shift = landmarks.station(player, tasks, LandmarkBook.Kind.COAL);
+                    }
+                    if (shift != null) decision = shift;
+                }
+            }
+            if (decision.action() == null && !trail.active() && !settlement.completed().isEmpty()
+                    && player.getHealth() >= 12 && player.getFoodData().getFoodLevel() > 8
+                    && Farm.ready(player) && !CaveAscent.minePassage(player)) {
+                var home = settlement.completed().getFirst();
+                var center = new BlockPos(home.x() + home.width() / 2, home.y(), home.z() + home.depth() / 2);
+                var watch = tasks.claims().vision.patrol(player, center, tasks.claims());
+                if (watch != null) decision = new Civilization.Decision(new Civilization.Goal("Scout around home",
+                        List.of("Check a new viewpoint", "Share the visible resources"), 0, watch.detail(), ""), watch);
+            }
+            goals.put(agent, decision.goal());
+            obstacles.remove(agent);
+            return decision.action();
+        }
+        if (mode(agent).equals("civilization")) {
+            if (preference.equals("wood")) {
+                goals.put(agent, new Civilization.Goal("Gather timber", List.of("Collect eight logs"), logs >= 8 ? 1 : 0,
+                        logs + "/8 logs", ""));
+            } else if (preference.equals("tools") || preference.equals("stone")) {
+                int stone = inv.countItem(Items.COBBLESTONE);
+                boolean quarry = preference.equals("stone");
+                var steps = quarry ? List.of("Prepare lumber", "Make a pickaxe", "Mine eight cobblestone")
+                        : List.of("Prepare lumber", "Make a pickaxe");
+                int step = pick ? quarry && stone >= 8 ? 3 : 2 : boards + logs * 4 >= 3 ? 1 : 0;
+                goals.put(agent, new Civilization.Goal(quarry ? "Gather stone" : "Prepare tools", steps, step,
+                        logs + " logs · " + boards + " boards · " + stone + " cobblestone", ""));
+            }
+        }
         if (preference.equals("wood")) return logs < 8 ? tasks.forage(agent, player, 8 - logs, retries) : null;
         if (pick && inv.countItem(Items.COBBLESTONE) < 8 && (preference.equals("stone")
                 || preference.equals("balanced") && agent.slot().equals("Hades"))) {
             return tasks.quarry(8 - inv.countItem(Items.COBBLESTONE));
         }
         if (!pick && (preference.equals("tools") || preference.equals("stone"))) {
-            if (boards + logs * 4 < 9) return tasks.forage(agent, player, Math.ceilDiv(9 - boards - logs * 4, 4), retries);
-            if (boards < 9) return tasks.craft("planks", Math.ceilDiv(9 - boards, 4));
-            return new ToolWork(tasks);
+            boolean table = Workshop.visible(player, Blocks.CRAFTING_TABLE) != null;
+            boolean carry = inv.countItem(Items.CRAFTING_TABLE) > 0;
+            boolean sticks = inv.countItem(Items.STICK) >= 2;
+            int required = 3 + (table || carry ? 0 : 4) + (sticks ? 0 : 2);
+            if (boards + logs * 4 < required) return tasks.forage(agent, player, Math.ceilDiv(required - boards - logs * 4, 4), retries);
+            if (boards < required) return tasks.craft("planks", Math.ceilDiv(required - boards, 4));
+            if (!sticks) return tasks.craft("sticks", 1);
+            return Workshop.craft(tasks, player, Civilization.heading(agent, retries), "wooden_pickaxe", 1);
         }
         if (preference.equals("balanced")) {
             if (boards + logs * 4 < 12) return tasks.forage(agent, player, Math.ceilDiv(12 - boards - logs * 4, 4), retries);
@@ -154,21 +705,10 @@ final class Initiative implements AutoCloseable {
         return null;
     }
 
-    @Override public void close() { writer.finish(Map.copyOf(homes)); }
-
-    private static final class ToolWork extends JobSteps {
-        private final Tasks tasks;
-        private int step;
-        ToolWork(Tasks tasks) { this.tasks = tasks; }
-        @Override String name() { return "making a wooden pickaxe"; }
-        @Override Skill next(EntityPlayerMPFake player) {
-            return switch (step++) {
-                case 0 -> tasks.craft("crafting_table", 1);
-                case 1 -> tasks.craft("sticks", 1);
-                case 2 -> tasks.place("crafting_table", player.blockPosition().south(2));
-                case 3 -> tasks.craft("wooden_pickaxe", 1);
-                default -> null;
-            };
-        }
+    @Override public void close() {
+        landmarks.close();
+        trails.forEach(this::rememberTrip);
+        fieldWriter.finish(Map.copyOf(fieldNotes));
+        writer.finish(Map.copyOf(homes));
     }
 }

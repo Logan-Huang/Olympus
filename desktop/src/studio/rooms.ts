@@ -1,6 +1,49 @@
 import { Kit, log, stairs } from './blocks.ts';
 
-export function rooms(k:Kit) {
+export type Home = {width:number;depth:number;wood:string};
+
+/** The front porch is three blocks deep. Flood from behind the closed door,
+ * exactly as the floor installer does. Never send boards out into the yard. */
+export function inside(k:Kit, {width,depth}:Home) {
+  const seen=new Set<number>(), queue:[number,number][]=[[width>>1,4]];
+  while(queue.length) {
+    const [x,z]=queue.pop()!, key=x+64*z;
+    const at=k.get(x,2,z);
+    if(seen.has(key)||at&&at!=='torch') continue;
+    if(x<=0||x>=width-1||z<=3||z>=depth+2)return [];
+    seen.add(key);
+    queue.push([x-1,z],[x+1,z],[x,z-1],[x,z+1]);
+  }
+  return [...seen].map(key=>({x:key%64,z:key>>6}));
+}
+
+function fittedRoom(k:Kit, home:Home) {
+  const {width,depth,wood}=home;
+  const mid=width>>1, span=width===7?2:width===11?3:4, rear=depth+1;
+  for(const {x,z} of inside(k,home))if(!k.get(x,1,z))k.set(x,1,z,wood+'_planks','interior');
+  const fit=(dx:number,row:number,y:number,state:string)=>{
+    const x=mid+dx,z=rear-row;
+    if(!k.get(x,2+y,z)&&k.get(x,1,z)) k.set(x,2+y,z,state,'interior');
+  };
+  fit(-span,0,0,'furnace[facing=east]');
+  fit(-1,0,0,'chest[facing=east]');
+  fit(-span,1,0,'barrel[facing=east]');
+  if(width===7)fit(-span,2,0,'crafting_table');
+  else fit(1-span,0,0,'crafting_table');
+  fit(span-1,0,0,'white_bed[facing=east,part=foot]');
+  fit(span,0,0,'white_bed[facing=east,part=head]');
+  fit(span,1,0,'bookshelf');
+  const shelf=wood+'_slab[type=top]';
+  function mount(dx:number,row:number,y:number,state:string) {
+    if(/_(?:log|planks|stem|block)$/.test(k.get(mid+dx+Math.sign(dx),y+2,rear-row))) fit(dx,row,y,state);
+  }
+  mount(-span,0,2,'barrel[facing=east]');
+  for (const row of [0,1]) mount(span,row,2,shelf);
+  if(width===7){mount(-span,2,2,shelf);mount(-span,3,0,shelf);}
+}
+
+export function rooms(k:Kit,home?:Home) {
+  if(home) return fittedRoom(k,home);
   const {set,line}=k;
   // The axial passage stays clear from the entrance to the great hall.
   line(25,4,13,27,4,21,k.style.flag+'_carpet','interior');

@@ -1,0 +1,20 @@
+.house-size {display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;align-items:end;gap:8px}
+.house-size label {display:grid;gap:5px;min-width:0;font-size:12px}
+.house-size input[type=number] {width:100%;min-width:0}
+.house-size button {height:36px;width:36px;padding-inline:0}
+.house-dimensions [role=alert] {display:block;color:var(--red);margin-top:6px}
+.house-dimensions {min-width:0}
+.studio-survival .house-dimensions {border-top:1px solid var(--line);padding-top:12px}
+.studio-survival .site-span {display:grid;gap:6px;border-left:2px solid var(--green);padding:0 10px}
+.studio-survival .site-span .mono {font-size:11px}
+.studio-survival .site-span strong {color:var(--green)}
+.plan-rooms .bar.wide {height:4px;margin:7px 0 0}
+.plan-rooms .room-line {margin:14px 0 0}
+.plan-rooms .room-line .mono {font-size:11px}
+.plan-rooms .room-line .complete {color:var(--green)}
+.plan-rooms .room-line .owed {color:var(--amber)}
+.plan-rooms p {margin:12px 0 0}
+.plan-rooms details {margin-top:14px}
+.plan-rooms summary {font-size:12px;color:var(--amber);cursor:pointer}
+.strict-palette {padding:10px 12px;border:1px solid #4b453a;background:#2b261c;border-radius:7px;line-height:1.55}
+.strict-palette strong {color:var(--amber)}

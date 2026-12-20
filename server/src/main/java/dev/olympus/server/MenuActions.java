@@ -37,22 +37,30 @@ final class MenuActions {
     }
 
     static boolean moveOne(EntityPlayerMPFake player, Slot source, Slot target) {
+        return move(player, source, target, 1);
+    }
+
+    /** Right-click one unit or left-click exactly the amount an ordinary stack
+     * will fit. The cursor must be empty again before returning to the server. */
+    static boolean move(EntityPlayerMPFake player, Slot source, Slot target, int amount) {
         var menu = player.containerMenu;
         var item = source.getItem();
         var stack = read(item);
         int count = target.getItem().getCount();
         if (source == target || !menu.getCarried().isEmpty() || !source.hasItem() || !source.mayPickup(player)
                 || stack.id().startsWith("reserved:") || !target.mayPlace(item)
-                || count >= target.getMaxStackSize(item)
+                || amount < 1 || count >= target.getMaxStackSize(item)
+                || amount > 1 && amount != Math.min(stack.count(), target.getMaxStackSize(item) - count)
                 || (count != 0 && !ItemStack.isSameItemSameComponents(item, target.getItem()))) return false;
         click(player, source.index, 0, ContainerInput.PICKUP);
         if (menu != player.containerMenu || !stack.equals(read(menu.getCarried()))) return false;
-        click(player, target.index, 1, ContainerInput.PICKUP);
-        if (menu != player.containerMenu || !stack.minusOne().equals(read(menu.getCarried()))) return false;
+        var remainder = stack.count() == amount ? Stack.EMPTY : new Stack(stack.id(), stack.count() - amount);
+        click(player, target.index, amount == 1 ? 1 : 0, ContainerInput.PICKUP);
+        if (menu != player.containerMenu || !remainder.equals(read(menu.getCarried()))) return false;
         if (!menu.getCarried().isEmpty()) click(player, source.index, 0, ContainerInput.PICKUP);
         return menu == player.containerMenu && menu.getCarried().isEmpty()
-                && new Stack(stack.id(), count + 1).equals(read(target.getItem()))
-                && stack.minusOne().equals(read(source.getItem()));
+                && new Stack(stack.id(), count + amount).equals(read(target.getItem()))
+                && remainder.equals(read(source.getItem()));
     }
 
     /** Shift-click a known stack into inventory and verify both sides of the transfer. */

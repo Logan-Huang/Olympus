@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export type Purpose = 'design' | 'talk';
 export interface Note {
+  slot?: string;
   alias: string;
   nonce: string;
   purpose: Purpose;
@@ -20,6 +21,24 @@ const reply = z.object({
   timestamp: z.int().nonnegative(), source: z.enum(['ollama', 'chatgpt', 'api', 'server', 'deterministic', 'fallback']),
 });
 export type Reply = z.infer<typeof reply>;
+const savedNote = z.strictObject({
+  slot:z.string().regex(/^[a-zA-Z0-9_]{1,13}$/), alias:reply.shape.alias, nonce:z.uuid(), purpose:reply.shape.purpose,
+  sentAt:z.int().nonnegative(), text:Body, reply:reply.optional(), unconfirmed:z.boolean().optional(),
+}).refine(n=>!n.reply || (n.reply.nonce===n.nonce && n.reply.alias===n.alias && n.reply.purpose===n.purpose
+  && n.reply.timestamp>=n.sentAt));
+
+export function restoreThread(rows:unknown[], session:number|null|undefined, now:number):Note[] {
+  const found=new Map<string,Note>();
+  for (const raw of rows) {
+    const parsed=savedNote.safeParse(raw);
+    if (!parsed.success || parsed.data.sentAt>now+1000) continue;
+    const note:Note={...parsed.data, ...(parsed.data.reply ? {reply:parsed.data.reply} : {})};
+    if (pending(note) && (!session || note.sentAt<session || now-note.sentAt>50000)) note.unconfirmed=true;
+    found.set(note.nonce,note);
+  }
+  return [...found.values()].sort((a,b)=>a.sentAt-b.sentAt);
+}
+
 const page = z.object({
   version: z.literal(1), worldId: z.uuid(), timestamp: z.int().nonnegative(), replies: z.array(reply).max(40),
 });

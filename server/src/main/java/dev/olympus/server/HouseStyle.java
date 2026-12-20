@@ -14,8 +14,12 @@ final class HouseStyle {
     private HouseStyle() {}
 
     static boolean accepts(String style, int width, int depth, String wood, int turns) {
+        if (StudioHouses.accepts(style, width, depth))
+            return CraftPlan.woods().contains(wood) && turns >= -1 && turns <= 3;
         if ("lodge".equals(style)) return width == ForestLodge.WIDTH && depth == ForestLodge.DEPTH
                 && CraftPlan.woods().contains(wood) && turns >= -1 && turns <= 3;
+        if (width == BayHouse.WIDTH && depth == BayHouse.DEPTH) return STYLES.contains(style)
+                && !style.equals("watchtower") && CraftPlan.woods().contains(wood) && turns >= -1 && turns <= 3;
         return STYLES.contains(style) && (width == 5 || width == 7) && depth >= 5 && depth <= 7
                 && CraftPlan.woods().contains(wood) && turns >= -1 && turns <= 3
                 && (!style.equals("watchtower") || width == 7 && depth == 7);
@@ -23,7 +27,9 @@ final class HouseStyle {
 
     static List<Block> generate(String style, int width, int depth, String wood) {
         if (!accepts(style, width, depth, wood, 0)) throw new IllegalArgumentException("Unsupported house design");
+        if (StudioHouses.STYLES.contains(style)) return StudioHouses.generate(style, width, wood);
         if (style.equals("lodge")) return ForestLodge.generate(wood);
+        if (width == BayHouse.WIDTH) return BayHouse.generate(style, wood);
         String boards = wood + "_planks";
         String post = wood + switch (wood) {
             case "crimson", "warped" -> "_stem";
@@ -107,7 +113,7 @@ final class HouseStyle {
         return switch (style) {
             case "medieval" -> side;                                       // steep gable
             case "nordic" -> Math.min(side, end + 1);                       // clipped gable
-            case "rustic" -> Math.min(1, end);                              // low hipped cap
+            case "rustic" -> x == middle ? 2 : 1;                           // continuous ridge above the stair runs
             case "japanese" -> Math.min(side, Math.min(2, end));            // two nested roof tiers
             case "modern", "watchtower" -> 0;                               // flat fascia
             case "greek" -> end == 0 ? side : 1;                            // paired pediments

@@ -12,7 +12,11 @@ import java.util.UUID;
 
 /** Short-lived desktop replies. Separate from public activity, memory, world and backup data. */
 final class Inbox implements AutoCloseable {
-    record Message(UUID nonce, String purpose, String body) {}
+    record Message(UUID nonce, String purpose, String body) {
+        boolean studioDraft() {
+            return purpose.equals("design") && body.matches("Studio draft (Cottage|Gallery|Manor|Custom [0-9]{1,2}x[0-9]{1,2}) · .+");
+        }
+    }
     record Reply(UUID nonce, String alias, String purpose, String status, String text, String source,
                  long elapsedMs, long timestamp) {}
     record Frame(int version, UUID worldId, long timestamp, List<Reply> replies) {}

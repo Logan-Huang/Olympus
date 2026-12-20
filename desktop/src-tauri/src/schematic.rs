@@ -51,9 +51,19 @@ fn persist(directory: &Path, name: &str, bytes: &[u8]) -> Result<String> {
         .and_then(|_| gzip.finish())
         .and_then(|file| file.as_file().sync_all())
         .map_err(|_| "Cannot finish writing schematic")?;
-    for number in 1..=999 {
+    // Keep readable names for the common case. For a large collection use the
+    // unique local temporary name, without traversing the Downloads directory.
+    for number in 1..=33 {
         let suffix = if number == 1 {
             String::new()
+        } else if number == 33 {
+            let unique = temporary
+                .path()
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or("Cannot name schematic")?
+                .trim_start_matches('.');
+            format!("-{unique}")
         } else {
             format!("-{number}")
         };
@@ -64,7 +74,7 @@ fn persist(directory: &Path, name: &str, bytes: &[u8]) -> Result<String> {
             Err(_) => return Err("Cannot save schematic in Downloads"),
         }
     }
-    Err("Too many exports with that name")
+    Err("Could not reserve a unique export name. Try again.")
 }
 
 // Accept precisely Studio's NBT layout. No general-purpose file writer, paths, entities,
@@ -193,6 +203,15 @@ mod tests {
 
     // The uncompressed bytes emitted by schematic.ts for one oak plank named Briar.
     const SAMPLE: &str = "CgAACgAJU2NoZW1hdGljAwAHVmVyc2lvbgAAAAMDAAtEYXRhVmVyc2lvbgAAFBACAAVXaWR0aAABAgAGSGVpZ2h0AAECAAZMZW5ndGgAAQsABk9mZnNldAAAAAMAAAAAAAAAAAAAAAAKAAhNZXRhZGF0YQgABE5hbWUABUJyaWFyAAoABkJsb2NrcwoAB1BhbGV0dGUDAA1taW5lY3JhZnQ6YWlyAAAAAAMAFG1pbmVjcmFmdDpvYWtfcGxhbmtzAAAAAQAHAAREYXRhAAAAAQEJAA1CbG9ja0VudGl0aWVzCgAAAAAACQAIRW50aXRpZXMKAAAAAAAA";
+
+    #[test]
+    fn repeated_exports_can_continue_past_numbered_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut saved = HashSet::new();
+        for _ in 0..36 {
+            assert!(saved.insert(save_into(temp.path(), "Briar", SAMPLE).unwrap()));
+        }
+    }
 
     #[test]
     fn native_save_is_gzipped_and_never_replaces_an_existing_file() {

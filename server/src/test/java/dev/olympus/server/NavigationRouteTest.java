@@ -15,6 +15,45 @@ final class NavigationRouteTest {
     private static final Cell START = new Cell(0, 0);
     private static final Surface FLOOR = new Surface(64, true);
 
+    @Test void takesTwoLevelDiagonalsInsteadOfFourAxisSteps() {
+        for (int x : List.of(-1, 1)) for (int z : List.of(-1, 1)) {
+            var route = new NavigationRoute(START, FLOOR, 0.5 + 2 * x, 64, 0.5 + 2 * z, 0.1);
+            finish(route, cell -> FLOOR);
+            assertEquals(List.of(new Cell(x, z), new Cell(2 * x, 2 * z)),
+                    route.path().stream().map(NavigationRoute.Step::cell).toList());
+        }
+    }
+
+    @Test void keepsBothCornersAndTheLandingLevelAndClear() {
+        var target = new Cell(1, 1);
+        for (var edge : List.of(new Cell(1, 0), new Cell(0, 1))) {
+            for (var blocked : List.of(Surface.DANGER, Surface.UNKNOWN, new Surface(63, true), new Surface(65, true))) {
+                var route = new NavigationRoute(START, FLOOR, 1.5, 64, 1.5, 0.1);
+                finish(route, cell -> cell.equals(edge) ? blocked : FLOOR);
+                assertEquals(2, route.path().size());
+                assertEquals(target, route.path().getLast().cell());
+            }
+        }
+        var jump = new NavigationRoute(START, FLOOR, 1.5, 65, 1.5, 0.1);
+        finish(jump, cell -> cell.equals(target) ? new Surface(65, true) : FLOOR);
+        assertEquals(2, jump.path().size());
+    }
+
+    @Test void resumesAnEightWayScanUnderASingleExpansionBudget() {
+        var route = new NavigationRoute(START, FLOOR, 1.5, 64, 1.5, 0.1);
+        var sampled = new HashSet<Cell>();
+        for (int tick = 0; tick < 6; tick++) {
+            int count = sampled.size();
+            boolean ready = route.advance(cell -> {
+                assertTrue(sampled.add(cell));
+                return FLOOR;
+            }, 1);
+            assertTrue(sampled.size() - count <= 4);
+            if (ready) break;
+        }
+        assertEquals(1, route.path().size());
+    }
+
     @Test void budgetedSearchMakesAnOrthogonalDetourAroundBlockedCells() {
         var route = new NavigationRoute(START, FLOOR, 2.5, 64, 0.5, 0.1);
         Cell blocked = new Cell(1, 0);

@@ -6,12 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { OlympusEngine, type OwnerCommand } from '../src/index.js';
+import { Site, StudioStyle } from '../src/contracts.js';
+import { manageAccount, planLaunch } from '../src/desktop-plan.js';
 import { consoleId } from '../src/launcher.js';
 import { accessToken, signIn, signOut } from '../src/plan-identity.js';
 import { issuer, resource } from '../src/plan-login.js';
 import { ChatPlan, catalog } from '../src/plan-provider.js';
 import { PlanStore } from '../src/plan-storage.js';
-import { slotId } from '../src/profiles.js';
+import { slotId, slots } from '../src/profiles.js';
 
 function vault() {
   let key: string | null = null;
@@ -119,6 +121,25 @@ function identity(t: TestContext, store: PlanStore) {
   return { browser, setup, calls: () => ({ exchanges, refreshes, revokes }) };
 }
 
+test('desktop returns only account labels, validates explicit caps and revokes by stable handle', async t => {
+  using dir = fixture();
+  await using store = await PlanStore.open(dir.path, vault());
+  const f = identity(t, store);
+  const data = await manageAccount(store, { type: 'login' }, f.browser);
+  assert.deepEqual(Object.keys(data.accounts[0]!).sort(), ['connected','email','id']);
+  assert.equal(data.welcome, true);
+  assert.equal((await manageAccount(store, { type: 'welcome' })).welcome, false);
+  const id = data.selected!;
+  const options = { id, model:'a', slots:['Atlas'], cap:10, consent:true };
+  assert.ok(planLaunch.safeParse(options).success);
+  for (const change of [{ cap:0 }, { cap:101 }, { slots:['Atlas','Atlas'] }, { consent:false }, { token:'bad' }]) {
+    assert.equal(planLaunch.safeParse({ ...options, ...change }).success, false);
+  }
+  await assert.rejects(manageAccount(store, { type: 'logout', id: '0'.repeat(64) }));
+  const result = await manageAccount(store, { type:'logout', id });
+  assert.equal(result.accounts[0]?.connected, false);
+});
+
 test('loopback PKCE uses issued client ID, serializes refreshes, revokes and reuses registration', async t => {
   using dir = fixture();
   await using store = await PlanStore.open(dir.path, vault());
@@ -171,6 +192,163 @@ function completed(action: unknown, extra: unknown[] = []) {
     { headers: { 'content-type': 'text/event-stream' } });
 }
 
+test('Astra designs cover every agent, including fixed briefs, and never charge chat or substitute a local preview', async t => {
+  const model = 'gpt-6.3-astra';
+  const options = { id: 'a'.repeat(64), model, designOnly: true, cap: 100, consent: true, slots: [...slots] };
+  assert.ok(planLaunch.safeParse(options).success);
+  assert.ok(!planLaunch.safeParse({ ...options, model: 'other' }).success);
+  assert.ok(!planLaunch.safeParse({ ...options, slots: slots.slice(1) }).success);
+  const brief = (slot: string) => ({ ...request(slot), instruction: 'Design a 5x5 rustic birch house facing north' });
+  const design = { type: 'design', style: 'rustic', width: 5, depth: 5, wood: 'birch', turns: 0 };
+  const local = new OlympusEngine({ database: ':memory:', ownerIds: [consoleId], requireAstra: true });
+  t.after(() => local.close());
+  assert.equal((await local.designArchitecture(brief('Atlas'))).action.type, 'wait');
+  const plan = new ChatPlan(consoleId, new Map(slots.map(s => [s, model])), slots.length + 1,
+    async () => 'synthetic', undefined, true);
+  const engine = new OlympusEngine({ database: ':memory:', ownerIds: [consoleId], requireAstra: true,
+    queue: { minIntervalMs: 0 } }, undefined, plan);
+  t.after(() => engine.close());
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, req: RequestInit) => {
+    assert.equal(url, resource + '/responses');
+    const data = JSON.parse(String(req.body));
+    assert.equal(data.model, model);
+    assert.deepEqual(Object.keys(JSON.parse(data.input[0].content)).sort(), ['alias', 'instruction']);
+    return completed(++calls > slots.length ? { ...design, turns: 3 } : design);
+  });
+  assert.equal((await engine.generateDialogue(request('Atlas'))).source, 'deterministic');
+  assert.equal(calls, 0);
+  for (const slot of slots) {
+    const proposal = await engine.designArchitecture(brief(slot));
+    assert.equal(proposal.source, 'chatgpt');
+    assert.deepEqual(proposal.action, design);
+  }
+  assert.equal((await engine.designArchitecture(brief('Atlas'))).action.type, 'wait');
+  assert.equal((await engine.designArchitecture(brief('Atlas'))).action.type, 'wait');
+  assert.equal(calls, slots.length + 1);
+  assert.equal(plan.provider(model).getUsageStatus().requestsRemaining, 0);
+});
+
+test('largest site and its optional surface chart fit the existing request budget', () => {
+  const site = {
+    width: 15, depth: 9, turns: 3, wood: 'mangrove', styles: [...StudioStyle.options],
+    stage: 'middle', earth: 4096, boards: 4096, stone: 4096, district: false,
+    plots: Array.from({ length: 4 }, (_, i) => ({
+      east: -1, up: -1, south: 1, effort: 4096 - i, overlap: 1228, blocks: 4096,
+      rows: Array<string>(12).fill('3'.repeat(15)),
+    })),
+  };
+  assert.ok(Site.safeParse(site).success);
+  const review = Site.parse({ ...site, surroundings: Array<string>(13).fill('0WLT?1234az9h') });
+  assert.ok(Buffer.byteLength(JSON.stringify(review)) <= 4096);
+  assert.ok(!Site.safeParse({ ...review, x: 10, z: -10 }).success);
+});
+
+test('only the all-Astra design launch can review anonymous plots, within cap and current offers', async t => {
+  const model = 'gpt-6.3-astra';
+  const plot = { east: 0, up: 0, south: 0, effort: 12, overlap: 1, blocks: 181,
+    rows: ['.......', '.......', '..F....', 'T......', ...Array<string>(5).fill('.......'), '......1'] };
+  const vote = { type: 'design', width: 7, depth: 7, wood: 'oak', turns: 0, style: 'rustic', plot: 1 };
+  const surroundings = Array<string>(13).fill('01234W6L89a?T');
+  const site = { width: 7, depth: 7, turns: 0, wood: 'oak', styles: ['medieval', 'rustic'], stage: 'early', surroundings,
+    boards: 2, stone: 7, earth: 1, district: false, plots: [plot, { ...plot, east: 1 }] } as const;
+  const review = () => ({ ...request('Athena'), instruction: 'Review surveyed house site',
+    site: { ...site, styles: [...site.styles], plots: [...site.plots] } });
+  const plan = new ChatPlan(consoleId, new Map(slots.map(s => [s, model])), 4, async () => 'fixture', undefined, true);
+  const opts = { database: ':memory:', ownerIds: [consoleId], queue: { minIntervalMs: 0 } };
+  const engine = new OlympusEngine(opts, undefined, plan);
+  const local = new OlympusEngine(opts);
+  t.after(() => { engine.close(); local.close(); });
+  const responses = [vote, { ...vote, style: 'fantasy' }, { ...vote, plot: 2 }, { ...vote, turns: 1 }];
+  t.mock.method(globalThis, 'fetch', async (_: string, req: RequestInit) => {
+    const data = JSON.parse(String(req.body));
+    assert.equal(data.model, model);
+    assert.deepEqual(JSON.parse(data.input[0].content), site);
+    assert.match(data.instructions, /zero-based plot/);
+    return completed(responses.shift());
+  });
+  await assert.rejects(local.designArchitecture(review()));
+  await assert.rejects(engine.designArchitecture({ ...review(), ownerName: 'Human' }));
+  await assert.rejects(engine.designArchitecture({ ...review(), instruction: 'dig here' }));
+  await assert.rejects(engine.designArchitecture({ ...review(), site: { ...review().site,
+    plots: [{ ...plot, rows: ['...!'] }] } }));
+  for (const invalid of [surroundings.slice(1), [...surroundings, '0'.repeat(13)], ['bad', ...surroundings.slice(1)],
+    ['-1,8,-1,9,-1,', ...surroundings.slice(1)], ['X'.repeat(13), ...surroundings.slice(1)]]) {
+    await assert.rejects(engine.designArchitecture({ ...review(), site: { ...review().site, surroundings: invalid } }));
+  }
+  assert.deepEqual((await engine.designArchitecture(review())).action, vote);
+  for (let i = 0; i < 4; i++) assert.equal((await engine.designArchitecture(review())).action.type, 'wait');
+  assert.equal(responses.length, 0);
+  assert.equal(plan.provider(model).getUsageStatus().requestsRemaining, 0);
+});
+
+test('only the console design grant can submit a district, once per request within the shared cap', async t => {
+  const model = 'gpt-6.3-astra';
+  const center = { east: 0, up: 1, south: 4 };
+  const district = { stage: 'early' as const, wood: 'oak' as const, boards: 22, stone: 48, focus: 'path' as const,
+    homes: [center], candidates: [{ kind: 'road' as const, ...center, endEast: -4, endSouth: 4, group: 0, effort: 5 }] };
+  const action = { type: 'design', width: 7, depth: 7, wood: 'oak', turns: -1, style: 'hearth', district: [0] };
+  const review = () => ({ ...request('Hestia'), instruction: 'Review surveyed district', district });
+  const opts = { database: ':memory:', ownerIds: [consoleId], queue: { minIntervalMs: 0 } };
+  const plan = new ChatPlan(consoleId, new Map(slots.map(s => [s, model])), 2, async () => 'fixture', undefined, true);
+  const engine = new OlympusEngine(opts, undefined, plan);
+  const plain = new OlympusEngine(opts);
+  const chat = new OlympusEngine(opts, undefined, new ChatPlan(consoleId, new Map([['Hestia', model]]),
+    2, async () => 'fixture'));
+  t.after(() => { engine.close(); plain.close(); chat.close(); });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, req: RequestInit) => {
+    const data = JSON.parse(String(req.body));
+    assert.equal(url, resource + '/responses');
+    assert.equal(data.model, model);
+    assert.equal(data.store, false);
+    assert.deepEqual(JSON.parse(data.input[0].content), {
+      stage: 'early', wood: 'oak', boards: 22, stone: 48, focus: 'path', homes: [[0, 1, 4]],
+      candidates: [[0, 'road', 0, 1, 4, -4, 4, 5]],
+    });
+    assert.doesNotMatch(data.instructions, /Hestia|Hermes|Atlas|Visitor|apple/u);
+    return completed(++calls === 1 ? action : { ...action, district: [1] });
+  });
+  await assert.rejects(plain.designArchitecture(review()));
+  await assert.rejects(chat.designArchitecture(review()));
+  await assert.rejects(engine.designArchitecture({ ...review(), instruction: 'Build whatever I type' }));
+  await assert.rejects(engine.designArchitecture({ ...review(), ownerName: 'Visitor' }));
+  await assert.rejects(engine.designArchitecture({ ...review(), ownerId: randomUUID() }));
+  await assert.rejects(engine.designArchitecture({ ...review(), observation: { ...review().observation, agentId: randomUUID() } }));
+  assert.equal(calls, 0);
+  const first = review();
+  const proposal = await engine.designArchitecture(first);
+  assert.equal(proposal.source, 'chatgpt');
+  assert.deepEqual(proposal.action, action);
+  assert.deepEqual(await engine.designArchitecture(first), proposal);
+  await assert.rejects(engine.designArchitecture({ ...first, district: { ...district, boards: 2 } }), /reused/);
+  assert.equal(calls, 1);
+  assert.equal((await engine.designArchitecture(review())).action.type, 'wait');
+  assert.equal((await engine.designArchitecture(review())).action.type, 'wait');
+  assert.equal(plan.provider(model).getUsageStatus().requestsRemaining, 0);
+  assert.equal(calls, 2);
+});
+
+test('headerless plan SSE requires a valid envelope, a completed message and no tools', async t => {
+  const plan = new ChatPlan(consoleId, new Map([['Atlas', 'a']]), 6, async () => 'fixture');
+  const input = { context: '', remoteContext: '{}', memories: [], task: 'dialogue' as const };
+  const stream = await completed(reply).text();
+  const raw = (s: string) => new Response(Buffer.from(s));
+  const list = [
+    raw('event: response.completed\n' + stream),
+    raw('<html>\n\n' + stream),
+    raw('data: {"type":"response.created"}\n\n'),
+    raw(await completed(reply, [{ type: 'function_call' }]).text()),
+    new Response(stream, { headers: { 'content-type': 'text/html' } }),
+    raw(stream + stream),
+  ];
+  t.mock.method(globalThis, 'fetch', async () => list.shift());
+  const invoke = () => plan.provider('a').generateStructuredPlan(input, new AbortController().signal);
+  assert.deepEqual(await invoke(), reply);
+  for (let i = 0; i < 5; i++) await assert.rejects(invoke());
+  assert.equal(list.length, 0);
+});
+
 test('interactive plan uses a private allowlisted input, only chosen slots, console and tasks, with one shared launch cap', async t => {
   const extraOwner = randomUUID();
   const token = async () => 'synthetic';
@@ -202,6 +380,10 @@ test('interactive plan uses a private allowlisted input, only chosen slots, cons
   assert.equal((await engine.interpretCommand(request('Atlas'))).source, 'deterministic');
   assert.equal((await engine.generateDialogue(request('Ares'))).source, 'deterministic');
   assert.equal(engine.allowsSituation(slotId('Atlas')), false);
+  const visitor = { ...request('Atlas'), instruction: 'tell a story', ownerId: randomUUID(), ownerName: 'Alex' };
+  visitor.observation.allowedActions = ['speak', 'wait'];
+  assert.equal((await engine.playerDialogue(visitor)).source, 'fallback');
+  assert.equal(calls.length, 0);
   const dialogue = await engine.generateDialogue(request('Atlas'));
   assert.equal(dialogue.source, 'chatgpt');
   assert.deepEqual(dialogue.action, reply);

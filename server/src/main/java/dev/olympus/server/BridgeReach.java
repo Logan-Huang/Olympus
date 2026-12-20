@@ -5,7 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 
-/** One horizontal plank, using the same slow crouch to expose the previous block face as a player. */
+/** One horizontal block, using the same slow crouch to expose the previous block face as a player. */
 final class BridgeReach implements Skill {
     private final Direction along;
     private final BlockPos target;

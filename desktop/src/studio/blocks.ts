@@ -21,7 +21,22 @@ export const leaves = (wood:string) => wood+'_leaves[persistent=true]';
 export const id = (state:string) => state.split('[')[0]!;
 const boundary = (x:number,y:number,z:number)=> x>=0&&x<53&&z>=0&&z<43&&y>=0&&y<56;
 const chain = (s:string)=> /(?:_fence|_pane|_wall|iron_bars)$/.test(s);
-const isSolid = (s:string)=> !!s && !/(?:lantern|chain|torch|ladder|lightning_rod|campfire|_door|_trapdoor|_leaves|flower|daisy|tulip|lilac|tall_grass|fern|poppy|rose_bush|peony|water|vine|carpet|rail|_sapling|azalea|potted_.*)$/.test(s);
+const isSolid = (s:string)=> !!s && !/(?:lantern|chain|torch|ladder|lightning_rod|campfire|_door|_trapdoor|_leaves|flower|daisy|tulip|lilac|tall_grass|fern|poppy|rose_bush|peony|water|vine|carpet|rail|_sapling|azalea|potted_.*|_bed|chest)$/.test(s);
+
+/** Rails and panes attach to the full side of a stair, never to a half slab.
+ * Keep the preview and the exported block state on the same rules. */
+export function connects(name:string, dir:Dir, state:string) {
+  const other=id(state);
+  if (other.endsWith('_stairs')) return state.includes('facing='+flip[dir]) && !state.includes('shape=outer');
+  if (other.endsWith('_slab')) return state.includes('type=double');
+  if (other.endsWith('_fence_gate')) return !/(_pane|iron_bars)$/.test(name)
+    && (dir==='east'||dir==='west')===/facing=(north|south)/.test(state);
+  if (!chain(other)) return isSolid(other);
+  if (name.endsWith('_wall')) return other.endsWith('_wall');
+  if (name.endsWith('_fence')) return other.endsWith('_fence')
+    && (name==='nether_brick_fence')===(other==='nether_brick_fence');
+  return other.endsWith('_pane') || other==='iron_bars';
+}
 
 export class Kit {
   readonly brief: StudioBrief;
@@ -77,10 +92,10 @@ export class Kit {
       if(state==='lantern[hanging=true]' && !this.get(x,y+1,z)) this.cells.delete(key);
       if(state==='vine[south=true]' && !/(?:bricks|stone|_planks|_log|_leaves|andesite|_copper|_terracotta|_tiles|_block)(?:$|\[)/.test(this.get(x,y,z+1))) this.cells.delete(key);
     }
-    // All ground cells form one component. Trim isolated twigs at noisy canopy edges.
-    const queue=[0];
+    // Pier foundations can leave the origin empty. Trim isolated twigs at noisy canopy edges.
+    const queue=[this.cells.has(0) ? 0 : this.cells.keys().next().value ?? 0];
     const visited=new Uint8Array(56*4096);
-    visited[0]=1;
+    visited[queue[0]!]=1;
     for(let i=0;i<queue.length;i++){
       const cell=queue[i]!;
       for(const delta of [1,-1,64,-64,4096,-4096]) {
@@ -96,7 +111,7 @@ export class Kit {
     }
   }
 
-  finish():StudioPlan {
+  finish(width=53,depth=43,name:string=this.style.name):StudioPlan {
     this.settle();
     const blocks:StudioBlock[]=[];
     let height=0;
@@ -108,8 +123,7 @@ export class Kit {
         const wall=name.endsWith('_wall');
         const links=bearings.map(dir=>{
           const [dx,dz]=steps[dir];
-          const other=id(this.get(x+dx,y,z+dz));
-          const linked=isSolid(other) && (!chain(other)||other===name||other.endsWith('_fence')&&name.endsWith('_fence'));
+          const linked=connects(name,dir,this.get(x+dx,y,z+dz));
           return dir+'='+(wall?(linked?'low':'none'):String(linked));
         });
         state=name+'['+links.join(',')+']';
@@ -118,8 +132,8 @@ export class Kit {
       if(left) state=state.replace(/east|west/g,d=>d==='east'?'west':'east')
         .replace(/hinge=(right|left)/g,(_,h:string)=>'hinge='+(h==='right'?'left':'right'));
       height=Math.max(height,y+1);
-      blocks.push({x:left?52-x:x,y,z,role,state});
+      blocks.push({x:left?width-1-x:x,y,z,role,state});
     }
-    return {width:53,depth:43,height,name:this.style.name,blocks};
+    return {width,depth,height,name,blocks};
   }
 }

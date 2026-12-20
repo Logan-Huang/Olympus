@@ -26,6 +26,20 @@ const memory: MemoryInput = {
   importance: 0.7, confidence: 1,
 };
 
+test('signed player chat has no command or owner rights and returns local replies', async t => {
+  const engine = new OlympusEngine(options);
+  t.after(() => engine.close());
+  const guest = { ...command('hello'), ownerId: randomUUID(), observation: {
+    ...observation, allowedActions: ['speak', 'wait'] as Observation['allowedActions'] } };
+  const greeting = await engine.playerDialogue(guest);
+  assert.equal(greeting.action.type, 'speak');
+  assert.equal(greeting.source, 'deterministic');
+  await assert.rejects(engine.interpretCommand(guest));
+  await assert.rejects(engine.generateDialogue(guest));
+  await assert.rejects(engine.playerDialogue({ ...guest, observation }));
+  assert.equal((await engine.playerDialogue({ ...guest, requestId: randomUUID(), instruction: 'follow me' })).action.type, 'speak');
+});
+
 test('owner instruction matches one complete, currently available action', async t => {
   const engine = new OlympusEngine(options);
   t.after(() => engine.close());

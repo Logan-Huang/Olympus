@@ -75,6 +75,20 @@ final class CraftPlanTest {
         assertTrue(CraftPlan.prepare("planks", 1, 2, List.of(new Stack(id, 1))).isEmpty());
     }
 
+    @ParameterizedTest
+    @CsvSource({"boots,4,0", "helmet,5,0", "leggings,7,0", "chestplate,8,0", "pickaxe,3,2", "sword,2,1"})
+    void diamondKitDebitsRawGemsAndLeavesTheControllerCatalogueAlone(String piece, int gems, int sticks) {
+        String recipe = "diamond_" + piece;
+        assertTrue(CraftPlan.kitRecipe(recipe));
+        assertFalse(CraftPlan.recipes().contains(recipe));
+        var stock = List.of(new Stack("diamond", gems), new Stack("stick", sticks));
+        var plan = CraftPlan.prepare(recipe, 1, 3, stock).orElseThrow().getFirst();
+        assertEquals(recipe, plan.output());
+        assertEquals(gems + sticks, plan.transfers().size());
+        assertTrue(CraftPlan.prepare(recipe, 1, 3,
+                List.of(new Stack("diamond", gems - 1), new Stack("stick", sticks))).isEmpty());
+    }
+
     @Test void onlyAllowlistedAndBoundedRequests() {
         var stock = List.of(new Stack("oak_log", 64));
         assertTrue(CraftPlan.prepare("planks", 64, 2, stock).isPresent());

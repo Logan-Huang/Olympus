@@ -5,7 +5,7 @@ Prioritize playable changes with repeatable checks. Each row builds on earlier f
 | Milestone | Dependency and exit test |
 | --- | --- |
 | M0 · Foundation | Reproduce a pinned build and offline unit suite, document operations, keep private data out of Git. |
-| M1 · Player lifecycle | Run ten survival profiles with distinct saves. Test permission denial, stop, death, reconnect and shutdown. Confirm TAB, nametags, skins, held items, armor and movement from an unmodified client. |
+| M1 · Player lifecycle | Run fifteen survival profiles with distinct saves. Test permission denial, stop, death, reconnect and shutdown. Confirm TAB, nametags, skins, held items, armor and movement from an unmodified client. |
 | M2 · Physical actions | Follow and stop on real terrain. Navigate around obstacles with bounded work. Target, break, collect and place through validated player actions. Exercise lost targets, changed terrain and protection. |
 | M3 · Survival chains | Gather wood and stone from empty inventories, craft and replace tools, smelt, feed, defend and recover after death. Test failure and resource loss. |
 | M4 · Inference | After an action contract exists, support structured plans, local Ollama, cancellation and fallback. Prove that prompt injection cannot reach privileged actions. Gate every external provider independently. |

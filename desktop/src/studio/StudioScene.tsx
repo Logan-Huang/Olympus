@@ -9,15 +9,18 @@ type Pointer={id:number; x:number; y:number; pan:boolean; start:Camera};
 type Control={draw:()=>void; rotate:(on:boolean)=>void};
 const help='Drag to rotate · Shift-drag to pan · Scroll to zoom · Double-click to reset';
 
-export function StudioScene({plan}:{plan:StudioPlan}) {
+export function StudioScene({plan,front,cutaway=false,custom=false}:{plan:StudioPlan;front?:number;cutaway?:boolean;custom?:boolean}) {
   const canvas=useRef<HTMLCanvasElement>(null),shell=useRef<HTMLDialogElement>(null);
-  const camera=useRef(home()),pointer=useRef<Pointer|null>(null),controls=useRef<Control|null>(null);
+  const bearing=front??(Math.max(plan.width,plan.depth)<32?0:null);
+  const initial=()=>bearing==null ? home() : {...home(), yaw:bearing+(cutaway?.22:.45), pitch:cutaway?1.17:.29};
+  const camera=useRef(initial()),pointer=useRef<Pointer|null>(null),controls=useRef<Control|null>(null);
+  const lastView=useRef({bearing,cutaway});
   const [large,maximize]=useState(false), [orbit,spin]=useState(false);
   const [failure,fail]=useState(''), [loading,load]=useState(true);
   const [version,retry]=useState(0);
   const move=(next:Camera)=>{camera.current=next;controls.current?.draw();};
   const rotate=(on:boolean)=>{spin(on);controls.current?.rotate(on);};
-  const reset=()=>{rotate(false);move(home());};
+  const reset=()=>{rotate(false);move(initial());};
   const zoom=(amount:number)=>{
     const old=camera.current;
     move({...old,zoom:clamp(old.zoom*Math.exp(amount),.57,3.6)});
@@ -30,6 +33,10 @@ export function StudioScene({plan}:{plan:StudioPlan}) {
     maximize(full);
   };
   useEffect(()=>{
+    if(lastView.current.bearing!==bearing || lastView.current.cutaway!==cutaway) {
+      camera.current=initial();
+      lastView.current={bearing,cutaway};
+    }
     const el=canvas.current!;
     let drawing:ReturnType<typeof scene>|undefined,frame=0,last=0,running=false,visible=true,blocked=false;
     const schedule=()=>{if(!frame&&visible&&!document.hidden&&!blocked)frame=requestAnimationFrame(draw);};
@@ -37,7 +44,12 @@ export function StudioScene({plan}:{plan:StudioPlan}) {
       frame=0;
       if(!visible||document.hidden||blocked)return;
       if(!drawing){
-        try {drawing=scene(el,plan);}
+        try {
+          // The studio landscape clips geometry below Y 1.9. Custom layouts
+          // start at the paid floor, unlike preset scenes with two terrain layers.
+          const view=custom?{...plan,height:plan.height+2,blocks:plan.blocks.map(b=>({...b,y:b.y+2}))}:plan;
+          drawing=scene(el,view,front);
+        }
         catch(error){
           blocked=true;
           fail(error instanceof Error && error.message.startsWith('WebGL 2') ? error.message :
@@ -79,7 +91,7 @@ export function StudioScene({plan}:{plan:StudioPlan}) {
       el.removeEventListener('webglcontextrestored',restored);
       controls.current=null;cancelAnimationFrame(frame);drawing?.dispose();
     };
-  },[plan,version]);
+  },[plan,version,front,bearing,cutaway,custom]);
   return <dialog className="villa-view" ref={shell} open role={large?'dialog':'region'} aria-label={plan.name+' in 3D'}
     onCancel={e=>{e.preventDefault();expand(false);}}
     onKeyDown={e=>{
@@ -106,13 +118,14 @@ export function StudioScene({plan}:{plan:StudioPlan}) {
         const drag=pointer.current;
         if(!drag||drag.id!==e.pointerId)return;
         const dx=e.clientX-drag.x,dy=e.clientY-drag.y, start=drag.start;
-        const ratio=55/Math.min(e.currentTarget.clientWidth,e.currentTarget.clientHeight)/start.zoom;
+        const scale=Math.max(plan.width,plan.height,plan.depth);
+        const ratio=scale/Math.min(e.currentTarget.clientWidth,e.currentTarget.clientHeight)/start.zoom;
         if(drag.pan)move({...start,panX:clamp(start.panX-dx*ratio,-28,28),panY:clamp(start.panY+dy*ratio,-15,21)});
         else move({...start,yaw:start.yaw-dx*.006,pitch:clamp(start.pitch+dy*.004,-.174,1.54)});
       }}
       onLostPointerCapture={e=>{if(pointer.current?.id===e.pointerId)pointer.current=null;}}
     />
-    {failure||loading?<div className="villa-loading" role="status">{failure||'Preparing the model…'}</div>:null}
+    {failure||loading?<div className="villa-loading" role="status">{failure||<div>Preparing the model…<progress aria-label="Rendering preview"/></div>}</div>:null}
     <div className="villa-controls" role="group" aria-label="View controls">
       {!failure && <>
         <button onClick={()=>rotate(!orbit)} title={orbit?'Pause':help} aria-pressed={orbit}>

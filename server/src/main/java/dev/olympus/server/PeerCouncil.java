@@ -32,9 +32,12 @@ final class PeerCouncil {
     private final Initiative initiative;
     private final Tasks tasks;
     private final ControllerLink controller;
+    private final ChatStyle style;
     private int cursor;
 
-    PeerCouncil(MinecraftServer server, LiveSnapshot live, Initiative initiative, Tasks tasks, ControllerLink controller) {
+    PeerCouncil(MinecraftServer server, LiveSnapshot live, Initiative initiative, Tasks tasks, ControllerLink controller,
+                ChatStyle style) {
+        this.style = style;
         this.server = server;
         this.live = live;
         this.initiative = initiative;
@@ -114,8 +117,11 @@ final class PeerCouncil {
                 && first.level().canSeeSky(first.blockPosition());
         var dialogue = policy.discuss(a, need, b, stock, tick, built, dusk, !(civic(a) && civic(b)));
         if (dialogue == null) return;
-        say(a, first, b, dialogue.question());
-        say(b, second, a, dialogue.reply());
+        // Open-ended evening and shelter chats are phrased in each speaker's voice. Supply talk keeps its facts.
+        boolean free = dialogue.topic() == PeerPolicy.Topic.NIGHT || dialogue.topic() == PeerPolicy.Topic.SHELTER;
+        boolean night = dialogue.topic() == PeerPolicy.Topic.NIGHT;
+        say(a, first, b, free ? style.line(a, night ? ChatStyle.Topic.NIGHT_ASK : ChatStyle.Topic.SHELTER_ASK) : dialogue.question());
+        say(b, second, a, free ? style.line(b, night ? ChatStyle.Topic.NIGHT_REPLY : ChatStyle.Topic.SHELTER_REPLY) : dialogue.reply());
         policy.complete(a, b, dialogue.topic(), tick);
     }
 
@@ -167,7 +173,7 @@ final class PeerCouncil {
         live.event(agent, text, "peer");
         Olympus.LOG.info("event=peer agent={} text={}", agent.alias(), text);
         for (var human : server.getPlayerList().getPlayers()) {
-            if (Olympus.authorized(human) && human.level() == speaker.level() && speaker.distanceToSqr(human) <= 24 * 24
+            if ((Olympus.authorized(human) || Olympus.canChat(human)) && human.level() == speaker.level() && speaker.distanceToSqr(human) <= 24 * 24
                     && human.hasLineOfSight(speaker)) {
                 human.sendSystemMessage(Component.literal("[" + agent.profileName() + "] " + text));
             }

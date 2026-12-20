@@ -10,8 +10,13 @@ import java.util.Optional;
 import java.util.Properties;
 
 record Roster(List<Agent> members) {
-    private static final List<String> SLOTS = List.of("Atlas", "Athena", "Apollo", "Hephaestus",
-            "Hades", "Demeter", "Artemis", "Ares", "Hermes", "Poseidon");
+    static final List<String> SLOTS = List.of("Atlas", "Athena", "Apollo", "Hephaestus",
+            "Hades", "Demeter", "Artemis", "Ares", "Hermes", "Poseidon",
+            "Iris", "Daedalus", "Persephone", "Orion", "Hestia");
+
+    static boolean known(java.util.UUID id) {
+        return SLOTS.stream().anyMatch(slot -> new Agent(slot, slot).id().equals(id));
+    }
 
     static Roster read(Path file) throws IOException {
         var names = new Properties();
@@ -36,5 +41,18 @@ record Roster(List<Agent> members) {
 
     Optional<Agent> find(String alias) {
         return members.stream().filter(agent -> agent.alias().equalsIgnoreCase(alias)).findFirst();
+    }
+
+    /** A single unambiguous letter correction is only a hint. It never selects a worker. */
+    String unknown(String alias) {
+        var close = members.stream().map(Agent::alias).filter(name -> {
+            if (name.length() != alias.length()) return false;
+            int changes = 0;
+            for (int i = 0; i < name.length(); ++i)
+                if (Character.toLowerCase(name.charAt(i)) != Character.toLowerCase(alias.charAt(i))) changes++;
+            return changes == 1;
+        }).toList();
+        return close.size() == 1 ? "Did you mean @" + close.getFirst() + "? Try that name."
+                : "Unknown crew member. Check the name in Olympus.";
     }
 }

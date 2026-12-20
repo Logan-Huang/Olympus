@@ -1,0 +1,6 @@
+// Keep an offline protocol smoke run independent from the deployed server build.
+beforeProject { project ->
+    if (project.path == ':server') {
+        project.layout.buildDirectory.set(project.rootProject.file('.work/district-server'))
+    }
+}

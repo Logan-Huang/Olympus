@@ -29,7 +29,11 @@ final class LiveTerrain {
     private final int[] cursors;
     private int next;
 
-    LiveTerrain(int rosterSize) {
+    private final StudioPalette palette;
+
+    LiveTerrain(int rosterSize) { this(rosterSize, new StudioPalette()); }
+    LiveTerrain(int rosterSize, StudioPalette palette) {
+        this.palette = palette;
         cursors = new int[rosterSize];
     }
 
@@ -79,6 +83,7 @@ final class LiveTerrain {
         if (state.isAir()) return;
         var id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
         var block = id.getNamespace().equals("minecraft") ? id.getPath() : id.toString();
+        if (state.getBlock().asItem() instanceof net.minecraft.world.item.BlockItem) palette.observe(block);
         long column = ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL);
         columns.putLast(column, new Cell(pos.getX(), pos.getY(), pos.getZ(), block));
         if (columns.size() > CAPACITY) columns.pollFirstEntry();

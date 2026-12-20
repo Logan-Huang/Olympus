@@ -10,8 +10,17 @@ interface Skill {
 
     String detail();
 
+    /** Zero-based stage in an explicit player request. */
+    default int step() { return 0; }
+
     /** Opt in only where there is a safe checkpoint and no pending interaction to replay. */
     default boolean yieldForRetreat(EntityPlayerMPFake player) { return false; }
+
+    /** After a retreat, some jobs can choose a fresh destination from the player's safe landing. */
+    default boolean canResumeAway() { return false; }
+
+    /** True while the job only waits in place, so the player may look around without moving. */
+    default boolean loitering() { return false; }
 
     default String skillName() {
         String name = getClass().getSimpleName();

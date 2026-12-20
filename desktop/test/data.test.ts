@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendSample, bytes, fresh, humanize, LaunchSchema, lifecycle, LocalModels, MaintenanceSchema, matchModel,
+import { suggestedCrew, activityLabel, appendSample, bytes, fresh, humanize, LaunchSchema, lifecycle, LocalModels, MaintenanceSchema, matchModel,
   position, snapshot, worldScope, worldTime } from '../src/data.ts';
 import { colorOf, fit, labels, zoomAt } from '../src/mapMath.ts';
 
@@ -19,6 +19,36 @@ test('a snapshot can contain an offline profile without coordinates, vitals or e
   assert.equal(data.agents[0]?.health, undefined);
   assert.equal(data.project, undefined);
   assert.equal(fresh(data, data.timestamp), false);
+});
+
+test('a central leader keeps an addressed player in range and leaves the final choice editable', () => {
+  const participant = (alias:string,x:number) => ({alias,slot:alias,online:true,state:'idle',health:20,
+    dimension:'minecraft:overworld',x,y:70,z:0});
+  const crew = [participant('Atlas',0),participant('Apollo',80),participant('Athena',20),participant('Hermes',40)];
+  assert.deepEqual(suggestedCrew(crew,'Atlas'),['Athena','Atlas','Hermes','Apollo']);
+  assert.deepEqual(suggestedCrew([...crew,{...participant('Ares',1),state:'gathering'}]),suggestedCrew(crew));
+});
+
+test('a house can rally a surface crew without sending a miner or a wounded helper', () => {
+  const participant = (alias:string,x:number,y=75,health=20) => ({alias,slot:alias,online:true,state:'idle',health,
+    dimension:'minecraft:overworld',x,y,z:0});
+  const crew = [participant('Hades',10,10), participant('Ares',1,75,3), participant('Apollo',150),
+    participant('Atlas',-42), participant('Athena',0), participant('Hermes',36)];
+  const order = suggestedCrew(crew, 'Atlas', undefined, true);
+  assert.deepEqual(order.slice(0,3), ['Athena','Atlas','Hermes']);
+  assert.equal(new Set(order).size,crew.length);
+});
+
+test('idle periods describe real subgoals, replans and completions without hiding offline status', () => {
+  const goal = { objective:'Mine diamonds', steps:['Gather wood','Craft tools'], current:1, progress:'4 logs', waiting:'' };
+  const profile = { ...member, online:true, state:'idle', goal };
+  assert.equal(activityLabel(snapshot({...offline,agents:[profile]}).agents[0]!), 'Next · Craft tools');
+  assert.equal(activityLabel({...profile, goal:{...goal,waiting:'Path blocked'}}), 'Replanning · Path blocked');
+  assert.equal(activityLabel({...profile, goal:{...goal,current:2}}), 'Complete · Mine diamonds');
+  assert.equal(activityLabel({...profile, online:false}), 'Offline');
+  for (const invalid of [{current:-1},{current:3},{steps:[]},{steps:Array(25).fill('item')}]) {
+    assert.throws(() => snapshot({...offline,agents:[{...profile,goal:{...goal,...invalid}}]}));
+  }
 });
 
 test('bounded large models preserve high roof layers and every distinct placement receipt', () => {
@@ -154,10 +184,10 @@ test('zoom preserves the cursor position, respects limits and handles empty view
   assert.equal(colorOf('water'), colorOf('minecraft:water'));
 });
 
-test('ten colocated agents retain distinct, readable labels', () => {
-  const pins = Array.from({ length: 10 }, (_, index) => ({ x: 255, y: 155, alias: 'Agent' + index }));
+test('fifteen colocated agents retain distinct, readable labels', () => {
+  const pins = Array.from({ length: 15 }, (_, index) => ({ x: 255, y: 155, alias: 'Agent' + index }));
   const result = labels(pins, 510, 310);
-  assert.equal(result.length, 10);
+  assert.equal(result.length, 15);
   for (const [i, label] of result.entries()) {
     assert.ok(label.x >= label.width / 2 && label.x <= 510 - label.width / 2);
     for (const other of result.slice(i + 1)) {

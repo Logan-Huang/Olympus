@@ -37,6 +37,13 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
     private static final Set<String> STONE = Set.of("cobblestone", "cobbled_deepslate", "blackstone");
     private static final Map<String, List<Shape>> RECIPES = new LinkedHashMap<>();
     private static final Map<String, String> LOG_FAMILY = new LinkedHashMap<>();
+    private static final List<String> ADVERTISED;
+    private static final Set<String> KIT = Set.of("diamond_helmet", "diamond_chestplate", "diamond_leggings",
+            "diamond_boots", "diamond_pickaxe", "diamond_axe", "diamond_sword", "cobbled_deepslate_stairs", "cobbled_deepslate_slab",
+            "bone_meal", "sandstone", "red_sandstone", "sandstone_stairs", "sandstone_slab",
+            "red_sandstone_stairs", "red_sandstone_slab", "blaze_powder", "ender_eye");
+
+    static boolean kitRecipe(String recipe) { return KIT.contains(recipe); }
 
     static {
         var planks = new ArrayList<Shape>();
@@ -132,6 +139,51 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
         pair("campfire", 1, "#logs", "#coal", " S ", "SYS", "XXX");
         pair("stonecutter", 1, "stone", "iron_ingot", " Y ", "XXX");
         pair("book", 1, "paper", "leather", "XX", "XY");
+        pair("bookshelf", 1, "#planks", "book", "XXX", "YYY", "XXX");
+        pair("lectern", 1, "#slabs", "bookshelf", "XXX", " Y ", " X ");
+        add("gold_ingot", 1, "gold_nugget", "XXX", "XXX", "XXX");
+        pair("netherite_ingot", 1, "netherite_scrap", "gold_ingot", "XXX", "XYY", "YY ");
+        RECIPES.put("beacon", List.of(new Shape("beacon", 1, "glass", "obsidian", "nether_star",
+                new String[]{"XXX", "XZX", "YYY"})));
+        ADVERTISED = List.copyOf(RECIPES.keySet());
+        add("bone_meal", 3, "bone", "X");
+        add("cobbled_deepslate_slab", 6, "cobbled_deepslate", "XXX");
+        add("cobbled_deepslate_stairs", 4, "cobbled_deepslate", "X  ", "XX ", "XXX");
+        for (String sand : List.of("sand", "red_sand")) {
+            String block = sand + "stone";
+            add(block, 1, sand, "XX", "XX");
+            add(block + "_stairs", 4, block, "X  ", "XX ", "XXX");
+            add(block + "_slab", 6, block, "XXX");
+        }
+
+        // Standing equipment goals do not extend the 128-entry model vocabulary.
+        add("diamond_helmet", 1, "diamond", "XXX", "X X");
+        add("diamond_chestplate", 1, "diamond", "X X", "XXX", "XXX");
+        add("diamond_leggings", 1, "diamond", "XXX", "X X", "X X");
+        add("diamond_boots", 1, "diamond", "X X", "X X");
+        add("diamond_pickaxe", 1, "diamond", "XXX", " S ", " S ");
+        add("diamond_axe", 1, "diamond", "XX", "XS", " S");
+        add("diamond_sword", 1, "diamond", "X", "X", "S");
+        // Eyes of ender locate a stronghold and fill its portal. Both recipes are shapeless and fit the 2x2 grid.
+        add("blaze_powder", 2, "blaze_rod", "X");
+        pair("ender_eye", 1, "ender_pearl", "blaze_powder", "XY");
+
+        // Internal subassemblies of requested machines, outside the controller vocabulary.
+        for (String family : List.of("planks", "trapdoor", "fence", "slab")) {
+            var oak = RECIPES.get(family).stream().filter(shape -> shape.output().equals("oak_" + family))
+                    .findFirst().orElseThrow();
+            RECIPES.put(oak.output(), List.of(oak));
+        }
+        pair("hopper", 1, "iron_ingot", "chest", "X X", "XYX", " X ");
+        add("redstone_torch", 1, "redstone", "X", "S");
+        pair("redstone_lamp", 1, "redstone", "glowstone", " X ", "XYX", " X ");
+        RECIPES.put("comparator", List.of(new Shape("comparator", 1, "redstone_torch", "quartz", "stone",
+                new String[]{" X ", "XYX", "ZZZ"})));
+        RECIPES.put("repeater", List.of(new Shape("repeater", 1, "redstone_torch", "redstone", "stone",
+                new String[]{"XYX", "ZZZ"})));
+        RECIPES.put("soul_campfire", List.of(
+                new Shape("soul_campfire", 1, "#logs", "soul_sand", new String[]{" S ", "SYS", "XXX"}),
+                new Shape("soul_campfire", 1, "#logs", "soul_soil", new String[]{" S ", "SYS", "XXX"})));
     }
 
     private static void wooden(String recipe, int count, String... rows) {
@@ -148,7 +200,7 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
     }
 
     static List<String> recipes() {
-        return List.copyOf(RECIPES.keySet());
+        return ADVERTISED;
     }
 
     static List<String> woods() { return WOODS; }
@@ -160,10 +212,10 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
         var items = new TreeSet<>(LOG_FAMILY.keySet());
         items.addAll(STONE);
         items.addAll(List.of("coal", "charcoal"));
-        for (var recipe : RECIPES.values()) {
-            for (var shape : recipe) {
+        for (var recipe : ADVERTISED) {
+            for (var shape : RECIPES.get(recipe)) {
                 items.add(shape.output());
-                for (String material : List.of(shape.primary(), shape.secondary())) {
+                for (String material : List.of(shape.primary(), shape.secondary(), shape.tertiary())) {
                     if (!material.isEmpty() && !material.startsWith("#") && !WOODS.contains(material)) items.add(material);
                 }
             }
@@ -195,8 +247,11 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
         return Optional.of(List.copyOf(batches));
     }
 
-    /** X and Y refer to the two materials. S denotes a stick, L an allowed source for that plank family. */
-    private record Shape(String output, int count, String primary, String secondary, String[] rows) {
+    /** X, Y and Z refer to the materials. S denotes a stick, L an allowed source for that plank family. */
+    private record Shape(String output, int count, String primary, String secondary, String tertiary, String[] rows) {
+        Shape(String output, int count, String primary, String secondary, String[] rows) {
+            this(output, count, primary, secondary, "", rows);
+        }
         boolean fits(int size) {
             return rows.length <= size && rows[0].length() <= size;
         }
@@ -222,7 +277,7 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
         private boolean matches(char symbol, String id) {
             if (symbol == 'S') return id.equals("stick");
             if (symbol == 'L') return primary.equals(LOG_FAMILY.get(id));
-            String material = symbol == 'Y' ? secondary : primary;
+            String material = symbol == 'Z' ? tertiary : symbol == 'Y' ? secondary : primary;
             return switch (material) {
                 case "#planks" -> id.endsWith("_planks") && WOODS.contains(id.substring(0, id.length() - 7));
                 case "#slabs" -> id.endsWith("_slab") && WOODS.contains(id.substring(0, id.length() - 5));

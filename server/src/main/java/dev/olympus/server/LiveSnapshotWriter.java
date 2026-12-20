@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -70,9 +71,31 @@ final class LiveSnapshotWriter<T> {
             try (var out = Files.newBufferedWriter(temp)) {
                 json.toJson(frame, out);
             }
-            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            replace(() -> Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING));
         } finally {
             Files.deleteIfExists(temp);
+        }
+    }
+
+    @FunctionalInterface
+    interface Replace { void move() throws IOException; }
+
+    // A Windows reader can briefly block replacement. An inbox reply may be the last
+    // update, so retry the same complete file on the writer thread for up to 62 ms.
+    static void replace(Replace operation) throws IOException {
+        for (int delay = 2; ; delay *= 2) {
+            try {
+                operation.move();
+                return;
+            } catch (AccessDeniedException busy) {
+                if (delay > 32) throw busy;
+                try {
+                    Thread.sleep(delay);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw busy;
+                }
+            }
         }
     }
 }

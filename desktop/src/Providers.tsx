@@ -1,3 +1,4 @@
+import { ChatGPT } from './ChatGPT';
 import { useState } from 'react';
 import { BrainCircuit, Cable, Cpu, RefreshCw, Save, ShieldCheck } from 'lucide-react';
 import { AgentSlots, humanize, LocalModels, matchModel, modelFor, type Inference } from './data';
@@ -6,6 +7,7 @@ import { InferenceLimits } from './Profiles';
 import { listLocalModels, type Launch } from './runtime';
 import { Mark, StateTag } from './ui';
 import { Dependency } from './Setup';
+import { ChatCategorySetting } from './PublicChat';
 
 type Models = NonNullable<Launch['models']>;
 
@@ -84,6 +86,7 @@ function Interpreter({ monitor: m, launch }: { monitor: Monitor; launch: Launch 
   const saveButton = editing && <button className="primary" disabled={disabled || !valid || !changed} onClick={() => void save()}>
     <Save size={15}/>Save for next launch</button>;
   return <>
+    <ChatGPT monitor={m}/>
     <section className="panel padded model-intro">
       <div className="row spread wrap">
         <h2><Cable size={17}/>Ollama catalog <StateTag text={checking ? 'Checking' : connected ? 'Reached' : unreachable ? 'Unavailable' : 'Unchecked'}
@@ -156,6 +159,7 @@ function Interpreter({ monitor: m, launch }: { monitor: Monitor; launch: Launch 
             <Save size={14}/>Save profile and assignments</button>}
         </section>
         <Privacy/>
+        <ChatCategorySetting monitor={m} launch={launch} tags={tags}/>
       </div>
       <div className="stack">
         <Controller monitor={m} launch={launch}/>
@@ -204,7 +208,7 @@ function Controller({ monitor: m, launch }: { monitor: Monitor; launch?: Launch 
     {launch ? <dl className="facts">
       <div><dt>Default interpreter</dt><dd>{launch.model ?? 'Direct instructions'}</dd></div>
       <div><dt>Launch profile</dt><dd>{humanize(launch.profile)}</dd></div>
-      <div><dt>Paid inference</dt><dd>Disabled</dd></div>
+      <div><dt>Developer API keys</dt><dd>Disabled</dd></div>
     </dl> : <p>Use the desktop app with a stopped server to configure direct instructions or a local Ollama model.</p>}
   </section>;
 }
@@ -212,7 +216,7 @@ function Controller({ monitor: m, launch }: { monitor: Monitor; launch?: Launch 
 function Privacy() {
   return <section className="panel padded">
     <h2><ShieldCheck size={17}/>Local inference</h2>
-    <p>Desktop launches keep paid providers disabled. Ollama receives the instruction and relevant game observations on this computer.</p>
+    <p>Standard launches use local inference. Ollama receives the instruction and relevant game observations on this computer.</p>
     <p>The controller checks local weights before generation. A fallback response can appear when a model is unavailable. Olympus downloads no models.</p>
   </section>;
 }

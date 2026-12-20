@@ -3,29 +3,46 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Session-only opt-in. Inspect a few nearby receipts and repair only a visibly empty cell. */
+/** Opt in to general repairs. By default, replace only recent, witnessed creeper damage. */
 final class Maintenance {
     private final Set<Agent> enabled = new HashSet<>();
+    private final Set<Agent> disabled = new HashSet<>();
+    private record Attempt(BlockPos pos, int tick) {}
+    private final Map<Agent, Attempt> lastRepair = new HashMap<>();
     private final Map<Agent, Integer> cursor = new HashMap<>();
     private final Map<Agent, Integer> next = new HashMap<>();
 
     String set(Agent agent, boolean value) {
-        if (value) enabled.add(agent);
-        else enabled.remove(agent);
+        if (value) {
+            enabled.add(agent);
+            disabled.remove(agent);
+        } else {
+            enabled.remove(agent);
+            disabled.add(agent);
+        }
         return agent.alias() + " automatic shelter repairs " + (value ? "enabled in civilization mode" : "disabled");
     }
 
-    Skill inspect(Agent agent, EntityPlayerMPFake player, java.util.List<ProjectJournal.Entry> completed,
+    Skill inspect(Agent agent, EntityPlayerMPFake player, List<ProjectJournal.Entry> completed,
                   Tasks tasks, int tick) {
-        if (!enabled.contains(agent) || completed.isEmpty() || tick < next.getOrDefault(agent, 0)
+        if (disabled.contains(agent)
                 || player.level() != player.level().getServer().overworld()) return null;
+        var blast = blastRepair(agent, player, completed, tasks, tick);
+        if (blast != null) return blast;
+        var crater = Craters.offer(agent, player, tasks);
+        if (crater != null) return crater;
+        if (!enabled.contains(agent) || completed.isEmpty() || tick < next.getOrDefault(agent, 0)) return null;
         var project = completed.stream().min(java.util.Comparator.comparingDouble(p ->
                 player.distanceToSqr(p.x() + p.width() / 2.0, p.y(), p.z() + p.depth() / 2.0))).orElseThrow();
         var cells = project.cells();
@@ -59,6 +76,57 @@ final class Maintenance {
             if (!visibleGap(player, target)) continue;
             next.put(agent, tick + 1200);
             return tasks.place(b.item(), target);
+        }
+        return null;
+    }
+
+    private record Gap(BlockPos pos, String item, boolean held) {}
+
+    private Skill blastRepair(Agent agent, EntityPlayerMPFake player, List<ProjectJournal.Entry> completed, Tasks tasks, int tick) {
+        var nearby = BlastDamage.nearby(player.level(), player.blockPosition());
+        if (nearby.isEmpty()) return null;
+        var stock = MenuActions.inventory(player);
+        var candidates = new ArrayList<Gap>();
+        var projects = new ArrayList<>(completed);
+        var unfinished = BlastDamage.unfinished(player.level());
+        if (unfinished != null) projects.add(unfinished);
+        var last = lastRepair.get(agent);
+        for (var pos : nearby) {
+            if (last != null && last.pos().equals(pos) && tick - last.tick() < 200) continue;
+            var item = tasks.claims().halls().repairItem(pos);
+            if (item != null && BlastDamage.matches(player.level(),pos,item))
+                candidates.add(new Gap(pos,item,BlastRepair.affordable(stock,item)));
+        }
+        for (var house : projects) {
+            if (nearby.stream().noneMatch(pos -> house.covers(pos.getX(), pos.getY(), pos.getZ()))) continue;
+            var origin = new BlockPos(house.x(), house.y(), house.z());
+            for (int index : house.verified()) {
+                var block = house.cells().get(index);
+                var pos = origin.offset(block.x(), block.y(), block.z());
+                if (last != null && last.pos().equals(pos) && tick - last.tick() < 200) continue;
+                if (pos.closerThan(player.blockPosition(), 20) && BlastDamage.matches(player.level(), pos, block.item()))
+                    candidates.add(new Gap(pos, block.item(), BlastRepair.affordable(stock, block.item())));
+            }
+        }
+        // Use carried materials first, then work from the foundation up.
+        candidates.sort(Comparator.comparing((Gap gap) -> !gap.held())
+                .thenComparingInt(gap -> gap.pos().getY())
+                .thenComparingDouble(gap -> gap.pos().distSqr(player.blockPosition())));
+        int rays = 0;
+        int errands = 0;
+        for (var gap : candidates) {
+            if (++rays > 8) break;
+            var pos = gap.pos();
+            if (!BlastRepair.visible(player, pos)) continue;
+            if (!gap.held() && ++errands > 2) break;
+            var state = BlastDamage.before(player.level(), pos);
+            var facing = state.getOptionalValue(BlockStateProperties.HORIZONTAL_FACING).orElse(null);
+            if (gap.item().equals("ladder") && facing != null) facing = facing.getOpposite();
+            var job = new BlastRepair(tasks, pos, gap.item(), facing);
+            if (!job.reserve(player)) continue;
+            if (!gap.held() && !job.supply(agent, player)) continue;
+            lastRepair.put(agent, new Attempt(pos, tick));
+            return job;
         }
         return null;
     }

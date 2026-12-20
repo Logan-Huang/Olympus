@@ -1,6 +1,6 @@
 # Olympus
 
-A private Minecraft Java survival server for playing alongside ten persistent simulated players. Run a dedicated Fabric server with bounded navigation, survival skills and optional local language control. The server can run by itself. The controller adds typed instructions, local memory and optional model inference. See [current evidence and limits](docs/PROGRESS.md).
+A private Minecraft Java survival server for playing alongside fifteen persistent simulated players. Run a dedicated Fabric server with bounded navigation, survival skills and optional local language control. The server can run by itself. The controller adds typed instructions, local memory and optional model inference. See [current evidence and limits](docs/PROGRESS.md).
 
 **[Windows quick start](docs/WINDOWS.md)** · [Connect models](docs/PROVIDERS.md) · [Logo designs and exports](docs/brand/README.md)
 
@@ -8,11 +8,11 @@ A private Minecraft Java survival server for playing alongside ten persistent si
 
 Open **Design studio** before or after setting up the server. Select an architect and try “An enchanted forest manor with twin turrets and a stained glass rose window”. Generate, rotate the result, inspect materials and export a Sponge v3 schematic. A player’s assigned local model selects the open parts of the brief. Manual settings and seed controls work offline. **Fit terrain** adapts the stone base to a live or saved Overworld survey and marks estimated ground.
 
-See [gallery recipes, terrain and export checks](docs/SCHEMATICS.md) and [architectural references](docs/DECISIONS/0007-design-studio.md). These large plans are for external schematic tools. Studio never writes blocks to the server.
+Open **Projects → Open Design studio** to scale Hearth, Tide or Briar into a survival cottage, gallery or manor. Choose **Preview in Projects**, then review the materials and authorize **Build preview**. With a ChatGPT design launch you can include relative map samples and ask Astra to choose the entrance and wing. [Studio and survival](docs/SCHEMATICS.md) describes what carries over from full estate exports and how the crew verifies its work.
 
 ## Play with a crew
 
-In the desktop app open **AI providers**, refresh the installed Ollama models, and assign a different model to each slot you want to use. Save while stopped. For a small local pair try `qwen3:0.6b` on Atlas and `qwen2.5:1.5b` on Athena. Start the server, wait for the controller, then select Atlas, Hermes and Athena in **Agents** and bring them online. Use **Messages** for a conversation or a design brief. A preview is safe to inspect and rotate without starting work. **Projects** shows material counts and the construction sequence. Choose three idle builders near each other, check the site is suitable for new construction and start the build.
+In the desktop app open **AI providers**, refresh the installed Ollama models, and assign a different model to each slot you want to use. Save while stopped. For a small local pair try `qwen3:0.6b` on Atlas and `qwen2.5:1.5b` on Athena. Start the server, wait for the controller, then select Atlas, Hermes and Athena in **Agents** and bring them online. Use **Messages** for a conversation or a design brief. A preview is safe to inspect and rotate without starting work. **Projects** opens the plan in **Studio 3D** and shows material counts and the construction sequence. Switch to **Isometric** to inspect individual layers and confirmed placements. Choose three idle builders near each other, check the site is suitable for new construction and start the build.
 
 For an ambitious physical project, select **Projects → Forest lodge**, then **Build preview** with three idle agents. The 15 × 9 plan has three gables, post-and-beam framing, a lit entrance when torches are available, verandas and a walkable interior. The crew surveys the terrain and pays for any low spots. With empty inventories the wood run can last into the night. Start with a smaller house if the site is dangerous.
 
@@ -61,7 +61,7 @@ olympus remove Atlas
 | --- | --- |
 | `/olympus spawn <alias>` | Queue a normal login at world spawn or the player's saved location. Check the join message or list for completion. |
 | `/olympus remove <alias>` | Cancel a pending login or disconnect and save a managed player. |
-| `/olympus list` | Show the ten slots and their current activity. |
+| `/olympus list` | Show the fifteen slots and their current activity. |
 | `/olympus status` | Show the stop state, counts and server tick duration. |
 | `/olympus follow <alias> <player>` | Follow an online, visible player within 32 blocks. Use the full name such as `AI.Hermes` for another simulated player. |
 | `/olympus inspect <alias>` | Show identity, health, food, block position and work or last result. |
@@ -72,10 +72,11 @@ olympus remove Atlas
 | `/olympus smelt <alias> <recipe> <count> <x> <y> <z>` | Use a visible empty cold furnace and carried fuel. Try `charcoal` with a log and plank. |
 | `/olympus deposit <alias> <item> <count> <x> <y> <z>` | Transfer unmodified items into a designated visible single chest. Replace `deposit` with `withdraw` for the reverse direction. |
 | `/olympus share <from> <to> <item> <count> <x> <y> <z>` | Coordinate a deposit and pickup through one visible single chest. Both players must be idle. |
-| `/olympus stock` | Inspect the last observed contents of up to three recent chests. Always recheck the actual menu before relying on remembered stock. |
+| `/olympus stock` | Inspect up to three recently recorded chests or barrels. Projects shows all tracked locations, verified crew contributions and material gaps. |
 | `/olympus equip <alias>` | Fill empty armor and offhand slots from carried, eligible [armor and shields](docs/EQUIPMENT.md). |
 | `/olympus sleep <alias> <x> <y> <z>` | Approach a visible overworld bed and try to sleep when vanilla permits. |
-| `/olympus combat <alias> <true or false>` | Opt into or disable melee defense for the session. Off by default. |
+| `/olympus combat <alias> <true or false>` | Toggle automatic melee defense for this session. On by default. |
+| `/olympus work <alias> <job>` | Assign a [survival job](docs/PLAY.md). Use completion to choose a job ID, such as `water_chest`, `gold_farm` or `mending`. |
 | `/olympus quarry <alias> <count>` | Look for exposed stone and collect cobblestone with a carried pickaxe. |
 | `/olympus farm <alias> <x> <y> <z>` | Harvest a ripe crop and replant. Carry planting stock first. |
 | `/olympus feed <alias> <x> <y> <z>` | Offer carried wheat to an eligible adult cow or sheep near the target. |
@@ -125,7 +126,7 @@ olympus project
 
 This phrase works without a model or controller. An allowlisted human administrator can also send the exact sentence in signed chat. The three players survey a 3 × 4 site and work yard, gather from local trunks, make boards and tools and build from the rear wall to the door. A worker who runs out of reachable trees can follow a teammate’s harvest report. On the default starter plan, a supplied side builder can gather extra boards and take over the opposite wall. With sufficient accessible stone the leader makes a furnace, charcoal and torches. A missing site or inaccessible supplies can halt the team. The [repeatable test](docs/TESTING.md) uses arranged terrain and three empty inventories. For an unmodified generated world, run `./gradlew :server:smokeWilderness -PwildernessSeed=1 --console=plain`. One run produced a lit shelter, another an unlit shelter, and earlier runs exposed navigation failures. The test uses a new world in a disposable folder and shuts down automatically. See [results and caveats](docs/PROGRESS.md).
 
-Manual is the default. Assisted work can gather missing inputs for small requests for planks, sticks or a table. Autonomous players work toward finite inventory targets and back off after failures. Three idle civilization players can initiate a shared starter project when there is no saved build, active project or pending preview. Changing a mode resets its failure counter. Health and hazard reflexes remain active unless paused. Use `olympus stop` to cancel all work immediately.
+Each player starts in Civilization mode with automatic melee defense. Choose Manual to hold a player for orders. Assisted work can gather missing inputs for small requests for planks, sticks or a table. Autonomous players work toward finite inventory targets and back off after failures. Three idle civilization players can initiate a shared starter project when there is no saved build, active project or pending preview. Changing a mode resets its failure counter. Health and hazard reflexes remain active unless paused. Use `olympus stop` to cancel all work immediately.
 
 ### Optional local controller
 
@@ -140,13 +141,17 @@ npm run dev
 
 Wait for `olympus status` to show `controller=ready`. Spawn Atlas, then try `olympus ask Atlas gather 3 logs` near visible trees. Check `olympus inspect Atlas` before asking `olympus ask Atlas craft 3 planks`. The count means batches of four planks. A new order supersedes the current task. Use `olympus stop` for emergency cancellation.
 
+A signed-in player on the Minecraft whitelist can say `hello`, `olympus`, `@Ares` or `@Athena what are you doing?` in game. One agent answers a general greeting. The question is public and the reply goes to the sender.
+
+With a [local work permit](docs/DECISIONS/0010-survival-requests.md), an allowlisted player can also ask `Can someone get a water bucket and put it in a chest?` or `@Athena sort items`. Say `my request` to check progress or `cancel my request` to stop. Use **Messages → Talk** in the desktop to review a supported task before committing supplies. See [player requests](docs/PLAY.md), [redstone and farms](docs/ENGINEERING.md), [trades and expeditions](docs/PROGRESSION.md) and [fishing, taming and defense](docs/FISHING_AND_DEFENSE.md).
+
 The server console is authorized by default. To enable in-game instructions, set `OLYMPUS_OWNER_IDS` to comma-separated authenticated player UUIDs before launching. Each must also have administrator permission. Signed chat such as `@Atlas follow me` uses the same owner check. Signed chat is visible to other players. Conversational mentions and `@everyone` have reply-only authority by default. An explicit directed order such as `@Atlas gather 3 logs` can change jobs. Use the command for private instructions. No model is required for the built-in phrases. To enable local inference set `OLYMPUS_MODEL` to an installed Ollama model name. Review [providers](docs/PROVIDERS.md) first. The controller stores local SQLite data in `controller/run`.
 
 ## Configure and develop
 
 Protect existing builds **before** allowing work. While stopped, create `server/run/config/olympus-protected.txt` with one inclusive box per line. Use the dimension identifier followed by minimum X Y Z and maximum X Y Z. For example, `minecraft:overworld -10 -64 -10 10 319 10` reserves the column around the origin. An invalid box prevents startup. A visible tree can be part of someone's landscaping. Olympus cannot infer ownership reliably. Keep all administrator, Carpet player and scripting privileges restricted to trusted people.
 
-The default slots are Atlas, Athena, Apollo, Hephaestus, Hades, Demeter, Artemis, Ares, Hermes and Poseidon. To rename a player, create `server/run/config/olympus.properties` while stopped, with one override per line such as `Atlas=Pioneer`. Use 1–13 ASCII letters, digits or underscores and unique aliases. Restart, then use `olympus spawn Pioneer`. The reserved profile becomes `AI.Pioneer` and keeps Atlas's UUID.
+The default slots are Atlas, Athena, Apollo, Hephaestus, Hades, Demeter, Artemis, Ares, Hermes, Poseidon, Iris, Daedalus, Persephone, Orion and Hestia. To rename a player, create `server/run/config/olympus.properties` while stopped, with one override per line such as `Atlas=Pioneer`. Use 1–13 ASCII letters, digits or underscores and unique aliases. Restart, then use `olympus spawn Pioneer`. The reserved profile becomes `AI.Pioneer` and keeps Atlas's UUID.
 
 The standalone mod artifact is `server/build/libs/olympus-0.2.0.jar`. The Gradle launcher supplies the pinned runtime. The jar alone requires a matching Fabric server, Fabric API and Carpet. Never copy a game jar or the smoke fixture into the mods directory. Run `./gradlew :server:smokeTest` for the two-launch integration suite. See [tests](docs/TESTING.md), [measured performance](docs/PERFORMANCE.md), [current status](docs/PROGRESS.md) and [next steps](docs/SESSION_HANDOFF.md).
 

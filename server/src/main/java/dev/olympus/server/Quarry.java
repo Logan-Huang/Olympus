@@ -26,10 +26,23 @@ final class Quarry implements Skill {
     private Outcome outcome = Outcome.RUNNING;
     private String reason;
     private boolean exhausted;
+    private boolean missingDrop;
+    private final java.util.Set<BlockPos> inaccessible = new java.util.HashSet<>();
+    boolean missingDrop() { return missingDrop; }
 
     boolean exhausted() { return exhausted; }
 
-    Quarry(Claims claims, int count) {
+    /** Stone still owed on this order, for resuming it after a night's sleep. */
+    int remaining() { return count - recovered; }
+
+    private final net.minecraft.world.item.Item product;
+    private final net.minecraft.world.level.block.Block source;
+
+    Quarry(Claims claims, int count) { this(claims, count, false); }
+
+    Quarry(Claims claims, int count, boolean slate) {
+        product = slate ? Items.COBBLED_DEEPSLATE : Items.COBBLESTONE;
+        source = slate ? Blocks.DEEPSLATE : Blocks.STONE;
         if (count < 1 || count > 64) throw new IllegalArgumentException("Expected 1 to 64 cobblestone");
         this.claims = claims;
         this.count = count;
@@ -46,25 +59,38 @@ final class Quarry implements Skill {
         if (gather == null) {
             if (!player.onGround()) return Outcome.RUNNING;
             if (scan == null) {
-                if (recovered == 0) initial = inventory.countItem(Items.COBBLESTONE);
+                if (recovered == 0) initial = inventory.countItem(product);
                 if (!supplied(player, count - recovered)) return fail(player, "need pickaxe durability and storage");
                 origin = player.blockPosition().immutable();
                 scan = new QuarryScan();
             }
-            if (inventory.countItem(Items.COBBLESTONE) != initial + recovered) return fail(player, "inventory changed");
+            if (inventory.countItem(product) != initial + recovered) return fail(player, "inventory changed");
             if (!choose(player)) {
                 exhausted = scan.exhausted();
                 return exhausted ? fail(player, "no exposed unclaimed stone") : Outcome.RUNNING;
             }
         }
         // While the block is still present, abort if another player steps onto it or adds a support load.
-        if (Sight.sees(player, target) && (!player.level().getBlockState(target).is(Blocks.STONE)
+        if (Sight.sees(player, target) && (!player.level().getBlockState(target).is(source)
                 || !clearTop(player, target))) return fail(player, "ledge changed or occupied");
         var result = gather.tick(player);
-        if (result == Outcome.FAILED) return fail(player, gather.detail());
+        if (result == Outcome.FAILED) {
+            // The walk can hide a distant ledge behind a tree or the slope itself.
+            // Never retry a break, unpaid drop, unsafe player or changed inventory here.
+            if (gather.inaccessible() && inaccessible.size() < 6 && inaccessible.add(target)
+                    && inventory.countItem(product) == initial + recovered) {
+                Olympus.LOG.info("event=quarry_replan agent={} avoid={} reason={}",
+                        player.getGameProfile().name(), target.toShortString(), gather.detail());
+                release(player);
+                scan = null;
+                return Outcome.RUNNING;
+            }
+            missingDrop = gather.lostPickup();
+            return fail(player, gather.detail());
+        }
         if (result == Outcome.RUNNING) return result;
         release(player);
-        if (inventory.countItem(Items.COBBLESTONE) != initial + recovered + 1) {
+        if (inventory.countItem(product) != initial + recovered + 1) {
             return fail(player, "pickup count changed");
         }
         recovered++;
@@ -77,8 +103,9 @@ final class Quarry implements Skill {
         for (int i = 0; i < QuarryScan.PER_TICK && !scan.exhausted(); i++) {
             var offset = scan.next();
             var pos = origin.offset(offset.x(), 0, offset.z());
-            if (pos.getY() != player.getBlockY() || !Sight.sees(player, pos) || !Protection.permits(player, pos)
-                    || !player.level().getBlockState(pos).is(Blocks.STONE)) continue;
+            if (inaccessible.contains(pos) || claims.building(pos) || claims.inYard(pos)
+                    || pos.getY() != player.getBlockY() || !Sight.sees(player, pos) || !Protection.permits(player, pos)
+                    || !player.level().getBlockState(pos).is(source)) continue;
             // At most one detailed approach inspection per tick.
             if (!clearTop(player, pos) || !safeApproach(player, pos)) return false;
             var child = new Gather(claims, 1, pos);
@@ -110,9 +137,9 @@ final class Quarry implements Skill {
         return false;
     }
 
-    private static boolean supplied(EntityPlayerMPFake player, int needed) {
-        var stone = Blocks.STONE.defaultBlockState();
-        var drop = new ItemStack(Items.COBBLESTONE);
+    boolean supplied(EntityPlayerMPFake player, int needed) {
+        var stone = source.defaultBlockState();
+        var drop = new ItemStack(product);
         int capacity = 0;
         int durability = 0;
         for (var stack : player.getInventory().getNonEquipmentItems()) {

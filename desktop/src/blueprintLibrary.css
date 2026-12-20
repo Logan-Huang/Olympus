@@ -1,0 +1,37 @@
+.kit-table { width: 100%; border-spacing: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.kit-table th, .kit-table td { text-align: right; padding: 9px 4px; border-bottom: 1px solid #303237; }
+.kit-table th { font-weight: 500; }
+.kit-table th:first-child { text-align: left; }
+.kit-table thead th, .kit-table tbody th { color: var(--dim); }
+.kit-table thead th { font-size: 11px; white-space: nowrap; }
+.kit-table .swatch { display: inline-block; margin-right: 7px; }
+.kit-table td span { color: #666b73; }
+.kit-table tfoot th, .kit-table tfoot td { border: 0; color: #edcb93; font-weight: 600; }
+.blueprint-library .library-icon {
+  display: grid;
+  place-items: center;
+  width: 41px;
+  height: 41px;
+  flex: none;
+  background: #e9c4890c;
+  border: 1px solid #e9c48933;
+  border-radius: 10px;
+}
+.blueprint-library .library-icon svg { color: var(--amber); }
+.blueprint-library h2 + p { margin-top: 2px; }
+.blueprint-library p, .blueprint-library summary, .library-feedback { font-size: 12px; }
+.blueprint-library .library-feedback {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding-top: 12px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.library-feedback svg { margin-top: 1px; }
+.library-feedback code { color: var(--text); margin-right: 9px; white-space: normal; }
+.library-feedback[data-tone=warning] { color: var(--amber); }
+.library-feedback[data-tone=good] { color: var(--green); }
+.blueprint-library summary { color: var(--body); cursor: pointer; }
+.blueprint-library details { margin-top: 6px; }
+.blueprint-library details p { max-width: 85ch; margin: 8px 0 0 14px; }

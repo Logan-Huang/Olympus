@@ -2,8 +2,10 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { Choices } from './studio/brief'
 
 export type Action =
+  | { type: 'work'; agent: string; job: import('./jobRequest').Job }
   | { type: 'group'; task: GroupTask }
-  | { type: 'spawn' | 'remove' | 'inspect' | 'stop' | 'resumeAgent' | 'setHome' | 'home' | 'equip'; agent: string }
+  | { type: 'continueGallery'; agent: string; count: number }
+  | { type: 'spawn' | 'remove' | 'inspect' | 'stop' | 'resumeAgent' | 'setHome' | 'home' | 'equip' | 'finishRoof'; agent: string }
   | { type: 'join'; agents: string[] }
   | { type: 'inbox'; agent: string; world: string; nonce: string; purpose: 'talk' | 'design'; text: string }
   | { type: 'mode'; agent: string; mode: 'manual' | 'assisted' | 'autonomous' | 'civilization' }
@@ -13,15 +15,21 @@ export type Action =
   | { type: 'craft'; agent: string; recipe: string; times: number }
   | { type: 'follow'; agent: string; player: string }
   | { type: 'combat'; agent: string; allowed: boolean }
-  | { type: 'base' | 'build'; leader: string; left: string; right: string }
+  | { type: 'base'; leader: string; left: string; right: string }
+  | { type: 'build'; leader: string; left: string; right: string; near?:[number,number,number] }
+  | { type: 'hallCrew'; agents: string[]; near?:[number,number,number] }
   | { type: 'design'; width: number; depth: number; wood: string; turns: number }
-  | { type: 'house'; style: string; width: number; depth: number; wood: string; turns: number }
+  | { type: 'house'; style: string; width: number; depth: number; wood: string; turns: number; finish?:[number,number]; decor?:number }
   | { type: 'preview'; file: string }
+  | { type: 'technical'; code: string }
+  | { type: 'technicalApprove' | 'technicalClear' }
+  | { type: 'technicalKill'; agent: string }
   | { type: 'expand'; count: number }
   | { type: 'works'; agent: string; kind: string; x: number; y: number; z: number; direction: string; length: number }
   | { type: 'stopAll' | 'resume' | 'list' | 'status' }
 
 export type GroupTask =
+  | { type: 'combat'; allowed: boolean }
   | { type: 'mode'; mode: 'manual' | 'assisted' | 'autonomous' | 'civilization' }
   | { type: 'priority'; priority: 'balanced' | 'wood' | 'stone' | 'tools' }
   | { type: 'follow'; player: string }
@@ -42,6 +50,8 @@ export interface Launch {
   models?: Partial<Record<string, string | null>>
   profile: 'eco' | 'balanced' | 'maximum'
   performance: 'eco' | 'balanced' | 'maximum' | 'auto'
+  chatTriage?: boolean
+  triageModel?: string | null
 }
 
 export interface Maintenance {
@@ -58,7 +68,16 @@ export interface Rules {
   seed: string | null
 }
 
+export interface PlanLaunch { id:string; model:string; cap:number; slots:string[]; consent:true; designOnly?:boolean }
+export type AccountAction = {type:'accounts'|'welcome'} | {type:'login'; id?:string} | {type:'models'|'logout'; id:string}
+export type Accounts = {
+  accounts:{ id:string; email:string; connected:boolean }[]; models:string[]; selected:string|null; revoked:boolean|null; welcome:boolean
+}
+export const planAccount = (action:AccountAction):Promise<Accounts> => invoke('plan_account',{action})
+
 export interface ServerStatus {
+  requireAstra?: boolean
+  plan?: Pick<PlanLaunch,'model'|'slots'|'cap'|'designOnly'> | null
   rules: Rules | null
   appVersion: string
   runtimeId: string
@@ -89,16 +108,17 @@ export interface ServerStatus {
 
 export const isNative = (): boolean => isTauri()
 export const status = (): Promise<ServerStatus> => invoke('server_status')
-export const startServer = (): Promise<void> => invoke('start_server')
+export const startServer = (plan?:PlanLaunch): Promise<void> => invoke('start_server',{plan:plan ?? null})
 export const stopServer = (): Promise<void> => invoke('stop_server')
 /** Resolves on delivery to the server's input stream. Verify results using the next snapshot. */
 export const sendAction = (action: Action): Promise<void> => invoke('send_action', { action })
+export const importBlueprint = (file: { name: string; data: string }): Promise<string> => invoke('import_blueprint', file)
 export const readInbox = (world: string): Promise<unknown> => invoke('read_inbox', { world })
 export const backupWorld = (): Promise<Backup> => invoke('backup_world')
 /** Returns a verified rollback copy of the world as it was before the restore. */
 export const restoreWorld = (id: string): Promise<Backup> => invoke('restore_world', { id })
 export const openEula = (): Promise<void> => invoke('open_eula')
-export const openDependency = (name: 'jdk' | 'ollama'): Promise<void> => invoke('open_dependency', { name })
+export const openDependency = (name: 'jdk' | 'ollama' | 'usage'): Promise<void> => invoke('open_dependency', { name })
 export const saveRules = (settings: Rules): Promise<void> => invoke('save_rules', { settings })
 export const acceptEula = (): Promise<void> => invoke('accept_eula', { accepted: true })
 export const saveLaunch = (settings: Launch): Promise<void> => invoke('save_launch', { settings })

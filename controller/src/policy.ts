@@ -3,11 +3,14 @@ import { ActionSchema, type Action, type ValidatedObservation } from './contract
 // A final guard on proposals. Actual execution must recheck the live server state.
 export function permitted(action: Action, observation: ValidatedObservation, task = 'command'): boolean {
   if (action.type === 'wait') return true;
-  if (task === 'architecture' && action.type !== 'design') return false;
+  if (task === 'architecture' && action.type !== 'design' && action.type !== 'technical') return false;
   if (task === 'dialogue' && action.type !== 'speak') return false;
-  if (!observation.allowedActions.includes(action.type) || observation.health <= 0) return false;
+  // A technical build is a design preview: the same request permission, and never an order.
+  const kind = action.type === 'technical' ? 'design' : action.type;
+  if (!observation.allowedActions.includes(kind) || observation.health <= 0) return false;
   switch (action.type) {
     case 'design':
+    case 'technical':
       return task === 'architecture';
     case 'follow':
       return action.player.toLowerCase() !== ('AI.' + observation.alias).toLowerCase()

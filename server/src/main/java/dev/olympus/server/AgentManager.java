@@ -38,19 +38,59 @@ final class AgentManager {
     private final Map<Agent, Login> pending = new LinkedHashMap<>();
     private final Map<Agent, Session> active = new LinkedHashMap<>();
     private final Tasks tasks;
+    private final DistrictJobs district;
     private final Initiative initiative;
     private final ProjectJournal journal;
+    private final FoundingSite founding;
+    private final Map<Agent, Integer> approachFailures = new LinkedHashMap<>();
     private final LiveSnapshot live;
+    private final WorkBoard jobs = new WorkBoard();
+    private final CrewSupplies supplies;
+    private final Map<UUID, Rally> rallies = new LinkedHashMap<>();
     private final Reflexes reflexes = new Reflexes();
     private final Maintenance maintenance = new Maintenance();
     private final Set<Agent> paused = new HashSet<>();
     private final ControllerLink controller;
     private final Conversations conversations;
     private final PeerCouncil peers;
+    private final ChatStyle chat = new ChatStyle();
+    private final Idle idle;
+    private final Routine routine;
     private final BlueprintLibrary library = new BlueprintLibrary(
             net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir());
+    private final TechnicalDesk technical = new TechnicalDesk(
+            net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir());
+    private long technicalShown = -1;
     private BaseProject project;
+    private CustomBuild custom;
+    private SchematicBuild schematic;
+    private SchematicArchive schematics;
+    private boolean building() { return project != null && project.active() || custom != null && custom.active()
+            || schematic != null && schematic.active(); }
+    private ProjectJournal.Entry interruptedGallery;
+    private ProjectJournal.Entry inspectedGallery;
+    private int inspectedSide;
+    private String galleryPause;
+    private final GalleryRetry galleryRetries = new GalleryRetry();
+    private int galleryRetry;
+    private int assemblingSince = -1;
+    private boolean roofing;
     private boolean stopped;
+    private final MealRequests meals = new MealRequests();
+    private final ReliefScout reliefScout = new ReliefScout();
+    private final Map<Agent, Integer> stoneCooldown = new LinkedHashMap<>();
+    private final Map<Agent, Integer> meetingTrips = new LinkedHashMap<>();
+    private final Map<Agent, UUID> independentForage = new LinkedHashMap<>();
+    private Agent returningBuilder;
+    private final DecisionTurns turns = new DecisionTurns();
+    private int nextSurvey;
+    private int surveyRotation;
+    private int starterSupplyRetries;
+    private boolean autoProject;
+    private boolean ownerExpansion;
+    private int civicHouses;
+    private int nextDistrict;
+    private boolean houseSurvey;
     private boolean planningEnabled = true;
 
     AgentManager(MinecraftServer server, Roster roster) {
@@ -58,12 +98,29 @@ final class AgentManager {
         this.roster = roster;
         this.journal = new ProjectJournal(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
                 .resolve("olympus-project.json"));
+        BlastDamage.track(server.overworld(), journal);
+        if (GalleryEntrance.paid(journal.latest()) != null) interruptedGallery = journal.latest();
+        this.founding = FoundingSite.read(net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir()
+                .resolve("olympus-site.txt"), server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT));
         this.controller = ControllerLink.open(server);
-        this.conversations = new Conversations(server, controller, library, this::team);
         this.initiative = new Initiative(server);
         this.live = new LiveSnapshot(server, roster, initiative, performance, journal.settlement());
-        this.tasks = new Tasks(live, controller, journal);
-        this.peers = new PeerCouncil(server, live, initiative, tasks, controller);
+        this.conversations = new Conversations(server, controller, library, this::team, this::answerQuestion, live.palette());
+        conversations.technical(technical);
+        this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()));
+        Craters.track(server.overworld(), journal, tasks.claims(), founding);
+        this.supplies = new CrewSupplies(tasks);
+        this.district = new DistrictJobs(server,tasks,live);
+        this.tasks.claims().vision.sharePalette(live.palette());
+        this.peers = new PeerCouncil(server, live, initiative, tasks, controller, chat);
+        this.idle = new Idle(p -> p instanceof EntityPlayerMPFake fake && owns(fake), this::greeted);
+        this.routine = new Routine(server, tasks, initiative, reflexes);
+    }
+
+    /** A spoken hello now and then for the owner, after the agent's own wave. */
+    private void greeted(Agent agent, ServerPlayer person) {
+        if (Olympus.authorized(person) && chat.mayGreet(agent, server.getTickCount()))
+            person.sendSystemMessage(Component.literal("[" + agent.profileName() + "] " + chat.line(agent, ChatStyle.Topic.OWNER_HELLO)));
     }
 
     boolean owns(EntityPlayerMPFake player) {
@@ -83,7 +140,7 @@ final class AgentManager {
     }
 
     private void advanceLogins() {
-        // Allow at most one expensive join per tick, even after a burst of ten commands.
+        // Allow at most one expensive join per tick, even when the entire crew joins together.
         var iterator = pending.entrySet().iterator();
         while (iterator.hasNext()) {
             var entry = iterator.next();
@@ -106,6 +163,7 @@ final class AgentManager {
                 connection.acknowledgePosition(joined);
                 joined.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
                 paused.remove(agent);
+                initiative.joined(agent, server.getTickCount());
                 active.put(agent, new Session(connection, (EntityPlayerMPFake) joined));
                 Olympus.LOG.info("event=joined agent={} uuid={}", agent.alias(), agent.id());
             } catch (RuntimeException e) {
@@ -119,13 +177,23 @@ final class AgentManager {
         }
     }
 
+    void protectDrops(net.minecraft.server.level.ServerPlayer player) {
+        tasks.claims().salvage.protect(player);
+    }
+
     void tick() {
         String loaded = library.poll();
         if (loaded != null) {
             Olympus.LOG.info("event=preview result={}", loaded);
-            live.event(null, loaded, library.selection() == null ? "rejected" : "preview");
+            live.event(null, loaded, library.hasPlan() ? "preview" : "rejected");
+        }
+        if (technical.revision() != technicalShown || server.getTickCount() % 100 == 0) {
+            technicalShown = technical.revision();
+            live.technical(technical.view(server));
         }
         advanceLogins();
+        if (!rallies.isEmpty()) advanceRallies();
+        long day = Math.floorDiv(server.overworld().getOverworldClockTime(), 24000L);
         var iterator = active.entrySet().iterator();
         while (iterator.hasNext()) {
             var entry = iterator.next();
@@ -134,12 +202,14 @@ final class AgentManager {
             var player = session.player();
             var current = server.getPlayerList().getPlayer(agent.id());
             if (current != player) {
-                interrupt(agent, player);
                 // A dimension change can replace the entity while retaining the same connection.
                 if (current instanceof EntityPlayerMPFake replacement && current.connection == player.connection) {
+                    if (!tasks.expectedArrival(agent, replacement)) interrupt(agent, player);
+                    else Survival.inputs(player).stopAll();
                     player = replacement;
                     entry.setValue(session.replace(player));
                 } else {
+                    interrupt(agent, player);
                     iterator.remove();
                     continue;
                 }
@@ -153,8 +223,27 @@ final class AgentManager {
                 if (controller != null) controller.experience(agent, UUID.randomUUID(), "survival", "died",
                         "Died and requested respawn", player.level().dimension().identifier().toString(),
                         player.blockPosition(), java.util.List.of());
-                var recovery = new Recovery(player);
+                var recovery = tasks.claims().salvage.witness(player, initiative.mode(agent).equals("civilization"));
+                boolean onShift = !stopped && houseSurvey && !ownerExpansion && project != null
+                        && project.working(agent) && initiative.mode(agent).equals("civilization");
+                initiative.respawn(agent);
+                if (onShift) project.teammateLost(agent);
+                if (custom != null) custom.teammateLost(agent);
+                if (schematic != null) schematic.teammateLost(agent);
                 interrupt(agent, player);
+                // Death has already stopped all interactions and checkpointed the paid frame.
+                // A manual stop, a launch preview or an ordinary task cancellation never reaches this path.
+                if (onShift && project != null && !project.active() && GalleryEntrance.paid(journal.latest()) != null) {
+                    interruptedGallery = journal.latest();
+                    galleryPause = agent.alias() + " died";
+                    galleryRetry = server.getTickCount() + 120;
+                    Olympus.LOG.info("event=gallery_interrupted worker={} receipts={}",
+                            agent.alias(), interruptedGallery.verified().size());
+                    journal.showRecovery("crew recovering after " + galleryPause);
+                    live.event(agent, "The house is saved. We'll regroup after " + agent.alias() + " respawns.", "deferred");
+                    project = null;
+                    houseSurvey = false;
+                }
                 Survival.inputs(player).stopAll();
                 var listener = player.connection;
                 listener.handleClientCommand(new ServerboundClientCommandPacket(
@@ -167,11 +256,24 @@ final class AgentManager {
                 }
                 Olympus.LOG.info("event=respawned agent={}", agent.alias());
             } else if (stopped || paused.contains(agent)) {
-                Survival.inputs(player).stopAll();
-            } else if (!reflexes.tick(agent, player, tasks)) {
-                tasks.tick(agent, player);
+                // A stop in mid-flight lands the glide first. Only then are the keys released.
+                if (!Glide.recover(player)) Survival.inputs(player).stopAll();
+            } else if (Glide.recover(player)) {
+                // A glide with nobody at the controls lands before any reflex or task.
+            } else {
+                idle.release(agent, player);
+                if (!reflexes.tick(agent, player, tasks, initiative.mode(agent).equals("civilization"), journal.settlement())) {
+                    initiative.observe(agent, player, tasks);
+                    if (initiative.mode(agent).equals("civilization"))
+                        reliefScout.observe(player, tasks.claims(), journal.settlement());
+                    tasks.tick(agent, player);
+                    boolean free = !tasks.busy(agent) && !conversations.pending(agent);
+                    idle.tick(agent, player, free || tasks.loitering(agent), free && initiative.independent(agent),
+                            server.getTickCount(), day);
+                }
             }
         }
+        if (!stopped) supplies.tick(server.getTickCount(), this::carrier);
         conversations.tick();
         if (server.getTickCount() % 20 == 0) {
             var runtime = Runtime.getRuntime();
@@ -180,11 +282,16 @@ final class AgentManager {
         }
         if (!stopped && server.getTickCount() % performance.active().decisionInterval() == 0) {
             try {
-                if (planningEnabled && (project == null || !project.active()) && server.getTickCount() % 20 == 0) {
+                if (planningEnabled && !building() && server.getTickCount() % 20 == 0) {
                     peers.round(active.keySet().stream().filter(a -> !paused.contains(a) && initiative.independent(a)
                             && !tasks.busy(a) && reflexes.state(a).isEmpty() && !conversations.pending(a)).toList(),
                             this::online, journal.latest());
                 }
+                district.tick(active.keySet().stream().filter(a -> !paused.contains(a) && !tasks.busy(a)
+                        && reflexes.state(a).isEmpty() && !conversations.pending(a) && !initiative.onExpedition(a)
+                        && online(a).level() == server.overworld() && online(a).isAlive() && online(a).onGround()
+                        && online(a).getHealth() >= 8 && online(a).getFoodData().getFoodLevel() > 6
+                        && !online(a).isInLiquid() && !online(a).isOnFire() && Survival.allowed(a,online(a))).toList(),this::online);
                 plan();
             } catch (RuntimeException failure) {
                 // Suspend new decisions on unexpected errors. Ongoing skills still tick normally.
@@ -194,12 +301,39 @@ final class AgentManager {
             }
         }
         live.tick(stopped, tasks.activeCount(), tasks.storage(), controller, agent -> active.containsKey(agent) ? active.get(agent).player() : null,
-                this::state, reflexes::combat, () -> library.selection() != null ? library.selection().snapshot()
-                        : project == null ? journal.restored() : project.snapshot());
+                this::state, reflexes::combat, a -> !stopped && !paused.contains(a) && reflexes.state(a).isEmpty()
+                        && tasks.surveyingTimber(a, independentForage.get(a)),
+                this::projectView);
+    }
+
+    private LiveSnapshot.Project projectView() {
+        if (library.custom() != null) return library.custom().preview();
+        if (library.schematic() != null) return library.schematic().preview();
+        if (library.selection() != null) return library.selection().snapshot();
+        if (schematic != null && project == null) return schematic.snapshot();
+        if (custom != null && project == null) return custom.snapshot();
+        var view = project == null ? journal.restored() : project.snapshot();
+        var home = journal.latest();
+        if (view == null || home == null || view.x() == null || view.y() == null || view.z() == null
+                || view.x() != home.x() || view.y() != home.y() || view.z() != home.z()
+                || !view.name().equals(home.name())
+                || home.cells().stream().noneMatch(b -> b.role() == Blueprint.Role.DOOR)) return view;
+        var receipts = initiative.finishes(tasks, home);
+        var furnished = view.withFinishes(receipts);
+        if ((project == null || !project.active()) && !home.state().equals("built"))
+            furnished = furnished.withPaidSide(paidSide(home));
+        var expected = Interior.planned(home);
+        if (expected.isEmpty()) return furnished;
+        var installed = receipts.stream().filter(r -> r.role().equals("furniture")
+                && r.item().equals(expected.get(new BlockPos(r.x(),r.y(),r.z()))))
+                .map(r -> new BlockPos(r.x(),r.y(),r.z())).distinct().count();
+        return furnished.withRoom(new LiveSnapshot.Room(expected.size(),(int)installed));
     }
 
     private void interrupt(Agent agent, EntityPlayerMPFake player) {
         peers.forget(agent);
+        idle.forget(agent);
+        routine.forget(agent);
         conversations.cancel(agent);
         reflexes.stop(agent, player);
         tasks.cancel(agent, player);
@@ -210,27 +344,482 @@ final class AgentManager {
         conversations.close();
         if (controller != null) controller.close();
         library.close();
+        if (schematics != null) schematics.close();
+        Craters.close(server.overworld());
         journal.close();
         live.close();
         initiative.close();
     }
 
+    private java.util.List<Agent> availableBuilders(java.util.List<Agent> idle) {
+        var candidates = new java.util.ArrayList<>(idle.stream().filter(a -> initiative.mode(a).equals("civilization")
+                && online(a).level() == server.overworld() && !CaveAscent.underBank(online(a))).toList());
+        // Do not pull someone out of a mine to carry lumber if the rest of town can staff a shift.
+        if (active.keySet().stream().filter(a -> !paused.contains(a) && initiative.mode(a).equals("civilization")
+                && !Civilization.miner(a) && online(a).level() == server.overworld()).count() >= 3)
+            candidates.removeIf(a -> Civilization.miner(a) && initiative.onExpedition(a));
+        if (candidates.size() < 3) return java.util.List.of();
+        java.util.Collections.rotate(candidates, -surveyRotation);
+        candidates.sort(java.util.Comparator.comparing(Civilization::miner));
+        return candidates;
+    }
+
+    // Lumber crews can finish in different groves. Walk to a known landmark before surveying.
+    private boolean regroup(java.util.List<Agent> available, Settlement settlement) {
+        if (available.size() < 3 || returningBuilder != null || settlement.completed().isEmpty()) return false;
+        var home = settlement.completed().getFirst();
+        var landmark = new BlockPos(home.x() + home.width() / 2, home.y(), home.z() + home.depth() / 2);
+        var volunteer = available.stream().filter(a -> !Civilization.miner(a) && meetingTrips.getOrDefault(a, 0) < 2)
+                .filter(a -> {
+                    double distance = online(a).blockPosition().distSqr(landmark);
+                    return distance > 10 * 10 && distance <= 96 * 96 && Math.abs(online(a).getBlockY() - home.y()) <= 16;
+                }).min(java.util.Comparator.comparingDouble(a -> {
+                    double distance = online(a).blockPosition().distSqr(landmark);
+                    // Prefer the missing third member over moving someone already in the district.
+                    return distance <= 24 * 24 ? 96 * 96 + distance : distance;
+                })).orElse(null);
+        if (volunteer == null) return false;
+        releaseScouts(java.util.List.of(volunteer));
+        returningBuilder = volunteer;
+        meetingTrips.merge(volunteer, 1, Integer::sum);
+        initiative.building(volunteer, 0, "Meeting the crew near " + home.name());
+        var returning = new Walk(landmark, 8).surfaceTrip(online(volunteer).blockPosition());
+        tasks.start(volunteer, online(volunteer), UUID.randomUUID(), returning, result -> {
+            returningBuilder = null;
+            initiative.finishBuilding(volunteer, server.getTickCount());
+            initiative.outcome(result, server.getTickCount());
+        });
+        return true;
+    }
+
+    private void clearMeeting() {
+        if (returningBuilder != null) tasks.cancel(returningBuilder, online(returningBuilder));
+        meetingTrips.clear();
+    }
+
+    private java.util.List<Agent> nearbyCrew(java.util.List<Agent> candidates, Agent required) {
+        for (var leader : candidates) {
+            var team = new java.util.ArrayList<Agent>();
+            team.add(leader);
+            for (var other : candidates) {
+                if (other != leader && online(leader).distanceToSqr(online(other)) <= 24 * 24) team.add(other);
+                if (team.size() == 3 && (required == null || team.contains(required))) return team;
+            }
+        }
+        return java.util.List.of();
+    }
+
+    private boolean requestsFood(Agent a) {
+        return active.containsKey(a) && !paused.contains(a) && initiative.mode(a).equals("civilization")
+                && (reflexes.requestsFood(a) || reflexes.state(a).isEmpty() && MealRequests.needs(online(a)));
+    }
+
+    private final DecisionTurns collectors = new DecisionTurns();
+
+    private boolean collectDrops(int tick) {
+        int checks = 0;
+        // Check between jobs, including the travel-only part of an automatic
+        // timber search. Never interrupt a payment, a cut, or a player's order.
+        for (var worker : collectors.order(roster.members(), java.util.List.copyOf(active.keySet()))) {
+            if (!initiative.mode(worker).equals("civilization") || paused.contains(worker)
+                    || !reflexes.state(worker).isEmpty() || requestsFood(worker)
+                    || tasks.busy(worker) && !tasks.surveyingTimber(worker, independentForage.get(worker))
+                    || conversations.pending(worker) || project != null && project.active() && project.working(worker)) continue;
+            var player = online(worker);
+            if (++checks > 2) break;
+            collectors.dispatched(worker);
+            var pickup = tasks.claims().salvage.plan(player, tasks.claims());
+            if (pickup == null) continue;
+            releaseScouts(java.util.List.of(worker));
+            initiative.nextDecision(worker, tick);
+            initiative.salvage(worker);
+            tasks.start(worker, player, UUID.randomUUID(), pickup, result -> initiative.outcome(result, server.getTickCount()));
+            return true;
+        }
+        return false;
+    }
+
+    private boolean deliverMeal(java.util.List<Agent> idle, int tick) {
+        var hungry = active.keySet().stream().filter(a -> meals.ready(a, tick, requestsFood(a)))
+                .sorted(java.util.Comparator.comparing((Agent a) -> !reflexes.requestsFood(a))
+                        .thenComparingDouble(a -> online(a).getHealth() + online(a).getFoodData().getFoodLevel())).toList();
+        for (var patient : hungry) {
+            var recipient = online(patient);
+            boolean urgent = reflexes.requestsFood(patient);
+            boolean available = !urgent && (!tasks.busy(patient)
+                    || tasks.surveyingTimber(patient, independentForage.get(patient))) && recipient.onGround()
+                    && !conversations.pending(patient) && (project == null || !project.working(patient));
+            if (available) {
+                var own = meals.forage(patient, recipient, tasks, journal.settlement(), reflexes.combat(patient), tick);
+                if (own != null) {
+                    meals.start(patient);
+                    releaseScouts(java.util.List.of(patient));
+                    initiative.provision(patient, own.detail());
+                    tasks.start(patient, recipient, UUID.randomUUID(), own, result -> {
+                        int now = server.getTickCount();
+                        meals.finish(patient, patient, now, result.status().equals("succeeded"));
+                        initiative.outcome(result, now);
+                        if (result.status().equals("succeeded")) initiative.nextDecision(patient, now);
+                    });
+                    return true;
+                }
+            }
+            // Patients with uncooked safe food try cooking first and keep their own reserve.
+            if (!urgent && MealRun.portions(recipient) > 0) continue;
+            // Helping a neighbour need not wait for the next work-preference timer.
+            var helpers = active.keySet().stream().filter(a -> !a.equals(patient) && !paused.contains(a)
+                    && meals.canBring(a, tick) && reflexes.state(a).isEmpty() && online(a).onGround()
+                    && (idle.contains(a) || !tasks.busy(a) || urgent && tasks.surveyingTimber(a, independentForage.get(a))))
+                    .sorted(java.util.Comparator.comparingDouble(a -> recipient.distanceToSqr(online(a)))).toList();
+            for (boolean gather : new boolean[]{false, true}) for (var donor : helpers) {
+                var player = online(donor);
+                if (!initiative.mode(donor).equals("civilization") || !Farm.ready(player)
+                        || project != null && project.working(donor)
+                        || player.level() != recipient.level() || player.distanceToSqr(recipient) > 64 * 64
+                        || Math.abs(player.getY() - recipient.getY()) > 10 || recipient.isInvisibleTo(player)
+                        || conversations.pending(donor) || initiative.onExpedition(donor)
+                        || !Protection.permits(player, player.blockPosition())) continue;
+                java.util.function.BooleanSupplier requested = () -> requestsFood(patient) && online(patient) == recipient
+                        && initiative.mode(donor).equals("civilization");
+                Skill delivery;
+                if (gather) {
+                    if (!urgent || Civilization.miner(donor) || !initiative.priority(donor).equals("balanced")) continue;
+                    delivery = reliefScout.plan(player, tasks, journal.settlement(), recipient, requested, reflexes.combat(donor));
+                    if (delivery == null) continue;
+                } else {
+                    if (!MealRun.spare(player)) continue;
+                    delivery = new MealRun(recipient, requested);
+                }
+                releaseScouts(java.util.List.of(donor));
+                meals.start(patient);
+                if (urgent && delivery instanceof MealRun) reflexes.meeting(patient, player);
+                meals.ask(patient, recipient, donor, live, tick);
+                if (available && delivery instanceof MealRun handoff && player.distanceToSqr(recipient) < 24*24) {
+                    releaseScouts(java.util.List.of(patient));
+                    tasks.start(patient, recipient, UUID.randomUUID(), handoff.receive(player),
+                            result -> initiative.nextDecision(patient, server.getTickCount()));
+                }
+                initiative.relief(donor, patient, gather);
+                tasks.start(donor, player, UUID.randomUUID(), delivery, result -> {
+                    int now = server.getTickCount();
+                    reflexes.meeting(patient, null);
+                    meals.finish(patient, donor, now, result.status().equals("succeeded"));
+                    initiative.outcome(result, now);
+                });
+                return true;
+            }
+            // Nobody nearby could help. Look farther afield for game, cook it and come home.
+            var trip = available ? meals.expedition(patient, recipient, tasks, journal.settlement(),
+                    reflexes.combat(patient), initiative.home(patient), tick) : null;
+            if (trip != null) {
+                meals.start(patient);
+                meals.tripStarted(patient);
+                releaseScouts(java.util.List.of(patient));
+                initiative.provision(patient, trip.detail());
+                tasks.start(patient, recipient, UUID.randomUUID(), trip, result -> {
+                    int now = server.getTickCount();
+                    boolean fed = result.status().equals("succeeded");
+                    meals.tripFinished(patient, now, fed);
+                    meals.finish(patient, patient, now, fed);
+                    initiative.outcome(result, now);
+                    if (fed) initiative.nextDecision(patient, now);
+                });
+                return true;
+            }
+            if (urgent || available) meals.ask(patient, recipient, null, live, tick);
+        }
+        return false;
+    }
+
+    /** Only after the normal trip home and storage check could not find a usable chest. */
+    private boolean shareStone(Agent miner, EntityPlayerMPFake donor, Settlement town, int tick) {
+        if (!Civilization.miner(miner) || !initiative.mode(miner).equals("civilization")
+                || !initiative.priority(miner).equals("balanced") || initiative.onExpedition(miner)
+                || town.completed().isEmpty() || !QuarryShare.available(donor)
+                || donor.level() != server.overworld() || donor.getInventory().getFreeSlot() >= 0
+                || conversations.pending(miner)) return false;
+        boolean nearHome = town.completed().stream().anyMatch(home -> Math.abs(home.y() - donor.getY()) <= 4
+                && new BlockPos(home.x() + home.width() / 2, home.y(), home.z() + home.depth() / 2)
+                .distSqr(donor.blockPosition()) <= 24 * 24);
+        if (!nearHome) return false;
+        var supply = MenuActions.inventory(donor);
+        var receiver = stoneCooldown.getOrDefault(miner, 0) > tick || HomeChest.stoneForCrew(supply) < 0 ? null
+                : active.keySet().stream().filter(a -> !Civilization.miner(a) && !paused.contains(a)
+                && initiative.mode(a).equals("civilization") && initiative.priority(a).equals("balanced")
+                && !initiative.onExpedition(a) && !conversations.pending(a) && reflexes.state(a).isEmpty()
+                && (project == null || !project.working(a)) && (!tasks.busy(a)
+                || tasks.surveyingTimber(a, independentForage.get(a))) && QuarryShare.accepts(donor, online(a)))
+                .min(java.util.Comparator.comparingDouble(a -> donor.distanceToSqr(online(a))
+                        + (online(a).getInventory().countItem(net.minecraft.world.item.Items.COBBLESTONE) >= 8 ? 64 : 0)))
+                .orElse(null);
+        if (receiver == null) {
+            var current = journal.latest();
+            boolean keepWood = tasks.claims().keepTimber(miner) && (WoodPool.rank(donor) > 0
+                    || current != null && current.workers().contains(miner.alias()));
+            var packing = PackRoom.plan(supply, keepWood);
+            if (packing == null) return false;
+            initiative.packRock(miner, packing.purpose());
+            tasks.start(miner, donor, UUID.randomUUID(), packing.craft(tasks, supply), result ->
+                    initiative.outcome(result, server.getTickCount()));
+            return true;
+        }
+        var delivery = new QuarryShare(donor, online(receiver));
+        releaseScouts(java.util.List.of(receiver));
+        stoneCooldown.put(miner, tick + 300);
+        initiative.shareRock(miner, receiver);
+        tasks.start(receiver, online(receiver), UUID.randomUUID(), delivery.receive(), result ->
+                initiative.nextDecision(receiver, server.getTickCount()));
+        tasks.start(miner, donor, UUID.randomUUID(), delivery, result ->
+                initiative.nextDecision(miner, server.getTickCount()));
+        return true;
+    }
+
+    /** Three idle timers need not align. Only pause the individual workers selected for this shift. */
+    private void releaseScouts(java.util.List<Agent> crew) {
+        for (var agent : crew)
+            if (tasks.surveyingTimber(agent, independentForage.get(agent))) tasks.cancel(agent, online(agent));
+    }
+
+    private final Map<Agent,Integer> nextContribution = new java.util.HashMap<>();
+
+    /** Public work is interruptible only at the same safe checkpoints as a crew shift. */
+    private boolean helpOnSite() {
+        if (!building()) return false;
+        int tick = server.getTickCount();
+        for (var helper : active.keySet()) {
+            if (tick < nextContribution.getOrDefault(helper, 0) || paused.contains(helper)
+                    || !initiative.mode(helper).equals("civilization") || initiative.onExpedition(helper)
+                    || conversations.pending(helper) || !reflexes.state(helper).isEmpty() || requestsFood(helper)
+                    || tasks.busy(helper) && !tasks.surveyingTimber(helper, independentForage.get(helper))) continue;
+            var p = online(helper);
+            if (p.level() != server.overworld() || !Farm.ready(p) || !p.onGround() || p.getHealth()<10
+                    || p.getFoodData().getFoodLevel()<10
+                    || !Protection.permits(p, p.blockPosition()) || CaveAscent.underBank(p)) continue;
+            var work = project != null ? project.offerFrame(helper, p) : custom.volunteer(helper,p);
+            if (work == null) continue;
+            releaseScouts(java.util.List.of(helper));
+            initiative.contribute(helper);
+            tasks.start(helper, p, UUID.randomUUID(), work, result -> {
+                int now = server.getTickCount();
+                if (!result.status().equals("succeeded")) nextContribution.put(helper,now+120);
+                initiative.outcome(result,now);
+            });
+            return true;
+        }
+        return false;
+    }
+
+    /** A free resident can fill a shortage even between personal decision rounds. */
+    private boolean helpBuilders() {
+        if (project == null || !project.seekingTimber()) return false;
+        var candidates = new java.util.ArrayList<Agent>();
+        var spare = new java.util.HashMap<Agent, Integer>();
+        for (var helper : active.keySet()) {
+            if (paused.contains(helper) || project.working(helper) || !initiative.mode(helper).equals("civilization")
+                    || initiative.onExpedition(helper) || conversations.pending(helper)
+                    || !reflexes.state(helper).isEmpty() || requestsFood(helper)
+                    || tasks.busy(helper) && !tasks.surveyingTimber(helper, independentForage.get(helper))) continue;
+            int capacity = WoodPool.rank(online(helper));
+            if (capacity <= 0 || CaveAscent.underBank(online(helper))) continue;
+            spare.put(helper, capacity);
+            candidates.add(helper);
+        }
+        candidates.sort(java.util.Comparator.<Agent>comparingInt(spare::get).reversed());
+        for (var helper : candidates) {
+            var previous = project.volunteer(helper, online(helper), worker -> initiative.mode(worker).equals("civilization")
+                    && active.containsKey(worker) && !paused.contains(worker) && reflexes.state(worker).isEmpty());
+            if (previous == null) continue;
+            releaseScouts(java.util.List.of(helper));
+            tasks.cancel(previous, online(previous));
+            initiative.finishBuilding(previous, server.getTickCount());
+            assignBuilder(project, helper);
+            live.event(helper, "Taking over " + previous.alias() + "’s wing with the materials I have.", "started");
+            return true;
+        }
+        for (var helper : candidates) {
+            var player = online(helper);
+            var delivery = project.offerWood(player);
+            if (delivery == null) continue;
+            releaseScouts(java.util.List.of(helper));
+            initiative.contribute(helper);
+            tasks.start(helper, player, UUID.randomUUID(), delivery, result -> initiative.outcome(result, server.getTickCount()));
+            return true;
+        }
+        return false;
+    }
+
+    /** A new Civilization shift or a death on an automatic shift can resume a verified frame.
+     * Never replay an explicit cancellation, a pending build order or an ongoing personal action. */
+    private boolean returnToGallery(int tick) {
+        var entry = interruptedGallery;
+        if (entry == null || tick < galleryRetry || building() || project != null || entry != journal.latest()
+                || roofing || ownerExpansion || journal.settlement().pending() > 0
+                || library.loading() || library.hasPlan()) return false;
+        // Check at decision boundaries while recruiting. Otherwise a free worker
+        // can start another long errand between two crew availability checks.
+        galleryRetry = tick + performance.active().decisionInterval();
+        if (assemblingSince < 0) assemblingSince = tick;
+        var crew = replacementCrew(entry, tick - assemblingSince, false);
+        if (crew.size() != 3) return false;
+        boolean reassembling = galleryPause != null;
+        try {
+            continueHouse(entry, crew);
+        } catch (IllegalStateException | IllegalArgumentException busy) {
+            // An unavailable worker can return later. The desktop has the same explicit continuation path.
+            return false;
+        }
+        houseSurvey = true;
+        if (!reassembling) civicHouses++;
+        var names = project.builders().stream().map(Agent::alias).toList();
+        Olympus.LOG.info("event=gallery_rejoined receipts={} workers={} original={}", entry.verified().size(), names, entry.workers());
+        live.event(null, String.join(", ", names) + " are resupplying the unfinished " + entry.name() + ".", "started");
+        return true;
+    }
+
+    private java.util.List<Agent> replacementCrew(ProjectJournal.Entry entry, int waited, boolean requested) {
+        var at = new BlockPos(entry.x(), entry.y(), entry.z());
+        var candidates = new java.util.ArrayList<GalleryEntrance.Candidate>();
+        for (var agent : active.keySet()) {
+            if (paused.contains(agent) || !initiative.mode(agent).equals("civilization")
+                    && !(requested && entry.workers().contains(agent.alias()))) continue;
+            var p = online(agent);
+            boolean available = p.isAlive() && p.level() == server.overworld() && p.onGround() && !p.isInLiquid()
+                    && !p.isOnFire() && !Protection.blocked(p.level(), p.blockPosition())
+                    && !initiative.onExpedition(agent) && !conversations.pending(agent) && reflexes.state(agent).isEmpty()
+                    && (!tasks.busy(agent) || tasks.surveyingTimber(agent, independentForage.get(agent)))
+                    && p.containerMenu == p.inventoryMenu && MenuActions.canUseMenu(p) && !CaveAscent.underBank(p);
+            candidates.add(new GalleryEntrance.Candidate(agent, p.getHealth(), p.getFoodData().getFoodLevel(),
+                    p.blockPosition().distSqr(at), p.getBlockY() - at.getY(), available, MenuActions.inventory(p)));
+        }
+        return GalleryEntrance.recruit(entry.workers(), candidates, waited, paidSide(entry), roster);
+    }
+
+    // A receipt is immutable. Only price a saved wing once while waiting for a crew.
+    private int paidSide(ProjectJournal.Entry entry) {
+        if (inspectedGallery != entry) {
+            var entrance = GalleryEntrance.paid(entry);
+            inspectedSide = entrance == null ? 0 : entrance.paidSide();
+            inspectedGallery = entry;
+        }
+        return inspectedSide;
+    }
+
     private void plan() {
         if (!planningEnabled) return;
         int tick = server.getTickCount();
-        var idle = active.keySet().stream().filter(a -> !paused.contains(a) && !tasks.busy(a)
+        routine.tick(tick, active.keySet().stream().filter(a -> !paused.contains(a)).toList(), this::onlineOrNull,
+                a -> conversations.pending(a) || project != null && project.working(a) || requestsFood(a));
+        if (returnToGallery(tick)) return;
+        if (project != null && project.active()) project.reportGoals(initiative);
+        if (houseSurvey && !ownerExpansion && project != null && (project.rejectedSurvey() || project.supplyFailure()) && civicHouses < 3) {
+            houseSurvey = false;
+            surveyRotation++;
+            nextSurvey = tick + 600;
+            journal.settlement().expand(1);
+            live.event(null, "House preparation stalled. A different crew will try after resupplying.", "deferred");
+        }
+        if (autoProject && project != null && (project.rejectedSurvey() || project.supplyFailure() && starterSupplyRetries < 2)) {
+            if (project.supplyFailure()) starterSupplyRetries++;
+            project = null;
+            autoProject = false;
+            surveyRotation++;
+            nextSurvey = tick + 400;
+            live.event(null, "Shelter preparation stalled. Gathering supplies before trying another crew.", "deferred");
+        }
+        var idle = active.keySet().stream().filter(a -> !paused.contains(a) && (!tasks.busy(a) || routine.onShift(a)) && !routine.holding(a)
                 && reflexes.state(a).isEmpty() && initiative.due(a, tick)
                 && active.get(a).player().isAlive() && active.get(a).player().onGround()
                 && !Protection.blocked(active.get(a).player().level(), active.get(a).player().blockPosition())).toList();
-        if (idle.isEmpty()) return;
-        var crew = idle.stream().filter(a -> initiative.mode(a).equals("civilization")).limit(3).toList();
         var settlement = journal.settlement();
-        if (settlement.pending() > 0 && (project == null || !project.active()) && library.status() == null
-                && !library.loading() && crew.size() == 3) {
+        // Dispatch the lead climber first. A delivery must never take priority
+        // over freeing the only way out for the workers immediately behind.
+        boolean priorityStarted = false;
+        for (var worker : idle.stream().sorted(java.util.Comparator.comparingInt(
+                (Agent a) -> online(a).getBlockY()).reversed()).toList()) {
+            if (conversations.pending(worker) || project != null && project.working(worker)) continue;
+            var player = online(worker);
+            var climb = initiative.clearStairs(worker, player, tasks, settlement);
+            if (climb == null) continue;
+            initiative.nextDecision(worker, tick);
+            tasks.start(worker, player, UUID.randomUUID(), climb, result -> initiative.outcome(result, server.getTickCount()));
+            priorityStarted = true;
+            break;
+        }
+        boolean needsCrew = tick >= nextSurvey && !roofing && !library.loading() && !library.hasPlan()
+                && !building() && (settlement.pending() > 0
+                || (founding != null || surveyRotation > 0) && project == null && journal.latest() == null);
+        // A repeatedly blocked miner used to consume every decision round.
+        // Reserve an independent turn for the rest of the roster, even on Eco.
+        if (priorityStarted) idle = idle.stream().filter(a -> !tasks.busy(a)
+                && !CaveAscent.minePassage(online(a)) && !CaveAscent.underBank(online(a))).toList();
+        boolean helping = deliverMeal(idle, tick);
+        // One successful meal delivery must not monopolize every collection turn.
+        helping |= collectDrops(tick);
+        helping |= helpOnSite() || helpBuilders();
+        if (helping) idle = idle.stream().filter(a -> !tasks.busy(a)).toList();
+        if (idle.isEmpty() && !needsCrew) return;
+        // Availability for a cooperative shift is independent of the next personal decision timer.
+        var available = availableBuilders(active.keySet().stream().filter(a -> !paused.contains(a)
+                && (!tasks.busy(a) || routine.onShift(a) || needsCrew && tasks.surveyingTimber(a, independentForage.get(a)))
+                && reflexes.state(a).isEmpty() && online(a).isAlive() && online(a).onGround()
+                && !Protection.blocked(online(a).level(), online(a).blockPosition())).toList());
+        // Do not keep borrowing the same trapped scouts to test a building footprint
+        // inside their hollow. Give them time to climb, including immediately after a restart.
+        if (journal.latest() == null && available.size() >= 3 && !building()) {
+            available = available.stream().filter(a -> !CaveAscent.enclosed(online(a))).toList();
+        }
+        var crew = nearbyCrew(available, null);
+        if (founding != null && project == null && journal.latest() == null && settlement.pending() == 0) {
+            var point = founding.point();
+            crew = available.stream().filter(a -> online(a).blockPosition().distSqr(point) <= 96 * 96
+                    && Math.abs(online(a).getY() - point.getY()) <= 16 && online(a).getHealth() > 8
+                    && !online(a).isInLiquid() && !online(a).isOnFire())
+                    .sorted(java.util.Comparator.comparingDouble(a -> {
+                        var p = online(a);
+                        int lumber = 0;
+                        for (var stack : p.getInventory().getNonEquipmentItems()) {
+                            if (stack.is(net.minecraft.tags.ItemTags.LOGS)) lumber += stack.getCount() * 4;
+                            if (stack.is(net.minecraft.tags.ItemTags.PLANKS)) lumber += stack.getCount();
+                        }
+                        return Math.sqrt(p.blockPosition().distSqr(point)) - Math.min(lumber, 48)
+                                + 45 * approachFailures.getOrDefault(a, 0);
+                    })).limit(3).toList();
+        }
+        int residents = (int) active.keySet().stream().filter(a -> initiative.mode(a).equals("civilization")
+                && !paused.contains(a) && online(a).level() == server.overworld()).count();
+        // Give the finishers time at home. A senior crew can form a small district even if the
+        // first chest is temporarily inaccessible. Never supersede an explicit plan or an unfinished site.
+        boolean established = project == null && journal.latest() != null && journal.latest().state().equals("built")
+                || (autoProject || houseSurvey) && project != null && project.built();
+        if (established && !building() && residents >= 6 && tick >= nextDistrict && !ownerExpansion && civicHouses < 3
+                && (initiative.provisioned() || tick >= nextDistrict + 1800)
+                && settlement.pending() == 0 && !settlement.completed().isEmpty()
+                && settlement.completed().size() < Math.min(4, (residents + 2) / 3)
+                && library.status() == null && !library.loading()) {
+            autoProject = false;
+            settlement.expand(1);
+            live.event(null, "The next households need space. The crew will survey a larger house.", "started");
+        }
+        boolean pendingHouse = !roofing && (ownerExpansion || tick >= nextSurvey) && settlement.pending() > 0
+                && !building() && library.status() == null && !library.loading();
+        if (pendingHouse && !settlement.completed().isEmpty()) {
+            var home = settlement.completed().getFirst();
+            var center = new BlockPos(home.x() + home.width() / 2, home.y(), home.z() + home.depth() / 2);
+            crew = nearbyCrew(available.stream().filter(a -> online(a).blockPosition().distSqr(center) <= 24 * 24)
+                    .sorted(java.util.Comparator.comparingDouble(a -> online(a).blockPosition().distSqr(center))).toList(), null);
+        }
+        if (pendingHouse && crew.isEmpty() && regroup(available, settlement)) return;
+        if (pendingHouse && crew.size() == 3) {
             try {
-                var plan = settlement.next();
+                var plan = StudioHouses.commission(settlement.next(), live.palette().choices().woods());
+                releaseScouts(crew);
                 startProject(crew.get(0), crew.get(1), crew.get(2), null, plan);
+                project.allowSettlementStyle();
                 settlement.assigned();
+                if (!ownerExpansion) {
+                    houseSurvey = true;
+                    civicHouses++;
+                }
                 live.event(null, "Settlement crew selected " + plan.name(), "started");
             } catch (IllegalStateException blocked) {
                 crew.forEach(worker -> initiative.delay(worker, tick));
@@ -238,25 +827,43 @@ final class AgentManager {
             }
             return;
         }
-        if (project == null && journal.latest() == null && library.status() == null && crew.size() == 3) {
+        if (tick >= nextSurvey && !building() && project == null && journal.latest() == null && library.status() == null && crew.size() == 3) {
             try {
-                base(crew.get(0), crew.get(1), crew.get(2), null);
+                var firstHome = StudioHouses.commission(Settlement.foundingHome(residents, surveyRotation),
+                        live.palette().choices().woods());
+                releaseScouts(crew);
+                startProject(crew.get(0), crew.get(1), crew.get(2), null, firstHome, founding);
+                project.allowSettlementStyle();
+                autoProject = true;
             } catch (IllegalStateException blocked) {
                 crew.forEach(worker -> initiative.delay(worker, tick));
                 live.event(null, blocked.getMessage(), "deferred");
             }
             return;
         }
-        // Start at most one independent skill per decision round, with bounded retry after a failure.
-        for (var agent : idle) {
-            if (initiative.mode(agent).equals("civilization")
-                    && (project == null ? journal.latest() == null : project.active())) continue;
+        // Keep coordinated work and controller consultations exclusive. Multiple local
+        // tasks can start together, so a large crew needn't queue for a full round each.
+        int launches = DecisionTurns.personal(active.size(), performance.active(), priorityStarted, helping);
+        for (var agent : turns.order(roster.members(), idle)) {
+            if (tasks.busy(agent) && !routine.onShift(agent) || project != null && project.working(agent)) continue;
+            // Allow group login to settle. A missing third player must not suspend work indefinitely.
+            if (tick < 200 && initiative.priority(agent).equals("balanced")
+                    && initiative.mode(agent).equals("civilization") && !Civilization.miner(agent) && !agent.slot().equals("Demeter")
+                    && project == null && journal.latest() == null && active.keySet().stream()
+                    .filter(a -> initiative.mode(a).equals("civilization")).count() < 3) {
+                initiative.building(agent, 0, "Forming a three-player crew");
+                continue;
+            }
             var player = online(agent);
-            initiative.delay(agent, tick);
+            if (initiative.mode(agent).equals("civilization")) initiative.nextDecision(agent, tick);
+            else initiative.delay(agent, tick);
             Skill skill = initiative.mode(agent).equals("civilization")
                     ? maintenance.inspect(agent, player, settlement.completed(), tasks, tick) : null;
-            if (skill == null) skill = initiative.choose(agent, player, tasks);
+            if (skill == null && initiative.mode(agent).equals("civilization") && !requestsFood(agent))
+                skill = tasks.claims().kilns.collect(tasks, player);
+            if (skill == null) skill = initiative.choose(agent, player, tasks, settlement, reflexes.combat(agent));
             if (skill == null) {
+                if (shareStone(agent, player, settlement, tick)) return;
                 if (controller == null || !controller.canReason(agent) || performance.active() == Performance.ECO) continue;
                 String trigger = initiative.review(agent, tick);
                 if (trigger == null) continue;
@@ -269,12 +876,17 @@ final class AgentManager {
                 }
             } else {
                 String kind = skill.skillName();
-                tasks.start(agent, player, UUID.randomUUID(), skill, result -> {
+                UUID id = UUID.randomUUID();
+                if (skill instanceof Gather || skill instanceof Relocate || skill instanceof SurveyTrip || kind.equals("forage"))
+                    independentForage.put(agent, id);
+                tasks.start(agent, player, id, skill, result -> {
+                    independentForage.remove(agent, id);
                     initiative.outcome(result, server.getTickCount());
                     peers.observed(kind, result);
                 });
             }
-            return;
+            turns.dispatched(agent);
+            if (skill == null || --launches == 0) return;
         }
     }
 
@@ -287,7 +899,9 @@ final class AgentManager {
     String mode(Agent agent, String level) {
         initiative.mode(agent, level, server.getTickCount());
         planningEnabled = true;
-        if (active.containsKey(agent)) interrupt(agent, online(agent));
+        // Let a player-assigned crew finish its paid placements before starting independent work.
+        boolean finishingOrder = level.equals("civilization") && project != null && project.working(agent);
+        if (active.containsKey(agent) && !finishingOrder) interrupt(agent, online(agent));
         return agent.alias() + " autonomy " + level;
     }
 
@@ -299,6 +913,9 @@ final class AgentManager {
     String setHome(Agent agent) { return initiative.remember(agent, online(agent)); }
     String home(Agent agent) { return start(agent, initiative.returnHome(agent, online(agent))); }
 
+    /** Go to a place the owner names. Long trips are flown when the agent carries an elytra and rockets. */
+    String travel(Agent agent, BlockPos destination) { return start(agent, new Walk(destination, 2.5).homeward()); }
+
     String resume(Agent agent) {
         if (stopped) throw new IllegalStateException("Resume Olympus globally first");
         online(agent);
@@ -307,13 +924,59 @@ final class AgentManager {
     }
 
     String combat(Agent agent, boolean allowed) {
+        if (!allowed && (tasks.skill(agent).equals("spar") || tasks.skill(agent).equals("hunt")
+                || tasks.skill(agent).equals("gunpowder") || tasks.skill(agent).equals("drops"))) tasks.cancel(agent, online(agent));
         reflexes.setCombat(agent, allowed);
         return agent.alias() + " melee defense " + (reflexes.combat(agent) ? "enabled" : "disabled");
+    }
+
+    private EntityPlayerMPFake fighter(Agent agent) {
+        var p = ready(agent);
+        if (!reflexes.combat(agent) || paused.contains(agent) || tasks.busy(agent) || !reflexes.state(agent).isEmpty()
+                || project != null && project.working(agent))
+            throw new IllegalStateException(agent.alias() + " needs to be idle with melee defense enabled.");
+        return p;
+    }
+
+    String spar(Agent first, Agent second) {
+        var a = fighter(first);
+        var b = fighter(second);
+        var round = new Sparring.Round(a,b);
+        start(first, new Sparring(round,b));
+        start(second, new Sparring(round,a));
+        return "First hit practice starts in two seconds.";
+    }
+
+    private final Map<UUID, Agent> challengers = new LinkedHashMap<>();
+
+    String challenge(ServerPlayer sender, String alias, boolean cancel) {
+        if (!Olympus.canRequest(sender)) throw new IllegalStateException("Request permit required");
+        var existing = challengers.get(sender.getUUID());
+        if (cancel) {
+            if (existing == null) return "No active spar.";
+            tasks.cancel(existing, online(existing));
+            return "Practice stopped.";
+        }
+        if (existing != null) throw new IllegalStateException("Already sparring. Crouch or type stop sparring.");
+        if (alias == null) throw new IllegalStateException("Address one player, for example @Ares spar with me");
+        var agent = roster.find(alias).orElseThrow(() -> new IllegalArgumentException("Unknown training partner."));
+        var p = fighter(agent);
+        var round = new Sparring.Round(p,sender);
+        tasks.start(agent, p, UUID.randomUUID(), new Sparring(round,sender), result -> {
+            challengers.remove(sender.getUUID(), agent);
+            if (server.getPlayerList().getPlayer(sender.getUUID()) == sender && Olympus.canChat(sender))
+                sender.sendSystemMessage(Component.literal(result.detail()));
+        });
+        challengers.put(sender.getUUID(), agent);
+        return agent.alias() + " will spar empty-handed in two seconds. Real damage, first hit ends it. Crouch to stop.";
     }
 
     String equip(Agent agent) { return start(agent, new Equipment()); }
 
     String sleep(Agent agent, BlockPos bed) {
+        // Phantoms only come to a player who hasn't slept for days. Never undo that order with a nap.
+        if (tasks.job(agent) instanceof NightWork work && work.sleepless())
+            throw new IllegalStateException(agent.alias() + " is staying awake for " + tasks.state(agent) + ". Cancel that first.");
         return start(agent, tasks.sleep(bed));
     }
 
@@ -327,67 +990,372 @@ final class AgentManager {
         var preview = library.status();
         if (preview != null) return preview;
         if (project != null) return project.status();
+        if (schematic != null) return schematic.status();
+        if (custom != null) return custom.status();
         var prior = journal.restored();
         return prior == null ? "No project" : prior.name() + " " + prior.status() + " | " + prior.completed()
                 + "/" + prior.total() + " placements at " + prior.x() + ", " + prior.y() + ", " + prior.z();
     }
 
     String design(int width, int depth, String wood, int turns) {
-        if (project != null && project.active()) throw new IllegalStateException("Finish the active project first");
+        if (roofing || building()) throw new IllegalStateException("Finish the active project first");
         return library.design(width, depth, wood, turns);
     }
 
     String house(String style, int width, int depth, String wood, int turns) {
-        if (project != null && project.active()) throw new IllegalStateException("Finish the active project first");
+        if (roofing || building()) throw new IllegalStateException("Finish the active project first");
         return library.house(style, width, depth, wood, turns);
     }
 
+    String house(String style, int width, int depth, String wood, int turns, int panel, int tile) {
+        return house(style, width, depth, wood, turns, panel, tile, null);
+    }
+    String house(String style, int width, int depth, String wood, int turns, int panel, int tile, Protocol.StudioDecor decor) {
+        if (roofing || building()) throw new IllegalStateException("Finish the active project first");
+        if (!StudioHouses.accepts(style,width,depth) && !CustomHouse.accepts(style,width,depth,wood,turns))
+            throw new IllegalArgumentException("Choose a Studio edition or a north-facing 7–64 block rectangle");
+        return library.house(style,width,depth,wood,turns,null,live.palette().select(panel,tile),decor);
+    }
+
+    String technicalPreview(String code) { return technical.preview(server, code); }
+
+    String technicalApprove() { return technical.approve(); }
+
+    String technicalClear() { return technical.clear(); }
+
+    String technicalSpawners() { return technical.spawners(server); }
+
+    /** Finish mobs at the kill window of the approved spawner farm. */
+    String technicalKill(Agent agent) { return start(agent, technical.killSpot()); }
+    String technicalGenerator(Agent agent, BlockPos cell, int count) {
+        return start(agent, new GeneratorShift(tasks.claims(), cell, count));
+    }
+
     String preview(String file) {
-        if (project != null && project.active()) throw new IllegalStateException("Finish the active project first");
+        if (roofing || building()) throw new IllegalStateException("Finish the active project first");
+        library.recipes(SchematicRecipes.capture(server));
         return library.preview(file);
     }
 
     String build(Agent leader, Agent left, Agent right, ServerPlayer sender) {
+        if (library.custom() != null) return customBuild(java.util.List.of(leader,left,right),ready(leader).blockPosition());
+        if (library.schematic() != null) return schematicBuild(java.util.List.of(leader,left,right),ready(leader).blockPosition());
         if (library.selection() == null) throw new IllegalStateException("Preview a valid blueprint first");
         return startProject(leader, left, right, sender, library.selection());
+    }
+
+    String buildNear(Agent leader, Agent left, Agent right, ServerPlayer sender, BlockPos point) {
+        if (library.custom() != null) return customBuild(java.util.List.of(leader,left,right),point);
+        if (library.schematic() != null) return schematicBuild(java.util.List.of(leader,left,right),point);
+        var selected = library.selection();
+        if (selected == null || !selected.plan().house() || selected.plan().imported()
+                || !StudioHouses.STYLES.contains(selected.name().split(" ")[0].toLowerCase(Locale.ROOT)))
+            throw new IllegalStateException("Select a Studio house preview first");
+        if (Math.abs((long)point.getX()) > 29_999_900 || Math.abs((long)point.getZ()) > 29_999_900
+                || point.getY() < -63 || point.getY() > 319) throw new IllegalArgumentException("Invalid meeting point");
+        return startProject(leader, left, right, sender, selected, new FoundingSite(point.getX(), point.getY(), point.getZ()));
     }
 
     String base(Agent leader, Agent left, Agent right, ServerPlayer sender) {
         return startProject(leader, left, right, sender, null);
     }
 
+    String hallCrew(String names, BlockPos center) {
+        if (names.length()>14*Roster.SLOTS.size()) throw new IllegalArgumentException("Crew list too long");
+        var workers=java.util.Arrays.stream(names.split("[+]",-1)).map(name -> roster.find(name)
+                .orElseThrow(() -> new IllegalArgumentException("Choose an existing worker"))).toList();
+        var site = center == null ? ready(workers.getFirst()).blockPosition() : center;
+        return library.schematic() != null ? schematicBuild(workers, site) : customBuild(workers, site);
+    }
+
+    /** Owner-approved replacement for a block the crew cannot place. Never applied automatically. */
+    String substitute(String from, String to) {
+        if (roofing || building()) throw new IllegalStateException("Finish the active project first");
+        library.recipes(SchematicRecipes.capture(server));
+        return library.substitute(from, to);
+    }
+
+    SchematicBuild schematicBuild() { return schematic; }
+
+    private String schematicBuild(java.util.List<Agent> crew, BlockPos center) {
+        if (roofing || building()) throw new IllegalStateException("Finish the active project first");
+        var plan = library.schematic();
+        if (plan == null) throw new IllegalStateException("Preview a schematic first");
+        if (crew.isEmpty() || crew.size() > SchematicBuild.MAX_WORKERS || new HashSet<>(crew).size() != crew.size())
+            throw new IllegalArgumentException("Choose one to fifteen distinct workers");
+        if (schematics == null) schematics = new SchematicArchive(server.getWorldPath(
+                net.minecraft.world.level.storage.LevelResource.ROOT).resolve("olympus-schematics.json"));
+        // An approved spawner farm only works around the spawner it was designed for, whatever site was chosen.
+        var anchor = technical.anchor(plan.name, plan.width(), plan.height(), plan.length());
+        if (anchor != null) {
+            if (!anchor.equals(center)) Olympus.LOG.info("event=technical_anchor file={} site={}", plan.name, anchor.toShortString());
+            center = anchor;
+        }
+        var resume = schematics.resume(plan.fingerprint);
+        var origin = resume != null ? new BlockPos(resume.x(), resume.y(), resume.z())
+                : center.offset(-(plan.width() - 1) / 2, 0, -(plan.length() - 1) / 2);
+        if (Math.abs((long) origin.getX()) > 29_999_000 || Math.abs((long) origin.getZ()) > 29_999_000
+                || origin.getY() < -63 || origin.getY() + plan.height() > 319) throw new IllegalArgumentException("Invalid schematic site");
+        if (schematics.occupied(plan.fingerprint, origin.getX(), origin.getY(), origin.getZ(), plan.width(), plan.height(), plan.length()))
+            throw new IllegalStateException("Another schematic build occupies this site");
+        for (var corner : java.util.List.of(origin, origin.offset(plan.width() - 1, plan.height() - 1, plan.length() - 1))) {
+            var p = ready(crew.getFirst());
+            if (!Protection.permits(p, corner)) throw new IllegalStateException("The site overlaps a protected area");
+        }
+        var focus = origin.offset(plan.width() / 2, 0, plan.length() / 2);
+        for (var worker : crew) {
+            var p = ready(worker);
+            if (p.level() != server.overworld() || p.blockPosition().distSqr(focus) > 96 * 96 || !p.onGround()
+                    || !reflexes.state(worker).isEmpty() || tasks.busy(worker)
+                    && !tasks.surveyingTimber(worker, independentForage.get(worker)))
+                throw new IllegalStateException(worker.alias() + " needs to be free on solid ground within 96 Overworld blocks");
+        }
+        var assignment = new SchematicBuild(plan, origin, crew, tasks, schematics, library.recipesBook(), resume);
+        releaseScouts(crew);
+        clearMeeting();
+        autoProject = houseSurvey = false;
+        project = null;
+        custom = null;
+        schematic = assignment;
+        tasks.claims().reserveYard(assignment.area());
+        library.clear();
+        Olympus.LOG.info("event=schematic_start name={} origin={} workers={} targets={} resume={}", plan.name,
+                origin.toShortString(), crew.size(), plan.targets.size(), resume != null);
+        for (var worker : crew) tasks.start(worker, online(worker), UUID.randomUUID(), assignment.member(worker), assignment::finished);
+        return assignment.status();
+    }
+
+    private String customBuild(java.util.List<Agent> crew, BlockPos center) {
+        if (roofing || building()) throw new IllegalStateException("Finish the active project first");
+        var plan=library.custom();
+        if (plan==null) throw new IllegalStateException("Review a custom Studio plan first");
+        if (crew.isEmpty() || crew.size()>roster.members().size() || new HashSet<>(crew).size()!=crew.size())
+            throw new IllegalArgumentException("Choose distinct workers");
+        if (Math.abs((long)center.getX())>29_999_900 || Math.abs((long)center.getZ())>29_999_900
+                || center.getY() < -63 || center.getY()>308) throw new IllegalArgumentException("Invalid custom site");
+        for (var worker:crew) {
+            var p=ready(worker);
+            if (p.level()!=server.overworld() || p.blockPosition().distSqr(center)>96*96 || !p.onGround()
+                    || !reflexes.state(worker).isEmpty() || tasks.busy(worker)
+                    && !tasks.surveyingTimber(worker, independentForage.get(worker)))
+                throw new IllegalStateException(worker.alias()+" needs to be free on solid ground within 96 Overworld blocks");
+        }
+        var assignment=new CustomBuild(plan,center,crew,tasks);
+        schematic=null;
+        releaseScouts(crew);
+        clearMeeting();
+        autoProject=houseSurvey=false;
+        project=null;
+        custom=assignment;
+        tasks.claims().reserveYard(plan.origin(center),plan);
+        library.clear();
+        for(var worker:crew) {
+            tasks.start(worker,online(worker),UUID.randomUUID(),assignment.member(worker),assignment::finished);
+        }
+        return assignment.status();
+    }
+
     private String startProject(Agent leader, Agent left, Agent right, ServerPlayer sender,
                                 BlueprintLibrary.Selection selection) {
+        return startProject(leader, left, right, sender, selection, null);
+    }
+
+    private String startProject(Agent leader, Agent left, Agent right, ServerPlayer sender,
+                                BlueprintLibrary.Selection selection, FoundingSite site) {
         if (library.loading()) throw new IllegalStateException("Wait for the preview to finish");
-        if (project != null && project.active()) throw new IllegalStateException("A starter project is already active");
+        if (roofing || building()) throw new IllegalStateException("A building project is already active");
         var crew = java.util.List.of(leader, left, right);
         if (new HashSet<>(crew).size() != 3) throw new IllegalArgumentException("Choose three different workers");
         var foreman = ready(leader);
+        int range = site != null || selection != null && selection.plan().house() ? 96 : 24;
+        boolean regroup = false;
         for (var worker : crew) {
             var player = ready(worker);
-            if (player.level() != server.overworld() || foreman.distanceToSqr(player) > 24 * 24
-                    || !player.onGround() || tasks.busy(worker) || !reflexes.state(worker).isEmpty()) {
-                throw new IllegalStateException("Need three idle workers on the ground within 24 overworld blocks");
+            regroup |= foreman.distanceToSqr(player) > 24 * 24;
+            if (player.level() != server.overworld() || (site == null ? foreman.distanceToSqr(player)
+                    : player.blockPosition().distSqr(site.point())) > range * range
+                    || !player.onGround() || !reflexes.state(worker).isEmpty()
+                    || tasks.busy(worker) && (selection == null || !selection.plan().house()
+                    || !tasks.surveyingTimber(worker, independentForage.get(worker)))) {
+                throw new IllegalStateException("Need three available workers on the ground within " + range + " overworld blocks");
             }
         }
+        releaseScouts(crew);
+        clearMeeting();
+        autoProject = false;
+        houseSurvey = false;
         project = new BaseProject(server, tasks, crew, sender, controller, selection, journal, live);
+        if (site != null) project.foundNear(site);
+        else if (regroup) project.meetAt(foreman.blockPosition());
         library.clear();
-        for (var worker : crew) {
-            paused.remove(worker);
-            tasks.start(worker, online(worker), UUID.randomUUID(), project.member(worker), project::finished);
+        return assignProject();
+    }
+
+    String finishHome(ServerPlayer sender) {
+        if (!Olympus.canRequest(sender) || sender.isSpectator() || !sender.isAlive() || sender.level() != server.overworld())
+            throw new IllegalStateException("A living Overworld player with a work permit can resume a house.");
+        checkChatRate(sender, false);
+        var entry = journal.latest();
+        if (entry == null || entry.state().equals("built") || building()) return houseReport();
+        if (sender.blockPosition().distSqr(new BlockPos(entry.x(), entry.y(), entry.z())) > 96 * 96)
+            return houseReport() + " Come within 96 blocks to restart the crew.";
+        admitRequest(sender.getUUID());
+        try {
+            var foreman = roster.find(entry.workers().getFirst()).orElseThrow(() -> new IllegalStateException("Missing foreman"));
+            var response = continueGallery(foreman, entry.verified().size());
+            if (project == null) return response;
+            return "I've called " + String.join(", ", project.builders().stream().map(Agent::alias).toList())
+                    + " back to the house. " + project.houseReport();
+        } catch (IllegalArgumentException | IllegalStateException blocked) {
+            return houseReport() + " I couldn't restart it. " + blocked.getMessage();
         }
+    }
+
+    String continueGallery(Agent leader, int expected) {
+        var entry = journal.latest();
+        if (stopped || entry == null || roofing || building() || library.loading() || library.hasPlan()
+                || !entry.workers().getFirst().equals(leader.alias()) || entry.verified().size() != expected)
+            throw new IllegalStateException("Check the latest project, foreman and placement count");
+        var crew = entry.workers().stream().map(name -> roster.find(name)
+                .orElseThrow(() -> new IllegalStateException("Original builder missing"))).toList();
+        // The original name and count identify the approved record. When it
+        // has a verified entrance, any free resident may relieve a busy worker.
+        if (GalleryEntrance.paid(entry) != null) {
+            var available = replacementCrew(entry, 300, true);
+            if (!available.isEmpty()) crew = available;
+            else if (!ownerExpansion && journal.settlement().pending()==0 && active.keySet().stream()
+                    .filter(a -> !paused.contains(a) && initiative.mode(a).equals("civilization")).count() >= (paidSide(entry) == 0 ? 3 : 2)
+                    && crew.stream().anyMatch(a -> !active.containsKey(a) || paused.contains(a)
+                        || tasks.busy(a) || !reflexes.state(a).isEmpty())) {
+                // A request to resume should survive a meal, fight or recovery.
+                // Keep the original receipt as the authority and leave current orders alone.
+                interruptedGallery=entry;
+                galleryPause="Waiting for available builders";
+                galleryRetry=server.getTickCount();
+                assemblingSince=Math.max(0,galleryRetry-300);
+                galleryRetries.reset();
+                project=null;
+                autoProject=houseSurvey=false;
+                journal.showRecovery("Regrouping available builders at the saved house");
+                return houseReport();
+            }
+        }
+        var status = continueHouse(entry, crew);
+        houseSurvey = project.builders().stream().allMatch(a -> initiative.mode(a).equals("civilization"));
+        return status;
+    }
+
+    private String continueHouse(ProjectJournal.Entry entry, java.util.List<Agent> crew) {
+        var entrance = entry.width() == 7 && entry.depth() == 7 ? EntranceReturn.from(entry) : GalleryEntrance.paid(entry);
+        int side = entrance == null ? 0 : entrance.paidSide();
+        var required = side == 0 ? crew : java.util.List.of(crew.getFirst(), crew.get(3 - side));
+        var players = required.stream().map(this::ready).toList();
+        var at = new BlockPos(entry.x(), entry.y(), entry.z());
+        for (var member : required) {
+            var p = online(member);
+            if (paused.contains(member) || tasks.busy(member) && !tasks.surveyingTimber(member, independentForage.get(member))
+                    || conversations.pending(member) || !reflexes.state(member).isEmpty()
+                    || p.level() != server.overworld() || !p.onGround() || p.isInLiquid() || p.getHealth() <= 6
+                    || p.blockPosition().distSqr(at) > 96 * 96 || Protection.blocked(p.level(), p.blockPosition()))
+                throw new IllegalStateException(member.alias() + " must be free, healthy and on solid ground within 96 blocks.");
+        }
+        var trip = entrance == null ? GalleryReturn.from(entry, players) : null;
+        releaseScouts(required);
+        clearMeeting();
+        autoProject = false;
+        houseSurvey = false;
+        var plan = new BlueprintLibrary.Selection(entry.name(), entrance == null ? trip.layout().plan() : entrance.layout().plan(),
+                false, null, entry.decor(), entry.lockedWood());
+        project = new BaseProject(server, tasks, crew, null, controller, plan, journal, live);
+        if (entrance != null) project.continueEntrance(entrance, GalleryEntrance.lamps(MenuActions.inventory(players.getFirst())));
+        else project.continueGallery(trip);
+        return assignProject();
+    }
+
+    private String assignProject() {
+        if (galleryPause == null) galleryRetries.reset();
+        assemblingSince = -1;
+        interruptedGallery = null;
+        galleryPause = null;
+        for (var worker : project.builders()) assignBuilder(project, worker);
         return project.status();
+    }
+
+    private void assignBuilder(BaseProject assignment, Agent worker) {
+        paused.remove(worker);
+        tasks.start(worker, online(worker), UUID.randomUUID(), assignment.member(worker), result -> {
+            boolean wasActive = assignment.active();
+            assignment.finished(result);
+            if (result.status().equals("succeeded")) initiative.finishBuilding(worker, server.getTickCount());
+            if (wasActive && !assignment.active()) {
+                if (autoProject && founding != null && !assignment.built())
+                    approachFailures.merge(result.agent(), 1, Integer::sum);
+                for (var member : assignment.builders()) initiative.finishBuilding(member, server.getTickCount());
+                if (assignment.built()) {
+                    nextDistrict = server.getTickCount() + 1400;
+                    meetingTrips.clear();
+                    assignment.reportGoals(initiative);
+                } else if (project == assignment && (houseSurvey || autoProject) && !ownerExpansion && !stopped
+                        && initiative.mode(worker).equals("civilization") && GalleryEntrance.paid(journal.latest()) != null) {
+                    var saved = journal.latest();
+                    var reason = assignment.regroupAfterRoof()
+                            ? galleryRetries.afterRoof(saved.verified().size())
+                            : galleryRetries.schedule(saved.verified().size(), result.status(), result.detail());
+                    if (reason != null) {
+                        interruptedGallery = saved;
+                        galleryPause = worker.alias() + " " + reason;
+                        galleryRetry = server.getTickCount() + galleryRetries.delay();
+                        journal.showRecovery(galleryPause + ". Regrouping at the saved house");
+                        live.event(worker, galleryPause + ". We'll resume from block " + saved.verified().size() + ".", "deferred");
+                        Olympus.LOG.info("event=gallery_regroup worker={} receipts={} delay={}",
+                                worker.alias(), saved.verified().size(), galleryRetries.delay());
+                        houseSurvey = false;
+                        autoProject = false;
+                        project = null;
+                    }
+                }
+            }
+        });
     }
 
     String expand(int count) {
         if (count > 0 && stopped) throw new IllegalStateException("Resume Olympus before scheduling work");
-        return journal.settlement().expand(count);
+        String result = journal.settlement().expand(count);
+        clearMeeting();
+        ownerExpansion = true;
+        return result;
+    }
+
+    String finishRoof(Agent agent) {
+        var player = ready(agent);
+        if (roofing || building() || library.loading() || library.hasPlan()
+                || conversations.pending(agent) || tasks.busy(agent) || !reflexes.state(agent).isEmpty()
+                || paused.contains(agent) || Protection.blocked(player.level(), player.blockPosition()))
+            throw new IllegalStateException("Need an idle original builder with no other project or preview");
+        var job = new RoofRecovery(tasks, journal, agent.alias(), player);
+        project = null;
+        roofing = true;
+        journal.showRecovery("build");
+        tasks.start(agent, player, UUID.randomUUID(), job, result -> {
+            roofing = false;
+            journal.showRecovery(journal.latest().state().equals("built") ? "built" : "halted during roof work");
+            Olympus.LOG.info("event=roof_end agent={} status={} verified={}/{}", agent.alias(), result.status(),
+                    journal.latest().verified().size(), journal.latest().cells().size());
+        });
+        return agent.alias() + " resuming the recorded roof";
     }
 
     String maintain(Agent agent, boolean enabled) { return maintenance.set(agent, enabled); }
 
+    String packFurnace(ServerPlayer operator) {
+        if (stopped || operator == null || operator instanceof EntityPlayerMPFake || !operator.isAlive()
+                || operator.isSpectator() || operator.level() != server.overworld())
+            throw new IllegalStateException("Resume the crew and aim at a field furnace in the Overworld.");
+        return tasks.claims().kilns.authorize(tasks.claims(),operator);
+    }
+
     String repair(Agent agent, BlockPos pos) {
-        if (project != null && project.active()) throw new IllegalStateException("Finish the active project first");
+        if (roofing || building()) throw new IllegalStateException("Finish the active project first");
         var receipt = journal.forRepair(pos.getX(), pos.getY(), pos.getZ());
         var player = ready(agent);
         if (player.level() != server.overworld() || !Protection.permits(player, pos)
@@ -410,7 +1378,34 @@ final class AgentManager {
     }
 
     String works(Agent agent, String kind, BlockPos pos, String direction, int length) {
-        return start(agent, tasks.works(WorksPlan.create(kind, length), pos, direction));
+        var player = ready(agent);
+        if (paused.contains(agent) || !reflexes.state(agent).isEmpty() || project != null && project.working(agent))
+            throw new IllegalStateException("Choose a free builder first.");
+        if (!paused.contains(agent) && reflexes.state(agent).isEmpty()) releaseScouts(java.util.List.of(agent));
+        if (tasks.busy(agent)) throw new IllegalStateException("This worker is busy. Pick a free builder.");
+        return district.direct(agent,player,kind,pos,direction,length);
+    }
+
+    String district(ServerPlayer sender, String focus) {
+        if (!Olympus.authorized(sender)) throw new IllegalStateException("Town planning needs the local owner.");
+        if (focus.equals("stop")) {
+            district.stop(this::online);
+            return "Town projects stopped.";
+        }
+        if (focus.equals("status")) return district.status();
+        if (stopped || sender.level() != server.overworld() || !sender.isAlive())
+            throw new IllegalStateException("Start the crew and select a site in the Overworld.");
+        if (district.pending()) throw new IllegalStateException("Astra is reviewing a site already.");
+        checkChatRate(sender,false);
+        var at = sender.blockPosition();
+        var layout = DistrictLayout.survey(focus,at,sender.getDirection(),journal.settlement().buildings(),live.districtChart());
+        var architect = active.keySet().stream().filter(a -> !paused.contains(a) && online(a).level() == server.overworld()
+                && online(a).isAlive() && !conversations.pending(a))
+                .min(java.util.Comparator.comparingDouble(a -> online(a).blockPosition().distSqr(at)))
+                .orElseThrow(() -> new IllegalStateException("Bring a builder online first."));
+        district.submit(new DistrictReview(controller,architect,online(architect),sender.getUUID(),layout,live,
+                active.keySet().stream().map(this::online).filter(p -> p.level() == server.overworld()).toList()));
+        return "Astra is reviewing the " + focus + " site at " + at.toShortString() + ". Say “stop town work” to cancel.";
     }
 
     String farm(Agent agent, BlockPos pos) { return start(agent, tasks.farm(pos)); }
@@ -425,16 +1420,341 @@ final class AgentManager {
                 paused.contains(a) ? "paused" : !reflexes.state(a).isEmpty() ? "survival" : tasks.skill(a))).toList();
     }
 
+    ChatTriage triage() { return conversations.triage(); }
+
     String inbox(Agent agent, String encoded) {
         var session = active.get(agent);
         var player = stopped || paused.contains(agent) || session == null ? null : session.player();
-        return conversations.desktop(agent, player, encoded, project != null && project.active());
+        return conversations.desktop(agent, player, encoded, roofing || building());
     }
 
     String architect(Agent agent, ServerPlayer sender, String brief) {
-        if (project != null && project.active()) throw new IllegalStateException("Finish the active project first");
+        if (roofing || building()) throw new IllegalStateException("Finish the active project first");
         if (paused.contains(agent)) throw new IllegalStateException("Resume this agent first");
         return conversations.ask(agent, ready(agent), sender, "design", brief);
+    }
+
+    private int nextSpeaker;
+    private final Map<java.util.UUID, Integer> lastChat = new LinkedHashMap<>();
+
+    String greet(ServerPlayer sender, String body) {
+        var members = roster.members();
+        for (int i = 0; i < members.size(); i++) {
+            int index = (nextSpeaker + i) % members.size();
+            Agent agent = members.get(index);
+            if (!active.containsKey(agent) || paused.contains(agent) || (conversations.pending(agent) && !PlayerChat.factual(body))) continue;
+            var player = active.get(agent).player();
+            if (player == null || server.getPlayerList().getPlayer(agent.id()) != player
+                    || !player.isAlive() || !Survival.allowed(agent, player)) continue;
+            nextSpeaker = (index + 1) % members.size();
+            return Olympus.authorized(sender) ? talk(agent, sender, body) : playerChat(agent, sender, body);
+        }
+        throw new IllegalStateException("No one is free to talk right now");
+    }
+
+    String rally(ServerPlayer sender, String alias) {
+        if (!Olympus.canRequest(sender)) throw new IllegalStateException("Meeting up needs a local request permit.");
+        if (stopped || !sender.isAlive() || sender.isSpectator() || sender.level() != server.overworld()
+                || !sender.onGround() || sender.isInLiquid() || sender.isOnFire()
+                || Protection.blocked(sender.level(), sender.blockPosition()))
+            return "Choose a safe spot on solid ground in the Overworld while work is enabled.";
+        var owner = sender.getUUID();
+        var current = rallies.get(owner);
+        if (current != null) return current.status() + " Say cancel my request to move the meeting.";
+        boolean group = alias == null || alias.equalsIgnoreCase("everyone") || alias.equalsIgnoreCase("crew");
+        var rally = new Rally(sender, server.getTickCount());
+        for (Agent agent : active.keySet()) {
+            if (!paused.contains(agent) && (group || agent.alias().equalsIgnoreCase(alias))) rally.waiting.add(agent);
+        }
+        if (rally.waiting.isEmpty()) return "No requested teammate is online and unpaused.";
+        admitRequest(owner);
+        rallies.put(owner, rally);
+        invite(rally);
+        return rally.status() + " Say my request for progress or cancel my request to release us.";
+    }
+
+    private void invite(Rally rally) {
+        for (var agent : java.util.List.copyOf(rally.waiting)) {
+            if (!active.containsKey(agent) || paused.contains(agent)) {
+                rally.waiting.remove(agent);
+                continue;
+            }
+            var p = active.get(agent).player();
+            if (server.getPlayerList().getPlayer(agent.id()) != p || !p.isAlive() || !Survival.allowed(agent, p)
+                    || p.level() != server.overworld() || p.blockPosition().distSqr(rally.point) > 96 * 96
+                    || !p.onGround() || p.getHealth() <= 6 || p.isInLiquid() || p.isOnFire()
+                    || p.containerMenu != p.inventoryMenu || Protection.blocked(p.level(), p.blockPosition())
+                    || !reflexes.state(agent).isEmpty() || project != null && project.working(agent)
+                    || tasks.busy(agent) && !tasks.surveyingTimber(agent, independentForage.get(agent))) continue;
+            var id = UUID.randomUUID();
+            tasks.start(agent, p, id, rally.join(agent, id), result -> {
+                rally.finish(agent);
+                initiative.nextDecision(agent, server.getTickCount());
+            });
+        }
+    }
+
+    private void advanceRallies() {
+        int tick = server.getTickCount();
+        for (var owner : java.util.List.copyOf(rallies.keySet())) {
+            var rally = rallies.get(owner);
+            var sender = server.getPlayerList().getPlayer(owner);
+            boolean valid = !stopped && rally.valid(sender, tick);
+            if (!valid || rally.complete(tick) && rally.traveling.isEmpty()) {
+                releaseRally(owner, rally);
+                if (sender != null && Olympus.canRequest(sender) && !stopped)
+                    sender.sendSystemMessage(Component.literal("Meeting ended. " + rally.status()));
+            } else if (tick % 10 == 0 && !rally.waiting.isEmpty()) invite(rally);
+        }
+    }
+
+    private void releaseRally(UUID owner, Rally rally) {
+        rallies.remove(owner);
+        rally.closeInvites();
+        for (var agent : java.util.List.copyOf(rally.traveling.keySet()))
+            if (tasks.current(agent, rally.traveling.get(agent)) && active.containsKey(agent))
+                tasks.cancel(agent, active.get(agent).player());
+    }
+
+    private void admitRequest(UUID owner) {
+        if (supplies.active(owner)) throw new IllegalStateException(supplies.status(owner)+" · Say cancel my request to stop.");
+        if (rallies.containsKey(owner)) throw new IllegalStateException("We're regrouping. Say cancel my request to release us.");
+        jobs.admit(owner, server.getTickCount());
+    }
+
+    /** Bind a movement request to the actual signed speaker, never a name supplied by a model. */
+    String escort(ServerPlayer sender, String alias, boolean end) {
+        if (!Olympus.canRequest(sender)) throw new IllegalStateException("Following needs a local request permit.");
+        boolean any = alias == null || alias.equalsIgnoreCase("everyone") || alias.equalsIgnoreCase("crew");
+        var named = any ? null : roster.find(alias).orElseThrow(() -> new IllegalArgumentException("Unknown crew member."));
+        var requester = sender.getUUID();
+        var assigned = jobs.current(requester);
+        if (end) {
+            if (assigned == null || !any && !assigned.equals(named) || !tasks.skill(assigned).equals("follow"))
+                return "I couldn't find a matching follow request from you.";
+            return requestStatus(sender, true);
+        }
+        if (stopped || !sender.isAlive() || sender.isSpectator()) throw new IllegalStateException("Work is stopped or player unavailable.");
+        admitRequest(requester);
+        Agent selected = null;
+        double nearest = Double.POSITIVE_INFINITY;
+        for (var agent : active.keySet()) {
+            if (!any && !agent.equals(named)) continue;
+            var p = active.get(agent).player();
+            if (paused.contains(agent) || !reflexes.state(agent).isEmpty() || project != null && project.working(agent)
+                    || tasks.busy(agent) && !tasks.current(agent, independentForage.get(agent))
+                    || !p.onGround() || !Survival.allowed(agent, p) || !Follow.visible(p, sender)
+                    || Protection.blocked(p.level(), p.blockPosition()) || p.containerMenu != p.inventoryMenu) continue;
+            if (p.distanceToSqr(sender) < nearest) {
+                nearest = p.distanceToSqr(sender);
+                selected = agent;
+            }
+        }
+        if (selected == null) return (named == null ? "No available teammate." : named.alias() + " is busy or out of sight.")
+                + " Stand in sight within 32 blocks on safe ground and try again.";
+        var agent = selected;
+        var player = ready(agent);
+        var action = tasks.follow(player, sender);
+        jobs.started(requester, agent);
+        tasks.start(agent, player, UUID.randomUUID(), action, result -> {
+            jobs.finished(requester, agent);
+            initiative.outcome(result, server.getTickCount());
+            if (result.status().equals("failed") && server.getPlayerList().getPlayer(requester) == sender
+                    && Olympus.canRequest(sender)) sender.sendSystemMessage(Component.literal(
+                    agent.alias() + " stopped following you · " + result.detail()));
+        });
+        return agent.alias() + " is following you. Stay in sight. Say stop following me to finish.";
+    }
+
+    String requestStatus(ServerPlayer sender, boolean cancel) {
+        if (!Olympus.canRequest(sender)) throw new IllegalStateException("Request permit required");
+        var id=sender.getUUID();
+        if (supplies.active(id)) return cancel?supplies.cancel(id):supplies.status(id);
+        var rally = rallies.get(sender.getUUID());
+        if (rally != null) {
+            if (!cancel) return rally.status();
+            releaseRally(sender.getUUID(), rally);
+            return "Meeting cancelled. I've released the group.";
+        }
+        var agent = jobs.current(sender.getUUID());
+        if (agent == null) return "No active request.";
+        if (cancel) {
+            tasks.cancel(agent, online(agent));
+            return "Stopped your request for " + agent.alias() + ".";
+        }
+        return agent.alias() + " · " + state(agent);
+    }
+
+    private EntityPlayerMPFake carrier(Agent a) {
+        if (!active.containsKey(a) || paused.contains(a) || !reflexes.state(a).isEmpty()
+                || tasks.busy(a) && !tasks.surveyingTimber(a,independentForage.get(a))
+                || project!=null && project.working(a)) return null;
+        var p=active.get(a).player();
+        return Survival.allowed(a,p) && Farm.ready(p) && p.onGround() && Protection.permits(p,p.blockPosition())
+                && p.containerMenu==p.inventoryMenu?p:null;
+    }
+
+    String supply(ServerPlayer sender, String alias, SupplyRequest request) {
+        if (!Olympus.canRequest(sender)) throw new IllegalStateException("Request permit required");
+        if (stopped || !sender.isAlive() || sender.isSpectator())
+            throw new IllegalStateException("Work is stopped or player unavailable.");
+        admitRequest(sender.getUUID());
+        var order=new CrewSupplies.Order(sender,request,server.getTickCount());
+        boolean crew=alias==null || alias.equalsIgnoreCase("everyone") || alias.equalsIgnoreCase("crew");
+        for (var a:active.keySet()) if (!paused.contains(a) && (crew || a.alias().equalsIgnoreCase(alias)))
+            order.consider(a,active.get(a).player());
+        return supplies.submit(order);
+    }
+
+    String request(ServerPlayer sender, String alias, WorkOrder order) {
+        return request(sender, alias, java.util.Objects.requireNonNull(order), 0);
+    }
+
+    String gunpowder(ServerPlayer sender, String alias, int count) {
+        if (count < 1 || count > 64) throw new IllegalArgumentException("Request 1 to 64 gunpowder.");
+        return request(sender, alias, null, count, null);
+    }
+
+    /** A counted mob-drop order from chat. Gunpowder keeps its own daytime order. */
+    String drops(ServerPlayer sender, String alias, MobDrops.Request want) {
+        if (want.item().equals("gunpowder")) return gunpowder(sender, alias, want.count());
+        return request(sender, alias, null, 0, java.util.Objects.requireNonNull(want));
+    }
+
+    /** The same order for one named agent, without a requesting player. */
+    String drops(Agent agent, MobDrops.Request want) {
+        return work(agent, null, null, want.item().equals("gunpowder") ? want.count() : 0,
+                want.item().equals("gunpowder") ? null : want);
+    }
+
+    private String request(ServerPlayer sender, String alias, WorkOrder order, int powder) {
+        return request(sender, alias, order, powder, null);
+    }
+
+    private String request(ServerPlayer sender, String alias, WorkOrder order, int powder, MobDrops.Request drops) {
+        if (!Olympus.canRequest(sender)) throw new IllegalStateException("Request permit required");
+        if (stopped || !sender.isAlive() || sender.isSpectator()) throw new IllegalStateException("Work is stopped or player unavailable.");
+        admitRequest(sender.getUUID());
+        boolean crew = alias == null || alias.equalsIgnoreCase("crew") || alias.equalsIgnoreCase("everyone");
+        if (!crew && roster.find(alias).isEmpty()) throw new IllegalArgumentException("Unknown crew member");
+        Agent selected = null;
+        double best = Double.NEGATIVE_INFINITY;
+        for (var agent : active.keySet()) {
+            if (!crew && !agent.alias().equalsIgnoreCase(alias)) continue;
+            if (paused.contains(agent) || tasks.busy(agent) && !tasks.current(agent, independentForage.get(agent))
+                    || !reflexes.state(agent).isEmpty() || project != null && project.working(agent)) continue;
+            var p = active.get(agent).player();
+            if (p.level() != sender.level() || !p.isAlive() || !p.onGround() || !Survival.allowed(agent, p)
+                    || p.distanceToSqr(sender) > 96 * 96 || Protection.blocked(p.level(), p.blockPosition())) continue;
+            double fit = drops != null ? MobDropOrder.fit(p, drops) + (reflexes.combat(agent) ? 5 : -100)
+                    : powder > 0
+                    ? Math.min(powder, p.getInventory().countItem(net.minecraft.world.item.Items.GUNPOWDER)) * 15
+                        + (reflexes.combat(agent) ? 5 : 0)
+                    : jobs.score(order, p);
+            double weight = fit - p.distanceTo(sender) * 0.25;
+            if (selected == null || weight > best) {
+                selected = agent;
+                best = weight;
+            }
+        }
+        if (selected == null && !crew) {
+            var named = roster.find(alias).orElseThrow();
+            if (!active.containsKey(named)) return named.alias() + " is offline.";
+            var actor = active.get(named).player();
+            var why = paused.contains(named) ? "I'm paused." : !actor.isAlive() ? "I'm respawning."
+                    : actor.level() != sender.level() || actor.distanceToSqr(sender) > 96 * 96
+                    ? "I need to be within 96 blocks of you." : tasks.busy(named) || !reflexes.state(named).isEmpty()
+                    ? workReport(named) : "I need safe footing outside protected ground.";
+            return "[" + named.profileName() + "] I haven't started that order. " + why;
+        }
+        if (selected == null) throw new IllegalStateException("No free worker on solid ground within 96 blocks. Try again after the current shift.");
+        if (order == WorkOrder.BED) {
+            var actor = ready(selected);
+            var missing = BedOrder.missing(actor);
+            if (!missing.isEmpty()) return "[" + selected.profileName() + "] I can't make a bed yet. " + missing;
+        }
+        return work(selected, order, sender, powder, drops);
+    }
+
+    String work(Agent agent, WorkOrder order, ServerPlayer sender) {
+        return work(agent, order, sender, 0, null);
+    }
+
+    private String work(Agent agent, WorkOrder order, ServerPlayer sender, int powder, MobDrops.Request drops) {
+        var player = ready(agent);
+        if (paused.contains(agent) || !reflexes.state(agent).isEmpty()
+                || tasks.busy(agent) && (sender == null || !tasks.current(agent, independentForage.get(agent)))
+                || project != null && project.working(agent) || Protection.blocked(player.level(), player.blockPosition()))
+            throw new IllegalStateException(agent.alias() + " is busy, paused or in a protected area.");
+        Skill job;
+        String title;
+        boolean dark = player.level() == server.overworld() && MobDrops.night(player.level().getOverworldClockTime());
+        if (powder > 0 && dark && reflexes.combat(agent)) drops = new MobDrops.Request("gunpowder", powder);
+        if (drops != null) {
+            // After dark, gunpowder comes from creepers met by creeper defense near home. By day the bow order applies.
+            var home = initiative.home(agent);
+            var base = home != null && home.dimension().equals(player.level().dimension().identifier().toString())
+                    && home.position().distSqr(player.blockPosition()) <= 64 * 64 ? home.position() : player.blockPosition();
+            var hunt = new MobDropOrder(tasks.claims(), drops, base, reflexes.combat(agent));
+            initiative.collectRequested(agent, drops.title(), hunt);
+            job = hunt;
+            title = drops.title();
+        } else if (powder > 0) {
+            var collect = new GunpowderOrder(tasks.claims(), powder, reflexes.combat(agent));
+            initiative.powderRequested(agent, powder, collect);
+            job = collect;
+            title = "Collect " + powder + " gunpowder";
+        } else {
+            job = jobs.make(order, tasks, agent, player);
+            initiative.requested(agent, order, job);
+            title = order.title;
+        }
+        UUID id = UUID.randomUUID();
+        if (sender != null) jobs.started(sender.getUUID(), agent);
+        tasks.start(agent, player, id, job, result -> {
+            initiative.fulfilled(agent);
+            if (sender == null) return;
+            jobs.finished(sender.getUUID(), agent);
+            if (server.getPlayerList().getPlayer(sender.getUUID()) == sender && Olympus.canRequest(sender))
+                sender.sendSystemMessage(Component.literal(agent.alias() + " " + result.status() + " · " + result.detail()));
+        });
+        return agent.alias() + " accepted · " + title + " at " + player.blockPosition().toShortString();
+    }
+
+    String playerChat(Agent agent, ServerPlayer sender, String body) {
+        if (!Olympus.canChat(sender)) throw new IllegalStateException("Player unavailable");
+        if (paused.contains(agent)) throw new IllegalStateException("This agent is paused");
+        checkChatRate(sender, PlayerChat.factual(body));
+        var reply = conversations.playerChat(agent, ready(agent), sender, body);
+        idle.attend(agent, sender, server.getTickCount());
+        return reply;
+    }
+
+    private void checkChatRate(ServerPlayer sender, boolean factual) {
+        int tick = server.getTickCount();
+        Integer previous = lastChat.get(sender.getUUID());
+        if (previous != null && tick - previous < (factual ? 2 : 20)) throw new IllegalStateException("Give me a second to reply");
+        if (lastChat.size() >= 128) lastChat.remove(lastChat.keySet().iterator().next());
+        lastChat.put(sender.getUUID(), tick);
+    }
+
+    String crewReport(ServerPlayer sender) {
+        if (!Olympus.authorized(sender) && !Olympus.canChat(sender)) throw new IllegalStateException("Player unavailable");
+        checkChatRate(sender, true);
+        var lines = new java.util.StringJoiner("\n");
+        for (var member : roster.members()) {
+            String now = state(member);
+            if (now.equals("idle")) {
+                now = project != null && project.working(member) ? project.houseReport()
+                        : initiative.mode(member).equals("manual") ? "waiting for an order"
+                        : WorkReport.stopped(initiative.goal(member, now), tasks.report(member));
+            } else {
+                var activity = WorkReport.activity(now);
+                if (activity != null) now = activity;
+            }
+            lines.add(member.alias() + " — " + now);
+        }
+        return lines.toString();
     }
 
     String mention(Agent agent, ServerPlayer sender, String instruction) {
@@ -447,17 +1767,23 @@ final class AgentManager {
 
     String talk(Agent agent, ServerPlayer sender, String instruction) {
         if (paused.contains(agent)) throw new IllegalStateException("Resume this agent first");
-        return conversations.ask(agent, ready(agent), sender, "talk", instruction);
+        var reply = conversations.ask(agent, ready(agent), sender, "talk", instruction);
+        idle.attend(agent, sender, server.getTickCount());
+        return reply;
     }
 
     String ask(Agent agent, ServerPlayer sender, String instruction) {
         if (ChatIntent.parse(instruction) == ChatIntent.DESIGN) return architect(agent, sender, instruction);
         if (sender != null && !Olympus.authorized(sender)) throw new IllegalStateException("Owner access required");
         if (BaseProject.requested(instruction)) {
-            var helpers = active.keySet().stream().filter(other -> !other.equals(agent) && !tasks.busy(other)
-                    && !paused.contains(other)).limit(2).toList();
-            if (helpers.size() != 2) throw new IllegalStateException("Need two additional idle teammates");
-            return base(agent, helpers.get(0), helpers.get(1), sender);
+            // Keep the requested agent on the crew. A teammate in the middle can lead a spread-out group.
+            var candidates = active.keySet().stream().filter(a -> !tasks.busy(a) && !paused.contains(a)
+                    && reflexes.state(a).isEmpty() && online(a).isAlive() && online(a).onGround()
+                    && online(a).level() == server.overworld() && !Protection.blocked(online(a).level(), online(a).blockPosition()))
+                    .sorted(java.util.Comparator.comparing(a -> !a.equals(agent))).toList();
+            var team = nearbyCrew(candidates, agent);
+            if (team.isEmpty()) throw new IllegalStateException("Need a nearby group of three idle teammates on solid ground");
+            return base(team.get(0), team.get(1), team.get(2), sender);
         }
         var player = ready(agent);
         UUID requestId = UUID.randomUUID();
@@ -497,9 +1823,10 @@ final class AgentManager {
 
     String stock() {
         var ledger = tasks.storage().snapshot();
-        if (ledger.isEmpty()) return "No chests observed in this session";
-        return ledger.size() + " known chests | last observed " + ledger.stream().limit(3).map(c ->
-                c.dimension() + " " + c.x() + ", " + c.y() + ", " + c.z() + " " + c.items())
+        if (ledger.isEmpty()) return "No storage observed";
+        return ledger.size() + " known containers | last observed " + ledger.stream().limit(3).map(c ->
+                c.kind() + " " + c.dimension() + " " + c.x() + ", " + c.y() + ", " + c.z() + " "
+                        + (c.opened() ? c.items() + (c.fresh() ? " · crew stock " + c.available() : " · recheck") : "unopened"))
                 .collect(Collectors.joining(" | "));
     }
 
@@ -547,6 +1874,19 @@ final class AgentManager {
                 player.blockPosition().toShortString(), state(agent).equals("idle") ? tasks.report(agent) : state(agent));
     }
 
+    private EntityPlayerMPFake onlineOrNull(Agent agent) {
+        var session = active.get(agent);
+        var player = session == null ? null : session.player();
+        return player != null && server.getPlayerList().getPlayer(agent.id()) == player ? player : null;
+    }
+
+    /** True while this agent is deliberately staying up tonight, for example on a phantom membrane order. */
+    boolean staysUp(Agent agent) {
+        var player = onlineOrNull(agent);
+        return player != null && routine.staysUp(agent, player, conversations.pending(agent)
+                || project != null && project.working(agent) || requestsFood(agent));
+    }
+
     private EntityPlayerMPFake online(Agent agent) {
         var session = active.get(agent);
         var player = session == null ? null : session.player();
@@ -566,7 +1906,8 @@ final class AgentManager {
     }
 
     String cancelAll() {
-        journal.settlement().expand(0);
+        expand(0);
+        for (var owner : java.util.List.copyOf(rallies.keySet())) releaseRally(owner, rallies.get(owner));
         int count = 0;
         for (var agent : active.keySet()) {
             if (!tasks.busy(agent) && !conversations.pending(agent)) continue;
@@ -590,6 +1931,7 @@ final class AgentManager {
     }
 
     String stop(Agent agent) {
+        if (interruptedGallery != null && interruptedGallery.workers().contains(agent.alias())) interruptedGallery = null;
         if (pending.containsKey(agent)) return remove(agent);
         interrupt(agent, online(agent));
         paused.add(agent);
@@ -615,7 +1957,12 @@ final class AgentManager {
     }
 
     String stop() {
+        district.stop(this::online);
+        tasks.claims().kilns.cancelRequests();
+        interruptedGallery = null;
         stopped = true;
+        supplies.clear();
+        rallies.clear();
         journal.settlement().expand(0);
         pending.values().forEach(login -> login.task().close());
         pending.clear();
@@ -631,6 +1978,106 @@ final class AgentManager {
     String list() {
         return roster.members().stream().map(agent -> agent.alias() + " " + state(agent))
                 .collect(Collectors.joining(", "));
+    }
+
+    private String answerQuestion(Agent speaker, String body) {
+        var actor = online(speaker);
+        var social = PlayerChat.social(body, actor.getHealth(), actor.getFoodData().getFoodLevel());
+        if (social != null) return chat.line(speaker, social);
+        if (PlayerChat.location(body)) return "I'm at " + actor.blockPosition().toShortString()
+                + " in the " + actor.level().dimension().identifier().getPath().replace('_', ' ') + ". " + workReport(speaker);
+        var stock = StockQuestion.parse(body);
+        if (stock != null) return stock.answer(tasks.storage().snapshot(), actor.level().dimension().identifier().toString());
+        if (PlayerChat.trees(body)) return tasks.claims().trees(actor);
+        var wanted = PlayerChat.findBlock(body);
+        if (wanted != null) {
+            var at = tasks.claims().vision.locate(actor, wanted, tasks.claims());
+            String resource = wanted.replace('_', ' ');
+            return at == null ? "I haven't seen " + resource + " around here lately."
+                    : "We spotted " + resource + " near " + at.toShortString() + ".";
+        }
+        if (PlayerChat.home(body)) return houseReport();
+        if (PlayerChat.cave(body)) {
+            var cave = initiative.nearestCave(actor);
+            return cave == null ? "I don't know of a cave entrance near me yet."
+                    : "We spotted a cave entrance near " + cave.toShortString() + ". I haven't checked that route again yet.";
+        }
+        if (PlayerChat.bed(body)) return tasks.skill(speaker).equals("bedorder")
+                ? "I'm making a bed now. " + tasks.state(speaker) : BedOrder.report(actor);
+        var question = CrewQuestion.parse(body);
+        if (question == null) return workReport(speaker);
+        var reports = new java.util.ArrayList<CrewQuestion.Report>();
+        for (var entry : active.entrySet()) {
+            Agent agent = entry.getKey();
+            if ((!question.team() && !speaker.equals(agent)) || paused.contains(agent)) continue;
+            var player = entry.getValue().player();
+            if (player == null || server.getPlayerList().getPlayer(agent.id()) != player
+                    || !player.isAlive() || !Survival.allowed(agent, player)) continue;
+            reports.add(CrewQuestion.Report.self(agent.alias(), player));
+        }
+        return question.answer(reports);
+    }
+
+    private String houseReport() {
+        if (custom != null && project == null) return custom.status();
+        if (project != null && !project.built()) {
+            var status = project.houseReport();
+            if (project.active()) for (var worker : project.builders()) {
+                var emergency = reflexes.state(worker);
+                if (emergency.startsWith("survival RECOVER"))
+                    return status + " " + worker.alias() + " needs food before returning to work.";
+                if (!emergency.isEmpty())
+                    return status + " " + worker.alias() + " is dealing with danger.";
+            }
+            return status;
+        }
+        var prior = journal.latest();
+        if (prior != null && prior.state().equals("built")) {
+            var door = prior.cells().stream().filter(c -> c.role() == Blueprint.Role.DOOR).findFirst();
+            if (door.isPresent()) {
+                var at = new BlockPos(prior.x() + door.get().x(), prior.y() + door.get().y(), prior.z() + door.get().z());
+                return "We finished the " + prior.name().toLowerCase(Locale.ROOT) + ". The front door is at "
+                        + at.toShortString() + ". All " + prior.verified().size() + " blocks verified.";
+            }
+        }
+        if (prior == null) return founding == null ? "No house yet. We need a crew and a safe site."
+                : "No house yet. Our meeting point is " + founding.point().toShortString() + ".";
+        if (prior == interruptedGallery && galleryPause != null)
+            return galleryPause + ". We saved " + prior.verified().size() + " of " + prior.cells().size()
+                    + " blocks at " + prior.x() + ", " + prior.y() + ", " + prior.z()
+                    + ". We're getting a crew together to finish the house.";
+        return (prior.state().equals("built") ? "We finished the " : "Work stopped on the ") + prior.name()
+                + " at " + prior.x() + ", " + prior.y() + ", " + prior.z()
+                + ". " + prior.verified().size() + " of " + prior.cells().size() + " blocks verified."
+                + (prior.state().equals("built") ? "" : " The saved crew is " + String.join(", ", prior.workers()) + ".");
+    }
+
+    private String workReport(Agent agent) {
+        if (tasks.skill(agent).equals("gunpowder") || tasks.skill(agent).equals("drops")) return tasks.state(agent);
+        if (tasks.skill(agent).equals("regroup")) return "I'm " + tasks.state(agent) + ".";
+        String state = state(agent);
+        if (tasks.skill(agent).equals("follow") && state.startsWith("following ")) return "I'm " + state + ".";
+        if (state.startsWith("survival RECOVER · ")) return "I'm hurt. I'm " + state.substring("survival RECOVER · ".length()) + ".";
+        if (state.startsWith("survival ")) return state.equals("survival RECOVER")
+                ? "I’m hurt. I need food and a safe place to recover." : "I’m getting out of danger.";
+        if (state.equals("idle") && (project == null || !project.working(agent))) {
+            var last = journal.latest();
+            if (last != null && !last.state().equals("built") && last.workers().contains(agent.alias()))
+                return "I'm free. " + houseReport();
+            if (initiative.mode(agent).equals("manual")) return "I'm waiting for an order.";
+            return WorkReport.stopped(initiative.goal(agent, state), tasks.report(agent));
+        }
+        if (project != null && project.working(agent)) return houseReport();
+        var activity = WorkReport.activity(state);
+        if (activity != null) return activity;
+        var goal = initiative.goal(agent, state);
+        if (goal == null) return tasks.busy(agent) ? "I’m working on " + tasks.skill(agent) + "."
+                : "My current status is " + state + ".";
+        if (goal.current() == goal.steps().size()) return "I finished my goal to "
+                + goal.objective().toLowerCase(Locale.ROOT) + ".";
+        return "My goal is to " + goal.objective().toLowerCase(Locale.ROOT) + ". "
+                + (goal.waiting().isEmpty() ? "My current step is to " : "I ran into trouble. I'll try again to ")
+                + goal.steps().get(goal.current()).toLowerCase(Locale.ROOT) + ".";
     }
 
     private String state(Agent agent) {

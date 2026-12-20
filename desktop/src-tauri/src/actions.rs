@@ -9,7 +9,7 @@ const WOODS: [&str; 13] = [
     "poplar", "crimson", "warped", "bamboo",
 ];
 
-fn blueprint(name: &str) -> bool {
+pub(crate) fn blueprint(name: &str) -> bool {
     let Some((stem, extension)) = name.split_once('.') else {
         return false;
     };
@@ -32,6 +32,9 @@ fn blueprint(name: &str) -> bool {
             && (stem.starts_with("com") || stem.starts_with("lpt")))
 }
 
+pub(crate) const LIBRARY_ENTRIES: usize = 512;
+pub(crate) const LIBRARY_FILES: usize = 128;
+
 /// Display bounded names only. Java opens the chosen file and validates the actual data.
 pub fn blueprints(run: &Path) -> Vec<String> {
     let config = run.join("config");
@@ -43,7 +46,7 @@ pub fn blueprints(run: &Path) -> Vec<String> {
         return vec![];
     };
     let mut names = entries
-        .take(512)
+        .take(LIBRARY_ENTRIES)
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
@@ -51,7 +54,7 @@ pub fn blueprints(run: &Path) -> Vec<String> {
         })
         .collect::<Vec<_>>();
     names.sort_unstable();
-    names.truncate(128);
+    names.truncate(LIBRARY_FILES);
     names
 }
 
@@ -70,7 +73,7 @@ fn team(leader: &str, left: &str, right: &str) -> Result<String> {
     ))
 }
 
-pub const SLOTS: [&str; 10] = [
+pub const SLOTS: [&str; 15] = [
     "Atlas",
     "Athena",
     "Apollo",
@@ -81,6 +84,11 @@ pub const SLOTS: [&str; 10] = [
     "Ares",
     "Hermes",
     "Poseidon",
+    "Iris",
+    "Daedalus",
+    "Persephone",
+    "Orion",
+    "Hestia",
 ];
 
 fn canonical_uuid(value: &str) -> bool {
@@ -115,6 +123,35 @@ fn message(agent: &str, nonce: &str, world: &str, purpose: &str, text: &str) -> 
 pub struct Member {
     pub slot: &'static str,
     pub alias: String,
+}
+
+/// A closed technical build code. Mirrors TechBuild.java: only canonical, in-range codes pass.
+pub(crate) fn technical(code: &str) -> bool {
+    fn number(text: &str, min: i64, max: i64) -> bool {
+        text.parse::<i64>()
+            .is_ok_and(|n| (min..=max).contains(&n) && n.to_string() == text)
+    }
+    let facing = |text: &str| matches!(text, "north" | "east" | "south" | "west");
+    let parts: Vec<&str> = code.split('/').collect();
+    code.len() <= 80
+        && match parts.as_slice() {
+            ["creeper_farm", arm, layers, drop, collect] => {
+                number(arm, 3, 7) && number(layers, 1, 3) && number(drop, 23, 40) && facing(collect)
+            }
+            ["spawner_xp", mob, side, fall, at] => {
+                matches!(*mob, "skeleton" | "zombie")
+                    && facing(side)
+                    && number(fall, 6, 11)
+                    && (*at == "latest"
+                        || matches!(at.split(',').collect::<Vec<_>>().as_slice(),
+                            [x, y, z] if number(x, -29_999_984, 29_999_984)
+                                && number(y, -64, 319)
+                                && number(z, -29_999_984, 29_999_984)))
+            }
+            ["cane_farm", length, side] => number(length, 3, 7) && facing(side),
+            ["cobble_generator", side] => facing(side),
+            _ => false,
+        }
 }
 
 fn word(value: &str, max: usize) -> bool {
@@ -216,6 +253,7 @@ fn follow_target(name: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Group {
+    Combat { allowed: bool },
     Home {},
     Resume {},
     Mode { mode: Mode },
@@ -226,6 +264,7 @@ pub enum Group {
 impl Group {
     fn command(self) -> Result<String> {
         Ok(match self {
+            Self::Combat { allowed } => format!("combat {allowed}"),
             Self::Home {} => "home".into(),
             Self::Resume {} => "resume".into(),
             Self::Mode { mode } => format!("mode {}", mode.keyword()),
@@ -247,6 +286,13 @@ pub enum Action {
     },
     Join {
         agents: Vec<String>,
+    },
+    FinishRoof {
+        agent: String,
+    },
+    ContinueGallery {
+        agent: String,
+        count: u16,
     },
     Equip {
         agent: String,
@@ -295,6 +341,10 @@ pub enum Action {
         agent: String,
         allowed: bool,
     },
+    Work {
+        agent: String,
+        job: String,
+    },
     Gather {
         agent: String,
         count: u8,
@@ -313,6 +363,11 @@ pub enum Action {
         leader: String,
         left: String,
         right: String,
+        near: Option<[i32; 3]>,
+    },
+    HallCrew {
+        agents: Vec<String>,
+        near: Option<[i32; 3]>,
     },
     Design {
         width: u8,
@@ -326,9 +381,19 @@ pub enum Action {
         depth: u8,
         wood: String,
         turns: i8,
+        finish: Option<[u16; 2]>,
+        decor: Option<u8>,
     },
     Preview {
         file: String,
+    },
+    Technical {
+        code: String,
+    },
+    TechnicalApprove {},
+    TechnicalClear {},
+    TechnicalKill {
+        agent: String,
     },
     Expand {
         count: u8,
@@ -364,6 +429,10 @@ impl Action {
                     commands.push_str(&format!("olympus spawn {name}\n"));
                 }
                 return Ok(commands);
+            }
+            Self::FinishRoof { agent } => format!("roof {}", alias(&agent)?),
+            Self::ContinueGallery { agent, count } if (1..768).contains(&count) => {
+                format!("gallery {} {count}", alias(&agent)?)
             }
             Self::Equip { agent } => format!("equip {}", alias(&agent)?),
             Self::Expand { count } if count <= 5 => format!("expand {count}"),
@@ -425,6 +494,32 @@ impl Action {
                 format!("follow {} {player}", alias(&agent)?)
             }
             Self::Combat { agent, allowed } => format!("combat {} {allowed}", alias(&agent)?),
+            Self::Work { agent, job }
+                if matches!(
+                    job.as_str(),
+                    "water"
+                        | "water_chest"
+                        | "sort"
+                        | "sort_chest"
+                        | "fish"
+                        | "tame"
+                        | "tame_wolf"
+                        | "tame_cat"
+                        | "tame_parrot"
+                        | "redstone"
+                        | "mob_farm"
+                        | "gold_farm"
+                        | "nether"
+                        | "overworld"
+                        | "barter"
+                        | "netherite"
+                        | "mending"
+                        | "trading_hall"
+                        | "beacon"
+                ) =>
+            {
+                format!("work {} {job}", alias(&agent)?)
+            }
             Self::Gather { agent, count } if (1..=64).contains(&count) => {
                 format!("gather {} {count}", alias(&agent)?)
             }
@@ -444,11 +539,43 @@ impl Action {
                 left,
                 right,
             } => format!("base {}", team(&leader, &left, &right)?),
+            Self::HallCrew { agents, near } if (1..=SLOTS.len()).contains(&agents.len()) => {
+                let mut seen = HashSet::new();
+                for agent in &agents {
+                    if !seen.insert(alias(agent)?.to_ascii_lowercase()) {
+                        return Err("Choose distinct agents");
+                    }
+                }
+                let crew = agents.join("+");
+                match near {
+                    Some(
+                        [x @ -29_999_900..=29_999_900, y @ -63..=308, z @ -29_999_900..=29_999_900],
+                    ) => format!("hallcrew {crew} near {x} {y} {z}"),
+                    None => format!("hallcrew {crew}"),
+                    _ => return Err("Invalid custom site"),
+                }
+            }
             Self::Build {
                 leader,
                 left,
                 right,
-            } => format!("build {}", team(&leader, &left, &right)?),
+                near,
+            } => {
+                let crew = team(&leader, &left, &right)?;
+                match near {
+                    Some(
+                        [
+                            x @ -29_999_900..=29_999_900,
+                            y @ -63..=319,
+                            z @ -29_999_900..=29_999_900,
+                        ],
+                    ) => {
+                        format!("build {crew} near {x} {y} {z}")
+                    }
+                    None => format!("build {crew}"),
+                    _ => return Err("Invalid meeting point"),
+                }
+            }
             Self::Design {
                 width,
                 depth,
@@ -463,32 +590,38 @@ impl Action {
                 format!("design {width} {depth} {wood} {turns}")
             }
             Self::Preview { file } if blueprint(&file) => format!("preview {file}"),
+            Self::Technical { code } if technical(&code) => format!("technical preview {code}"),
+            Self::TechnicalApprove {} => "technical approve".into(),
+            Self::TechnicalClear {} => "technical clear".into(),
+            Self::TechnicalKill { agent } => format!("technical kill {}", alias(&agent)?),
             Self::House {
                 style,
                 width,
                 depth,
                 wood,
                 turns,
-            } if matches!(
-                (style.as_str(), width, depth),
-                ("lodge", 15, 9)
-                    | ("watchtower", 7, 7)
-                    | (
-                        "medieval"
-                            | "nordic"
-                            | "rustic"
-                            | "japanese"
-                            | "modern"
-                            | "greek"
-                            | "gothic"
-                            | "fantasy",
-                        5 | 7,
-                        5..=7
-                    )
-            ) && WOODS.contains(&wood.as_str())
-                && (-1..=3).contains(&turns) =>
+                finish,
+                decor,
+            } if WOODS.contains(&wood.as_str())
+                && (-1..=3).contains(&turns)
+                && decor.is_none_or(|choice| choice < 27 && finish.is_some())
+                && finish.is_none_or(|[p, t]| p <= 4096 && t <= 4096 &&
+                    matches!(style.as_str(), "hearth" | "hearthwest" | "tide" | "tidewest" | "briar" | "briarwest"))
+                && match style.as_str() {
+                    "hearth" | "hearthwest" | "tide" | "tidewest" | "briar" | "briarwest" => {
+                        matches!((width, depth), (7 | 11, 7) | (15, 9))
+                            || turns == 0 && (7..=64).contains(&width) && (7..=64).contains(&depth)
+                    }
+                    "lodge" => (width, depth) == (15, 9),
+                    "watchtower" => (width, depth) == (7, 7),
+                    "medieval" | "nordic" | "rustic" | "japanese" | "modern" | "greek"
+                    | "gothic" | "fantasy" => matches!((width, depth), (5 | 7, 5..=7) | (11, 7)),
+                    _ => false,
+                } =>
             {
-                format!("house {style} {width} {depth} {wood} {turns}")
+                let choice = finish.map_or_else(String::new, |[p, t]| format!(" {p} {t}"));
+                let details = decor.map_or_else(String::new, |c| format!(" {c}"));
+                format!("house {style} {width} {depth} {wood} {turns}{choice}{details}")
             }
             Self::StopAll {} => "stop".into(),
             Self::Resume {} => "resume".into(),
@@ -573,6 +706,10 @@ mod tests {
                 .and_then(|a| a.line().ok())
         };
         assert_eq!(
+            deliver(r#"{"type":"group","task":{"type":"combat","allowed":true}}"#).as_deref(),
+            Some("olympus group combat true\n")
+        );
+        assert_eq!(
             deliver(r#"{"type":"group","task":{"type":"mode","mode":"civilization"}}"#).as_deref(),
             Some("olympus group mode civilization\n")
         );
@@ -631,6 +768,17 @@ mod tests {
             "olympus expand 0\n"
         );
         assert!(Action::Expand { count: 6 }.line().is_err());
+        let resume = |count| {
+            Action::ContinueGallery {
+                agent: "Atlas".into(),
+                count,
+            }
+            .line()
+        };
+        assert_eq!(resume(11).unwrap(), "olympus gallery Atlas 11\n");
+        assert!(resume(0).is_err());
+        assert_eq!(resume(767).unwrap(), "olympus gallery Atlas 767\n");
+        assert!(resume(768).is_err());
     }
 
     #[test]
@@ -642,6 +790,8 @@ mod tests {
                 depth,
                 wood: wood.into(),
                 turns,
+                finish: None,
+                decor: None,
             }
             .line()
         };
@@ -650,8 +800,27 @@ mod tests {
             "olympus house rustic 5 7 oak -1\n"
         );
         assert!(plan("watchtower", 7, 7, "spruce", -1).is_ok());
+        for style in [
+            "hearth",
+            "hearthwest",
+            "tide",
+            "tidewest",
+            "briar",
+            "briarwest",
+        ] {
+            for (width, depth) in [(7, 7), (11, 7), (15, 9)] {
+                assert!(plan(style, width, depth, "oak", -1).is_ok());
+            }
+            assert!(plan(style, 7, 5, "oak", -1).is_err());
+            assert!(plan(style, 19, 34, "spruce", 0).is_ok());
+            assert!(plan(style, 34, 19, "oak", 0).is_ok());
+            assert!(plan(style, 64, 64, "birch", 0).is_ok());
+            assert!(plan(style, 19, 34, "oak", -1).is_err());
+            assert!(plan(style, 65, 19, "oak", 0).is_err());
+        }
         for turns in -1..=3 {
             assert!(plan("lodge", 15, 9, "spruce", turns).is_ok());
+            assert!(plan("medieval", 11, 7, "birch", turns).is_ok());
         }
         for invalid in [
             plan("lodge", 7, 7, "spruce", -1),
@@ -660,6 +829,8 @@ mod tests {
             plan("rustic", 15, 9, "oak", 0),
             plan("watchtower", 5, 7, "spruce", -1),
             plan("rustic", 6, 7, "oak", -1),
+            plan("rustic", 11, 6, "oak", 0),
+            plan("watchtower", 11, 7, "oak", 0),
             plan("custom", 5, 7, "oak", 0),
             plan("gothic", 7, 8, "oak", 2),
             plan("rustic", 5, 7, "oak", -2),
@@ -706,7 +877,60 @@ mod tests {
     }
 
     #[test]
+    fn technical_builds_send_only_closed_canonical_codes() {
+        for code in [
+            "creeper_farm/7/2/24/south",
+            "creeper_farm/3/1/23/north",
+            "spawner_xp/skeleton/east/11/latest",
+            "spawner_xp/zombie/west/6/-120,-31,4410",
+            "cane_farm/7/north",
+            "cobble_generator/west",
+        ] {
+            let action: Action = from_value(json!({ "type": "technical", "code": code })).unwrap();
+            assert_eq!(action.line().unwrap(), format!("olympus technical preview {code}\n"));
+        }
+        for code in [
+            "creeper_farm/8/2/24/south",
+            "creeper_farm/07/2/24/south",
+            "creeper_farm/7/2/22/south",
+            "spawner_xp/spider/east/11/latest",
+            "spawner_xp/skeleton/east/12/latest",
+            "spawner_xp/skeleton/east/11/nearest",
+            "spawner_xp/skeleton/east/11/-0,1,2",
+            "spawner_xp/skeleton/east/11/+1,1,2",
+            "spawner_xp/skeleton/east/11/1,400,2",
+            "spawner_xp/skeleton/east/11/30000000,1,2",
+            "spawner_xp/skeleton/east/11/1,2",
+            "cane_farm/9/east",
+            "cobble_generator/up",
+            "cobble_generator/west ",
+            "cobble_generator/west\nstop",
+            "COBBLE_GENERATOR/west",
+            "cobble_generator/west/1",
+            "",
+        ] {
+            assert!(!technical(code), "{code}");
+            assert!(Action::Technical { code: code.into() }.line().is_err());
+        }
+        let approve: Action = from_value(json!({ "type": "technicalApprove" })).unwrap();
+        assert_eq!(approve.line().unwrap(), "olympus technical approve\n");
+        let clear: Action = from_value(json!({ "type": "technicalClear" })).unwrap();
+        assert_eq!(clear.line().unwrap(), "olympus technical clear\n");
+        let kill: Action = from_value(json!({ "type": "technicalKill", "agent": "Atlas" })).unwrap();
+        assert_eq!(kill.line().unwrap(), "olympus technical kill Atlas\n");
+        assert!(Action::TechnicalKill { agent: "Atlas stop".into() }.line().is_err());
+        assert!(from_value::<Action>(json!({ "type": "technicalApprove", "code": "x" })).is_err());
+        let java = include_str!("../../../server/src/main/java/dev/olympus/server/TechBuild.java");
+        for kind in ["creeper_farm/", "spawner_xp/", "cane_farm/", "cobble_generator/"] {
+            assert!(java.contains(kind));
+        }
+    }
+
+    #[test]
     fn fixed_console_vocabulary_rejects_untrusted_input() {
+        let delivery: Action =
+            from_value(json!({"type":"work","agent":"Atlas","job":"water_chest"})).unwrap();
+        assert_eq!(delivery.line().unwrap(), "olympus work Atlas water_chest\n");
         for invalid in [
             json!({"type":"stopAll","command":"op"}),
             json!({"type":"run","text":"help"}),
@@ -715,7 +939,18 @@ mod tests {
             json!({"type":"craft","agent":"Atlas","recipe":"x y","times":1}),
             json!({"type":"base","leader":"Atlas","left":"atlas","right":"Ares"}),
             json!({"type":"gather","agent":"Ares","count":65}),
+            json!({"type":"finishRoof","agent":"Ares\nstop"}),
+            json!({"type":"work","agent":"Ares","job":"gold_farm\nstop"}),
+            json!({"type":"work","agent":"Ares\nstop","job":"fish"}),
+            json!({"type":"work","agent":"Ares","job":"craft"}),
+            json!({"type":"work","agent":"Ares","job":"fish","count":2}),
             json!({"type":"build","leader":"Atlas","left":"Ares","right":"aRES"}),
+            json!({"type":"hallCrew","agents":[]}),
+            json!({"type":"hallCrew","agents":["Atlas","ATLAS"]}),
+            json!({"type":"hallCrew","agents":["Ares+Atlas"]}),
+            json!({"type":"hallCrew","agents":["Ares\nstop"]}),
+            json!({"type":"hallCrew","agents":["Atlas"],"near":[0,309,0]}),
+            json!({"type":"build","leader":"Atlas","left":"Ares","right":"Hermes","near":[-2,329,0]}),
             json!({"type":"design","width":3,"depth":3,"wood":"oak","turns":0}),
             json!({"type":"design","width":5,"depth":5,"wood":"oak\\nstop","turns":1}),
             json!({"type":"design","width":5,"depth":17,"wood":"oak","turns":1}),
@@ -764,6 +999,18 @@ mod tests {
                 "build Atlas Ares Hermes",
             ),
             (
+                json!({"type":"hallCrew","agents":["Atlas"]}),
+                "hallcrew Atlas",
+            ),
+            (
+                json!({"type":"hallCrew","agents":["Ares","Atlas","Hermes","Athena"],"near":[-8,94,28]}),
+                "hallcrew Ares+Atlas+Hermes+Athena near -8 94 28",
+            ),
+            (
+                json!({"type":"build","leader":"Atlas","left":"Ares","right":"Hermes","near":[-8,94,28]}),
+                "build Atlas Ares Hermes near -8 94 28",
+            ),
+            (
                 json!({"type":"design","width":3,"depth":16,"wood":"pale_oak","turns":3}),
                 "design 3 16 pale_oak 3",
             ),
@@ -787,7 +1034,14 @@ mod tests {
     fn roster_tracks_java_slots_and_rejects_collisions() {
         let java = include_str!("../../../server/src/main/java/dev/olympus/server/Roster.java");
         let roster = roster(" # test\nAtlas = Pilot").unwrap();
-        assert_eq!(roster.len(), 10);
+        assert_eq!(roster.len(), 15);
+        let login = Action::Join {
+            agents: SLOTS.map(String::from).to_vec(),
+        }
+        .line()
+        .unwrap();
+        assert_eq!(login.lines().count(), SLOTS.len());
+        assert!(login.ends_with("olympus spawn Hestia\n"));
         for member in &roster {
             assert!(java.contains(&format!("\"{}\"", member.slot)));
         }

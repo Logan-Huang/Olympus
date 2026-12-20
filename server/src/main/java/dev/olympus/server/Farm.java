@@ -28,9 +28,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-/** Harvest one authorized mature crop, immediately replant it, then collect the visible yield. */
+/** Harvest one mature crop. Only a gardener tending its own first wheat may use fresh seed drops. */
 final class Farm implements Skill {
-    private enum Stage { APPROACH, REPLANT, PICKUP }
+    private enum Stage { APPROACH, SEED, REPLANT, PICKUP }
     private record Crop(Item seed, Item yield) {}
     private static final Map<Block, Crop> CROPS = Map.of(
             Blocks.WHEAT, new Crop(Items.WHEAT_SEEDS, Items.WHEAT),
@@ -39,6 +39,9 @@ final class Farm implements Skill {
             Blocks.POTATOES, new Crop(Items.POTATO, Items.POTATO));
 
     private final Claims claims;
+    private final boolean ownWheat;
+    private final RiversideGarden.Site field;
+    private boolean firstCrop;
     private final BlockPos target;
     private final Navigator navigator = new Navigator();
     private Stage stage = Stage.APPROACH;
@@ -51,18 +54,32 @@ final class Farm implements Skill {
     private String detail = "approaching crop";
 
     Farm(Claims claims, BlockPos target) {
+        this(claims, target, null);
+    }
+
+    static Farm ownWheat(Claims claims, BlockPos plot, RiversideGarden.Site field) {
+        if (!field.plots().contains(plot)) throw new IllegalArgumentException("Outside the garden");
+        return new Farm(claims, plot, field);
+    }
+
+    private Farm(Claims claims, BlockPos target, RiversideGarden.Site field) {
+        this.field = field;
+        this.ownWheat = field != null;
         this.claims = claims;
         this.target = target.immutable();
     }
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
         if (++ticks > 320 || !ready(player)) return fail("unsafe, busy or timed out");
+        if (ownWheat && (claims.inYard(target) || claims.building(target) || claims.building(target.below())))
+            return fail("garden claimed for construction");
         if (!Protection.permits(player, target) || !Protection.permits(player, target.below())
                 || !claims.acquire(player, target, this) || !claims.acquire(player, target.below(), this)) {
             return fail("protected or claimed");
         }
         return switch (stage) {
             case APPROACH -> approach(player);
+            case SEED -> recoverSeed(player);
             case REPLANT -> replant(player);
             case PICKUP -> pickup(player);
         };
@@ -77,6 +94,13 @@ final class Farm implements Skill {
         crop = CROPS.get(state.getBlock());
         if (crop == null || !((CropBlock) state.getBlock()).isMaxAge(state)) return fail("not a mature farm crop");
         int seedSlot = slot(player, crop.seed);
+        if (ownWheat && !state.is(Blocks.WHEAT)) return fail("wheat plot changed");
+        firstCrop = ownWheat && seedSlot < 0 && player.getInventory().countItem(crop.seed) == 0;
+        if (firstCrop) {
+            var free = player.getInventory().getNonEquipmentItems().stream().filter(ItemStack::isEmpty).count();
+            if (free < 2) return fail("need two slots for wheat and seeds");
+            seedSlot = player.getInventory().getFreeSlot();
+        }
         if (seedSlot < 0) return fail("bring a seed before harvesting");
         if (!MenuActions.hasRoom(player, new ItemStack(crop.yield))) return fail("inventory full");
 
@@ -88,9 +112,11 @@ final class Farm implements Skill {
         if (movement != Navigator.Result.ARRIVED) return fail("edge " + movement);
         if (player.getDeltaMovement().horizontalDistance() > 0.03) return Outcome.RUNNING;
 
+        if (ownWheat && !field.established(player, claims)) return fail("garden or water changed");
         var hit = Sight.aim(player, target, point);
         if (hit == null || !player.isWithinBlockInteractionRange(target.below(), 0)
-                || !Craft.select(player, seedSlot) || !player.getMainHandItem().is(crop.seed)
+                || !Craft.select(player, seedSlot)
+                || !(firstCrop ? player.getMainHandItem().isEmpty() : player.getMainHandItem().is(crop.seed))
                 || !player.mayUseItemAt(target, Direction.UP, player.getMainHandItem())
                 || !player.hasCorrectToolForDrops(state) || !(state.getDestroyProgress(player, player.level(), target) >= 1)) {
             return fail("no clear harvest and planting reach");
@@ -104,12 +130,36 @@ final class Farm implements Skill {
                     Action.ABORT_DESTROY_BLOCK, target, hit.getDirection(), 0));
             return fail("harvest rejected");
         }
-        stage = Stage.REPLANT;
-        detail = "harvested, replanting";
+        if (firstCrop) {
+            before = player.getInventory().countItem(crop.yield);
+            stage = Stage.SEED;
+            // Track the actual harvest, even if the player picks up wheat before the seed.
+            visibleDrop(player, crop.yield);
+            visibleDrop(player, crop.seed);
+            detail = "collecting a seed from my first crop";
+        } else {
+            stage = Stage.REPLANT;
+            detail = "harvested, replanting";
+        }
         return Outcome.RUNNING;
     }
 
+    private Outcome recoverSeed(EntityPlayerMPFake player) {
+        int seed = slot(player, crop.seed);
+        if (seed < 0) {
+            var item = visibleDrop(player, crop.seed);
+            if (item == null) return fail("no visible seed to replant");
+            return approachDrop(player, item);
+        }
+        navigator.stop(player);
+        if (!player.onGround() || player.getDeltaMovement().horizontalDistance() > 0.03) return Outcome.RUNNING;
+        if (!Craft.select(player, seed)) return fail("cannot select recovered seed");
+        stage = Stage.REPLANT;
+        return replant(player);
+    }
+
     private Outcome replant(EntityPlayerMPFake player) {
+        if (ownWheat && !field.established(player, claims)) return fail("garden or water changed");
         var soil = target.below();
         // Only inspect the soil once harvest has actually exposed its upper face.
         var hit = Sight.aim(player, soil, Vec3.atCenterOf(soil).add(0, 0.43, 0));
@@ -125,8 +175,9 @@ final class Farm implements Skill {
         var planted = player.level().getBlockState(target);
         if (planted != ((CropBlock) expected.getBlock()).getStateForAge(0)
                 || player.getInventory().countItem(crop.seed) != seeds - 1) return fail("planting unconfirmed");
-        before = player.getInventory().countItem(crop.yield);
-        if (visibleDrop(player) == null) return fail("replanted, no visible produce");
+        if (!firstCrop) before = player.getInventory().countItem(crop.yield);
+        if (player.getInventory().countItem(crop.yield) <= before && visibleDrop(player, crop.yield) == null)
+            return fail("replanted, no visible produce");
         stage = Stage.PICKUP;
         detail = "replanted, collecting produce";
         return Outcome.RUNNING;
@@ -137,8 +188,11 @@ final class Farm implements Skill {
             detail = "harvested, replanted and collected";
             return Outcome.SUCCESS;
         }
-        var item = visibleDrop(player);
-        if (item == null) return fail("produce lost");
+        var item = visibleDrop(player, crop.yield);
+        return item == null ? fail("produce lost") : approachDrop(player, item);
+    }
+
+    private Outcome approachDrop(EntityPlayerMPFake player, ItemEntity item) {
         if (item.hasPickUpDelay() || player.getBoundingBox().inflate(1, 0.5, 1).intersects(item.getBoundingBox())) {
             navigator.stop(player);
             return Outcome.RUNNING;
@@ -151,7 +205,7 @@ final class Farm implements Skill {
         return Outcome.RUNNING;
     }
 
-    private ItemEntity visibleDrop(EntityPlayerMPFake player) {
+    private ItemEntity visibleDrop(EntityPlayerMPFake player, Item wanted) {
         var drops = new ArrayList<ItemEntity>();
         player.level().getEntities(EntityTypeTest.forClass(ItemEntity.class), new AABB(target).inflate(2),
                 Entity::isAlive, drops, 16);
@@ -159,10 +213,10 @@ final class Farm implements Skill {
         for (var item : drops) {
             if (item.isInvisibleTo(player) || Protection.blocked(player.level(), item.blockPosition())
                     || !NavigationTerrain.loaded(player.level(), player.blockPosition(), item.blockPosition())
-                    || !player.hasLineOfSight(item) || !item.getItem().is(crop.yield)) continue;
+                    || !player.hasLineOfSight(item) || !Salvage.unclaimed(item) || !item.getItem().is(wanted)) continue;
             // Several harvest drops can merge. Remember every fresh stack so the survivor
             // remains identifiable even if the nearest stack disappears in a merge.
-            if (stage == Stage.REPLANT && item.getAge() >= 0 && item.getAge() <= 2 && item.hasPickUpDelay()) {
+            if ((stage == Stage.REPLANT || stage == Stage.SEED) && item.getAge() >= 0 && item.getAge() <= 2 && item.hasPickUpDelay()) {
                 witnessed.add(item.getUUID());
             }
             if (witnessed.contains(item.getUUID())
@@ -177,7 +231,10 @@ final class Farm implements Skill {
         for (var direction : Direction.Plane.HORIZONTAL) {
             var pos = target.relative(direction);
             var surface = terrain.at(new Cell(pos.getX(), pos.getZ()));
-            if (!surface.usable() || Math.abs(surface.y() - target.getY()) > 0.5) continue;
+            // On a one-block terrace the grower can tend its own wheat from the dry
+            // lower bank. Approach and replant still require a fresh crosshair hit.
+            if (!surface.usable() || Math.abs(surface.y() - target.getY()) > 0.5
+                    && !(ownWheat && surface.y() == target.getY() - 1)) continue;
             var candidate = new Vec3(pos.getX() + 0.5, surface.y(), pos.getZ() + 0.5);
             if (best == null || candidate.distanceToSqr(near) < best.distanceToSqr(near)) best = candidate;
         }

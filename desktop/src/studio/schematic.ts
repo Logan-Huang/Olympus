@@ -128,6 +128,13 @@ function encode(plan: StudioPlan): Uint8Array<ArrayBuffer> {
   return nbt.finish()
 }
 
+/** The blueprint library file for a Studio design: an ASCII name of at most 40 characters plus .schem. */
+export function blueprintName(name: string): string {
+  const tail = name.normalize('NFKD').replace(/\p{M}+/gu, '').replace(/[^a-zA-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '').slice(0, 33).replace(/-+$/, '')
+  return 'Studio-' + (tail || 'design') + '.schem'
+}
+
 /** A complete, gzip-compressed .schem for browser downloads or offline Node 24 tools. */
 export async function schematicBytes(plan: StudioPlan): Promise<Uint8Array<ArrayBuffer>> {
   const input = new Blob([encode(plan)]).stream()

@@ -13,13 +13,17 @@ record TransferPlan(int source, int target) {
 
     static {
         var items = new TreeSet<>(CraftPlan.materials());
-        items.addAll(List.of("dirt", "apple", "raw_iron", "raw_copper", "sand", "red_sand"));
+        items.addAll(List.of("dirt", "apple", "raw_iron", "raw_copper", "sand", "red_sand", "water_bucket"));
         ITEMS = List.copyOf(items);
+    }
+
+    static boolean allowed(String item) {
+        return !item.contains(":") && (ITEMS.contains(item) || SupplyRequest.EXTRA.contains(item) || StudioMasonry.material(item));
     }
 
     static Optional<List<TransferPlan>> prepare(String item, int count, int limit,
                                                 List<Stack> source, List<Stack> target) {
-        if (!ITEMS.contains(item) || count < 1 || count > 64 || limit < 1 || limit > 64) return Optional.empty();
+        if (!allowed(item) || count < 1 || count > 64 || limit < 1 || limit > 64) return Optional.empty();
         var from = new ArrayList<Integer>();
         var to = new ArrayList<Integer>();
         for (int i = 0; i < source.size(); i++) {

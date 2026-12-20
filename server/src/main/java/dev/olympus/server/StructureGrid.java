@@ -14,27 +14,52 @@ import static dev.olympus.server.StructureNbt.require;
 /** Local coordinates only. Both packed formats store X fastest, then Z, then Y. */
 final class StructureGrid {
     private record State(String item, String half, String facing, String hinge) {
+        private static final Set<String> DIRECTIONS = Set.of("north", "south", "east", "west");
+
         static State parse(String name, Map<String, ?> properties) throws IOException {
             require(name.startsWith("minecraft:"), "Expected a vanilla block");
             String item = name.substring("minecraft:".length());
-            boolean door = item.endsWith("_door");
-            if (!item.equals("air") && !item.equals("torch")) {
-                String suffix = door ? "_door" : "_planks";
-                require(item.endsWith(suffix) && CraftPlan.woods().contains(
-                        item.substring(0, item.length() - suffix.length())), "Unsupported shelter block");
+            var props = new Compound(new HashMap<>(properties));
+            require(!props.has("waterlogged") || props.get("waterlogged", String.class).equals("false"),
+                    "Waterlogged blocks are unsupported");
+            if (FramePalette.post(item)) {
+                props.only("axis");
+                require(!props.has("axis") || props.get("axis", String.class).equals("y"), "Expected vertical posts");
+                return new State(item, null, null, null);
             }
-            if (!door) {
+            if (FramePalette.stair(item)) {
+                props.only("facing", "half", "shape", "waterlogged");
+                String facing = props.get("facing", String.class);
+                require(DIRECTIONS.contains(facing) && (!props.has("half") || props.get("half", String.class).equals("bottom"))
+                        && (!props.has("shape") || props.get("shape", String.class).equals("straight")),
+                        "Expected straight bottom stairs");
+                return new State(item, null, facing, null);
+            }
+            if (FramePalette.slab(item)) {
+                props.only("type", "waterlogged");
+                require(!props.has("type") || props.get("type", String.class).equals("bottom"), "Expected bottom slabs");
+                return new State(item, null, null, null);
+            }
+            if (FramePalette.pane(item) || HouseEnvelope.family(item, "_fence")) {
+                // The game derives these connections from neighbors as each column goes up.
+                props.only("north", "south", "east", "west", "waterlogged");
+                for (var dir : DIRECTIONS) require(!props.has(dir)
+                        || Set.of("true", "false").contains(props.get(dir, String.class)), "Invalid window connection");
+                return new State(item, null, null, null);
+            }
+            if (!HouseEnvelope.family(item, "_door")) {
+                require(item.equals("air") || item.equals("torch") || FramePalette.panel(item)
+                        || FramePalette.window(item), "Unsupported shelter block");
                 require(properties.isEmpty(), "Unexpected block properties");
                 return new State(item, null, null, null);
             }
             var allowed = Set.of("half", "facing", "hinge", "open", "powered");
             require(allowed.containsAll(properties.keySet()), "Unsupported door property");
-            var props = new Compound(new HashMap<>(properties));
             String half = props.get("half", String.class);
             String facing = props.has("facing") ? props.get("facing", String.class) : "";
             String hinge = props.has("hinge") ? props.get("hinge", String.class) : "";
             require((half.equals("upper") || half.equals("lower"))
-                    && (!props.has("facing") || Set.of("north", "south", "east", "west").contains(facing))
+                    && (!props.has("facing") || DIRECTIONS.contains(facing))
                     && (!props.has("hinge") || Set.of("left", "right").contains(hinge))
                     && (!props.has("open") || props.get("open", String.class).equals("false"))
                     && (!props.has("powered") || props.get("powered", String.class).equals("false")),
@@ -57,15 +82,18 @@ final class StructureGrid {
 
     private final int width;
     private final int depth;
+    private final int height;
     private final State[] cells;
     private final State[] palette;
 
     StructureGrid(int width, int height, int depth, int paletteSize) throws IOException {
         require(width >= 3 && width <= Blueprint.MAX_SIDE && depth >= 3 && depth <= Blueprint.MAX_SIDE
-                && height == 3 && width * depth > 9, "Unsupported shelter dimensions");
+                && (height == 3 || height > 3 && height <= 6 && width >= 5 && width <= 7 && depth >= 5 && depth <= 7)
+                && width * depth > 9, "Unsupported shelter dimensions");
         require(paletteSize >= 1 && paletteSize <= 256, "Invalid palette size");
         this.width = width;
         this.depth = depth;
+        this.height = height;
         cells = new State[width * height * depth];
         palette = new State[paletteSize];
     }
@@ -94,7 +122,7 @@ final class StructureGrid {
     int volume() { return cells.length; }
 
     void put(int x, int y, int z, int id) throws IOException {
-        require(x >= 0 && x < width && y >= 0 && y < 3 && z >= 0 && z < depth, "Position outside structure");
+        require(x >= 0 && x < width && y >= 0 && y < height && z >= 0 && z < depth, "Position outside structure");
         put((y * depth + z) * width + x, id);
     }
 
@@ -106,12 +134,15 @@ final class StructureGrid {
 
     Blueprint blueprint() throws IOException {
         var placements = new ArrayList<Blueprint.Block>();
+        boolean frame = height > 3;
+        int highest = 0;
         for (int i = 0; i < cells.length; i++) {
             State state = cells[i];
             if (state == null || state.item.equals("air")) continue;
             int x = i % width;
             int z = i / width % depth;
             int y = i / (width * depth);
+            highest = Math.max(highest, y);
             Blueprint.Role role;
             if (state.half != null) {
                 boolean upper = state.half.equals("upper");
@@ -122,13 +153,32 @@ final class StructureGrid {
                 role = Blueprint.Role.DOOR;
             } else if (state.item.equals("torch")) {
                 role = Blueprint.Role.LIGHT;
+            } else if (FramePalette.window(state.item)) {
+                frame = true;
+                role = Blueprint.Role.WINDOW;
+            } else if (FramePalette.post(state.item)) {
+                frame = true;
+                role = Blueprint.Role.POST;
             } else {
-                role = y == 2 ? Blueprint.Role.ROOF : Blueprint.Role.WALL;
+                frame |= !HouseEnvelope.family(state.item, "_planks");
+                role = y >= 2 ? Blueprint.Role.ROOF : Blueprint.Role.WALL;
             }
             placements.add(new Blueprint.Block(x, y, z, state.item, role));
         }
+        require(highest == height - 1, "Unexpected empty top layer");
         try {
-            return new Blueprint(width, depth, placements);
+            if (!frame) return new Blueprint(width, depth, placements);
+            var plan = Blueprint.framed(width, depth, placements);
+            var door = plan.door();
+            boolean alongX = door.z() == 0 || door.z() == depth - 1;
+            for (var b : placements) {
+                if (!FramePalette.stair(b.item())) continue;
+                var state = cells[(b.y() * depth + b.z()) * width + b.x()];
+                String inward = alongX ? (b.x() < door.x() ? "east" : "west")
+                        : (b.z() < door.z() ? "south" : "north");
+                require(inward.equals(state.facing), "Roof stairs must face the ridge");
+            }
+            return plan;
         } catch (IllegalArgumentException invalid) {
             throw new IOException("Structure does not match a supported shelter");
         }

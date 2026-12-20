@@ -1,0 +1,178 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Restore one harvested tree at its original forest site, outside the settlement. */
+final class Replant implements Skill {
+    private record Tree(Item log, Item sapling, Block planted) {}
+    // Single-sapling trees. Never spend a lone dark oak or pale oak sapling.
+    private static final List<Tree> TREES = List.of(
+            new Tree(Items.OAK_LOG, Items.OAK_SAPLING, Blocks.OAK_SAPLING),
+            new Tree(Items.BIRCH_LOG, Items.BIRCH_SAPLING, Blocks.BIRCH_SAPLING),
+            new Tree(Items.SPRUCE_LOG, Items.SPRUCE_SAPLING, Blocks.SPRUCE_SAPLING));
+    private static final int[][] SPOTS = {{0,0}, {1,0}, {-1,0}, {0,1}, {0,-1},
+            {1,1}, {-1,1}, {1,-1}, {-1,-1}, {2,0}, {-2,0}, {0,2}, {0,-2},
+            {2,1}, {-2,-1}, {1,-2}, {-1,2}};
+    private final Claims claims;
+    private final Tree tree;
+    private final BlockPos origin;
+    private final Navigator pickup = new Navigator();
+    private ItemEntity fallen;
+    private int ticks;
+    private int index;
+
+    private Replant(Claims claims, Tree tree, BlockPos origin, ItemEntity fallen) {
+        this.claims = claims;
+        this.tree = tree;
+        this.origin = origin;
+        this.fallen = fallen;
+    }
+
+    static Replant plan(EntityPlayerMPFake p, Claims claims, BlockPos trunk, Item log) {
+        if (p.level() != p.level().getServer().overworld() || !Farm.ready(p) || p.isUsingItem()) return null;
+        var here = p.blockPosition();
+        if (claims.inYard(here) || claims.building(here) || !Protection.permits(p, here)) return null;
+        if (trunk == null || log == null || claims.nearSettlement(trunk)
+                || Math.abs(trunk.getY() - here.getY()) > 1) return null;
+        var origin = trunk.immutable();
+        Tree spare = null;
+        for (var tree : TREES) {
+            if (Farm.slot(p, tree.sapling) < 0) continue;
+            if (tree.log == log) return new Replant(claims, tree, origin, null);
+            if (spare == null) spare = tree;
+        }
+        if (spare != null) return new Replant(claims, spare, origin, null);
+        if (p.getInventory().getFreeSlot() < 0) return null;
+        // No waiting for random leaf decay. Only approach an ownerless, recently fallen
+        // sapling actually visible beside the tree we just finished.
+        var drops = new ArrayList<ItemEntity>();
+        p.level().getEntities(EntityTypeTest.forClass(ItemEntity.class), new AABB(origin).inflate(3),
+                Entity::isAlive, drops, 12);
+        for (var item : drops) {
+            if (!visible(p, item, claims)) continue;
+            for (var tree : TREES) {
+                if (tree.log == log && item.getItem().is(tree.sapling))
+                    return new Replant(claims, tree, origin, item);
+            }
+        }
+        return null;
+    }
+
+    private static boolean visible(EntityPlayerMPFake p, ItemEntity item, Claims claims) {
+        return item.level() == p.level() && item.isAlive() && !item.isInvisibleTo(p)
+                && p.distanceToSqr(item) <= 16 && NavigationTerrain.loaded(p.level(), p.blockPosition(), item.blockPosition())
+                && p.hasLineOfSight(item) && Salvage.unclaimed(item) && item.getAge() >= 0 && item.getAge() <= 160
+                && item.getItem().getComponentsPatch().isEmpty() && Protection.permits(p, item.blockPosition())
+                && !claims.inYard(item.blockPosition()) && !claims.building(item.blockPosition());
+    }
+
+    @Override public Outcome tick(EntityPlayerMPFake p) {
+        if (++ticks > 64 || !Farm.ready(p) || p.isUsingItem() || p.level() != p.level().getServer().overworld())
+            return Outcome.FAILED;
+        int slot = Farm.slot(p, tree.sapling);
+        if (slot < 0) {
+            if (ticks > 36 || fallen == null || !visible(p, fallen, claims)
+                    || !fallen.getItem().is(tree.sapling) || !claims.acquire(p, fallen.blockPosition(), this))
+                return Outcome.FAILED;
+            var result = pickup.tick(p, fallen.position(), 0.5);
+            return result == Navigator.Result.WALKING || result == Navigator.Result.ARRIVED
+                    ? Outcome.RUNNING : Outcome.FAILED;
+        }
+        if (fallen != null) {
+            pickup.stop(p);
+            claims.release(this);
+            fallen = null;
+        }
+        if (!p.onGround() || p.getDeltaMovement().horizontalDistance() > 0.035) return Outcome.RUNNING;
+        if (index == SPOTS.length) return Outcome.FAILED;
+        // One candidate per tick. The productive harvest never depends on finding a site.
+        var offset = SPOTS[index++];
+        var target = origin.offset(offset[0], 0, offset[1]);
+        if (claims.nearSettlement(target) || p.getBoundingBox().intersects(new AABB(target)) || !p.isWithinBlockInteractionRange(target.below(), 0)
+                || !clear(p, target) || !soil(p, target) || Place.occupied(p, target)
+                || !space(p, target)) return Outcome.RUNNING;
+        try {
+            if (!reserve(p, target)) return Outcome.RUNNING;
+            var ground = target.below();
+            var hit = Sight.aim(p, ground, Vec3.atBottomCenterOf(target).add(0, -0.03, 0), ClipContext.Fluid.ANY);
+            if (hit == null || hit.getDirection() != Direction.UP) return Outcome.RUNNING;
+            int before = p.getInventory().countItem(tree.sapling);
+            if (!Craft.select(p, slot) || !p.getMainHandItem().is(tree.sapling)
+                    || !p.mayUseItemAt(target, Direction.UP, p.getMainHandItem())) return Outcome.FAILED;
+            UseBlock.click(p, hit);
+            boolean planted = p.level().getBlockState(target) == tree.planted.defaultBlockState()
+                    && p.getInventory().countItem(tree.sapling) == before - 1;
+            Olympus.LOG.info("event=sapling agent={} kind={} at={} confirmed={}", p.getScoreboardName(),
+                    net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(tree.sapling).getPath(),
+                    target.toShortString(), planted);
+            return planted ? Outcome.SUCCESS : Outcome.FAILED;
+        } finally {
+            claims.release(this);
+        }
+    }
+
+    private static boolean clear(EntityPlayerMPFake p, BlockPos pos) {
+        var hit = Sight.ray(p, Vec3.atCenterOf(pos), Sight.RANGE, ClipContext.Fluid.ANY);
+        return hit != null && hit.getType() == HitResult.Type.MISS && p.level().getBlockState(pos).isAir();
+    }
+
+    private static boolean soil(EntityPlayerMPFake p, BlockPos target) {
+        var ground = target.below();
+        var hit = Sight.ray(p, Vec3.atBottomCenterOf(target).add(0, -0.03, 0), Sight.RANGE, ClipContext.Fluid.ANY);
+        if (!Sight.hits(hit, ground) || hit.getDirection() != Direction.UP) return false;
+        var state = p.level().getBlockState(ground);
+        return state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT) || state.is(Blocks.PODZOL);
+    }
+
+    private boolean space(EntityPlayerMPFake p, BlockPos target) {
+        if (!Protection.permits(p, target) || !Protection.permits(p, target.below())) return false;
+        for (int y = 1; y <= 6; y++) if (!clear(p, target.above(y))) return false;
+        // Keep a complete, observed ring of ordinary soil between the sapling and any paths,
+        // farms, workstations, other saplings or cliff edges. Never replace vegetation.
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            if (dx == 0 && dz == 0) continue;
+            var neighbor = target.offset(dx, 0, dz);
+            if (!clear(p, neighbor) || !soil(p, neighbor)) return false;
+        }
+        // Reservation and protection checks only. Do not read terrain in the buffer.
+        for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) {
+            var column = target.offset(dx, 0, dz);
+            for (int y = -1; y <= 6; y++) {
+                var pos = column.above(y);
+                if (claims.inYard(pos) || claims.building(pos) || Protection.blocked(p.level(), pos)) return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean reserve(EntityPlayerMPFake p, BlockPos target) {
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            var pos = target.offset(dx, 0, dz);
+            if (!claims.tree(p, pos, this) || !claims.acquire(p, pos.below(), this)) return false;
+        }
+        return true;
+    }
+
+    @Override public String detail() { return fallen == null ? "finding soil for a sapling" : "collecting a sapling"; }
+    @Override public void stop(EntityPlayerMPFake p) {
+        pickup.stop(p);
+        claims.release(this);
+        fallen = null;
+    }
+}

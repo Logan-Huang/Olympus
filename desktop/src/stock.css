@@ -1,0 +1,9 @@
+.stock-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 24px; margin-top: 16px; }
+.stock-grid input { width: 100%; margin-bottom: 8px; }
+.stock-lines { max-height: 250px; overflow: auto; }
+.stock-lines img { image-rendering: pixelated; }
+.stock-lines details { border-bottom: 1px solid var(--line); padding: 10px 0; font-size: 12px; }
+.stock-lines summary { cursor: pointer; }
+.stock-lines summary small { float: right; }
+.stock-lines details[open] summary { margin-bottom: 8px; }
+.stock-lines .mono { margin-left: 6px; }

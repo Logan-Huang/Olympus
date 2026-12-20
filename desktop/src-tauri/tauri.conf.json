@@ -29,8 +29,8 @@
         "identifier": "desktop-management",
         "windows": ["main"],
         "permissions": [
-          "allow-studio-brief", "allow-save-schematic",
-          "allow-save-launch", "allow-save-maintenance", "allow-list-local-models", "allow-open-eula", "allow-accept-eula", "allow-server-status", "allow-start-server", "allow-stop-server",
+          "allow-installed-textures", "allow-studio-brief", "allow-save-schematic", "allow-import-blueprint",
+          "allow-save-launch", "allow-save-maintenance", "allow-list-local-models", "allow-open-eula", "allow-accept-eula", "allow-server-status", "allow-plan-account", "allow-start-server", "allow-stop-server",
           "allow-send-action", "allow-read-inbox", "allow-save-rules", "allow-open-dependency", "allow-backup-world", "allow-restore-world"
         ]
       }]

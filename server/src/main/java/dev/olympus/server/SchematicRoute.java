@@ -1,0 +1,110 @@
+package dev.olympus.server;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.PriorityQueue;
+
+/**
+ * A short walking route across the crew's own work yard, one block at a time.
+ *
+ * <p>The surface navigator plans only over cells in the worker's current view. A worker outside a finished wall
+ * cannot see the floor beyond the doorway. This route reads collision shapes only inside the claimed yard, which the
+ * crew cleared and built itself. Each step is then handed back to the navigator, which still checks every move.
+ * Pure: the world is read through {@link Ground}.
+ */
+final class SchematicRoute {
+    record Cell(int x, int y, int z) {
+        Cell offset(int dx, int dy, int dz) { return new Cell(x + dx, y + dy, z + dz); }
+    }
+
+    /** Standing height of a worker whose feet are in this cell, or NaN where they cannot stand. */
+    interface Ground {
+        double stand(Cell feet);
+        boolean clear(Cell cell);
+    }
+
+    record Step(Cell feet, double y) {}
+
+    private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    /** Drops up to this height cost no health. Deeper ones, up to four blocks, cost at most a heart and are a last resort. */
+    static final double SAFE_DROP = 2.51, MAX_DROP = 4.01;
+
+    private SchematicRoute() {}
+
+    /** Cheapest route between two standing cells inside the inclusive bounds, or an empty list. */
+    static List<Step> find(Ground ground, Cell from, Cell to, Cell min, Cell max, int limit) {
+        return find(ground, from, Double.NaN, to, min, max, limit);
+    }
+
+    /**
+     * As above, from where a worker actually stands. A worker can stand where the footing rules do not
+     * predict, for example over the edge of a stair, so its measured height is the start when given.
+     */
+    static List<Step> find(Ground ground, Cell from, double standing, Cell to, Cell min, Cell max, int limit) {
+        if (!inside(from, min, max) || !inside(to, min, max)) return List.of();
+        double start = ground.stand(from), goal = ground.stand(to);
+        if (Double.isNaN(start)) start = standing;
+        if (Double.isNaN(start) || Double.isNaN(goal)) return List.of();
+        record Node(Cell feet, double y, double cost, double rank) {}
+        var open = new PriorityQueue<Node>((a, b) -> Double.compare(a.rank, b.rank));
+        var best = new HashMap<Cell, Double>();
+        var came = new HashMap<Cell, Cell>();
+        var height = new HashMap<Cell, Double>();
+        open.add(new Node(from, start, 0, distance(from, to)));
+        best.put(from, 0.0);
+        height.put(from, start);
+        int expanded = 0;
+        while (!open.isEmpty() && expanded++ < limit) {
+            var node = open.poll();
+            if (node.cost > best.getOrDefault(node.feet, Double.MAX_VALUE)) continue;
+            if (node.feet.equals(to)) {
+                var out = new ArrayList<Step>();
+                for (var at = node.feet; at != null; at = came.get(at)) out.add(new Step(at, height.get(at)));
+                Collections.reverse(out);
+                return out;
+            }
+            for (var side : SIDES) {
+                var column = node.feet.offset(side[0], 0, side[1]);
+                for (int dy = 1; dy >= -4; dy--) {
+                    var next = column.offset(0, dy, 0);
+                    if (!inside(next, min, max)) continue;
+                    double y = ground.stand(next);
+                    if (Double.isNaN(y)) continue;
+                    double rise = y - node.y;
+                    if (rise > 1.01 || rise < -MAX_DROP) continue;
+                    // A jump needs room above the takeoff. A drop needs the whole column from the takeoff height open.
+                    if (rise > 0.6 && !ground.clear(node.feet.offset(0, 2, 0))) continue;
+                    if (rise > 0.6 && node.y - node.feet.y() > 0.01 && !ground.clear(node.feet.offset(0, 3, 0))) continue;
+                    if (rise < -0.6 && !open(ground, column, dy)) continue;
+                    // A drop past three blocks costs at most a heart of fall damage. Only a worker with no
+                    // other way down takes it, for example off a finished roof.
+                    double cost = node.cost + 1 + Math.abs(rise) * 0.5 + (rise < -SAFE_DROP ? 12 : 0);
+                    if (cost < best.getOrDefault(next, Double.MAX_VALUE)) {
+                        best.put(next, cost);
+                        came.put(next, node.feet);
+                        height.put(next, y);
+                        open.add(new Node(next, y, cost, cost + distance(next, to)));
+                    }
+                    break;
+                }
+            }
+        }
+        return List.of();
+    }
+
+    /** Every cell a falling body passes, from head height at the takeoff down to the landing's head cell. */
+    private static boolean open(Ground ground, Cell column, int dy) {
+        for (int k = 1; k >= Math.min(0, dy + 2); k--) if (!ground.clear(column.offset(0, k, 0))) return false;
+        return true;
+    }
+
+    private static double distance(Cell a, Cell b) {
+        return Math.abs(a.x() - b.x()) + Math.abs(a.z() - b.z()) + Math.abs(a.y() - b.y()) * 0.5;
+    }
+
+    private static boolean inside(Cell p, Cell min, Cell max) {
+        return p.x() >= min.x() && p.y() >= min.y() && p.z() >= min.z() && p.x() <= max.x() && p.y() <= max.y() && p.z() <= max.z();
+    }
+}

@@ -15,7 +15,7 @@ import java.util.List;
 
 import static dev.olympus.server.MenuActions.*;
 
-/** Exchange an exact amount with one explicitly designated, reserved single chest. */
+/** Exchange an exact amount with one explicitly designated chest or verified house container. */
 final class Transfer implements Skill {
     /** Withdraw only from the slots credited to this deposit, preserving any pre-existing stock. */
     record Receipt(List<Stack> contents, List<Stack> credited) {
@@ -30,6 +30,16 @@ final class Transfer implements Skill {
     private final boolean deposit;
     private final BlockPos chest;
     private final StorageLedger ledger;
+    private boolean shared;
+    private DeliveryChest destination;
+
+    static Transfer delivery(String item, int count, DeliveryChest target, StorageLedger ledger) {
+        var action = new Transfer(item, count, true, target.at(), ledger);
+        action.destination = target;
+        return action;
+    }
+
+    int verified() { return moved; }
     private Receipt required;
     private ChestMenu menu;
     private List<Slot> source;
@@ -42,7 +52,7 @@ final class Transfer implements Skill {
     private String detail;
 
     Transfer(String item, int count, boolean deposit, BlockPos chest, StorageLedger ledger) {
-        if (!items().contains(item)) throw new IllegalArgumentException("Unsupported transfer item");
+        if (!TransferPlan.allowed(item)) throw new IllegalArgumentException("Unsupported transfer item");
         if (count < 1 || count > 64) throw new IllegalArgumentException("Transfer count must be 1 to 64");
         this.item = item;
         this.count = count;
@@ -53,6 +63,11 @@ final class Transfer implements Skill {
     }
 
     static List<String> items() { return TransferPlan.ITEMS; }
+
+    Transfer shared() {
+        shared = true;
+        return this;
+    }
 
     Receipt receipt() {
         if (!deposit || outcome != Outcome.SUCCESS) throw new IllegalStateException("Unconfirmed deposit");
@@ -76,14 +91,21 @@ final class Transfer implements Skill {
         if (outcome != Outcome.RUNNING) return outcome;
         if (!canUseMenu(player) || !singleChest(player)) return fail("Chest unavailable");
         if (menu == null) return open(player);
-        if (!unchanged(player)) return fail("Chest or inventory changed");
+        if (!unchanged(player, 0) || !authorized(player)) return fail("Chest or inventory changed");
 
         var step = plan.get(moved);
-        if (!moveOne(player, source.get(step.source()), target.get(step.target()))) return fail("Transfer rejected");
-        expectedSource.set(step.source(), expectedSource.get(step.source()).minusOne());
-        expectedTarget.set(step.target(), new Stack(item, expectedTarget.get(step.target()).count() + 1));
-        if (!unchanged(player)) return fail("Transfer unconfirmed");
-        moved++;
+        var from = source.get(step.source());
+        var to = target.get(step.target());
+        int available = expectedSource.get(step.source()).count(), held = expectedTarget.get(step.target()).count();
+        // One regular left click can carry the whole stack. Never move more
+        // than the exact source / destination pair approved by the plan.
+        int n = shared || destination != null ? Math.min(available, to.getMaxStackSize(from.getItem()) - held) : 1;
+        if (n > count - moved || n < 1 || !step.equals(plan.get(moved+n-1))) n = 1;
+        if (!MenuActions.move(player, from, to, n)) return fail("Transfer rejected");
+        expectedSource.set(step.source(), available == n ? Stack.EMPTY : new Stack(item, available - n));
+        expectedTarget.set(step.target(), new Stack(item, held + n));
+        if (!unchanged(player, shared || destination != null ? deposit ? n : -n : 0)) return fail("Transfer unconfirmed");
+        moved += n;
         detail = progress();
         if (moved == count) {
             outcome = Outcome.SUCCESS;
@@ -93,6 +115,8 @@ final class Transfer implements Skill {
     }
 
     private boolean singleChest(EntityPlayerMPFake player) {
+        if (destination != null) return destination.available(player);
+        if (shared) return ledger.owns(player, chest);
         if (!Protection.permits(player, chest) || !player.isWithinBlockInteractionRange(chest, 0)
                 || !Sight.sees(player, chest)) return false;
         var state = player.level().getBlockState(chest);
@@ -102,19 +126,21 @@ final class Transfer implements Skill {
     private Outcome open(EntityPlayerMPFake player) {
         if (player.containerMenu != player.inventoryMenu
                 || player.inventoryMenu.getInputGridSlots().stream().anyMatch(Slot::hasItem)
-                || !UseBlock.open(player, chest, Blocks.CHEST)
+                || !UseBlock.open(player, chest, shared ? player.level().getBlockState(chest).getBlock() : Blocks.CHEST)
                 || !(player.containerMenu instanceof ChestMenu opened)) return fail("Cannot open chest");
         menu = opened;
-        if (menu.getRowCount() != 3) return fail("Expected single chest");
+        int rows = destination != null && destination.paired() ? 6 : 3;
+        if (menu.getRowCount() != rows) return fail("Unexpected chest size");
         // Only inspect the two inventories exposed through the active menu.
         var storage = menu.slots.stream().filter(slot -> slot.container == menu.getContainer()).toList();
         var inventory = menu.slots.stream().filter(slot -> slot.container == player.getInventory()).toList();
-        if (storage.size() != 27 || inventory.size() != 36) return fail("Unexpected chest menu");
+        if (storage.size() != rows*9 || inventory.size() != 36) return fail("Unexpected chest menu");
         source = deposit ? inventory : storage;
         target = deposit ? storage : inventory;
         expectedSource = snapshot(source);
         expectedTarget = snapshot(target);
-        remember(player, deposit ? expectedTarget : expectedSource);
+        if (!observe(player, deposit ? expectedTarget : expectedSource, 0)
+                || !authorized(player)) return fail("Shared stock changed");
         if (required != null && !expectedSource.equals(required.contents())) return fail("Chest changed after deposit");
         int limit = source.stream().filter(slot -> item.equals(read(slot.getItem()).id()))
                 .mapToInt(slot -> slot.getItem().getMaxStackSize()).findFirst().orElse(0);
@@ -131,16 +157,23 @@ final class Transfer implements Skill {
         return stacks;
     }
 
-    private void remember(EntityPlayerMPFake player, List<Stack> storage) {
-        ledger.observe(player.level().dimension().identifier().toString(), chest.getX(), chest.getY(), chest.getZ(), storage);
+    private boolean authorized(EntityPlayerMPFake player) {
+        if (!shared || deposit) return true;
+        var entry = ledger.remembered(player, chest);
+        return entry != null && ledger.fresh(entry) && entry.credited().getOrDefault(item, 0) >= count - moved;
     }
 
-    private boolean unchanged(EntityPlayerMPFake player) {
+    private boolean unchanged(EntityPlayerMPFake player, int delta) {
         if (menu != player.containerMenu || !menu.stillValid(player)) return false;
         var from = snapshot(source);
         var to = snapshot(target);
-        remember(player, deposit ? to : from);
-        return expectedSource.equals(from) && expectedTarget.equals(to);
+        boolean same = expectedSource.equals(from) && expectedTarget.equals(to);
+        return observe(player, deposit ? to : from, same ? delta : 0) && same;
+    }
+
+    private boolean observe(EntityPlayerMPFake player, List<Stack> slots, int delta) {
+        return destination == null ? ledger.observe(player, chest, menu, slots, item, delta)
+                : destination.observe(player, ledger, menu, slots, item, delta);
     }
 
     private String progress() {

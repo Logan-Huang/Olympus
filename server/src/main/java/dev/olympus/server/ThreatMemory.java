@@ -13,9 +13,20 @@ final class ThreatMemory {
 
     record Escape(double x, double z) {}
 
+    double sourceX() { return sourceX; }
+    double sourceZ() { return sourceZ; }
+
     static double alertRange(double health) {
         return health <= 8 ? 9 : 5;
     }
+
+    static boolean closing(double fromX, double fromZ, double toX, double toZ, double x, double z) {
+        double now = Math.hypot(x - toX, z - toZ);
+        return now <= 2.85 && now + 0.045 < Math.hypot(x - fromX, z - fromZ);
+    }
+
+    /** The observed danger was killed. Do not retreat from where it fell. */
+    void forget() { known = false; }
 
     void observe(int tick, double x, double z) {
         observed = tick;

@@ -16,16 +16,31 @@ final class Tasks {
     private record Job(UUID id, ResourceKey<Level> dimension, Skill skill, Consumer<Completion> callback) {}
     private final LiveSnapshot live;
     private final ControllerLink controller;
-    Tasks(LiveSnapshot live, ControllerLink controller, ProjectJournal journal) {
-        this.claims = new Claims(journal);
+    Tasks(LiveSnapshot live, ControllerLink controller, ProjectJournal journal, StorageLedger storage) {
+        this.claims = new Claims(journal, live.groves());
+        this.storage = storage;
+        this.settlement = journal.settlement();
         this.live = live;
         this.controller = controller;
     }
 
     private final Claims claims;
-    private final StorageLedger storage = new StorageLedger();
+    private final StorageLedger storage;
+    final Furnishings furnishings = new Furnishings();
+    final Settlement settlement;
     private final Map<Agent, Job> jobs = new HashMap<>();
+    // Safety preempts the current skill, which in turn preempts fresh autonomous decisions.
+    // Keep its identity, progress and callback. A cancellation always removes the checkpoint.
+    private static final class Checkpoint {
+        final BlockPos work;
+        Walk back;
+        int ticks;
+        Checkpoint(BlockPos work) { this.work = work; }
+    }
+    private final Map<Agent, Checkpoint> interrupted = new HashMap<>();
     private final Map<Agent, String> last = new HashMap<>();
+
+    Claims claims() { return claims; }
 
     Skill gather(int count, BlockPos pos) {
         return new Gather(claims, count, pos);
@@ -36,24 +51,34 @@ final class Tasks {
     Skill forage(Agent agent, EntityPlayerMPFake player, int count, int failures) {
         var server = player.level().getServer();
         if (player.level() != server.overworld()) return nearbyWood(count);
-        var tip = claims.timberTip(player);
         int range = GroveMemory.radius(agent.slot(), failures);
-        if (range == 16) return nearbyWood(count);
+        int bearing = GroveMemory.bearing(agent.slot(), failures);
+        if (range == 16) return new Gather(claims, count, null, range).search(bearing);
+        var tip = claims.timberTip(player);
         var home = player.blockPosition().immutable();
         var goal = tip == null ? null : new BlockPos(tip.x(), tip.y(), tip.z());
         var trip = new Gather(claims, count, null, goal == null ? range : 16);
+        if (goal == null) trip.search(bearing);
         return new JobSteps() {
             int stage;
             @Override String name() { return goal == null ? "scouting for wood" : "checking a shared timber site"; }
             @Override public String skillName() { return "forage"; }
+
+            @Override boolean reposition(EntityPlayerMPFake actor, Walk failed) {
+                // A second-hand pickup may be on an inaccessible ridge. A blocked
+                // outbound walk still allows an independent search from this side.
+                if (goal == null || stage != 1 || !failed.obstructed() || !Farm.ready(actor)) return false;
+                trip.search(bearing);
+                return true;
+            }
             @Override Skill next(EntityPlayerMPFake actor) {
                 if (stage == 0) {
                     stage++;
-                    if (goal != null) return new Walk(goal, 3.5);
+                    if (goal != null) return new Walk(goal, 3.5).timberTrip(home, claims);
                 }
                 if (stage++ == 1) return trip;
                 if (stage == 3 && actor.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(home)) > 64) {
-                    return new Walk(home, 2.5);
+                    return new Walk(home, 2.5).surfaceTrip(actor.blockPosition());
                 }
                 return null;
             }
@@ -72,6 +97,11 @@ final class Tasks {
     Skill craft(String recipe, int times) {
         var craft = new Craft(recipe, times);
         return Craft.needsTable(recipe) ? new Workbench(claims, craft) : craft;
+    }
+
+    Skill craft(FrameKit.Batch batch) {
+        var craft = new Craft(batch);
+        return Craft.needsTable(batch.recipe()) ? new Workbench(claims, craft) : craft;
     }
 
     Skill smelt(String recipe, int times, BlockPos furnace) {
@@ -99,7 +129,8 @@ final class Tasks {
             @Override Skill next(EntityPlayerMPFake actor) {
                 if (step == 0) {
                     step++;
-                    if (missing > 0) return nearbyWood(missing);
+                    // Craft the requested amount. Finish the current tree and keep any extra logs.
+                    if (missing > 0) return new Gather(claims, missing, null, 16);
                 }
                 if (step == 1) {
                     step++;
@@ -120,6 +151,11 @@ final class Tasks {
 
     StorageLedger storage() { return storage; }
 
+    Agent assignedBuilder(EntityPlayerMPFake player) {
+        for (var agent : jobs.keySet()) if (agent.id().equals(player.getUUID())) return agent;
+        return null;
+    }
+
     Handoff share(String item, int count, BlockPos chest) {
         return new Handoff(claims, storage, item, count, chest);
     }
@@ -133,12 +169,23 @@ final class Tasks {
     }
 
     Skill follow(EntityPlayerMPFake player, String name) {
-        var follow = new Follow(player, player.level().getServer().getPlayerList().getPlayerByName(name));
+        return follow(player, player.level().getServer().getPlayerList().getPlayerByName(name));
+    }
+
+    Skill follow(EntityPlayerMPFake player, net.minecraft.server.level.ServerPlayer target) {
+        var follow = new Follow(player, target);
         return new Skill() {
             private String detail = "following " + follow.name();
+            private boolean nearby;
+            @Override public String skillName() { return "follow"; }
+            @Override public boolean loitering() { return nearby; }
 
             @Override public Outcome tick(EntityPlayerMPFake walker) {
-                return switch (follow.tick(walker)) {
+                if (walker.level().getServer().getPlayerList().getPlayer(target.getUUID()) != target)
+                    return fail("player left");
+                var step = follow.tick(walker);
+                nearby = step == Follow.Result.NEARBY;
+                return switch (step) {
                     case NEARBY, WALKING -> Outcome.RUNNING;
                     case LOST -> fail("lost target");
                     case TIMEOUT -> fail("timeout");
@@ -167,8 +214,32 @@ final class Tasks {
 
     int activeCount() { return jobs.size(); }
 
+    boolean surveyingTimber(Agent agent, UUID independent) {
+        if (!current(agent, independent) || interrupted.containsKey(agent)) return false;
+        var task = jobs.get(agent).skill();
+        return task instanceof SurveyTrip || task instanceof Gather gather && gather.canRegroup()
+                || task instanceof JobSteps steps && steps.surveyingTimber();
+    }
+
+    boolean assigned(Agent agent, Skill skill) {
+        var job = jobs.get(agent);
+        return job != null && job.skill() == skill && !interrupted.containsKey(agent);
+    }
+
     boolean busy(Agent agent) {
         return jobs.containsKey(agent);
+    }
+
+    /** A running job that is only waiting in place, such as following someone who stopped. */
+    boolean loitering(Agent agent) {
+        var job = jobs.get(agent);
+        return job != null && !interrupted.containsKey(agent) && job.skill().loitering();
+    }
+
+    /** The running job, for checks such as whether it belongs to the night. Never tick it from outside. */
+    Skill job(Agent agent) {
+        var job = jobs.get(agent);
+        return job == null ? null : job.skill();
     }
 
     String skill(Agent agent) {
@@ -178,21 +249,56 @@ final class Tasks {
 
     String state(Agent agent) {
         var job = jobs.get(agent);
-        return job == null ? "idle" : job.skill().detail();
+        if (job == null) return "idle";
+        var checkpoint = interrupted.get(agent);
+        return checkpoint == null ? job.skill().detail() : "returning to " + job.skill().detail();
     }
 
     String report(Agent agent) {
         return busy(agent) ? state(agent) : last.getOrDefault(agent, "idle");
     }
 
+    boolean expectedArrival(Agent agent, EntityPlayerMPFake player) {
+        var job = jobs.get(agent);
+        return job != null && job.dimension() != player.level().dimension()
+                && (job.skill() instanceof PortalTrip portal && portal.arrived(player)
+                || job.skill() instanceof EndExit exit && exit.arrived(player));
+    }
+
     void tick(Agent agent, EntityPlayerMPFake player) {
         var job = jobs.get(agent);
         if (job == null) return;
+        if (expectedArrival(agent, player)) {
+            job = new Job(job.id(), player.level().dimension(), job.skill(), job.callback());
+            jobs.put(agent, job);
+        }
         if (job.dimension() != player.level().dimension() || Protection.blocked(player.level(), player.blockPosition())) {
             finish(agent, player, "failed", "dimension changed or inside protected area");
             return;
         }
         try {
+            var point = interrupted.get(agent);
+            if (point != null) {
+                if (++point.ticks > 800) {
+                    finish(agent, player, "failed", "couldn't safely return to " + job.skill().detail());
+                    return;
+                }
+                if (!player.onGround() && point.back == null) return;
+                if (point.work != null && (point.back != null || player.position().distanceToSqr(
+                        net.minecraft.world.phys.Vec3.atBottomCenterOf(point.work)) > 0.64)) {
+                    if (point.back == null) point.back = new Walk(point.work, 0.24);
+                    var outcome = point.back.tick(player);
+                    if (outcome == Skill.Outcome.RUNNING) return;
+                    point.back.stop(player);
+                    if (outcome == Skill.Outcome.FAILED) {
+                        finish(agent, player, "failed", "unsafe return route to " + job.skill().detail());
+                        return;
+                    }
+                }
+                interrupted.remove(agent);
+                live.event(agent, "Resuming " + job.skill().detail(), "started");
+                Olympus.LOG.info("event=task_resume agent={} id={} task={}", agent.alias(), job.id(), job.skill().skillName());
+            }
             var result = job.skill().tick(player);
             if (result != Skill.Outcome.RUNNING) {
                 finish(agent, player, result == Skill.Outcome.SUCCESS ? "succeeded" : "failed", job.skill().detail());
@@ -205,7 +311,17 @@ final class Tasks {
 
     UUID yieldForRetreat(Agent agent, EntityPlayerMPFake player) {
         var job = jobs.get(agent);
-        if (job == null || job.dimension() != player.level().dimension() || !job.skill().yieldForRetreat(player)) return null;
+        if (job == null || job.dimension() != player.level().dimension()) return null;
+        var paused = interrupted.get(agent);
+        if (paused != null) {
+            if (paused.back != null) paused.back.stop(player);
+            paused.back = null;
+            return job.id();
+        }
+        if (!job.skill().yieldForRetreat(player)) return null;
+        boolean mobile = job.skill() instanceof Walk || job.skill() instanceof Gather
+                || job.skill().skillName().equals("regroup") || job.skill().canResumeAway();
+        interrupted.put(agent, new Checkpoint(mobile || !player.onGround() ? null : player.blockPosition().immutable()));
         Survival.inputs(player).stopAll();
         live.event(agent, "Taking cover before resuming work", "paused");
         Olympus.LOG.info("event=task_yield agent={} id={} cause=retreat", agent.alias(), job.id());
@@ -217,6 +333,11 @@ final class Tasks {
         return id != null && job != null && id.equals(job.id());
     }
 
+    void interruptedByDanger(Agent agent, EntityPlayerMPFake player) {
+        finish(agent, player, "cancelled", "safety interruption during " + state(agent));
+        Survival.inputs(player).stopAll();
+    }
+
     void cancel(Agent agent, EntityPlayerMPFake player) {
         finish(agent, player, "cancelled", state(agent));
         Survival.inputs(player).stopAll();
@@ -224,6 +345,8 @@ final class Tasks {
 
     private void finish(Agent agent, EntityPlayerMPFake player, String status, String detail) {
         var job = jobs.remove(agent);
+        var point = interrupted.remove(agent);
+        if (point != null && point.back != null) point.back.stop(player);
         if (job == null) return;
         try {
             job.skill().stop(player);

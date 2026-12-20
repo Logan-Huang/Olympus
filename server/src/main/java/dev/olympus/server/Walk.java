@@ -8,38 +8,195 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /** A walk to a previously witnessed destination. Wait for momentum to settle before handing off. */
 final class Walk implements Skill {
     private final Vec3 goal;
     private final double radius;
-    private final Navigator navigator = new Navigator();
+    private final Navigator navigator;
+    private final boolean travel;
     private String detail;
     private int ticks;
     private int still;
+    private Vec3 checkpoint;
+    private int lastAdvance;
+    private int stalls;
     private int timeout = 500;
+    private int replans;
     private Journey journey;
     private boolean obstructed;
+    private int floorLimit = Integer.MIN_VALUE;
+    private CanopyStep clearing;
+    private boolean openedCrown;
+    private boolean recovery;
+    private boolean homeward;
 
-    Walk(BlockPos destination, double radius) {
+    /** Our own witnessed settlement can be farther away than a local order.
+     * Keep each search local and the time budget bounded even for a long return. */
+    Walk homeward() {
+        homeward = true;
+        return this;
+    }
+    private boolean mineApproach;
+    private final boolean mineStairs;
+    private int giveWay, queueChecks;
+    private ShelfDescent shelf;
+    private boolean usedShelf;
+    // A long trip may be flown on the player's own elytra, and a lake swum when the way around is long.
+    private Glide flight;
+    private boolean flightTried;
+    private Swim swim;
+    private int swims, swimCheck = -100;
+
+    /** Keep a failed hillside approach in memory across the short sideways walk.
+     * Reset the exclusions with the work order, never mark permanent obstacles. */
+    void skirtBank(BlockPos from, Set<Cell> blocked) {
+        if (blocked.isEmpty() || from.distSqr(BlockPos.containing(goal)) < 16) return;
+        floorLimit = Math.max(floorLimit, Math.min(from.getY(), (int)goal.y) - 1);
+        navigator.minimumY(floorLimit);
+        journey = new Journey();
+        journey.banks = Set.copyOf(blocked);
+        timeout += 320;
+    }
+
+    /** Do not let a surface route undo a witnessed underground ascent.
+     * A single step down can still connect the next pair of landings. */
+    Walk mineApproach(int highest) {
+        floorLimit = highest - 1;
+        navigator.minimumY(floorLimit);
+        mineApproach = true;
+        return this;
+    }
+
+    static Walk climbToSafety(BlockPos destination) {
+        return climbToSafety(destination, 0.28);
+    }
+
+    static Walk climbToSafety(BlockPos destination, double radius) {
+        var walk = new Walk(destination, radius, true);
+        walk.recovery = true;
+        return walk;
+    }
+
+    static Walk toSafety(EntityPlayerMPFake player, BlockPos destination, double radius) {
+        Walk walk = new Walk(destination, radius).surfaceTrip(player.blockPosition());
+        walk.recovery = true;
+        return walk;
+    }
+
+    /** Only a lumberjack following another worker's harvest may open a natural leaf step. */
+    Walk timberTrip(BlockPos from, Claims claims) {
+        clearing = new CanopyStep(claims);
+        return surfaceTrip(from);
+    }
+
+    /** A shared timber report is not a reason to follow a staircase down into a mine. */
+    Walk surfaceTrip(BlockPos from) {
+        floorLimit = Math.min(from.getY(), (int) goal.y) - 3;
+        navigator.minimumY(floorLimit);
+        navigator.surfaceTrip();
+        return this;
+    }
+
+    Walk roofTrip(BlockPos from) {
+        navigator.roofTrip();
+        return surfaceTrip(from);
+    }
+
+    Walk(BlockPos destination, double radius) { this(destination, radius, false); }
+
+    Walk(BlockPos destination, double radius, boolean mineStairs) {
+        this.navigator = new Navigator(mineStairs);
+        if (!mineStairs) navigator.detour();
+        this.mineStairs = mineStairs;
+        this.travel = !mineStairs && radius >= 0.5;
         this.goal = Vec3.atBottomCenterOf(destination);
         this.radius = radius;
         detail = "walking to " + destination.toShortString();
     }
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
+        if (flight != null) {
+            var outcome = flight.tick(player);
+            if (outcome == Outcome.RUNNING) return outcome;
+            flight.stop(player);
+            Olympus.LOG.info("event=walk_flight agent={} result={} detail={}", player.getScoreboardName(), outcome, flight.detail());
+            flight = null;
+            // Walk the rest from wherever the wings came down. A flight that never left the ground falls back to walking.
+            if (!Glide.grounded(player) && !player.isInLiquid()) return fail("flight ended in the air");
+        }
+        if (swim != null) {
+            var outcome = swim.tick(player);
+            if (outcome == Outcome.RUNNING) return outcome;
+            swim.stop(player);
+            Olympus.LOG.info("event=walk_swim agent={} result={} detail={}", player.getScoreboardName(), outcome, swim.detail());
+            swim = null;
+            if (player.isInWater()) return fail("swim stopped in the water");
+            checkpoint = null;
+            journey = new Journey();
+            return Outcome.RUNNING;
+        }
+        if (shelf != null) {
+            var outcome = shelf.tick(player);
+            if (outcome == Outcome.RUNNING) return outcome;
+            shelf.stop(player);
+            shelf = null;
+            if (outcome == Outcome.FAILED) return obstruction("ledge landing changed");
+            surfaceTrip(player.blockPosition());
+            journey = new Journey();
+            return Outcome.RUNNING;
+        }
+        if (player.onGround() && player.getY() < floorLimit)
+            return obstruction(mineApproach ? "below the mine landing" : "below the timber route");
         if (ticks == 0) {
             double distance = goal.distanceTo(player.position());
-            if (distance > 256) return fail("destination over 256 blocks away");
+            if (!flightTried && travel && !recovery && !mineApproach && clearing == null && floorLimit == Integer.MIN_VALUE
+                    && (distance <= 256 || homeward)) {
+                flightTried = true;
+                if (Glide.worthwhile(player, goal)) {
+                    flight = new Glide(BlockPos.containing(goal));
+                    detail = flight.detail();
+                    return Outcome.RUNNING;
+                }
+            }
+            if (distance > 256 && !homeward) return fail("destination over 256 blocks away");
             if (distance > 32) {
-                journey = new Journey();
-                timeout += (int) Math.ceil(distance * 20);
+                if (journey == null) journey = new Journey();
+                timeout += (int) Math.ceil(Math.min(distance, 256) * 20);
             }
         }
         if (++ticks > timeout) return obstruction("walk timed out");
+        // A sequence of short valid legs can still oscillate on the same landing.
+        // Retire the approach if replanning can't move us out of that patch.
+        if (checkpoint == null || checkpoint.distanceToSqr(player.position()) >= 6.25
+                || clearing != null && clearing.active() || player.position().distanceToSqr(goal) <= radius * radius) {
+            checkpoint = player.position();
+            lastAdvance = ticks;
+            stalls = 0;
+        } else if (ticks - lastAdvance > 140 && player.onGround()) {
+            lastAdvance = ticks;
+            navigator.stop(player);
+            if (++stalls > 1) return obstruction("no progress after a second approach");
+            if (journey == null) journey = new Journey();
+            else {
+                if (journey.target != null) journey.failed.add(journey.target.cell());
+                journey.target = null;
+                journey.search = null;
+                journey.path.clear();
+            }
+            return Outcome.RUNNING;
+        }
+        if (giveWay > 0) {
+            if (!player.isAlive() || player.isOnFire() || player.isInLiquid()) return fail("lost stair footing");
+            giveWay--;
+            return Outcome.RUNNING;
+        }
+        if (mineApproach && journey == null) journey = new Journey();
         if (journey != null && !journey.near(player)) {
             still = 0;
             return journey.tick(player);
@@ -48,16 +205,32 @@ final class Walk implements Skill {
             navigator.stop(player);
             journey = null;
         }
-        var result = navigator.tick(player, goal, radius);
+        var result = recovery ? navigator.recover(player, goal, radius) : navigator.tick(player, goal, radius);
         if (result == Navigator.Result.ARRIVED) {
             if (player.getDeltaMovement().horizontalDistance() < 0.025 && ++still >= 3) return Outcome.SUCCESS;
             return Outcome.RUNNING;
         }
         still = 0;
         if (result == Navigator.Result.WALKING) return Outcome.RUNNING;
-        if (journey == null && player.position().distanceToSqr(goal) > 25 && player.isAlive()
-                && !player.isInLiquid() && !player.isOnFire() && player.getHealth() > 6) {
+        // A teammate through the turn can briefly block both the original
+        // tread and the bypass. Preserve the saved route and recheck the
+        // moving obstruction before treating it as missing terrain.
+        if (mineStairs && result != Navigator.Result.UNSAFE && queueChecks < 6
+                && player.onGround() && player.position().distanceToSqr(goal) <= 9
+                && !player.level().getEntities(player, new net.minecraft.world.phys.AABB(
+                        player.position(), goal).inflate(0.45, 0.7, 0.45), other ->
+                        other instanceof EntityPlayerMPFake && other.isAlive() && !other.isInvisibleTo(player)
+                                && other.getY() >= player.getY() && player.hasLineOfSight(other)).isEmpty()) {
+            queueChecks++;
+            giveWay = 7 + Math.floorMod(player.getId(), 5);
             navigator.stop(player);
+            return Outcome.RUNNING;
+        }
+        if (journey == null && (player.position().distanceToSqr(goal) > 25
+                || floorLimit != Integer.MIN_VALUE && player.getY() > goal.y + 1.25) && player.isAlive()
+                && !player.isInLiquid() && !player.isOnFire() && (recovery || player.getHealth() > 6)) {
+            navigator.stop(player);
+            if (++replans > 2) return obstruction("no stable approach");
             journey = new Journey();
             timeout += 500;
             return Outcome.RUNNING;
@@ -65,7 +238,24 @@ final class Walk implements Skill {
         return result == Navigator.Result.UNSAFE ? fail(detail + " " + result) : obstruction(detail + " " + result);
     }
 
+    /** Swim when visible water blocks the straight way and its far bank is nearer than the way around. */
+    private boolean crossWater(EntityPlayerMPFake player, boolean blocked) {
+        if (mineStairs || mineApproach || swims >= 3 || ticks - swimCheck < (blocked ? 20 : 60)
+                || player.getHealth() <= 6 || player.getAirSupply() < SwimPlan.MAX_AIR) return false;
+        swimCheck = ticks;
+        var crossing = WaterCrossing.find(player, goal, blocked);
+        if (crossing == null || crossing.exit().getY() <= floorLimit) return false;
+        swims++;
+        navigator.stop(player);
+        swim = Swim.cross(crossing);
+        Olympus.LOG.info("event=route_swim agent={} from={} exit={} length={} detour={} blocked={}", player.getScoreboardName(),
+                player.blockPosition().toShortString(), crossing.exit().toShortString(), (int) crossing.length(),
+                (int) crossing.detour(), blocked);
+        return true;
+    }
+
     boolean obstructed() { return obstructed; }
+    boolean openedCrown() { return openedCrown; }
 
     private Outcome obstruction(String reason) {
         obstructed = true;
@@ -77,17 +267,40 @@ final class Walk implements Skill {
         return Outcome.FAILED;
     }
 
+    /** Ground under a walkable tread is never slipperier than this. Steeper glides are hazards. */
+    private static final double GLIDE = 1 / (1 - 0.65 * 0.91);
+
+    /** The body will come to rest in this cell once the keys are released. */
+    static boolean restsIn(EntityPlayerMPFake player, Cell cell) {
+        var motion = player.getDeltaMovement();
+        if (motion.horizontalDistance() <= 0.025) return true;
+        return Sweep.rests(player.getX(), player.getZ(), motion.x * GLIDE, motion.z * GLIDE, cell.x(), cell.z(), 0.1);
+    }
+
+    /** Another visible body close enough to push or block the next stride. */
+    static boolean crowded(EntityPlayerMPFake player) {
+        return !player.level().getEntities(player, player.getBoundingBox().inflate(2.5, 1, 2.5),
+                e -> e.isPushable() && e.isAlive() && !e.isInvisibleTo(player) && player.hasLineOfSight(e)).isEmpty();
+    }
+
     private final class Journey {
         private final Deque<Cell> recent = new ArrayDeque<>();
         private final Set<Cell> failed = new HashSet<>();
+        private final Set<Cell> deadEnds = new HashSet<>();
+        private Set<Cell> banks = Set.of();
         private Deque<Step> path = new ArrayDeque<>();
         private Waypoints search;
         private Step start;
         private Step target;
+        private boolean chained;
         private int legTicks;
         private int retries;
         private int stale;
+        private int rechecks;
         private double bestDistance = Double.POSITIVE_INFINITY;
+        // Cells walked since the last real gain, and the patches that already led nowhere.
+        private final Set<Cell> since = new HashSet<>();
+        private final List<Set<Cell>> pockets = new ArrayList<>();
 
         private boolean near(EntityPlayerMPFake player) {
             return Math.abs(goal.y - player.getY()) <= NavigationRoute.verticalTolerance(radius)
@@ -97,22 +310,64 @@ final class Walk implements Skill {
 
         private Outcome tick(EntityPlayerMPFake player) {
             if (!player.isAlive() || player.isPassenger() || player.isSleeping() || player.isOnFire()
-                    || player.isInLiquid() || player.getHealth() <= 6 || player.getFoodData().getFoodLevel() <= 0) {
+                    || player.isInLiquid() || !recovery && (player.getHealth() <= 6 || player.getFoodData().getFoodLevel() <= 0)) {
                 return fail("unsafe to continue walking");
+            }
+            if (clearing != null && clearing.active()) {
+                var result = clearing.tick(player);
+                if (result != Outcome.RUNNING) {
+                    clearing.stop(player);
+                    if (result == Outcome.SUCCESS) {
+                        openedCrown = true;
+                        if (clearing.finishOpening(player, true)) return Outcome.RUNNING;
+                        var next = clearing.landing(player, new NavigationTerrain(player, true).surfaceTrip());
+                        if (next != null && next.y() >= floorLimit) {
+                            failed.remove(next.cell());
+                            path.add(next);
+                        }
+                    }
+                    Olympus.LOG.info("event=timber_descent agent={} at={} opening={}", player.getScoreboardName(),
+                            player.blockPosition().toShortString(), result);
+                }
+                return Outcome.RUNNING;
             }
             var here = new Cell(player.getBlockX(), player.getBlockZ());
             if (!here.equals(recent.peekLast())) {
                 recent.addLast(here);
                 if (recent.size() > 64) recent.removeFirst();
+                if (since.size() < 256) since.add(here);
+                var loop = Waypoints.repeatedEdge(recent);
+                if (loop != null && player.onGround()) {
+                    navigator.stop(player);
+                    failed.add(loop);
+                    target = null;
+                    search = null;
+                    path.clear();
+                }
             }
             if (target == null) {
-                navigator.stop(player);
-                if (!player.onGround() || player.getDeltaMovement().horizontalDistance() > 0.025) {
-                    search = null;
-                    return Outcome.RUNNING;
+                if (!recovery && travel && search == null && failed.isEmpty() && banks.isEmpty() && stale < 2) {
+                    var delta = goal.subtract(player.position());
+                    var lookahead = player.position().add(delta.horizontal().normalize().scale(1.6));
+                    var ahead = new Cell((int) Math.floor(lookahead.x), (int) Math.floor(lookahead.z));
+                    if (!recent.contains(ahead) && Waypoints.forward(path, new Step(here, player.getY()), delta.x, delta.z)
+                            && navigator.openLane(player, delta, radius)) {
+                        path.clear();
+                        return Outcome.RUNNING;
+                    }
                 }
-                var terrain = new NavigationTerrain(player, goal.y < player.getY() - 1);
-                if (Navigator.recoverEdge(player, terrain, here)) {
+                // Remaining verified steps are walked without a stop. A new look needs a settled
+                // body, and so does a step taken while another body is close enough to push.
+                boolean flowing = player.onGround() && !path.isEmpty() && !crowded(player);
+                if (!flowing) {
+                    navigator.stop(player);
+                    if (!player.onGround() || !restsIn(player, here)) {
+                        search = null;
+                        return Outcome.RUNNING;
+                    }
+                }
+                var terrain = view(player);
+                if (!flowing && Navigator.recoverEdge(player, terrain, here)) {
                     path.clear();
                     search = null;
                     return Outcome.RUNNING;
@@ -122,38 +377,167 @@ final class Walk implements Skill {
                         var floor = terrain.at(here);
                         if (!floor.usable()) return fail("no visible safe footing");
                         start = new Step(here, floor.y());
-                        search = new Waypoints(here, floor, goal.x, goal.y, goal.z, radius, recent);
+                        boolean canopy = floorLimit != Integer.MIN_VALUE && goal.y + 1.25 < floor.y()
+                                && (clearing != null || here.distance(goal.x, goal.z) < 12) && terrain.leaves(here);
+                        var boxes = pockets.stream().map(Waypoints.Pocket::of).toList();
+                        var leave = boxes.reversed().stream().filter(box -> box.contains(here)).findFirst().orElse(null);
+                        search = new Waypoints(here, floor, goal.x, goal.y, goal.z, radius, recent, canopy, boxes, leave);
                     }
-                    var tuning = Olympus.performance();
-                    int budget = tuning == null ? Waypoints.PER_TICK : tuning.active().expansions();
-                    long begin = System.nanoTime();
-                    boolean ready = search.advance(cell -> failed.contains(cell) ? Surface.UNKNOWN : terrain.at(cell), budget);
-                    if (tuning != null) tuning.recordRoute(System.nanoTime() - begin);
-                    if (!ready) return Outcome.RUNNING;
+                    if (!plan(search, terrain)) return Outcome.RUNNING;
                     path = search.path();
                     search = null;
-                    if (path.isEmpty()) return obstruction("no visible route");
                     double distance = goal.distanceTo(player.position());
                     if (distance < bestDistance - 0.5) {
                         bestDistance = distance;
                         stale = 0;
+                        since.clear();
+                        since.add(here);
                     } else if (++stale > 16) return obstruction("no progress toward destination");
+                    else if (stale >= 3 && pocketable()) {
+                        // Three looks without a gain: the walked patch is a pocket. Plan wider from it,
+                        // and stop choosing ends inside it. Only cells this walker stood on mark it.
+                        // Separate stalls keep separate pockets, so two far-apart traps never span the land between.
+                        if (stale == 3) {
+                            pockets.add(new HashSet<>());
+                            if (pockets.size() > 4) pockets.removeFirst();
+                        }
+                        pockets.getLast().addAll(since);
+                        if (stale == 3) {
+                            Olympus.LOG.info("event=route_pocket agent={} at={} cells={}", player.getScoreboardName(),
+                                    player.blockPosition().toShortString(), pockets.getLast().size());
+                            path.clear();
+                            return Outcome.RUNNING;
+                        }
+                    }
+                    // A broad crown may hide every route down. After a stalled search, try an
+                    // adjacent natural leaf. Re-observe after each bounded cut.
+                    if (clearing != null && goal.y + 1.25 < player.getY() && (path.isEmpty() || stale >= 2)
+                            && path.stream().noneMatch(step -> step.y() < player.getY())
+                            && clearing.begin(player, terrain, goal.subtract(player.position()))) {
+                        path.clear();
+                        return Outcome.RUNNING;
+                    }
+                    if (path.isEmpty() && clearing != null && clearing.openSide(player, terrain)) {
+                        return Outcome.RUNNING;
+                    }
+                    if (path.isEmpty() && !mineStairs && !mineApproach && !recovery
+                            && floorLimit != Integer.MIN_VALUE) {
+                        // Let moving bodies clear the rim. Re-observe an excluded edge once
+                        // before treating it as blocked or committing to a descent.
+                        if (rechecks++ < 2) {
+                            failed.clear();
+                            giveWay = 6 + Math.floorMod(player.getId(), 5);
+                            return Outcome.RUNNING;
+                        }
+                        if (!usedShelf && banks.isEmpty() && failed.isEmpty()) {
+                            shelf = ShelfDescent.find(player, goal);
+                            if (shelf != null) {
+                                usedShelf = true;
+                                return Outcome.RUNNING;
+                            }
+                        }
+                    }
+                    if (path.isEmpty() && crossWater(player, true)) return Outcome.RUNNING;
+                    // Stalled looks mean the land route is not getting closer: a crossing then needs no saving to win.
+                    if (!path.isEmpty() && (stale >= 3 || detour(here)) && crossWater(player, stale >= 3)) {
+                        path.clear();
+                        return Outcome.RUNNING;
+                    }
+                    if (path.isEmpty() && !mineStairs && !mineApproach && deadEnds.size() < 3
+                            && !deadEnds.contains(here)) {
+                        var previous = Waypoints.backtrack(recent,here,terrain::at,banks,deadEnds,floorLimit);
+                        if (previous != null) {
+                            deadEnds.add(here);
+                            failed.clear();
+                            path.add(previous);
+                            Olympus.LOG.info("event=route_backtrack agent={} from={} exitsTried={}",
+                                    player.getScoreboardName(),player.blockPosition().toShortString(),deadEnds.size());
+                        }
+                    }
+                    if (path.isEmpty()) {
+                        Olympus.LOG.info("event=route_blocked agent={} from={} goal={} floor={} crown={} failed={}",
+                                player.getScoreboardName(), player.blockPosition().toShortString(),
+                                BlockPos.containing(goal).toShortString(), floorLimit, terrain.leaves(here), failed.size());
+                        return obstruction("no visible route");
+                    }
                 }
                 target = Waypoints.next(path, new Step(here, player.getY()));
                 var floor = terrain.at(target.cell());
                 if (!floor.usable() || Math.abs(floor.y() - target.y()) > 0.01) return retry(player);
+                target = stretch(player, terrain, target);
                 legTicks = 0;
             }
             var point = new Vec3(target.cell().x() + 0.5, target.y(), target.cell().z() + 0.5);
-            var result = navigator.tick(player, point, 0.28);
+            // A queued step lets the walker run through this target.
+            navigator.onward(!recovery && !path.isEmpty());
+            var result = recovery ? navigator.recover(player, point, 0.28) : navigator.leg(player, point, travel);
+            navigator.onward(false);
             if (result == Navigator.Result.ARRIVED) {
                 target = null;
                 retries = 0;
                 failed.clear();
-                return Outcome.RUNNING;
+                if (chained || path.isEmpty()) return Outcome.RUNNING;
+                // Steer for the next leg in this same tick so the keys are never released between legs.
+                chained = true;
+                try {
+                    return tick(player);
+                } finally {
+                    chained = false;
+                }
             }
             if (result == Navigator.Result.WALKING && ++legTicks <= 125) return Outcome.RUNNING;
             return retry(player);
+        }
+
+        private NavigationTerrain view(EntityPlayerMPFake player) {
+            var terrain = new NavigationTerrain(player, !recovery && goal.y < player.getY() - 1);
+            if (!mineApproach && !recovery && floorLimit != Integer.MIN_VALUE) terrain.surfaceTrip();
+            if (navigator.onRoof()) terrain.roofTrip();
+            return terrain;
+        }
+
+        /** Advance a leg search with this tick's budget. Excluded cells read as unknown. */
+        private boolean plan(Waypoints route, NavigationTerrain terrain) {
+            var tuning = Olympus.performance();
+            int budget = tuning == null ? Waypoints.PER_TICK : tuning.active().expansions();
+            long begin = System.nanoTime();
+            boolean ready = route.advance(cell -> {
+                if (failed.contains(cell) || banks.contains(cell) || deadEnds.contains(cell)) return Surface.UNKNOWN;
+                var seen = terrain.at(cell);
+                return seen.y() < floorLimit ? Surface.UNKNOWN : seen;
+            }, budget);
+            if (tuning != null) tuning.recordRoute(System.nanoTime() - begin);
+            return ready;
+        }
+
+        /** The planned leg walks at least twice as far as it gains toward the goal: a way around something. */
+        private boolean detour(Cell here) {
+            double length = 0, x = here.x() + 0.5, z = here.z() + 0.5;
+            for (var step : path) {
+                length += Math.hypot(step.cell().x() + 0.5 - x, step.cell().z() + 0.5 - z);
+                x = step.cell().x() + 0.5;
+                z = step.cell().z() + 0.5;
+            }
+            double gain = here.distance(goal.x, goal.z) - Math.hypot(goal.x - x, goal.z - z);
+            return length > 6 && gain < length * 0.5;
+        }
+
+        private boolean pocketable() {
+            return !recovery && !mineStairs && !mineApproach && clearing == null && banks.isEmpty();
+        }
+
+        /** Replace a near target with a later tread on the same level when the body can walk straight
+         * to it over observed, level ground. Fewer targets mean fewer turns and longer runs. */
+        private Step stretch(EntityPlayerMPFake player, NavigationTerrain terrain, Step first) {
+            if (recovery || mineStairs || mineApproach || Math.abs(first.y() - player.getY()) > 1.0 / 16 + 1e-5) return first;
+            var best = first;
+            while (!path.isEmpty()) {
+                var next = path.peekFirst();
+                if (Math.abs(next.y() - first.y()) > 0.01 || next.cell().distance(player.getX(), player.getZ()) > 9
+                        || !Navigator.straightRun(player, terrain, next, 0.1)) break;
+                best = path.removeFirst();
+            }
+            return best;
         }
 
         private Outcome retry(EntityPlayerMPFake player) {
@@ -165,9 +549,27 @@ final class Walk implements Skill {
         }
     }
 
+    @Override public boolean yieldForRetreat(EntityPlayerMPFake player) {
+        if (flight != null && player.isFallFlying()) return false;
+        stop(player);
+        still = 0;
+        return true;
+    }
+
     @Override public void stop(EntityPlayerMPFake player) {
+        if (flight != null) flight.stop(player);
+        flight = null;
+        if (swim != null) swim.stop(player);
+        swim = null;
+        if (shelf != null) shelf.stop(player);
+        shelf = null;
+        if (clearing != null && clearing.active()) clearing.stop(player);
         navigator.stop(player);
         journey = null;
     }
-    @Override public String detail() { return detail; }
+    @Override public String detail() {
+        if (flight != null) return flight.detail();
+        if (swim != null) return swim.detail();
+        return shelf == null ? detail : shelf.detail();
+    }
 }

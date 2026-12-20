@@ -1,3 +1,4 @@
+import { localTile } from './localTiles.ts';
 import { grain, type Model, type Vec } from './modelGeometry.ts';
 
 export type View = { yaw: number; pitch: number; zoom: number };
@@ -47,7 +48,7 @@ export function prepare(model: Model) {
       const style = finish==='log' && normal===1 ? 'end' : finish;
       const key = item+'-'+style+'-'+index%7;
       let texture = textures.get(key);
-      if (!texture) { texture = grain(item,style,index%7); textures.set(key,texture); }
+      if (!texture) { texture = localTile(item,style) ?? grain(item,style,index%7); textures.set(key,texture); }
       const corners:Corner[] = [];
       let hidden = true;
       for (const k of [0,1,3,2]) {
@@ -150,10 +151,12 @@ function triangle(a:Vertex,b:Vertex,c:Vertex,texture:Uint8Array, image:ImageData
       const m=t*a.q,n=u*b.q,r=v*c.q,q=m+n+r;
       const pixel=y*w+x;
       if (q<=depth[pixel]!) continue;
-      depth[pixel]=q;
       const tx=Math.floor((m*a.u+n*b.u+r*c.u)/q)&15;
       const ty=Math.floor((m*a.v+n*b.v+r*c.v)/q)&15;
-      const idx=(ty*16+tx)*3;
+      const local=texture.length===1024;
+      const idx=(ty*16+tx)*(local?4:3);
+      if (local && texture[idx+3]! < 32) continue;
+      depth[pixel]=q;
       for (const k of axes) {
         data[pixel*4+k]=texture[idx+k]!*(a.light[k]*m+b.light[k]*n+c.light[k]*r)/q;
       }

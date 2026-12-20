@@ -1,7 +1,9 @@
 import type { Snapshot } from '../data.ts';
+import { slopeDirection } from './mountain.ts';
 import { stairs } from './blocks.ts';
 import type { StudioPlan } from './types.ts';
 
+type Footprint=Pick<StudioPlan,'width'|'depth'|'height'>;
 type Survey = Pick<Snapshot,'terrain'|'protectedAreas'|'dimension'|'buildings'|'project'|'storage'>;
 export type Grade = {
   x:number; z:number; low:number; high:number; observed:number; width:number; depth:number;
@@ -9,12 +11,12 @@ export type Grade = {
 };
 const ground=/^(?:grass_block|dirt|coarse_dirt|rooted_dirt|podzol|moss_block|mud|mycelium|sand|red_sand|gravel|clay|stone|granite|diorite|andesite|terracotta|snow_block|sandstone|tuff)$/;
 const obstruction=/(?:lava|water|_planks|_stairs|_fence|_door|_slab|chest|barrel|furnace|crafting_table|_bricks|_bed|obsidian)$/;
-export function survey(data:Survey, cx:number, cz:number, plan:StudioPlan): Grade {
+export function survey(data:Survey, cx:number, cz:number, plan:Footprint, mountain=false): Grade {
   if(![cx,cz].every(n=>Number.isInteger(n)&&Math.abs(n)<29999900)) throw Error('Enter whole Overworld coordinates.');
   if(data.dimension!=='minecraft:overworld') throw Error('Open an Overworld survey.');
   const {width,depth}=plan;
   const x=cx-Math.floor(width/2),z=cz-Math.floor(depth/2);
-  const inside=(a:number,b:number,w=1,d=1)=>a<x+width&&a+w>x&&b<z+depth&&b+d>z-8;
+  const inside=(a:number,b:number,w=1,d=1)=>a<x+width&&a+w>x&&b<z+depth&&b+d>z-(mountain?0:8);
   if(data.protectedAreas.some(a=>a.dimension===data.dimension&&inside(a.minX,a.minZ,a.maxX-a.minX+1,a.maxZ-a.minZ+1))
     || data.buildings?.some(b=>inside(b.x,b.z,b.width,b.depth))
     || data.storage?.some(b=>b.dimension===data.dimension&&inside(b.x,b.z))
@@ -26,7 +28,7 @@ export function survey(data:Survey, cx:number, cz:number, plan:StudioPlan): Grad
   for(const cell of data.terrain) {
     if(!inside(cell.x,cell.z)||![cell.x,cell.y,cell.z].every(Number.isInteger)) continue;
     const block=cell.block.replace(/^minecraft:/,'');
-    if(obstruction.test(block)) throw Error('Move the footprint away from observed fluids and construction.');
+    if(obstruction.test(block)||mountain&&/(?:_log|_wood|_leaves|_stem|_hyphae)$/.test(block)) throw Error('Move the footprint away from observed fluids, trees and construction.');
     if(cell.z<z||!ground.test(block)||cell.y< -64 || cell.y>319) continue;
     const i=cell.x-x+(cell.z-z)*width;
     if(known[i]) throw Error('Duplicate terrain observation.');
@@ -37,7 +39,7 @@ export function survey(data:Survey, cx:number, cz:number, plan:StudioPlan): Grad
   }
   const observed=queue.length;
   if(observed<48) throw Error('Explore more of this area first. At least 48 ground observations are needed.');
-  if(high-low>6 || high+plan.height>319) throw Error('The grade exceeds six blocks or the roof would exceed the world limit.');
+  if(!mountain&&(high-low>6 || high+plan.height>319)) throw Error('The grade exceeds six blocks or the roof would exceed the world limit.');
   // Multi-source flood, deterministic tie order. Never treat a propagated elevation as a sighting.
   const seen=known.slice();
   queue.sort((a,b)=>a-b);
@@ -47,7 +49,9 @@ export function survey(data:Survey, cx:number, cz:number, plan:StudioPlan): Grad
     surface[n]=surface[i]!;
     queue.push(n);
   }
-  return {x,z,low,high,observed,width,depth,surface,known};
+  const result={x,z,low,high,observed,width,depth,surface,known};
+  if(mountain) slopeDirection(result);
+  return result;
 }
 
 /** The first occupied cell in each column starts one above its observed or estimated surface.
@@ -79,11 +83,11 @@ export function raised(plan:StudioPlan,grade:Grade):StudioPlan {
 }
 
 /** A small bounded search around the selected player. Prefer evidence over a flatter guess. */
-export function suggest(data:Survey, x:number, z:number, plan:StudioPlan) {
+export function suggest(data:Survey, x:number, z:number, plan:Footprint, mountain=false) {
   let best:Grade|undefined;
   for(let i=-32;i<=32;i+=8) for(let j=-32;j<=32;j+=8) {
     try {
-      const grade=survey(data,x+i,z+j,plan);
+      const grade=survey(data,x+i,z+j,plan,mountain);
       if(!best||grade.observed>best.observed) best=grade;
     } catch(error) {
       if(!(error instanceof Error)) throw error;

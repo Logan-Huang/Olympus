@@ -13,11 +13,17 @@ import java.util.Objects;
 /** Bounded history of finished structures. No permission to build is restored from disk. */
 final class Settlement implements AutoCloseable {
     static final int CAPACITY = 32;
-    private static final List<String> CYCLE = List.of("medieval", "rustic", "nordic", "japanese", "watchtower");
+    private static final List<String> CYCLE = List.of("medieval", "rustic", "nordic", "lodge", "fantasy", "gothic");
 
-    record Building(String name, int x, int y, int z, int width, int depth, List<String> workers, int blocks) {
+    record Building(String name, int x, int y, int z, int width, int depth, List<String> workers, int blocks,
+                    Integer doorX, Integer doorZ) {
         Building(ProjectJournal.Entry e) {
-            this(e.name(), e.x(), e.y(), e.z(), e.width(), e.depth(), e.workers(), e.verified().size());
+            this(e, e.cells().stream().filter(b -> b.role() == Blueprint.Role.DOOR && b.y() == 0).findFirst().orElse(null));
+        }
+
+        private Building(ProjectJournal.Entry e, Blueprint.Block door) {
+            this(e.name(), e.x(), e.y(), e.z(), e.width(), e.depth(), e.workers(), e.verified().size(),
+                    door == null ? null : e.x() + door.x(), door == null ? null : e.z() + door.z());
         }
     }
 
@@ -75,19 +81,34 @@ final class Settlement implements AutoCloseable {
         return count == 0 ? "Future settlement work cleared" : count + " houses queued for three civilization workers";
     }
 
+    /** Keep the small emergency shelter for a three-person crew. A town starts with a real home. */
+    static BlueprintLibrary.Selection foundingHome(int residents, int attempts) {
+        if (residents < 6) return null;
+        if (residents > 10) return new BlueprintLibrary.Selection("Hearth house",
+                Blueprint.cottage("hearth", 7, 7, "oak", -1));
+        if (attempts < 2) return new BlueprintLibrary.Selection("Medieval house",
+                Blueprint.cottage("medieval", BayHouse.WIDTH, BayHouse.DEPTH, "oak", -1));
+        return new BlueprintLibrary.Selection("Rustic house", Blueprint.cottage("rustic", 7, 7, "oak", -1));
+    }
+
     BlueprintLibrary.Selection next() {
         if (expansion < 1) throw new IllegalStateException("No pending houses");
-        String style = CYCLE.stream().filter(s -> buildings.stream().noneMatch(b ->
-                b.name().equalsIgnoreCase(s + " house"))).findFirst().orElse(CYCLE.get(buildings.size() % CYCLE.size()));
-        String wood = switch (style) {
-            case "nordic" -> "spruce";
-            case "japanese" -> "cherry";
-            default -> "oak";
-        };
-        int width = style.equals("watchtower") ? 7 : 5;
-        int depth = style.equals("nordic") ? 7 : width;
+        int houses = (int) buildings.stream().filter(b -> b.name().endsWith(" house") || b.name().equals("Forest lodge")).count();
+        String style = CYCLE.get(houses % CYCLE.size());
+        String wood = Townscape.wood(completed());
+        if (buildings.stream().anyMatch(b -> StudioHouses.STYLES.contains(b.name().split(" ")[0].toLowerCase(java.util.Locale.ROOT)))) {
+            int span = houses >= 3 && houses % 3 == 0 ? 15 : 11;
+            String edition = List.of("hearthwest", "tide", "briarwest", "briar", "tidewest", "hearth").get(houses % 6);
+            String title = Character.toUpperCase(edition.charAt(0)) + edition.substring(1) + " house";
+            return new BlueprintLibrary.Selection(title, Blueprint.cottage(edition, span, span == 15 ? 9 : 7, wood, -1), true);
+        }
+        // The first shelter can be modest. Once a home exists, commission a full gallery or lodge.
+        if (style.equals("lodge")) return new BlueprintLibrary.Selection("Forest lodge",
+                Blueprint.house(style, ForestLodge.WIDTH, ForestLodge.DEPTH, wood, -1), true);
+        int width = buildings.isEmpty() ? 5 : BayHouse.WIDTH;
+        int depth = buildings.isEmpty() ? 5 : BayHouse.DEPTH;
         String name = Character.toUpperCase(style.charAt(0)) + style.substring(1) + " house";
-        return new BlueprintLibrary.Selection(name, Blueprint.house(style, width, depth, wood, -1));
+        return new BlueprintLibrary.Selection(name, Blueprint.cottage(style, width, depth, wood, -1), true);
     }
 
     void assigned() { if (expansion > 0) expansion--; }

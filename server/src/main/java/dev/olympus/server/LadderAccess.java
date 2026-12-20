@@ -75,8 +75,12 @@ final class LadderAccess extends JobSteps {
             if (ticks == 1) {
                 for (int y = 0; y < height; y++) {
                     var rung = base.above(y);
+                    // At the foot of the ladder a ray through the wall center crosses the
+                    // middle rung first. Aim just inside the actual front face of each rung.
+                    var face=Vec3.atCenterOf(rung).add(backing.getUnitVec3().scale(0.32));
                     if (!Protection.permits(player, rung)
-                            || !Sight.hits(Sight.ray(player, Vec3.atCenterOf(rung.relative(backing))), rung)) return Outcome.FAILED;
+                            || !Sight.hits(Sight.ray(player, face), rung)
+                            && !Sight.hits(Sight.ray(player, Vec3.atCenterOf(rung.relative(backing))), rung)) return Outcome.FAILED;
                     var state = player.level().getBlockState(rung);
                     if (!state.is(Blocks.LADDER) || state.getValue(BlockStateProperties.HORIZONTAL_FACING)
                             != backing.getOpposite() || !state.getFluidState().isEmpty()) return Outcome.FAILED;

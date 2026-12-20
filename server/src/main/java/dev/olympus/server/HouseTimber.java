@@ -7,7 +7,12 @@ import java.util.function.Predicate;
 
 /** A builder's own budget. Keep whole log posts aside when calculating plank conversions. */
 record HouseTimber(int logs, int batches, int sticks, int fences, int stairs, int slabs, int ladders,
-                   boolean table, boolean door) {
+                   boolean table, boolean door, StudioTimber exact) {
+    HouseTimber(int logs, int batches, int sticks, int fences, int stairs, int slabs, int ladders,
+                boolean table, boolean door) {
+        this(logs, batches, sticks, fences, stairs, slabs, ladders, table, door, null);
+    }
+
     static HouseTimber reserve(Map<String, Integer> cost, List<CraftPlan.Stack> stock, boolean leader) {
         int posts = count(cost, HouseEnvelope::log);
         int panels = count(cost, id -> id.endsWith("_planks"));
@@ -34,9 +39,20 @@ record HouseTimber(int logs, int batches, int sticks, int fences, int stairs, in
                 table, door);
     }
 
-    private static int recipes(Map<String, Integer> cost, List<CraftPlan.Stack> stock, String suffix, int output) {
+    static int recipes(Map<String, Integer> cost, List<CraftPlan.Stack> stock, String suffix, int output) {
         Predicate<String> family = id -> HouseEnvelope.family(id, suffix);
         return Math.ceilDiv(Math.max(0, count(cost, family) - count(stock, family)), output);
+    }
+
+    /** Boards from a shared store can replace a milling batch, never a whole post. */
+    int boardShortage(Map<String, Integer> cost, List<CraftPlan.Stack> stock) {
+        if (logs <= 0 || batches <= 0) return 0;
+        int required = count(cost, id -> id.endsWith("_planks")) + 4 * fences + 2 * sticks
+                + 6 * stairs + 3 * slabs + (door ? 6 : 0) + (table ? 4 : 0);
+        int missing = required - count(stock, id -> HouseEnvelope.family(id, "_planks"));
+        int free = Math.max(0, count(stock, HouseEnvelope::log) - count(cost, HouseEnvelope::log));
+        int normal = Math.min(free, count(stock, id -> HouseEnvelope.log(id) && !id.equals("bamboo_block")));
+        return Math.max(0, missing - 4 * normal - 2 * (free - normal));
     }
 
     private static int count(Map<String, Integer> cost, Predicate<String> filter) {
@@ -51,6 +67,12 @@ record HouseTimber(int logs, int batches, int sticks, int fences, int stairs, in
     static String choose(Blueprint.Block block, List<CraftPlan.Stack> stock) {
         if (block.role() == Blueprint.Role.LIGHT) return count(stock, "torch"::equals) > 0 ? "torch" : null;
         if (block.role() == Blueprint.Role.LADDER) return count(stock, "ladder"::equals) > 0 ? "ladder" : null;
+        if (block.role() == Blueprint.Role.WINDOW) {
+            if (count(stock, "glass_pane"::equals) > 0) return "glass_pane";
+            if (count(stock, "glass"::equals) > 0) return "glass";
+        }
+        if (StudioMasonry.material(block.item()))
+            return count(stock, block.item()::equals) > 0 ? block.item() : null;
         String suffix = block.item().substring(block.item().lastIndexOf('_'));
         Predicate<String> compatible = block.role() == Blueprint.Role.POST
                 ? HouseEnvelope::log : id -> HouseEnvelope.family(id, suffix);

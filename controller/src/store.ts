@@ -191,6 +191,7 @@ export class Store {
       // Private replies and previews belong to their requester, not general agent memories.
       const summary = action.type === 'speak' ? (status === 'succeeded' ? 'Message delivered' : 'Message ' + status)
         : action.type === 'design' ? 'Architecture preview ' + status
+        : action.type === 'technical' ? 'Technical preview ' + status
         : `${JSON.stringify(action)} ${status}. ${detail}`;
       this.writeMemory({
         worldId, agentId, source: 'server:' + requestId, category: 'episodic',
@@ -244,7 +245,7 @@ export class Store {
     // Neutral trust before shared experience. Each completed joint project adds one observation.
     const teammates = this.db.prepare(`
       SELECT teammate, attempts, successes, (successes+1.0)/(attempts+2) AS trust FROM teammates
-      WHERE worldId=? AND agentId=? ORDER BY trust DESC, attempts DESC LIMIT 10
+      WHERE worldId=? AND agentId=? ORDER BY trust DESC, attempts DESC LIMIT 15
     `).all(...keys);
     const recent = this.db.prepare(`
       SELECT status FROM experiences WHERE worldId=? AND agentId=? AND status!='cancelled'

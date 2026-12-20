@@ -1,0 +1,98 @@
+import { useEffect, useRef, useState } from 'react';
+import { FileBox, FileCheck2, FileUp, FolderOpen, TriangleAlert } from 'lucide-react';
+import { activeProject, BlueprintFile } from './data';
+import { blueprintExtensions } from './blueprintImport';
+import type { Monitor } from './monitor';
+import type { Ask } from './Controls';
+import './blueprintLibrary.css';
+
+export function BlueprintLibrary({ monitor: m, ask, incoming, received }: { monitor: Monitor; ask: Ask;
+  /** A file the Design studio just saved. It is reviewed exactly like a file chosen here. */
+  incoming?: string; received?: () => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const review = useRef<{ name: string; session: number | null } | null>(null);
+  const [saved, remember] = useState('');
+  const [error, reject] = useState('');
+  const [copying, copy] = useState(false);
+  const files = m.host?.blueprintFiles.filter(name => BlueprintFile.safeParse(name).success) ?? [];
+  const busy = activeProject(m.data?.project);
+  const pending = m.previewResult?.kind === 'pending';
+  const ready = m.canSend && !busy && !pending;
+  const last = m.previewResult && m.previewCheck?.file;
+  const candidate = [last, saved, m.data?.project?.name].find(name => name && files.includes(name)) ?? files[0];
+
+  useEffect(() => {
+    if (!incoming) return;
+    received?.();
+    reject('');
+    review.current = m.host && m.managed ? { name: incoming, session: m.host.startedAt } : null;
+    remember(incoming);
+  }, [incoming, received, m.host, m.managed]);
+
+  // The native list may arrive one poll after the save. Never reopen a dialog in another launch.
+  useEffect(() => {
+    const queued = review.current;
+    if (!queued || saved !== queued.name) return;
+    if (queued.session !== m.host?.startedAt || !m.managed || busy) {
+      review.current = null;
+    } else if (ready && m.host.blueprintFiles.includes(queued.name)) {
+      review.current = null;
+      ask({ type: 'preview', file: queued.name });
+    }
+  }, [ask, busy, ready, saved, m.host, m.managed]);
+
+  async function choose(file: File) {
+    reject('');
+    copy(true);
+    review.current = null;
+    try {
+      const name = await m.copyBlueprint(file);
+      if (ready && m.host) review.current = { name, session: m.host.startedAt };
+      remember(name);
+    } catch (reason) {
+      reject(reason instanceof Error ? reason.message : 'Could not import this blueprint.');
+    } finally {
+      copy(false);
+    }
+  }
+
+  if (!m.native || m.file || !m.host) return null;
+  const result = m.previewResult;
+  const problem = result && ['timeout', 'rejected', 'unsupported'].includes(result.kind);
+  const note = !m.managed ? 'Start the server from this dashboard to preview and build.'
+    : busy ? 'Finish the active project to preview another file.'
+    : 'The server checks each plan before you can assign a crew.';
+  return <section className="panel padded blueprint-library" aria-label="Blueprint library">
+    <div className="row spread wrap">
+      <div className="row">
+        <span className="library-icon"><FileBox size={22}/></span>
+        <div><h2>Blueprint library <small>{files.length} {files.length === 1 ? 'file' : 'files'}</small></h2>
+          <p>SCHEM, Litematic or NBT up to 8 MiB · Olympus JSON up to 48 KiB</p></div>
+      </div>
+      <div className="row wrap">
+        <input type="file" hidden ref={input} accept={blueprintExtensions} onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (file) void choose(file);
+        }}/>
+        <button disabled={!m.canImport || pending || copying} onClick={() => input.current?.click()}>
+          <FileUp size={15}/>{copying ? 'Importing…' : ready ? 'Import and review' : 'Import file'}</button>
+        {!!files.length && <button disabled={!ready || !candidate}
+          onClick={() => { reject(''); if (candidate) ask({ type: 'preview', file: candidate }); }}>
+          <FolderOpen size={15}/>Preview file</button>}
+      </div>
+    </div>
+    <div className="library-feedback" role={error || problem ? 'alert' : 'status'}
+      data-tone={error || problem ? 'warning' : result?.kind === 'ready' ? 'good' : 'normal'}>
+      {error || problem ? <TriangleAlert size={15}/> : (saved || result) && <FileCheck2 size={15}/>}
+      <div>{error || <>{(last || saved) && <code>{last || saved}</code>}
+        {result?.text ?? (saved ? 'Saved locally. ' + note : note)}</>}</div>
+    </div>
+    <details><summary>Compatible survival builds</summary>
+      <p>Choose a flat starter shelter or a small house with a centered door and a gabled roof.
+        House fronts can be 5 or 7 blocks wide and 5–7 blocks deep. Large Studio exports exceed these limits.</p>
+      <p>Olympus stores a private copy in the instance library. Duplicate names get a number.
+        Importing does not place blocks. Construction uses the exact materials in the approved plan.</p>
+    </details>
+  </section>;
+}

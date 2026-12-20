@@ -10,6 +10,8 @@ import java.util.TreeMap;
 /** A bounded, local shelter. The north-west corner is (0,0,0), with ground immediately below y=0. */
 final class Blueprint {
     static final int MAX_SIDE = 16;
+    static final int MAX_ESTATE_BLOCKS = 768;
+    static final int MAX_ESTATE_TOP = 11;
     static final int MAX_BLOCKS = MAX_SIDE * MAX_SIDE + 8 * (MAX_SIDE - 1);
 
     enum Role { WALL, ROOF, DOOR, LIGHT, FOUNDATION, POST, WINDOW, TRIM, LADDER, RAILING }
@@ -27,22 +29,62 @@ final class Blueprint {
     private final Map<Block, List<Block>> supports;
     private final boolean house;
     private final boolean auto;
+    private final boolean imported;
 
-    /** Generated profiles have their own bounded schema. Imported JSON/NBT cannot opt into it. */
+    /** Generated plans can adapt their palette. Imported timber frames require exact stock. */
     static Blueprint house(String style, int width, int depth, String wood, int turns) {
         if (!HouseStyle.accepts(style, width, depth, wood, turns)) {
             throw new IllegalArgumentException("Invalid house profile, dimensions or palette");
         }
-        var plan = new Blueprint(width, depth, HouseStyle.generate(style, width, depth, wood), true, turns == -1);
+        var blocks = HouseStyle.generate(style, width, depth, wood);
+        if (depth == 7 && (width == 7 || width == 11) && !style.equals("watchtower") && !StudioHouses.STYLES.contains(style))
+            blocks = HighHall.raise(width, depth, blocks);
+        if (width == BayHouse.WIDTH && BayHouse.spires(style)) blocks = HighHall.crown(blocks);
+        var plan = new Blueprint(width, depth, blocks, true, turns == -1);
+        return turns > 0 ? plan.rotate(turns) : plan;
+    }
+
+    static Blueprint cottage(String style, int width, int depth, String wood, int turns) {
+        if (!Cottage.supported(style, width, depth)) return house(style, width, depth, wood, turns);
+        if (!HouseStyle.accepts(style, width, depth, wood, turns))
+            throw new IllegalArgumentException("Invalid cottage dimensions or palette");
+        var plan = new Blueprint(width, depth, Cottage.generate(style, width, wood), true, turns == -1);
         return turns > 0 ? plan.rotate(turns) : plan;
     }
 
     boolean house() { return house; }
+
+    boolean raised() { return raised; }
+    private final boolean raised;
+    private final int surveyTop;
+    int surveyTop() { return surveyTop; }
+    Blueprint raiseHome() {
+        if (raised) return this;
+        if (!house || imported || tower() || !(width == 7 && depth == 7 || BayHouse.dimensions(width, depth)))
+            throw new IllegalArgumentException("Expected a generated home");
+        var layout = new BuildLayout(this, false);
+        var local = layout.local();
+        return new Blueprint(width, depth, HighHall.raise(local.width, local.depth, local.blocks)
+                .stream().map(layout::world).toList(), true, auto);
+    }
+    boolean imported() { return imported; }
+
+    static Blueprint framed(int width, int depth, List<Block> blocks) {
+        if (width < 5 || depth < 5 || width > 7 || depth > 7 || blocks.stream().anyMatch(b ->
+                b.y < 0 || b.role == Role.LADDER || b.role == Role.RAILING || b.role == Role.POST && b.y > 2))
+            throw new IllegalArgumentException("Unsupported timber frame");
+        return new Blueprint(width, depth, blocks, true, false, true);
+    }
     boolean automatic() { return auto; }
+    Blueprint withOrientationOf(Blueprint source) {
+        return auto == source.auto ? this : new Blueprint(width, depth, blocks, house, source.auto, imported);
+    }
     boolean lodge() { return house && ForestLodge.dimensions(width, depth); }
 
+    boolean galleries() { return house && (lodge() || BayHouse.dimensions(width, depth)); }
+
     Blueprint litColumns(java.util.Set<Integer> columns) {
-        if (!lodge()) throw new IllegalArgumentException("Expected lodge");
+        if (!galleries()) throw new IllegalArgumentException("Expected a covered gallery");
         return new Blueprint(width, depth, blocks.stream().filter(b -> b.role != Role.LIGHT
                 || columns.contains(column(b))).toList(), true, false);
     }
@@ -60,7 +102,7 @@ final class Blueprint {
         }
         var placed = new ArrayList<>(blocks);
         placed.addAll(footings);
-        return new Blueprint(width, depth, placed, true, false);
+        return new Blueprint(width, depth, placed, true, false, imported);
     }
 
     static Blueprint starter(String wood) {
@@ -109,11 +151,19 @@ final class Blueprint {
     }
 
     private Blueprint(int width, int depth, List<Block> requested, boolean house, boolean auto) {
+        this(width, depth, requested, house, auto, false);
+    }
+
+    private Blueprint(int width, int depth, List<Block> requested, boolean house, boolean auto, boolean imported) {
         checkSize(width, depth);
         boolean lodge = house && ForestLodge.dimensions(width, depth);
-        if (requested.size() > (lodge ? 768 : MAX_BLOCKS)) throw new IllegalArgumentException("Too many blocks");
+        boolean bay = house && BayHouse.dimensions(width, depth);
+        boolean loft = house && !imported && width == 7 && depth == 7
+                && requested.stream().anyMatch(b -> b.role == Role.WINDOW && b.y == 3);
+        if (requested.size() > (lodge || bay ? MAX_ESTATE_BLOCKS : MAX_BLOCKS)) throw new IllegalArgumentException("Too many blocks");
         this.house = house;
         this.auto = auto;
+        this.imported = imported;
         this.width = width;
         this.depth = depth;
         var occupied = new HashMap<Cell, Block>();
@@ -121,11 +171,11 @@ final class Blueprint {
         Block entrance = null;
         Block torch = null;
         for (var b : requested) {
-            if (b.x < 0 || b.x >= width || b.z < 0 || b.z >= depth || b.y < (house ? -1 : 0) || b.y > (lodge ? 7 : house ? 5 : 2)) {
+            if (b.x < 0 || b.x >= width || b.z < 0 || b.z >= depth || b.y < (house ? -1 : 0) || b.y > (lodge || bay ? MAX_ESTATE_TOP : house && !imported && width == 7 && depth == 7 ? 6 : house ? 5 : 2)) {
                 throw new IllegalArgumentException("Block outside local bounds");
             }
             int edges = (b.x == 0 || b.x == width - 1 ? 1 : 0) + (b.z == 0 || b.z == depth - 1 ? 1 : 0);
-            boolean valid = lodge || (house ? HouseEnvelope.valid(b, edges, entrance == null) : switch (b.role) {
+            boolean valid = lodge || bay || loft || (house ? HouseEnvelope.valid(b, edges, entrance == null) : switch (b.role) {
                 case DOOR -> entrance == null && b.y == 0 && edges == 1 && isWood(b.item, "_door");
                 case WALL -> b.y < 2 && edges > 0 && isWood(b.item, "_planks");
                 case LIGHT -> torch == null && b.y == 0 && edges == 0 && b.item.equals("torch");
@@ -145,12 +195,17 @@ final class Blueprint {
         int required = width * depth + 2 * (2 * width + 2 * depth - 4);
         if (house) {
             if (lodge && entrance != null) ForestLodge.check(width, depth, requested, entrance);
+            else if ((bay || loft) && entrance != null) BayHouse.check(width, depth, requested, entrance);
             else HouseEnvelope.check(width, depth, requested, entrance);
         } else if (entrance == null || occupied.size() != required + (torch == null ? 0 : 1)) {
             throw new IllegalArgumentException("Incomplete roof, walls or doorway");
         }
         door = entrance;
         light = torch;
+        surveyTop = house ? Math.max(lodge ? 7 : 5, requested.stream().mapToInt(Block::y).max().orElseThrow()) : 2;
+        raised = house && (bay || lodge || width == 7 && depth == 7)
+                && !occupied.containsKey(new Cell(width / 2, 2, depth / 2));
+        if (imported && raised) throw new IllegalArgumentException("Unsupported timber frame");
         materials = Map.copyOf(counts);
         // Work from the back to the entrance, installing the door last so workers can leave.
         blocks = requested.stream().sorted(Comparator.comparingInt(Blueprint::layer)
@@ -215,7 +270,7 @@ final class Blueprint {
             for (Block b : result.blocks) {
                 rotated.add(new Block(result.depth - 1 - b.z, b.y, b.x, b.item, b.role));
             }
-            result = new Blueprint(result.depth, result.width, rotated, house, false);
+            result = new Blueprint(result.depth, result.width, rotated, house, false, imported);
         }
         return result;
     }

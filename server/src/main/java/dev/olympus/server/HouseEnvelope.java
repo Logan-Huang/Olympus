@@ -14,17 +14,17 @@ final class HouseEnvelope {
     static boolean valid(Block block, int edges, boolean noDoor) {
         int y = block.y();
         var item = block.item();
-        boolean timber = family(item, "_planks");
+        boolean panel = FramePalette.panel(item);
         return switch (block.role()) {
             case DOOR -> noDoor && y == 0 && edges == 1 && family(item, "_door");
-            case WINDOW -> edges == 1 && y == 1 && family(item, "_fence");
-            case POST -> y >= 0 && y <= 4 && (edges > 0 || y >= 3) && log(item);
+            case WINDOW -> edges == 1 && y == 1 && FramePalette.window(item);
+            case POST -> y >= 0 && y <= 4 && (edges > 0 || y >= 3) && FramePalette.post(item);
             case RAILING -> edges == 0 && y == 3 && family(item, "_fence");
             case LADDER -> edges == 0 && y >= 0 && y <= 2 && item.equals("ladder");
-            case WALL -> y >= 0 && y < 2 && edges > 0 && timber;
-            case TRIM -> (y >= 2 || y >= 0 && edges > 0) && timber;
-            case ROOF -> y >= 2 && timber || y > 2 && (family(item, "_stairs") || family(item, "_slab"));
-            case FOUNDATION -> y == -1 && timber;
+            case WALL -> y >= 0 && y < 2 && edges > 0 && panel;
+            case TRIM -> (y >= 2 || y >= 0 && edges > 0) && panel;
+            case ROOF -> y >= 2 && panel || y > 2 && (FramePalette.stair(item) || FramePalette.slab(item));
+            case FOUNDATION -> y == -1 && family(item, "_planks");
             case LIGHT -> false;
         };
     }
@@ -48,7 +48,7 @@ final class HouseEnvelope {
             tower(width, depth, door, blocks);
             return;
         }
-        var cells = new Block[width][6][depth];
+        var cells = new Block[width][7][depth];
         int fills = 0;
         for (var b : blocks) {
             if (b.y() < 0) {
@@ -58,12 +58,15 @@ final class HouseEnvelope {
             cells[b.x()][b.y()][b.z()] = b;
             if (b == door) cells[b.x()][1][b.z()] = b;
         }
+        boolean raised = width == 7 && depth == 7 && cells[3][2][3] == null;
         for (int x = 0; x < width; ++x) {
             for (int z = 0; z < depth; ++z) {
                 var column = cells[x];
                 boolean end = x == 0 || x == width - 1;
                 boolean side = z == 0 || z == depth - 1;
-                if (column[2][z] == null) throw invalid();
+                if ((column[2][z] != null) != (!raised || end || side)) throw invalid();
+                if (raised && !end && !side && (column[3][z] == null || !FramePalette.panel(column[3][z].item())))
+                    throw invalid();
                 if (end || side) {
                     if (column[0][z] == null || column[1][z] == null) throw invalid();
                     if (end && side && (column[0][z].role() != Role.POST || column[1][z].role() != Role.POST)) {
@@ -73,8 +76,15 @@ final class HouseEnvelope {
                 }
                 int offset = front ? x : z;
                 int inset = Math.min(offset, span - 1 - offset);
-                for (int y = 3; y <= 5; ++y) {
-                    if (column[y][z] != null && (column[y - 1][z] == null || y > 2 + inset
+                int deck = raised && inset > 0 ? 3 : 2;
+                if (deck == 3 && (column[3][z] == null || !FramePalette.panel(column[3][z].item()))) throw invalid();
+                for (int y = deck + 1; y <= 6; ++y) {
+                    // The roofer lays the lower eave on the return walk, leaving the front post open.
+                    if (inset == 0 && raised && y == 3 && column[y][z] != null
+                            && column[y][z].role() == Role.ROOF && family(column[y][z].item(), "_slab")
+                            && (front ? z != door.z() : x != door.x())) continue;
+                    if (column[y][z] != null && (column[y - 1][z] == null || y > deck + inset
+                            || y == 6 && (!raised || !family(column[y][z].item(), "_slab"))
                             || column[y - 1][z].item().endsWith("_stairs") || column[y - 1][z].item().endsWith("_slab")
                             || offset == span / 2 && column[y][z].item().endsWith("_stairs"))) throw invalid();
                 }
@@ -91,6 +101,7 @@ final class HouseEnvelope {
         int filled = 0;
         for (var block : blocks) {
             if (block.y() == -1) filled++;
+            else if (block.y() >= 6) throw invalid();
             else actual[block.x()][block.y()][block.z()] = block;
         }
         if (filled > MAX_FILLS || blocks.size() != shape.size() + filled) throw invalid();

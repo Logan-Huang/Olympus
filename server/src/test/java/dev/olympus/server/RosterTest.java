@@ -17,10 +17,11 @@ final class RosterTest {
 
     @Test void defaultIdentitiesAreDistinctAndReserved() throws IOException {
         var roster = Roster.read(directory.resolve("missing"));
-        assertEquals(10, roster.members().size());
-        assertEquals(10, roster.members().stream().map(Agent::id).distinct().count());
+        assertEquals(15, roster.members().size());
+        assertEquals(15, roster.members().stream().map(Agent::id).distinct().count());
         for (var agent : roster.members()) {
             assertTrue(agent.profileName().matches("AI\\.[A-Za-z0-9_]{1,13}"));
+            assertTrue(Roster.known(agent.id()));
             assertFalse(agent.profileName().matches("[A-Za-z0-9_]{3,16}"));
         }
         assertTrue(roster.find("Someone").isEmpty());

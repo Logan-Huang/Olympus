@@ -67,7 +67,7 @@ out vec4 pixel;
 void main() {
   if(point.y<1.9)discard;
   vec4 sampleColor=texture(atlas,uv);
-  if(sampleColor.a<.45)discard;
+  if(sampleColor.a<.45 && fx.y!=3.)discard;
   vec3 base=sampleColor.rgb, view=normalize(eye-point);
   float light=shadow(point,n), diffuse=max(dot(n,sun),0.);
   float sky=clamp(.52+.44*n.y,.07,1.);
@@ -76,13 +76,13 @@ void main() {
     diffuse=.31+.62*diffuse;
     ao=ao*.67+.33;
   }
-  vec3 ambient=mix(vec3(.445,.34,.32),vec3(.72,.79,.98),sky);
+  vec3 ambient=mix(vec3(.49,.398,.35),vec3(.72,.79,.98),sky);
   vec3 key=vec3(.86,.68,.435)*light*diffuse;
   vec3 color=base*(ambient+key)*ao;
   // Warm bounced light from the garden softens the shadow side of the eaves.
   color+=vec3(.051,.032,.018)*ao*clamp(n.x+.84,0.,1.)*sqrt(base.r);
   vec3 lamps=baked.y*vec3(1.,.45,.105)+baked.z*vec3(.086,.57,.78);
-  color+=lamps*(base*.81+.16);
+  color+=lamps*(base*.86+.19);
   if(fx.x>0.){
     color=mix(color,base*(1.31+fx.x*.22),min(1.,fx.x));
     if(fx.x>1.) color+=.15;
@@ -96,7 +96,18 @@ void main() {
   color+=vec3(.11,.068,.035)*smoothstep(0.,.6,dot(sun,n))*light*pow(1.-abs(dot(n,view)),3.);
   float haze=smoothstep(-18.,62.,dot(point-origin,forwardAxis))*.17;
   color=mix(color,vec3(.84,.79,.72),haze);
-  pixel=vec4(roll(color),1.);
+  float opacity=1.;
+  if(fx.y==3.) {
+    // Retain the client's pane outlines and glints. Open texels reflect the
+    // sky at grazing angles and reveal the actual rooms and lamps behind them.
+    float fresnel=pow(1.-clamp(dot(n,view),0.,1.),3.);
+    vec3 reflection=mix(vec3(.41,.66,.73),vec3(.97,.91,.76),
+      smoothstep(-.1,.5,reflect(-view,n).y));
+    float clear=1.-smoothstep(.02,.70,sampleColor.a);
+    color=mix(color,reflection,clear*(.64+.35*fresnel));
+    opacity=max(sampleColor.a,.2+.48*fresnel);
+  }
+  pixel=vec4(roll(color),opacity);
 }
 `;
 export const skyVert=common+`

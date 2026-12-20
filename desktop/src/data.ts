@@ -16,11 +16,14 @@ export const ServerProfile = z.enum(['auto', ...InferenceProfile.options]);
 // Mirrors the single local model shortcut in controller/src/ollama.ts.
 export const LocalModel = z.string().max(128).regex(/^(?:[\w-]+\/)?[\w.-]+(?::[\w.-]+)?$/u)
   .refine(name => !/(?:^|[-:])(?:cloud|local)$/iu.test(name));
-export const AgentSlots = z.enum(['Atlas', 'Athena', 'Apollo', 'Hephaestus', 'Hades', 'Demeter', 'Artemis', 'Ares', 'Hermes', 'Poseidon']);
+export const AgentSlots = z.enum(['Atlas', 'Athena', 'Apollo', 'Hephaestus', 'Hades', 'Demeter', 'Artemis', 'Ares', 'Hermes', 'Poseidon',
+  'Iris', 'Daedalus', 'Persephone', 'Orion', 'Hestia']);
 export const LaunchSchema = z.strictObject({
   model: LocalModel.nullable(), models: z.partialRecord(AgentSlots, LocalModel.nullable()).optional(),
   targetMspt: z.int().min(10).max(50).optional(),
   profile: InferenceProfile, performance: ServerProfile,
+  // Local categories for unanswered public chat (ADR 0023). Absent means on.
+  chatTriage: z.boolean().optional(), triageModel: LocalModel.nullable().optional(),
 });
 export function modelFor(launch: { model: string | null; models?: Partial<Record<string, string | null>> }, slot: string) {
   return launch.models && Object.hasOwn(launch.models, slot) ? launch.models[slot] ?? null : launch.model;
@@ -43,7 +46,8 @@ const side = z.int().min(3).max(16);
 export const ShelterSchema = z.strictObject({
   width: side, depth: side, wood: Woods, turns: z.int().min(0).max(3),
 }).refine(plan => plan.width !== 3 || plan.depth !== 3);
-export const Styles = z.enum(['lodge', 'medieval', 'nordic', 'rustic', 'japanese', 'modern', 'greek', 'gothic', 'fantasy', 'watchtower']);
+export const studioStyles = ['hearth', 'hearthwest', 'tide', 'tidewest', 'briar', 'briarwest'] as const;
+export const Styles = z.enum([...studioStyles, 'lodge', 'medieval', 'nordic', 'rustic', 'japanese', 'modern', 'greek', 'gothic', 'fantasy', 'watchtower']);
 export const WorkKind = z.enum(['road', 'garden', 'bridge', 'wall', 'bench', 'lamps', 'workshop', 'porch', 'balcony']);
 export type Work = z.infer<typeof WorkKind>;
 export const Bearing = z.enum(['north', 'east', 'south', 'west']);
@@ -58,9 +62,11 @@ export const Expansion = z.int().min(0).max(5);
 export const HouseSchema = z.strictObject({
   style: Styles, width: z.int(), depth: z.int(),
   wood: Woods, turns: z.int().min(-1).max(3),
-}).refine(p => p.style === 'lodge' ? p.width === 15 && p.depth === 9
+}).refine(p => studioStyles.some(s=>s===p.style) ? (p.width===15 && p.depth===9 || [7,11].includes(p.width) && p.depth===7
+    || p.turns===0 && p.width>=7 && p.width<=64 && p.depth>=7 && p.depth<=64)
+  : p.style === 'lodge' ? p.width === 15 && p.depth === 9
   : p.style === 'watchtower' ? p.width === 7 && p.depth === 7
-  : (p.width === 5 || p.width === 7) && p.depth >= 5 && p.depth <= 7);
+  : p.width === 11 ? p.depth === 7 : (p.width === 5 || p.width === 7) && p.depth >= 5 && p.depth <= 7);
 export const LocalModels = z.array(LocalModel).max(256);
 
 export function matchModel(models: string[] | null, name: string) {
@@ -68,19 +74,80 @@ export function matchModel(models: string[] | null, name: string) {
 }
 const agent = z.object({
   alias, slot: alias, id: z.uuid(), online: z.boolean(), state: text, combat: z.boolean(),
+  canRegroup: z.boolean().optional(),
   health: z.number().min(0).max(1024).optional(), food: z.int().min(0).max(20).optional(),
   dimension: key.optional(), ...optionalPoint,
+  goal: z.object({
+    objective: text, steps: z.array(text).min(1).max(24),
+    current: z.int().nonnegative(), progress: text, waiting: text,
+  }).refine(value => value.current <= value.steps.length).optional(),
   mode: ModeSchema.optional(),
   priority: PrioritySchema.optional(),
   home: z.object({ dimension: key, ...point }).optional(),
   inventory: inventory.optional(), equipment: z.record(key, key).optional(),
 });
 const event = z.object({ timestamp: epoch, agent: text, detail: text, status: text });
+const earthwork = z.object({
+  cuts: z.int().min(0).max(360), fills: z.int().min(0).max(180),
+  supports: z.int().min(0).max(12), cost: z.int().min(0).max(1848),
+}).refine(e => e.cuts + e.fills <= 360);
+export const SiteDecision = z.object({
+  width: z.int().min(3).max(16), depth: z.int().min(4).max(16), entrance: z.int().min(1).max(14),
+  facing: z.enum(['north', 'east', 'south', 'west']), district: z.boolean(),
+  shift: z.int().min(0).max(64), compared: z.int().positive().max(100_000), feasible: z.int().positive().max(100_000),
+  choice: earthwork, alternative: earthwork.nullish(),
+  planned: z.int().positive().max(768).optional(), overlap: z.int().min(0).max(230).optional(),
+  tiles: z.array(z.object({ x: z.int().min(-1).max(16), z: z.int().min(-3).max(15),
+    action: z.enum(['cut', 'fill', 'timber']), height: z.int().min(1).max(3).optional() })).max(180),
+}).refine(s => s.feasible <= s.compared && s.entrance < s.width - 1 &&
+  (s.planned == null ? s.overlap == null && s.choice.cuts + s.choice.fills <= 8
+    : s.overlap != null && s.overlap * 10 <= s.planned * 3 && s.overlap <= s.choice.cuts) &&
+  s.tiles.every(t => ((t.height ?? 1) === 1 || t.action === 'cut') && t.z < s.depth && (t.z >= 0 || t.action !== 'timber') &&
+    ((t.x >= 0 && t.x < s.width) || (t.z === -3 && Math.abs(t.x - s.entrance) === 2))) &&
+  new Set(s.tiles.map(t => t.x + ',' + t.z)).size === s.tiles.length &&
+  s.tiles.reduce((sum, t) => sum + (t.action === 'cut' ? t.height ?? 1 : 0), 0) === s.choice.cuts &&
+  s.tiles.filter(t => t.action === 'fill').length === s.choice.fills &&
+  s.tiles.filter(t => t.action === 'timber').length === s.choice.supports);
+/** Feasibility of a general survival schematic, written by the server's off-thread analysis. */
+const tier = z.enum(['buildable', 'supplied', 'unsupported', 'impossible']);
+const tally = z.int().nonnegative().max(1 << 23);
+export const SchematicReport = z.object({
+  name: text, format: z.enum(['schem', 'nbt', 'litematic']),
+  width: z.int().min(1).max(512), height: z.int().min(1).max(384), length: z.int().min(1).max(512),
+  blocks: tally, targets: tally, buildable: tally, supplied: tally, unsupported: tally, impossible: tally,
+  temporary: tally, entities: tally, blockEntities: tally, regions: z.int().nonnegative().max(256),
+  effortTicks: z.number().nonnegative().max(1e12), fingerprint: z.string().regex(/^[0-9a-f]{16}$/),
+  materials: z.array(z.object({ item: key, count: z.int().positive(), tier: z.enum(['buildable', 'supplied']),
+    source: z.string().max(32) })).max(512),
+  skipped: z.array(z.object({ block: z.string().max(160), count: z.int().positive(), tier, reason: text })).max(512),
+  notes: z.array(text).max(16),
+}).refine(r => r.buildable + r.supplied === r.targets && r.targets <= r.blocks);
+export type SchematicReport = z.infer<typeof SchematicReport>;
 const project = z.object({
-  name: text, status: text, workers: z.array(alias).max(10), completed: z.int().nonnegative(),
+  custom:z.boolean().nullish(), schematic: SchematicReport.nullish(), paidSide:z.union([z.literal(1),z.literal(2)]).nullish(),
+  room:z.object({planned:z.int().nonnegative(),installed:z.int().nonnegative()}).refine(r=>r.installed<=r.planned).nullish(),
+  decor:z.object({facade:z.enum(['clock','rose','timber']),skyline:z.enum(['grand','twin','country']),
+    garden:z.enum(['rose','meadow','lavender'])}).nullish(),
+  targets:z.object({floor:z.int().nonnegative(),furniture:z.int().nonnegative(),garden:z.int().nonnegative(),trim:z.int().nonnegative()}).nullish(),
+  finishes: z.array(z.object({...point, item:key, role:z.enum(['floor','furniture','path','hedge','flower','trim']),
+    facing:z.enum(['north','east','south','west',''])})).max(256).nullish(),
+  site: SiteDecision.nullish(),
+  crewMaterials: z.array(z.record(key, z.int().min(1).max(768))).length(3).nullish(),
+  name: text, status: text, workers: z.array(alias).max(AgentSlots.options.length), completed: z.int().nonnegative(),
   total: z.int().nonnegative(), materials: z.record(key, z.int().nonnegative()), ...optionalPoint,
-  placedIndices: z.array(z.int().nonnegative()).max(768).optional(), terrainRotation: z.boolean().optional(),
-  blocks: z.array(z.object({ ...point, item: key, role: text })).max(768),
+  placedIndices: z.array(z.int().nonnegative()).max(32768).optional(), terrainRotation: z.boolean().optional(),
+  blocks: z.array(z.object({ ...point, item: key, role: text, state:z.string().max(160).nullish() })).max(32768),
+}).refine(p => {
+  if (!p.custom && p.blocks.length>768) return false;
+  if (p.custom && (p.blocks.length!==p.total || (p.placedIndices?.length??0)!==p.completed
+      || new Set(p.blocks.map(b=>b.x+64*(b.z+64*b.y))).size!==p.total || !p.blocks.every(b=>b.state?.split('[')[0]===b.item
+      && b.x>=0 && b.x<64 && b.z>=0 && b.z<64 && b.y>=0 && b.y<32))) return false;
+  if (!p.crewMaterials) return true;
+  const totals = new Map<string, number>();
+  for (const kit of p.crewMaterials) for (const [item, count] of Object.entries(kit))
+    totals.set(item, (totals.get(item) ?? 0) + count);
+  return totals.size === Object.keys(p.materials).length &&
+    Object.entries(p.materials).every(([item, count]) => totals.get(item) === count);
 }).refine(p => p.completed <= p.total && (!p.placedIndices || p.placedIndices.every(i => i < p.blocks.length)
   && new Set(p.placedIndices).size === p.placedIndices.length));
 const area = z.object({
@@ -88,15 +155,62 @@ const area = z.object({
   maxX: coordinate, maxY: coordinate, maxZ: coordinate,
 }).refine(a => a.minX <= a.maxX && a.minY <= a.maxY && a.minZ <= a.maxZ);
 const cell = z.object({ ...point, block: key });
+const chunkAxis = z.int().min(-1_875_000).max(1_874_999);
+// 256 big-endian pairs, encoded without padding. Reject truncated chunks and duplicate coordinates.
+const mapTile = z.object({ x: chunkAxis, z: chunkAxis,
+  pixels: z.string().length(683).regex(/^[a-zA-Z0-9+/]{682}[AEIMQUYcgkosw048]$/) });
+const surface = z.object({
+  materials: z.array(key).max(4096).optional(),
+  choices: z.object({panels:z.array(key).max(4096),tiles:z.array(key).max(4096),woods:z.array(Woods).max(13)}).optional(),
+  colors: z.array(z.int().min(0).max(0xffffff)).length(64),
+  tiles: z.array(mapTile).max(1280).refine(tiles =>
+    new Set(tiles.map(t => t.x + '/' + t.z)).size === tiles.length),
+});
+export type MapSurface = z.infer<typeof surface>;
 const blockPos = coordinate.int();
+const districtProject = z.object({
+  id:text.refine(value=>!!value.trim()), name:text, kind:text, detail:text.nullish(),
+  status:z.enum(['queued','working','resupplying','blocked','complete','stopped']),
+  x:blockPos, y:blockPos, z:blockPos, workers:z.array(alias).max(AgentSlots.options.length),
+  completed:z.int().nonnegative(), total:z.int().nonnegative(),
+  direction:Bearing.nullish(), length:z.int().min(0).max(768).nullish(),
+}).refine(job=>job.completed<=job.total && new Set(job.workers).size===job.workers.length);
+export type DistrictProject = z.infer<typeof districtProject>;
 const building = z.object({ name: text, x: blockPos, y: blockPos, z: blockPos,
-  width: z.int().min(1).max(16), depth: z.int().min(1).max(16), workers: z.array(alias).max(10), blocks: z.int().positive() });
+  doorX:blockPos.nullish(), doorZ:blockPos.nullish(),
+  width: z.int().min(1).max(16), depth: z.int().min(1).max(16), workers: z.array(alias).max(AgentSlots.options.length), blocks: z.int().positive() });
 const chest = z.object({
   dimension: key, x: blockPos, y: blockPos, z: blockPos, observedAt: epoch,
   items: z.record(key, z.int().positive()).refine(items => Object.keys(items).length <= 54),
-});
+  kind: z.enum(['chest', 'barrel']).optional(), crew: z.boolean().optional(),
+  opened: z.boolean().optional(), fresh: z.boolean().optional(),
+  available: z.record(key, z.int().min(1).max(27 * 99)).optional(),
+  reserved: z.record(key, z.int().min(1).max(27 * 99)).optional(),
+}).refine(c => (!c.fresh || (c.opened && c.crew)) &&
+  Object.keys(c.items).length + Object.keys(c.reserved ?? {}).length <= (c.opened === false ? 0 : c.kind ? 27 : 54) &&
+  Object.entries(c.available ?? {}).every(([id, count]) => c.fresh && (c.items[id] ?? 0) >= count));
 const storage = z.array(chest).max(128).refine(entries =>
   new Set(entries.map(c => [c.dimension, c.x, c.y, c.z].join(' '))).size === entries.length);
+// Function-verified technical builds. Java generates every block from a closed code; this only displays it.
+export const TechnicalKind = z.enum(['creeper_farm', 'spawner_xp', 'cane_farm', 'cobble_generator']);
+const planAxis = z.int().min(0).max(63);
+const technicalPreview = z.object({
+  code: z.string().max(80).regex(/^[a-z_]+\/[a-z0-9_/,-]+$/u), title: text, kind: TechnicalKind,
+  width: z.int().min(1).max(64), height: z.int().min(1).max(64), depth: z.int().min(1).max(64),
+  blocks: z.array(z.object({ x: planAxis, y: planAxis, z: planAxis, item: key, role: text,
+    state: z.string().max(160).nullish() })).max(12000),
+  materials: z.record(key, z.int().nonnegative()).refine(items => Object.keys(items).length <= 64),
+  marks: z.array(z.object({ kind: z.string().regex(/^[a-z]{1,16}$/u), x: planAxis, y: planAxis, z: planAxis })).max(16),
+  notes: z.array(text).max(16), x: blockPos.nullish(), y: blockPos.nullish(), z: blockPos.nullish(),
+  meet: text.nullish(), approved: z.boolean(), file: BlueprintFile.nullish(),
+}).refine(p => p.blocks.every(b => b.x < p.width && b.y < p.height && b.z < p.depth && (!b.state || b.state.split('[')[0] === b.item))
+  && p.code.startsWith(p.kind + '/'));
+export type TechnicalPreview = z.infer<typeof technicalPreview>;
+const technical = z.object({
+  status: text, preview: technicalPreview.nullish(), kinds: z.array(TechnicalKind).max(8),
+  spawners: z.array(z.object({ x: blockPos, y: blockPos, z: blockPos, mob: key, witness: text, tick: z.int().nonnegative() })).max(64),
+});
+export type TechnicalView = z.infer<typeof technical>;
 export const SnapshotSchema = z.object({
   version: z.literal(1), timestamp: epoch, online: z.boolean(), stopped: z.boolean(),
   world: text, worldId: z.uuid().optional(), dimension: key, day: z.int().nonnegative(), time: z.int().min(0).max(23999),
@@ -105,15 +219,83 @@ export const SnapshotSchema = z.object({
   profile: ServerProfile.optional(), effectiveProfile: InferenceProfile.optional(),
   activeTasks: z.int().nonnegative().optional(), loadedChunks: z.int().nonnegative().optional(),
   pathMillis: z.number().nonnegative().optional(),
-  storage: storage.optional(),
+  storage: storage.optional(), surface: surface.optional(),
   buildings: z.array(building).max(32).optional(), expansion: Expansion.optional(),
-  humans: z.array(text).max(256), agents: z.array(agent).max(10), terrain: z.array(cell).max(8192),
+  humans: z.array(text).max(256), agents: z.array(agent).max(AgentSlots.options.length), terrain: z.array(cell).max(8192),
   protectedAreas: z.array(area).max(256), events: z.array(event).max(60), project: project.nullish(),
+  projects:z.array(districtProject).max(64).refine(rows=>new Set(rows.map(row=>row.id)).size===rows.length).optional(),
+  technical: technical.nullish(),
 }).refine(s => (['alias', 'slot', 'id'] as const).every(field =>
   new Set(s.agents.map(a => a[field].toLowerCase())).size === s.agents.length));
 export type Snapshot = z.infer<typeof SnapshotSchema>;
 export type Agent = z.infer<typeof agent>;
 export type Profile = Pick<Agent, 'slot' | 'alias'> & Partial<Agent>;
+// The server rechecks the exact players, permission and footing after the owner reviews this suggestion.
+export function suggestedCrew(profiles: Profile[], preferred?: string, kits?: Project['crewMaterials'], rally = false) {
+  const idle = profiles.filter(a => a.online && (a.state === 'idle' || rally && a.canRegroup));
+  const stock = (a: Profile) => (a.inventory ?? []).reduce((n, s) =>
+    n + (s.item.endsWith('_log') ? 4 : s.item.endsWith('_planks') ? 1 : 0) * s.count, 0);
+  idle.sort((a,b) => Number(b.alias === preferred) - Number(a.alias === preferred) || stock(b) - stock(a));
+  const candidates = idle.filter(a => a.dimension === 'minecraft:overworld' && (a.health ?? 0) > 6);
+  // Score finished parts once per player and role. Ingredients that need a recipe
+  // remain a server-side check. Preserve the established stock order on ties.
+  if (kits?.length === 3) {
+    const matches = new Map(candidates.map(person => {
+      const pack = new Map<string, number>();
+      for (const stack of person.inventory ?? []) pack.set(stack.item, (pack.get(stack.item) ?? 0) + stack.count);
+      return [person, kits.map(kit => Object.entries(kit).reduce((n, [item, count]) =>
+        n + Math.min(count, pack.get(item) ?? 0), 0))] as const;
+    }));
+    let best: Profile[] | undefined, most = -1;
+    for (const lead of candidates) {
+      const near = candidates.filter(a => lead !== a && Math.hypot(
+        a.x! - lead.x!, a.y! - lead.y!, a.z! - lead.z!) <= 24);
+      for (const left of near) for (const right of near) {
+        if (left === right || preferred && ![lead, left, right].some(a => a.alias === preferred)) continue;
+        const score = matches.get(lead)![0]! + matches.get(left)![1]! + matches.get(right)![2]!;
+        if (score > most) { most = score; best = [lead, left, right]; }
+      }
+    }
+    if (best) return [...best, ...idle.filter(a => !best!.includes(a))].map(a => a.alias);
+  }
+  for (const leader of candidates) {
+    const helpers = candidates.filter(a => a !== leader && Math.hypot(
+      a.x! - leader.x!, a.y! - leader.y!, a.z! - leader.z!) <= 24);
+    if (helpers.length < 2) continue;
+    const crew = [leader, ...helpers.slice(0,2)];
+    if (!preferred || crew.some(a => a.alias === preferred)) {
+      return [...crew,...idle.filter(a => !crew.includes(a))].map(a => a.alias);
+    }
+  }
+  if (rally) {
+    // A distant miner can have the most stock while standing deep below the yard.
+    // Keep the original 24-block team first. For a house, also consider surface rendezvous.
+    let shortest = Infinity;
+    let best: Profile[] = [];
+    for (const lead of candidates) {
+      const distance = (a: Profile) => Math.hypot(a.x! - lead.x!, a.y! - lead.y!, a.z! - lead.z!);
+      const near = candidates.filter(a => a !== lead && Math.abs(a.y! - lead.y!) <= 16 && distance(a) <= 96);
+      for (const left of near) for (const right of near) {
+        const crew = [lead, left, right];
+        if (left === right || preferred && !crew.some(a => a.alias === preferred)) continue;
+        const length = distance(left) + distance(right);
+        if (length < shortest) { best = crew; shortest = length; }
+      }
+    }
+    if (best.length) return [...best, ...idle.filter(a => !best.includes(a))].map(a => a.alias);
+  }
+  return idle.map(a => a.alias);
+}
+
+export function activityLabel(profile: Profile) {
+  if (!profile.online) return 'Offline';
+  if (profile.state !== 'idle' || !profile.goal) return humanize(profile.state ?? 'Online');
+  const goal = profile.goal;
+  if (goal.waiting) return 'Replanning · ' + goal.waiting;
+  if (goal.current >= goal.steps.length) return 'Complete · ' + goal.objective;
+  return 'Next · ' + goal.steps[goal.current];
+}
+
 export type WorldEvent = z.infer<typeof event>;
 export type Project = z.infer<typeof project>;
 export type Cell = z.infer<typeof cell>;
@@ -136,7 +318,7 @@ const biography = z.object({
   inference: inference.optional(),
   specialty: text, traits: z.array(text).max(8), goals: z.array(text).max(5),
   mood: z.enum(['steady', 'shaken', 'encouraged', 'discouraged']),
-  skills: z.array(skill).max(20), teammates: z.array(teammate).max(10),
+  skills: z.array(skill).max(20), teammates: z.array(teammate).max(AgentSlots.options.length),
   recent: z.array(z.object({ skill: text, status: text, detail: text, timestamp: epoch })).max(5),
 });
 const usage = z.object({
@@ -146,7 +328,7 @@ const usage = z.object({
 });
 const memory = z.object({
   version: z.literal(1), worldId: z.uuid(), timestamp: epoch,
-  agents: z.record(z.uuid(), biography).refine(agents => Object.keys(agents).length <= 10),
+  agents: z.record(z.uuid(), biography).refine(agents => Object.keys(agents).length <= AgentSlots.options.length),
   queue: z.object({ active: count, waiting: count, attempts: count.optional(), retries: count.optional(), timeouts: count.optional(),
     concurrency: count.optional(), capacity: count.optional(), minIntervalMs: count.optional(), cooldownMs: count.optional(),
     deduplicated: count.optional(), consecutiveFailures: count.optional(), closed: z.boolean().optional() }),
@@ -167,7 +349,9 @@ export function activeProject(project: Project | null | undefined) {
   return !!project && ['survey', 'supply', 'build'].includes(project.status);
 }
 export function previewSignature(project: Project | null | undefined) {
-  return project?.status === 'preview ready' ? JSON.stringify([project.name, project.blocks, project.terrainRotation]) : null;
+  // A re-imported schematic keeps its file name, so its content fingerprint is part of the approval.
+  return project?.status === 'preview ready' ? JSON.stringify([project.name, project.blocks, project.terrainRotation,
+    ...(project.schematic ? [project.schematic.fingerprint] : [])]) : null;
 }
 
 export function snapshot(input: unknown): Snapshot {

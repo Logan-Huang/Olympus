@@ -16,6 +16,35 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class BlueprintLibraryTest {
+    @Test void namedTimberSurvivesRepricingRotationAndRestart(@TempDir Path config) throws IOException {
+        try (var library = new BlueprintLibrary(config)) {
+            for (int width : List.of(5,7,11,15)) {
+                int depth = width==15 ? 9 : Math.min(width,7);
+                String style = width==15 ? "lodge" : "rustic";
+                library.house(style,width,depth,"local",0);
+                assertFalse(library.selection().lockedWood());
+                library.house(style,width,depth,"birch",-1);
+                var choice = library.selection();
+                assertTrue(choice.lockedWood());
+                var layout = new BuildLayout(choice.plan(),false,choice.lockedWood()).revised(choice.plan().rotate(1));
+                assertTrue(layout.lockedWood());
+                assertEquals("birch", layout.wood());
+                var entry = new ProjectJournal.Entry(1,choice.name(),"building",0,70,0,
+                        layout.plan().width(),layout.plan().depth(),List.of("Atlas","Hermes","Athena"),
+                        layout.plan().blocks(),List.of(0),null,layout.lockedWood());
+                var file=config.resolve("house"+width+".json");
+                try (var journal = new ProjectJournal(file)) { journal.record(entry); }
+                try (var journal = new ProjectJournal(file)) { assertTrue(journal.latest().lockedWood()); }
+                var old = Files.readString(file).replaceAll(",\\s*\"lockedWood\"\\s*:\\s*true", "");
+                assertFalse(old.contains("lockedWood"));
+                Files.writeString(file,old);
+                try (var journal = new ProjectJournal(file)) { assertFalse(journal.latest().lockedWood()); }
+            }
+            assertThrows(IllegalArgumentException.class, () -> library.house("hearth",7,7,"local",0));
+            assertFalse(Settlement.foundingHome(6,0).lockedWood());
+        }
+    }
+
     @Test void allHeadingsAgreeAndTheWorkerBudgetsIncludeEveryCellExactlyOnce() {
         for (int width = 3; width <= 7; width++) for (int depth = 4; depth <= 7; depth++) {
             for (int heading = 0; heading < 4; heading++) {

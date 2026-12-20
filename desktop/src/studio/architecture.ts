@@ -236,7 +236,26 @@ function dormer(k:Kit,x:number,z:number,y:number) {
   }
 }
 
-export function manor(k:Kit) {
+export function manor(k:Kit,home?:import('./rooms.ts').Home) {
+  if(home) {
+    const mid=home.width>>1;
+    // Top slabs leave two and a half blocks above the approach. The two piers
+    // shade the door and each gallery has its own projecting window hood.
+    const lintel=k.get(mid,4,3);
+    const lip=(lintel.endsWith('_planks')?lintel.slice(0,-7):home.wood)+'_slab[type=top]';
+    for(const x of [mid-1,mid+1]) {
+      if(!k.get(x,2,3)||!k.get(x,3,3)) continue;
+      k.set(x,2,2,'cobblestone','detail');
+      k.set(x,3,2,home.wood+'_fence','detail');
+    }
+    for(let x=0;x<home.width;x++) {
+      const gap=Math.abs(x-mid);
+      if(gap>1&&(gap===2||home.width===7)) continue;
+      if(/(?:_planks|_log|_stem|_block|stone_bricks)$/.test(k.get(x,4,3)))
+        k.set(x,4,2,lip,'detail');
+    }
+    return;
+  }
   const {set,line}=k;
   const front=k.brief.theme==='briar'?12:11;
   const wing=k.brief.theme==='hearth'?10:13;

@@ -1,0 +1,194 @@
+package dev.olympus.server;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * Pure acquisition planner. Recipes are snapshots of the server's own vanilla recipe data.
+ * Sources are raw items a crew skill can actually gather. Everything else must already exist or be supplied.
+ */
+final class SchematicMaterials {
+    private SchematicMaterials() {}
+
+    enum Kind { CRAFT, SMELT, STONECUT }
+
+    /** Shaped recipes list width × height slots, row-major, with an empty list for a blank cell.
+     * Shapeless and single-input recipes list one entry per ingredient. Options are item paths. */
+    record Recipe(String id, Kind kind, String output, int count, int width, int height, List<List<String>> slots) {
+        Recipe {
+            slots = slots.stream().map(List::copyOf).toList();
+            if (count < 1 || count > 64) throw new IllegalArgumentException("Invalid recipe yield");
+        }
+        boolean shaped() { return width > 0; }
+        boolean table() { return kind == Kind.CRAFT && (width > 2 || height > 2 || !shaped() && slots.size() > 4); }
+    }
+
+    record Step(Recipe recipe, int batches, List<String> inputs) {}
+
+    record Plan(Map<String, Integer> fromStock, Map<String, Integer> gather, List<Step> steps,
+                Map<String, Integer> missing, Set<String> acquirable, long effortTicks) {}
+
+    /** Rough worker-tick costs for estimates only. A real site can be much slower. */
+    static final Map<String, Integer> GATHER_TICKS = Map.of("log", 140, "cobblestone", 70, "sand", 40, "dirt", 40);
+    static final int CRAFT_TICKS = 10, SMELT_TICKS = 200, PLACE_TICKS = 30;
+
+    static int gatherTicks(String item) {
+        if (item.endsWith("_log") || item.endsWith("_stem")) return GATHER_TICKS.get("log");
+        if (item.contains("cobble")) return GATHER_TICKS.get("cobblestone");
+        if (item.contains("sand")) return GATHER_TICKS.get("sand");
+        return GATHER_TICKS.get("dirt");
+    }
+
+    private static final class Planner {
+        final Map<String, List<Recipe>> byOutput = new HashMap<>();
+        final Set<String> sources;
+        final Set<Kind> executable;
+        final Map<String, Double> cost = new HashMap<>();
+        final Set<String> visiting = new HashSet<>();
+        final Map<String, Integer> stock;
+        final Map<String, Integer> fromStock = new TreeMap<>();
+        final Map<String, Integer> gather = new TreeMap<>();
+        final Map<String, Integer> missing = new TreeMap<>();
+        final List<Step> steps = new ArrayList<>();
+        long effort;
+
+        Planner(List<Recipe> recipes, Set<String> sources, Set<Kind> executable, Map<String, Integer> stock) {
+            for (var r : recipes) byOutput.computeIfAbsent(r.output(), k -> new ArrayList<>()).add(r);
+            this.sources = sources;
+            this.executable = executable;
+            this.stock = new HashMap<>(stock);
+        }
+
+        /** Estimated raw ticks per unit, or infinity when no crew path exists. Cycles count as unavailable. */
+        double cost(String item) {
+            var known = cost.get(item);
+            if (known != null) return known;
+            if (sources.contains(item)) {
+                cost.put(item, (double) gatherTicks(item));
+                return gatherTicks(item);
+            }
+            if (!visiting.add(item) || visiting.size() > 8) {
+                if (visiting.size() > 8) visiting.remove(item);
+                return Double.POSITIVE_INFINITY;
+            }
+            double best = Double.POSITIVE_INFINITY;
+            for (var r : byOutput.getOrDefault(item, List.of())) {
+                if (!executable.contains(r.kind())) continue;
+                double total = r.kind() == Kind.SMELT ? SMELT_TICKS : CRAFT_TICKS;
+                for (var slot : r.slots()) {
+                    if (slot.isEmpty()) continue;
+                    double option = Double.POSITIVE_INFINITY;
+                    for (String o : slot) option = Math.min(option, stock.getOrDefault(o, 0) > 0 ? 1 : cost(o));
+                    total += option;
+                    if (Double.isInfinite(total)) break;
+                }
+                best = Math.min(best, total / r.count());
+            }
+            visiting.remove(item);
+            // Only cache results that do not depend on an item still being expanded higher in the stack.
+            if (visiting.isEmpty() || Double.isFinite(best)) cost.put(item, best);
+            return best;
+        }
+
+        Recipe best(String item) {
+            Recipe choice = null;
+            double lowest = Double.POSITIVE_INFINITY;
+            for (var r : byOutput.getOrDefault(item, List.of())) {
+                if (!executable.contains(r.kind())) continue;
+                double total = 0;
+                for (var slot : r.slots()) {
+                    if (slot.isEmpty()) continue;
+                    double option = Double.POSITIVE_INFINITY;
+                    for (String o : slot) option = Math.min(option, stock.getOrDefault(o, 0) > 0 ? 0.5 : cost(o));
+                    total += option;
+                }
+                total /= r.count();
+                if (total < lowest) { lowest = total; choice = r; }
+            }
+            return choice;
+        }
+
+        String option(List<String> slot, int amount) {
+            for (String o : slot) if (stock.getOrDefault(o, 0) >= amount) return o;
+            String cheapest = null;
+            double lowest = Double.POSITIVE_INFINITY;
+            for (String o : slot) {
+                double c = cost(o);
+                if (c < lowest) { lowest = c; cheapest = o; }
+            }
+            return cheapest;
+        }
+
+        void need(String item, int amount, int depth) {
+            if (amount <= 0) return;
+            int held = stock.getOrDefault(item, 0);
+            int used = Math.min(held, amount);
+            if (used > 0) {
+                stock.put(item, held - used);
+                if (depth == 0) fromStock.merge(item, used, Integer::sum);
+                amount -= used;
+            }
+            if (amount == 0) return;
+            if (sources.contains(item)) {
+                gather.merge(item, amount, Integer::sum);
+                effort += (long) amount * gatherTicks(item);
+                return;
+            }
+            var recipe = depth < 8 && Double.isFinite(cost(item)) ? best(item) : null;
+            if (recipe == null) {
+                missing.merge(item, amount, Integer::sum);
+                return;
+            }
+            int batches = Math.ceilDiv(amount, recipe.count());
+            var inputs = new ArrayList<String>();
+            for (var slot : recipe.slots()) {
+                if (slot.isEmpty()) { inputs.add(""); continue; }
+                String choice = option(slot, batches);
+                inputs.add(choice);
+                need(choice, batches, depth + 1);
+            }
+            steps.add(new Step(recipe, batches, inputs));
+            effort += (long) batches * (recipe.kind() == Kind.SMELT ? SMELT_TICKS : CRAFT_TICKS);
+            int extra = batches * recipe.count() - amount;
+            if (extra > 0) stock.merge(item, extra, Integer::sum);
+        }
+    }
+
+    static Plan plan(Map<String, Integer> bill, Map<String, Integer> stock, List<Recipe> recipes,
+                     Set<String> sources, Set<Kind> executable) {
+        var planner = new Planner(recipes, sources, executable, stock);
+        var acquirable = new HashSet<String>();
+        // Price everything before reserving stock so the choice of recipe does not depend on bill order.
+        for (String item : bill.keySet()) if (stock.getOrDefault(item, 0) > 0 || Double.isFinite(planner.cost(item)))
+            acquirable.add(item);
+        var ordered = new LinkedHashMap<String, Integer>();
+        bill.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e -> ordered.put(e.getKey(), e.getValue()));
+        for (var e : ordered.entrySet()) planner.need(e.getKey(), e.getValue(), 0);
+        long effort = planner.effort;
+        for (int count : bill.values()) effort += (long) count * PLACE_TICKS;
+        return new Plan(Map.copyOf(planner.fromStock), Map.copyOf(planner.gather), List.copyOf(planner.steps),
+                Map.copyOf(planner.missing), Set.copyOf(acquirable), effort);
+    }
+
+    /** True when the crew could obtain the item from nothing with the given skills and recipes. */
+    static boolean sourceable(String item, List<Recipe> recipes, Set<String> sources, Set<Kind> executable) {
+        return sourcing(recipes, sources, executable).test(item);
+    }
+
+    /** One shared, memoized price table for many questions about the same recipe book. */
+    static java.util.function.Predicate<String> sourcing(List<Recipe> recipes, Set<String> sources, Set<Kind> executable) {
+        var planner = new Planner(recipes, sources, executable, Map.of());
+        return item -> Double.isFinite(planner.cost(item));
+    }
+
+    /** The cheapest executable recipe for an item given what is already held, or null. */
+    static Recipe recipe(String item, Map<String, Integer> held, List<Recipe> recipes, Set<String> sources, Set<Kind> executable) {
+        return new Planner(recipes, sources, executable, held).best(item);
+    }
+}

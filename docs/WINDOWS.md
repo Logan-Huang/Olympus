@@ -1,6 +1,6 @@
 # Play Olympus on Windows x64
 
-Use one launch method at a time. The packaged app and a source checkout have separate saves. Local Mac models, worlds and EULA choices stay on that Mac. Windows installation and gameplay still need a native test.
+Use one launch method at a time. The packaged app and a source checkout have separate saves. Local Mac models, worlds and EULA choices stay on that Mac. The source server has run on Windows 11 with ten local agents. The installer and signed-in human gameplay still need native testing.
 
 ## If you have the private installer
 

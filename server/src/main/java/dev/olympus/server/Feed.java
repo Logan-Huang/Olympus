@@ -4,7 +4,6 @@ import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.game.ServerboundInteractPacket;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.animal.cow.Cow;
@@ -12,7 +11,6 @@ import net.minecraft.world.entity.animal.sheep.Sheep;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
@@ -53,7 +51,7 @@ final class Feed implements Skill {
         if (!player.onGround()) return Outcome.RUNNING;
         if (!Craft.select(player, wheat) || !livestock.isFood(player.getMainHandItem())
                 || !player.getMainHandItem().is(Items.WHEAT) || player.isShiftKeyDown()) return fail("cannot select wheat");
-        var contact = aim(player, livestock);
+        var contact = EntityReach.aim(player, livestock);
         if (contact == null) return fail("interaction obstructed");
         int before = player.getInventory().countItem(Items.WHEAT);
         player.connection.handleInteract(new ServerboundInteractPacket(livestock.getId(), InteractionHand.MAIN_HAND,
@@ -75,25 +73,6 @@ final class Feed implements Skill {
         if (mob.getClass() == Cow.class && mob.getType() == EntityTypes.COW) return mob;
         if (mob.getClass() == Sheep.class && mob.getType() == EntityTypes.SHEEP) return mob;
         return null;
-    }
-
-    private static Vec3 aim(EntityPlayerMPFake player, Animal target) {
-        Survival.inputs(player).lookAt(target.getBoundingBox().getCenter());
-        player.setYHeadRot(player.getYRot());
-        var eye = player.getEyePosition();
-        var end = eye.add(player.getViewVector(1).scale(Math.min(3, player.entityInteractionRange())));
-        var contact = target.getBoundingBox().clip(eye, end).orElse(null);
-        if (contact == null) return null;
-        var ray = Sight.ray(player, contact);
-        if (ray == null || ray.getType() != HitResult.Type.MISS) return null;
-        var obstacles = new ArrayList<Entity>();
-        player.level().getEntities(EntityTypeTest.forClass(Entity.class), new AABB(eye, contact).inflate(0.5),
-                other -> {
-                    if (other == player || other == target || !other.isPickable()) return false;
-                    var box = other.getBoundingBox().inflate(other.getPickRadius());
-                    return box.contains(eye) || box.clip(eye, contact).isPresent();
-                }, obstacles, 1);
-        return obstacles.isEmpty() ? contact : null;
     }
 
     private Outcome fail(String reason) {

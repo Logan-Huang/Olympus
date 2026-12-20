@@ -103,13 +103,18 @@ function controller(tmp) {
   for (const item of ['src', 'package.json', 'package-lock.json', 'tsconfig.json']) {
     cpSync(join(root, 'controller', item), join(dir, item), { recursive: true })
   }
-  npm(dir, 'ci', '--ignore-scripts', '--no-audit', '--no-fund')
+  npm(dir, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', ...(cross ? ['--os=win32', '--cpu=x64'] : []))
   npm(dir, 'run', 'build')
   put(join(dir, 'package.json'), 'controller/package.json')
   walk(join(dir, 'build', 'src'), (file, name) => {
     if (name.endsWith('.js') && name !== 'credential.js') put(file, 'controller/build/src/' + name)
   })
-  // Desktop disables paid routes. No API key storage bindings or npm runtime are needed.
+  // Only the platform's locked OS-vault binding is needed by optional ChatGPT sign-in.
+  const target = winTarget ? 'win32-x64-msvc' : platform
+  const binding = join(dir, 'node_modules', '@napi-rs', 'keyring-' + target)
+  put(join(binding, 'keyring.' + target + '.node'), 'controller/build/src/plan-keyring.node')
+  put(join(dir, 'node_modules', '@napi-rs', 'keyring', 'LICENSE'), 'licenses/keyring.txt')
+  put(join(binding, 'LICENSE.third-party.md'), 'licenses/keyring-third-party.txt')
   walk(join(dir, 'node_modules', 'zod'), (file, name) => {
     if (name === 'LICENSE' || name === 'package.json' || name === 'index.js'
         || name.startsWith('v4/') && name.endsWith('.js')) put(file, 'controller/node_modules/zod/' + name)

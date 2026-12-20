@@ -1,0 +1,31 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { launch } from './launcher.js';
+import { PlanStore } from './plan-storage.js';
+import { accountAction, manageAccount, desktopPlan } from './desktop-plan.js';
+
+async function main() {
+  const options = process.env['OLYMPUS_DESKTOP_PLAN'];
+  delete process.env['OLYMPUS_DESKTOP_PLAN'];
+  if (!options || options.length > 2048) return 2;
+  const input: unknown = JSON.parse(options);
+  if (process.argv[2] === 'account' && process.argv.length === 3) {
+    const action = accountAction.parse(input);
+    if (action.type === 'accounts' && !existsSync(join(homedir(), '.olympus', 'plan', 'accounts.bin'))) {
+      console.info(JSON.stringify({ accounts: [], models: [], welcome: false }));
+      return 0;
+    }
+    await using store = await PlanStore.open();
+    console.info(JSON.stringify(await manageAccount(store, action)));
+    return 0;
+  }
+  if (process.argv[2] !== 'start' || process.env['OLYMPUS_PROVIDERS_FILE']) return 2;
+  await using store = await PlanStore.open();
+  return await launch('dev', process.argv.slice(3), await desktopPlan(store, input));
+}
+try { process.exitCode = await main(); }
+catch {
+  console.error('Olympus launcher failed. Check ChatGPT account access.');
+  process.exitCode = 1;
+}

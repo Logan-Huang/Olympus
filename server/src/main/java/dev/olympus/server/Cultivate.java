@@ -13,13 +13,24 @@ final class Cultivate implements Skill {
     private final Claims claims;
     private final BlockPos soil;
     private final boolean plant;
+    private final RiversideGarden.Site reseed;
     private String detail;
     private boolean tilled;
 
     Cultivate(Claims claims, BlockPos soil, boolean plant) {
+        this(claims, soil, plant, null);
+    }
+
+    static Cultivate reseed(Claims claims, BlockPos plot, RiversideGarden.Site field) {
+        if (!field.plots().contains(plot)) throw new IllegalArgumentException("Outside the garden");
+        return new Cultivate(claims, plot.below(), true, field);
+    }
+
+    private Cultivate(Claims claims, BlockPos soil, boolean plant, RiversideGarden.Site reseed) {
         this.claims = claims;
         this.soil = soil;
         this.plant = plant;
+        this.reseed = reseed;
         detail = plant ? "tilling" : "laying path";
     }
 
@@ -38,11 +49,14 @@ final class Cultivate implements Skill {
         if (!Farm.ready(player) || !player.onGround() || !Protection.permits(player, soil)
                 || !Protection.permits(player, above) || !claims.acquire(player, soil, this)
                 || !claims.acquire(player, above, this)) return fail("plot unavailable");
-        var hit = Sight.aim(player, soil, Vec3.atCenterOf(soil));
+        var hit = Sight.aim(player, soil, Vec3.atCenterOf(soil).add(0, plant ? 0.39 : 0.42, 0));
         if (hit == null || hit.getDirection() != Direction.UP || !level.getBlockState(above).isAir()) {
             return fail("top of soil obstructed");
         }
         var base = level.getBlockState(soil);
+        if (reseed != null && (!base.is(Blocks.FARMLAND) || !reseed.established(player, claims)
+                || claims.inYard(above) || claims.building(above) || claims.building(soil)))
+            return fail("garden changed");
         int seeds = Farm.slot(player, Items.WHEAT_SEEDS);
         if (plant && seeds < 0) return fail("need wheat seeds");
         if (tilled && !base.is(Blocks.FARMLAND)) return fail("soil changed");

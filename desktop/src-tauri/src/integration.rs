@@ -189,7 +189,7 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
     };
     host.save_launch(
         serde_json::from_value(serde_json::json!({
-            "model": null, "models":models, "profile":"balanced", "performance":"auto"
+            "model": null, "models":models, "profile":"balanced", "performance":"auto", "chatTriage": false
         }))
         .unwrap(),
     )?;
@@ -200,7 +200,8 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
             frame["online"] == true
                 && frame["controller"] == "ready"
                 && frame["agents"].as_array().is_some_and(|a| {
-                    a.len() == 10 && a.iter().all(|agent| agent["online"] == false)
+                    a.len() == actions::SLOTS.len()
+                        && a.iter().all(|agent| agent["online"] == false)
                 })
         },
         if host.package.is_some() { 480 } else { 180 },
@@ -216,7 +217,7 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
         return Err("World settings were lost on start or the seed was not locked");
     }
     println!(
-        "Desktop server is ready with preserved settings, authenticated controller and ten offline agents"
+        "Desktop server is ready with preserved settings, authenticated controller and fifteen offline agents"
     );
     let until = Instant::now() + Duration::from_secs(15);
     loop {
@@ -225,9 +226,9 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
             && memory["worldId"] == initial["worldId"]
             && memory["agents"]
                 .as_object()
-                .is_some_and(|agents| agents.len() == 10)
+                .is_some_and(|agents| agents.len() == actions::SLOTS.len())
         {
-            println!("Confirmed current memory for the active world and ten configured agents");
+            println!("Confirmed current memory for the active world and fifteen configured agents");
             break;
         }
         if Instant::now() >= until {
@@ -246,6 +247,8 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
                     agents.iter().any(|agent| {
                         agent["alias"] == *name
                             && agent["online"] == true
+                            && agent["mode"] == "civilization"
+                            && agent["combat"] == true
                             && agent["inventory"].as_array().is_some_and(Vec::is_empty)
                     })
                 })
@@ -257,6 +260,12 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
         "Confirmed three online players with empty inventories, {} observed cells",
         joined["terrain"].as_array().map_or(0, Vec::len)
     );
+    // Keep the explicit follow and design scenarios independent of settlement work.
+    host.action(Action::Group {
+        task: actions::Group::Mode {
+            mode: actions::Mode::Manual,
+        },
+    })?;
     host.action(Action::Status {})?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let log = host.root.join("server/run/logs/latest.log");
@@ -392,6 +401,8 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
         depth: 6,
         wood: "spruce".into(),
         turns: -1,
+        finish: None,
+        decor: None,
     })?;
     observe(
         host,

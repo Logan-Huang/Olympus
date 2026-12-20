@@ -1,0 +1,92 @@
+package dev.olympus.server;
+
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/** Complete sentences only. No player text becomes a command, a coordinate or a recipe. */
+enum WorkOrder {
+    BED("Craft a bed", "Check matching wool and planks", "Prepare the materials", "Craft and verify the bed"),
+    IRON_PICKAXE("Make an iron pickaxe", "Mine and smelt three ingots", "Return and prepare handles", "Craft the pick"),
+    WATER("Fetch water", "Prepare a bucket", "Collect source water"),
+    WATER_CHEST("Deliver a water bucket", "Prepare supplies", "Collect water", "Stock a single chest"),
+    SORT("Sort carried items", "Group ordinary stacks", "Verify the inventory"),
+    SORT_CHEST("Sort the delivery chest", "Check the crew chest", "Group and verify stacks"),
+    FISH("Go fishing", "Prepare the rod", "Cast and watch the float", "Reel in the catch"),
+    TAME("Tame an animal", "Select bait", "Approach a wild animal", "Feed and verify trust"),
+    TAME_CAT("Tame a cat", "Find fresh fish", "Let the cat approach", "Offer fish and verify trust"),
+    TAME_WOLF("Tame a wolf", "Find bones", "Approach a wild wolf", "Offer bones and verify trust"),
+    TAME_PARROT("Tame a parrot", "Find seeds", "Approach a wild parrot", "Offer seeds and verify trust"),
+    REDSTONE("Build an automatic smelter", "Survey and count stock", "Wire the output gauge", "Install furnace and hoppers"),
+    MOB_FARM("Build a mob farm", "Survey and count stock", "Install the collector", "Build trap and lure"),
+    GOLD_FARM("Build a gold farm", "Survey and count stock", "Install the collector", "Build trap and lure"),
+    NETHER("Enter the Nether", "Find a visible lit portal", "Walk through the portal", "Check arrival"),
+    OVERWORLD("Return to the Overworld", "Find a visible lit portal", "Walk through the portal", "Check arrival"),
+    BARTER("Barter with a piglin", "Wear gold armor", "Offer a gold ingot", "Collect the barter"),
+    NETHERITE("Get a netherite ingot", "Mine ancient debris", "Prepare gold and smelt", "Craft the ingot"),
+    MENDING("Buy a Mending book", "Find or recruit a librarian", "Inspect offers", "Buy the book"),
+    TRADING_HALL("Build a trading hall", "Prepare materials", "Build stalls", "Finish workstations"),
+    BEACON("Get a beacon", "Check star and obsidian", "Prepare glass", "Craft the beacon"),
+    END_GATEWAY("Go through an End gateway", "Find a visible gateway", "Climb level with it", "Throw a pearl in",
+            "Arrive on the other side"),
+    END_CITY("Raid an End city for an elytra", "Cut End stone to bridge with", "Find the ship by sight",
+            "Bridge across the void", "Breach the hold and fight", "Take the elytra and loot", "Walk back to the gateway"),
+    END_EXIT("Leave the End", "Find the exit portal", "Walk to the fountain", "Step in and respawn at home");
+
+    final String title;
+    final List<String> steps;
+
+    WorkOrder(String title, String... steps) {
+        this.title = title;
+        this.steps = List.of(steps);
+    }
+
+    String id() { return name().toLowerCase(Locale.ROOT); }
+    static List<String> ids() { return Arrays.stream(values()).map(WorkOrder::id).toList(); }
+
+    static WorkOrder named(String name) {
+        for (var order : values()) if (order.id().equals(name)) return order;
+        throw new IllegalArgumentException("Unknown survival job");
+    }
+
+    private static final Pattern PREFIX = Pattern.compile(
+            "^(?:please )?(?:(?:can|could|would|will) (?:you|someone|somebody|anyone|one of you) )?(?:please )?(?:go )?");
+    private static final Pattern WATER_REQUEST = Pattern.compile(
+            "(?:get|fetch|bring|make|craft|collect) (?:me |us )?(?:a |one |the )?(?:water bucket|bucket of water)"
+                    + "((?: and)? (?:(?:put|place|store|leave|drop|deposit) (?:it )?)?(?:in|into|inside) (?:a |the |our )?chest)?");
+
+    static WorkOrder parse(String line) {
+        if (line == null || line.length() > 160 || line.indexOf('\n') >= 0) return null;
+        String s = line.strip().toLowerCase(Locale.ROOT).replaceAll(" +", " ")
+                .replaceFirst("[?!.]+$", "").replaceFirst(",? please$", "");
+        s = PREFIX.matcher(s).replaceFirst("");
+        if (s.matches("(?:craft|make) (?:me |us )?(?:a |one |the )?bed(?: for (?:me|us))?")) return BED;
+        if (s.matches("(?:craft|make|get|forge) (?:me |us )?(?:an? |one |the )?iron (?:pickaxe|pick)")) return IRON_PICKAXE;
+        var water = WATER_REQUEST.matcher(s);
+        if (water.matches()) return water.group(1) == null ? WATER : WATER_CHEST;
+        if (s.matches("(?:make|build|construct|set up) (?:me |us )?(?:a |an |the )?(?:(?:automatic|automated|auto) )?gold farm")) return GOLD_FARM;
+        if (s.matches("(?:make|build|construct|set up) (?:a |an |the )?(?:automatic |auto |hostile )?mob farm")) return MOB_FARM;
+        if (s.matches("(?:make|build|construct|set up) (?:a |the )?(?:complex )?redstone (?:machine|contraption)")) return REDSTONE;
+        if (s.matches("(?:make|build|construct|set up) (?:a |the )?(?:villager )?trading hall")) return TRADING_HALL;
+        if (s.matches("(?:get|make|craft|bring|fetch) (?:me |us )?(?:a |one |the )?netherite ingot")) return NETHERITE;
+        if (s.matches("(?:get|make|craft|build|bring|fetch) (?:me |us )?(?:a |one |the )?beacon")) return BEACON;
+        if (s.matches("(?:get|find|make|set up) (?:me |us )?(?:a |the )?mending (?:villager|librarian|trade)")) return MENDING;
+        if (s.matches("(?:trade|barter) with (?:a |the )?piglins?")) return BARTER;
+        if (s.matches("(?:get|find|bring|fetch) (?:me |us )?(?:an? |the )?elytra(?: from (?:an? |the )?end (?:city|ship))?")
+                || s.matches("(?:raid|loot) (?:an? |the )?end (?:city|ship)")) return END_CITY;
+        if (s.matches("(?:build|make|set up) (?:a |an )?(?:automatic |auto[- ]?|automated )smelter")) return REDSTONE;
+        return switch (s) {
+            case "enter the nether", "to the nether", "travel to the nether" -> NETHER;
+            case "return through the portal", "return to the overworld", "back to the overworld" -> OVERWORLD;
+            case "fish", "fishing", "catch fish", "catch a fish", "catch some fish" -> FISH;
+            case "sort items", "sort your items", "sort your inventory", "organize your inventory", "sort inventory" -> SORT;
+            case "sort the chest", "sort the delivery chest", "sort chest", "sort the items in the chest" -> SORT_CHEST;
+            case "tame an animal", "tame a pet" -> TAME;
+            case "tame a wolf", "tame a dog" -> TAME_WOLF;
+            case "tame a cat" -> TAME_CAT;
+            case "tame a parrot" -> TAME_PARROT;
+            default -> null;
+        };
+    }
+}

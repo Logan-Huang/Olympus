@@ -1,3 +1,6 @@
+import { tileImage } from './localTiles';
+import { activityLabel } from './data';
+import { Goal } from './Goal';
 import { useState } from 'react';
 import { Backpack, ChevronRight, Drumstick, Heart, History, LogOut, Play, Plus, Search, Shield, Square, UserRound, Users } from 'lucide-react';
 import type { Ask } from './Controls';
@@ -29,29 +32,37 @@ function Vital({ value, food = false }: { value?: number; food?: boolean }) {
 export function Roster({ monitor: m, inspect, all, more, ask }: { monitor: Monitor; inspect: (id: string) => void; all?: boolean; more?: () => void; ask?: Ask }) {
   const [term, setTerm] = useState('');
   const [filter, setFilter] = useState('All');
+  const [packs, showPacks] = useState(false);
+  const query = term.trim().toLowerCase().replaceAll('_',' ');
   const agents: Profile[] = m.agents;
   const sorted = agents.toSorted((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)));
-  const rows = all ? sorted.filter(agent => (filter === 'All' || agent.online === (filter === 'Online')) &&
-    (agent.alias + ' ' + agent.slot).toLowerCase().includes(term.toLowerCase())) : sorted.slice(0, 5);
+  const rows = all || packs ? sorted.filter(agent => (filter === 'All' || agent.online === (filter === 'Online')) &&
+    ((agent.alias + ' ' + agent.slot).toLowerCase().replaceAll('_',' ').includes(query)
+      || (packs && (agent.inventory?.some(stack => matchesItem(stack.item,query)) ||
+        Object.values(agent.equipment??{}).some(id => matchesItem(id,query)))))) : sorted.slice(0, 5);
   return <section className="panel roster">
     <div className="panel-title">
-      <h2>{all ? 'Agent roster' : 'Agents'} <small className="count">{agents.length}</small></h2>
+      <h2>{all ? 'Agent roster' : 'Agents'} <small className="count">{agents.length}</small>
+        <button className="packs-toggle" aria-pressed={packs} onClick={()=>{showPacks(!packs);setTerm('');setFilter('All');}}>
+          <Backpack size={14}/>Inventories</button></h2>
       {more && <More onClick={more}>All agents</More>}
-      {all && <div className="row">
+      {(all || packs) && <div className="row">
         {ask && m.managed && !m.data?.stopped && m.agents.some(a => a.online) && <button
           disabled={!m.canSend} onClick={() => ask({ type: 'group', task: { type: 'resume' } })}>
           <Users size={14}/>Group order</button>}
+        {ask && m.managed && !m.data?.stopped && m.agents.some(a => a.online && a.mode !== 'civilization') &&
+          <button disabled={!m.canSend} onClick={() => ask({type:'group',task:{type:'mode', mode:'civilization'}})}>Enable civilization</button>}
         <label className="search"><Search size={14} />
-        <input placeholder="Find an agent" aria-label="Find an agent" value={term} onChange={e => setTerm(e.target.value)} /></label>
+        <input placeholder={packs?'Find agent or item':'Find an agent'} aria-label={packs?'Find agent or item':'Find an agent'} value={term} onChange={e => setTerm(e.target.value)} /></label>
         <select aria-label="Agent status" value={filter} onChange={e => setFilter(e.target.value)}>
           {['All', 'Online', 'Offline'].map(f => <option key={f}>{f}</option>)}</select></div>}
     </div>
-    {rows.length ? <div className="table-scroll"><table>
+    {packs && rows.length ? <CrewPacks rows={rows} query={query} inspect={inspect}/> : rows.length ? <div className="table-scroll"><table>
       <thead><tr><th>Agent</th><th>Status</th><th>Health</th><th>Hunger</th><th>Current task</th><th>Position</th><th /></tr></thead>
       <tbody>{rows.map(a => <tr key={a.slot} onClick={() => inspect(a.alias)}>
         <td><button className="agent-link"><Mark slot={a.slot} />{a.alias}</button></td><td><AgentStatus profile={a} /></td>
         <td><Vital value={a.health} /></td><td><Vital value={a.food} food /></td>
-        <td className="clipped" title={a.state}>{a.online && a.state ? humanize(a.state) : '—'}</td>
+        <td className="clipped" title={activityLabel(a)}>{a.online && a.state ? activityLabel(a) : '—'}</td>
         <td className="mono dim">{position(a)}</td><td><ChevronRight size={15}/></td>
       </tr>)}</tbody>
     </table></div> : <Empty icon={Users} title={agents.length ? 'No matching agents' : 'No roster available'}>
@@ -98,6 +109,50 @@ function Experience({ bio, roster }: { bio: Biography; roster: Profile[] }) {
   </div>;
 }
 
+function matchesItem(item:string, query:string) {
+  return item.replaceAll('_',' ').includes(query);
+}
+
+function Slots({ items, query = '' }: { items: NonNullable<Profile['inventory']>; query?: string }) {
+  const bySlot = new Map(items.map(entry=>[entry.slot,entry]));
+  return <div className="inventory">{Array.from({ length: 36 }, (_, slot) => {
+    const stack = bySlot.get(slot);
+    const label = stack ? humanize(stack.item) + ' × ' + stack.count : 'Empty slot ' + (slot + 1);
+    return <span role="img" aria-label={label} key={slot} title={label}
+      className={stack ? query && matchesItem(stack.item,query) ? 'filled match' : 'filled' : ''}>
+      {stack && <InventoryIcon item={stack.item}/>}
+      {stack && stack.count > 1 && <b>{stack.count}</b>}
+    </span>;
+  })}</div>;
+}
+
+function CrewPacks({ rows, query, inspect }: { rows: Profile[]; query: string; inspect: (alias: string)=>void }) {
+  return <div className="crew-packs">{rows.map(a=>{
+    const gear = Object.entries(a.equipment??{});
+    const count = query && a.inventory?.reduce((n,s)=>n+(matchesItem(s.item,query)?s.count:0),0);
+    return <article key={a.slot} aria-label={a.alias+' inventory'}>
+      <header className="row spread">
+        <button className="agent-link" onClick={()=>inspect(a.alias)}><Mark slot={a.slot}/>{a.alias}<ChevronRight size={13}/></button>
+        {a.inventory && <small className={a.inventory.length===36?'amber mono':'mono'}>
+          {!!count && count+' found · '}{a.inventory.length===36?'Full':a.inventory.length+' / 36'}</small>}
+      </header>
+      {a.inventory ? <Slots items={a.inventory} query={query}/> : <p>{a.online?'Waiting for inventory':'Offline'}</p>}
+      {a.equipment && <div className="pack-gear"><Shield size={14}/>
+        {gear.length ? gear.map(([slot,id])=>{
+          const label = humanize(slot)+' · '+humanize(id);
+          return <span key={slot} role="img" aria-label={label} title={label}
+            className={query && matchesItem(id,query)?'match':''}><InventoryIcon item={id}/></span>;
+        }) : <small>No equipment</small>}</div>}
+    </article>;
+  })}</div>;
+}
+
+function InventoryIcon({ item }: { item: string }) {
+  const icon = tileImage(item, 'inventory');
+  return icon ? <img className="inventory-icon" src={icon} alt=""/>
+    : <span className="item-fallback" aria-hidden>{humanize(item).split(' ').map(word => word[0]).join('').slice(0, 3)}</span>;
+}
+
 export function ProfileDrawer({ profile, monitor: m, ask, close, converse }: {
   profile: Profile; monitor: Monitor; ask: Ask; close: () => void; converse: StartChat;
 }) {
@@ -133,6 +188,7 @@ export function ProfileDrawer({ profile, monitor: m, ask, close, converse }: {
         <button aria-pressed={history} onClick={() => show(true)}>Biography</button>
       </div>}
       {history && bio ? <Experience bio={bio} roster={m.agents}/> : <>
+      {profile.online && profile.goal && <Goal goal={profile.goal}/>}
       {(profile.mode || profile.priority || profile.home) && <>
         <h3>Agent preferences</h3>
         <dl className="facts">
@@ -164,15 +220,12 @@ export function ProfileDrawer({ profile, monitor: m, ask, close, converse }: {
           <div><dt>Hunger</dt><dd><Vital value={profile.food} food /></dd></div>
         </dl>
         <h3><Backpack size={15} />Inventory {items && <small>{items.length} / 36 slots</small>}</h3>
-        {items && <div className="inventory">{Array.from({ length: 36 }, (_, slot) => {
-          const stack = items.find(entry => entry.slot === slot);
-          return <span key={slot} title={stack ? humanize(stack.item) + ' × ' + stack.count : 'Empty slot ' + (slot + 1)} className={stack ? 'filled' : ''}/>;
-        })}</div>}
+        {items && <Slots items={items}/>}
         <dl className="facts">{items?.toSorted((a, b) => a.slot - b.slot).map(item =>
           <div key={item.slot}><dt>{item.slot + 1} &nbsp; {humanize(item.item)}</dt><dd className="mono">× {item.count}</dd></div>)}</dl>
         <h3>Equipment</h3>
         {entries.length ? <dl className="facts">{entries.map(([part, id]) => <div key={part}><dt>{humanize(part)}</dt>
-          <dd>{humanize(id)}</dd></div>)}</dl> : <p>{profile.equipment ? 'No equipment worn or held.' : 'Equipment unavailable.'}</p>}
+          <dd className="equipped-item"><InventoryIcon item={id}/>{humanize(id)}</dd></div>)}</dl> : <p>{profile.equipment ? 'No equipment worn or held.' : 'Equipment unavailable.'}</p>}
       </> : <p>Inventory, equipment and vitals are visible while this player is connected.</p>}
       <h3>Recent activity</h3>
       <Activity events={events} />

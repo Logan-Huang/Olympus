@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowRight, Crosshair, MoveDownRight, PackageOpen } from 'lucide-react';
 import type { Monitor } from './monitor';
+import { districtBuilders, occupiedBy } from './district';
 import type { Action } from './runtime';
 import { Bearing, humanize, position, WorkKind, WorkPlan, worldScope, type SiteOrder } from './data';
 import { descriptions, location, materials, sitePlan, type Piece } from './works';
@@ -77,7 +78,7 @@ export function SiteWork({monitor:m, request,close}: {
   const [error, fail] = useState('');
   const [draft, set] = useState({ agent:request.agent,kind:WorkKind.parse(request.kind),direction:Bearing.parse(request.direction),
     x:String(request.x), y:String(request.y), z:String(request.z), length:String(request.length) });
-  const idle=m.agents.filter(a=>a.online && a.state==='idle');
+  const idle=districtBuilders(m.data,m.agents);
   const worker=idle.find(a=>a.alias===draft.agent);
   const fixed=draft.kind==='workshop';
   const wide=draft.kind==='porch'||draft.kind==='balcony';
@@ -85,7 +86,8 @@ export function SiteWork({monitor:m, request,close}: {
     x:Number(draft.x||NaN), y:Number(draft.y||NaN), z:Number(draft.z||NaN)});
   const order=valid.data;
   const plan=order && sitePlan(order,worker?.inventory);
-  const disabled=!order || !worker || !m.canSend || m.data?.stopped || worldScope(m.data)!==world;
+  const conflict=order&&occupiedBy(m.data,order);
+  const disabled=!order || !worker || !!conflict || !m.canSend || m.data?.stopped || worldScope(m.data)!==world;
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!order || disabled) return;
@@ -99,7 +101,7 @@ export function SiteWork({monitor:m, request,close}: {
         <div className="form-pair">
           <label>Builder<select value={draft.agent} onChange={e=>set({...draft,agent:e.target.value})}>
             {!worker && <option value={draft.agent} disabled>{draft.agent} · Unavailable</option>}
-            {idle.map(a=><option key={a.alias}>{a.alias}</option>)}
+            {idle.map(a=><option key={a.alias} value={a.alias}>{a.alias}{a.state==='idle'?'':' · regroup'}</option>)}
           </select></label>
           <label>Work<select value={draft.kind} onChange={e=>{
             const kind=WorkKind.parse(e.target.value);
@@ -150,7 +152,8 @@ export function SiteWork({monitor:m, request,close}: {
           </div>
         </> : <p role="alert">Enter valid whole coordinates and a supported length to view the layout.</p>}
       </div>
-      {(error || !worker) && <div className="alert" role="alert">{error || 'Choose an idle builder.'}</div>}
+      {conflict&&<div role="alert" className="alert">This site overlaps {conflict.name}. Choose a different row or wait for the crew to finish.</div>}
+      {(error || !worker) && <div className="alert" role="alert">{error || 'Choose a free builder or one who can regroup.'}</div>}
       <div className="actions"><button type="button" disabled={m.busy} onClick={close}>Cancel</button>
         <button type="submit" disabled={disabled} className="primary">Assign site work<ArrowRight size={14}/></button></div>
     </form>

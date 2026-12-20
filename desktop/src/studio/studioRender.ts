@@ -90,7 +90,7 @@ function resources(gl:WebGL2RenderingContext) {
   return {program,vao,buffer,attribute,texture,frame:()=>object(gl.createFramebuffer(),f=>gl.deleteFramebuffer(f)),
     dispose:()=>{for(const destroy of release.reverse())destroy();release.length=0;}};
 }
-export function scene(canvas:HTMLCanvasElement,plan:StudioPlan) {
+export function scene(canvas:HTMLCanvasElement,plan:StudioPlan,front=0) {
   const gl=canvas.getContext('webgl2',{alpha:false,antialias:true,preserveDrawingBuffer:true});
   if(!gl)throw Error('WebGL 2 is unavailable. Enable hardware acceleration and reopen the studio.');
   const {program,vao,buffer,attribute,texture,frame,dispose}=resources(gl);
@@ -99,7 +99,7 @@ export function scene(canvas:HTMLCanvasElement,plan:StudioPlan) {
     const house=program(shaders.houseVert,shaders.houseFrag);
     const sky=program(shaders.skyVert,shaders.skyFrag);
     const glow=program(shaders.glowVert,shaders.glowFrag);
-    const {vertices,indices,layers,lamps}=mesh(plan);
+    const {vertices,indices,solidCount,layers,lamps}=mesh(plan);
     const total=indices.length;
     const geometry=vao();
     buffer(vertices);buffer(indices,gl.ELEMENT_ARRAY_BUFFER);
@@ -127,7 +127,7 @@ export function scene(canvas:HTMLCanvasElement,plan:StudioPlan) {
     const fit=framing(plan);
     const radius=Math.hypot(plan.width,plan.height,plan.depth)*.525;
     const mid:V3=[plan.width*.5,plan.height*.5,plan.depth*.5];
-    const sun=orientation(-.79,.852);
+    const sun=orientation(front-.79,Math.max(plan.width,plan.depth)<32?.69:.852);
     const uniform=(p:WebGLProgram,name:string)=>gl.getUniformLocation(p,name);
     for(const p of [house,sky,silhouette]){
       gl.useProgram(p);
@@ -148,7 +148,7 @@ export function scene(canvas:HTMLCanvasElement,plan:StudioPlan) {
     if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error('Shadow buffer unavailable');
     gl.viewport(0,0,size,size);gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);
-    gl.bindVertexArray(geometry);gl.drawElements(gl.TRIANGLES,total,gl.UNSIGNED_INT,0);
+    gl.bindVertexArray(geometry);gl.drawElements(gl.TRIANGLES,solidCount,gl.UNSIGNED_INT,0);
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.frontFace(gl.CW);
     function render(camera:Camera) {
@@ -171,9 +171,14 @@ export function scene(canvas:HTMLCanvasElement,plan:StudioPlan) {
       g.disable(g.CULL_FACE);g.disable(g.DEPTH_TEST);g.bindVertexArray(null);
       use(sky);g.drawArrays(g.TRIANGLES,0,3);
       g.enable(g.CULL_FACE);g.enable(g.DEPTH_TEST);
-      g.bindVertexArray(geometry);use(house);g.drawElements(g.TRIANGLES,total,g.UNSIGNED_INT,0);
-      g.disable(g.CULL_FACE);g.enable(g.BLEND);g.blendFunc(g.ONE,g.ONE_MINUS_SRC_COLOR);
-      g.depthMask(false);g.bindVertexArray(halos);use(glow);
+      g.bindVertexArray(geometry);use(house);g.drawElements(g.TRIANGLES,solidCount,g.UNSIGNED_INT,0);
+      g.enable(g.BLEND);g.depthMask(false);
+      if(total>solidCount){
+        g.blendFunc(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA);
+        g.drawElements(g.TRIANGLES,total-solidCount,g.UNSIGNED_INT,solidCount*Uint32Array.BYTES_PER_ELEMENT);
+      }
+      g.disable(g.CULL_FACE);g.blendFunc(g.ONE,g.ONE_MINUS_SRC_COLOR);
+      g.bindVertexArray(halos);use(glow);
       g.drawArraysInstanced(g.TRIANGLES,0,6,lampCount);
       g.depthMask(true);g.disable(g.BLEND);g.bindVertexArray(null);g.useProgram(null);
     }

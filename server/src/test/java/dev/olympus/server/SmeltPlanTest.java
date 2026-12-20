@@ -11,6 +11,21 @@ import static dev.olympus.server.SmeltPlan.Material.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class SmeltPlanTest {
+    @ParameterizedTest
+    @CsvSource({"cooked_chicken,CHICKEN", "cooked_rabbit,RABBIT", "cooked_beef,BEEF",
+            "cooked_mutton,MUTTON", "cooked_porkchop,PORKCHOP"})
+    void aHuntNeedsMatchingRawMeatAndActualFuel(String recipe, SmeltPlan.Material raw) {
+        var stock = List.of(new Stock(raw, 1), new Stock(PLANK, 1));
+        var meal = SmeltPlan.prepare(recipe, 1, stock).orElseThrow();
+        assertEquals(List.of(0), meal.inputs());
+        assertEquals(List.of(1), meal.fuels());
+        assertTrue(meal.fits(recipe, stock));
+        assertTrue(MealPolicy.READY.contains(recipe));
+        assertFalse(MealPolicy.READY.contains(recipe.substring("cooked_".length())));
+        assertTrue(SmeltPlan.prepare(recipe, 1, List.of(new Stock(raw, 1))).isEmpty());
+        assertTrue(SmeltPlan.prepare(recipe, 1, List.of(new Stock(COD, 1), new Stock(COAL, 1))).isEmpty());
+    }
+
     @Test void reservesRealInputsAcrossSlotsAndPrefersPlanksForSmallBatches() {
         var stock = List.of(new Stock(COAL, 1), new Stock(LOG, 1), new Stock(OTHER, 64),
                 new Stock(PLANK, 1), new Stock(LOG, 1), new Stock(PLANK, 1));
@@ -29,6 +44,15 @@ final class SmeltPlanTest {
         assertEquals(count, plan.inputs().size());
         assertEquals(coal, plan.fuels().stream().filter(slot -> slot == 1).count());
         assertEquals(planks, plan.fuels().stream().filter(slot -> slot == 2).count());
+    }
+
+    @Test void savesScarceToolWoodWhenMetalWorkersHaveSpareCoal() {
+        var ore = new Stock(RAW_COPPER, 7);
+        var boards = new Stock(PLANK, 11);
+        var spare = List.of(ore, new Stock(COAL, 2), boards);
+        assertEquals(List.of(1), SmeltPlan.prepare("copper_ingot", 7, spare).orElseThrow().fuels());
+        var scarce = List.of(ore, new Stock(COAL, 1), boards);
+        assertEquals(List.of(2, 2, 2, 2, 2), SmeltPlan.prepare("copper_ingot", 7, scarce).orElseThrow().fuels());
     }
 
     @Test void exactFuelAndInputBounds() {

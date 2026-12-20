@@ -1,0 +1,21 @@
+.split > .project-view { align-self: start; }
+.project-views {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 8px; padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.project-switch {
+  display: flex; gap: 3px; padding: 3px;
+  background: #101114; border: 1px solid var(--line); border-radius: 9px;
+}
+.project-views button { padding: 6px 10px; }
+.project-switch button { border-color: transparent; border-radius: 6px; background: transparent; color: var(--body); }
+.project-switch button[aria-pressed="true"] { color: var(--amber); background: #302922; border-color: #564735; }
+.project-scene {
+  position: relative; flex: 1 0 clamp(350px, 58vh, 730px); min-height: 350px;
+  display: grid; place-items: center; color: var(--body); border-bottom: 1px solid var(--line);
+}
+@media (max-width: 580px) {
+  .project-views { padding-inline: 10px; }
+  .project-views button { padding-inline: 7px; }
+}

@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInbox } from './useInbox';
+import { blueprintPayload, previewOutcome, type PreviewCheck } from './blueprintImport';
+import {matchingArea, type PreviewArea} from './houseSize';
+import { BlueprintFile } from './data';
+import { importBlueprint } from './runtime';
 import { appendSample, fresh, LaunchSchema, lifecycle, MaintenanceSchema, matchingMemory, RulesSchema,
   snapshot, worldScope, type Profile, type Sample, type Snapshot } from './data';
-import { acceptEula, backupWorld, isNative, restoreWorld, saveLaunch, saveMaintenance, saveRules, sendAction, startServer, status, stopServer,
+import { type PlanLaunch, acceptEula, backupWorld, isNative, restoreWorld, saveLaunch, saveMaintenance, saveRules, sendAction, startServer, status, stopServer,
   type Action, type Launch, type Maintenance, type Rules, type ServerStatus } from './runtime';
 
 export type Control = Action | { type: 'startServer' } | { type: 'stopServer' } | { type: 'backup' } | { type: 'restore'; id: string };
@@ -23,6 +27,8 @@ export function useMonitor() {
   const [fault, setFault] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [previewCheck, setPreviewCheck] = useState<PreviewCheck | null>(null);
+  const [area,suggestArea]=useState<PreviewArea>();
   const [now, setNow] = useState(Date.now);
   const refreshing = useRef(false);
   const prev = useRef<Snapshot | null>(null);
@@ -80,7 +86,8 @@ export function useMonitor() {
     ? matchingMemory(host?.memory, current, now) : null, [managed, current, host?.memory, now]);
   const canSend = active && managed && !busy;
   const inbox = useInbox(managed ? current?.worldId : undefined, host?.startedAt,
-    !!(canSend && current?.controller === 'ready' && !current.stopped));
+    !!(canSend && current?.controller === 'ready' && !current.stopped),
+    !!host && host.phase==='stopped' && !file && !fault);
   const { stopped, canStart, canBackup, canStop, canHalt, canAccept, canConfigure, needsSetup } = lifecycle(host, busy || !!file, !!fault);
 
   async function updateSettings(allowed: boolean, save: () => Promise<void>, success: string) {
@@ -122,7 +129,13 @@ export function useMonitor() {
       } else if (action.type === 'restore' && canBackup) {
         const saved = await restoreWorld(action.id); result = 'World restored. Rollback copy saved as ' + saved.id + '.';
       } else if (canSend && action.type !== 'startServer' && action.type !== 'stopServer' && action.type !== 'backup' && action.type !== 'restore') {
+        const since = Date.now();
         await sendAction(action);
+        if (['build','hallCrew','preview','design','house'].includes(action.type)) suggestArea(undefined);
+        if (action.type === 'preview') {
+          setPreviewCheck({ file: action.file, since, session: host.startedAt });
+          result = 'Sent ' + action.file + ' to the local server for review.';
+        } else if (['build', 'hallCrew', 'house', 'design', 'base'].includes(action.type)) setPreviewCheck(null);
       } else throw new Error('The server state changed. Review it and try again.');
       setNotice(result);
       await refresh();
@@ -134,9 +147,29 @@ export function useMonitor() {
     }
   }
 
+  const canImport = native && !file && !fault && !busy && !!host
+    && (managed || host.phase === 'stopped' || host.phase === 'failed');
+  async function copyBlueprint(input: File) {
+    if (!canImport || running.current) throw new Error('The local library is unavailable.');
+    running.current = true;
+    setBusy(true);
+    try {
+      const saved = await importBlueprint(await blueprintPayload(input));
+      if (!BlueprintFile.safeParse(saved).success) throw new Error('Unexpected blueprint identifier.');
+      setPreviewCheck(null);
+      await refresh();
+      return saved;
+    } catch (error) {
+      throw new Error(message(error));
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+
   async function loadFile(input: File) {
     try {
-      if (input.size > 2 * 1024 * 1024) throw new Error('Choose a snapshot smaller than 2 MiB.');
+      if (input.size > 8 * 1024 * 1024) throw new Error('Choose a snapshot of 8 MiB or less.');
       const raw: unknown = JSON.parse(await input.text());
       setFile(snapshot(raw));
     } catch (error) {
@@ -146,7 +179,11 @@ export function useMonitor() {
 
   const agents: Profile[] = data?.agents ?? host?.roster.map(member => stopped ? { ...member, online: false } : member) ?? [];
   return { native, host, data, file, memory, active, managed, inbox, canSend, canHalt, canStart, canStop, canBackup, busy, notice,
-    fault, now, perform, canAccept, canConfigure, stopped, needsSetup, loadFile, refresh,
+    fault, now, perform, canAccept, canConfigure, stopped, needsSetup, loadFile, refresh, canImport, copyBlueprint, suggestArea,
+    studioArea:matchingArea(area,data),
+    previewCheck, previewResult: previewOutcome(previewCheck, current, host?.startedAt, now),
+    startWithPlan: (plan:PlanLaunch) => updateSettings(canStart, () => startServer(plan),
+      'Starting the server with your selected ChatGPT plan settings for this launch.'),
     configure, saveAcceptance: () => updateSettings(canAccept, acceptEula,
       'Minecraft EULA acceptance saved locally. The server remains stopped.'),
     savePreferences: (settings: Maintenance) => updateSettings(canConfigure, () => saveMaintenance(MaintenanceSchema.parse(settings)),

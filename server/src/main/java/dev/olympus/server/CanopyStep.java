@@ -24,38 +24,127 @@ import java.util.Set;
 /** A stranded wood gatherer may open a few natural leaf cells beside its footing, one at a time. */
 final class CanopyStep implements Skill {
     private final Claims claims;
+    private Gather harvest;
     private final Set<BlockPos> attempted = new HashSet<>();
     private BlockPos target;
     private BlockState expected;
     private Direction face;
+    private Vec3 aim;
+    private Direction opening;
+    private BlockPos from;
     private float progress;
 
     CanopyStep(Claims claims) { this.claims = claims; }
 
     boolean active() { return target != null; }
 
-    boolean begin(EntityPlayerMPFake player, NavigationTerrain terrain) {
-        if (attempted.size() >= 4 || !ready(player)) return false;
+    boolean begin(EntityPlayerMPFake player, NavigationTerrain terrain, Vec3 bearing) {
+        if (attempted.size() >= 8 || !ready(player)) return false;
         var here = player.blockPosition();
         var origin = new NavigationRoute.Cell(here.getX(), here.getZ());
         if (!terrain.leaves(origin) || Math.abs(terrain.at(origin).y() - here.getY()) > 0.01
                 || !natural(player.level().getBlockState(here.below()))) return false;
-        for (Direction dir : Direction.Plane.HORIZONTAL) {
-            var pos = here.below().relative(dir);
-            if (attempted.contains(pos) || !Protection.permits(player, pos) || !Sight.sees(player, pos)) continue;
-            var state = player.level().getBlockState(pos);
-            if (!natural(state) || !safe(player, pos) || !claims.tree(player, pos, this)) continue;
-            if (!player.getMainHandItem().isEmpty() && !Craft.select(player, player.getInventory().getFreeSlot())) {
-                claims.release(this);
-                return false;
-            }
-            attempted.add(pos);
-            target = pos;
-            expected = state;
-            progress = 0;
-            return true;
+        // Start on the lip facing the reported harvest. Never cut the natural
+        // support under our feet, even if our body is partly over the next one.
+        var directions = new java.util.ArrayList<Direction>();
+        Direction.Plane.HORIZONTAL.forEach(directions::add);
+        directions.sort(java.util.Comparator.comparingDouble(dir -> -bearing.dot(dir.getUnitVec3())));
+        for (Direction dir : directions) {
+            if (open(player, dir, -1)) return true;
+        }
+        // A low pocket can have a one- or two-high leaf rim. Open a single
+        // column through the rim instead of climbing straight back onto it.
+        for (var dir : directions) {
+            if (open(player, dir, 1) || open(player, dir, 0)) return true;
         }
         return false;
+    }
+
+    /** The gap may reveal another layer of leaves, a dangerous fall or an
+     * occupied landing. Step only onto the freshly witnessed, dry surface. */
+    NavigationRoute.Step landing(EntityPlayerMPFake player, NavigationTerrain terrain) {
+        if (!ready(player) || !player.blockPosition().equals(from)) return null;
+        var here = new NavigationRoute.Cell(from.getX(), from.getZ());
+        var floor = terrain.at(here);
+        if (!floor.level(player.getY()) || !terrain.leaves(here)) return null;
+        var next = BlockPos.containing(aim);
+        var cell = new NavigationRoute.Cell(next.getX(), next.getZ());
+        var landing = terrain.at(cell);
+        if (!landing.reachableFrom(floor, landing.y()) || landing.y() > floor.y()) return null;
+        return new NavigationRoute.Step(cell, landing.y());
+    }
+
+    /** A wall beside the worker hides the floor and any tree beyond. Open only a two-cell
+     * viewing gap, then survey again before committing any movement into it. */
+    boolean openSide(EntityPlayerMPFake player, NavigationTerrain terrain) {
+        if (attempted.size() >= 6 || !ready(player) || player.level() != player.level().getServer().overworld())
+            return false;
+        var here = player.blockPosition();
+        var floor = terrain.at(new NavigationRoute.Cell(here.getX(), here.getZ()));
+        if (!floor.usable() || floor.y() != here.getY() || !Protection.permits(player, here)
+                || claims.inYard(here) || claims.building(here)) return false;
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            var next = here.relative(dir);
+            var surface = terrain.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
+            if (surface.reachableFrom(floor, surface.y())) return false;
+        }
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            if (open(player, dir, 1) || open(player, dir, 0)) return true;
+        }
+        return false;
+    }
+
+    boolean finishOpening(EntityPlayerMPFake player, boolean descending) {
+        // Cut top down. Removing the bottom first can cause the leaf above
+        // to start decaying, changing its state halfway through the swing.
+        if (opening == null || !player.blockPosition().equals(from)) return false;
+        return open(player, opening, 1) || open(player, opening, 0)
+                || descending && open(player, opening, -1);
+    }
+
+    /** A confirmed cut can be hidden behind a single natural leaf. Open only
+     * the witnessed obstacle between this worker and the missing stump or drop. */
+    boolean uncover(EntityPlayerMPFake player, BlockPos wanted, Gather owner) {
+        if (attempted.size() >= 4 || !ready(player)) return false;
+        var hit = Sight.ray(player, Vec3.atCenterOf(wanted), Sight.RANGE, ClipContext.Fluid.ANY);
+        if (hit == null || hit.getType() != HitResult.Type.BLOCK || hit.isInside()) return false;
+        var pos = hit.getBlockPos();
+        var here = player.blockPosition();
+        int rise = pos.getY() - here.getY();
+        if (rise < 0 || rise > 2 || pos.atY(here.getY()).distManhattan(here) != 1
+                || wanted.distManhattan(pos) > 2) return false;
+        harvest = owner;
+        for (var side : Direction.Plane.HORIZONTAL) if (here.relative(side).above(rise).equals(pos))
+            return open(player, side, rise);
+        return false;
+    }
+
+    private boolean claim(EntityPlayerMPFake p, BlockPos pos) {
+        return claims.tree(p, pos, harvest == null ? this : harvest);
+    }
+
+    private boolean open(EntityPlayerMPFake player, Direction side, int height) {
+        var pos = player.blockPosition().relative(side).above(height);
+        if (attempted.size() >= 8 || attempted.contains(pos) || !ready(player)
+                || !Protection.permits(player, pos) || claims.inYard(pos) || claims.building(pos)) return false;
+        // Aim just inside the near face. A second leaf often hides the centre of the lower one.
+        var point = Vec3.atCenterOf(pos);
+        if (height >= 0) point = point.subtract(side.getUnitVec3().scale(0.46));
+        if (!Sight.hits(Sight.ray(player, point, Sight.RANGE, ClipContext.Fluid.ANY), pos)) return false;
+        var state = player.level().getBlockState(pos);
+        if (!natural(state) || !safe(player, pos, height >= 0) || !claim(player, pos)) return false;
+        if (!player.getMainHandItem().isEmpty() && !Craft.select(player, player.getInventory().getFreeSlot())) {
+            claims.release(this);
+            return false;
+        }
+        attempted.add(pos);
+        from = player.blockPosition().immutable();
+        opening = height < 0 ? null : side;
+        target = pos;
+        expected = state;
+        aim = point;
+        progress = 0;
+        return true;
     }
 
     private static boolean natural(BlockState state) {
@@ -69,12 +158,12 @@ final class CanopyStep implements Skill {
                 && player.containerMenu == player.inventoryMenu && MenuActions.canUseMenu(player);
     }
 
-    private static boolean safe(EntityPlayerMPFake player, BlockPos pos) {
+    private static boolean safe(EntityPlayerMPFake player, BlockPos pos, boolean wall) {
         var level = player.level();
         var column = new AABB(pos).expandTowards(0, 3, 0);
         if (player.getBoundingBox().intersects(column)) return false;
         // Require a visible, empty column. Never remove another player's floor or support for a falling block.
-        for (int i = 1; i <= 3; i++) {
+        for (int i = 1; !wall && i <= 3; i++) {
             var above = pos.above(i);
             var hit = Sight.ray(player, Vec3.atCenterOf(above));
             if (hit == null || hit.getType() != HitResult.Type.MISS || !level.getBlockState(above).isAir()) return false;
@@ -97,10 +186,12 @@ final class CanopyStep implements Skill {
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
         if (!ready(player) || !player.getMainHandItem().isEmpty() || !Protection.permits(player, target)
-                || player.blockPosition().below().distManhattan(target) != 1
-                || !claims.tree(player, target, this)) return Outcome.FAILED;
-        var hit = Sight.aim(player, target, Vec3.atCenterOf(target));
-        if (hit == null || player.level().getBlockState(target) != expected || !safe(player, target)) return Outcome.FAILED;
+                || (opening == null ? player.blockPosition().below().distManhattan(target) != 1
+                : !player.blockPosition().equals(from) || claims.inYard(target) || claims.building(target))
+                || !claim(player, target)) return Outcome.FAILED;
+        var hit = Sight.aim(player, target, aim);
+        if (hit == null || player.level().getBlockState(target) != expected || !safe(player, target, opening != null))
+            return Outcome.FAILED;
         float rate = expected.getDestroyProgress(player, player.level(), target);
         if (!Float.isFinite(rate) || rate <= 0 || rate >= 1) return Outcome.FAILED;
         if (face == null) {
@@ -126,5 +217,7 @@ final class CanopyStep implements Skill {
         target = null;
     }
 
-    @Override public String detail() { return "finding a step down through natural leaves"; }
+    @Override public String detail() {
+        return opening == null ? "finding a step down through natural leaves" : "opening a gap through natural leaves";
+    }
 }

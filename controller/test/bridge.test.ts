@@ -112,6 +112,21 @@ test('fragmented UTF-8, multiple frames and verified outcome become one attribut
   peer.socket.end();
 });
 
+test('player speech crosses the authenticated bridge without granting management rights', async t => {
+  const { bridge } = await fixture(t);
+  const peer = await authenticate(bridge);
+  const request = { ...command, ownerName: 'Visitor', ownerId: randomUUID(), instruction: 'hello',
+    observation: { ...command.observation, allowedActions: ['speak','wait'] } };
+  peer.send({ type:'playerChat', request });
+  assert.deepEqual(await peer.read(), { type:'proposal', proposal:{ ...scope, requestId:request.requestId,
+    source:'deterministic', action:{ type:'speak', text:"Hey! How's it going?" } } });
+  for (const type of ['dialogue','architecture','request']) {
+    peer.send({ type, request });
+    assert.deepEqual(await peer.read(), { type:'error', requestId:request.requestId, reason:'unauthorized' });
+  }
+  peer.socket.destroy();
+});
+
 test('authorized peer receives bounded error codes without reflected payload or secrets', async t => {
   const { bridge } = await fixture(t);
   const peer = await authenticate(bridge);

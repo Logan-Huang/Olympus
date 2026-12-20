@@ -1,0 +1,25 @@
+@media (min-width:791px) {
+  .atlas-layout.planning {grid-template-columns:minmax(0,1fr) 316px}
+}
+.planning .pin-lines {display:none}
+.planning.picking canvas {cursor:crosshair}
+.area-editor {display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.area-editor label,.area-point {display:grid;gap:6px}
+.area-editor select,.area-editor input:not([type=checkbox]) {width:100%;min-width:0;margin:0;padding:7px 9px}
+.area-editor button:not(.icon) {font-size:12px;padding:7px 10px;gap:6px}
+.area-editor button[aria-pressed=true] {background:#302a21;color:var(--amber);border-color:#705638}
+.area-editor small {display:block;line-height:1.55}
+.area-editor [role=status] {color:#8ad9c8}
+.area-editor [role=alert] {color:var(--red)}
+.area-editor .row {gap:8px}
+.area-point .row label {display:flex;align-items:center;min-width:0;flex:1}
+.area-point b {font-size:12px;font-weight:560}
+.area-point .row button {padding:4px 8px;font-size:11px}
+.area-tabs {display:grid;grid-template-columns:repeat(5,1fr);gap:2px;border:1px solid var(--line);padding:3px;border-radius:8px;background:var(--sunken)}
+.area-work {border-top:1px solid var(--line);padding-top:10px}
+.area-work h3 {margin-bottom:6px}
+.area-editor .area-tabs button:not(.icon) {font-size:11px}
+.area-tabs button:not(.icon) {padding:6px 2px;border:1px solid transparent;background:transparent}
+.area-tabs button[aria-pressed=true] {background:#302a21;border-color:#705638}
+.area-editor .row small {margin-right:auto}
+.area-editor [role=alert] p {margin-bottom:10px}

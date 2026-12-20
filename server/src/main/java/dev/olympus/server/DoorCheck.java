@@ -12,13 +12,19 @@ import net.minecraft.world.phys.Vec3;
 final class DoorCheck implements Skill {
     private final BlockPos door;
     private final Claims claims;
+    private final String recorded;
     private int ticks;
     private boolean opened;
     private String detail = "checking entrance";
 
     DoorCheck(Claims claims, BlockPos door) {
+        this(claims, door, null);
+    }
+
+    DoorCheck(Claims claims, BlockPos door, String recorded) {
         this.claims = claims;
         this.door = door;
+        this.recorded = recorded;
     }
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
@@ -33,19 +39,12 @@ final class DoorCheck implements Skill {
             int slot = player.getInventory().getFreeSlot();
             if (slot < 0 || !Craft.select(player, slot)) return fail("need free hand to test entrance");
         }
-        BlockHitResult hit = null;
-        for (var direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
-            Vec3 point = Vec3.atCenterOf(door).add(direction.getUnitVec3().scale(0.44));
-            hit = Sight.aim(player, door, point);
-            if (hit != null) break;
+        // Stop may have interrupted the original builder between the two clicks.
+        if (!toggle(player, door, opened, recorded)) {
+            if (opened || recorded == null || !toggle(player, door, true, recorded))
+                return fail("entrance changed or outside reach");
+            opened = true;
         }
-        if (hit == null) return fail("door outside crosshair");
-        var state = player.level().getBlockState(door);
-        if (!state.is(BlockTags.WOODEN_DOORS) || state.getValue(DoorBlock.HALF) != DoubleBlockHalf.LOWER
-                || state.getValue(DoorBlock.OPEN) != opened) return fail("door changed");
-        UseBlock.click(player, hit);
-        var after = player.level().getBlockState(door);
-        if (!after.is(state.getBlock()) || after.getValue(DoorBlock.OPEN) == opened) return fail("door did not toggle");
         if (opened) {
             detail = "entrance opened and closed";
             Olympus.LOG.info("event=door_verified agent={} at={}", player.getGameProfile().name(), door.toShortString());
@@ -53,6 +52,24 @@ final class DoorCheck implements Skill {
         }
         opened = true;
         return Outcome.RUNNING;
+    }
+
+    static boolean toggle(EntityPlayerMPFake player, BlockPos door, boolean opened, String expected) {
+        BlockHitResult hit = null;
+        for (var direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            Vec3 point = Vec3.atCenterOf(door).add(direction.getUnitVec3().scale(0.44));
+            hit = Sight.aim(player, door, point);
+            if (hit != null) break;
+        }
+        if (hit == null) return false;
+        var state = player.level().getBlockState(door);
+        if (!state.is(BlockTags.WOODEN_DOORS) || state.getValue(DoorBlock.HALF) != DoubleBlockHalf.LOWER
+                || state.getValue(DoorBlock.OPEN) != opened || expected != null
+                && !net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath().equals(expected))
+            return false;
+        UseBlock.click(player, hit);
+        var after = player.level().getBlockState(door);
+        return after.is(state.getBlock()) && after.getValue(DoorBlock.OPEN) != opened;
     }
 
     private Outcome fail(String message) { detail = message; return Outcome.FAILED; }

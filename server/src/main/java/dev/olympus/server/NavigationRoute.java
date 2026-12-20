@@ -21,6 +21,8 @@ final class NavigationRoute {
         double distance(double goalX, double goalZ) {
             return Math.hypot(x + 0.5 - goalX, z + 0.5 - goalZ);
         }
+        boolean diagonal(Cell other) { return x != other.x && z != other.z; }
+        int blocks(Cell other) { return Math.abs(x - other.x) + Math.abs(z - other.z); }
     }
 
     record Surface(double y, boolean jumpClear, boolean dropClear) {
@@ -32,6 +34,8 @@ final class NavigationRoute {
             return Double.isFinite(y);
         }
 
+        boolean level(double height) { return usable() && Math.abs(y - height) <= 0.01; }
+
         boolean reachableFrom(Surface from, double goalY) {
             if (!usable() || !from.usable()) return false;
             double rise = y - from.y;
@@ -41,6 +45,56 @@ final class NavigationRoute {
     }
 
     record Step(Cell cell, double y) {}
+
+    /** Share the same corner and sensing budgets across local searches and long walks. */
+    static final class Neighbors {
+        private static final int[][] OFFSETS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1},
+                {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+        private final Map<Cell, Surface> observed = new HashMap<>();
+        private final Cell origin;
+        private final int span;
+        private final Cell[] cells = new Cell[8];
+        private int count;
+        private int samples;
+
+        Neighbors(Cell origin, Surface floor, int span) {
+            this.origin = origin;
+            this.span = span;
+            observed.put(origin, floor);
+        }
+
+        void budget(int expansions) { samples = expansions * 4; }
+        Surface floor(Cell cell) { return observed.get(cell); }
+        int count() { return count; }
+        Cell cell(int index) { return cells[index]; }
+
+        // Keep the old four new observations per expansion. If the first eight-way
+        // neighborhood exceeds this tick's budget, finish sensing it on the next tick.
+        boolean prepare(Step from, Function<Cell, Surface> sensor) {
+            count = 0;
+            var center = from.cell();
+            for (var offset : OFFSETS) {
+                var cell = new Cell(center.x + offset[0], center.z + offset[1]);
+                if (cell.blocks(origin) > span) continue;
+                boolean diagonal = center.diagonal(cell);
+                if (diagonal && (!level(new Cell(center.x, cell.z), from.y)
+                        || !level(new Cell(cell.x, center.z), from.y))) continue;
+                Surface floor = observed.get(cell);
+                if (floor == null) {
+                    if (samples == 0) return false;
+                    samples--;
+                    floor = sensor.apply(cell);
+                    observed.put(cell, floor);
+                }
+                if (!diagonal || floor.level(from.y)) cells[count++] = cell;
+            }
+            return true;
+        }
+
+        private boolean level(Cell cell, double y) {
+            return observed.getOrDefault(cell, Surface.UNKNOWN).level(y);
+        }
+    }
     private record Node(Step step, double cost, double remaining, Node previous) {
         double estimate() { return cost + remaining; }
     }
@@ -48,7 +102,7 @@ final class NavigationRoute {
     private final PriorityQueue<Node> open = new PriorityQueue<>(
             Comparator.comparingDouble(Node::estimate).thenComparingDouble(Node::remaining));
     private final Map<Cell, Node> cheapest = new HashMap<>();
-    private final Map<Cell, Surface> observed = new HashMap<>();
+    private final Neighbors neighbors;
     private final Node origin;
     private final double goalX;
     private final double goalY;
@@ -66,7 +120,7 @@ final class NavigationRoute {
         best = origin;
         open.add(origin);
         cheapest.put(start, origin);
-        observed.put(start, initial);
+        neighbors = new Neighbors(start, initial, RANGE);
     }
 
     static double verticalTolerance(double radius) {
@@ -84,33 +138,41 @@ final class NavigationRoute {
     }
 
     boolean advance(Function<Cell, Surface> sensor, int expansions) {
-        for (int budget = expansions; budget > 0 && !open.isEmpty() && expanded < LIMIT; budget--) {
+        int steps = Math.clamp(expansions, 1, EXPANSIONS_PER_TICK);
+        neighbors.budget(steps);
+        for (int budget = steps; budget > 0 && !open.isEmpty() && expanded < LIMIT; budget--) {
             Node node = open.remove();
             Cell cell = node.step.cell;
             if (cheapest.get(cell) != node) continue;
             expanded++;
             if (node.remaining < best.remaining) best = node;
             if (node.remaining == 0 || origin.remaining - node.remaining >= 2.0) return true;
-            visit(node, new Cell(cell.x + 1, cell.z), sensor);
-            visit(node, new Cell(cell.x - 1, cell.z), sensor);
-            visit(node, new Cell(cell.x, cell.z + 1), sensor);
-            visit(node, new Cell(cell.x, cell.z - 1), sensor);
+            if (!neighbors.prepare(node.step, sensor)) {
+                open.add(node);
+                return expanded >= LIMIT;
+            }
+            for (int i = 0; i < neighbors.count(); i++) visit(node, neighbors.cell(i));
         }
         return open.isEmpty() || expanded == LIMIT;
     }
 
-    private void visit(Node from, Cell cell, Function<Cell, Surface> sensor) {
-        Cell start = origin.step.cell;
-        if (Math.max(Math.abs(cell.x - start.x), Math.abs(cell.z - start.z)) > RANGE) return;
-        Surface next = observed.computeIfAbsent(cell, sensor);
-        if (!next.reachableFrom(observed.get(from.step.cell), goalY)) return;
+    private void visit(Node from, Cell cell) {
+        Surface next = neighbors.floor(cell);
+        if (!next.reachableFrom(neighbors.floor(from.step.cell), goalY)) return;
         double rise = next.y - from.step.y;
-        double cost = from.cost + 1 + Math.abs(rise);
+        double cost = from.cost + (from.step.cell.diagonal(cell) ? Math.sqrt(2) : 1) + Math.abs(rise);
+        // At otherwise comparable cost choose a sustained heading, especially
+        // when the next partial search starts at the end of this short leg.
+        if (from.previous != null && !straight(from.previous.step.cell, from.step.cell, cell)) cost += 0.12;
         Node previous = cheapest.get(cell);
         if (previous != null && cost >= previous.cost) return;
         Node node = new Node(new Step(cell, next.y), cost, remaining(cell, next.y), from);
         cheapest.put(cell, node);
         open.add(node);
+    }
+
+    private static boolean straight(Cell before, Cell here, Cell next) {
+        return here.x - before.x == next.x - here.x && here.z - before.z == next.z - here.z;
     }
 
     Deque<Step> path() {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Anvil, ArrowUpRight, Axe, Bone, BowArrow, Check, ChevronRight, CircleDot, Compass, Earth, Feather, Flame, Footprints, Hammer,
-  Landmark, Leaf, Moon, Shield, Sun, Swords, Waves, Wheat, X, type LucideIcon } from 'lucide-react';
+  Landmark, Leaf, Moon, Pickaxe, Shield, Sun, Swords, Waves, Wheat, X, type LucideIcon } from 'lucide-react';
 import type { Monitor } from './monitor';
 import type { Profile } from './data';
 
@@ -8,6 +8,8 @@ const marks: Record<string, [LucideIcon, string]> = {
   Atlas: [Earth, '#90c3ad'], Athena: [Landmark, '#d9b681'], Apollo: [Sun, '#dca265'],
   Hephaestus: [Anvil, '#c18e76'], Hades: [Moon, '#b3a8d7'], Demeter: [Wheat, '#adbf7e'],
   Artemis: [BowArrow, '#83baab'], Ares: [Swords, '#d6887b'], Hermes: [Feather, '#94b0cf'], Poseidon: [Waves, '#81baca'],
+  Iris: [Compass, '#c9a1dc'], Daedalus: [Hammer, '#dbb583'], Persephone: [Leaf, '#87c486'],
+  Orion: [Pickaxe, '#9eb6e1'], Hestia: [Flame, '#eea482'],
 };
 export const hue = (slot: string) => marks[slot]?.[1] ?? '#becad1';
 export function Mark({ slot, large = false }: { slot: string; large?: boolean }) {

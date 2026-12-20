@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { resolveObjectURL } from 'node:buffer'
 import test from 'node:test'
 import { gunzipSync } from 'node:zlib'
-import { exportSchematic, schematicBytes } from '../src/studio/schematic.ts'
+import { BlueprintFile } from '../src/data.ts'
+import { blueprintName, exportSchematic, schematicBytes } from '../src/studio/schematic.ts'
 import type { StudioBlock, StudioPlan } from '../src/studio/types.ts'
 
 function block(x: number, y: number, z: number, state: string): StudioBlock {
@@ -172,4 +173,15 @@ test('browser export downloads a gzip Blob with a .schem extension and releases 
   assert.ok(blob && removed)
   assert.equal(resolveObjectURL(link.href), undefined)
   assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), await schematicBytes(plan))
+})
+
+test('Studio designs get blueprint library names the server and desktop both accept', () => {
+  for (const name of ['Foxglove Keep', '../Foxglove / Keep', 'Château de Brûlé', '城', 'x'.repeat(200), '---', 'nul', 'Keep-'.repeat(12)]) {
+    const file = blueprintName(name)
+    assert.ok(BlueprintFile.safeParse(file).success, file)
+    assert.match(file, /^Studio-[a-zA-Z0-9-]*[a-zA-Z0-9]\.schem$/)
+  }
+  assert.equal(blueprintName('Château de Brûlé'), 'Studio-Chateau-de-Brule.schem')
+  assert.equal(blueprintName('../Foxglove / Keep'), 'Studio-Foxglove-Keep.schem')
+  assert.equal(blueprintName('城'), 'Studio-design.schem')
 })

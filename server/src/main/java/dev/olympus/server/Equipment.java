@@ -15,7 +15,7 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 
-/** Fill unoccupied equipment slots. Never remove worn gear or put an item on the cursor. */
+/** Fill empty equipment slots or atomically swap a verified plain upgrade through a hotbar slot. */
 final class Equipment implements Skill {
     private static final List<EquipmentSlot> ORDER = List.of(EquipmentSlot.CHEST, EquipmentSlot.LEGS,
             EquipmentSlot.HEAD, EquipmentSlot.FEET, EquipmentSlot.OFFHAND);
@@ -77,6 +77,25 @@ final class Equipment implements Skill {
         return outcome;
     }
 
+    static boolean ready(EntityPlayerMPFake player) { return !choose(player).isEmpty(); }
+
+    /** A single offhand swap can happen between blows. Never displace a totem or interrupt a menu. */
+    static boolean guardHand(EntityPlayerMPFake player) {
+        var hand = player.getOffhandItem();
+        if (!hand.isEmpty()) return hand.is(Items.SHIELD) && FieldTools.usable(hand);
+        var menu = player.inventoryMenu;
+        if (player.containerMenu != menu || !MenuActions.canUseMenu(player) || menu.getResultSlot().hasItem()
+                || menu.getInputGridSlots().stream().anyMatch(Slot::hasItem)) return false;
+        for (var slot : menu.slots) {
+            if (slot.container != player.getInventory() || slot.getContainerSlot() >= Inventory.INVENTORY_SIZE
+                    || !slot.getItem().is(Items.SHIELD) || !FieldTools.usable(slot.getItem()) || !slot.mayPickup(player)) continue;
+            var shield = slot.getItem().copy();
+            MenuActions.click(player, slot.index, Inventory.SLOT_OFFHAND, ContainerInput.SWAP);
+            return !slot.hasItem() && ItemStack.matches(player.getOffhandItem(), shield);
+        }
+        return false;
+    }
+
     private static List<Move> choose(EntityPlayerMPFake player) {
         var menu = player.inventoryMenu;
         var inventory = player.getInventory();
@@ -104,6 +123,51 @@ final class Equipment implements Skill {
             if (source.isPresent()) best.put(part, new Move(part, source.getAsInt(), target.index, rating));
         }
         return ORDER.stream().filter(best::containsKey).map(best::get).toList();
+    }
+
+    /** Swap two verified plain items through the hotbar. Never strip a slot as a separate operation. */
+    static Skill upgrade(EntityPlayerMPFake actor) {
+        var inventory = actor.getInventory();
+        for (int index = 0; index < Inventory.INVENTORY_SIZE; index++) {
+            var candidate = inventory.getItem(index);
+            if (!MenuActions.read(candidate).id().startsWith("diamond_")) continue;
+            var part = actor.getEquipmentSlotForItem(candidate);
+            if (!ORDER.contains(part) || part == EquipmentSlot.OFFHAND || !replaceable(actor.getItemBySlot(part))) continue;
+            return new Upgrade(index, part, candidate.copy(), actor.getItemBySlot(part).copy());
+        }
+        return null;
+    }
+
+    static boolean replaceable(ItemStack stack) {
+        if (!(stack.getComponentsPatch().isEmpty() || stack.isDamaged() && stack.getComponentsPatch().size() == 1))
+            return false;
+        return stack.is(Items.LEATHER_BOOTS) || stack.is(Items.LEATHER_HELMET) || stack.is(Items.LEATHER_CHESTPLATE)
+                || stack.is(Items.LEATHER_LEGGINGS) || stack.is(Items.COPPER_HELMET) || stack.is(Items.COPPER_CHESTPLATE)
+                || stack.is(Items.COPPER_LEGGINGS) || stack.is(Items.COPPER_BOOTS) || stack.is(Items.IRON_BOOTS)
+                || stack.is(Items.IRON_HELMET) || stack.is(Items.IRON_CHESTPLATE) || stack.is(Items.IRON_LEGGINGS);
+    }
+
+    private record Upgrade(int source, EquipmentSlot part, ItemStack better, ItemStack old) implements Skill {
+        @Override public Outcome tick(EntityPlayerMPFake actor) {
+            var menu = actor.inventoryMenu;
+            var inventory = actor.getInventory();
+            if (!MenuActions.canUseMenu(actor) || !actor.onGround() || actor.isPassenger() || actor.isOnFire()
+                    || actor.containerMenu != menu || !ItemStack.matches(inventory.getItem(source), better)
+                    || !ItemStack.matches(actor.getItemBySlot(part), old)) return Outcome.FAILED;
+            for (var target : menu.slots) {
+                if (target.container != inventory || Inventory.EQUIPMENT_SLOT_MAPPING.get(target.getContainerSlot()) != part)
+                    continue;
+                if (!target.mayPickup(actor) || !target.mayPlace(better) || !Craft.select(actor, source))
+                    return Outcome.FAILED;
+                MenuActions.click(actor, target.index, inventory.getSelectedSlot(), ContainerInput.SWAP);
+                return ItemStack.matches(old, actor.getMainHandItem()) && ItemStack.matches(better, actor.getItemBySlot(part))
+                        ? Outcome.SUCCESS : Outcome.FAILED;
+            }
+            return Outcome.FAILED;
+        }
+
+        @Override public String detail() { return "upgrading " + part.getName() + " to diamond"; }
+        @Override public void stop(EntityPlayerMPFake player) {}
     }
 
     private boolean unchanged(EntityPlayerMPFake player) {

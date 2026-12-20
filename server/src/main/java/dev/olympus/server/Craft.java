@@ -29,12 +29,25 @@ final class Craft implements Skill {
     private int completed;
     private int placed;
     private boolean touched;
+    private FrameKit.Batch frame;
 
     Craft(String recipe, int times) {
-        if (!recipes().contains(recipe)) throw new IllegalArgumentException("Unsupported craft recipe");
+        if (!recipes().contains(recipe) && !CraftPlan.kitRecipe(recipe)) throw new IllegalArgumentException("Unsupported craft recipe");
         if (times < 1 || times > 64) throw new IllegalArgumentException("Craft count must be 1 to 64");
         this.recipe = recipe;
         this.times = times;
+        detail = "Preparing " + recipe;
+    }
+
+    Craft(FrameKit.Batch batch) {
+        this(batch.recipe(), batch.times());
+        frame = batch;
+    }
+
+    /** The private assembly menu can request only a typed, preflighted component. */
+    Craft(MachineParts.Batch batch) {
+        recipe = batch.part().recipe();
+        times = batch.times();
         detail = "Preparing " + recipe;
     }
 
@@ -43,7 +56,7 @@ final class Craft implements Skill {
     }
 
     static boolean needsTable(String recipe) {
-        if (!recipes().contains(recipe)) throw new IllegalArgumentException("Unsupported craft recipe");
+        if (!recipes().contains(recipe) && !CraftPlan.kitRecipe(recipe)) throw new IllegalArgumentException("Unsupported craft recipe");
         return !CraftPlan.fits(recipe, 2);
     }
 
@@ -57,14 +70,19 @@ final class Craft implements Skill {
         if (outcome != Outcome.RUNNING) return outcome;
         if (!ready(player)) return fail(player, "No valid crafting menu");
         if (menu == null) {
+            if (FieldTools.tier(recipe) > 0 && (times != 1 || FieldTools.redundant(player, recipe)))
+                return fail(player, "Already equipped or more than one tool requested");
             menu = (AbstractCraftingMenu) player.containerMenu;
             if (!empty(menu)) return fail(player, "Crafting grid in use");
             if (!CraftPlan.fits(recipe, menu.getGridWidth())) return fail(player, "Open a crafting table");
             expectedGrid = new ArrayList<>(Collections.nCopies(menu.getInputGridSlots().size(), Stack.EMPTY));
             expectedInventory = inventory(player);
-            var batch = CraftPlan.prepare(recipe, times, menu.getGridWidth(), expectedInventory);
+            var available = frame == null ? expectedInventory : frame.inputs(expectedInventory);
+            var batch = CraftPlan.prepare(recipe, times, menu.getGridWidth(), available);
             if (batch.isEmpty()) return fail(player, "Insufficient ingredients");
             plans = batch.get();
+            if (frame != null && plans.stream().anyMatch(plan -> !plan.output().equals(frame.output())))
+                return fail(player, "Wrong material for imported plan");
         }
         var observed = inventory(player);
         if (player.containerMenu != menu || !CraftPlan.unchangedOrAdded(expectedInventory, observed) || !gridMatches()) {

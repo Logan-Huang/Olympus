@@ -113,7 +113,27 @@ function climbingPlants(k:Kit) {
   }
 }
 
-export function gardens(k:Kit) {
+export function gardens(k:Kit,home?:import('./rooms.ts').Home) {
+  if(home) {
+    const edge=home.width>>1;
+    const wood=['bamboo','warped','crimson'].includes(home.wood)?'oak':home.wood;
+    // The garden rests on the surveyed three-deep lawn. Include its threshold
+    // in exports, keeping any paid foundation already under the porch.
+    k.line(0,1,0,home.width-1,1,2,'grass_block','site');
+    for(let x=0;x<home.width;x++)if(!k.get(x,1,3))k.set(x,1,3,'grass_block','site');
+    k.line(edge,1,0,edge,1,2,'dirt_path','site');
+    for(const side of [-1,1]) {
+      const inner=edge===3?2:edge-2;
+      for(const [dx,z] of [[inner,1],[edge,0]] as const) {
+        const x=edge+dx*side;
+        k.set(x,1,z,'grass_block','site');
+        k.set(x,2,z,k.flower(x,2,z),'site');
+      }
+      for(const dx of edge>3?[edge,edge-1]:[edge])
+        k.set(edge+dx*side,2,1,leaves(wood),'site');
+    }
+    return;
+  }
   const {set,get,noise}=k;
   for(let x=0;x<53;x++) for(let z=0;z<43;z++) {
     const first=26+Math.sin(z*.48)*.9;

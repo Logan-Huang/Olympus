@@ -18,7 +18,7 @@ export function Choices<T extends string>({ label, options, selected, choose, di
 }
 
 const limits: Record<Tier, [number, number, number, number, number]> = {
-  eco: [1, 10, 2000, 4096, 0], balanced: [2, 16, 50, 4096, 600], maximum: [3, 32, 20, 8192, 900],
+  eco: [1, 15, 2000, 4096, 0], balanced: [2, 16, 50, 4096, 600], maximum: [3, 32, 20, 8192, 900],
 };
 export function InferenceLimits({ selected, choose, disabled }: {
   selected: Tier; choose: (choice: Tier) => void; disabled: boolean;

@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -31,7 +32,9 @@ interface Secret {
 }
 
 async function keyring(): Promise<Secret> {
-  const { AsyncEntry } = await import('@napi-rs/keyring');
+  const { AsyncEntry } = existsSync(new URL('./plan-keyring.node', import.meta.url))
+    ? createRequire(import.meta.url)('./plan-keyring.node') as typeof import('@napi-rs/keyring')
+    : await import('@napi-rs/keyring');
   return new AsyncEntry('dev.olympus.chatgpt', 'encryption-key', { linux: { store: 'secret-service' } });
 }
 

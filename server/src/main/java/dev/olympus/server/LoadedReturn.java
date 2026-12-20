@@ -1,0 +1,288 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/** A full miner has exhausted the recorded stairs. Check for a lateral exit before
+ * considering any new stair, and only after two real walks stall in the same chamber. */
+final class LoadedReturn extends JobSteps {
+    record Evidence(int cobblestone, int deepslate, int ore, boolean full, boolean pick) {
+        static final int MIN_RISE = 10;
+        private static final int MAX_TREADS = 160;
+
+        // Town is a horizontal landmark. Depth is paid for separately, one
+        // observed tread at a time. Keep the old radius for surface walks.
+        static boolean inStairRange(int rise, double horizontalSquared, int radius) {
+            return rise >= MIN_RISE && rise <= MAX_TREADS && horizontalSquared <= radius * radius;
+        }
+
+        static boolean below(int feet, int home) {
+            return home - feet > 2;
+        }
+
+        static boolean followStairs(int feet, int home, int steps, int lastRoof) {
+            // A climb can pass the house's elevation while still underground.
+            // Daylight also appears up to three steps before the top landing.
+            return below(feet, home) || steps > 0 && (feet < home || feet < lastRoof + 4);
+        }
+
+        static boolean stepBudget(int steps, int start, int highest, int lastRoof) {
+            // A deep shaft can exceed a whole stack of treads. Extend the search
+            // only while gaining height under a witnessed roof or cresting it.
+            return steps < 64 || steps < MAX_TREADS && highest - start >= (steps + 1) / 2 && highest < lastRoof + 4;
+        }
+
+        boolean stranded(int failedWalks, double movedSquared) {
+            return failedWalks == 2 && movedSquared <= 8 * 8 && full && pick
+                    && cobblestone >= 64 && deepslate >= 64 && ore > 0;
+        }
+    }
+    private final Tasks tasks;
+    private final BlockPos home;
+    private final boolean stairsOnly;
+    private final double radius;
+    private final Set<BlockPos> visited = new HashSet<>();
+    // Keep junctions on the current level until an actual step up succeeds.
+    private final java.util.ArrayDeque<BlockPos> junctions = new java.util.ArrayDeque<>();
+    private BlockPos blocked, detour, previous;
+    private int failedWalks, steps, levelMoves, waits;
+    private int lastRoof = Integer.MIN_VALUE;
+    private int highest = Integer.MIN_VALUE;
+    private int startY;
+    private boolean checked, climbing, approaching;
+    private int repairs, recentered;
+    private boolean passage;
+    private boolean exitOnly;
+
+    LoadedReturn(Tasks tasks, BlockPos home) {
+        this(tasks, home, false, 8);
+    }
+
+    /** Do not immediately walk back down the branch just retraced.
+     * A stalled climb can still recheck that branch after a fresh survey. */
+    LoadedReturn fromTunnel(BlockPos prior) {
+        if (prior != null) visited.add(prior);
+        return this;
+    }
+
+    /** A miner in front of a queue should clear the stairs even with a working pick. */
+    static boolean hasClimberBelow(EntityPlayerMPFake p) {
+        var here = p.blockPosition();
+        return !p.level().getEntities(p, p.getBoundingBox().inflate(2.5, 2, 2.5), other ->
+                other instanceof EntityPlayerMPFake && other.isAlive() && !other.isInvisibleTo(p)
+                        && other.getBlockY() < here.getY() && other.getBlockY() >= here.getY() - 2
+                        && p.hasLineOfSight(other)).isEmpty();
+    }
+
+    /** A stranded worker can follow visible stairs without breaking blocks. */
+    static LoadedReturn stairs(Tasks tasks, BlockPos home) {
+        return stairs(tasks, home, 8);
+    }
+
+    static LoadedReturn stairs(Tasks tasks, BlockPos home, double radius) {
+        return new LoadedReturn(tasks, home, true, radius);
+    }
+
+    static LoadedReturn passage(Tasks tasks, BlockPos home, boolean exitOnly) {
+        return passage(tasks, home, exitOnly, 8);
+    }
+
+    static LoadedReturn passage(Tasks tasks, BlockPos home, boolean exitOnly, double radius) {
+        var route = stairs(tasks, home, radius);
+        route.passage = true;
+        route.exitOnly = exitOnly;
+        return route;
+    }
+
+    private LoadedReturn(Tasks tasks, BlockPos home, boolean stairsOnly, double radius) {
+        this.tasks = tasks;
+        this.home = home.immutable();
+        this.stairsOnly = stairsOnly;
+        this.radius = radius;
+    }
+
+    @Override String name() { return stairsOnly ? "following the stairs home" : "hauling mining supplies home"; }
+
+    @Override boolean reposition(EntityPlayerMPFake p, Walk walk) {
+        if (!walk.obstructed() || climbing || !p.onGround() || !Farm.ready(p)) return false;
+        if (!approaching) {
+            checked = true; // A side path closed. Recheck the actual route.
+            return true;
+        }
+        if (blocked == null) blocked = p.blockPosition().immutable();
+        checked = false;
+        visited.clear();
+        junctions.clear();
+        return ++failedWalks <= 2;
+    }
+
+    @Override void completed(EntityPlayerMPFake p, Skill child) {
+        if (child instanceof LedgeExit) {
+            checked = false;
+            junctions.clear();
+            levelMoves = 0;
+            steps += 2;
+        }
+        if (child instanceof NaturalExit exit) {
+            detour = exit.destination();
+            checked = detour == null;
+        }
+        if (child instanceof Walk && !approaching) waits = 0;
+        if (child instanceof Walk && approaching) failedWalks = -1;
+    }
+
+    @Override Skill next(EntityPlayerMPFake p) {
+        if (failedWalks < 0) return null;
+        approaching = false;
+        var here = p.blockPosition();
+        if (highest == Integer.MIN_VALUE) startY = here.getY();
+        highest = Math.max(highest, here.getY());
+        if (detour != null) {
+            var step = detour;
+            detour = null;
+            previous = here;
+            if (step.getY() > here.getY()) junctions.clear();
+            else if (here.distManhattan(step) == 1 && lastRoof == here.getY()) junctions.addLast(here.immutable());
+            levelMoves = step.getY() > here.getY() ? 0 : levelMoves + 1;
+            steps++;
+            return new Walk(step, 0.28, true);
+        }
+        // The surface walker cannot use a three-high mining staircase. Follow
+        // each witnessed tread, including corners leading temporarily away from
+        // home, before handing control back to long-distance navigation.
+        boolean roof = !climbing && CaveAscent.underBank(p);
+        if (roof) lastRoof = here.getY();
+        boolean uphill = (passage || !stairsOnly) && roof || Evidence.followStairs(here.getY(), home.getY(), steps, lastRoof);
+        boolean shortMine = roof && home.getY() - startY < Evidence.MIN_RISE;
+        boolean explore = shortMine && levelMoves < 48 && steps < 108;
+        if (!checked && !climbing && failedWalks < 2 && (explore || Evidence.stepBudget(steps, startY, highest, lastRoof))
+                && (uphill || failedWalks == 1 && visited.isEmpty())) {
+            if (!p.onGround() || !Farm.ready(p)) return fail("lost the haul route");
+            var terrain = new NavigationTerrain(p, false, true);
+            var floor = terrain.at(new NavigationRoute.Cell(here.getX(), here.getZ()));
+            // Leave the leading climber space. A parallel stair with its own
+            // visible landing can be used immediately, even by the rear worker.
+            if (roof && waits < 12 && !p.level().getEntities(p, p.getBoundingBox().inflate(1.1), e ->
+                    e instanceof EntityPlayerMPFake && e.isAlive() && !e.isInvisibleTo(p)
+                            && (e.getBlockY() > here.getY() || e.getBlockY() == here.getY()
+                            && e.blockPosition().distSqr(home) < here.distSqr(home)) && p.hasLineOfSight(e)).isEmpty()
+                    && !clearAscent(p, terrain, floor)) {
+                waits++;
+                return new Clearance();
+            }
+            if (!floor.level(p.getY())) {
+                // A nudge from the queue can leave the centre over a lower
+                // step while our heels still stand on the higher tread.
+                if (floor != NavigationRoute.Surface.DANGER && recentered++ < 3) {
+                    for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                        var tread = here.relative(dir);
+                        if (p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(tread))
+                                && terrain.at(new NavigationRoute.Cell(tread.getX(), tread.getZ())).level(p.getY())
+                                && Protection.permits(p, tread) && Protection.permits(p, tread.below()))
+                            return new Walk(tread, 0.28, true);
+                    }
+                }
+                return fail("lost the haul route at " + here.toShortString());
+            }
+            visited.add(here.immutable());
+            return new NaturalExit(here, visited, floor, uphill ? home : null, explore || roof && levelMoves < 3);
+        }
+        if (checked && uphill && !climbing && here.getY() == highest && lastRoof >= startY && p.onGround()) {
+            if (repairs < 4) {
+                // At an open bank the route can require more than one lift.
+                // Under a roof, pay only for the missing tread we can see.
+                var step = roof ? LedgeExit.repair(p, tasks) : LedgeExit.plan(p, tasks);
+                if (step != null) {
+                    repairs++;
+                    return step;
+                }
+            }
+            // A corridor facing town can be a dead end. Walk back one real
+            // footfall and inspect the other branches before another long path.
+            if (roof && !junctions.isEmpty() && (steps < 64 || explore) && failedWalks < 2) {
+                var parent = junctions.removeLast();
+                if (parent.distManhattan(here) == 1 && parent.getY() == here.getY()) {
+                    checked = false;
+                    steps++;
+                    return new Walk(parent, 0.28, true);
+                }
+                junctions.clear();
+            }
+            // A long surface walk can immediately undo the last climb. Stop
+            // at this landing when a second local search finds no higher exit.
+            if (stairsOnly && roof && failedWalks > 0 && steps > 0) return fail("no visible way out at " + here.toShortString());
+        }
+        if (failedWalks == 2 && !climbing) {
+            if (stairsOnly) return fail("no visible way out");
+            var inv = p.getInventory();
+            var stock = new Evidence(inv.countItem(Items.COBBLESTONE), inv.countItem(Items.COBBLED_DEEPSLATE),
+                    inv.countItem(Items.DIAMOND) + inv.countItem(Items.RAW_IRON) + inv.countItem(Items.RAW_COPPER),
+                    inv.getFreeSlot() < 0, Excavate.pick(p, Blocks.STONE.defaultBlockState()) >= 0);
+            if (!stock.stranded(failedWalks, blocked.distSqr(here))) return fail("no established mining haul");
+            var escape = CaveAscent.haul(p, tasks, home);
+            if (escape == null) return fail("no witnessed mine exit");
+            climbing = true;
+            return escape;
+        }
+        if (!roof && !uphill && previous != null && previous.getY() < here.getY()
+                && previous.distSqr(home) < here.distSqr(home) && lastRoof >= startY) {
+            // The direct bearing can point straight down the flight we just
+            // climbed. Step onto the visible bank before taking that bearing.
+            var side = bank(p, here, previous);
+            previous = null;
+            if (side != null) return new Walk(side, 0.28, true);
+        }
+        // A return without a house must never "arrive" at its own starting
+        // cell while still underground. Let another escape action try.
+        if (exitOnly && roof && checked && here.distSqr(home) <= radius * radius)
+            return fail("no visible way out at " + here.toShortString());
+        // Before founding a settlement we have no surface meeting point yet.
+        if (exitOnly && !roof && lastRoof >= startY && here.getY() >= lastRoof + 2) return null;
+        approaching = true;
+        var route = new Walk(home, radius).homeward();
+        if (roof && uphill) return route.mineApproach(highest);
+        return route.surfaceTrip(here);
+    }
+
+    private static boolean clearAscent(EntityPlayerMPFake p, NavigationTerrain terrain, NavigationRoute.Surface floor) {
+        if (!floor.level(p.getY()) || !floor.jumpClear()) return false;
+        for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            var next = p.blockPosition().relative(side).above();
+            if (Protection.permits(p, next) && Protection.permits(p, next.below())
+                    && terrain.at(new NavigationRoute.Cell(next.getX(), next.getZ())).level(next.getY()))
+                return true;
+        }
+        return false;
+    }
+
+    private BlockPos bank(EntityPlayerMPFake p, BlockPos here, BlockPos last) {
+        int dx = Integer.signum(here.getZ() - last.getZ()), dz = Integer.signum(last.getX() - here.getX());
+        if (Math.abs(dx) + Math.abs(dz) != 1) return null;
+        var view = new NavigationTerrain(p, false);
+        BlockPos best = null;
+        for (int sign : new int[]{1, -1}) {
+            for (int i = 1; i <= 2; i++) {
+                var side = here.offset(sign * dx * i, 0, sign * dz * i);
+                if (!Protection.permits(p, side) || !Protection.permits(p, side.below()) || visited.contains(side)
+                        || !view.at(new NavigationRoute.Cell(side.getX(), side.getZ())).level(p.getY())) break;
+                if (best == null || here.distSqr(side) > here.distSqr(best)
+                        || here.distSqr(side) == here.distSqr(best) && side.distSqr(home) < best.distSqr(home))
+                    best = side;
+            }
+        }
+        return best;
+    }
+
+    private static final class Clearance implements Skill {
+        int ticks;
+        @Override public Outcome tick(EntityPlayerMPFake player) { return ++ticks < 12 ? Outcome.RUNNING : Outcome.SUCCESS; }
+        @Override public String detail() { return "waiting for a teammate to clear the stairs"; }
+        @Override public boolean yieldForRetreat(EntityPlayerMPFake p) { return true; }
+        @Override public void stop(EntityPlayerMPFake p) {}
+    }
+}

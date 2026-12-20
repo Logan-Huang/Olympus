@@ -58,6 +58,18 @@ test('lodge roof keeps a raised central ridge and freestanding finials through f
   }
 });
 
+test('gallery cutaway hides the gable and chimney cap but keeps windows and stone sills in all views', () => {
+  const gallery = { ...plan, blocks: [
+    {x:0,y:0,z:0,role:'post',item:'birch_log'}, {x:10,y:2,z:6,role:'trim',item:'spruce_planks'},
+    {x:1,y:0,z:6,role:'trim',item:'cobblestone'}, {x:1,y:5,z:6,role:'trim',item:'cobblestone'},
+    {x:5,y:4,z:0,role:'post',item:'birch_log'}, {x:3,y:1,z:1,role:'window',item:'birch_fence'},
+  ] };
+  for (let turn=0;turn<4;turn++) {
+    const { pieces } = previewGeometry(gallery, [], turn);
+    assert.deepEqual(pieces.filter(p => !p.overhead).map(p => p.item).sort(), ['birch_fence','birch_log','cobblestone']);
+  }
+});
+
 test('single-worker projects require valid absolute coordinates and a fixed workshop span', () => {
   const row = { agent:'Atlas',kind:'road',x:-5,y:-64,z:12,length:3,direction:'north' };
   for (const kind of WorkKind.options) assert.equal(WorkPlan.parse({...row,kind,length:['porch','balcony'].includes(kind) ? 5 : 3}).kind,kind);

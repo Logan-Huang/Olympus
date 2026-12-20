@@ -15,6 +15,7 @@ const request = (slot: string, instruction = 'How is your day?'): OwnerCommand =
     allowedActions: ['design', 'speak', 'collect_logs', 'wait'] },
 });
 const preview = { type: 'design', style: 'nordic', wood: 'spruce', width: 7, depth: 6, turns: 1 };
+const gallery = { ...preview, width: 11, depth: 7 };
 const speak = { type: 'speak', text: 'Going well. We have shelter.' };
 
 async function models(t: TestContext) {
@@ -43,7 +44,7 @@ async function models(t: TestContext) {
       active++;
       peak = Math.max(peak, active);
       const prompt = String(body.messages[1].content);
-      const action = prompt.includes('Preview a welcoming house') ? preview
+      const action = prompt.includes('Preview a welcoming house') ? gallery
         : prompt.includes('a grand home') || prompt.includes('woodland manor')
           ? { type: 'design', style: 'lodge', width: 15, depth: 9, wood: 'spruce', turns: -1 } : speak;
       setTimeout(() => {
@@ -111,7 +112,7 @@ test('a dedicated architecture request previews a shelter, never commands a work
   const f = await models(t);
   const engine = new OlympusEngine({ ...options, queue: { minIntervalMs: 0 }, ollama: f.config });
   t.after(() => engine.close());
-  assert.deepEqual((await engine.designArchitecture(request('Atlas', 'Preview a welcoming house'))).action, preview);
+  assert.deepEqual((await engine.designArchitecture(request('Atlas', 'Preview a welcoming house'))).action, gallery);
   assert.deepEqual((await engine.generateDialogue(request('Atlas', 'Preview a welcoming house'))).action, { type: 'wait' });
   assert.deepEqual((await engine.interpretCommand(request('Atlas', 'Preview a welcoming house'))).action, { type: 'wait' });
   assert.deepEqual((await engine.designArchitecture(request('Atlas', 'send a message'))).action, { type: 'wait' });
@@ -139,7 +140,8 @@ test('deterministic dialogue attributes only current server tasks to teammates a
     assert.equal(action.type, 'speak');
     return action.text;
   };
-  assert.match(await ask('Hi!'), /Renamed.*settlement planning/u);
+  assert.equal(await ask('Hi!'), "Hey! How's it going?");
+  assert.match(await ask('Who are you?'), /Renamed.*settlement planning/u);
   assert.match(await ask('What are you doing?'), /collect logs/u);
   assert.match(await ask('What is everyone doing?'), /Hermes \(craft\)/u);
   const invalid = request('Atlas');
@@ -179,10 +181,10 @@ test('rejected provider output and open circuit still return grounded replies or
   const hi = await engine.generateDialogue(request('Atlas', 'Hi!'));
   assert.equal(hi.source, 'fallback');
   assert.equal(hi.action.type, 'speak');
-  assert.match(hi.action.text, /settlement planning/u);
+  assert.equal(hi.action.text, "Hey! How's it going?");
   const status = await engine.generateDialogue(request('Atlas', 'How are you?'));
   assert.equal(status.action.type, 'speak');
-  assert.match(status.action.text, /health is 20/u);
+  assert.match(status.action.text, /How about you/u);
   const stats = engine.agentInference(slotId('Atlas'));
   assert.equal(stats.lastSource, 'fallback');
   assert.equal(stats.failures, 3);

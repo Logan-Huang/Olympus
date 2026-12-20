@@ -44,6 +44,7 @@ type Target = { kind: Decision['source']; provider: ReasoningProvider };
 export class ProviderRouter {
   private readonly targets = new Map<string, Target>();
   private readonly assignments = new Map<string, string | null>();
+  private designOnly = false;
   private readonly interactive = new Map<string, string>();
   private readonly routes: Record<Task, string[]>;
 
@@ -94,7 +95,23 @@ export class ProviderRouter {
     }
   }
 
+  /** Loopback Ollama targets for auxiliary local work. API and ChatGPT plan targets are never returned. */
+  localModels() {
+    return [...this.targets].flatMap(([name, { kind, provider }]) =>
+      kind === 'ollama' && provider instanceof OllamaProvider ? [{ name, kind, provider }] : []);
+  }
+
+  /** Shared local runtimes only. Never attach API routes or plan assignments to player chat. */
+  localDialogue() {
+    const local = new ProviderRouter();
+    for (const [name, target] of this.targets) if (target.kind === 'ollama') local.targets.set(name, target);
+    for (const [id, target] of this.assignments) local.assignments.set(id, target);
+    local.routes.dialogue = this.routes.dialogue.filter(name => local.targets.has(name));
+    return local;
+  }
+
   attachPlan(plan: ChatPlan) {
+    this.designOnly = plan.designOnly;
     const names = new Map<string, string>();
     for (const [id, model] of plan.assignments) {
       const name = names.get(model) ?? 'chatgpt_' + (names.size + 1);
@@ -106,7 +123,7 @@ export class ProviderRouter {
 
   private order(task: Task, agentId?: string) {
     const interactive = agentId && this.interactive.get(agentId);
-    if (interactive && (task === 'dialogue' || task === 'architecture')) return [interactive];
+    if (interactive && (task === 'architecture' || (task === 'dialogue' && !this.designOnly))) return [interactive];
     const selection = agentId ? this.assignments.get(agentId) : undefined;
     return selection === undefined ? this.routes[task] : selection === null ? [] : [selection];
   }
@@ -122,7 +139,7 @@ export class ProviderRouter {
   getCapabilities() {
     return [...this.targets].map(([name, { kind, provider }]) => ({
       name, kind, model: provider.getUsageStatus().model, supportsUnload: !!provider.unload,
-      tasks: kind === 'chatgpt' ? ['dialogue', 'architecture'] : Object.entries(this.routes).filter(([, order]) => order.includes(name)
+      tasks: kind === 'chatgpt' ? (this.designOnly ? ['architecture'] : ['dialogue', 'architecture']) : Object.entries(this.routes).filter(([, order]) => order.includes(name)
         || [...this.assignments.values()].includes(name)).map(([task]) => task),
     }));
   }
@@ -145,6 +162,8 @@ export class ProviderRouter {
   enabled(task: Task, agentId: string) { return this.order(task, agentId).length > 0; }
 
   async generateStructuredPlan(task: Task, input: ReasoningInput, signal: AbortSignal, agentId?: string): Promise<Decision> {
+    if (input.district && (task !== 'architecture' || !this.designOnly || !agentId || !this.interactive.has(agentId)))
+      throw new InferenceError('unavailable');
     let failure = new InferenceError('unavailable');
     let paidAttempt = false;
     for (const name of this.order(task, agentId)) {

@@ -1,55 +1,191 @@
 package dev.olympus.server;
 
+import carpet.helpers.EntityPlayerActionPack.Action;
+import carpet.helpers.EntityPlayerActionPack.ActionType;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.skeleton.Bogged;
+import net.minecraft.world.entity.monster.skeleton.Parched;
 import net.minecraft.world.entity.monster.skeleton.Skeleton;
 import net.minecraft.world.entity.monster.skeleton.Stray;
 import net.minecraft.world.entity.monster.skeleton.WitherSkeleton;
+import net.minecraft.world.entity.monster.spider.CaveSpider;
+import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.monster.zombie.Drowned;
 import net.minecraft.world.entity.monster.zombie.Husk;
 import net.minecraft.world.entity.monster.zombie.Zombie;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.entity.EntityTypeTest;
-import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 
-import java.util.ArrayList;
-import java.util.Set;
+import java.util.List;
+import java.util.UUID;
 
-/** One opt-in counterstrike per recent direct hit. Never acquire or pursue a target. */
+/** Hold ground against visible hostiles. A lone attacking pillager allows one short advance.
+ * Every swing needs fresh reach and a full charge. */
 final class MeleeDefense {
     enum Result { WAIT, HIT, BLOCKED }
-    private static final Set<Item> AXES = Set.of(Items.WOODEN_AXE, Items.COPPER_AXE, Items.STONE_AXE,
-            Items.GOLDEN_AXE, Items.IRON_AXE, Items.DIAMOND_AXE, Items.NETHERITE_AXE);
+    private static final List<Item> AXES = List.of(Items.NETHERITE_AXE, Items.DIAMOND_AXE, Items.IRON_AXE,
+            Items.STONE_AXE, Items.COPPER_AXE, Items.GOLDEN_AXE, Items.WOODEN_AXE);
+    private static final List<Item> SWORDS = List.of(Items.NETHERITE_SWORD, Items.DIAMOND_SWORD, Items.IRON_SWORD,
+            Items.STONE_SWORD, Items.COPPER_SWORD, Items.GOLDEN_SWORD, Items.WOODEN_SWORD);
+    private static final EntityTypeTest<Entity, LivingEntity> LIVING = EntityTypeTest.forClass(LivingEntity.class);
     private int answered;
+    private UUID lastSeen;
+    private Vec3 previous;
+    private Mob guard;
+    private int guardUntil;
+    private Mob challenge;
+    private int expires;
+    private boolean jumped;
+    private int recoverUntil;
+    private boolean steppingBack;
+    private boolean advancing;
+    private UUID patrol;
+    private Vec3 patrolStart;
+    private Vec3 shotFrom;
+    private int patrolUntil;
+    private int steps;
+    private boolean alone;
 
     MeleeDefense(EntityPlayerMPFake player) {
         // Do not answer a stale hit after stop/resume or a dimension change.
         answered = player.getLastHurtByMobTimestamp();
     }
 
+    /** Prior observations, never a mob's hidden AI target, determine whether it is advancing. */
+    void observe(EntityPlayerMPFake player, Mob mob, boolean alone) {
+        this.alone = alone;
+        if (mob == null || !visibleHostile(player, mob)) {
+            lastSeen = null;
+            guard = null;
+            return;
+        }
+        var here = player.position();
+        var pos = mob.position();
+        boolean first = !mob.getUUID().equals(lastSeen);
+        if (RangedCover.pillager(mob)) {
+            guard = null;
+            if (player.distanceToSqr(mob) <= 25 && RangedCover.attacking(player, mob, newlyHurt(player))) {
+                if (player.tickCount >= patrolUntil || !mob.getUUID().equals(patrol)) {
+                    patrol = mob.getUUID();
+                    patrolStart = here;
+                    patrolUntil = player.tickCount + 100;
+                    steps = 0;
+                }
+                if (challenge == null) {
+                    shotFrom = pos;
+                    engage(player, mob);
+                }
+            }
+            lastSeen = mob.getUUID();
+            previous = pos;
+            return;
+        }
+        // Brace briefly to observe its direction before fleeing. Do not chase a departing mob.
+        if (RangedCover.threat(mob) && player.distanceToSqr(mob) > 9) {
+            guard = null;
+        } else if (first || pos.distanceTo(here) + 0.045 < previous.distanceTo(here)) {
+            guard = mob;
+            guardUntil = player.tickCount + 12;
+        }
+        if (challenge == null && !first && (ThreatMemory.closing(previous.x, previous.z, pos.x, pos.z, here.x, here.z)
+                || RangedCover.phantom(mob) && CoverGeometry.diving(previous.y, pos.y, player.distanceToSqr(mob)))) {
+            engage(player, mob);
+        }
+        lastSeen = mob.getUUID();
+        previous = pos;
+    }
+
+    private void engage(EntityPlayerMPFake player, Mob mob) {
+        challenge = mob;
+        expires = player.tickCount + 32;
+        jumped = false;
+    }
+
+    boolean newlyHurt(EntityPlayerMPFake player) { return answered != player.getLastHurtByMobTimestamp(); }
+
+    /** The armed fight in {@link Combat} already answered this exchange. Never replay it afterwards. */
+    void acknowledge(EntityPlayerMPFake player) {
+        answered = player.getLastHurtByMobTimestamp();
+        challenge = null;
+        guard = null;
+    }
+
     Mob attacker(EntityPlayerMPFake player, boolean enabled) {
+        if (advancing) {
+            Survival.inputs(player).stopMovement();
+            advancing = false;
+        }
         int stamp = player.getLastHurtByMobTimestamp();
-        if (stamp == answered) return null;
-        var source = player.getLastDamageSource(12);
-        if (enabled && player.getHealth() > 8 && player.getFoodData().getFoodLevel() > 0
-                && source != null && source.getDirectEntity() instanceof Mob mob
-                && source.getEntity() == mob && player.getLastHurtByMob() == mob && eligible(player, mob)) return mob;
-        answered = stamp;
-        return null;
+        if (!enabled || player.getHealth() <= 8 || player.getFoodData().getFoodLevel() <= 0) {
+            challenge = null;
+            lastSeen = null;
+            guard = null;
+            answered = stamp;
+            return null;
+        }
+        if (stamp != answered) {
+            answered = stamp;
+            var source = player.getLastDamageSource(12);
+            if (source != null && source.getDirectEntity() instanceof Mob mob
+                    && source.getEntity() == mob && player.getLastHurtByMob() == mob && !RangedCover.pillager(mob)
+                    && eligible(player, mob)
+                    && challenge != mob) engage(player, mob);
+        }
+        if (challenge != null && (player.tickCount > expires || !eligible(player, challenge)
+                && !canAdvance(player, challenge))) challenge = null;
+        if (challenge == null && guard != null && player.tickCount <= guardUntil && visibleHostile(player, guard))
+            return guard;
+        return challenge;
+    }
+
+    /** Absorb one block of projectile knockback while tracking an existing exchange.
+     * The initial five-block sighting range is unchanged. */
+    boolean bracing() { return challenge != null && RangedCover.pillager(challenge); }
+
+    private boolean canAdvance(EntityPlayerMPFake p, Mob mob) {
+        return RangedCover.pillager(mob) && alone && mob.getUUID().equals(patrol)
+                && p.tickCount < patrolUntil && steps < 16 && p.getHealth() >= 12
+                && p.getFoodData().getFoodLevel() > 6 && !p.isMobilityRestricted() && !p.onClimbable()
+                && !p.isInLiquid() && !p.isOnFire() && patrolStart.distanceToSqr(p.position()) < 2.6 * 2.6
+                && (!p.onGround() || Math.abs(mob.getY() - p.getY()) < 0.7) && visibleHostile(p, mob)
+                // A projectile can disappear immediately after impact. Retain the
+                // witnessed shot until this counter expires, never chase a retreat.
+                && challenge == mob && p.tickCount <= expires && mob.position().distanceToSqr(shotFrom) < 0.8;
     }
 
     private static boolean eligible(EntityPlayerMPFake player, Mob mob) {
+        return player.distanceToSqr(mob) <= 9 && visibleHostile(player, mob);
+    }
+
+    static boolean spider(Mob mob) {
+        return mob.getClass() == Spider.class && mob.getType() == EntityTypes.SPIDER
+                || mob.getClass() == CaveSpider.class && mob.getType() == EntityTypes.CAVE_SPIDER;
+    }
+
+    // Use the synced aggression flag or the player's own fresh injury, never the mob's AI target.
+    static boolean threateningSpider(EntityPlayerMPFake player, Mob mob) {
+        if (mob.isAggressive()) return true;
+        var hit = player.getLastDamageSource(12);
+        return hit != null && hit.getDirectEntity() == mob && hit.getEntity() == mob
+                && player.getLastHurtByMob() == mob;
+    }
+
+    private static boolean visibleHostile(EntityPlayerMPFake player, Mob mob) {
         if (mob.level() != player.level() || !mob.isAlive() || mob.isInvisible() || mob.hasCustomName()
                 || mob.isPassenger() || mob.isVehicle() || mob.isLeashed() || player.isAlliedTo(mob)
-                || !player.canAttack(mob) || !mob.isPickable() || player.distanceToSqr(mob) > 9
-                || Protection.blocked(player.level(), mob.blockPosition())
+                || !player.canAttack(mob) || !mob.isPickable()
+                || player.distanceToSqr(mob) > (RangedCover.pillager(mob) ? 36 : 25)
+                || !Protection.permits(player, mob.blockPosition())
                 || !player.level().getWorldBorder().isWithinBounds(mob.getBoundingBox())
                 || !NavigationTerrain.loaded(player.level(), player.blockPosition(), mob.blockPosition())
                 || !player.hasLineOfSight(mob)) return false;
@@ -58,49 +194,164 @@ final class MeleeDefense {
         return (mob.getClass() == Zombie.class && mob.getType() == EntityTypes.ZOMBIE)
                 || (mob.getClass() == Husk.class && mob.getType() == EntityTypes.HUSK)
                 || (mob.getClass() == Drowned.class && mob.getType() == EntityTypes.DROWNED)
+                || spider(mob) && threateningSpider(player, mob)
+                || RangedCover.phantom(mob)
+                || RangedCover.pillager(mob) && RangedCover.threat(mob)
+                || (mob.getClass() == Parched.class && mob.getType() == EntityTypes.PARCHED)
+                || (mob.getClass() == Bogged.class && mob.getType() == EntityTypes.BOGGED)
                 || (mob.getClass() == Skeleton.class && mob.getType() == EntityTypes.SKELETON)
                 || (mob.getClass() == Stray.class && mob.getType() == EntityTypes.STRAY)
                 || (mob.getClass() == WitherSkeleton.class && mob.getType() == EntityTypes.WITHER_SKELETON);
     }
 
     Result counter(EntityPlayerMPFake player, Mob mob) {
-        if (!player.onGround()) return Result.WAIT;
-        var held = player.getMainHandItem();
-        // An empty hand or a plain axe cannot sweep or pierce bystanders.
-        if (!held.isEmpty() && (!AXES.contains(held.getItem()) || !held.getComponentsPatch().isEmpty())) {
-            int free = player.getInventory().getFreeSlot();
-            if (free >= 0 && Craft.select(player, free) && player.getMainHandItem().isEmpty()) return Result.WAIT;
-            answered = player.getLastHurtByMobTimestamp();
-            return Result.BLOCKED;
+        if (steppingBack) {
+            Survival.inputs(player).stopMovement();
+            steppingBack = false;
         }
-        if (player.getAttackStrengthScale(0) < 1 || player.cannotAttackWithItem(held, 0)) return Result.WAIT;
-        answered = player.getLastHurtByMobTimestamp();
-        if (player.isUsingItem() || player.containerMenu != player.inventoryMenu || !eligible(player, mob)
-                || !player.isWithinAttackRange(held, mob.getBoundingBox(), 0) || !aim(player, mob)) return Result.BLOCKED;
+        if (player.isUsingItem() || player.containerMenu != player.inventoryMenu) return disengage();
+        int slot = defenseWeapon(player, mob);
+        if (slot < 0) return disengage();
+        if (slot != player.getInventory().getSelectedSlot()) {
+            if (!Craft.select(player, slot)) return disengage();
+            return Result.WAIT;
+        }
+        if (RangedCover.pillager(mob) && player.distanceToSqr(mob) > 9) {
+            if (player.getMainHandItem().isEmpty() || !canAdvance(player, mob)) return disengage();
+            if (!player.onGround() || !Navigator.face(player, mob.getBoundingBox().getCenter(), 48f)) return Result.WAIT;
+            var toward = mob.position().subtract(player.position()).horizontal().normalize();
+            if (!footing(player, toward)) return disengage();
+            Survival.inputs(player).setForward(0.92f);
+            advancing = true;
+            if (++steps == 1) Olympus.LOG.info("event=patrol_step agent={} distance={}",
+                    player.getScoreboardName(), player.distanceTo(mob));
+            return Result.WAIT;
+        }
+        if (player.tickCount < recoverUntil && player.getAttackStrengthScale(0) < 0.91f
+                && player.onGround() && !jumped && !RangedCover.threat(mob)
+                && player.distanceToSqr(mob) < 3.6 * 3.6 && canBackUp(player, mob)) {
+            // Keep the opponent in view while the weapon recharges. Recheck the exit on every step.
+            var input = Survival.inputs(player);
+            input.lookAt(mob.getBoundingBox().getCenter());
+            input.setForward(-0.84f);
+            player.setYHeadRot(player.getYRot());
+            steppingBack = true;
+            return Result.WAIT;
+        }
+        if (!Navigator.face(player, mob.getBoundingBox().getCenter(), 48f) || challenge != mob)
+            return Result.WAIT;
+        var held = player.getMainHandItem();
+        if (player.getAttackStrengthScale(0) < 1 || player.cannotAttackWithItem(held, 0) || mob.hurtTime > 0)
+            return Result.WAIT;
+        if (!eligible(player, mob)) return disengage();
+        if (!player.isWithinAttackRange(held, mob.getBoundingBox(), 0) || EntityReach.aim(player, mob) == null)
+            return jumped && !player.onGround() ? Result.WAIT : disengage();
+        if (player.onGround() && !jumped && canJump(player, mob)) {
+            jumped = true;
+            Survival.inputs(player).stopMovement().start(ActionType.JUMP, Action.once());
+            return Result.WAIT;
+        }
+        // A low attacker can leave reach before knockback peaks. Use the charged hit now
+        // on that direct attacker. Voluntary jumps still wait for the falling window.
+        boolean knockedBack = !jumped && spider(mob) && player.hurtTime > 0 && player.getLastHurtByMob() == mob;
+        if (!knockedBack && !player.onGround() && (player.fallDistance <= 0 || player.getDeltaMovement().y >= 0))
+            return Result.WAIT;
+        challenge = null;
+        guard = null;
+        if (!strike(player, mob)) return Result.BLOCKED;
+        recoverUntil = player.tickCount + 30;
+        if (mob.isAlive() && !RangedCover.threat(mob)) {
+            guard = mob;
+            guardUntil = player.tickCount + 9;
+        }
+        jumped = false;
+        return Result.HIT;
+    }
+
+    /** Both counters have already checked first contact, reach and cooldown this tick. */
+    static boolean strike(EntityPlayerMPFake player, Mob mob) {
         int before = mob.hurtTime;
         player.connection.handleAttack(new ServerboundAttackPacket(mob.getId()));
         player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
         var damage = mob.getLastDamageSource(0);
-        return damage != null && damage.getDirectEntity() == player && (mob.hurtTime > before || !mob.isAlive())
-                ? Result.HIT : Result.BLOCKED;
+        return damage != null && damage.getDirectEntity() == player && (mob.hurtTime > before || !mob.isAlive());
     }
 
-    private static boolean aim(EntityPlayerMPFake player, Mob target) {
-        Survival.inputs(player).lookAt(target.getBoundingBox().getCenter());
-        player.setYHeadRot(player.getYRot());
-        var eye = player.getEyePosition();
-        var end = eye.add(player.getViewVector(1).scale(Math.min(3, player.entityInteractionRange())));
-        var contact = target.getBoundingBox().clip(eye, end).orElse(null);
-        if (contact == null) return false;
-        var block = Sight.ray(player, contact);
-        if (block == null || block.getType() != HitResult.Type.MISS) return false;
-        var obstacles = new ArrayList<Entity>();
-        player.level().getEntities(EntityTypeTest.forClass(Entity.class), new AABB(eye, contact).inflate(0.5),
-                other -> {
-                    if (other == player || other == target || !other.isPickable()) return false;
-                    var box = other.getBoundingBox().inflate(other.getPickRadius());
-                    return box.contains(eye) || box.clip(eye, contact).isPresent();
-                }, obstacles, 1);
-        return obstacles.isEmpty();
+    private static boolean canBackUp(EntityPlayerMPFake player, Mob mob) {
+        return footing(player, player.position().subtract(mob.position()).horizontal().normalize());
+    }
+
+    static boolean footing(EntityPlayerMPFake player, Vec3 heading) {
+        if (heading.lengthSqr() < 0.99) return false;
+        var terrain = new NavigationTerrain(player);
+        var side = new Vec3(-heading.z, 0, heading.x);
+        for (double distance : new double[]{0.45, 1.15}) {
+            var center = player.position().add(heading.scale(distance));
+            for (double width : new double[]{-0.32, 0.32}) {
+                var feet = net.minecraft.core.BlockPos.containing(center.add(side.scale(width)));
+                var floor = terrain.at(new NavigationRoute.Cell(feet.getX(), feet.getZ()));
+                if (!floor.usable() || Math.abs(floor.y() - player.getY()) > 0.05 || !Protection.permits(player, feet))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private Result disengage() {
+        challenge = null;
+        guard = null;
+        return Result.BLOCKED;
+    }
+
+    static boolean canJump(EntityPlayerMPFake player, net.minecraft.world.entity.LivingEntity target) {
+        // A leaping spider can pass underneath a jump before the descending hit.
+        if ((target instanceof Mob mob && (RangedCover.phantom(mob) || spider(mob)))
+                || player.isSprinting() || player.isMobilityRestricted() || player.onClimbable() || player.isInLiquid()
+                || player.getDeltaMovement().horizontalDistance() > 0.05 || player.getHealth() <= 10
+                || player.getFoodData().getFoodLevel() <= 6 || player.distanceToSqr(target) > 2.55 * 2.55)
+            return false;
+        var here = new NavigationRoute.Cell(player.getBlockX(), player.getBlockZ());
+        var terrain = new NavigationTerrain(player);
+        var surface = terrain.at(here);
+        return surface.usable() && surface.jumpClear() && Math.abs(surface.y() - player.getY()) < 0.05
+                && terrain.clear(player.getX(), player.getY() + 3.1, player.getZ());
+    }
+
+    /** Reassess before every counter or emergency hunt, including the attack tick.
+     * A bystander is a veto, never another target. */
+    static int defenseWeapon(EntityPlayerMPFake player, Mob mob) {
+        int fallback = weapon(player, false);
+        if (fallback >= 0 && !player.getInventory().getItem(fallback).isEmpty()) return fallback;
+        int sword = weapon(player, false, SWORDS);
+        if (sword < 0 || player.getInventory().getItem(sword).isEmpty()) return fallback;
+        // Vanilla 26.4 checks the victim's box inflated by (1, 0.25, 1) within three blocks of the
+        // attacker. Do not assume a critical swing will suppress sweeping or that an intervening wall
+        // protects pets. Only another hostile may share the sweep, as in Combat.
+        var bystander = new java.util.ArrayList<LivingEntity>(1);
+        player.level().getEntities(LIVING, mob.getBoundingBox().inflate(1, 0.25, 1),
+                other -> other != player && other != mob && other.isAlive() && !other.isSpectator()
+                        && !Hostiles.expendable(other), bystander, 1);
+        return bystander.isEmpty() ? sword : fallback;
+    }
+
+    /** Routine supply hunts and sparring keep their non-sweeping equipment restrictions. */
+    static int weapon(EntityPlayerMPFake player, boolean emptyOnly) {
+        return weapon(player, emptyOnly, AXES);
+    }
+
+    private static int weapon(EntityPlayerMPFake player, boolean emptyOnly, List<Item> preferred) {
+        var inventory = player.getInventory();
+        int best = -1;
+        int rank = preferred.size() + 1;
+        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+            var stack = inventory.getItem(i);
+            if (emptyOnly && !stack.isEmpty()) continue;
+            int candidate = stack.isEmpty() ? preferred.size() : preferred.indexOf(stack.getItem());
+            if (candidate < 0 || candidate > rank || candidate == rank && i != inventory.getSelectedSlot()
+                    || !stack.isEmpty() && !FieldTools.usable(stack)) continue;
+            best = i;
+            rank = candidate;
+        }
+        return best;
     }
 }

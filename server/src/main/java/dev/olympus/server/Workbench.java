@@ -9,6 +9,7 @@ import net.minecraft.world.phys.Vec3;
 /** Locate, approach, open, use and close a real table for a single batch. */
 final class Workbench implements Skill {
     private final Claims claims;
+    private final Skill holder;
     private final Craft craft;
     private final Survey survey = new Survey();
     private final Navigator navigation = new Navigator();
@@ -18,8 +19,14 @@ final class Workbench implements Skill {
     private String detail = "looking for crafting table";
 
     Workbench(Claims claims, Craft craft) {
+        this(claims, craft, null, null);
+    }
+
+    Workbench(Claims claims, Craft craft, BlockPos table, Skill holder) {
         this.claims = claims;
         this.craft = craft;
+        this.table = table;
+        this.holder = holder == null ? this : holder;
     }
 
     @Override
@@ -34,7 +41,7 @@ final class Workbench implements Skill {
         if (table == null) {
             if (!survey.tick(player)) return Outcome.RUNNING;
             for (var candidate : survey.tables(player)) {
-                if (claims.acquire(player, candidate, this)) {
+                if (claims.acquire(player, candidate, holder)) {
                     table = candidate;
                     break;
                 }
@@ -42,6 +49,10 @@ final class Workbench implements Skill {
             if (table == null) return fail("no visible unclaimed crafting table");
         }
         if (!Sight.sees(player, table) || !Protection.permits(player, table)) return fail("lost table");
+        if (!claims.acquire(player, table, holder)) {
+            detail = "waiting for shared workbench";
+            return ticks < 120 ? Outcome.RUNNING : fail("workbench busy");
+        }
         if (player.getEyePosition().distanceTo(Vec3.atCenterOf(table)) > 4.3) {
             detail = "walking to crafting table";
             var result = navigation.tick(player, Vec3.atBottomCenterOf(table), 1.8);
@@ -65,7 +76,7 @@ final class Workbench implements Skill {
 
     @Override
     public void stop(EntityPlayerMPFake player) {
-        claims.release(this);
+        if (holder == this) claims.release(this);
         navigation.stop(player);
         craft.stop(player);
         if (opened != null && player.containerMenu == opened && !player.isRemoved()) player.closeContainer();

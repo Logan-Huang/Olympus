@@ -1,0 +1,69 @@
+// Local, bottom-up RGBA. Available only for the lifetime of this desktop session.
+const tiles = new Map<string, Uint8Array>();
+const previews = new Map<string, string>();
+const wood = /^(?:oak|birch|dark_oak|pale_oak|poplar|spruce|jungle|mangrove|acacia|cherry|bamboo|crimson|warped)$/;
+const shapes = /_(stairs|slab|wall|fence_gate|fence|button|pressure_plate|sign|hanging_sign)$/;
+const aliases:Record<string,string> = {
+  stone_brick:'stone_bricks',mossy_stone_brick:'mossy_stone_bricks',brick:'bricks',mud_brick:'mud_bricks',
+  deepslate_brick:'deepslate_bricks',deepslate_tile:'deepslate_tiles',nether_brick:'nether_bricks',
+  polished_blackstone_brick:'polished_blackstone_bricks',red_nether_brick:'red_nether_bricks',
+  prismarine_brick:'prismarine_bricks',quartz:'quartz_block_side',tuff_brick:'tuff_bricks',
+  crafting_table:'crafting_table_front',furnace:'furnace_front',barrel:'barrel_side',bookshelf:'bookshelf',
+  smooth_stone:'smooth_stone',grass_block:'grass_block_side',dirt_path:'dirt_path_top',glass_pane:'glass',
+};
+export function tileKey(item:string,finish='face') {
+  const id=item.replace(/^minecraft:/,'').replace(/^waxed_/,'');
+  if (!/^[a-z0-9_]{1,64}$/.test(id)) return '';
+  if (finish==='inventory' && tiles.has('item/'+id)) return 'item/'+id;
+  if (['brass','iron','ember','fire','flame','vine','grass','flower','upper','lower','foliage','ground'].includes(finish)) return '';
+  if (id.endsWith('_door')) return id+(finish==='upperDoor'?'_top':'_bottom');
+  if ((id==='crafting_table' || id==='furnace' || id==='barrel')
+      && (finish==='top' || finish==='side')) return id+'_'+finish;
+  if (id==='grass_block' && finish==='soil') return 'dirt';
+  if (id.endsWith('_pane')) return id.slice(0,-5);
+  const base=id.replace(shapes,'').replace(/_wood$/,'_log').replace(/_hyphae$/,'_stem');
+  if (finish==='end' && /(_log|_stem|bamboo_block)$/.test(base)) return base+'_top';
+  if (wood.test(base)) return base+'_planks';
+  return Object.hasOwn(aliases,base) ? aliases[base]! : base;
+}
+
+export function installTiles(data: unknown) {
+  if (!data || typeof data!=='object' || Array.isArray(data)) return;
+  for (const [key,raw] of Object.entries(data).slice(0,3072)) {
+    if (!/^(?:item\/)?[a-z0-9_]{1,64}$/.test(key) || typeof raw!=='string' || raw.length!==1368) continue;
+    try {
+      const binary=atob(raw);
+      if(binary.length===1024) tiles.set(key,Uint8Array.from(binary,c=>c.charCodeAt(0)));
+    } catch { /* Missing or malformed tiles keep their procedural fallback. */ }
+  }
+  previews.clear();
+}
+export function localTile(item:string,finish='face') { return tiles.get(tileKey(item,finish)); }
+export function studioTile(item:string,finish:string) {
+  const src=localTile(item,finish);
+  if (!src) return;
+  const out=new Uint8ClampedArray(32*32*4);
+  for(let i=0;i<32*32;i++) {
+    const from=((i>>6)*16+((i%32)>>1))*4;
+    out.set(src.subarray(from,from+4),i*4);
+  }
+  return out;
+}
+
+// A single data URL per material for SVG elevation views and material swatches.
+export function tileImage(item:string,finish='face') {
+  const key=tileKey(item,finish);
+  const src=tiles.get(key);
+  if (!src || typeof document==='undefined') return;
+  if (!previews.has(key)) {
+    const canvas=document.createElement('canvas');
+    canvas.width=canvas.height=16;
+    const context=canvas.getContext('2d');
+    if(!context) return;
+    const image=context.createImageData(16,16);
+    for(let row=0;row<16;row++) image.data.set(src.subarray(row*64,row*64+64),(15-row)*64);
+    context.putImageData(image,0,0);
+    previews.set(key,canvas.toDataURL());
+  }
+  return previews.get(key);
+}

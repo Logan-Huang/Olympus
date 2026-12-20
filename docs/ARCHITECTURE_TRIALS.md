@@ -10,9 +10,13 @@ With three idle Olympus agents online, an operator can select a design, inspect 
 
 The arguments are style, entrance width, depth, preferred wood and rotation. For ordinary homes, width is 5 or 7. Depth is 5, 6 or 7. The watchtower requires 7×7. The separate forest lodge requires 15×9. Use `-1` to try all four orientations at a candidate site. Values `0`, `1`, `2` and `3` face the entrance north, east, south and west respectively. Use `/olympus project` again to follow construction.
 
-## Design and resource limits
+## Current cottage trials
 
-Each pair of figures below gives **5×5 / 7×7**, except the 7×7 watchtower. These are exact counts from the Java plans for level ground and empty inventories. Log estimates include the crew's individual oak recipe batches and the field workbench. Placements count the two-part door once and exclude the workbench. Height counts occupied levels above the ground, including a partial top level.
+New 7 × 7 and 11 × 7 pitched cottages use framed upper glazing, eaves and a stepped gable. With glazing available, the level 7 × 7 rustic build used 181 placements, including 11 panes. The 11 × 7 medieval variants used 306 placements including 16 panes. The rustic gallery used 309 placements. Veranda lights, local stone, a wooden grille in place of glass and additional footings depend on the site and supplies. Interior work follows separately. See [the play guide](PLAY.md) and [isolated tests](TESTING.md).
+
+## Earlier profile benchmarks
+
+Each pair of figures below gives **5×5 / 7×7**, except the 7×7 watchtower. These record the original plans on level ground with empty inventories. Use the current preview for new orders. Log estimates include the crew's individual oak recipe batches and the field workbench. Placements count the two-part door once and exclude the workbench. Height counts occupied levels above the ground, including a partial top level.
 
 | Style | Distinctive details | Placements | Logs | Height | Fence windows |
 | --- | --- | ---: | ---: | ---: | ---: |

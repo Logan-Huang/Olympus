@@ -20,7 +20,7 @@ import java.util.UUID;
 /** Version 1 has a closed, deliberately small set of replies. No text reaches a command interpreter. */
 final class Protocol {
     static boolean allowed(Action action, boolean automatic, boolean dialogue) {
-        if (action instanceof Design) return false; // Only explicit preview requests can accept architecture.
+        if (action instanceof Design || action instanceof DistrictVote || action instanceof Technical) return false;
         if (action instanceof Wait) return true;
         if (dialogue) return !automatic && action instanceof Speech;
         if (!automatic) return true;
@@ -29,17 +29,84 @@ final class Protocol {
                 && java.util.List.of("planks", "sticks", "crafting_table").contains(item.recipe());
     }
 
-    sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech, Design {}
+    sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech, Design, DistrictVote, Technical {}
+    /** A closed technical build code (TechBuild grammar). The server generates the plan; it never builds from text. */
+    record Technical(String build) implements Action {
+        public Technical {
+            if (!TechBuild.valid(build)) throw new IllegalArgumentException("Unknown technical build");
+        }
+    }
+    record DistrictVote(String style, String wood, java.util.List<Integer> groups) implements Action {}
     record Wait() implements Action {}
     record FollowPlayer(String player) implements Action {}
     record Logs(int count) implements Action {}
     record CraftItem(String recipe, int times) implements Action {}
     record Placement(String item, int x, int y, int z) implements Action {}
     record Speech(String text) implements Action {}
-    record Design(String style, int width, int depth, String wood, int turns) implements Action {
-        Design {
-            if (!HouseStyle.accepts(style, width, depth, wood, turns)) throw new IllegalArgumentException("Invalid house");
+    record StudioDecor(String facade, String skyline, String garden) {
+        static StudioDecor from(int code) {
+            if (code < 0 || code >= 27) throw new IllegalArgumentException("Invalid Studio decoration");
+            return new StudioDecor(java.util.List.of("clock","rose","timber").get(code/9),
+                    java.util.List.of("grand","twin","country").get(code/3%3),
+                    java.util.List.of("rose","meadow","lavender").get(code%3));
         }
+        boolean valid() {
+            return Set.of("clock","rose","timber").contains(facade)
+                    && Set.of("grand","twin","country").contains(skyline)
+                    && Set.of("rose","meadow","lavender").contains(garden);
+        }
+    }
+    record Finish(String panel, String tile) {
+        Finish {
+            if ((!panel.equals("mixed") && !StudioPalette.solid(panel))
+                    || (!tile.equals("mixed") && !StudioPalette.roof(tile))) throw new IllegalArgumentException("Unknown finish");
+        }
+    }
+    /** A closed Design studio concept code. The desktop composes its blocks locally; the server never builds it. */
+    private static final java.util.regex.Pattern CONCEPT = java.util.regex.Pattern.compile(
+            "(castle|tower_house|cottage|manor|longhouse|chalet|courtyard)/(single|l|t|u|courtyard|cluster)/"
+                    + "(gable|hip|cross_gable|gambrel|mansard|flat)/(cone|pyramid|spire|battlement)/[1-4]/[0-6]/"
+                    + "(slit|paired|tall|arched)/(plain|trimmed|ornate)/(none|[a-z]+(?:\\+[a-z]+){0,4})");
+    private static final Set<String> FEATURES = Set.of("chimney", "buttress", "battlements", "gatehouse", "dormers",
+            "balcony", "porch", "bay", "arcade", "banners", "lanterns", "ivy");
+
+    static boolean concept(String code) {
+        if (code == null || code.length() > 160 || !CONCEPT.matcher(code).matches()) return false;
+        var list = code.substring(code.lastIndexOf('/') + 1);
+        if (list.equals("none")) return true;
+        var parts = list.split("\\+");
+        return java.util.Arrays.stream(parts).allMatch(FEATURES::contains)
+                && java.util.Arrays.stream(parts).distinct().count() == parts.length;
+    }
+
+    record Design(String style, int width, int depth, String wood, int turns, String roof, Integer plot,
+                  StudioDecor studio, Finish finish, String concept) implements Action {
+        Design(String style, int width, int depth, String wood, int turns, String roof, Integer plot) {
+            this(style, width, depth, wood, turns, roof, plot, null, null, null);
+        }
+        Design {
+            if (!HouseStyle.accepts(style, width, depth, wood, turns)
+                    && !(studio != null && CustomHouse.accepts(style, width, depth, wood, turns))
+                    || concept != null && (studio == null || !Protocol.concept(concept))
+                    || finish != null && (!StudioHouses.STYLES.contains(style) || studio == null && plot == null)
+                    || studio != null && (plot != null || roof != null || !studio.valid() || !StudioHouses.STYLES.contains(style))
+                    || roof != null && (width != 11 || !BayHouse.masonry(roof))) throw new IllegalArgumentException("Invalid house");
+        }
+    }
+
+    /** The exact Studio receipt the desktop parses. A concept is draft-only design data for local composition. */
+    static String studioReceipt(Design design, boolean draft) {
+        var decor = design.studio();
+        var finish = design.finish();
+        if (decor == null || design.concept() != null && !draft) throw new IllegalArgumentException("Not a Studio draft");
+        var text = "Studio · " + design.style() + " · " + design.width() + " × " + design.depth()
+                + " · " + design.wood() + " · " + decor.facade() + " · " + decor.skyline() + " · " + decor.garden()
+                + (finish == null ? "" : " · " + finish.panel() + " · " + finish.tile())
+                + (design.concept() == null ? "" : " · concept " + design.concept())
+                + (draft ? ". Draft only in Design studio." : ". Review the survival preview in Projects.");
+        // The desktop inbox accepts at most 320 characters per reply.
+        if (text.length() > 320) throw new IllegalArgumentException("Receipt too long");
+        return text;
     }
 
     sealed interface Reply permits Proposal, Rejection, Pong {}
@@ -122,14 +189,66 @@ final class Protocol {
                         number(data, "y", -64, 319), number(data, "z", -29999984, 29999984));
             }
             case "design" -> {
-                fields(data, "type", "style", "width", "depth", "wood", "turns");
+                // A concept rides only on a Studio decor reply, optionally with its finish.
+                if (data.has("concept")) {
+                    if (data.has("finish")) fields(data, "type", "style", "width", "depth", "wood", "turns", "studio",
+                            "finish", "concept");
+                    else fields(data, "type", "style", "width", "depth", "wood", "turns", "studio", "concept");
+                }
+                else if (data.has("district")) fields(data, "type", "style", "width", "depth", "wood", "turns", "district");
+                else if (data.has("finish")) fields(data, "type", "style", "width", "depth", "wood", "turns",
+                        data.has("plot") ? "plot" : "studio", "finish");
+                else if (data.has("plot")) fields(data, "type", "style", "width", "depth", "wood", "turns", "plot");
+                else if (data.has("studio")) fields(data, "type", "style", "width", "depth", "wood", "turns", "studio");
+                else if (data.has("roof")) fields(data, "type", "style", "width", "depth", "wood", "turns", "roof");
+                else fields(data, "type", "style", "width", "depth", "wood", "turns");
                 var style = string(data, "style");
                 var wood = string(data, "wood");
-                int width = number(data, "width", 5, 15);
-                int depth = number(data, "depth", 5, 9);
+                int width = number(data, "width", 5, 64);
+                int depth = number(data, "depth", 5, 64);
                 int turns = number(data, "turns", -1, 3);
-                require(HouseStyle.accepts(style, width, depth, wood, turns));
-                yield new Design(style, width, depth, wood, turns);
+                require(HouseStyle.accepts(style, width, depth, wood, turns)
+                        || data.has("studio") && CustomHouse.accepts(style, width, depth, wood, turns));
+                if (data.has("district")) {
+                    require(width == 7 && depth == 7 && turns == -1 && StudioHouses.STYLES.contains(style)
+                            && data.get("district").isJsonArray());
+                    var order = new java.util.ArrayList<Integer>();
+                    for (var element : data.getAsJsonArray("district")) {
+                        int group = element.getAsInt();
+                        require(group >= 0 && group < 32 && !order.contains(group));
+                        order.add(group);
+                    }
+                    require(!order.isEmpty());
+                    yield new DistrictVote(style, wood, java.util.List.copyOf(order));
+                }
+                var roof = data.has("roof") ? string(data, "roof") : null;
+                require(roof == null || width == 11 && BayHouse.masonry(roof));
+                StudioDecor studio = null;
+                if (data.has("studio")) {
+                    var decor = nested(data, "studio");
+                    fields(decor, "facade", "skyline", "garden");
+                    studio = new StudioDecor(string(decor, "facade"), string(decor, "skyline"), string(decor, "garden"));
+                    require(StudioHouses.STYLES.contains(style) && studio.valid());
+                }
+                Finish finish = null;
+                if (data.has("finish")) {
+                    var colors = nested(data, "finish");
+                    fields(colors, "panel", "tile");
+                    finish = new Finish(item(colors,"panel"), item(colors,"tile"));
+                }
+                String concept = null;
+                if (data.has("concept")) {
+                    concept = string(data, "concept");
+                    require(concept(concept));
+                }
+                yield new Design(style, width, depth, wood, turns, roof,
+                        data.has("plot") ? number(data, "plot", 0, 3) : null, studio, finish, concept);
+            }
+            case "technical" -> {
+                fields(data, "type", "build");
+                String build = string(data, "build");
+                require(TechBuild.valid(build));
+                yield new Technical(build);
             }
             case "speak" -> {
                 fields(data, "type", "text");
@@ -161,14 +280,30 @@ final class Protocol {
     }
 
     private static JsonObject object(JsonReader reader, int depth) throws IOException {
-        require(depth <= 2 && reader.peek() == JsonToken.BEGIN_OBJECT);
+        require(depth <= 3 && reader.peek() == JsonToken.BEGIN_OBJECT);
         var result = new JsonObject();
         reader.beginObject();
         while (reader.hasNext()) {
             var key = reader.nextName();
-            require(!result.has(key) && result.size() < 6);
+            require(!result.has(key) && result.size() < (depth == 3 ? 3 : depth == 2 ? 9 : 6));
             switch (reader.peek()) {
-                case BEGIN_OBJECT -> result.add(key, object(reader, depth + 1));
+                case BEGIN_ARRAY -> {
+                    require(depth == 2 && key.equals("district"));
+                    var order = new com.google.gson.JsonArray();
+                    reader.beginArray();
+                    while (reader.hasNext()) {
+                        require(order.size() < 12 && reader.peek() == JsonToken.NUMBER);
+                        var token = reader.nextString();
+                        require(token.matches("0|[1-9][0-9]?"));
+                        order.add(Integer.parseInt(token));
+                    }
+                    reader.endArray();
+                    result.add(key, order);
+                }
+                case BEGIN_OBJECT -> {
+                    require(depth < 2 || depth == 2 && (key.equals("studio") || key.equals("finish")));
+                    result.add(key, object(reader, depth + 1));
+                }
                 case STRING -> result.addProperty(key, reader.nextString());
                 case NUMBER -> {
                     String number = reader.nextString();

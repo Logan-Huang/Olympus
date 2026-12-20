@@ -34,13 +34,13 @@ final class ArchitectureProbe {
             // The property can select a fixture. Keep the command text restricted to known literals.
             return switch (style) {
                 case "medieval" -> new Profile("medieval", 5, 77, 4, 20, 20, 10, 5);
-                case "nordic" -> new Profile("nordic", 7, 150, 6, 20, 53, 28, 7);
-                case "rustic" -> new Profile("rustic", 7, 122, 2, 12, 25, 20, 5);
-                case "japanese" -> new Profile("japanese", 7, 131, 6, 20, 34, 12, 13);
-                case "modern" -> new Profile("modern", 7, 97, 10, 16, 0, 0, 0);
-                case "greek" -> new Profile("greek", 7, 140, 4, 22, 43, 8, 27);
-                case "gothic" -> new Profile("gothic", 7, 150, 4, 24, 53, 28, 7);
-                case "fantasy" -> new Profile("fantasy", 7, 143, 8, 20, 46, 28, 7);
+                case "nordic" -> new Profile("nordic", 7, 182, 11, 31, 110, 28, 19);
+                case "rustic" -> new Profile("rustic", 7, 182, 11, 23, 110, 28, 19);
+                case "japanese" -> new Profile("japanese", 7, 182, 11, 31, 110, 24, 23);
+                case "modern" -> new Profile("modern", 7, 107, 12, 24, 35, 0, 0);
+                case "greek" -> new Profile("greek", 7, 182, 11, 33, 110, 18, 29);
+                case "gothic" -> new Profile("gothic", 7, 182, 11, 31, 110, 28, 19);
+                case "fantasy" -> new Profile("fantasy", 7, 182, 13, 27, 110, 28, 19);
                 case "watchtower" -> new Profile("watchtower", 7, 119, 10, 24, 20, 0, 0);
                 default -> throw new IllegalArgumentException("Unknown test house");
             };
@@ -53,6 +53,8 @@ final class ArchitectureProbe {
     private final boolean woodTrim = Boolean.getBoolean("olympus.test.woodTrim") && profile.side() == 5;
     private final boolean blockedYard = Boolean.getBoolean("olympus.test.blockedYard") && profile.side() == 5;
     private boolean climbed;
+    private int doorTicks;
+    private boolean resumed;
     private int next;
     private int ticks;
     private BlockPos pit;
@@ -69,6 +71,7 @@ final class ArchitectureProbe {
         }
         if (players.getPlayerCount() != 3 || ticks == 0 && players.getPlayers().stream().anyMatch(p -> !p.onGround())) return false;
         if (++ticks == 1) {
+            if (Boolean.getBoolean("olympus.test.fastProbe")) server.tickRateManager().setTickRate(100);
             for (var name : CREW) {
                 var player = players.getPlayerByName("AI." + name);
                 check(player.getInventory().isEmpty(), "Expected an empty builder");
@@ -88,7 +91,8 @@ final class ArchitectureProbe {
                 command.accept("expand 1");
                 command.accept("group mode civilization");
             } else {
-                command.accept("house " + profile.style() + " " + profile.side() + " " + profile.side() + " oak -1");
+                command.accept("house " + profile.style() + " " + profile.side() + " " + profile.side()
+                        + " local -1");
                 command.accept("project");
                 command.accept("build Atlas Hermes Athena");
             }
@@ -105,6 +109,19 @@ final class ArchitectureProbe {
             level.setBlockAndUpdate(barrier, Blocks.STONE.defaultBlockState());
             level.setBlockAndUpdate(barrier.above(), Blocks.STONE.defaultBlockState());
         }
+        if (Boolean.getBoolean("olympus.test.entranceReturn")) {
+            check(profile.style().equals("rustic"), "Return needs the compact rustic house");
+            if (level.getBlockState(pit.above()).is(net.minecraft.tags.BlockTags.DOORS)) {
+                if (++doorTicks == 6) command.accept("stop Hermes");
+                if (doorTicks == 36) {
+                    command.accept("resume Hermes");
+                    // The server checks the five verified cells. The snapshot may still be in flight.
+                    command.accept("gallery Atlas 5");
+                    resumed = true;
+                }
+                if (doorTicks < 65) return false;
+            }
+        }
         if (ticks % 100 != 0) return false;
         command.accept("project");
         for (var name : CREW) command.accept("inspect " + name);
@@ -114,6 +131,7 @@ final class ArchitectureProbe {
         String status = project.get("status").getAsString();
         check(!status.startsWith("halted"), status);
         if (!status.startsWith("built ")) return false;
+        check(!Boolean.getBoolean("olympus.test.entranceReturn") || resumed, "Door return was not exercised");
         check(frame.get("expansion").getAsInt() == 0 && frame.getAsJsonArray("buildings").size() == 1,
                 "Lost settlement receipt or repeated job");
         check(project.getAsJsonArray("placedIndices").size() == project.get("total").getAsInt(), "Missing receipts");
@@ -170,6 +188,13 @@ final class ArchitectureProbe {
             check(level.getBlockState(origin.offset(3, 3, 3)).isAir()
                     && level.getBlockState(origin.offset(3, 4, 3)).isAir()
                     && level.getBlockState(origin.offset(3, 5, 3)).is(Blocks.OAK_PLANKS), "Blocked lookout");
+        }
+        if (!tower && profile.side() == 7) {
+            for (int x = 1; x <= 5; x++) for (int z = 1; z <= 5; z++) {
+                var deck = origin.offset(x, 3, z);
+                check(level.getBlockState(deck.below()).isAir() && level.getBlockState(deck).isCollisionShapeFullBlock(level, deck),
+                        "Low or missing ceiling at " + deck);
+            }
         }
         if (woodTrim) check(accents == 5, "Expected a continuous birch fascia on the left wing");
         var door = origin.east(profile.side() / 2);

@@ -2,8 +2,9 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type Socket } from 'node:net';
 import { z } from 'zod';
-import { CommandError, CommandSchema, ExperienceSchema, IdSchema, OutcomeSchema } from './contracts.js';
+import { ArchitectureCommand, CommandError, CommandSchema, ExperienceSchema, IdSchema, OutcomeSchema } from './contracts.js';
 import { EventSchema, type OlympusEngine } from './engine.js';
+import { UnansweredSchema } from './chat-triage.js';
 
 const maxBytes = 32_768;
 const maxRequests = 32;
@@ -16,12 +17,16 @@ const frame = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('experience'), experience: ExperienceSchema }),
   z.strictObject({ type: z.literal('outcome'), outcome: OutcomeSchema }),
   z.strictObject({ type: z.literal('request'), request: CommandSchema }),
+  z.strictObject({ type: z.literal('playerChat'), request: CommandSchema }),
   z.strictObject({ type: z.literal('dialogue'), request: CommandSchema }),
-  z.strictObject({ type: z.literal('architecture'), request: CommandSchema }),
+  z.strictObject({ type: z.literal('architecture'), request: ArchitectureCommand }),
   z.strictObject({ type: z.literal('situation'), request: EventSchema }),
+  z.strictObject({ type: z.literal('unanswered'), message: UnansweredSchema }),
 ]);
+// A malformed chat frame is dropped and counted. It never closes the authenticated link.
+const unanswered = z.object({ type: z.literal('unanswered') });
 type Query = Extract<z.output<typeof frame>, { request: unknown }>;
-const identifiable = z.object({ type: z.enum(['request', 'dialogue', 'architecture', 'situation']), request: z.object({ requestId: IdSchema }) });
+const identifiable = z.object({ type: z.enum(['request', 'playerChat', 'dialogue', 'architecture', 'situation']), request: z.object({ requestId: IdSchema }) });
 
 export interface Bridge {
   readonly port: number;
@@ -97,6 +102,8 @@ function session(socket: Socket, engine: OlympusEngine, observe: Observe, authen
         ? engine.evaluateSituation(input.request, controller.signal)
         : input.type === 'architecture'
           ? engine.designArchitecture(input.request, controller.signal)
+        : input.type === 'playerChat'
+          ? engine.playerDialogue(input.request, controller.signal)
         : input.type === 'dialogue'
           ? engine.generateDialogue(input.request, controller.signal)
           : engine.interpretCommand(input.request, controller.signal));
@@ -125,6 +132,10 @@ function session(socket: Socket, engine: OlympusEngine, observe: Observe, authen
     }
     const parsed = frame.safeParse(value);
     if (!parsed.success) {
+      if (unanswered.safeParse(value).success) {
+        engine.unansweredChat(undefined);
+        return;
+      }
       const ref = identifiable.safeParse(value);
       if (!ref.success) socket.destroy();
       else send({ type: 'error', requestId: ref.data.request.requestId, reason: 'invalid' });
@@ -144,6 +155,7 @@ function session(socket: Socket, engine: OlympusEngine, observe: Observe, authen
         break;
       case 'situation':
       case 'architecture':
+      case 'playerChat':
       case 'dialogue':
       case 'request':
         void request(message);
@@ -154,6 +166,9 @@ function session(socket: Socket, engine: OlympusEngine, observe: Observe, authen
         break;
       case 'outcome':
         engine.recordOutcome(message.outcome);
+        break;
+      case 'unanswered':
+        engine.unansweredChat(message.message);
         break;
     }
   });

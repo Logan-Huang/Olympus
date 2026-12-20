@@ -3,6 +3,7 @@ import { Box, ChevronDown, ChevronUp, CircleCheck, Layers, Minus, Orbit, Pause, 
 import type { Project } from './data';
 import { modelGeometry } from './modelGeometry';
 import { prepare, renderer, type View } from './modelRender';
+import { localTile } from './localTiles';
 import './modelView.css';
 
 const initial = (front:number):View => ({ yaw:front+.35, pitch:.242, zoom:1 });
@@ -92,7 +93,7 @@ export function ModelView({project, onClose}: {project: Project; onClose: () => 
       <div className="model-caption">
         <span className="model-icon"><Box size={20}/></span>
         <div><h2 id="model-title">{project.name}</h2>
-          {scene && <span className="model-size">{scene.model.width} × {scene.model.depth} · {Math.ceil(scene.model.height)} blocks high</span>}
+          {scene && <span className="model-size">{scene.model.width} × {scene.model.depth} · {Math.ceil(scene.model.height)} blocks high{project.blocks.some(b=>localTile(b.item)) ? ' · Java Edition textures' : ''}</span>}
         </div>
       </div>
       <div className="model-caption">

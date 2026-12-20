@@ -295,24 +295,60 @@ fn save(run: &Path, memory: Option<&mut File>, dir: &Path, kind: Kind) -> Result
 
 fn replace(run: &Path, db: &Path, staged: &Path, includes_memory: bool) -> Result<()> {
     let holding = run.join(".olympus-replacement");
-    fs::create_dir(&holding).map_err(|_| RECOVERY)?;
-    let mut targets = vec![(run.join("world"), "world")];
-    if includes_memory {
-        targets.push((db.to_path_buf(), DATABASE));
+    let world = run.join("world");
+    let old = holding.join("world");
+    let new = staged.join("world");
+    let mut moves = Vec::new();
+    #[cfg(not(windows))]
+    {
+        moves.push((world.clone(), old));
+        moves.push((new, world));
     }
-    for (index, (active, name)) in targets.iter().enumerate() {
-        let prior = holding.join(name);
-        let moved = fs::rename(active, &prior).is_ok();
-        if moved && fs::rename(staged.join(name), active).is_ok() {
+    #[cfg(windows)]
+    {
+        // Windows denies renaming a directory containing an open session.lock.
+        // Keep both locked directories in place. Plan the complete exchange
+        // before moving anything, including files unique to either snapshot.
+        for (from, to) in [(&world, &old), (&new, &world)] {
+            if !files::directory(from) {
+                return Err(INVALID);
+            }
+            for entry in fs::read_dir(from).map_err(|_| IO)? {
+                let entry = entry.map_err(|_| IO)?;
+                let name = entry.file_name();
+                if name == "session.lock" {
+                    continue;
+                }
+                if name.eq_ignore_ascii_case("session.lock")
+                    || !(files::regular(&entry.path()) || files::directory(&entry.path()))
+                {
+                    return Err(INVALID);
+                }
+                moves.push((entry.path(), to.join(name)));
+            }
+        }
+    }
+    if includes_memory {
+        moves.push((db.to_owned(), holding.join(DATABASE)));
+        moves.push((staged.join(DATABASE), db.to_owned()));
+    }
+    fs::create_dir(&holding).map_err(|_| RECOVERY)?;
+    #[cfg(windows)]
+    fs::create_dir(&old).map_err(|_| RECOVERY)?;
+    for (index, (from, to)) in moves.iter().enumerate() {
+        if files::present(to) == Ok(false) && fs::rename(from, to).is_ok() {
             continue;
         }
-        if moved {
-            fs::rename(prior, active).map_err(|_| RECOVERY)?;
+        // Never overwrite an unexpected entry during rollback. Keep the
+        // recovery marker and original files if the exchange cannot unwind.
+        for (original, moved) in moves[..index].iter().rev() {
+            if files::present(original) != Ok(false) {
+                return Err(RECOVERY);
+            }
+            fs::rename(moved, original).map_err(|_| RECOVERY)?;
         }
-        for (path, item) in targets[..index].iter().rev() {
-            fs::rename(path, staged.join(item)).map_err(|_| RECOVERY)?;
-            fs::rename(holding.join(item), path).map_err(|_| RECOVERY)?;
-        }
+        #[cfg(windows)]
+        fs::remove_dir(&old).map_err(|_| RECOVERY)?;
         fs::remove_dir(holding).map_err(|_| RECOVERY)?;
         return Err("Replacement failed. Original world and memory retained");
     }
@@ -585,13 +621,62 @@ mod tests {
         fs::write(&db, b"preserved").unwrap();
         let stage = TempDir::new_in(&run).unwrap();
         fs::create_dir(stage.path().join("world")).unwrap();
-        // Missing database in stage forces reversal after the world has moved.
-        assert!(replace(&run, &db, stage.path(), true).is_err());
+        let staged = stage.path().join("world/level.dat");
+        fs::write(&staged, b"replacement").unwrap();
+        fs::write(stage.path().join("world/extra.dat"), b"extra").unwrap();
+        {
+            let _active = files::reserve_world(&run).unwrap();
+            let _next = files::reserve_world(stage.path()).unwrap();
+            let _memory = files::exclusive(&db).unwrap();
+            // Missing staged database forces reversal after both worlds and
+            // the original database have already moved.
+            assert_eq!(
+                replace(&run, &db, stage.path(), true),
+                Err("Replacement failed. Original world and memory retained")
+            );
+        }
         assert_eq!(fs::read(db).unwrap(), b"preserved");
         assert_eq!(fs::read(run.join("world/level.dat")).unwrap(), b"before");
+        assert_eq!(
+            fs::read(run.join("world/region/test.mca")).unwrap(),
+            b"blocks"
+        );
+        assert!(!run.join("world/extra.dat").exists());
+        assert_eq!(fs::read(staged).unwrap(), b"replacement");
+        assert_eq!(
+            fs::read(stage.path().join("world/extra.dat")).unwrap(),
+            b"extra"
+        );
         fs::create_dir(run.join(".olympus-replacement")).unwrap();
         assert!(files::lock_world(&run).is_err());
         assert!(offline(root, None).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_replacement_keeps_the_original_session_lock_until_release() {
+        let temp = fixture();
+        let run = temp.path().join("server/run");
+        let db = temp.path().join("controller/run/memory.sqlite");
+        let stage = TempDir::new_in(&run).unwrap();
+        fs::create_dir_all(stage.path().join("world/entities")).unwrap();
+        fs::write(stage.path().join("world/level.dat"), b"next").unwrap();
+        fs::write(stage.path().join("world/entities/new.mca"), b"entities").unwrap();
+        let active = files::reserve_world(&run).unwrap();
+        let next = files::reserve_world(stage.path()).unwrap();
+        replace(&run, &db, stage.path(), false).unwrap();
+        drop(next);
+        assert!(files::exclusive(&run.join("world/session.lock")).is_err());
+        assert!(!run.join("world/region").exists());
+        assert_eq!(
+            fs::read(run.join("world/entities/new.mca")).unwrap(),
+            b"entities"
+        );
+        assert_eq!(fs::read(run.join("world/level.dat")).unwrap(), b"next");
+        assert!(!run.join(".olympus-replacement").exists());
+        drop(active);
+        assert_eq!(fs::read(run.join("world/session.lock")).unwrap(), b"lock");
+        assert!(files::reserve_world(&run).is_ok());
     }
 
     #[cfg(unix)]

@@ -19,6 +19,80 @@ class ProtocolTest {
             "source":"deterministic","action":%s}}
             """;
 
+    @Test void studioAcceptsOnlyBoundedSettingsForASingleProjectPreview() throws IOException {
+        String frame = PROPOSAL.formatted("""
+                {"type":"design","style":"tidewest","width":15,"depth":9,"wood":"spruce","turns":0,
+                "studio":{"facade":"clock","skyline":"grand","garden":"rose"}}""");
+        var design = (Protocol.Design) ((Protocol.Proposal)Protocol.decode(frame)).action();
+        assertEquals("grand", design.studio().skyline());
+        for (var invalid : java.util.List.of(frame.replace("tidewest","lodge"),frame.replace("rose","unknown"),
+                frame.replace("15,", "65,"),frame.replace("\"studio\"", "\"plot\":1,\"studio\""),
+                frame.replace("\"garden\"", "\"x\":1,\"garden\"")))
+            assertThrows(IOException.class, () -> Protocol.decode(invalid));
+        String custom=frame.replace("15,","19,").replace("\"depth\":9","\"depth\":34");
+        var hall=(Protocol.Design)((Protocol.Proposal)Protocol.decode(custom)).action();
+        assertEquals(19,hall.width());
+        assertEquals(34,hall.depth());
+        assertThrows(IOException.class,()->Protocol.decode(custom.replace("\"turns\":0","\"turns\":-1")));
+    }
+
+    @Test void technicalBuildCarriesOnlyAClosedCanonicalCode() throws IOException {
+        String frame = PROPOSAL.formatted("{\"type\":\"technical\",\"build\":\"spawner_xp/skeleton/south/11/latest\"}");
+        var build = (Protocol.Technical) ((Protocol.Proposal) Protocol.decode(frame)).action();
+        assertEquals("spawner_xp/skeleton/south/11/latest", build.build());
+        // Like a preview, it never runs as a direct or automatic order.
+        assertFalse(Protocol.allowed(build, false, false));
+        assertFalse(Protocol.allowed(build, true, false));
+        for (var invalid : java.util.List.of(frame.replace("skeleton", "spider"), frame.replace("/11/", "/12/"),
+                frame.replace("latest", "nearest"), frame.replace("south", "SOUTH"),
+                frame.replace("latest", "latest;stop"), frame.replace("\"build\"", "\"x\":1,\"build\""),
+                frame.replace("spawner_xp/skeleton/south/11/latest", "creeper_farm/07/2/24/south"),
+                frame.replace("spawner_xp/skeleton/south/11/latest", "")))
+            assertThrows(IOException.class, () -> Protocol.decode(invalid), invalid);
+        var farm = (Protocol.Technical) ((Protocol.Proposal) Protocol.decode(
+                frame.replace("spawner_xp/skeleton/south/11/latest", "creeper_farm/7/2/24/south"))).action();
+        assertEquals("creeper_farm/7/2/24/south", farm.build());
+        assertThrows(IllegalArgumentException.class, () -> new Protocol.Technical("cane_farm/9/east"));
+    }
+
+    @Test void studioDraftMayCarryOnlyAClosedCanonicalConcept() throws IOException {
+        String code = "castle/courtyard/flat/cone/3/4/slit/ornate/battlements+gatehouse+banners";
+        String frame = PROPOSAL.formatted("""
+                {"type":"design","style":"hearth","width":13,"depth":20,"wood":"spruce","turns":0,
+                "studio":{"facade":"timber","skyline":"grand","garden":"meadow"},
+                "finish":{"panel":"stone_bricks","tile":"mixed"},"concept":"%s"}""".formatted(code));
+        var design = (Protocol.Design) ((Protocol.Proposal) Protocol.decode(frame)).action();
+        assertEquals(code, design.concept());
+        assertFalse(Protocol.allowed(design, false, false));
+        var bare = (Protocol.Design) ((Protocol.Proposal) Protocol.decode(frame.replace(
+                ",\n\"finish\":{\"panel\":\"stone_bricks\",\"tile\":\"mixed\"}", ""))).action();
+        assertEquals(code, bare.concept());
+        assertNull(bare.finish());
+        for (var bad : java.util.List.of(code.replace("castle", "palace"), code.replace("/3/", "/5/"),
+                code.replace("/4/", "/7/"), code.replace("banners", "banners+banners"), code.replace("banners", "moat"),
+                code.replace("banners", "banners+ivy+bay+porch"), code + "/x", code.toUpperCase(), "", "none",
+                code.replace("/slit", ""), code + "\\u0000"))
+            assertThrows(IOException.class, () -> Protocol.decode(frame.replace(code, bad)), bad);
+        assertThrows(IOException.class, () -> Protocol.decode(frame.replace("\"" + code + "\"", "{\"archetype\":\"castle\"}")));
+        assertThrows(IOException.class, () -> Protocol.decode(frame.replace("\"" + code + "\"", "3")));
+        assertThrows(IOException.class, () -> Protocol.decode(frame.replace("\"studio\":{\"facade\":\"timber\",\"skyline\":\"grand\",\"garden\":\"meadow\"},", "")));
+        assertThrows(IOException.class, () -> Protocol.decode(frame.replace("\"concept\"", "\"plot\":1,\"concept\"")));
+        assertThrows(IOException.class, () -> Protocol.decode(frame.replace("\"concept\"", "\"extra\":1,\"concept\"")));
+        assertThrows(IllegalArgumentException.class, () -> new Protocol.Design("medieval", 11, 7, "oak", 0, null, null, null, null, code));
+
+        String receipt = Protocol.studioReceipt(design, true);
+        assertEquals("Studio · hearth · 13 × 20 · spruce · timber · grand · meadow · stone_bricks · mixed · concept "
+                + code + ". Draft only in Design studio.", receipt);
+        assertThrows(IllegalArgumentException.class, () -> Protocol.studioReceipt(design, false));
+        var plain = new Protocol.Design("hearth", 13, 20, "spruce", 0, null, null, design.studio(), null, null);
+        assertEquals("Studio · hearth · 13 × 20 · spruce · timber · grand · meadow. Review the survival preview in Projects.",
+                Protocol.studioReceipt(plain, false));
+        var longest = new Protocol.Design("hearthwest", 64, 64, "dark_oak", 0, null, null,
+                new Protocol.StudioDecor("timber", "country", "lavender"), null,
+                "tower_house/courtyard/cross_gable/battlement/4/6/arched/trimmed/battlements+gatehouse+buttress+lanterns+dormers");
+        assertTrue(Protocol.studioReceipt(longest, true).length() <= 320);
+    }
+
     @Test
     void checksProofDirectionAndFreshness() throws IOException {
         String frame = """
@@ -30,6 +104,22 @@ class ProtocolTest {
         assertThrows(IOException.class, () -> Protocol.authenticate(correct, "c".repeat(64), NONCE));
         assertThrows(IOException.class, () -> Protocol.authenticate(
                 frame.formatted(Protocol.proof(TOKEN, "java:" + NONCE)), TOKEN, NONCE));
+    }
+
+    @Test
+    void designMayNameASurveyedPlotOrAStoneRoofOnly() throws IOException {
+        String frame = """
+                {"type":"design","style":"medieval","wood":"oak","width":11,"depth":7,"turns":0,%s}
+                """;
+        var roof = (Protocol.Proposal) Protocol.decode(PROPOSAL.formatted(frame.formatted("\"roof\":\"cobbled_deepslate\"")));
+        assertEquals("cobbled_deepslate", ((Protocol.Design)roof.action()).roof());
+        var plot = (Protocol.Proposal) Protocol.decode(PROPOSAL.formatted(frame.formatted("\"plot\":2")));
+        assertEquals(2, ((Protocol.Design)plot.action()).plot());
+        assertFalse(Protocol.allowed(plot.action(), true, false));
+        for (var bad : java.util.List.of("\"plot\":4", "\"plot\":-1", "\"plot\":1,\"roof\":\"cobblestone\"",
+                "\"plot\":\"1\"", "\"execute\":1", "\"plot\":1,\"plot\":1")) {
+            assertThrows(IOException.class, () -> Protocol.decode(PROPOSAL.formatted(frame.formatted(bad))));
+        }
     }
 
     @Test

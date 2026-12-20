@@ -1,0 +1,59 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import java.util.UUID;
+import java.util.HashMap;
+import java.util.Map;
+
+/** Jobs originate from explicit player requests or from the local management surface. */
+final class WorkBoard {
+    private final DeliveryStore store = new DeliveryStore();
+    private final Map<UUID, Agent> requests = new HashMap<>();
+    private final Map<UUID, Integer> last = new HashMap<>();
+
+    Agent current(UUID player) { return requests.get(player); }
+
+    void admit(UUID player, int tick) {
+        if (requests.containsKey(player)) throw new IllegalStateException("Already working on your request. Say cancel my request to stop it.");
+        if (last.containsKey(player) && tick - last.get(player) < 60) throw new IllegalStateException("Please wait three seconds between requests.");
+        last.put(player, tick);
+    }
+
+    void started(UUID player, Agent agent) { requests.put(player, agent); }
+    void finished(UUID player, Agent agent) { requests.remove(player, agent); }
+
+    Skill make(WorkOrder order, Tasks tasks, Agent agent, EntityPlayerMPFake p) {
+        return switch (order) {
+            case NETHER, OVERWORLD -> new PortalTrip(tasks, order == WorkOrder.NETHER);
+            case REDSTONE, MOB_FARM, GOLD_FARM -> Engineering.create(tasks, Engineering.Plan.valueOf(order.name()));
+            case BARTER, NETHERITE, MENDING, TRADING_HALL, BEACON -> Progression.plan(order.id(), tasks, p);
+            case BED -> new BedOrder(tasks, p);
+            case IRON_PICKAXE -> new IronPickOrder(tasks, agent);
+            case FISH -> Husbandry.fish(tasks);
+            case TAME, TAME_WOLF, TAME_CAT, TAME_PARROT -> Husbandry.tame(tasks,
+                    order == WorkOrder.TAME ? "any" : order.id().substring(5));
+            case WATER, WATER_CHEST -> new WaterDelivery(tasks, agent, store, order == WorkOrder.WATER_CHEST);
+            case SORT -> new SortItems(null, null, null);
+            case SORT_CHEST -> store.sort(tasks, p);
+            case END_GATEWAY -> new GatewayUse();
+            case END_CITY -> new EndCity();
+            case END_EXIT -> new EndExit();
+        };
+    }
+
+    int score(WorkOrder order, EntityPlayerMPFake p) {
+        return switch (order) {
+            case NETHER, OVERWORLD -> (int) p.getHealth() + p.getFoodData().getFoodLevel();
+            case REDSTONE, MOB_FARM, GOLD_FARM -> Engineering.score(p, Engineering.Plan.valueOf(order.name()));
+            case BARTER, NETHERITE, MENDING, TRADING_HALL, BEACON -> Progression.score(order.id(), p);
+            case BED -> BedOrder.score(MenuActions.inventory(p));
+            case IRON_PICKAXE -> 12 * Math.min(3, p.getInventory().countItem(net.minecraft.world.item.Items.IRON_INGOT));
+            case WATER, WATER_CHEST -> WaterDelivery.score(p, order == WorkOrder.WATER_CHEST, store);
+            case SORT_CHEST -> store.nearby(p) != null ? 100 : 0;
+            case SORT -> (int) MenuActions.inventory(p).stream().filter(s -> s.count() > 0).count();
+            case FISH, TAME, TAME_WOLF, TAME_CAT, TAME_PARROT -> Husbandry.score(order, p);
+            case END_GATEWAY, END_CITY, END_EXIT -> p.level().dimension() == net.minecraft.world.level.Level.END
+                    ? (int) p.getHealth() + EndCut.blocks(p) / 4 : 0;
+        };
+    }
+}

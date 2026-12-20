@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { delayFor } from './api.js';
 import type { Action } from './contracts.js';
+import { districtContext } from './district.js';
 import { InferenceError } from './queue.js';
 import { prompt, parseJson, parsePlan, type ReasoningInput, type ReasoningProvider, type ProviderUsage } from './reasoning.js';
 import { slots, slotId } from './profiles.js';
@@ -84,7 +85,11 @@ export class ChatPlan {
   private next = 0;
 
   constructor(readonly ownerId: string, assignments: ReadonlyMap<string, string>, maxRequests: number,
-      private readonly token: TokenSupplier, private readonly alert?: (reason: 'limit' | 'cap' | 'session') => void) {
+      private readonly token: TokenSupplier, private readonly alert?: (reason: 'limit' | 'cap' | 'session') => void,
+      readonly designOnly = false) {
+    if (designOnly && (assignments.size !== slots.length || [...assignments.values()].some(m => m !== 'gpt-6.3-astra'))) {
+      throw new Error('All designers must use GPT-6.3 Astra');
+    }
     this.remaining = z.int().min(1).max(100).parse(maxRequests);
     if (!assignments.size) throw new Error('Choose at least one player');
     for (const [slot, name] of assignments) {
@@ -103,7 +108,9 @@ export class ChatPlan {
       getUsageStatus: () => ({ ...usage, requestsRemaining: this.remaining,
         cooldownMs: Math.max(0, Math.ceil(this.next - performance.now())) }),
       generateStructuredPlan: async (input, signal) => {
-        if (input.task !== 'dialogue' && input.task !== 'architecture') throw new InferenceError('unavailable');
+        if (input.district && (!this.designOnly || model !== 'gpt-6.3-astra'
+            || input.remoteContext !== districtContext(input.district))) throw new InferenceError('unavailable');
+        if (input.task !== 'architecture' && (this.designOnly || input.task !== 'dialogue')) throw new InferenceError('unavailable');
         if (this.remaining <= 0) throw new InferenceError('budget');
         if (this.next > performance.now()) throw new InferenceError('unavailable');
         signal.throwIfAborted();
@@ -146,11 +153,18 @@ export class ChatPlan {
       this.next = Number.MAX_SAFE_INTEGER;
       this.alert?.('session');
     }
-    if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
+    // Some plan streams omit Content-Type. Accept only a bounded SSE envelope
+    // at this fixed HTTPS endpoint and still require a single tool-free completion.
+    const media = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+    if (media !== undefined && media !== 'text/event-stream') {
       await response.body?.cancel();
       throw new InferenceError('invalid_response');
     }
-    const data = readCompletion(await limitedText(response));
+    const stream = await limitedText(response);
+    if (media === undefined && !/^(?:event: *response\.|data: *\{)/u.test(stream.trimStart())) {
+      throw new InferenceError('invalid_response');
+    }
+    const data = readCompletion(stream);
     usage.inputTokens += data.usage?.input_tokens ?? 0;
     usage.outputTokens += data.usage?.output_tokens ?? 0;
     return parsePlan(input, data.value);

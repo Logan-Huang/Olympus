@@ -13,6 +13,7 @@ import static dev.olympus.smoke.ServerScenario.check;
 
 /** Disposable fixture only. Set a known nearby world spawn. The server chooses Atlas's respawn. */
 final class RecoveryProbe {
+    private final boolean distant = Boolean.getBoolean("olympus.test.distantRecovery");
     private ServerPlayer original;
     private LevelData.RespawnData spawn;
     private int radius;
@@ -21,9 +22,10 @@ final class RecoveryProbe {
     private Vec3 death;
     private Vec3 previous;
     private double walked;
+    private boolean interrupted;
 
     boolean tick(ServerPlayer atlas) {
-        check(++ticks < 300, "Recovery timeout, walked " + walked);
+        check(++ticks < (distant ? 900 : 300), "Recovery timeout, walked " + walked);
         if (atlas == null) return false;
         var level = atlas.level();
         var rules = level.getGameRules();
@@ -35,7 +37,7 @@ final class RecoveryProbe {
             spawn = level.getRespawnData();
             radius = rules.get(GameRules.RESPAWN_RADIUS);
             rules.set(GameRules.RESPAWN_RADIUS, 0, level.getServer());
-            level.setRespawnData(LevelData.RespawnData.of(level.dimension(), atlas.blockPosition().east(9), 0, 0));
+            level.setRespawnData(LevelData.RespawnData.of(level.dimension(), atlas.blockPosition().east(distant ? 64 : 9), 0, 0));
             inventory.clearContent();
             inventory.setItem(2, new ItemStack(Items.COPPER_INGOT, 3));
             inventory.setItem(19, new ItemStack(Items.STRING, 2));
@@ -51,16 +53,27 @@ final class RecoveryProbe {
             level.setRespawnData(spawn);
             check(original.getUUID().equals(atlas.getUUID()) && atlas.isAlive() && inventory.isEmpty(),
                     "Respawn identity or items restored");
-            check(atlas.position().distanceTo(death) > 7, "Respawn too close to drops " + death + " to " + atlas.position());
+            check(atlas.position().distanceTo(death) > (distant ? 62 : 7), "Respawn too close to drops " + death + " to " + atlas.position());
         } else {
             var delta = atlas.position().subtract(previous);
             check(delta.length() < 0.55, "Recovery moved the player non-physically");
             walked += delta.horizontalDistance();
         }
         previous = atlas.position();
+        if (distant && Boolean.getBoolean("olympus.test.recoveryMeal")) {
+            if (!interrupted && walked > 16) {
+                interrupted = true;
+                atlas.setHealth(5);
+                atlas.getFoodData().setFoodLevel(17);
+                atlas.getFoodData().setSaturation(0);
+                inventory.setItem(6, new ItemStack(Items.BREAD));
+            }
+            if (walked > 24) check(interrupted && inventory.countItem(Items.BREAD) == 0 && atlas.getHealth() > 6,
+                    "Recovery did not yield for a real meal");
+        }
         if (inventory.countItem(Items.COPPER_INGOT) != 3 || inventory.countItem(Items.STRING) != 2) return false;
         if (++collected < 3) return false;
-        check(walked > 2, "No physical walk to pickups");
+        check(walked > (distant ? 57 : 2), "No physical walk to pickups");
         LoggerFactory.getLogger("olympus-test").info("RECOVERY stacks=2 items=5 walked={} ticks={}", walked, ticks);
         return true;
     }

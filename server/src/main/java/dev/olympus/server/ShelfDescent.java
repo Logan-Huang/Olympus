@@ -1,0 +1,123 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.phys.Vec3;
+
+/** A last way off a solitary spawn shelf. This is never an edge of the normal route graph. */
+final class ShelfDescent implements Skill {
+    private static final java.util.Map<EntityPlayerMPFake, Integer> cooldown = new java.util.WeakHashMap<>();
+    private final BlockPos from, landing;
+    private final Direction side;
+    private boolean falling, peeking;
+    private int ticks;
+
+    private ShelfDescent(BlockPos from, Direction side, int drop) {
+        this.from = from;
+        this.side = side;
+        landing = from.relative(side).below(drop);
+    }
+
+    static ShelfDescent find(EntityPlayerMPFake p, Vec3 goal) {
+        if (!p.onGround() || !Farm.ready(p) || p.isCrouching() || p.isUsingItem() || p.hurtTime > 0
+                || p.getDeltaMovement().horizontalDistance() > .025
+                || p.level() != p.level().getServer().overworld()) return null;
+        var start = p.blockPosition().immutable();
+        var terrain = new NavigationTerrain(p, true).surfaceTrip();
+        var here = new NavigationRoute.Cell(start.getX(), start.getZ());
+        var footing = terrain.at(here);
+        if (!footing.level(start.getY()) || terrain.leaves(here)) return null;
+        var directions = new java.util.ArrayList<Direction>();
+        Direction.Plane.HORIZONTAL.forEach(directions::add);
+        var bearing = goal.subtract(p.position());
+        directions.sort(java.util.Comparator.comparingDouble(dir -> -bearing.dot(dir.getUnitVec3())));
+        ShelfDescent safe = null;
+        for (var side : directions) {
+            var pos = start.relative(side);
+            var ground = terrain.at(new NavigationRoute.Cell(pos.getX(), pos.getZ()));
+            if (!ground.reachableFrom(footing, ground.y())) continue;
+            double drop = footing.y() - ground.y();
+            if (drop <= 1 || !ground.dropClear()) return null;
+            if (drop != (int)drop || !terrain.landing(pos.below((int)drop), side)) return null;
+            if (safe == null) safe = new ShelfDescent(start, side, (int)drop);
+        }
+        if (safe != null) return safe;
+        // A spawn-protected shelf cannot be cut or pillared. Only accept a single point
+        // of potential fall damage with a substantial reserve and no cheaper escape.
+        if (Protection.permits(p, start) && (!p.getInventory().isEmpty() || diggable(p))
+                || !fit(p)
+                || cooldown.getOrDefault(p, 0) > p.level().getServer().getTickCount()) return null;
+        for (var side : directions) {
+            var step = new ShelfDescent(start, side, 4);
+            if (terrain.landing(step.landing, side)) return step;
+        }
+        // From the middle of a full block the lip can hide a safe landing.
+        // Approach that lip within the support cell, then make a fresh observation.
+        for (var side : directions) {
+            var ledge = Vec3.atCenterOf(start.relative(side)).add(side.getUnitVec3().scale(.45));
+            if (!terrain.clear(ledge.x, ledge.y - 2, ledge.z)
+                    || !terrain.clear(ledge.x, ledge.y, ledge.z)
+                    || !terrain.clear(ledge.x, ledge.y + 1, ledge.z)) continue;
+            var step = new ShelfDescent(start, side, 4);
+            step.peeking = true;
+            return step;
+        }
+        return null;
+    }
+
+    private static boolean diggable(EntityPlayerMPFake p) {
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            var beside = p.blockPosition().relative(dir).above();
+            if (Protection.permits(p, beside) && Sight.sees(p, beside)
+                    && Excavate.soil(p.level().getBlockState(beside))) return true;
+        }
+        return false;
+    }
+
+    private static boolean fit(EntityPlayerMPFake p) {
+        double damage = Math.ceil(Math.max(0, 4 - p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE))
+                * p.getAttributeValue(Attributes.FALL_DAMAGE_MULTIPLIER));
+        return damage <= 1 && p.getHealth() >= 18 && p.getFoodData().getFoodLevel() >= 12;
+    }
+
+    @Override public Outcome tick(EntityPlayerMPFake p) {
+        if (++ticks > 40 || !p.isAlive() || p.isInLiquid() || p.isOnFire()) return Outcome.FAILED;
+        if (p.onGround() && falling) {
+            if (!landing.equals(p.blockPosition())) return Outcome.FAILED;
+            Olympus.LOG.info("event=shelf_landing agent={} descent={} hp={}",
+                    p.getScoreboardName(), from.getY() - landing.getY(), p.getHealth());
+            return Outcome.SUCCESS;
+        }
+        var target = Vec3.atBottomCenterOf(landing);
+        var delta = target.subtract(p.position());
+        if (!p.onGround()) falling = true;
+        if (!falling) {
+            Survival.inputs(p).stopMovement();
+            if (p.hurtTime > 0 || p.isCrouching() || p.isUsingItem() || p.getY() != from.getY()
+                    || from.getY() - landing.getY() == 4 && !fit(p)) return Outcome.FAILED;
+            if (!Navigator.face(p, target, Heading.WALK_TURN)) return Outcome.RUNNING;
+            if (peeking) {
+                if (!p.blockPosition().equals(from)) return Outcome.FAILED;
+                if (delta.dot(side.getUnitVec3()) > .80) {
+                    Survival.inputs(p).setForward(.35F);
+                    return Outcome.RUNNING;
+                }
+                if (p.getDeltaMovement().horizontalDistance() > .025) return Outcome.RUNNING;
+                peeking = false;
+            }
+            if (!new NavigationTerrain(p, true).landing(landing, side)) return Outcome.FAILED;
+            cooldown.put(p, p.level().getServer().getTickCount() + 1200);
+        }
+        // Walk off, never jump. Release before momentum carries us past the landing.
+        double forward = delta.dot(side.getUnitVec3());
+        double coast = p.getDeltaMovement().dot(side.getUnitVec3()) * (falling ? 6 : 2);
+        Survival.inputs(p).setSprinting(false);
+        Survival.inputs(p).setStrafing(0).setForward(forward > Math.max(.11, coast) ? 1 : 0);
+        return Outcome.RUNNING;
+    }
+
+    @Override public void stop(EntityPlayerMPFake p) { Survival.inputs(p).stopMovement(); }
+    @Override public String detail() { return "stepping down to " + landing.toShortString(); }
+}

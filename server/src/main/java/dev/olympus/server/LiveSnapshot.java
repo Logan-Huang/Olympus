@@ -20,13 +20,64 @@ import java.util.function.Supplier;
 
 /** Server-thread observations for the desktop. Only immutable values cross to the file writer. */
 final class LiveSnapshot implements AutoCloseable {
-    record Block(int x, int y, int z, String item, String role) {
+    record Block(int x, int y, int z, String item, String role, String state) {
+        Block(int x, int y, int z, String item, String role) { this(x,y,z,item,role,null); }
         Block { role = role.toLowerCase(Locale.ROOT); }
     }
 
+    record Finish(int x, int y, int z, String item, String role, String facing) {}
+    record Room(int planned, int installed) {}
     record Project(String name, String status, List<String> workers, int completed, int total,
                    Integer x, Integer y, Integer z, Map<String, Integer> materials, List<Block> blocks,
-                   List<Integer> placedIndices, boolean terrainRotation) {
+                   List<Integer> placedIndices, boolean terrainRotation, GroundPlan.Decision site,
+                   List<Map<String, Integer>> crewMaterials, List<Finish> finishes,
+                   StudioFittings.Targets targets, Protocol.StudioDecor decor, Boolean custom, Room room, Integer paidSide,
+                   SchematicPlan.Report schematic) {
+        Project(String name, String status, List<String> workers, int completed, int total,
+                Integer x, Integer y, Integer z, Map<String, Integer> materials, List<Block> blocks,
+                List<Integer> placedIndices, boolean terrainRotation, GroundPlan.Decision site,
+                List<Map<String, Integer>> crewMaterials, List<Finish> finishes,
+                StudioFittings.Targets targets, Protocol.StudioDecor decor, Boolean custom, Room room, Integer paidSide) {
+            this(name,status,workers,completed,total,x,y,z,materials,blocks,placedIndices,terrainRotation,
+                    site,crewMaterials,finishes,targets,decor,custom,room,paidSide,null);
+        }
+        Project(String name, String status, List<String> workers, int completed, int total,
+                Integer x, Integer y, Integer z, Map<String, Integer> materials, List<Block> blocks,
+                List<Integer> placedIndices, boolean terrainRotation, GroundPlan.Decision site,
+                List<Map<String, Integer>> crewMaterials, List<Finish> finishes,
+                StudioFittings.Targets targets, Protocol.StudioDecor decor) {
+            this(name,status,workers,completed,total,x,y,z,materials,blocks,placedIndices,terrainRotation,
+                    site,crewMaterials,finishes,targets,decor,null,null,null);
+        }
+        Project withRoom(Room progress) {
+            return new Project(name,status,workers,completed,total,x,y,z,materials,blocks,placedIndices,terrainRotation,
+                    site,crewMaterials,finishes,targets,decor,custom,progress,paidSide,schematic);
+        }
+        Project withPaidSide(int side) {
+            return side == 0 ? this : new Project(name,status,workers,completed,total,x,y,z,materials,blocks,
+                    placedIndices,terrainRotation,site,crewMaterials,finishes,targets,decor,custom,room,side,schematic);
+        }
+        Project(String name, String status, List<String> workers, int completed, int total,
+                Integer x, Integer y, Integer z, Map<String, Integer> materials, List<Block> blocks,
+                List<Integer> placedIndices, boolean terrainRotation, GroundPlan.Decision site,
+                List<Map<String, Integer>> crewMaterials) {
+            this(name, status, workers, completed, total, x, y, z, materials, blocks, placedIndices,
+                    terrainRotation, site, crewMaterials, null, StudioFittings.targets(name,blocks), null);
+        }
+        Project withFinishes(List<FinishReceipt> items) {
+            return new Project(name, status, workers, completed, total, x, y, z, materials, blocks, placedIndices,
+                    terrainRotation, site, crewMaterials, items.stream().map(r ->
+                            new Finish(r.x(),r.y(),r.z(),r.item(),r.role(),r.facing())).toList(), targets, decor,custom,room,paidSide,schematic);
+        }
+        Project styled(Protocol.StudioDecor decoration) {
+            return new Project(name, status, workers, completed, total, x, y, z, materials, blocks, placedIndices,
+                    terrainRotation, site, crewMaterials, finishes, targets, decoration,custom,room,paidSide,schematic);
+        }
+        Project(String name, String status, List<String> workers, int completed, int total,
+                Integer x, Integer y, Integer z, Map<String, Integer> materials, List<Block> blocks,
+                List<Integer> placedIndices, boolean terrainRotation) {
+            this(name, status, workers, completed, total, x, y, z, materials, blocks, placedIndices, terrainRotation, null, null);
+        }
         Project {
             placedIndices = List.copyOf(placedIndices);
             workers = List.copyOf(workers);
@@ -36,10 +87,10 @@ final class LiveSnapshot implements AutoCloseable {
     }
 
     record Stack(String item, int count, int slot) {}
-    record Member(String alias, String id, String slot, boolean online, String state, boolean combat,
+    record Member(String alias, String id, String slot, boolean online, String state, boolean combat, boolean canRegroup,
                   Float health, Integer food, Double x, Double y, Double z, String dimension,
                   List<Stack> inventory, Map<String, String> equipment,
-                  String mode, String priority, Initiative.Home home) {
+                  String mode, String priority, Initiative.Home home, Civilization.Goal goal) {
         Member {
             if (inventory != null) inventory = List.copyOf(inventory);
             if (equipment != null) equipment = Map.copyOf(equipment);
@@ -52,7 +103,8 @@ final class LiveSnapshot implements AutoCloseable {
                  List<String> humans, List<Member> agents, List<LiveTerrain.Cell> terrain,
                  List<ProtectedArea> protectedAreas, List<Event> events, Project project,
                  String profile, String effectiveProfile, int activeTasks, int loadedChunks, double pathMillis, String worldId,
-                 List<StorageLedger.Chest> storage, List<Settlement.Building> buildings, int expansion) {
+                 List<StorageLedger.Chest> storage, List<Settlement.Building> buildings, int expansion,
+                 LiveSurface.Surface surface, List<DistrictJobs.View> projects, TechnicalDesk.View technical) {
         Frame {
             humans = List.copyOf(humans);
             agents = List.copyOf(agents);
@@ -73,6 +125,15 @@ final class LiveSnapshot implements AutoCloseable {
     private final List<Agent> roster;
     private final EntityPlayerMPFake[] players;
     private final LiveTerrain terrain;
+    private final LiveSurface surface;
+    GroveChart groves() { return surface.groves; }
+    StudioPalette palette() { return surface.palette(); }
+    DistrictLayout.Chart districtChart() { return surface.districtChart(); }
+    private List<DistrictJobs.View> projects = List.of();
+    void projects(List<DistrictJobs.View> views) { projects = List.copyOf(views); }
+    private TechnicalDesk.View technical;
+    void technical(TechnicalDesk.View view) { technical = view; }
+    List<String> surroundings(int centerX, int centerZ) { return surface.surroundings(centerX, centerZ); }
     private final ArrayDeque<Event> history = new ArrayDeque<>();
     private final LiveSnapshotWriter<Frame> writer;
     private int lastTick;
@@ -89,7 +150,8 @@ final class LiveSnapshot implements AutoCloseable {
         this.server = server;
         this.roster = List.copyOf(roster.members());
         players = new EntityPlayerMPFake[this.roster.size()];
-        terrain = new LiveTerrain(this.roster.size());
+        surface = new LiveSurface(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT));
+        terrain = new LiveTerrain(this.roster.size(), surface.palette());
         writer = new LiveSnapshotWriter<>(Path.of("olympus-live.json"));
         lastTick = server.getTickCount();
         lastSample = System.nanoTime();
@@ -104,7 +166,7 @@ final class LiveSnapshot implements AutoCloseable {
     }
 
     void tick(boolean stopped, int activeTasks, StorageLedger ledger, ControllerLink controller, Function<Agent, EntityPlayerMPFake> online,
-              Function<Agent, String> state, Predicate<Agent> combat, Supplier<Project> project) {
+              Function<Agent, String> state, Predicate<Agent> combat, Predicate<Agent> canRegroup, Supplier<Project> project) {
         if (closed) return;
         try {
             for (int i = 0; i < roster.size(); ++i) {
@@ -117,6 +179,7 @@ final class LiveSnapshot implements AutoCloseable {
                 }
             }
             terrain.sample(server.overworld(), players, performance.active().mapRays());
+            surface.sample(server.overworld(), players, server.getTickCount(), 1 + performance.active().mapRays() / 4);
 
             long now = System.nanoTime();
             long elapsed = now - lastSample;
@@ -129,12 +192,19 @@ final class LiveSnapshot implements AutoCloseable {
             var members = new ArrayList<Member>(roster.size());
             for (int i = 0; i < roster.size(); ++i) {
                 var agent = roster.get(i);
-                members.add(member(agent, players[i], state.apply(agent), combat.test(agent)));
+                members.add(member(agent, players[i], state.apply(agent), combat.test(agent), canRegroup.test(agent)));
             }
             var humans = server.getPlayerList().getPlayers().stream()
                     .filter(player -> !(player instanceof EntityPlayerMPFake))
                     .map(player -> player.getGameProfile().name()).toList();
             storage = ledger.snapshot();
+            for (var chest : storage) if (chest.fresh() && chest.opened()) {
+                for (var item : chest.available().keySet()) {
+                    if (StudioPalette.allowed(item) && BuiltInRegistries.ITEM.getValue(
+                            net.minecraft.resources.Identifier.fromNamespaceAndPath("minecraft",item))
+                            instanceof net.minecraft.world.item.BlockItem) surface.palette().observe(item);
+                }
+            }
             worldId = controller == null ? null : controller.world().toString();
             String link = controller == null ? "off" : controller.ready() ? "ready" : "connecting";
             writer.publish(frame(true, stopped, tps, link, humans, members, project.get(), activeTasks));
@@ -145,14 +215,15 @@ final class LiveSnapshot implements AutoCloseable {
         }
     }
 
-    private Member member(Agent agent, EntityPlayerMPFake player, String state, boolean combat) {
+    private Member member(Agent agent, EntityPlayerMPFake player, String state, boolean combat, boolean canRegroup) {
         String id = agent.id().toString();
-        if (player == null) return new Member(agent.alias(), id, agent.slot(), false, state, combat,
+        if (player == null) return new Member(agent.alias(), id, agent.slot(), false, state, combat, false,
                 null, null, null, null, null, null, null, null,
-                initiative.mode(agent), initiative.priority(agent), initiative.home(agent));
+                initiative.mode(agent), initiative.priority(agent), initiative.home(agent), initiative.goal(agent, state));
         var inventory = new ArrayList<Stack>();
         for (int slot = 0; slot < Inventory.INVENTORY_SIZE; ++slot) {
             var stack = player.getInventory().getItem(slot);
+            if (stack.getItem() instanceof net.minecraft.world.item.BlockItem) surface.palette().observe(item(stack));
             if (!stack.isEmpty()) inventory.add(new Stack(item(stack), stack.getCount(), slot));
         }
         var gear = new HashMap<String, String>();
@@ -160,13 +231,13 @@ final class LiveSnapshot implements AutoCloseable {
             var stack = player.getItemBySlot(slot);
             if (!stack.isEmpty()) gear.put(slot.getName(), item(stack));
         }
-        return new Member(agent.alias(), id, agent.slot(), true, state, combat,
+        return new Member(agent.alias(), id, agent.slot(), true, state, combat, canRegroup,
                 player.getHealth(), player.getFoodData().getFoodLevel(), player.getX(), player.getY(), player.getZ(),
                 player.level().dimension().identifier().toString(), inventory, gear,
-                initiative.mode(agent), initiative.priority(agent), initiative.home(agent));
+                initiative.mode(agent), initiative.priority(agent), initiative.home(agent), initiative.goal(agent, state));
     }
 
-    private static String item(ItemStack stack) {
+    static String item(ItemStack stack) {
         var id = BuiltInRegistries.ITEM.getKey(stack.getItem());
         return id.getNamespace().equals("minecraft") ? id.getPath() : id.toString();
     }
@@ -184,13 +255,16 @@ final class LiveSnapshot implements AutoCloseable {
                 (runtime.totalMemory() - runtime.freeMemory()) / 1_048_576, runtime.maxMemory() / 1_048_576,
                 controller, humans, members, terrain.cells(), Protection.areas(), List.copyOf(history), project,
                 performance.profile(), performance.active().name(), activeTasks, chunks, performance.consumePathMillis(), worldId, storage,
-                settlement.buildings(), online ? settlement.pending() : 0);
+                settlement.buildings(), online ? settlement.pending() : 0, surface.snapshot(server.getTickCount(), !online),
+                online ? projects : List.of(), online ? technical : null);
     }
 
     @Override public void close() {
         if (closed) return;
         closed = true;
-        var offline = roster.stream().map(agent -> member(agent, null, "offline", false)).toList();
+        var offline = roster.stream().map(agent -> member(agent, null, "offline", false, false)).toList();
+        // Preserve the last verified transfer even when shutdown precedes the next desktop poll.
+        storage = StockArchive.of(server.overworld()).snapshot();
         writer.finish(frame(false, true, 0, "off", List.of(), offline, null, 0));
     }
 }

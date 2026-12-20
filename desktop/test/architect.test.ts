@@ -1,0 +1,54 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {designRequest,studioReceipt,surroundings} from '../src/studio/architect.ts';
+import {initialBook} from '../src/studio/brief.ts';
+import {generate} from '../src/studio/generate.ts';
+import {spans} from '../src/studio/survival.ts';
+
+test('Studio sends a north up relative height map from observed chunks only',()=>{
+  const tile=(x:number,z:number,h:number,kind:number)=>({x,z,
+    pixels:Buffer.from(String.fromCharCode((kind<<1)|((65+h)>>8),(h+65)&255).repeat(256),'binary').toString('base64').slice(0,-1)});
+  const grid=surroundings({tiles:[tile(-1,-1,99,1),tile(0,-1,101,1),tile(-1,0,46,12)],colors:[]},0,0);
+  assert.equal(grid.rows.length,13);
+  assert.equal(grid.rows[0],'0000002222222');
+  assert.equal(grid.rows[12],'WWWWWW???????');
+  assert.equal(grid.observed,120);
+  assert.equal(grid.near,undefined);
+  assert.deepEqual(surroundings({tiles:[tile(-1,-1,99,1)],colors:[]},-2,-3).near,[-2,100,-3]);
+  assert.equal(surroundings({tiles:[tile(-1,-1,99,12)],colors:[]},-2,-3).near,undefined);
+  assert.equal(surroundings(undefined,9000,9000).observed,0);
+  const request=designRequest(15,initialBook.editions[0]!.brief,'Teal roof',grid.rows);
+  assert.match(request.message,/^Studio Manor · Teal roof/);
+  assert.doesNotMatch(request.message,/\b(99|101|46)\b/);
+  assert.ok(request.remaining>0&&request.message.length+request.remaining===512);
+});
+
+test('Only a matching Studio receipt can update the estate settings',()=>{
+  const receipt='Studio · tidewest · 15 × 9 · dark_oak · clock · grand · rose. Review the survival preview in Projects.';
+  const result=studioReceipt(receipt,15);
+  assert.deepEqual(studioReceipt(receipt.replace('rose.', 'rose · calcite · cobbled_deepslate.'),15)?.finish,
+    {panel:'calcite',tile:'cobbled_deepslate'});
+  assert.deepEqual(result,{theme:'tide',tower:'left',facade:'clock',skyline:'grand',garden:'rose',wood:'dark_oak'});
+  assert.equal(studioReceipt(receipt,7),undefined);
+  assert.equal(studioReceipt(receipt.replace('tidewest','unknown'),15),undefined);
+  assert.equal(studioReceipt(receipt+' Continue.',15),undefined);
+  const draft=receipt.replace('Review the survival preview in Projects.', 'Draft only in Design studio.');
+  assert.deepEqual(studioReceipt(draft,15,true),result);
+  assert.equal(studioReceipt(receipt,15,true),undefined);
+  assert.equal(studioReceipt(draft,15),undefined);
+  assert.match(designRequest(15,initialBook.editions[0]!.brief,'A porch',undefined,true).message,/^Studio draft Manor · A porch/);
+  for(const span of spans){
+    const plan=generate(initialBook.editions[0]!.brief,span,result!.wood);
+    const upgraded=generate({...initialBook.editions[0]!.brief,
+      finish:{panel:'sandstone',tile:'deepslate_tiles'}},span,'spruce');
+    const tiles=upgraded.blocks.filter(p=>p.role==='roof'&&/_(stairs|slab)\[/.test(p.state));
+    assert.ok(tiles.length>10&&tiles.every(p=>p.state.startsWith('deepslate_tile_')));
+    assert.ok(upgraded.blocks.some(p=>p.state==='sandstone'));
+    assert.equal(upgraded.blocks.filter(b=>b.state==='dirt_path').length,3);
+    assert.equal(upgraded.blocks.filter(b=>b.role==='interior'&&b.y===1).length,span===7?25:span===11?33:67);
+    assert.ok(upgraded.blocks.some(b=>b.state.includes('part=head')));
+    assert.ok(upgraded.blocks.some(b=>b.state.startsWith('chest[')));
+    assert.ok(upgraded.blocks.some(b=>b.state.startsWith('furnace[')));
+    assert.ok(plan.blocks.some(b=>b.state==='dark_oak_log'));
+  }
+});

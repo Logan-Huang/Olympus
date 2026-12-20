@@ -1,0 +1,75 @@
+package dev.olympus.server;
+
+import java.util.List;
+import java.util.TreeMap;
+
+/** Compare a surveyed plot to known settlement receipts. Coordinates here are never a source of terrain data. */
+final class Townscape {
+    static final int REJECT = Integer.MAX_VALUE;
+    private final List<Plot> homes;
+
+    record Plot(int x, int y, int z, int width, int depth, int doorX, int doorZ, int dx, int dz) {
+        static Plot at(int x, int y, int z, int width, int depth, Blueprint.Block door) {
+            int dx = door.x() == 0 ? -1 : door.x() == width - 1 ? 1 : 0;
+            int dz = door.z() == 0 ? -1 : door.z() == depth - 1 ? 1 : 0;
+            return new Plot(x, y, z, width, depth, x + door.x(), z + door.z(), dx, dz);
+        }
+
+        int gap(Plot b) {
+            int east = Math.max(b.x - x - width, x - b.x - b.width);
+            int north = Math.max(b.z - z - depth, z - b.z - b.depth);
+            return Math.max(east, north);
+        }
+
+        int relation(Plot b) {
+            int ex = b.doorX - doorX, ez = b.doorZ - doorZ;
+            int forward = ex * dx + ez * dz;
+            int lateral = Math.abs(ex * dz - ez * dx);
+            int facing = dx * b.dx + dz * b.dz;
+            // A common building line or a pair of doors across a six-block lane.
+            int lane = facing == 1 ? Math.abs(forward) * 4 :
+                    facing == -1 && forward > 0 ? Math.abs(forward - 7) * 2 + lateral :
+                    facing == 0 && forward > 0 && ex * b.dx + ez * b.dz < 0 ? 4 : 18;
+            return Math.abs(gap(b) - (facing == -1 ? 6 : 4)) * 2 + lane + Math.abs(y - b.y) * 3;
+        }
+    }
+
+    Townscape(List<ProjectJournal.Entry> history) {
+        homes = history.stream().map(e -> Plot.at(e.x(), e.y(), e.z(), e.width(), e.depth(),
+                e.cells().stream().filter(c -> c.role() == Blueprint.Role.DOOR).findFirst().orElseThrow())).toList();
+    }
+
+    private FoundingSite meeting;
+    void focus(FoundingSite site) { if (homes.isEmpty()) meeting = site; }
+    boolean established() { return !homes.isEmpty(); }
+    boolean focused() { return meeting != null; }
+
+    int score(int x, int y, int z, Blueprint plan, int grading, int supports) {
+        var plot = Plot.at(x, y, z, plan.width(), plan.depth(), plan.door());
+        if (meeting != null) return meeting.score(plot.doorX(), plot.y(), plot.doorZ());
+        int cost = REJECT;
+        for (var home : homes) {
+            int gap = plot.gap(home);
+            if (gap < 3) return REJECT;
+            if (gap <= 20 && Math.abs(y - home.y) <= 6) {
+                // Prefer an approach between two entrances when the large house can fit.
+                // A shared street still wins over expensive grading or an impossible route.
+                int street = Courtyard.wing(plot) && !Courtyard.facing(plot, home) ? 6 : 0;
+                cost = Math.min(cost, plot.relation(home) + street);
+            }
+        }
+        return cost == REJECT ? cost : cost + grading * 6 + supports * 2;
+    }
+
+    /** Reuse the predominant verified wall timber. A plan is still subject to real stock. */
+    static String wood(List<ProjectJournal.Entry> history) {
+        var counts = new TreeMap<String, Integer>();
+        for (var e : history) for (var b : e.cells()) {
+            if (b.role() != Blueprint.Role.WALL || !b.item().endsWith("_planks")) continue;
+            String wood = b.item().substring(0, b.item().length() - "_planks".length());
+            if (CraftPlan.woods().contains(wood)) counts.merge(wood, 1, Integer::sum);
+        }
+        return counts.entrySet().stream().max(java.util.Map.Entry.comparingByValue())
+                .map(java.util.Map.Entry::getKey).orElse("oak");
+    }
+}

@@ -17,12 +17,15 @@ import static dev.olympus.smoke.ServerScenario.check;
 
 /** Load the isolated geometry world in a fresh server. Damage and one spare board are test-only. */
 final class RepairProbe {
+    private final BlastRepairProbe blast = Boolean.getBoolean("olympus.test.blastRepair")
+            ? new BlastRepairProbe() : null;
     private BlockPos target;
     private int ticks;
     private boolean automatic;
 
     boolean tick(MinecraftServer server, Consumer<String> command, Consumer<String> refused) throws IOException {
         var atlas = server.getPlayerList().getPlayerByName("AI.Atlas");
+        if (blast != null) return atlas != null && blast.tick(atlas, command);
         if (atlas == null || !atlas.onGround()) return false;
         check(++ticks < 350, "Repair did not finish");
         if (ticks == 1) {

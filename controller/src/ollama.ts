@@ -100,6 +100,33 @@ export class OllamaProvider implements ReasoningProvider {
     return entry.name + ':local';
   }
 
+  /** Size of the installed local weights, or undefined when the model is missing or remote. */
+  async installedBytes(signal: AbortSignal): Promise<number | undefined> {
+    const tags = Tags.safeParse(await localJson(this.options.port, '/api/tags', signal));
+    if (!tags.success) throw new InferenceError('invalid_response');
+    const { model } = this.options;
+    const entry = tags.data.models.find(row => row.name === model || row.name === model + ':latest');
+    return entry && !entry.remote_model && !entry.remote_host && entry.size > 0 ? entry.size : undefined;
+  }
+
+  /**
+   * One small structured request outside gameplay, such as a chat category. The same loopback address,
+   * installed-weight check and explicit local selector apply. Usage and health stay with gameplay requests.
+   */
+  async generateJson(request: { system: string; content: string; format: object; output: number },
+    signal: AbortSignal): Promise<unknown> {
+    const { contextTokens, keepAliveSeconds, port, timeoutMs } = this.options;
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+    const model = await this.localModel(bounded);
+    const result = Chat.safeParse(await localJson(port, '/api/chat', bounded, {
+      model, stream: false, format: request.format, keep_alive: keepAliveSeconds, think: false,
+      messages: [{ role: 'system', content: request.system }, { role: 'user', content: request.content }],
+      options: { temperature: 0, num_ctx: contextTokens, num_predict: request.output },
+    }));
+    if (!result.success) throw new InferenceError('invalid_response');
+    return parseJson(result.data.message.content);
+  }
+
   async checkAvailability(signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(5000);
     try {

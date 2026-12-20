@@ -39,11 +39,13 @@ public final class Olympus implements DedicatedServerModInitializer {
             System.getenv().getOrDefault("OLYMPUS_OWNER_IDS", "").split(","))
             .map(String::trim).filter(value -> !value.isEmpty()).collect(java.util.stream.Collectors.toUnmodifiableSet());
     private Roster roster;
+    private static java.util.Set<java.util.UUID> workers = java.util.Set.of();
 
     @Override
     public void onInitializeServer() {
         try {
             var config = FabricLoader.getInstance().getConfigDir();
+            workers = WorkPermits.read(config.resolve("olympus-requests.txt"));
             roster = Roster.read(config.resolve("olympus.properties"));
             Protection.configure(ProtectedArea.read(config.resolve("olympus-protected.txt")));
         } catch (IOException e) {
@@ -53,40 +55,125 @@ public final class Olympus implements DedicatedServerModInitializer {
         ServerMessageEvents.CHAT_MESSAGE.register((message, sender, parameters) -> {
             if (!message.hasSignatureFrom(sender.getUUID()) || message.hasExpiredServer(java.time.Instant.now())) return;
             String text = message.signedContent();
-            int split = text.indexOf(' ');
             boolean starter = BaseProject.requested(text);
-            if (!starter && (!text.startsWith("@") || split < 2)) return;
+            boolean endSpar = text.strip().equalsIgnoreCase("stop sparring");
+            PlayerChat chat = PlayerChat.parse(text);
+            String body = chat == null ? text : chat.body();
+            String district = TownRequest.parse(body);
+            WorkOrder order = WorkOrder.parse(body);
+            SupplyRequest supply = SupplyRequest.parse(body);
+            boolean unmatched = supply == null && SupplyRequest.resembles(body);
+            int powder = PlayerChat.gunpowder(body);
+            // An existing hand-over request ("give me 8 string") keeps its meaning. Drops are a hunt.
+            MobDrops.Request drops = powder > 0 || supply != null ? null : MobDrops.parse(body);
+            boolean cancel = "cancel my request".equalsIgnoreCase(text.strip());
+            boolean status = "my request".equalsIgnoreCase(text.strip());
+            if (!endSpar && !starter && chat == null && order == null && !cancel && !status && district == null
+                    && supply == null && !unmatched && drops == null) {
+                unaddressed(sender, text);
+                return;
+            }
             var server = sender.level().getServer();
             server.execute(() -> {
-                if (manager == null || server.getPlayerList().getPlayer(sender.getUUID()) != sender || !authorized(sender)) return;
-                if (starter) {
-                    try {
-                        sender.sendSystemMessage(Component.literal(manager.starterRequest(sender, text)));
-                    } catch (IllegalStateException | IllegalArgumentException rejected) {
-                        sender.sendSystemMessage(Component.literal(rejected.getMessage()));
+                if (manager == null || server.getPlayerList().getPlayer(sender.getUUID()) != sender) return;
+                boolean owner = authorized(sender);
+                if (!owner && !canChat(sender)) return;
+                var triage = manager.triage();
+                String name = sender.getGameProfile().name();
+                try {
+                    if (district != null) {
+                        sender.sendSystemMessage(Component.literal(manager.district(sender,district)));
+                        return;
                     }
-                    return;
+                    if (chat != null && chat.alias() != null && !chat.alias().equalsIgnoreCase("crew")
+                            && !chat.alias().equalsIgnoreCase("everyone") && roster.find(chat.alias()).isEmpty()) {
+                        if (text.stripLeading().startsWith("@")) sender.sendSystemMessage(Component.literal(roster.unknown(chat.alias())));
+                        triage.unaddressed(name, text);
+                        return;
+                    }
+                    if (chat != null && PlayerChat.finishHome(body)) {
+                        sender.sendSystemMessage(Component.literal(manager.finishHome(sender)));
+                        return;
+                    }
+                    if (chat != null && PlayerChat.rally(body)) {
+                        sender.sendSystemMessage(Component.literal(manager.rally(sender, chat.alias())));
+                        return;
+                    }
+                    if (chat != null && PlayerChat.escort(body)) {
+                        sender.sendSystemMessage(Component.literal(manager.escort(sender, chat.alias(), PlayerChat.endEscort(body))));
+                        return;
+                    }
+                    if (endSpar || chat != null && chat.alias() != null && PlayerChat.challenge(body)) {
+                        sender.sendSystemMessage(Component.literal(manager.challenge(sender, endSpar ? null : chat.alias(), endSpar)));
+                        return;
+                    }
+                    if (order != null || supply != null || powder > 0 || drops != null || cancel || status) {
+                        if (!canRequest(sender)) {
+                            sender.sendSystemMessage(Component.literal("Crew work needs a local request permit."));
+                            return;
+                        }
+                        String target = chat == null ? null : chat.alias();
+                        String reply = powder > 0 ? manager.gunpowder(sender, target, powder)
+                                : drops != null ? manager.drops(sender, target, drops)
+                                : supply != null ? manager.supply(sender,target,supply)
+                                : order == null ? manager.requestStatus(sender, cancel)
+                                : manager.request(sender, target, order);
+                        sender.sendSystemMessage(Component.literal(reply));
+                        return;
+                    }
+                    if (starter) {
+                        sender.sendSystemMessage(Component.literal(owner ? manager.starterRequest(sender, text)
+                                : manager.greet(sender, "house progress")));
+                        return;
+                    }
+                    if (chat==null || unmatched && !PlayerChat.factual(body) && !(owner && chat.alias()!=null)) {
+                        sender.sendSystemMessage(Component.literal("I couldn't match that order. Try “give me 64 cobblestone”, “craft a stone pickaxe” or “put all oak planks in the chest near me”."));
+                        return;
+                    }
+                    // Recognized jobs have already been admitted above. Do not let an
+                    // unrelated conversation invent a status for an unsupported fetch.
+                    if (PlayerChat.supplyInstruction(body) && !PlayerChat.factual(body)
+                            && !(owner && ChatIntent.parse(body) == ChatIntent.ORDER)) {
+                        sender.sendSystemMessage(Component.literal(body.toLowerCase(java.util.Locale.ROOT).contains("gunpowder")
+                                ? "No order started. Ask for 1 to 64 gunpowder, for example @Atlas get 5 gunpowder."
+                                : MobDrops.mentions(body) ? "No order started. Ask for 1 to 64 of one mob drop, for example @Atlas get 8 bones."
+                                : "I haven’t started that order. I don’t have a matching job for it."));
+                        return;
+                    }
+                    String recipient = chat.alias();
+                    String result;
+                    boolean crew = recipient == null || recipient.equalsIgnoreCase("everyone") || recipient.equalsIgnoreCase("crew");
+                    boolean everyone = crew && owner && recipient != null && !chat.greeting() && !PlayerChat.factual(body);
+                    triage.begin(name, text, everyone);
+                    if (crew) {
+                        if (PlayerChat.tasks(body) || recipient != null && PlayerChat.statusQuestion(body)) {
+                            sender.sendSystemMessage(Component.literal(manager.crewReport(sender)));
+                            triage.dispatched();
+                            return;
+                        }
+                        result = everyone
+                                ? manager.group(a -> manager.talk(a, sender, chat.body()))
+                                : manager.greet(sender, chat.body());
+                    } else {
+                        var target = roster.find(recipient);
+                        if (target.isEmpty()) return;
+                        result = owner ? manager.mention(target.get(), sender, chat.body())
+                                : manager.playerChat(target.get(), sender, chat.body());
+                    }
+                    triage.dispatched();
+                    if (!result.isEmpty()) sender.sendSystemMessage(Component.literal(result));
+                } catch (IllegalArgumentException | IllegalStateException rejected) {
+                    sender.sendSystemMessage(Component.literal(rejected.getMessage()));
+                } finally {
+                    triage.end();
                 }
-                String recipient = text.substring(1, split);
-                if (recipient.equalsIgnoreCase("everyone")) {
-                    try {
-                        sender.sendSystemMessage(Component.literal(manager.group(a ->
-                                manager.talk(a, sender, text.substring(split + 1)))));
-                    } catch (IllegalArgumentException | IllegalStateException rejected) {
-                        sender.sendSystemMessage(Component.literal(rejected.getMessage()));
-                    }
-                    return;
-                }
-                roster.find(recipient).ifPresent(agent -> {
-                    try {
-                        sender.sendSystemMessage(Component.literal(manager.mention(agent, sender, text.substring(split + 1))));
-                    } catch (IllegalArgumentException | IllegalStateException rejected) {
-                        sender.sendSystemMessage(Component.literal(rejected.getMessage()));
-                    }
-                });
             });
         });
         ServerLifecycleEvents.SERVER_STARTED.register(server -> manager = new AgentManager(server, roster));
+        net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DEATH.register((entity, cause) -> {
+            if (manager != null && entity instanceof ServerPlayer player && !(player instanceof EntityPlayerMPFake))
+                manager.protectDrops(player);
+        });
         ServerTickEvents.START_SERVER_TICK.register(server -> {
             if (manager != null) manager.tick();
         });
@@ -97,6 +184,28 @@ public final class Olympus implements DedicatedServerModInitializer {
     }
 
     static Performance performance() { return manager == null ? null : manager.performance; }
+
+    /** Signed chat that no crew path accepts. Only eligible human players reach the local categorizer. */
+    private static void unaddressed(ServerPlayer sender, String text) {
+        var current = manager;
+        if (current == null || !current.triage().enabled()) return;
+        var server = sender.level().getServer();
+        server.execute(() -> {
+            if (manager != null && server.getPlayerList().getPlayer(sender.getUUID()) == sender
+                    && (authorized(sender) || canChat(sender)))
+                manager.triage().unaddressed(sender.getGameProfile().name(), text);
+        });
+    }
+
+    static boolean canChat(ServerPlayer sender) {
+        return sender != null && !(sender instanceof EntityPlayerMPFake)
+                && sender.level().getServer().usesAuthentication()
+                && sender.level().getServer().getPlayerList().getWhiteList().isWhiteListed(sender.nameAndId());
+    }
+
+    static boolean canRequest(ServerPlayer sender) {
+        return canChat(sender) && (workers.contains(sender.getUUID()) || authorized(sender));
+    }
 
     static boolean authorized(ServerPlayer sender) {
         return sender != null && !(sender instanceof EntityPlayerMPFake)
@@ -113,8 +222,13 @@ public final class Olympus implements DedicatedServerModInitializer {
                 .requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_ADMINS))
                 .then(literal("spawn").then(agentArgument().executes(c -> run(c, () -> manager.spawn(agent(c))))))
                 .then(literal("remove").then(agentArgument().executes(c -> run(c, () -> manager.remove(agent(c))))))
+                .then(literal("work").then(agentArgument().then(argument("job", StringArgument.word())
+                        .suggests(serverOnly((server, context, builder) -> suggest(WorkOrder.ids(), builder)))
+                        .executes(c -> run(c, () -> manager.work(agent(c), WorkOrder.named(
+                                StringArgument.getString(c, "job")), null))))))
                 .then(literal("list").executes(c -> run(c, () -> manager.list())))
                 .then(literal("status").executes(c -> run(c, () -> manager.status())))
+                .then(literal("packfurnace").executes(c -> run(c, () -> manager.packFurnace(c.getSource().getPlayer()))))
                 .then(literal("inspect").then(agentArgument().executes(c -> run(c, () -> manager.inspect(agent(c))))))
                 .then(literal("profile").then(argument("profile", StringArgument.word())
                         .suggests(serverOnly((server, context, builder) -> suggest(Performance.PROFILES, builder)))
@@ -127,9 +241,13 @@ public final class Olympus implements DedicatedServerModInitializer {
                         .executes(c -> run(c, () -> manager.priority(agent(c), StringArgument.getString(c, "focus")))))))
                 .then(literal("sethome").then(agentArgument().executes(c -> run(c, () -> manager.setHome(agent(c))))))
                 .then(literal("home").then(agentArgument().executes(c -> run(c, () -> manager.home(agent(c))))))
+                .then(literal("travel").then(agentArgument().then(argument("pos", BlockPosArgument.blockPos())
+                        .executes(c -> run(c, () -> manager.travel(agent(c), BlockPosArgument.getBlockPos(c, "pos")))))))
                 .then(literal("equip").then(agentArgument().executes(c -> run(c, () -> manager.equip(agent(c))))))
                 .then(literal("combat").then(agentArgument().then(argument("allowed", BooleanArgument.bool())
                         .executes(c -> run(c, () -> manager.combat(agent(c), BooleanArgument.getBool(c, "allowed")))))))
+                .then(literal("spar").then(agentArgument().then(agentArgument("partner")
+                        .executes(c -> run(c, () -> manager.spar(agent(c), agent(c, "partner")))))))
                 .then(literal("inbox").then(agentArgument().then(argument("payload", StringArgument.greedyString())
                         .executes(c -> run(c, () -> {
                             if (c.getSource().getEntity() != null) {
@@ -150,6 +268,11 @@ public final class Olympus implements DedicatedServerModInitializer {
                         .executes(c -> run(c, () -> manager.sleep(agent(c), BlockPosArgument.getBlockPos(c, "pos")))))))
                 .then(literal("preview").then(argument("file", StringArgument.word())
                         .executes(c -> run(c, () -> manager.preview(StringArgument.getString(c, "file"))))))
+                .then(literal("substitute").then(argument("from", StringArgument.word())
+                        .then(argument("to", StringArgument.word())
+                                .executes(c -> run(c, () -> manager.substitute(StringArgument.getString(c, "from"),
+                                        StringArgument.getString(c, "to")))))))
+                .then(technicalCommand())
                 .then(literal("design").then(argument("width", IntegerArgument.integer(3, 16))
                         .then(argument("depth", IntegerArgument.integer(3, 16))
                                 .then(argument("wood", StringArgument.word())
@@ -161,15 +284,26 @@ public final class Olympus implements DedicatedServerModInitializer {
                                                         StringArgument.getString(c, "wood"),
                                                         IntegerArgument.getInteger(c, "turns")))))))))
                 .then(houseCommand())
+                .then(literal("hallcrew").then(argument("names",StringArgument.word())
+                        .executes(c -> run(c, () -> manager.hallCrew(StringArgument.getString(c,"names"),null)))
+                        .then(literal("near").then(argument("pos",BlockPosArgument.blockPos())
+                                .executes(c -> run(c, () -> manager.hallCrew(StringArgument.getString(c,"names"),
+                                        BlockPosArgument.getBlockPos(c,"pos"))))))))
                 .then(literal("build").then(agentArgument().then(agentArgument("left").then(agentArgument("right")
                         .executes(c -> run(c, () -> manager.build(agent(c), agent(c, "left"), agent(c, "right"),
-                                c.getSource().getPlayer())))))))
+                                c.getSource().getPlayer())))
+                        .then(literal("near").then(argument("pos", BlockPosArgument.blockPos())
+                                .executes(c -> run(c, () -> manager.buildNear(agent(c), agent(c, "left"), agent(c, "right"),
+                                        c.getSource().getPlayer(), BlockPosArgument.getBlockPos(c, "pos"))))))))))
                 .then(literal("project").executes(c -> run(c, () -> manager.projectStatus())))
                 .then(literal("base").then(agentArgument().then(agentArgument("left").then(agentArgument("right")
                         .executes(c -> run(c, () -> manager.base(agent(c), agent(c, "left"), agent(c, "right"),
                                 c.getSource().getPlayer())))))))
                 .then(literal("maintain").then(agentArgument().then(argument("allowed", BooleanArgument.bool())
                         .executes(c -> run(c, () -> manager.maintain(agent(c), BooleanArgument.getBool(c, "allowed")))))))
+                .then(literal("roof").then(agentArgument().executes(c -> run(c, () -> manager.finishRoof(agent(c))))))
+                .then(literal("gallery").then(agentArgument().then(argument("count", IntegerArgument.integer(1, Blueprint.MAX_ESTATE_BLOCKS - 1))
+                        .executes(c -> run(c, () -> manager.continueGallery(agent(c), IntegerArgument.getInteger(c, "count")))))))
                 .then(literal("repair").then(agentArgument().then(argument("pos", BlockPosArgument.blockPos())
                         .executes(c -> run(c, () -> manager.repair(agent(c), BlockPosArgument.getBlockPos(c, "pos")))))))
                 .then(literal("quarry").then(agentArgument().then(argument("count", IntegerArgument.integer(1, 64))
@@ -237,17 +371,47 @@ public final class Olympus implements DedicatedServerModInitializer {
                 .then(argument("pos", BlockPosArgument.blockPos()).then(direction))));
     }
 
+    /** Closed technical designs. The code is parsed by TechBuild and never reaches another dispatcher. */
+    private com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> technicalCommand() {
+        return literal("technical")
+                .then(literal("preview").then(argument("code", StringArgument.greedyString())
+                        .executes(c -> run(c, () -> manager.technicalPreview(StringArgument.getString(c, "code"))))))
+                .then(literal("approve").executes(c -> run(c, () -> manager.technicalApprove())))
+                .then(literal("clear").executes(c -> run(c, () -> manager.technicalClear())))
+                .then(literal("spawners").executes(c -> run(c, () -> manager.technicalSpawners())))
+                .then(literal("kill").then(agentArgument().executes(c -> run(c, () -> manager.technicalKill(agent(c))))))
+                .then(literal("generator").then(agentArgument().then(argument("pos", BlockPosArgument.blockPos())
+                        .then(argument("count", IntegerArgument.integer(1, GeneratorShift.MAX))
+                                .executes(c -> run(c, () -> manager.technicalGenerator(agent(c),
+                                        BlockPosArgument.getBlockPos(c, "pos"), IntegerArgument.getInteger(c, "count"))))))));
+    }
+
     private com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> houseCommand() {
         var turns = argument("turns", IntegerArgument.integer(-1, 3)).executes(c -> run(c, () ->
                 manager.house(StringArgument.getString(c, "style"), IntegerArgument.getInteger(c, "width"),
                         IntegerArgument.getInteger(c, "depth"), StringArgument.getString(c, "wood"),
                         IntegerArgument.getInteger(c, "turns"))));
+        turns.then(argument("panel", IntegerArgument.integer(0,4096)).then(argument("tile", IntegerArgument.integer(0,4096))
+                .executes(c -> run(c, () -> manager.house(StringArgument.getString(c,"style"),
+                        IntegerArgument.getInteger(c,"width"),IntegerArgument.getInteger(c,"depth"),
+                        StringArgument.getString(c,"wood"),IntegerArgument.getInteger(c,"turns"),
+                        IntegerArgument.getInteger(c,"panel"),IntegerArgument.getInteger(c,"tile"))))
+                .then(argument("decor", IntegerArgument.integer(0,26)).executes(c -> run(c, () ->
+                        manager.house(StringArgument.getString(c,"style"), IntegerArgument.getInteger(c,"width"),
+                                IntegerArgument.getInteger(c,"depth"), StringArgument.getString(c,"wood"),
+                                IntegerArgument.getInteger(c,"turns"), IntegerArgument.getInteger(c,"panel"),
+                                IntegerArgument.getInteger(c,"tile"), Protocol.StudioDecor.from(IntegerArgument.getInteger(c,"decor"))))))));
         var wood = argument("wood", StringArgument.word())
-                .suggests(serverOnly((server, context, builder) -> suggest(CraftPlan.woods(), builder))).then(turns);
+                .suggests(serverOnly((server, context, builder) -> {
+                    var species = CraftPlan.woods().stream();
+                    if (!StudioHouses.STYLES.contains(StringArgument.getString(context,"style")))
+                        species = java.util.stream.Stream.concat(species, java.util.stream.Stream.of("local"));
+                    return suggest(species, builder);
+                })).then(turns);
         return literal("house").then(argument("style", StringArgument.word())
-                .suggests(serverOnly((server, context, builder) -> suggest(HouseStyle.STYLES, builder)))
-                .then(argument("width", IntegerArgument.integer(5, 15))
-                        .then(argument("depth", IntegerArgument.integer(5, 9)).then(wood))));
+                .suggests(serverOnly((server, context, builder) -> suggest(StudioHouses.allStyles(), builder)))
+                .then(argument("width", IntegerArgument.integer(5, 64))
+                        .then(argument("depth", IntegerArgument.integer(5, 64)).then(wood))));
     }
 
     private com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> groupCommand() {
@@ -255,6 +419,8 @@ public final class Olympus implements DedicatedServerModInitializer {
                 .then(literal("talk").then(argument("message", StringArgument.greedyString()).executes(c ->
                         run(c, () -> manager.group(a -> manager.talk(a, c.getSource().getPlayer(),
                                 StringArgument.getString(c, "message")))))))
+                .then(literal("combat").then(argument("allowed", BooleanArgument.bool())
+                        .executes(c -> run(c, () -> manager.group(a -> manager.combat(a, BooleanArgument.getBool(c, "allowed")))))))
                 .then(literal("home").executes(c -> run(c, () -> manager.group(manager::home))))
                 .then(literal("resume").executes(c -> run(c, () -> manager.group(manager::resume))))
                 .then(literal("follow").then(argument("player", StringArgument.word())

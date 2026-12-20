@@ -14,7 +14,8 @@ final class UseBlock {
     private UseBlock() {}
 
     static boolean open(EntityPlayerMPFake player, BlockPos pos, Block expected) {
-        if (expected != Blocks.CRAFTING_TABLE && expected != Blocks.FURNACE && expected != Blocks.CHEST) return false;
+        if (expected != Blocks.CRAFTING_TABLE && expected != Blocks.FURNACE && expected != Blocks.CHEST
+                && expected != Blocks.BARREL) return false;
         if (player.containerMenu != player.inventoryMenu || player.isUsingItem() || player.isShiftKeyDown()
                 || !player.onGround() || !player.isAlive()) return false;
         var hit = Sight.aim(player, pos, Vec3.atCenterOf(pos));

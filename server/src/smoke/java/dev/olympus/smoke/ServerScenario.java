@@ -7,6 +7,7 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelFutureListener;
 import net.fabricmc.api.DedicatedServerModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -22,6 +23,7 @@ import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
@@ -38,8 +40,10 @@ import java.util.UUID;
 public final class ServerScenario implements DedicatedServerModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final UUID ATLAS = UUID.fromString("030a57f3-e588-329f-b735-798aacfb8ff1");
-    private static final List<String> OTHERS = List.of("Athena", "Apollo", "Hephaestus", "Hades",
-            "Demeter", "Artemis", "Ares", "Hermes", "Poseidon");
+    static final List<String> OTHERS = List.of("Athena", "Apollo", "Hephaestus", "Hades",
+            "Demeter", "Artemis", "Ares", "Hermes", "Poseidon",
+            "Iris", "Daedalus", "Persephone", "Orion", "Hestia");
+    static final int CREW_SIZE = 1 + OTHERS.size();
 
     private final int phase = Integer.getInteger("olympus.test.phase", 0);
     private final ObserverConnection packets = new ObserverConnection();
@@ -50,7 +54,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private Vec3 lastPosition;
     private double initialDistance;
     private int ticks;
-    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE, WAYPOINT, WILDERNESS, HANDOFF, REPAIR, EQUIPMENT, ENDURANCE, ARCHITECTURE, WORKS, LODGE, PEERS }
+    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE, WAYPOINT, WILDERNESS, HANDOFF, REPAIR, EQUIPMENT, ENDURANCE, ARCHITECTURE, WORKS, LODGE, PEERS, MINING, COLONY, PROVISIONS, GARDEN, TOOLS, LEDGE, SHORE, GULLY, WORK }
     private Stage step = Stage.SETUP;
     private InteractionProbe probe;
     private NavigationProbe navigation;
@@ -61,6 +65,12 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final InitiativeProbe initiative = new InitiativeProbe();
     private final WaypointProbe waypoint = new WaypointProbe();
     private final ArchitectureProbe architecture = new ArchitectureProbe();
+    private final TimberChangeProbe timberChange = new TimberChangeProbe();
+    private final GardenProbe garden = new GardenProbe();
+    private final ProvisionsProbe provisions = new ProvisionsProbe();
+    private net.minecraft.core.BlockPos ledge;
+    private final ColonyProbe colony = new ColonyProbe();
+    private final MiningProbe mining = new MiningProbe();
     private final PeerProbe peers = new PeerProbe();
     private final WorksProbe works = new WorksProbe();
     private final LodgeProbe lodge = new LodgeProbe();
@@ -71,19 +81,75 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final WildernessProbe wilderness = new WildernessProbe();
     private final BaseProbe base = new BaseProbe(phase);
     private final SurvivalProbe survival = new SurvivalProbe();
+    private final DeliveryProbe delivery = new DeliveryProbe();
+    private final EngineeringProbe engineering = new EngineeringProbe();
+    private final dev.olympus.server.ProgressionProbe progression = new dev.olympus.server.ProgressionProbe();
+    private final dev.olympus.server.NetherProbe nether = new dev.olympus.server.NetherProbe();
+    private final dev.olympus.server.PortalProbe portal = new dev.olympus.server.PortalProbe();
+    private final dev.olympus.server.EndProbe endCity = new dev.olympus.server.EndProbe();
+    private final dev.olympus.server.EndGatewayProbe endGateway = new dev.olympus.server.EndGatewayProbe();
+    private final HusbandryProbe husbandry = new HusbandryProbe();
+    private final CoverProbe cover = new CoverProbe();
+    private final SparProbe practice = new SparProbe();
+    private final BayHouseProbe bayHouse = new BayHouseProbe();
+    private final CourtyardProbe courtyard = new CourtyardProbe();
+    private final RetreatProbe retreat = new RetreatProbe();
+    private final CaveAscentProbe cave = new CaveAscentProbe();
+    private final ShoreProbe shore = new ShoreProbe();
+    private final SpacingProbe spacing = new SpacingProbe();
+    private final CombatProbe combatProbe = new CombatProbe();
+    private final CombatLoadProbe combatLoad = new CombatLoadProbe();
+    private final LastResortProbe lastResort = new LastResortProbe();
+    private final ClearingProbe clearing = new ClearingProbe();
+    private final LedgeProbe ledgeProbe = new LedgeProbe();
+    private final dev.olympus.server.WoodPoolProbe woodPool = new dev.olympus.server.WoodPoolProbe();
+    private final dev.olympus.server.EntranceProbe entrance = new dev.olympus.server.EntranceProbe();
+    private final dev.olympus.server.LoadedReturnProbe loadedReturn = new dev.olympus.server.LoadedReturnProbe();
+    private final SpiderProbe spiders = new SpiderProbe();
+    private final FieldReliefProbe fieldRelief = new FieldReliefProbe();
+    private final FoodRequestProbe foodRequest = new FoodRequestProbe();
+    private final dev.olympus.server.RoomMaterialsProbe materials = new dev.olympus.server.RoomMaterialsProbe();
+    private final dev.olympus.server.CustomHouseProbe customHouse = new dev.olympus.server.CustomHouseProbe();
+    private final dev.olympus.server.SchematicProbe schematic = new dev.olympus.server.SchematicProbe();
+    private final dev.olympus.server.SalvageProbe salvage = new dev.olympus.server.SalvageProbe();
+    private final PatrolProbe patrol = new PatrolProbe();
+    private final dev.olympus.server.PorchGardenProbe porchGarden = new dev.olympus.server.PorchGardenProbe();
+    private final dev.olympus.server.RoomStockProbe roomStock = new dev.olympus.server.RoomStockProbe();
+    private final dev.olympus.server.GunpowderProbe powder = new dev.olympus.server.GunpowderProbe();
+    private final LandmarkProbe landmarks = new LandmarkProbe();
+    private final SupplyProbe supply = new SupplyProbe();
+    private final ForestryProbe forestry = new ForestryProbe();
+    private final ExpeditionProbe expedition = new ExpeditionProbe();
+    private final ImportHouseProbe importedHouse = new ImportHouseProbe();
+    private final dev.olympus.server.NavBenchProbe navBench = new dev.olympus.server.NavBenchProbe();
+    private final dev.olympus.server.FoodTripProbe foodTrip = new dev.olympus.server.FoodTripProbe();
+    private final HumanProbe human = new HumanProbe();
+    private final dev.olympus.server.MobDropProbe drops = new dev.olympus.server.MobDropProbe();
+    private final dev.olympus.server.CreeperFarmProbe creeperFarm = new dev.olympus.server.CreeperFarmProbe();
+    private final dev.olympus.server.SpawnerFarmProbe spawnerFarm = new dev.olympus.server.SpawnerFarmProbe();
+    private final dev.olympus.server.CaneFarmProbe caneFarm = new dev.olympus.server.CaneFarmProbe();
+    private final dev.olympus.server.CobbleGeneratorProbe cobbleGenerator = new dev.olympus.server.CobbleGeneratorProbe();
+    private final dev.olympus.server.CraterProbe craters = new dev.olympus.server.CraterProbe();
+    private final dev.olympus.server.SwimProbe swim = new dev.olympus.server.SwimProbe();
+    private final dev.olympus.server.FlightProbe flight = new dev.olympus.server.FlightProbe(phase);
     private int pickupSeen;
     private int startTick;
     private long startNanos;
+    private boolean workStarted;
     private boolean finished;
 
     @Override
     public void onInitializeServer() {
-        check((phase >= 1 && phase <= 20) || phase == 24, "Missing test phase");
+        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152), "Missing test phase");
+        if (phase == 78)
+            net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(entrance::prepare);
+        if (phase == 79)
+            net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(loadedReturn::prepare);
         ServerTickEvents.END_SERVER_TICK.register(current -> {
             if (finished) return;
             server = current;
             try {
-                check(++ticks < (phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : 3200), "Timeout at step " + step);
+                check(++ticks < (phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? 8500 : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : 3200), "Timeout at step " + step);
                 advance();
             } catch (Exception | AssertionError failure) {
                 LOG.error("SMOKE FAILED phase={} step={}", phase, step, failure);
@@ -97,8 +163,75 @@ public final class ServerScenario implements DedicatedServerModInitializer {
         var list = server.getPlayerList();
         var atlas = list.getPlayer(ATLAS);
         switch (step) {
+            case WORK -> {
+                var worker = phase == 55 || phase == 56 || phase == 63 || phase >= 170 && phase <= 179 ? list.getPlayerByName("AI.Hades") : atlas;
+                if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && (worker == null || !worker.onGround() && !workStarted)) return;
+                workStarted = true;
+                boolean done = switch (phase) {
+                    case 44 -> delivery.tick(server, this::command);
+                    case 50, 51, 52, 53 -> engineering.tick(server, this::command, phase);
+                    case 54 -> timberChange.tick(atlas, this::command);
+                    case 55 -> progression.tick(server, this::command);
+                    case 56 -> nether.tick(server, this::command);
+                    case 57 -> portal.tick(server, this::command);
+                    case 58 -> importedHouse.tick(server, this::command);
+                    case 60 -> husbandry.tick(server, this::command);
+                    case 61 -> cover.tick(server, this::command);
+                    case 62 -> forestry.tick(server, this::command);
+                    case 63 -> expedition.tick(server, this::command, phase);
+                    case 64 -> bayHouse.tick(server, this::command);
+                    case 65 -> practice.tick(server, this::command);
+                    case 66 -> courtyard.tick(server, this::command);
+                    case 67 -> retreat.tick(atlas, this::command);
+                    case 68 -> clearing.tick(server, this::command);
+                    case 69 -> shore.tick(atlas, this::command);
+                    case 71 -> spacing.tick(atlas, this::command);
+                    case 72 -> lastResort.tick(atlas, this::command);
+                    case 73 -> landmarks.tick(server, this::command, phase);
+                    case 74 -> supply.tick(server, this::command);
+                    case 75 -> ledgeProbe.tick(atlas, this::command);
+                    case 76 -> powder.tick(atlas);
+                    case 77 -> woodPool.tick(server, this::command);
+                    case 78 -> entrance.tick(server, this::command);
+                    case 79 -> loadedReturn.tick(server, this::command);
+                    case 80 -> spiders.tick(atlas, this::command);
+                    case 81 -> fieldRelief.tick(server, this::command);
+                    case 82 -> salvage.tick(server, this::command);
+                    case 83 -> patrol.tick(atlas, this::command);
+                    case 84 -> combatProbe.tick(server, this::command);
+                    case 85 -> porchGarden.tick(atlas);
+                    case 86 -> roomStock.tick(atlas);
+                    case 87 -> foodRequest.tick(server, this::command);
+                    case 90 -> customHouse.tick(server, this::command);
+                    case 93, 94, 95, 96 -> schematic.tick(server, this::command);
+                    case 91 -> materials.tick(atlas);
+                    case 92 -> navBench.tick(server, this::command);
+                    case 110 -> foodTrip.tick((carpet.patches.EntityPlayerMPFake) atlas, this::command);
+                    case 120 -> human.tick(server, this::command);
+                    case 130 -> drops.tick(server, this::command);
+                    case 140 -> combatLoad.tick(server, this::command);
+                    case 160 -> creeperFarm.tick(server, this::command);
+                    case 161 -> spawnerFarm.tick(server, this::command);
+                    case 162 -> caneFarm.tick(server, this::command);
+                    case 163 -> cobbleGenerator.tick(server, this::command);
+                    case 170, 171 -> endCity.tick(server, this::command, phase);
+                    case 172 -> endGateway.tick(server, this::command);
+                    case 100 -> craters.tick(server, this::command);
+                    case 150 -> swim.tick(server, this::command);
+                    case 151, 152 -> flight.tick(server, this::command);
+                    case 70 -> cave.tick(atlas, this::command);
+                    default -> throw new AssertionError("Invalid work scenario");
+                };
+                if (done) pass();
+            }
             case SETUP -> {
                 check(server.usesAuthentication() && list.getPlayerCount() == 0, "Unexpected server setup");
+                if (phase == 27) {
+                    command("spawn Atlas");
+                    for (var name : OTHERS) command("spawn " + name);
+                    step = Stage.COLONY;
+                    return;
+                }
                 if (phase == 17) {
                     command("spawn Atlas");
                     for (var name : OTHERS) command("spawn " + name);
@@ -113,6 +246,47 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 server.overworld().getGameRules().set(GameRules.SPAWN_MOBS, false, server);
                 command("list");
                 command("status");
+                if (phase == 44 || phase >= 50) {
+                    if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96)) command(phase == 55 || phase == 56 || phase == 63 || phase >= 170 && phase <= 179 ? "spawn Hades" : "spawn Atlas");
+                    step = Stage.WORK;
+                    return;
+                }
+                if (phase == 38) {
+                    command("spawn Hephaestus");
+                    step = Stage.GULLY;
+                    return;
+                }
+                if (phase == 36) {
+                    command("spawn Athena");
+                    step = Stage.SHORE;
+                    return;
+                }
+                if (phase == 33 || phase == 42 || phase == 43 || phase == 45 || phase == 47) {
+                    command("spawn Hades");
+                    step = Stage.LEDGE;
+                    return;
+                }
+                if (phase == 31 || phase == 39) {
+                    command("spawn Hades");
+                    step = Stage.TOOLS;
+                    return;
+                }
+                if (phase == 30 || phase == 37 || phase == 49) {
+                    command("spawn Demeter");
+                    step = Stage.GARDEN;
+                    return;
+                }
+                if (phase == 28 || phase == 32) {
+                    if (phase == 32) command("spawn Hermes");
+                    command("spawn Demeter");
+                    step = Stage.PROVISIONS;
+                    return;
+                }
+                if (phase == 25) {
+                    command("spawn Hades");
+                    step = Stage.MINING;
+                    return;
+                }
                 if (phase == 24) {
                     command("spawn Atlas");
                     command("spawn Hermes");
@@ -121,6 +295,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 }
                 if (phase == 19) {
                     command("spawn Apollo");
+                    command("spawn Atlas");
                     step = Stage.WORKS;
                     return;
                 }
@@ -263,8 +438,8 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 step = Stage.SCALE;
             }
             case SCALE -> {
-                if (list.getPlayerCount() < 10) return;
-                check(list.getPlayerCount() == 10, "Expected ten players");
+                if (list.getPlayerCount() < CREW_SIZE) return;
+                check(list.getPlayerCount() == CREW_SIZE, "Expected the full roster");
                 for (var player : list.getPlayers()) validate(player);
                 for (String name : OTHERS) {
                     check(list.getPlayerByName("AI." + name).getInventory().isEmpty(), "Inventory leak");
@@ -276,14 +451,14 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 step = Stage.BENCHMARK;
             }
             case BENCHMARK -> {
-                check(list.getPlayerCount() == 10, "Roster changed during benchmark");
+                check(list.getPlayerCount() == CREW_SIZE, "Roster changed during benchmark");
                 if (ticks - startTick == 60) startNanos = System.nanoTime();
                 if (ticks - startTick < 260) return;
                 var samples = server.getTickTimesNanos().clone();
                 Arrays.sort(samples);
                 double elapsed = (System.nanoTime() - startNanos) / 1e9;
-                LOG.info("BENCH agents=10 ticks=200 seconds={} tps={} samples={} meanMs={} p95Ms={} maxMs={} heapMiB={}",
-                        elapsed, 200 / elapsed, samples.length, Arrays.stream(samples).average().orElseThrow() / 1e6,
+                LOG.info("BENCH agents={} ticks=200 seconds={} tps={} samples={} meanMs={} p95Ms={} maxMs={} heapMiB={}",
+                        CREW_SIZE, elapsed, 200 / elapsed, samples.length, Arrays.stream(samples).average().orElseThrow() / 1e6,
                         samples[(int) Math.ceil(samples.length * 0.95) - 1] / 1e6, samples[samples.length - 1] / 1e6,
                         (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576);
                 previous = list.getPlayerByName("AI.Ares");
@@ -319,6 +494,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             }
             case REFLEX -> {
                 if (!reflex.tick(atlas, this::command)) return;
+                if (Boolean.getBoolean("olympus.test.distantRecovery")) command("mode Atlas civilization");
                 step = Stage.RECOVERY;
             }
             case RECOVERY -> {
@@ -385,6 +561,210 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             case LODGE -> {
                 if (lodge.tick(server, this::command)) pass();
             }
+            case GULLY -> {
+                var p = list.getPlayerByName("AI.Hephaestus");
+                if (p == null) return;
+                if (ledge == null) {
+                    if (!p.onGround()) return;
+                    ledge = p.blockPosition();
+                    var world = p.level();
+                    // The opening and upper steps are out of sight from the bottom.
+                    for (int x = -4; x <= 4; x++) for (int z = -4; z <= 4; z++) {
+                        int height = x == 0 && z >= 0 ? Math.min(z, 4) : 4;
+                        for (int y = 0; y < height; y++)
+                            world.setBlockAndUpdate(ledge.offset(x, y, z), Blocks.DIRT.defaultBlockState());
+                    }
+                    server.tickRateManager().setTickRate(80);
+                    command("mode Hephaestus civilization");
+                    return;
+                }
+                if (ticks % 300 == 0) command("inspect Hephaestus");
+                if (p.getBlockY() == ledge.getY() + 4 && p.onGround()) pass();
+            }
+            case SHORE -> {
+                var p = list.getPlayerByName("AI.Athena");
+                if (p == null) return;
+                if (ledge == null) {
+                    if (!p.onGround()) return;
+                    ledge = p.blockPosition();
+                    var world = p.level();
+                    if (Boolean.getBoolean("olympus.test.stream")) {
+                        for (int z = -7; z <= 7; z++) {
+                            for (int x : new int[]{-1, 1}) for (int y = 0; y <= 2; y++)
+                                world.setBlockAndUpdate(ledge.offset(x, y, z), Blocks.STONE.defaultBlockState());
+                            world.setBlockAndUpdate(ledge.offset(0, -1, z), z <= 0
+                                    ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState());
+                        }
+                    } else for (var pos : net.minecraft.core.BlockPos.betweenClosed(ledge.offset(-7, -3, -7), ledge.offset(7, -1, 7))) {
+                        world.setBlockAndUpdate(pos, Blocks.WATER.defaultBlockState());
+                    }
+                    server.tickRateManager().setTickRate(80);
+                    startTick = ticks;
+                    return;
+                }
+                if ((ticks - startTick) % 60 == 0) command("inspect Athena");
+                check(ticks - startTick < 600 && p.isAlive(), "No dry shore at " + p.position());
+                if (p.isInWater() || !p.onGround() || p.getBlockY() != ledge.getY()) return;
+                if (Math.abs(ledge.getX() - p.getBlockX()) > 7 || Math.abs(ledge.getZ() - p.getBlockZ()) > 7) pass();
+            }
+            case LEDGE -> {
+                var p = list.getPlayerByName("AI.Hades");
+                if (p == null || !p.onGround()) return;
+                if (phase == 47) {
+                    if (ledge == null) {
+                        ledge = p.blockPosition().above(14);
+                        p.level().setBlockAndUpdate(ledge.below(), Blocks.COBBLESTONE.defaultBlockState());
+                        for (int i = 5; i <= 7; i++) p.level().setBlockAndUpdate(ledge.east(i).below(),
+                                Blocks.STONE.defaultBlockState());
+                        p.snapTo(Vec3.atBottomCenterOf(ledge));
+                        p.connection.resetPosition();
+                        p.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+                        p.getInventory().setItem(1, new ItemStack(Items.COBBLESTONE, 4));
+                        server.tickRateManager().setTickRate(75);
+                        startTick = ticks;
+                        command("mode Hades civilization");
+                    } else {
+                        check(ticks - startTick < 400 && p.getY() == ledge.getY(), "Ravine crossing stalled at " + p.position());
+                        if (p.getX() < ledge.getX() + 6.35) return;
+                        check(p.getInventory().countItem(Items.COBBLESTONE) == 0, "Unpaid bridge");
+                        for (int i = 0; i < 5; i++) check(p.level().getBlockState(ledge.east(i).below())
+                                .is(Blocks.COBBLESTONE), "Missing bridge");
+                        for (int i = 5; i <= 7; i++) check(p.level().getBlockState(ledge.east(i).below())
+                                .is(Blocks.STONE), "Lost the far bank");
+                        pass();
+                    }
+                    return;
+                }
+                if (phase == 45) {
+                    if (ledge == null) {
+                        ledge = p.blockPosition().above(14);
+                        for (int i = 0; i < 6; i++) p.level().setBlockAndUpdate(ledge.east(i).below(),
+                                Blocks.COBBLESTONE.defaultBlockState());
+                        p.snapTo(Vec3.atBottomCenterOf(ledge));
+                        p.connection.resetPosition();
+                        p.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+                        command("mode Hades civilization");
+                    } else if (p.getBlockX() >= ledge.getX() + 4) {
+                        check(p.getY() == ledge.getY(), "Lost bridge footing");
+                        for (int i = 0; i < 6; i++) check(p.level().getBlockState(ledge.east(i).below())
+                                .is(Blocks.COBBLESTONE), "Dismantled bridge");
+                        pass();
+                    }
+                    return;
+                }
+                if (phase == 42 || phase == 43) {
+                    boolean low = phase == 43 && Boolean.getBoolean("olympus.test.lowSpan");
+                    boolean water = low || phase == 43 && Boolean.getBoolean("olympus.test.waterSpan");
+                    if (ledge == null) {
+                        ledge = p.blockPosition().above(14);
+                        p.level().setBlockAndUpdate(ledge.below(), Blocks.STONE.defaultBlockState());
+                        if (water) {
+                            if (low) for (var roof : BlockPos.betweenClosed(ledge.offset(-2, 2, -2), ledge.offset(2, 3, 2)))
+                                p.level().setBlockAndUpdate(roof, Blocks.ANDESITE.defaultBlockState());
+                            for (var base : net.minecraft.core.BlockPos.betweenClosed(ledge.offset(-3, -2, -3), ledge.offset(3, -2, 3))) {
+                                p.level().setBlockAndUpdate(base, Blocks.STONE.defaultBlockState());
+                                if (!base.above().equals(ledge.below()))
+                                    p.level().setBlockAndUpdate(base.above(), Blocks.WATER.defaultBlockState());
+                            }
+                        }
+                        if (phase == 42) p.level().setBlockAndUpdate(ledge.east().below(3), Blocks.STONE.defaultBlockState());
+                        p.snapTo(net.minecraft.world.phys.Vec3.atBottomCenterOf(ledge));
+                        p.connection.resetPosition();
+                        p.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+                        p.getInventory().setItem(1, new ItemStack(Items.COBBLESTONE, water ? 2 : 1));
+                        command("mode Hades civilization");
+                    } else {
+                        var goal = phase == 42 ? ledge.east().below() : water ? ledge.east().above() : ledge.east();
+                        check(p.getY() >= (water ? ledge.getY() : goal.getY()) && !p.isInLiquid(), "Miner fell into a drop");
+                        if (p.blockPosition().equals(goal) && p.getX() > goal.getX() + 0.3) {
+                            check(p.level().getBlockState(goal.below()).is(Blocks.COBBLESTONE)
+                                    && p.getInventory().countItem(Items.COBBLESTONE) == 0, "Step was not paid for");
+                            check(p.level().getBlockState(ledge.below()).is(Blocks.STONE), "Lost original tread");
+                            if (water) {
+                                if (low) {
+                                    for (var roof : BlockPos.betweenClosed(ledge.offset(-2, 2, -2), ledge.offset(2, 3, 2))) {
+                                        boolean cut = roof.equals(ledge.above(2)) || roof.equals(ledge.east().above(2));
+                                        check(p.level().getBlockState(roof).is(cut ? Blocks.AIR : Blocks.ANDESITE), "Unexpected roof cut");
+                                    }
+                                    check(p.getInventory().getNonEquipmentItems().stream().anyMatch(s ->
+                                            s.is(Items.IRON_PICKAXE) && s.getDamageValue() == 2), "Wrong roof mining debit");
+                                }
+                                check(p.level().getBlockState(ledge).is(Blocks.COBBLESTONE), "Missing raised approach");
+                                for (var pos : net.minecraft.core.BlockPos.betweenClosed(ledge.offset(-3, -1, -3), ledge.offset(3, -1, 3))) {
+                                    if (!pos.equals(ledge.below())) check(p.level().getBlockState(pos).is(Blocks.WATER)
+                                            && p.level().getFluidState(pos).isSource(), "Disturbed a water source");
+                                }
+                            }
+                            pass();
+                        }
+                    }
+                    return;
+                }
+                if (ledge == null) {
+                    ledge = p.blockPosition();
+                    p.level().setBlockAndUpdate(ledge.below(), Blocks.WATER.defaultBlockState());
+                    p.snapTo(net.minecraft.world.phys.Vec3.atBottomCenterOf(ledge).add(0.26, 0, 0));
+                    p.connection.resetPosition();
+                    p.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+                    command("mode Hades civilization");
+                } else {
+                    check(!p.isInWater() && p.getY() == ledge.getY(), "Fell off the dry ledge");
+                    if (p.getX() > ledge.getX() + 1.25) pass();
+                }
+            }
+            case TOOLS -> {
+                var miner = list.getPlayerByName("AI.Hades");
+                if (miner == null || !miner.onGround()) return;
+                var inv = miner.getInventory();
+                if (phase == 39) {
+                    if (inv.isEmpty()) {
+                        var iron = new ItemStack(Items.IRON_PICKAXE);
+                        iron.setDamageValue(iron.getMaxDamage() - 64);
+                        inv.setItem(0, iron);
+                        inv.setItem(1, new ItemStack(Items.COBBLED_DEEPSLATE, 3));
+                        inv.setItem(2, new ItemStack(Items.STICK, 2));
+                        inv.setItem(3, new ItemStack(Items.OAK_PLANKS, 4));
+                        command("mode Hades civilization");
+                    }
+                    if (inv.countItem(Items.STONE_PICKAXE) == 1) {
+                        check(inv.countItem(Items.IRON_PICKAXE) == 1 && inv.countItem(Items.COBBLED_DEEPSLATE) == 0
+                                && inv.countItem(Items.STICK) == 0 && inv.countItem(Items.OAK_PLANKS) == 0
+                                && inv.getNonEquipmentItems().stream().anyMatch(s -> s.is(Items.IRON_PICKAXE)
+                                    && s.getMaxDamage() - s.getDamageValue() == 64), "Iron reserve spent");
+                        pass();
+                    }
+                    return;
+                }
+                if (inv.isEmpty()) {
+                    inv.setItem(0, new ItemStack(Items.CRAFTING_TABLE, 2));
+                    inv.setItem(1, new ItemStack(Items.OAK_PLANKS, 3));
+                    inv.setItem(2, new ItemStack(Items.STICK, 2));
+                    miner.level().setBlockAndUpdate(miner.blockPosition().south(2), Blocks.STONE.defaultBlockState());
+                    command("mode Hades civilization");
+                    command("priority Hades tools");
+                }
+                if (inv.countItem(Items.WOODEN_PICKAXE) == 1 && inv.countItem(Items.CRAFTING_TABLE) == 2) {
+                    for (var cell : BlockPos.betweenClosed(miner.blockPosition().offset(-4, -1, -4),
+                            miner.blockPosition().offset(4, 2, 4))) {
+                        check(!miner.level().getBlockState(cell).is(Blocks.CRAFTING_TABLE), "Table left in tool yard");
+                    }
+                    check(inv.countItem(Items.OAK_PLANKS) == 0
+                            && inv.countItem(Items.STICK) == 0, "Unexpected extra tool supplies");
+                    pass();
+                }
+            }
+            case GARDEN -> {
+                if (garden.tick(server, this::command, phase)) pass();
+            }
+            case PROVISIONS -> {
+                if (provisions.tick(server, this::command, phase == 32)) pass();
+            }
+            case COLONY -> {
+                if (colony.tick(server, this::command)) pass();
+            }
+            case MINING -> {
+                if (mining.tick(server, this::command)) pass();
+            }
             case PEERS -> {
                 if (peers.tick(server, this::command)) pass();
             }
@@ -441,6 +821,13 @@ public final class ServerScenario implements DedicatedServerModInitializer {
 
     private void command(String input) {
         run(input, true, LevelBasedPermissionSet.ADMIN);
+        // Action fixtures issue precise orders and must start from rest. The colony
+        // probe deliberately uses the production join defaults with no overrides.
+        if (phase != 27 && input.startsWith("spawn ")) {
+            String alias = input.substring("spawn ".length());
+            run("mode " + alias + " manual", true, LevelBasedPermissionSet.ADMIN);
+            run("combat " + alias + " false", true, LevelBasedPermissionSet.ADMIN);
+        }
     }
 
     private void run(String input, boolean expected, LevelBasedPermissionSet permissions) {

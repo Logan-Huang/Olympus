@@ -2,9 +2,12 @@ import { z } from 'zod';
 import { defaults } from './profiles.js';
 import { performance } from 'node:perf_hooks';
 import { parseBrief, type Brief } from './design.js';
+import { parseTechnicalBrief, type TechnicalBrief } from './technical.js';
+import { districtContext } from './district.js';
 import type { ChatPlan } from './plan-provider.js';
 import {
-  ActionSchema, CommandError, CommandSchema, IdSchema, ObservationSchema, type Action, type MemoryInput,
+  ActionSchema, ArchitectureCommand, CommandError, CommandSchema, IdSchema, ObservationSchema, type Action, type MemoryInput,
+  consoleId, type District, type Site,
   type MemoryQuery, type Experience, type Outcome, type OwnerCommand, type Proposal, type ValidatedObservation,
 } from './contracts.js';
 import type { ReadCredential } from './api.js';
@@ -14,9 +17,10 @@ import { ModelsSchema, ProviderRouter, RoutingSchema, type Decision, type Task }
 import { directAction, permitted } from './policy.js';
 import { InferenceError, InferenceQueue, QueueOptionsSchema } from './queue.js';
 import { Store, sha256 } from './store.js';
+import { ChatTriage, ChatTriageSettingsSchema, triageOff } from './chat-triage.js';
 
 const profiles = {
-  eco: { concurrency: 1, capacity: 10, minIntervalMs: 2_000, keepAliveSeconds: 0, contextTokens: 4096 },
+  eco: { concurrency: 1, capacity: 15, minIntervalMs: 2_000, keepAliveSeconds: 0, contextTokens: 4096 },
   balanced: { concurrency: 2, capacity: 16, minIntervalMs: 50, keepAliveSeconds: 600, contextTokens: 4096 },
   maximum: { concurrency: 3, capacity: 32, minIntervalMs: 20, keepAliveSeconds: 900, contextTokens: 8192 },
 };
@@ -38,6 +42,8 @@ const EngineOptionsSchema = z.strictObject({
   ollama: OllamaOptionsSchema.optional(),
   models: ModelsSchema.optional(),
   routing: RoutingSchema.optional(),
+  requireAstra: z.boolean().optional(),
+  chatTriage: ChatTriageSettingsSchema.optional(),
 }).refine(o => !((o.ollama || o.models) && o.routing), 'Configure ollama or routing once');
 export type EngineOptions = z.input<typeof EngineOptionsSchema>;
 
@@ -58,9 +64,11 @@ export class OlympusEngine {
   private readonly store: Store;
   private readonly queue: InferenceQueue<Decision>;
   private readonly provider: ProviderRouter | undefined;
+  private readonly playerModels: ProviderRouter | undefined;
   private readonly pending = new Map<string, { hash: string; callers: number }>();
   private readonly slotUsage = new Map<string, SlotUsage>();
   private readonly shutdown = new AbortController();
+  private readonly triage: ChatTriage | undefined;
   private readonly dialogue = new Map<string, { at: number; turns: { question: string; reply: string }[] }>();
   private closed = false;
 
@@ -82,8 +90,22 @@ export class OlympusEngine {
       this.provider ??= new ProviderRouter();
       this.provider.attachPlan(plan);
     }
+    this.playerModels = this.provider?.localDialogue();
     this.store = new Store(this.options.database);
+    try {
+      const triage = this.options.chatTriage;
+      this.triage = triage?.enabled ? new ChatTriage(triage, this.queue, this.provider?.localModels() ?? [],
+        { keepAliveSeconds, contextTokens }) : undefined;
+    } catch (error) {
+      this.store.close();
+      throw error;
+    }
   }
+
+  /** Informational categories only. Chat text never reaches a route, memory, prompt or action. */
+  unansweredChat(input: unknown) { return this.triage?.accept(input) ?? false; }
+  chatTriage(worldId: string) { return this.triage?.snapshot(worldId) ?? triageOff; }
+  get chatTriageActive() { return this.triage?.usable ?? false; }
 
   async warmup() {
     if (this.closed || this.options.routing) return;
@@ -121,7 +143,7 @@ export class OlympusEngine {
     let reply: string;
     if (/^(?:hi|hello|hey|howdy|good morning|good evening)(?: there)?$/u.test(text)
         || ['hi ', 'hey ', 'hello '].some(start => text === start + alias.toLowerCase())) {
-      reply = profile ? "Hi, I'm " + alias + '. I focus on ' + profile.specialty + '.' : "Hi, I'm " + alias + '.';
+      reply = "Hey! How's it going?";
     } else if (/^(?:what(?:'s| is) (?:the team|everyone|your team) doing|who is working|team status)$/u.test(text)) {
       reply = team?.length ? team.map(person => person.alias + ' (' + person.task.replaceAll('_', ' ') + ')').join(', ') + '.'
         : "I don't have a team update right now.";
@@ -140,8 +162,7 @@ export class OlympusEngine {
       reply = "I'm " + alias + '. I focus on ' + profile.specialty + '. ' + (profile.goals[0] ?? '');
     } else if (['how are you', 'how are you doing', 'how is your day', "how's your day", "how's it going",
       'how are you feeling', 'how is it going'].includes(text)) {
-      const mood = this.biography(worldId, agentId).mood;
-      reply = "I'm " + mood + '. My health is ' + Math.round(health) + ' and my food level is ' + food + '.';
+      reply = (health <= 8 ? "I'm pretty hurt." : food <= 6 ? "I'm getting hungry." : "I'm doing well!") + " How about you?";
     } else if (text.startsWith('what do you remember')) {
       const query = text.replace(/^what do you remember( about)?/u, '').trim();
       const facts = this.recall({ worldId, agentId, query }).filter(m => m.source.startsWith('survival/')
@@ -151,6 +172,17 @@ export class OlympusEngine {
     const clean = reply.normalize('NFKC').replaceAll('/', ' ').replaceAll(String.fromCharCode(92), ' ').trim();
     const action = ActionSchema.safeParse({ type: 'speak', text: clean.slice(0, 160).trim() });
     return action.success ? action.data : { type: 'wait' };
+  }
+
+  /** The authenticated game server checks signed sender, allowlist and rate limit. */
+  async playerDialogue(input: OwnerCommand, signal?: AbortSignal): Promise<Proposal> {
+    const command = CommandSchema.parse(input);
+    const { requestId, observation, instruction, ownerName } = command;
+    if (!ownerName || observation.allowedActions.some(kind => kind !== 'speak' && kind !== 'wait')) {
+      throw new CommandError('unauthorized');
+    }
+    const direct = /^what do you remember/iu.test(instruction.trim()) ? undefined : this.answer(instruction, observation);
+    return this.decide('dialogue', requestId, observation, command, { instruction }, direct, 4, signal, undefined, true);
   }
 
   async generateDialogue(input: OwnerCommand, signal?: AbortSignal): Promise<Proposal> {
@@ -163,15 +195,36 @@ export class OlympusEngine {
     return this.decide('dialogue', requestId, observation, command, { instruction, ownerName }, direct, 5, signal);
   }
 
-  async designArchitecture(input: OwnerCommand, signal?: AbortSignal): Promise<Proposal> {
-    const command = CommandSchema.parse(input);
+  async designArchitecture(input: z.input<typeof ArchitectureCommand>, signal?: AbortSignal): Promise<Proposal> {
+    const command = ArchitectureCommand.parse(input);
     if (!this.options.ownerIds.includes(command.ownerId)) throw new CommandError('unauthorized');
     const { requestId, observation, instruction, ownerName } = command;
     observation.allowedActions = observation.allowedActions.filter(kind => kind === 'design' || kind === 'wait');
+    if (command.site || command.district) {
+      if (!this.plan?.designOnly || command.ownerId !== this.plan.ownerId || ownerName !== undefined
+          || this.plan.assignments.get(observation.agentId) !== 'gpt-6.3-astra'
+          || command.district && command.ownerId !== consoleId
+          || instruction !== (command.district ? 'Review surveyed district' : 'Review surveyed house site'))
+        throw new CommandError('unauthorized');
+      if (command.district) return this.decide('architecture', requestId, observation, command,
+        { instruction, district: command.district }, undefined, 6, signal);
+      return this.decide('architecture', requestId, observation, command, { instruction, site: command.site, palette: command.palette },
+        undefined, 6, signal);
+    }
+    const technical = parseTechnicalBrief(instruction);
+    if (technical) {
+      // An exact code or a brief without a model resolves locally. The parametric default is always safe.
+      const model = !technical.exact && this.provider?.enabled('architecture', observation.agentId);
+      return this.decide('architecture', requestId, observation, command, { instruction, ownerName, technical },
+        model ? undefined : technical.local, 6, signal);
+    }
     const brief = parseBrief(instruction);
-    const model = brief && Object.keys(brief.fixed).length < 5 && this.provider?.enabled('architecture', observation.agentId);
-    return this.decide('architecture', requestId, observation, command, { instruction, ownerName },
-      model ? undefined : brief?.local ?? null, 6, signal, brief ?? undefined);
+    const strict = this.options.requireAstra || this.plan?.designOnly;
+    const assigned = this.plan?.designOnly && this.plan.assignments.has(observation.agentId);
+    const model = brief && (strict ? assigned : brief.studio || Object.keys(brief.fixed).length < 5)
+      && this.provider?.enabled('architecture', observation.agentId);
+    return this.decide('architecture', requestId, observation, command, { instruction, ownerName, palette: command.palette },
+      model ? undefined : strict ? null : brief?.local ?? null, 6, signal, brief ?? undefined);
   }
 
   /** Only a trusted gameplay event can initiate unattended reasoning. */
@@ -189,17 +242,22 @@ export class OlympusEngine {
   }
 
   private async decide(
-    task: Task, requestId: string, state: ValidatedObservation, input: object, objective: { instruction: string; ownerName?: string | undefined; trigger?: string },
-    direct: Action | null | undefined, priority: number, signal?: AbortSignal, design?: Brief,
+    task: Task, requestId: string, state: ValidatedObservation, input: object, objective: {
+      instruction: string; ownerName?: string | undefined; trigger?: string;
+      site?: Site | undefined; district?: District; palette?: ReasoningInput['palette'];
+      technical?: TechnicalBrief;
+    },
+    direct: Action | null | undefined, priority: number, signal?: AbortSignal, design?: Brief, playerChat = false,
   ): Promise<Proposal> {
     if (this.closed) throw new InferenceError('closed');
     signal?.throwIfAborted();
     state.inventory = Object.fromEntries(Object.entries(state.inventory).sort(([a], [b]) => a.localeCompare(b)));
     const { worldId, agentId } = state;
-    if ((task === 'dialogue' || task === 'architecture') && this.plan?.assignments.has(agentId)
+    const provider = playerChat ? this.playerModels : this.provider;
+    if (!playerChat && (task === 'architecture' || (task === 'dialogue' && !this.plan?.designOnly)) && this.plan?.assignments.has(agentId)
         && (!('ownerId' in input) || input.ownerId !== this.plan.ownerId)) throw new CommandError('unauthorized');
     const ref = { requestId, worldId, agentId };
-    const hash = sha256(JSON.stringify([task, input]));
+    const hash = sha256(JSON.stringify([playerChat ? 'playerChat' : task, input]));
     const existing = this.store.lookup(ref, hash);
     if (existing) return existing;
     const key = JSON.stringify(ref);
@@ -209,7 +267,7 @@ export class OlympusEngine {
     current.callers++;
     const started = performance.now();
     const owner = 'ownerId' in input ? input.ownerId : undefined;
-    const conversation = JSON.stringify([worldId, agentId, owner]);
+    const conversation = JSON.stringify([worldId, agentId, owner, playerChat]);
     const usage: SlotUsage = this.slotUsage.get(agentId) ?? { pending: 0, completed: 0, failures: 0 };
     if (this.options.agents[agentId]) this.slotUsage.set(agentId, usage);
     usage.pending++;
@@ -217,14 +275,16 @@ export class OlympusEngine {
     try {
       let action: Action = { type: 'wait' };
       let source: Proposal['source'] = 'fallback';
+      const unavailable: Action = { type: 'speak', text: "I can't answer that right now. Try asking what I'm doing or what I'm carrying." };
+      if (playerChat && permitted(unavailable, state, task)) action = unavailable;
       if (direct && permitted(direct, state, task)) {
         action = direct;
         source = 'deterministic';
-      } else if (direct === undefined && this.provider?.enabled(task, agentId) && state.health > 0
+      } else if (direct === undefined && provider?.enabled(task, agentId) && state.health > 0
           && state.allowedActions.some(kind => kind !== 'wait')) {
         const { alias, health, food, inventory, visiblePlayers, recipes, placements, allowedActions } = state;
         const brief = task === 'architecture' || task === 'dialogue';
-        const memories = task === 'architecture' ? [] : this.summarizeMemory({
+        const memories = playerChat || task === 'architecture' ? [] : this.summarizeMemory({
           worldId, agentId, query: objective.instruction, limit: brief ? 2 : 6,
         });
         const { profile, mood } = this.biography(worldId, agentId);
@@ -235,21 +295,28 @@ export class OlympusEngine {
         const context = JSON.stringify(task === 'dialogue' ? { ...facts, profile, mood, health, food, history,
           inventory: Object.fromEntries(Object.entries(inventory).slice(0, 8)) }
           : task === 'architecture' ? { ...facts, specialty: profile?.specialty } : { ...facts, profile, mood });
-        const request: ReasoningInput = { task, context, remoteContext: JSON.stringify(facts), memories,
-          ...(design && { fixed: design.fixed }) };
+        const site = objective.site;
+        const district = objective.district;
+        const survey = district && districtContext(district);
+        const request: ReasoningInput = { task, context: survey ?? context, remoteContext: survey ?? JSON.stringify(site ?? facts), memories,
+          ...(district && { district }),
+          ...(site && { site }),
+          ...(objective.palette && { palette: objective.palette }),
+          ...(design && { fixed: design.fixed }), ...(design?.studio && { studio: true }), ...(design?.concept && { concept: true }),
+          ...(objective.technical && { technical: objective.technical.fixed }) };
         const fingerprint = sha256(JSON.stringify([worldId, agentId, owner, task, request]));
-        const provider = this.provider;
         // A slow or unavailable model cannot turn speech into gameplay. Fallback only
         // reads the authenticated brief and local facts, never the model's output.
-        const fallback = task === 'dialogue' ? this.answer(objective.instruction, state)
-          : design?.local;
+        const fallback = playerChat ? unavailable : task === 'dialogue' ? this.answer(objective.instruction, state)
+          : objective.technical ? objective.technical.local
+          : this.options.requireAstra || this.plan?.designOnly ? undefined : design?.local;
         const budget = fallback ? task === 'dialogue' ? 8000 : 16000 : undefined;
         try {
           const candidate = await this.queue.submit(fingerprint, priority, token => {
             queued = Math.round(performance.now() - started);
             return provider.generateStructuredPlan(task, request, token, agentId);
           }, signal, provider.assignment(agentId, task)?.name, budget);
-          if (permitted(candidate.action, state, task)) {
+          if ((!playerChat || candidate.action.type === 'speak') && permitted(candidate.action, state, task)) {
             action = ActionSchema.parse(candidate.action);
             source = candidate.source;
           }
@@ -291,7 +358,7 @@ export class OlympusEngine {
 
   /** Extractive summary with provenance. The provider trims whole records to its actual budget. */
   summarizeMemory(input: MemoryQuery): string[] {
-    return this.recall(input).filter(m => !m.source.startsWith('server:') || !/^\{"type":"(?:speak|design)"/u.test(m.text))
+    return this.recall(input).filter(m => !m.source.startsWith('server:') || !/^\{"type":"(?:speak|design|technical)"/u.test(m.text))
       .map(({ category, text, confidence, source }) =>
       JSON.stringify({ category, text: [...text].slice(0, 256).join(''), confidence, source }));
   }
@@ -318,6 +385,7 @@ export class OlympusEngine {
     this.closed = true;
     this.shutdown.abort();
     this.dialogue.clear();
+    this.triage?.close();
     this.queue.close();
     this.store.close();
   }

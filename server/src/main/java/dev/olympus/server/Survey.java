@@ -10,37 +10,148 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 
-/** Bounded eye-level scan. One sweep takes 60 ticks, 34 short rays per tick. */
+/** A bounded view from the eyes. Up to 34 unobstructed rays per tick, no camera input. */
 final class Survey {
     private static final int[] PITCHES = {70, 50, 30, 17, 9, 4, 0, -5, -10, -15, -20, -27, -38, -55, -68, -80, -89};
     private final Set<BlockPos> logs = new HashSet<>();
     private final Set<BlockPos> leaves = new HashSet<>();
     private final Set<BlockPos> tables = new HashSet<>();
+    // Steering evidence belongs to one sweep. Older foliage can still identify
+    // a crown we walked under, but must never pull us back to yesterday's stump.
+    private final LinkedHashMap<BlockPos, Boolean> leads = new LinkedHashMap<>();
     private int yaw;
+    private static final int[] HORIZON = {-24, -12, -6, -3, 0, 4, 8, 13, 19, 31};
+    private int glimpse;
+    private boolean covered;
+    private boolean full;
+    private BlockPos nearest;
+    private String wood;
+
+    Survey ofWood(String species) { wood = species; return this; }
+
+    private boolean foliage(net.minecraft.world.level.block.state.BlockState state) {
+        return state.is(BlockTags.LEAVES) && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true)
+                && (wood == null || net.minecraft.core.registries.BuiltInRegistries.BLOCK
+                .getKey(state.getBlock()).getPath().equals(wood + "_leaves"));
+    }
+
+    private boolean wanted(net.minecraft.world.level.block.state.BlockState state) {
+        return wood == null || net.minecraft.core.registries.BuiltInRegistries.BLOCK
+                .getKey(state.getBlock()).getPath().equals(StudioTimber.log(wood));
+    }
+
+    // Take observations on the way to the waypoint. Keep the most recent sweep.
+    // A near tree upgrades to a detailed view, with a fresh line-of-sight check before committing.
+    void travelling(EntityPlayerMPFake player) {
+        if (!full && glimpse >= 360) {
+            glimpse = 0;
+            if (nearest != null && player.distanceToSqr(Vec3.atCenterOf(nearest)) > Sight.VIEW * Sight.VIEW) nearest = null;
+        }
+        covered |= horizon(player);
+    }
+
+    boolean covered() { return covered && !full; }
+
+    /** Quick horizon check during open-country travel. Inspect the entire tree before harvesting. */
+    boolean horizon(EntityPlayerMPFake player) {
+        if (full) return tick(player);
+        var eye = player.getEyePosition();
+        for (int i = 0; i < 3 && glimpse < 360; i++, glimpse += 6) {
+            for (int pitch : HORIZON) {
+                var end = eye.add(Vec3.directionFromRotation(pitch, glimpse).normalize().scale(Sight.VIEW));
+                var hit = Sight.ray(player, end, Sight.VIEW);
+                if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
+                var pos = hit.getBlockPos();
+                var block = player.level().getBlockState(pos);
+                boolean trunk = trunk(block) && wanted(block);
+                if (!trunk && !foliage(block)) continue;
+                if (!Protection.permits(player, pos)) continue;
+                witness(pos, trunk);
+                if (trunk) logs.add(pos.immutable());
+                else leaves.add(pos.immutable());
+                double distance = player.distanceToSqr(Vec3.atCenterOf(pos));
+                if (nearest == null || distance < player.distanceToSqr(Vec3.atCenterOf(nearest))) nearest = pos.immutable();
+                if (distance <= 18 * 18) {
+                    full = true;
+                    return false;
+                }
+            }
+        }
+        return glimpse >= 360;
+    }
+
+    BlockPos horizonTree() { return nearest; }
+
+    boolean directTrunk(BlockPos pos) { return pos != null && Boolean.TRUE.equals(leads.get(pos)); }
+
+    private static boolean trunk(net.minecraft.world.level.block.state.BlockState state) {
+        return state.is(BlockTags.OVERWORLD_NATURAL_LOGS)
+                && state.getOptionalValue(BlockStateProperties.AXIS).orElse(null) == net.minecraft.core.Direction.Axis.Y;
+    }
+
+    private void witness(BlockPos pos, boolean trunk) {
+        leads.putLast(pos.immutable(), trunk);
+        if (leads.size() > 768) leads.pollFirstEntry();
+    }
+
+    /** A distant trunk is a better bearing than stray leaves beside a finished harvest. */
+    BlockPos timber(EntityPlayerMPFake player, Claims claims, java.util.function.Predicate<BlockPos> tried) {
+        claims.vision.contribute(player, leads, wood);
+        var eye = player.getEyePosition();
+        // Revisit at most one candidate per sector. A clump of stale foliage
+        // should not spend the entire visibility budget on the same tree.
+        var choices = new BlockPos[12];
+        double[] scores = new double[choices.length];
+        java.util.Arrays.fill(scores, Double.POSITIVE_INFINITY);
+        for (var entry : leads.entrySet()) {
+            var pos = entry.getKey();
+            var delta = Vec3.atCenterOf(pos).subtract(eye);
+            double distance = delta.lengthSqr();
+            boolean log = entry.getValue();
+            if (distance > Sight.VIEW * Sight.VIEW || delta.horizontalDistanceSqr() < 25 || tried.test(pos)) continue;
+            int sector = Math.floorMod((int) Math.round(Math.atan2(delta.z, delta.x) * 6 / Math.PI), 12);
+            double score = distance + (log ? 0 : 4200);
+            if (score >= scores[sector] || claims.inYard(pos) || claims.building(pos)
+                    || !Protection.permits(player, pos)) continue;
+            choices[sector] = pos;
+            scores[sector] = score;
+        }
+        double best = Double.POSITIVE_INFINITY;
+        BlockPos target = null;
+        for (int i = 0; i < choices.length; i++) {
+            var pos = choices[i];
+            if (pos == null || scores[i] >= best || !Sight.sees(player, pos)) continue;
+            var state = player.level().getBlockState(pos);
+            if (leads.get(pos) ? !trunk(state) || !wanted(state) : !state.is(BlockTags.LEAVES)
+                    || state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true)) continue;
+            target = pos;
+            best = scores[i];
+        }
+        return target;
+    }
 
     boolean tick(EntityPlayerMPFake player) {
         var eye = player.getEyePosition();
-        var input = Survival.inputs(player);
         for (int i = 0; i < 2 && yaw < 360; i++, yaw += 3) {
-            input.look(yaw, 0);
-            player.setYHeadRot(yaw);
             for (int pitch : PITCHES) {
-                int range = pitch >= -10 && pitch <= 4 ? 56 : Sight.RANGE;
-                var hit = Sight.ray(player, eye.add(Vec3.directionFromRotation(pitch, yaw).scale(range)), range);
+                int range = Sight.VIEW;
+                var hit = Sight.ray(player, eye.add(Vec3.directionFromRotation(pitch, yaw).normalize().scale(range)), range);
                 if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
                 var pos = hit.getBlockPos().immutable();
                 var state = player.level().getBlockState(pos);
-                if (state.is(BlockTags.OVERWORLD_NATURAL_LOGS)
-                        && state.getOptionalValue(BlockStateProperties.AXIS).orElse(null) == net.minecraft.core.Direction.Axis.Y) {
-                    logs.add(pos);
-                } else if (state.is(BlockTags.LEAVES)
-                        && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true)) {
+                if (trunk(state) && wanted(state)) {
+                    witness(pos, true);
+                    if (player.distanceToSqr(Vec3.atCenterOf(pos)) <= Sight.RANGE * Sight.RANGE) logs.add(pos);
+                    else if (nearest == null || player.distanceToSqr(Vec3.atCenterOf(pos)) < player.distanceToSqr(Vec3.atCenterOf(nearest))) nearest = pos;
+                } else if (foliage(state)) {
                     leaves.add(pos);
+                    witness(pos, false);
                 } else if (state.is(Blocks.CRAFTING_TABLE)) {
-                    tables.add(pos);
+                    if (player.distanceToSqr(Vec3.atCenterOf(pos)) <= Sight.RANGE * Sight.RANGE) tables.add(pos);
                 }
             }
         }
@@ -52,20 +163,95 @@ final class Survey {
                 .min(Comparator.comparingDouble(pos -> player.distanceToSqr(Vec3.atCenterOf(pos)))).orElse(null);
     }
 
+    void recallFoliage(Survey earlier) {
+        if (earlier.leaves.size() + leaves.size() <= 1024) leaves.addAll(earlier.leaves);
+    }
+
     void lookAgain() {
-        yaw = 0;
+        yaw = glimpse = 0;
+        covered = full = false;
+        nearest = null;
+        leads.clear();
         logs.clear();
         // A nearby branch can hide the crown once we walk underneath. Retain witnessed foliage only.
         if (leaves.size() > 1024) leaves.clear();
     }
 
-    List<BlockPos> trees(EntityPlayerMPFake player) {
-        return logs.stream().filter(pos -> Protection.permits(player, pos) && Sight.sees(player, pos))
-                .filter(pos -> !logs.contains(pos.below()) || !Sight.sees(player, pos.below()))
-                .filter(pos -> leaves.stream().anyMatch(leaf -> leaf.getY() >= pos.getY()
-                        && leaf.getY() <= pos.getY() + 8 && Math.abs(leaf.getX() - pos.getX()) <= 2
-                        && Math.abs(leaf.getZ() - pos.getZ()) <= 2))
-                .sorted(Comparator.comparingDouble(pos -> player.position().distanceToSqr(Vec3.atCenterOf(pos))))
+    boolean tall(BlockPos root) {
+        // The crown need not be visible from underneath. Use only witnessed cells.
+        return logs.contains(root.above(6)) || logs.contains(root.above(7))
+                || leaves.stream().anyMatch(p -> p.getY() >= root.getY() + 6 && p.getY() <= root.getY() + 10
+                    && Math.abs(p.getX() - root.getX()) <= 1 && Math.abs(p.getZ() - root.getZ()) <= 1);
+    }
+
+    /** A witnessed gap immediately below a hanging log lets us finish it before felling another tree. */
+    private static double score(EntityPlayerMPFake player, BlockPos pos) {
+        double distance = player.position().distanceToSqr(Vec3.atCenterOf(pos));
+        if (pos.getY() < player.getBlockY() + 3 || pos.getY() > player.getBlockY() + 6 || distance > 12 * 12)
+            return distance;
+        var gap = pos.below();
+        var hit = Sight.ray(player, Vec3.atCenterOf(gap));
+        return hit != null && hit.getType() == HitResult.Type.MISS && player.level().getBlockState(gap).isAir()
+                ? distance - 12 * 12 : distance;
+    }
+
+    /** Even a small glimpse of a trunk is useful. Check the crown from this stance
+     * before committing a swing, including the underside of a suspended log. */
+    private boolean crown(EntityPlayerMPFake player, BlockPos pos) {
+        if (leaves.stream().anyMatch(leaf -> leaf.getY() >= pos.getY() && leaf.getY() <= pos.getY() + 9
+                && Math.abs(leaf.getX() - pos.getX()) <= 2 && Math.abs(leaf.getZ() - pos.getZ()) <= 2)) return true;
+        var top = pos.above(7);
+        for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            var hit = Sight.ray(player, Vec3.atCenterOf(top.relative(side)));
+            if (hit == null || hit.getType() != HitResult.Type.BLOCK || hit.getBlockPos().getY() < pos.getY()
+                    || Math.abs(hit.getBlockPos().getX()-pos.getX()) > 2 || Math.abs(hit.getBlockPos().getZ()-pos.getZ()) > 2)
+                continue;
+            var state = player.level().getBlockState(hit.getBlockPos());
+            if (state.is(BlockTags.LEAVES) && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true)) {
+                leaves.add(hit.getBlockPos().immutable());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A post on a deck or tied into a visible frame is not a wild tree, even next to natural leaves. */
+    boolean joinery(EntityPlayerMPFake player, BlockPos root) {
+        if (made(player, root.below())) return true;
+        for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            var adjacent = root.relative(dir);
+            if (made(player, adjacent) || made(player, adjacent.above(2))) return true;
+        }
+        return false;
+    }
+
+    private static boolean made(EntityPlayerMPFake player, BlockPos pos) {
+        if (!Sight.sees(player,pos)) return false;
+        var state = player.level().getBlockState(pos);
+        return state.is(BlockTags.PLANKS) || state.is(BlockTags.WOODEN_FENCES) || state.is(BlockTags.WOODEN_STAIRS)
+                || state.is(BlockTags.WOODEN_SLABS) || state.is(BlockTags.DOORS) || state.is(Blocks.CHEST)
+                || state.is(BlockTags.LEAVES) && state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(false);
+    }
+
+    List<BlockPos> trees(EntityPlayerMPFake player, Claims claims) {
+        claims.vision.contribute(player, leads, wood);
+        for (var entry : leads.entrySet()) {
+            if (entry.getValue()) logs.add(entry.getKey());
+            else leaves.add(entry.getKey());
+        }
+        return logs.stream().filter(pos -> player.distanceToSqr(Vec3.atCenterOf(pos)) <= Sight.RANGE * Sight.RANGE
+                        && !claims.building(pos) && Protection.permits(player, pos))
+                .sorted(Comparator.comparingDouble(pos -> player.distanceToSqr(Vec3.atCenterOf(pos))))
+                .limit(32)
+                .filter(pos -> Sight.sees(player, pos) || Sight.hits(Sight.ray(player,Vec3.atBottomCenterOf(pos).add(0,.012,0)),pos))
+                .filter(pos -> trunk(player.level().getBlockState(pos)) && wanted(player.level().getBlockState(pos)))
+                .filter(pos -> !logs.contains(pos.below()) || !Sight.sees(player, pos.below())
+                        || !trunk(player.level().getBlockState(pos.below())))
+                .limit(6)
+                .filter(pos -> crown(player,pos))
+                .map(pos -> java.util.Map.entry(pos, score(player, pos)))
+                .sorted(java.util.Map.Entry.comparingByValue())
+                .map(java.util.Map.Entry::getKey)
                 .toList();
     }
 

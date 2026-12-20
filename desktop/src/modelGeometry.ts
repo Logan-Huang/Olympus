@@ -1,3 +1,4 @@
+import { localTile } from './localTiles.ts';
 import type { Project } from './data';
 import { previewGeometry, woodTone } from './building.ts';
 
@@ -18,7 +19,7 @@ export function modelGeometry(project: Project, roof = true) {
   const entrance = pieces.find(p => p.role === 'door');
   const front = !entrance ? 0 : entrance.alongX ? entrance.near ? Math.PI : 0 : entrance.near ? Math.PI/2 : -Math.PI/2;
   pieces.forEach((p, index) => {
-    if (!roof && p.role === 'roof') return;
+    if (!roof && p.overhead) return;
     const X = p.x-originX, Y = p.y-base, Z = p.z-originZ;
     const add = (x:number,y:number,z:number,w:number,h:number,d:number,finish='plank') => {
       boxes.push({ low: [X+x,Y+y,Z+z], high: [X+x+w,Y+y+h,Z+z+d], item:p.item, finish, index });
@@ -35,6 +36,9 @@ export function modelGeometry(project: Project, roof = true) {
     } else if (p.role === 'ladder') {
       for (const side of [.12,.79]) panel(side,0,.08,.09,1,.09);
       for (const y of [.08,.41,.74]) panel(.07,y,.03,.86,.065,.07);
+    } else if (p.role === 'door' && localTile(p.item,'upperDoor') && localTile(p.item,'lowerDoor')) {
+      panel(0,0,0,1,1,.1875,'lowerDoor');
+      panel(0,1,0,1,1,.1875,'upperDoor');
     } else if (p.role === 'door') {
       for (const x of [.02,.86]) panel(x,0,.04,.12,2,.15);
       for (const y of [0,.93,1.84]) panel(.14,y,.04,.72,.14,.15);
@@ -43,6 +47,10 @@ export function modelGeometry(project: Project, roof = true) {
       panel(.14,1.43,.07,.72,.05,.08);
       panel(.76,.87,-.025,.09,.11,.11,'brass');
       for (const y of [.26,1.65]) panel(.02,y,.02,.22,.065,.04,'iron');
+    } else if (p.pane) {
+      if (p.pane.across) add(0,0,.4375,1,1,.125,'glass');
+      if (p.pane.along) add(.4375,0,0,.125,1,1,'glass');
+      if (!p.pane.across && !p.pane.along) add(.4375,0,.4375,.125,1,.125,'glass');
     } else if (p.rails) {
       add(.375,0,.375,.25,1,.25,'frame');
       for (const y of [.36,.75]) {
@@ -80,6 +88,12 @@ export function grain(item: string, finish: string, seed: number) {
     if (finish==='end') {
       const ring = Math.max(Math.abs(u-7.5),Math.abs(v-7.5));
       value = (ring>6?.46:Math.floor(ring)%2===0?.99:.84) + noise*.1;
+    } else if (item.includes('glass')) {
+      value = u === 0 || u === 15 || v === 0 || v === 15 ? 1.15 :
+        (u+v===10 || u+v===14) && u>3 && u<12 ? 1.25 : .87 + noise*.02;
+    } else if (/stone|brick|granite|diorite|andesite|deepslate|concrete|terracotta|quartz/.test(item)) {
+      const joint = /brick|tile/.test(item) && (v%8 === 0 || (u + (v<8 ? 8 : 0))%16 === 0);
+      value = joint ? .63 : .94 + noise*.13 + (random(u>>2,v>>2)-.5)*.07;
     } else if (finish==='log') {
       value = .53 + (random(0,y)-.5)*.21 + streak*.14 + noise*.07;
       if (u===0 || u===15) value *= .76;

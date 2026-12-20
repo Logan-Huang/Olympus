@@ -22,6 +22,7 @@ final class Smelt implements Skill {
     private final String recipe;
     private final int times;
     private final BlockPos furnace;
+    private final String wood;
     private FurnaceMenu menu;
     private SmeltPlan plan;
     private List<Stack> expected;
@@ -34,11 +35,16 @@ final class Smelt implements Skill {
     private String detail;
 
     Smelt(String recipe, int times, BlockPos furnace) {
+        this(recipe, times, furnace, null);
+    }
+
+    Smelt(String recipe, int times, BlockPos furnace, String wood) {
         if (!recipes().contains(recipe)) throw new IllegalArgumentException("Unsupported smelting recipe");
         if (times < 1 || times > 64) throw new IllegalArgumentException("Smelt count must be 1 to 64");
         this.recipe = recipe;
         this.times = times;
         this.furnace = furnace.immutable();
+        this.wood = wood;
         detail = "Preparing " + recipe;
     }
 
@@ -88,7 +94,12 @@ final class Smelt implements Skill {
         }
         expected = inventory(player);
         var stock = player.getInventory().getNonEquipmentItems().stream()
-                .map(stack -> new SmeltPlan.Stock(material(stack), stack.getCount())).toList();
+                .map(stack -> {
+                    var use = material(stack);
+                    if ((use == Material.LOG || use == Material.PLANK) && !StudioTimber.accepts(read(stack).id(), wood))
+                        use = Material.OTHER;
+                    return new SmeltPlan.Stock(use, stack.getCount());
+                }).toList();
         var batch = SmeltPlan.prepare(recipe, times, stock);
         if (batch.isEmpty()) return fail("Insufficient ingredients or fuel");
         if (!batch.get().fits(recipe, stock)) return fail("No room for smelting output");
@@ -109,8 +120,26 @@ final class Smelt implements Skill {
         if (stack.is(ItemTags.LOGS_THAT_BURN)) return Material.LOG;
         if (stack.is(ItemTags.PLANKS) && stack.has(DataComponents.COOKING_FUEL)) return Material.PLANK;
         return switch (id) {
+            case "beef" -> Material.BEEF;
+            case "cooked_beef" -> Material.COOKED_BEEF;
+            case "porkchop" -> Material.PORKCHOP;
+            case "cooked_porkchop" -> Material.COOKED_PORKCHOP;
+            case "mutton" -> Material.MUTTON;
+            case "cooked_mutton" -> Material.COOKED_MUTTON;
+            case "chicken" -> Material.CHICKEN;
+            case "cooked_chicken" -> Material.COOKED_CHICKEN;
+            case "rabbit" -> Material.RABBIT;
+            case "cooked_rabbit" -> Material.COOKED_RABBIT;
+            case "cod" -> Material.COD;
+            case "cooked_cod" -> Material.COOKED_COD;
+            case "salmon" -> Material.SALMON;
+            case "cooked_salmon" -> Material.COOKED_SALMON;
             case "raw_iron" -> Material.RAW_IRON;
             case "iron_ingot" -> Material.IRON_INGOT;
+            case "raw_gold" -> Material.RAW_GOLD;
+            case "gold_ingot" -> Material.GOLD_INGOT;
+            case "ancient_debris" -> Material.ANCIENT_DEBRIS;
+            case "netherite_scrap" -> Material.NETHERITE_SCRAP;
             case "raw_copper" -> Material.RAW_COPPER;
             case "copper_ingot" -> Material.COPPER_INGOT;
             case "sand", "red_sand" -> Material.SAND;

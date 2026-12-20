@@ -75,7 +75,7 @@ final class LodgeProbe {
                 var low = players.getPlayerByName("AI.Atlas").blockPosition().west().below();
                 for (int z = -1; z <= 1; z++) level.setBlockAndUpdate(low.south(z), Blocks.AIR.defaultBlockState());
             }
-            command.accept("house lodge 15 9 spruce " + (terrain ? -1 : 0));
+            command.accept("house lodge 15 9 " + (gather ? "local " : "spruce ") + (terrain ? -1 : 0));
             command.accept("project");
             command.accept("build Atlas Hermes Athena");
         }
@@ -164,6 +164,7 @@ final class LodgeProbe {
             check(worker.onGround() && worker.isAlive() && worker.getHealth() == worker.getMaxHealth(),
                     "Builder did not return safely");
         }
+        if (!terrain && !gather) dev.olympus.server.StudioShellProbe.checkTimber(level,origin,"lodge",15,"spruce",false,false,false);
         Files.writeString(Path.of("lodge-completed.json"), frame.toString());
         LoggerFactory.getLogger("olympus-test").info(
                 "LODGE supplied={} targetTps=100 ticks={} placements={} posts={} windows={} stairs={} slabs={} doors={} torches={} origin={}",

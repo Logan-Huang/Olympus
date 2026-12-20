@@ -1,0 +1,207 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.Phantom;
+import net.minecraft.world.entity.monster.illager.Pillager;
+import net.minecraft.world.entity.monster.skeleton.Bogged;
+import net.minecraft.world.entity.monster.skeleton.Parched;
+import net.minecraft.world.entity.monster.skeleton.Skeleton;
+import net.minecraft.world.entity.monster.skeleton.Stray;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.UUID;
+
+/** A short-lived observation of a visible bow or flying threat. No queries from an enemy's point of view. */
+final class RangedCover {
+    private static final int MEMORY = 50;
+    private static final int OVERHEAD = 28;
+    private static final int UNDER_ROOF = 240;
+    private static final int PER_TICK = 6;
+    private UUID target;
+    private int seen;
+    private boolean sky;
+    private Vec3 source;
+    private BlockPos anchor;
+    private int index;
+    private Vec3 goal;
+    private boolean sheltered;
+    private int arrivedAt;
+    private int fallbackUntil;
+    private int retry;
+    private int scanStarted;
+
+    static boolean phantom(Mob mob) {
+        return mob.getClass() == Phantom.class && mob.getType() == EntityTypes.PHANTOM;
+    }
+
+    static boolean threat(Mob mob) {
+        if (pillager(mob)) return mob.getMainHandItem().is(Items.CROSSBOW) || mob.getOffhandItem().is(Items.CROSSBOW);
+        return phantom(mob) || candidate(mob) && mob.getMainHandItem().is(Items.BOW);
+    }
+
+    static boolean pillager(Mob mob) {
+        return mob.getClass() == Pillager.class && mob.getType() == EntityTypes.PILLAGER;
+    }
+
+    /** A visible charge or an arrow just received, never an illager's AI target. */
+    static boolean attacking(EntityPlayerMPFake player, Mob mob, boolean freshHit) {
+        if (!pillager(mob) || !threat(mob)) return false;
+        if (((Pillager) mob).isChargingCrossbow()) return true;
+        if (!freshHit) return false;
+        var shot = player.getLastDamageSource(12);
+        return shot != null && shot.is(net.minecraft.world.damagesource.DamageTypes.ARROW)
+                && shot.getEntity() == mob && player.getLastHurtByMob() == mob;
+    }
+
+    private static boolean candidate(Mob mob) {
+        return phantom(mob) || pillager(mob) || mob.getClass() == Skeleton.class && mob.getType() == EntityTypes.SKELETON
+                || mob.getClass() == Stray.class && mob.getType() == EntityTypes.STRAY
+                || mob.getClass() == Parched.class && mob.getType() == EntityTypes.PARCHED
+                || mob.getClass() == Bogged.class && mob.getType() == EntityTypes.BOGGED;
+    }
+
+    void observe(EntityPlayerMPFake player, int now) {
+        if (target != null && !active(now)) clear();
+        var mobs = new ArrayList<Mob>();
+        // Observe circling phantoms before they dive. Keep the same lateral
+        // search and candidate limit, and do not extend the bow alert range.
+        player.level().getEntities(EntityTypeTest.forClass(Mob.class),
+                player.getBoundingBox().inflate(16).expandTowards(0, OVERHEAD - 16, 0),
+                mob -> candidate(mob) && (phantom(mob) || player.distanceToSqr(mob) <= 16 * 16), mobs, 6);
+        Mob nearest = null;
+        double best = OVERHEAD * OVERHEAD;
+        for (var mob : mobs) {
+            double distance = player.distanceToSqr(mob);
+            if (distance > best || !mob.isAlive() || mob.isInvisibleTo(player) || player.isAlliedTo(mob)
+                    || !NavigationTerrain.loaded(player.level(), player.blockPosition(), mob.blockPosition())
+                    || !player.hasLineOfSight(mob) || !threat(mob)) continue;
+            best = distance;
+            nearest = mob;
+        }
+        // A shove or a removed roof invalidates a previously safe cell.
+        if (sheltered && (goal.distanceToSqr(player.position()) > 0.8
+                || sky && !player.blockPosition().equals(stance(player, new NavigationTerrain(player), player.blockPosition())))) {
+            blocked();
+            anchor = null;
+        }
+        if (nearest == null) return;
+        if (!nearest.getUUID().equals(target)) {
+            // A second passing phantom should not make a worker abandon a
+            // validated roof or restart the local search on every fly-by.
+            if (!sky || !phantom(nearest)) clear();
+            target = nearest.getUUID();
+            sky = phantom(nearest);
+        }
+        source = nearest.getEyePosition();
+        seen = now;
+        // A bow user may have rounded the wall. Do not keep using an exposed stance.
+        if (sheltered && !sky && now - arrivedAt >= 6) blocked();
+    }
+
+    boolean active(int now) {
+        // Do not step straight back outside when the roof hides the attacker.
+        return target != null && now - seen <= (sky && sheltered ? UNDER_ROOF : MEMORY);
+    }
+    boolean seekingRoof() { return sky && fallbackUntil == 0; }
+    boolean sheltered() { return sheltered; }
+
+    String description() {
+        if (sheltered) return sky ? "under cover from a phantom" : "behind cover from an archer";
+        if (fallbackUntil > 0) return "evading a ranged threat";
+        return sky ? "seeking overhead cover" : "breaking an archer's line of sight";
+    }
+
+    Vec3 source() { return source; }
+
+    /** The observed archer or phantom was killed. Drop the sighting instead of hiding from it. */
+    void forget(UUID killed) {
+        if (killed.equals(target)) clear();
+    }
+
+    private void clear() {
+        target = null;
+        sky = false;
+        anchor = null;
+        goal = null;
+        sheltered = false;
+        fallbackUntil = 0;
+        index = 0;
+        retry = 0;
+    }
+
+    void blocked() {
+        goal = null;
+        sheltered = false;
+    }
+
+    void arrived(int now) {
+        if (fallbackUntil > 0) {
+            if (sky) {
+                // Dodging a dive is not evidence of shelter. Rescan from here.
+                fallbackUntil = 0;
+                goal = null;
+                anchor = null;
+            } else clear();
+            return;
+        }
+        arrivedAt = now;
+        sheltered = true;
+    }
+
+    Vec3 destination(EntityPlayerMPFake player, int now) {
+        if (fallbackUntil > 0 && now >= fallbackUntil) {
+            fallbackUntil = 0;
+            goal = null;
+            anchor = null;
+        }
+        if (goal != null || fallbackUntil > 0) return goal;
+        if (anchor == null) {
+            anchor = player.blockPosition().immutable();
+            index = 0;
+            scanStarted = now;
+        }
+        var terrain = new NavigationTerrain(player);
+        for (int attempt = 0; attempt < PER_TICK && index < CoverGeometry.OFFSETS.size(); attempt++) {
+            var offset = CoverGeometry.OFFSETS.get(index++);
+            var pos = stance(player, terrain, anchor.offset(offset.x(), 0, offset.z()));
+            if (pos != null) return goal = Vec3.atBottomCenterOf(pos);
+        }
+        if (index < CoverGeometry.OFFSETS.size()) return null;
+        // Give an equipped shield time to block a shot before stepping across the firing line.
+        if (!sky && player.isBlocking() && now - scanStarted < 35) return null;
+        var step = CoverGeometry.evade(player.getX(), player.getZ(), source.x, source.z, retry++ % 2 == 0);
+        fallbackUntil = now + 24;
+        return goal = new Vec3(step.x(), player.getY(), step.z());
+    }
+
+    private BlockPos stance(EntityPlayerMPFake p, NavigationTerrain terrain, BlockPos pos) {
+        if (!Protection.permits(p, pos)) return null;
+        if (sky) {
+            var floor = terrain.at(new NavigationRoute.Cell(pos.getX(), pos.getZ()));
+            if (!floor.usable() || floor.y() != Math.rint(floor.y()) || Math.abs(floor.y() - p.getY()) > 1) return null;
+            var feet = pos.atY((int) floor.y());
+            if (!Protection.permits(p, feet) || !Protection.permits(p, feet.below())) return null;
+            for (int y = 2; y <= 4; y++) if (solid(p, feet.above(y))) return feet;
+            return null;
+        }
+        var front = CoverGeometry.wall(source.x - pos.getX() - 0.5, source.z - pos.getZ() - 0.5);
+        if (front == null) return null;
+        var wall = pos.offset(front.x(), 0, front.z());
+        if (!solid(p, wall.above()) || !solid(p, wall)) return null;
+        var ground = terrain.at(new NavigationRoute.Cell(pos.getX(), pos.getZ()));
+        return ground.usable() && Math.abs(ground.y() - pos.getY()) < 0.05 ? pos : null;
+    }
+
+    private static boolean solid(EntityPlayerMPFake p, BlockPos pos) {
+        if (!Protection.permits(p, pos) || !Sight.sees(p, pos)) return false;
+        var state = p.level().getBlockState(pos);
+        return state.getFluidState().isEmpty() && state.isCollisionShapeFullBlock(p.level(), pos);
+    }
+}

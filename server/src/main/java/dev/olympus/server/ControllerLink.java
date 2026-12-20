@@ -144,6 +144,13 @@ final class ControllerLink implements AutoCloseable {
         }
     }
 
+    /** Low priority and fire and forget. Leaves room for interactive requests and never blocks the game thread. */
+    boolean unanswered(ChatTriage.Message message) {
+        var session = current;
+        return session != null && session.outbound.remainingCapacity() > 32
+                && session.send(Map.of("type", "unanswered", "message", message));
+    }
+
     private void connect(int port, String token) {
         int delay = 250;
         while (!closing && !Thread.currentThread().isInterrupted()) {

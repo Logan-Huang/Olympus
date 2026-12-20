@@ -33,7 +33,7 @@ final class WildernessProbe {
             }
             check(players.getPlayers().stream().allMatch(p -> p.getInventory().isEmpty()), "Must start empty");
             if (house) {
-                command.accept(lodge ? "house lodge 15 9 spruce -1" : "house medieval 5 5 oak -1");
+                command.accept(lodge ? "house lodge 15 9 local -1" : "house medieval 5 5 local -1");
                 command.accept("build Atlas Hermes Athena");
             } else command.accept("ask Atlas Build us a starter base before nightfall.");
         }
@@ -46,6 +46,7 @@ final class WildernessProbe {
         String status = project.get("status").getAsString();
         check(!status.startsWith("halted"), status);
         if (!status.startsWith("built ")) return false;
+        SurfaceProbe.verify(frame);
         if (!lodge) check(status.endsWith("before nightfall"), "Missed daylight deadline");
         var origin = new BlockPos(project.get("x").getAsInt(), project.get("y").getAsInt(), project.get("z").getAsInt());
         var level = server.overworld();

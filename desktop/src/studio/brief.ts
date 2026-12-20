@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { LocalModel } from '../data.ts';
 import { themes, type StudioBrief, type StudioPlan } from './types.ts';
+import type { Concept } from './concept.ts';
 
 export const gardens = ['rose','meadow','lavender'] as const;
 export const facades = ['clock','rose','timber'] as const;
@@ -14,7 +15,9 @@ export const StudioAnswer = z.strictObject({
 });
 export const description = z.string().trim().min(1).max(512).refine(value => !/[\p{Cc}\p{Cf}]/u.test(value));
 export type Choices = z.infer<typeof Palette>;
-export type Edition = { brief:StudioBrief; source:string; detail?:string };
+/** `concept` composes a preview-only plot design. `frame` shows the survival frame the crew can build instead. */
+export type Edition = { brief:StudioBrief; mountain?:boolean; source:string; detail?:string; wood?:string;
+  concept?:Concept; frame?:boolean };
 export type Book = { editions:Edition[]; index:number; slot:string; text:string };
 export const initialBook: Book = {
   editions:[{ brief:{theme:'tide',tower:'right',garden:'rose',seed:827,facade:'clock',skyline:'grand'}, source:'Studio preset' }],

@@ -14,8 +14,18 @@ import java.util.Locale;
 /** Durable placement receipts. Recovery is observational and never replays player inputs. */
 final class ProjectJournal implements AutoCloseable {
     record Entry(int version, String name, String state, int x, int y, int z, int width, int depth,
-                 List<String> workers, List<Blueprint.Block> cells, List<Integer> verified) {
+                 List<String> workers, List<Blueprint.Block> cells, List<Integer> verified, Protocol.StudioDecor decor,
+                 boolean lockedWood) {
+        Entry(int version, String name, String state, int x, int y, int z, int width, int depth,
+              List<String> workers, List<Blueprint.Block> cells, List<Integer> verified, Protocol.StudioDecor decor) {
+            this(version,name,state,x,y,z,width,depth,workers,cells,verified,decor,false);
+        }
+        Entry(int version, String name, String state, int x, int y, int z, int width, int depth,
+              List<String> workers, List<Blueprint.Block> cells, List<Integer> verified) {
+            this(version,name,state,x,y,z,width,depth,workers,cells,verified,null);
+        }
         Entry {
+            if (decor != null && !decor.valid()) throw new IllegalArgumentException("Invalid decoration");
             if (version != 1 || name == null || !name.matches("[a-zA-Z0-9_ .-]{1,64}")
                     || state == null || !List.of("building", "halted", "built").contains(state)
                     || Math.abs((long) x) > 30_000_000 || Math.abs((long) z) > 30_000_000 || Math.abs((long) y) > 2048) {
@@ -37,20 +47,25 @@ final class ProjectJournal implements AutoCloseable {
         }
 
         LiveSnapshot.Project view() {
-            var plan = Blueprint.receipt(width, depth, cells);
-            String status = switch (state) {
+            return view(switch (state) {
                 case "built" -> "built in a previous session";
                 case "halted" -> "halted in a previous session";
                 default -> "interrupted before shutdown";
-            };
+            });
+        }
+
+        LiveSnapshot.Project view(String status) {
+            var plan = Blueprint.receipt(width, depth, cells);
             return new LiveSnapshot.Project(name, status, workers, verified.size(), cells.size(), x, y, z,
                     plan.materials(), cells.stream().map(b ->
-                    new LiveSnapshot.Block(b.x(), b.y(), b.z(), b.item(), b.role().name().toLowerCase(Locale.ROOT))).toList(), verified, false);
+                    new LiveSnapshot.Block(b.x(), b.y(), b.z(), b.item(), b.role().name().toLowerCase(Locale.ROOT))).toList(), verified, false).styled(decor);
         }
 
         boolean covers(int worldX, int worldY, int worldZ) {
             return worldX >= x && worldX < x + width && worldZ >= z && worldZ < z + depth
-                    && worldY >= y - 1 && worldY <= y + (ForestLodge.dimensions(width, depth) ? 7 : 5);
+                    // Validated placement order sorts all high roof tiers by increasing elevation.
+                    && worldY >= y - 1 && worldY <= y + Math.max(cells.getLast().y(),
+                    ForestLodge.dimensions(width, depth) ? 7 : BayHouse.dimensions(width, depth) ? 6 : 5);
         }
 
         Blueprint.Block receipt(int worldX, int worldY, int worldZ) {
@@ -64,8 +79,10 @@ final class ProjectJournal implements AutoCloseable {
 
     private final LiveSnapshotWriter<Entry> writer;
     private final Settlement settlement;
+    private final CustomArchive halls;
+    CustomArchive halls() { return halls; }
     Settlement settlement() { return settlement; }
-    private final LiveSnapshot.Project restored;
+    private LiveSnapshot.Project restored;
     private Entry last;
 
     ProjectJournal(Path file) {
@@ -81,7 +98,13 @@ final class ProjectJournal implements AutoCloseable {
             }
         }
         restored = last == null ? null : last.view();
-        settlement = new Settlement(file.resolveSibling("olympus-settlement.json"), last);
+        halls = new CustomArchive(file.resolveSibling("olympus-halls.json"));
+        try {
+            settlement = new Settlement(file.resolveSibling("olympus-settlement.json"), last);
+        } catch (RuntimeException invalid) {
+            halls.close();
+            throw invalid;
+        }
         writer = new LiveSnapshotWriter<>(file);
     }
 
@@ -91,7 +114,20 @@ final class ProjectJournal implements AutoCloseable {
         settlement.record(entry);
     }
 
+    void recover(Entry entry, String status) {
+        record(entry);
+        restored = entry.view(status);
+    }
+
+    void showRecovery(String status) {
+        restored = last.view(status);
+    }
+
     boolean reserved(int x, int y, int z) {
+        return reservedExceptCustom(x, y, z) || halls.reserved(x, y, z);
+    }
+
+    boolean reservedExceptCustom(int x, int y, int z) {
         if (last != null && last.covers(x, y, z)) return true;
         for (var e : settlement.completed()) if (e.covers(x, y, z)) return true;
         return false;
@@ -107,6 +143,7 @@ final class ProjectJournal implements AutoCloseable {
     LiveSnapshot.Project restored() { return restored; }
 
     @Override public void close() {
+        halls.close();
         settlement.close();
         if (last == null) writer.discard();
         else writer.finish(last);

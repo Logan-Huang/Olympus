@@ -10,8 +10,17 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
     private static final List<Recipe> OPTIONS = List.of(
             new Recipe("charcoal", Material.LOG, Material.CHARCOAL),
             new Recipe("iron_ingot", Material.RAW_IRON, Material.IRON_INGOT),
+            new Recipe("gold_ingot", Material.RAW_GOLD, Material.GOLD_INGOT),
+            new Recipe("netherite_scrap", Material.ANCIENT_DEBRIS, Material.NETHERITE_SCRAP),
             new Recipe("copper_ingot", Material.RAW_COPPER, Material.COPPER_INGOT),
             new Recipe("stone", Material.COBBLESTONE, Material.STONE),
+            new Recipe("cooked_cod", Material.COD, Material.COOKED_COD),
+            new Recipe("cooked_salmon", Material.SALMON, Material.COOKED_SALMON),
+            new Recipe("cooked_beef", Material.BEEF, Material.COOKED_BEEF),
+            new Recipe("cooked_mutton", Material.MUTTON, Material.COOKED_MUTTON),
+            new Recipe("cooked_porkchop", Material.PORKCHOP, Material.COOKED_PORKCHOP),
+            new Recipe("cooked_chicken", Material.CHICKEN, Material.COOKED_CHICKEN),
+            new Recipe("cooked_rabbit", Material.RABBIT, Material.COOKED_RABBIT),
             new Recipe("glass", Material.SAND, Material.GLASS));
     static final List<String> RECIPES = OPTIONS.stream().map(Recipe::name).toList();
     static final int COOK_TICKS = 200;
@@ -20,7 +29,9 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
 
     enum Material {
         LOG, RAW_IRON, IRON_INGOT, RAW_COPPER, COPPER_INGOT, COBBLESTONE, STONE, SAND, GLASS,
-        COAL, CHARCOAL, PLANK, OTHER
+        COD, COOKED_COD, SALMON, COOKED_SALMON, BEEF, COOKED_BEEF, MUTTON, COOKED_MUTTON, PORKCHOP, COOKED_PORKCHOP,
+        CHICKEN, COOKED_CHICKEN, RABBIT, COOKED_RABBIT,
+        RAW_GOLD, GOLD_INGOT, ANCIENT_DEBRIS, NETHERITE_SCRAP, COAL, CHARCOAL, PLANK, OTHER
     }
     record Stock(Material material, int count) {}
 
@@ -44,6 +55,13 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
             }
         }
         if (inputs.size() < times) return Optional.empty();
+
+        // A stranded miner can replace handles and workbenches only with timber. Spend one of
+        // multiple coals on an ore batch before burning the last few planks in the pack.
+        if ((ingredient == Material.RAW_COPPER || ingredient == Material.RAW_IRON) && times >= 3 && times <= 8
+                && coals.size() >= 2 && stock.stream().filter(s -> s.material() == Material.PLANK)
+                .mapToInt(Stock::count).sum() - Math.ceilDiv(2 * times, 3) < 8)
+            return Optional.of(new SmeltPlan(List.copyOf(inputs), List.of(coals.getFirst())));
 
         // Minimize the unused burn time. Break ties in favor of fewer fuel items.
         int required = COOK_TICKS * times;

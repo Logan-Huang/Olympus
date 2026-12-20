@@ -18,6 +18,28 @@ final class WaypointsTest {
     private static final Surface FLAT = new Surface(64, true);
     private static final Cell HOME = new Cell(0, 0);
 
+    @Test void retraceOnlySafePreviouslyOccupiedTreadsAndDoNotReverseIntoTheTrap() {
+        var east = new Cell(1,0);
+        var west = new Cell(-1,0);
+        var trail = new ArrayDeque<>(List.of(west,HOME,east,HOME));
+        assertEquals(new Step(west,64),Waypoints.backtrack(trail,HOME,c->FLAT,Set.of(),Set.of(east),64));
+        assertNull(Waypoints.backtrack(trail,HOME,c->FLAT,Set.of(west),Set.of(east),64));
+        for (var unsafe : List.of(Surface.UNKNOWN, Surface.DANGER, new Surface(61,true,true),new Surface(66,true)))
+            assertNull(Waypoints.backtrack(trail,HOME,c->c.equals(HOME)?FLAT:unsafe,Set.of(),Set.of(),60));
+        assertNull(Waypoints.backtrack(trail,HOME,c->FLAT,Set.of(),Set.of(),65));
+    }
+
+    @Test void excludesARepeatedFirstEdgeWithoutPunishingASingleBacktrack() {
+        var east = new Cell(1, 0);
+        var north = new Cell(0, -1);
+        var visited = new ArrayDeque<>(List.of(north, HOME, east, HOME, east));
+        assertNull(Waypoints.repeatedEdge(visited));
+        visited.add(HOME);
+        assertEquals(east, Waypoints.repeatedEdge(visited));
+        visited.add(north);
+        assertNull(Waypoints.repeatedEdge(visited));
+    }
+
     @Test void distantHomeBeyondABarrierRequiresLateralProgressAndNewObservations() {
         for (Surface edge : List.of(Surface.UNKNOWN, Surface.DANGER, new Surface(60, true))) {
             Cell here = new Cell(56, 0);
@@ -32,7 +54,12 @@ final class WaypointsTest {
                 assertFalse(path.isEmpty());
                 assertTrue(path.size() <= Waypoints.SPAN);
                 for (Step step : path) {
-                    assertEquals(1, distance(here, step.cell()));
+                    var dest = step.cell();
+                    assertEquals(1, Math.max(Math.abs(dest.x() - here.x()), Math.abs(dest.z() - here.z())));
+                    if (dest.diagonal(here)) {
+                        assertEquals(FLAT, terrain.apply(new Cell(here.x(), dest.z())));
+                        assertEquals(FLAT, terrain.apply(new Cell(dest.x(), here.z())));
+                    }
                     assertEquals(FLAT, terrain.apply(step.cell()));
                     here = step.cell();
                     if (Math.abs(here.z()) > 12) detoured = true;
@@ -87,6 +114,77 @@ final class WaypointsTest {
         }
     }
 
+    @Test void aFinishedSearchKeepsItsAnswerAndSpendsNothingMore() {
+        var plan = new Waypoints(HOME, FLAT, 3, 64, 0, 1, List.of());
+        var path = finish(plan, HOME, cell -> FLAT);
+        assertTrue(plan.done());
+        assertFalse(path.isEmpty());
+        assertTrue(plan.advance(cell -> fail("A finished search observed another cell"), Waypoints.PER_TICK));
+        assertEquals(List.copyOf(path), List.copyOf(plan.path()));
+    }
+
+    @Test void theBalancedProfileBudgetIsNoLongerCappedBelowItsSetting() {
+        assertTrue(Waypoints.PER_TICK >= Performance.MAXIMUM.expansions());
+        var plan = new Waypoints(HOME, FLAT, 64, 64, 0, 1, List.of());
+        int[] probes = {0};
+        assertFalse(plan.advance(cell -> {
+            probes[0]++;
+            return FLAT;
+        }, Performance.BALANCED.expansions()));
+        assertTrue(probes[0] > Performance.ECO.expansions() * 4, "Balanced searches expand more than one node a tick");
+        assertTrue(probes[0] <= Performance.BALANCED.expansions() * 4);
+    }
+
+    @Test void aPocketCoversTheUnvisitedFloorBetweenTheCellsWalkedInIt() {
+        assertFalse(Waypoints.Pocket.of(List.of()).contains(HOME));
+        var pocket = Waypoints.Pocket.of(List.of(new Cell(2, -3), new Cell(3, 3), new Cell(-1, 0)));
+        assertTrue(pocket.contains(new Cell(0, 0)), "Never stood on, but inside the walked patch");
+        assertTrue(pocket.contains(new Cell(3, -3)));
+        assertFalse(pocket.contains(new Cell(4, 0)));
+        assertFalse(pocket.contains(new Cell(0, 4)));
+        assertEquals(4.0 / 3 + 0.5, pocket.x(), 1e-9);
+        assertEquals(0.5, pocket.z(), 1e-9);
+    }
+
+    @Test void aWideSearchFromAWalkedPocketLeavesThroughItsMouth() {
+        // A U of unseen wall cells open to the west. The goal lies beyond the closed east side.
+        Function<Cell, Surface> sensor = cell -> {
+            boolean east = cell.x() == 4 && Math.abs(cell.z()) <= 4;
+            boolean side = Math.abs(cell.z()) == 4 && cell.x() >= -4 && cell.x() <= 4;
+            return east || side ? Surface.UNKNOWN : FLAT;
+        };
+        var inside = new Cell(3, 0);
+        var walked = new java.util.ArrayList<Cell>();
+        for (int z = -3; z <= 3; z++) {
+            walked.add(new Cell(3, z));
+            walked.add(new Cell(2, z));
+        }
+        var narrow = new Waypoints(inside, FLAT, 16, 64, 0, 1, List.of(), false, List.of(), null);
+        var end = run(narrow, sensor).getLast().cell();
+        assertTrue(end.x() > -4 && end.x() < 4 && Math.abs(end.z()) < 4, "An ordinary look stays inside: " + end);
+
+        var pocket = Waypoints.Pocket.of(walked);
+        var wide = new Waypoints(inside, FLAT, 16, 64, 0, 1, walked, false, List.of(pocket), pocket);
+        var path = run(wide, sensor);
+        var exit = path.getLast().cell();
+        assertTrue(exit.x() < -4 || Math.abs(exit.z()) > 4, "The wide look ends outside the pocket: " + exit);
+        for (var step : path) assertNotEquals(Surface.UNKNOWN, sensor.apply(step.cell()));
+    }
+
+    @Test void keepsLateralAndVerticalDetoursWhenCheckingForAnOpenRun() {
+        var start = new Step(HOME, 64);
+        var path = new ArrayDeque<Step>();
+        assertTrue(Waypoints.forward(path, start, 1, 0));
+        path.addFirst(new Step(new Cell(1, 0), 64));
+        assertTrue(Waypoints.forward(path, start, 20, 18));
+        assertFalse(Waypoints.forward(path, start, 1, 15));
+        assertFalse(Waypoints.forward(path, start, -10, 0));
+        for (int y : List.of(63, 65)) {
+            path.addFirst(new Step(new Cell(1, 0), y));
+            assertFalse(Waypoints.forward(path, start, 20, 0));
+        }
+    }
+
     @Test void doesNotSkipCornersOrChangesOfElevation() {
         var corner = new Step(new Cell(2, 0), 64);
         var ledge = new Step(new Cell(2, 1), 64);
@@ -97,6 +195,57 @@ final class WaypointsTest {
         assertEquals(ledge, Waypoints.next(path, corner));
         assertEquals(upper, Waypoints.next(path, ledge));
         assertEquals(1, path.size());
+    }
+
+    @Test void combinesStraightLevelDiagonalsOnlyUpToTheFirstTurn() {
+        var path = finish(new Waypoints(HOME, FLAT, 3.5, 64, 3.5, 0.1, List.of()), HOME, c -> FLAT);
+        assertEquals(3, path.size());
+        path.addLast(new Step(new Cell(4, 3), 64));
+        assertEquals(new Cell(3, 3), Waypoints.next(path, new Step(HOME, 64)).cell());
+        assertEquals(1, path.size());
+    }
+
+    @Test void prefersAVisibleDescentOverCirclingAboveAReportedTree() {
+        var plan = new Waypoints(HOME, FLAT, 2.5, 60, 0.5, 1.0, List.of(), true);
+        var landing = new Cell(-2, 0);
+        var path = finish(plan, HOME, c -> {
+            if (c.equals(landing)) return new Surface(62, true, true);
+            if (c.z() == 0 && c.x() >= -1 && c.x() <= 4) return FLAT;
+            return Surface.UNKNOWN;
+        });
+        assertEquals(landing, path.getLast().cell());
+    }
+
+    @Test void looksForAnotherCrownEdgeInsteadOfDroppingIntoTheSamePocket() {
+        var pocket = new Cell(1, 0);
+        var flank = new Cell(0, 1);
+        var plan = new Waypoints(HOME, FLAT, 17.5, 57, 0.5, 2.5, List.of(pocket), true);
+        var path = finish(plan, HOME, c -> {
+            if (c.equals(pocket)) return new Surface(61, true, true);
+            if (c.equals(flank)) return FLAT;
+            return Surface.UNKNOWN;
+        });
+        assertEquals(flank, path.getLast().cell());
+    }
+
+    @Test void canopyDescentCanLandOnObservedGroundOneBlockBelowAWoodReport() {
+        var edge = new Cell(1, 0);
+        for (boolean clear : List.of(true, false)) {
+            var plan = new Waypoints(HOME, FLAT, 17.5, 62, 0.5, 2.5, List.of(), true);
+            var path = finish(plan, HOME, c -> c.equals(edge) ? new Surface(61, true, clear) : Surface.UNKNOWN);
+            assertEquals(clear, !path.isEmpty());
+        }
+        for (int height : List.of(60, 61)) {
+            var plan = new Waypoints(HOME, FLAT, 17.5, 63, 0.5, 2.5, List.of(), true);
+            var path = finish(plan, HOME, c -> c.equals(edge) ? new Surface(height, true, true) : Surface.UNKNOWN);
+            assertTrue(path.isEmpty());
+        }
+    }
+
+    private static Deque<Step> run(Waypoints plan, Function<Cell, Surface> sensor) {
+        for (int tick = 0; tick < Math.ceilDiv(Waypoints.WIDE_LIMIT, Performance.BALANCED.expansions()) + 2; tick++)
+            if (plan.advance(sensor, Performance.BALANCED.expansions())) return plan.path();
+        return fail("Search exceeded its tick budget");
     }
 
     private static int distance(Cell from, Cell to) {

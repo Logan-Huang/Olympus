@@ -5,6 +5,14 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ThreatMemoryTest {
+    @Test void onlyMeaningfulApproachIntoMeleeRangeCountsAsClosing() {
+        assertTrue(ThreatMemory.closing(4, -3, 3.8, -3, 1, -3));
+        assertFalse(ThreatMemory.closing(5, -3, 4, -3, 1, -3));
+        assertFalse(ThreatMemory.closing(2, 0, 2.3, 0, 0, 0));
+        assertFalse(ThreatMemory.closing(2, 0, 1.98, 0, 0, 0));
+        assertFalse(ThreatMemory.closing(2, 0, 0, 2, 0, 0));
+    }
+
     @Test void alertExpiresEvenIfTheThreatWasOnceClose() {
         var memory = new ThreatMemory();
         assertNull(memory.escape(0, 0, 0, 20));

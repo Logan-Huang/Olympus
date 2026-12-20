@@ -1,7 +1,7 @@
-import { useMemo, useState, type Dispatch, type SetStateAction } from 'react';
-import { ArrowRight, Bot, Check, ChevronRight, Dices, Download, Layers, LoaderCircle, OctagonX, Play,
-  Redo2, Search, SlidersHorizontal, Sparkles, Undo2, X } from 'lucide-react';
-import { AgentSlots, humanize, modelFor, worldScope } from '../data';
+import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { ArrowRight, Bot, Check, ChevronRight, Dices, Download, Hammer, Layers, LoaderCircle, OctagonX, Play,
+  Redo2, Search, SlidersHorizontal, Sparkles, Undo2 } from 'lucide-react';
+import { activeProject, AgentSlots, humanize, modelFor, worldScope } from '../data';
 import type { Monitor, Page } from '../monitor';
 import { studioBrief } from '../runtime';
 import { Mark, Modal } from '../ui';
@@ -9,17 +9,34 @@ import { themes, type StudioBrief, type StudioPlan } from './types';
 import { description, facades, gardens, interpret, materialsOf, maxSeed, readPreferences, reroll, revise, Seed, skylines,
   StudioAnswer, type Book, type Edition } from './brief';
 import { generate } from './generate';
+import { chalet, chaletSize, hillside, sampleSlope } from './mountain';
 import { TerrainFit } from './TerrainFit';
 import { raised, type Grade } from './grade';
 import { StudioScene } from './StudioScene';
-import { exportSchematic } from './schematic';
+import { SurvivalPanel } from './SurvivalPanel';
+import { areaKey, readAreas } from '../areas';
+import { plotDesign } from './plotBrief';
+import { customHouse } from './custom';
+import { areaCenter, areaSize, dimensions, HouseSize, selectPlot, suggestedSize, sizeText, type StudioPlot, type StudioSize } from '../houseSize';
+import { blueprintName, exportSchematic, schematicBytes } from './schematic';
+import { archetypeNames, archetypes, describe, designConcept, massingNames, massings, profiles, roofForms, roofNames,
+  type Concept } from './concept';
+import { conceptHouse, designName } from './designer';
+import { designRequest, studioReceipt } from './architect';
+import { timber } from './survival';
 import './studio.css';
 
 type Theme = StudioBrief['theme'];
-type Props = { monitor:Monitor; book:Book; edit:Dispatch<SetStateAction<Book>>; go:(page:Page)=>void; halt? :()=>void };
+type Waiting = { nonce:string; world:string; base:Edition; size:{width:number;depth:number}; local:Concept; alias:string; seed:number };
+const paint=()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+type Props = { monitor:Monitor; book:Book; edit:Dispatch<SetStateAction<Book>>; go:(page:Page)=>void; halt? :()=>void;
+  areas:()=>void; plot:StudioPlot; editPlot:(plot:StudioPlot)=>void;
+  /** Hands a design saved to the server's blueprint library to Projects for its survival preview. */
+  build?:(file:string)=>void };
 const examples = [
   'An enchanted hall with plum roofs, a rose window, twin turrets and lavender paths.',
   'A warm terracotta country keep with a timber gable, a meadow and a tower on the left.',
+  'A mountain chalet with warm terracotta and a meadow.',
   'A coastal manor with teal roofs, a clock, rose terraces and a tall spire on the right.',
 ];
 const tones = {
@@ -82,48 +99,168 @@ function SeedControl({seed,change}:{seed:number; change:(seed:number)=>void}) {
   </div>;
 }
 
-export default function Studio({monitor:m,book,edit,go,halt}:Props) {
+export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,build}:Props) {
   const edition=book.editions[book.index]!;
   const current=edition.brief;
-  const plain=useMemo(()=>generate(current),[current]);
+  const {span,anchor}=plot;
+  const catalog=m.data&&!m.file?areaKey(m.data):null;
+  const saved=useMemo(()=>{
+    try { return readAreas(catalog?localStorage.getItem(catalog):null); }
+    catch { return []; }
+  },[catalog]);
+  const plots=saved.flatMap(area=>{
+    const size=area.plot??HouseSize.safeParse(areaSize(area)).data;
+    if(!size) return [];
+    return [{...area.plot?area.focus:areaCenter(area),area:{a:area.a,b:area.b},name:area.name,size}];
+  });
+  const scale=(span:StudioSize|undefined)=>editPlot({...plot,span});
+  const mountain=!span&&!!edition.mountain;
+  const [exampleSlope]=useState(sampleSlope);
+  const [ground,showGround]=useState(true);
+  // Plot concepts go to the general schematic builder through Projects. The survival frame is the tested shelter path.
+  const concept=span&&!edition.frame?edition.concept:undefined;
+  const plain=useMemo(()=>{
+    if (mountain) return chalet(current,exampleSlope);
+    if (span&&concept) {
+      const {width,depth}=dimensions(span);
+      try { return conceptHouse(concept,current,width,depth,edition.wood??timber(current)); }
+      catch { /* Show the survival frame instead of an empty stage. */ }
+    }
+    return typeof span==='object'?customHouse(current,span.width,span.depth,edition.wood):generate(current,span,edition.wood);
+  },[current,mountain,exampleSlope,span,edition.wood,concept]);
   const [surveying,survey]=useState(false);
   const [site,setSite]=useState<{scope:string; grade:Grade}>();
-  const scope=worldScope(m.data);
-  const grade=site?.scope===scope ? site.grade : undefined;
-  const plan=useMemo(()=>grade?raised(plain,grade):plain,[plain,grade]);
+  const scope=JSON.stringify([worldScope(m.data),mountain]);
+  const grade=!span&&site?.scope===scope ? site.grade : undefined;
+  const plan=useMemo(()=>grade?(mountain?chalet(current,grade):raised(plain,grade)):plain,[plain,grade,current,mountain]);
+  const [openRoom, cut]=useState(false);
+  const scene=useMemo(()=>{
+    if (span && openRoom) return {...plan,height:5,blocks:plan.blocks.filter(b=>b.role==='interior'||(b.y<5&&b.role!=='roof'))};
+    return mountain&&ground?hillside(plan,grade??exampleSlope):plan;
+  },[mountain,ground,plan,grade,exampleSlope,openRoom,span]);
   const [materials,showMaterials]=useState(false);
   const [working,setWorking]=useState(false);
   const [saving,setSaving]=useState(false);
+  const [sending,setSending]=useState(false);
   const [notice,report]=useState<{msg:string;bad?:boolean}>();
   const [example,nextExample]=useState(0);
-  const route=(id:string)=>m.host && !m.fault ? modelFor(m.host.launch,id) : null;
+  const route=(id:string)=>m.host && !m.host.requireAstra && !m.fault ? modelFor(m.host.launch,id) : null;
   const candidates=(m.host?.roster ?? []).filter(a=>AgentSlots.safeParse(a.slot).success);
   const player=candidates.find(a=>a.slot===book.slot) ?? candidates.find(a=>route(a.slot)) ?? candidates[0];
   const model=player ? route(player.slot) : null;
+  // Astra designs plots only inside the owner's ChatGPT launch grant. Nothing here starts a build.
+  const designers=m.agents.filter(a=>a.online&&m.host?.plan?.model==='gpt-6.3-astra'&&m.host.plan.slots.includes(a.slot));
+  const designer=designers.find(a=>a.slot===book.slot)??designers[0];
+  const astraReady=!!designer&&m.canSend&&!m.data?.stopped&&m.inbox.ready&&m.data?.controller==='ready';
+  const [preferAstra,setPreferAstra]=useState(true);
+  const [waiting,wait]=useState<Waiting>();
+  const world=worldScope(m.data);
+  const note=waiting&&m.inbox.notes.find(n=>n.nonce===waiting.nonce);
   const move=(index:number)=>{report(undefined);edit(old=>({...old,index}));};
   // A slow local reply may finish after the user navigates away and edits another design.
   const apply=(next:Edition)=>{report(undefined);edit(old=>old===book?revise(old,next):old);};
-  const direct=(patch:Partial<StudioBrief>)=>apply({brief:{...current,...patch},source:'Direct settings'});
-  const text=(value:string)=>edit(old=>({...old,text:value}));
-  const busy=saving || working;
+  const direct=(patch:Partial<StudioBrief>)=>apply({...edition,brief:{...current,...patch},mountain,source:'Direct settings'});
+  const restyle=(next:Edition)=>apply({...next,...(edition.wood&&{wood:edition.wood}),
+    brief:{...next.brief,...(current.finish&&{finish:current.finish})}});
+  const text=(value:string)=>{report(undefined);edit(old=>({...old,text:value}));};
+  const busy=saving || working || sending;
+  const chooseScale=(size:StudioSize|undefined)=>{
+    scale(size);
+    if(edition.mountain) apply({...edition,mountain:false});
+  };
+  const projects=()=>{ go('Projects'); document.querySelector('main')?.scrollTo(0,0); };
+  const setConcept=(patch:Partial<Concept>)=>{
+    if (!concept) return;
+    const next={...concept,...patch};
+    const always=profiles[next.archetype].always.filter(f=>!next.features.includes(f));
+    apply({...edition,concept:{...next,features:[...always,...next.features].slice(0,5)},source:'Direct settings'});
+  };
+  useEffect(()=>{
+    if (!waiting) return;
+    const reply=note?.reply;
+    const local=(why:string)=>{
+      apply({...waiting.base,concept:waiting.local,source:'Local designer',detail:why});
+      report({msg:why+' Showing '+designName(waiting.local,waiting.seed)+' from the local designer.',bad:true});
+    };
+    if (world!==waiting.world || note?.unconfirmed) local('The session changed before GPT-6.3 Astra replied.');
+    else if (!reply || reply.status==='pending') return;
+    else {
+      const next=reply.status==='succeeded'&&reply.source==='chatgpt'?studioReceipt(reply.text,waiting.size,true):undefined;
+      if (!next?.concept || next.wood!==waiting.base.wood) local(reply.status==='succeeded'?'GPT-6.3 Astra did not return a usable concept.':'GPT-6.3 Astra: '+reply.text+'.');
+      else {
+        const {theme,tower,facade,skyline,garden,concept:chosen}=next;
+        apply({...waiting.base,brief:{...waiting.base.brief,theme,tower,facade,skyline,garden},concept:chosen,
+          source:waiting.alias+' · GPT-6.3 Astra',detail:describe(chosen)+' · seed '+waiting.seed});
+        report({msg:designName(chosen,waiting.seed)+' · '+describe(chosen)});
+      }
+    }
+    wait(undefined);setWorking(false);
+  },[note,waiting,world]);
+  async function plotConcept(prompt:string) {
+    setWorking(true);report(undefined);
+    // Let the pending state paint before synchronous geometry generation.
+    await paint();
+    let base:Edition, local:Concept, size:{width:number;depth:number}, span:StudioSize;
+    try {
+      const result=plotDesign(prompt,edition,plot,m.data?.surface?.choices);
+      // Every Generate rerolls unless the brief names a seed, which reproduces a design exactly.
+      const fixed=readPreferences(prompt).seed;
+      const seed=fixed ?? reroll(current.seed);
+      span=result.span; size=dimensions(span);
+      local=designConcept(prompt,size.width,size.depth,seed,fixed?undefined:edition.concept);
+      base={...result.edition,brief:{...result.edition.brief,seed},wood:result.edition.wood??timber(result.edition.brief)};
+    } catch (e) {
+      setWorking(false);
+      return report({msg:e instanceof Error?e.message:'Could not generate this house.',bad:true});
+    }
+    chooseScale(span);
+    const seed=base.brief.seed;
+    let why='';
+    if (astraReady && preferAstra && designer) {
+      // Only the brief, size, materials and the previous concept code leave the desktop. No coordinates or map.
+      const draft=designRequest(span,base.brief,prompt,undefined,true,base.wood,{unlike:edition.concept});
+      if (draft.remaining<0) why='Shorten the brief by '+(-draft.remaining)+' characters to design with GPT-6.3 Astra.';
+      else try {
+        const nonce=await m.inbox.post(designer.slot,designer.alias,'design',draft.message);
+        wait({nonce,world,base,size,local,alias:designer.alias,seed});
+        report({msg:'Designing with GPT-6.3 Astra…'});
+        return;
+      } catch (e) { why=e instanceof Error?e.message:'Could not reach GPT-6.3 Astra.'; }
+    }
+    apply({...base,concept:local,source:'Local designer',detail:describe(local)+' · seed '+seed});
+    report(why?{msg:why+' Showing a local design.',bad:true}:{msg:designName(local,seed)+' · '+describe(local)});
+    setWorking(false);
+  }
   async function propose() {
     if (busy) return;
     const message=description.safeParse(book.text.replace(/[\r\n\t]+/gu,' '));
     if (!message.success) return report({msg:'Write a plain brief of up to 512 characters.',bad:true});
     const prompt=message.data;
+    if (span) return plotConcept(prompt);
     let fields: ReturnType<typeof readPreferences>;
     try { fields=readPreferences(prompt); }
     catch { return report({msg:'Use a whole seed from 1 to 9,999,999.',bad:true}); }
+    if (/\b(?:chalet|alpine|mountains?|mountainside|hillside)\b/i.test(prompt)
+      || mountain&&!/\b(?:manor|castle|hall|keep|tower)\b/i.test(prompt)) {
+      scale(undefined);
+      restyle({brief:interpret(prompt,current),mountain:true,source:'Chalet · local design rules'});
+      return;
+    }
     const known=Object.values(fields).some(value=>value!=null);
+    // Without a model, a new seed still gives a fresh estate. A named seed reproduces one.
+    const fresh=(brief:StudioBrief)=>fields.seed?brief:{...brief,seed:reroll(current.seed)};
     if ((!model || !player) && !known) {
-      return report({msg:'Include a roof color, tower side, garden or seed. Try an example for ideas.',bad:true});
+      restyle({brief:fresh(interpret(prompt,current)),source:'Local design rules · new seed'});
+      return report({msg:'Rerolled the estate. Name a roof color, tower side or garden to steer it.'});
     }
     report(undefined);
     setWorking(true);
     try {
+      await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
       const {seed,...locked}=fields;
       if (!model || !player || Object.values(locked).every(Boolean)) {
-        apply({brief:interpret(prompt,current),source:'Brief keywords'});
+        restyle({brief:fresh(interpret(prompt,current)),source:'Brief keywords'});
+        report({msg:'Updated the estate preview from your brief.'});
         return;
       }
       const answer=StudioAnswer.parse(await studioBrief({
@@ -132,10 +269,10 @@ export default function Studio({monitor:m,book,edit,go,halt}:Props) {
       if (answer.model!==model && answer.model!==model+':latest') throw new Error();
       const brief=interpret(prompt,current,answer.design);
       const overridden=Object.entries(answer.design).some(([k,v])=>brief[k as keyof StudioBrief]!==v);
-      apply({brief,source:player.alias+' · '+answer.model+' · '+answer.elapsedMs+' ms',
+      restyle({brief,source:player.alias+' · '+answer.model+' · '+answer.elapsedMs+' ms',
         detail:overridden?'Explicit brief choices took priority.':undefined});
     } catch {
-      if (known) apply({brief:interpret(prompt,current),source:'Brief keywords',detail:'The assigned model did not return a usable design.'});
+      if (known) restyle({brief:interpret(prompt,current),source:'Brief keywords',detail:'The assigned model did not return a usable design.'});
       else report({msg:'No local model result. Check Ollama or specify a color, tower side or garden.',bad:true});
     } finally { setWorking(false); }
   }
@@ -149,31 +286,60 @@ export default function Studio({monitor:m,book,edit,go,halt}:Props) {
       report({msg:typeof reason==='string'?reason:'Could not export this schematic. Check the download folder and try again.',bad:true});
     } finally { setSaving(false); }
   }
+  // The server previews the file with its general schematic reader before any crew is assigned.
+  const buildable=!!build && m.canImport && m.canSend && !activeProject(m.data?.project) && m.previewResult?.kind!=='pending';
+  const buildNote=!m.native?'Open the desktop app to send designs to a crew.'
+    : !m.canSend?'Start the server from this dashboard to build designs.'
+    : activeProject(m.data?.project)?'Finish the active project to build another design.'
+    : 'Check survival feasibility, then choose a crew in Projects.';
+  async function send() {
+    if (busy || !buildable || !build) return;
+    setSending(true);report(undefined);
+    try {
+      build(await m.copyBlueprint(new File([await schematicBytes(plan)],blueprintName(plan.name))));
+    } catch (reason) {
+      report({msg:reason instanceof Error&&reason.message?reason.message:'Could not send this design to the blueprint library.',bad:true});
+    } finally { setSending(false); }
+  }
   return <>
     <header className="studio-head">
       <div><h1>Design studio</h1>
-        <div className="context">Schematic export only <span>·</span>
-          <button className="more" onClick={()=>go('Projects')}>Survival builds in Projects<ChevronRight size={14}/></button>
+        <div className="context">Unlimited local designs <span>·</span>
+          <button className="more" onClick={projects}>Survival builds in Projects<ChevronRight size={14}/></button>
         </div>
       </div>
       <div className="actions wrap">
         {halt && <button className={m.data?.stopped?'':'danger-btn'} onClick={halt}>
           {m.data?.stopped?<><Play size={14}/>Resume agents</>:<><OctagonX size={14}/>Stop all agents</>}</button>}
-        {grade?<button onClick={()=>setSite(undefined)} disabled={busy}>Remove foundation</button>:
-          !!m.data?.terrain.length&&<button onClick={()=>survey(true)} disabled={busy}>Fit terrain</button>}
+        <select aria-label="Schematic style" value={span?'plot':mountain?'chalet':'manor'} disabled={busy}
+          onChange={e=>{
+            if(e.target.value==='plot') {chooseScale(anchor?.size??suggestedSize);return;}
+            scale(undefined);
+            apply({...edition,mountain:e.target.value==='chalet'});
+          }}>
+          <option value="plot">Survival house</option>
+          <optgroup label="Full export"><option value="manor">Manor estate</option><option value="chalet">Mountain chalet</option></optgroup>
+        </select>
+        {grade?<button onClick={()=>setSite(undefined)} disabled={busy}>{mountain?'Use example slope':'Remove foundation'}</button>:
+          !span&&!!m.data?.terrain.length&&<button onClick={()=>survey(true)} disabled={busy}>Fit terrain</button>}
+        {span&&<button aria-pressed={openRoom} onClick={()=>cut(!openRoom)}>{openRoom?'Show roof':'Hide roof'}</button>}
         <button onClick={()=>showMaterials(true)}><Layers size={15}/>Materials</button>
-        <button onClick={()=>void save()} disabled={busy} className="primary"><Download size={16}/>{saving?'Exporting…':'Export .schem'}</button>
+        <button onClick={()=>void save()} disabled={busy}><Download size={16}/>{saving?'Exporting…':'Export .schem'}</button>
+        {build&&<button onClick={()=>void send()} disabled={busy||!buildable} className="primary" title={buildNote}>
+          <Hammer size={16}/>{sending?'Sending…':'Build in survival'}</button>}
       </div>
     </header>
     <div className="studio-grid">
       <section className="studio-stage panel" aria-label="Current design">
-        <div className="studio-canvas"><StudioScene plan={plan}/></div>
+        <div className="studio-canvas"><StudioScene plan={scene} {...(span&&{front:0})} custom={typeof span==='object'||!!concept} cutaway={!!span&&openRoom}/></div>
         <div className="studio-caption row spread">
           <div><h2>{plan.name}</h2><small title="Width × depth × height">{plan.width} × {plan.depth} × {plan.height}
             <i>·</i>{plan.blocks.length.toLocaleString()} blocks</small>
+            {mountain&&!grade&&<small>Example hillside · {exampleSlope.high-exampleSlope.low} blocks of rise</small>}
             {grade&&<small>Study origin {grade.x}, {grade.low+1}, {grade.z-(plan.depth-plain.depth)}
               <i>·</i>{grade.observed}/{grade.surface.length} columns observed</small>}</div>
           <div className="actions">
+            {mountain&&<button aria-pressed={ground} onClick={()=>showGround(!ground)}>{ground?'Hide terrain':'Show terrain'}</button>}
             <button className="icon" aria-label="Undo design" title="Undo" disabled={busy || !book.index} onClick={()=>move(book.index-1)}><Undo2/></button>
             <button className="icon" aria-label="Redo design" title="Redo" disabled={busy || book.index+1===book.editions.length} onClick={()=>move(book.index+1)}><Redo2/></button>
           </div>
@@ -183,6 +349,22 @@ export default function Studio({monitor:m,book,edit,go,halt}:Props) {
         <fieldset disabled={busy}>
           <div className="studio-agent">
             <h2><Bot size={17}/>Architect</h2>
+            {span?<div className="studio-plot">
+              <div className="row spread"><label htmlFor="studio-plot">Build area</label>
+                {m.data&&<button className="more" onClick={areas}>Select on map<ChevronRight size={13}/></button>}
+              </div>
+              <select id="studio-plot" value={anchor?String(plots.findIndex(a=>a.name===anchor.name&&a.area.a.x===anchor.area.a.x&&a.area.a.z===anchor.area.a.z)):'free'}
+                onChange={e=>{
+                  const area=plots[Number(e.target.value)];
+                  report(undefined);
+                  editPlot(area?selectPlot(area):{span});
+                }}>
+                <option value="free">Custom dimensions</option>
+                {anchor&&<option value="-1" hidden>{anchor.name}</option>}
+                {plots.map((a,i)=><option key={i} value={i}>{a.name} · {sizeText(a.size)}</option>)}
+              </select>
+              <small>{sizeText(dimensions(span))} blocks{plot.center?' · Center '+plot.center.x+', '+plot.center.z:''}</small>
+            </div>:m.host?.requireAstra ? null : mountain ? <p>The chalet keeps its timber frame and fits the piers, terrace and trail to a 2–12 block slope. The hillside is preview only. Ignore air when placing the export.</p> :
             <div className="studio-routing">
               {player && <Mark slot={player.slot}/>}
               {player ? <select aria-label="Architect" value={player.slot} onChange={e=>{
@@ -191,15 +373,36 @@ export default function Studio({monitor:m,book,edit,go,halt}:Props) {
                 : <span>Local design rules</span>}
               {m.native && <button className="more" title="Configure assignments in AI providers"
                 onClick={()=>go('AI providers')}>{model ?? 'Assign model'}<ChevronRight size={13}/></button>}
-            </div>
+            </div>}
             <div className="row spread"><label htmlFor="studio-prompt">Creative brief</label>
-              <button className="more" onClick={()=>{ text(examples[example]!);nextExample((example+1)%examples.length); }}>Try an example</button></div>
-            <textarea id="studio-prompt" maxLength={512} rows={3} value={book.text} placeholder="Teal spires, a rose garden and a tall tower on the right…"
+              <button className="more" onClick={()=>{ const ideas=span?['A giant castle with stone brick walls, four round towers and a gatehouse.',
+                'A U-shaped manor with a hip roof, tall windows, dormers and a parterre garden.',
+                'A spruce chalet with a wraparound balcony, a cross gable and lanterns.',
+                'A wizard tower with a spire, arched windows and ivy.',
+                'A long Viking longhouse with a steep gable and banners.',
+                'A courtyard house with an arcade and a fountain.',
+                'A spruce house with stone brick walls and a cobblestone roof, workshop on the left.']:examples;
+                text(ideas[example%ideas.length]!);nextExample(example+1); }}>Try an example</button></div>
+            <textarea id="studio-prompt" maxLength={512} rows={3} value={book.text} placeholder={span?'A spruce house with stone brick walls and a workshop on the left…':mountain?'Warm terracotta roof, meadow flowers, seed 827…':'Teal spires, a rose garden and a tall tower on the right…'}
               onChange={e=>text(e.target.value)} onKeyDown={e=>{ if (e.key==='Enter' && (e.ctrlKey||e.metaKey)) { e.preventDefault();void propose(); }}}/>
-            <button className="studio-generate" disabled={!book.text.trim()} onClick={()=>void propose()}>
-              {working?<><LoaderCircle size={15}/>Designing…</>:<><Sparkles size={15}/>Generate<ArrowRight size={14}/></>}
+            <button className="studio-generate" disabled={busy||!book.text.trim()} aria-busy={working} onClick={()=>void propose()}>
+              {working?<><LoaderCircle size={15}/>{waiting?'Designing with GPT-6.3 Astra…':'Designing…'}</>:<><Sparkles size={15}/>{span?'Generate house':model?'Generate':'Generate estate'}<ArrowRight size={14}/></>}
             </button>
+            {span&&<div className="row spread"><label htmlFor="studio-designer">Designer</label>
+              <select id="studio-designer" value={astraReady&&preferAstra?'astra':'local'} disabled={!astraReady}
+                title={astraReady?'GPT-6.3 Astra designs the concept. The desktop builds every block.':'Launch with a GPT-6.3 Astra grant and bring a designer online to use Astra.'}
+                onChange={e=>setPreferAstra(e.currentTarget.value==='astra')}>
+                <option value="local">Local designer</option>
+                {astraReady&&<option value="astra">GPT-6.3 Astra · {designer?.alias}</option>}
+              </select></div>}
+            {span&&!astraReady&&<small>{m.host?.plan?.model==='gpt-6.3-astra'?'GPT-6.3 Astra is unavailable until a designer is online and the controller is ready.':'Launch with a GPT-6.3 Astra design grant to design with Astra.'} Generate uses the local designer.</small>}
+            {working&&<progress aria-label="Generating design"/>}
+            {notice&&<small className="studio-feedback" role={notice.bad?'alert':'status'}>{notice.msg}</small>}
           </div>
+          <SurvivalPanel key={worldScope(m.data)} m={m} book={book} span={span} select={chooseScale} apply={apply} anchor={anchor}
+            center={plot.center} setCenter={center=>editPlot(center?{...plot,center}:{span})}
+            projects={projects} lock={setWorking} choose={slot=>edit(old=>({...old,slot}))}
+            origin={site?.scope===scope?{x:site.grade.x+(site.grade.width>>1),z:site.grade.z+(site.grade.depth>>1)}:undefined}/>
           <div className="studio-manual">
             <h2><SlidersHorizontal size={16}/>Design settings</h2>
             <div role="group" aria-label="Theme" className="studio-palettes">
@@ -208,31 +411,47 @@ export default function Studio({monitor:m,book,edit,go,halt}:Props) {
                 <Roof theme={theme}/><span>{humanize(theme)}</span>{current.theme===theme && <Check size={14}/>}</button>)}
             </div>
             <div className="studio-options">
-              <label>Façade<select value={current.facade ?? 'clock'}
+              {!mountain&&!span&&<><label>Façade<select value={current.facade ?? 'clock'}
                 onChange={e=>direct({facade:facades.find(f=>f===e.currentTarget.value) ?? 'clock'})}>
                 <option value="clock">Clock</option><option value="rose">Rose window</option><option value="timber">Timber</option>
               </select></label>
               <label>Skyline<select value={current.skyline ?? 'grand'}
                 onChange={e=>direct({skyline:skylines.find(s=>s===e.currentTarget.value) ?? 'grand'})}>
                 {skylines.map(s=><option key={s} value={s}>{humanize(s)}</option>)}</select></label>
-              <label>Tower<select value={current.tower}
+              </>}{!mountain&&<><label>{typeof span==='object'?'Work area':span?'Wing':'Tower'}<select value={current.tower}
                 onChange={e=>direct({tower:e.currentTarget.value==='right'?'right':'left'})}>
-                <option value="left">Left</option><option value="right">Right</option></select></label>
-              <label>Garden<select value={current.garden}
+                <option value="left">Left</option><option value="right">Right</option></select></label></>}
+              {typeof span==='object'?<label>Gable<select value={current.facade==='timber'?'timber':'clock'}
+                onChange={e=>direct({facade:e.currentTarget.value==='timber'?'timber':'clock'})}>
+                <option value="clock">Glazed</option><option value="timber">Timber</option>
+              </select></label>:<label>Garden<select value={current.garden}
                 onChange={e=>direct({garden:gardens.find(g=>g===e.currentTarget.value) ?? current.garden})}>
-                {gardens.map(g=><option key={g} value={g}>{humanize(g)}</option>)}</select></label>
+                {gardens.map(g=><option key={g} value={g}>{humanize(g)}</option>)}</select></label>}
             </div>
-            <SeedControl key={current.seed} seed={current.seed} change={seed=>direct({seed})}/>
+            {span&&concept&&<>
+              <div className="studio-options">
+                <label>Archetype<select value={concept.archetype} onChange={e=>setConcept({archetype:archetypes.find(a=>a===e.currentTarget.value)??concept.archetype})}>
+                  {archetypes.map(a=><option key={a} value={a}>{archetypeNames[a]}</option>)}</select></label>
+                <label>Massing<select value={concept.massing} onChange={e=>setConcept({massing:massings.find(a=>a===e.currentTarget.value)??concept.massing})}>
+                  {massings.map(a=><option key={a} value={a}>{massingNames[a]}</option>)}</select></label>
+                <label>Roof<select value={concept.roof} onChange={e=>setConcept({roof:roofForms.find(a=>a===e.currentTarget.value)??concept.roof})}>
+                  {roofForms.map(a=><option key={a} value={a}>{roofNames[a]}</option>)}</select></label>
+                <label>Storeys<select value={concept.storeys} onChange={e=>setConcept({storeys:Number(e.currentTarget.value)})}>
+                  {[1,2,3,4].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+              </div>
+              <small>Build in survival sends this design to Projects for a feasibility check first. The survival frame below is the tested shelter path.</small>
+            </>}
+            {span&&edition.concept&&<button aria-pressed={!!edition.frame} onClick={()=>apply({...edition,frame:!edition.frame})}>
+              {edition.frame?'Show generated design':'Show survival frame'}</button>}
+            {(!span||concept)&&<SeedControl key={current.seed} seed={current.seed} change={seed=>direct({seed})}/>}
           </div>
         </fieldset>
         <div className="studio-source" aria-live="polite"><small>Design source</small>
           <div>{edition.source}</div>{edition.detail && <small>{edition.detail}</small>}</div>
       </section>
     </div>
-    {surveying && m.data && <TerrainFit key={scope} data={m.data} plan={plain} close={()=>survey(false)}
+    {surveying && m.data && <TerrainFit key={scope} data={m.data} mountain={mountain} plan={mountain?chaletSize:plain} close={()=>survey(false)}
       select={grade=>{setSite({scope,grade});survey(false);report(undefined);}}/>}
     {materials && <Materials plan={plan} close={()=>showMaterials(false)}/>}
-    {notice && <div role={notice.bad?'alert':'status'} className="notice studio-notice">{notice.msg}
-      <button className="icon" onClick={()=>report(undefined)} aria-label="Dismiss"><X/></button></div>}
   </>;
 }

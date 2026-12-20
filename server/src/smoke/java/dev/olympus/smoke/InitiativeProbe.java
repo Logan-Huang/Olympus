@@ -46,6 +46,9 @@ final class InitiativeProbe {
             case TABLE -> {
                 if (inventory.countItem(Items.CRAFTING_TABLE) != 1 || ++observed < 5) return false;
                 check(actor.position().distanceTo(Vec3.atBottomCenterOf(home)) > 2, "No trip to the trunk");
+                check(inventory.countItem(Items.OAK_LOG) == 3, "Assisted craft left its tree unfinished");
+                for (int i = 0; i < 4; ++i) check(actor.level().getBlockState(home.east(6).above(i)).isAir(),
+                        "Assisted craft left part of the tree standing");
                 command.accept("home Atlas");
                 step = Stage.RETURN;
             }
@@ -58,7 +61,8 @@ final class InitiativeProbe {
             }
             case INDEPENDENT -> {
                 if (elapsed < 100) return false;
-                check(inventory.countItem(Items.OAK_LOG) == 0 && actor.position().distanceTo(Vec3.atBottomCenterOf(home)) < 1.6,
+                check(inventory.countItem(Items.OAK_LOG) == 3 && inventory.countItem(Items.OAK_PLANKS) == 0
+                        && actor.position().distanceTo(Vec3.atBottomCenterOf(home)) < 1.6,
                         "A paused agent resumed on its own");
                 command.accept("resume Atlas");
                 step = Stage.RESUME;

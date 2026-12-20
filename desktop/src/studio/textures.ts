@@ -1,8 +1,9 @@
-/** Original local artwork, generated in small square tiles. Row 0 is the bottom. */
+import { studioTile } from '../localTiles.ts';
+/** Row 0 is the bottom. Use original local artwork for unsupported and missing tiles. */
 export const tileSize = 32;
 const palette: Record<string,number> = {
   spruce:0x855132, oak:0xc48a46, dark_oak:0x583328, birch:0xe3bc7e, mangrove:0x9a3c31,
-  cherry:0xe99d91, acacia:0xbb562d, jungle:0xaf7052, pale_oak:0xf2dcb8,
+  cherry:0xe99d91, acacia:0xbb562d, jungle:0xaf7052, pale_oak:0xe4e0d9, poplar:0xcbb672,
   crimson:0x7b304c, warped:0x1e726c, stone:0x898689, stone_bricks:0x918e8f, cobblestone:0x7b787e,
   andesite:0x9e9d9c, tuff:0x636963, deepslate:0x383746, deepslate_tiles:0x2e2d41,
   deepslate_bricks:0x403e52, cobbled_deepslate:0x4a4553, polished_deepslate:0x494759,
@@ -47,7 +48,7 @@ const aliases:Record<string,string> = {
   polished_blackstone_brick:'polished_blackstone_bricks', quartz:'smooth_quartz', purpur:'purpur_block',
   copper_block:'cut_copper', exposed_copper:'exposed_cut_copper',oxidized_copper:'oxidized_cut_copper',
   weathered_copper:'weathered_cut_copper', moss_carpet:'moss_block', barrel:'spruce',
-  crafting_table:'oak', composter:'spruce', chest:'oak', dark_oak_sign:'dark_oak',
+  crafting_table:'oak', composter:'spruce', chest:'oak', dark_oak_sign:'dark_oak', bamboo_block:'bamboo',
 };
 export function pigment(name:string) {
   const key=name.replace(/^waxed_|^mossy_|^cracked_|^stripped_/,'').replace(/_(stairs|slab|wall|planks|fence_gate|fence|trapdoor|door|log|wood|stem|hyphae|button|pressure_plate)$/,'');
@@ -62,8 +63,28 @@ export function hash(x:number,y:number,z=0) {
   return ((k^(k>>>16))>>>0)/4294967296;
 }
 const books = [0x4d8057,0x8a3332,0xc48330,0x34507b,0xac624f,0x517575,0x6d334b];
-export type Finish = 'face'|'bark'|'end'|'wood'|'board'|'iron'|'flower'|'upper'|'lower'|'foliage'|'vine'|'grass'|'ground'|'glass'|'soil'|'flame'|'door'|'hatch';
+// A wrapping grid of jittered stone centres gives cobble a rough joint pattern
+// that remains distinct from dressed stone even on a half-height riser.
+const cobbleRelief=Float32Array.from({length:256},(_,i)=>{
+  const x=i%16,y=i>>4;
+  let nearest=Infinity,second=Infinity,shade=0;
+  for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+    const col=(x>>2)+dx,row=(y>>2)+dy;
+    const u=x-4*col-.5-2*hash(col&3,row&3,11);
+    const v=y-4*row-.5-2*hash(col&3,row&3,12);
+    const d=u*u+v*v;
+    if(d<nearest) {
+      second=nearest;nearest=d;shade=.98+.21*(hash(col&3,row&3,13)-.5)+.042*(v-u);
+    } else second=Math.min(second,d);
+  }
+  return shade*(second-nearest<2.8?.65:second-nearest<4.5?1.10:1);
+});
+export type Finish = 'face'|'top'|'side'|'bark'|'end'|'wood'|'board'|'iron'|'flower'|'upper'|'lower'|'foliage'|'vine'|'grass'|'ground'|'glass'|'soil'|'flame'|'door'|'upperDoor'|'hatch';
 export function texture(id:string,finish:Finish) {
+  const installed=studioTile(id,finish);
+  if(installed) return installed;
+  const upper=finish==='upperDoor';
+  if(upper) finish='door';
   const pixels=new Uint8ClampedArray(tileSize*tileSize*4);
   const base=pigment(id.replace(/^stripped_/,''));
   const stagger=/brick|tile|cut_copper|purpur|dark_prismarine/.test(id);
@@ -79,28 +100,44 @@ export function texture(id:string,finish:Finish) {
       if (finish==='end') {
         const ring=Math.max(Math.abs(x-7.5),Math.abs(y-7.5));
         light=(ring>6?.55:1.2-.2*(Math.floor(ring)%2))+noise;
+      } else if(!stripped && finish==='bark' && /^birch_/.test(id)) {
+        col=0xe0dfd3;
+        const mark=hash((x+Math.floor(hash(4,y)*3))>>2,y>>1,7);
+        if(mark>.85)light*=y%2===0?.19:.52;
       } else {
         light=(stripped?1.1:finish==='bark'?.59:.88)+noise+(hash(x,9)-.5)*(stripped?.14:.32)+(hash(x,y>>2)-.5)*.18;
+        if(finish==='bark' && id.startsWith('spruce_'))light*=.86;
         if(x===0||x===15) light*=.8;
       }
     } else if(finish==='board'||finish==='door'||finish==='hatch') {
       const vertical=finish!=='board', h=vertical?x:y, w=vertical?y:x;
       light=.99+noise+(hash(w>>2,h)-.5)*.14+(hash(h>>2,8)-.5)*.10;
-      if(h%4===0 || !vertical && w===(h>>2)%2*8) light*=.73;
-      if(h%4===1) light+=.065;
-      if (finish==='door' && (x===2||x===13||y===3||y===11)) light*=.67;
-      if (vertical && (y===2 || y===12)) {col=0x4e3828;light=x===1||x===14?2.3:1;}
+      if(h%4===0 || !vertical && w===(h>>2)%2*8) light*=.78;
+      if(h%4===1) light+=.075;
+      if(finish==='door' && upper && /^(oak|birch|cherry|pale_oak)_/.test(id)) {
+        if(x>2&&x<13&&y>2&&y<13) {
+          if(x!==7&&x!==8&&y!==7&&y!==8)alpha=0;
+          else light*=.82;
+        }
+      } else if(finish==='door') {
+        if(x===2||x===13||y===3||y===11)light*=.62;
+        if(x>2&&x<13&&y>3&&y<11)light*=1.09;
+      }
+      if(vertical && (y===1 || y===13)) {col=0x4e3828;light=x===1||x===14?2.3:1;}
     } else if(finish==='glass') {
       const frame=x===0||x===15||y===0||y===15;
       const line=u===15||u===16||v===15||v===16;
       const glint=(u-v+32)%32;
-      if(frame||line) { col=0x553a30;light=frame?1.06:.73; }
+      const clear=id==='glass'||id==='glass_pane';
+      if(frame||(!clear&&line)) { col=clear?0xc7dee2:0x553a30;light=frame?1.06:.73; }
       else {
         col=base;
         light=.78+y*.021+noise*.35+((glint>3&&glint<6)||glint===10?.22:0);
         if(y<2||y>13) light*=.76;
+        if(clear)alpha=(glint>3&&glint<6)||glint===10?148:74;
       }
     } else if(finish==='ground'||finish==='soil') {
+      if(finish==='ground')col=0x648434;
       if(finish==='soil' && y<13-Math.round(hash(x,8)*3)) col=0x855132;
       light=1+noise*1.4+(b-.5)*.16;
       if(a>.93) light+=.12;
@@ -134,6 +171,18 @@ export function texture(id:string,finish:Finish) {
       col=y%8===0||y%8===7?0x89542b:books[(spine+(y>>3)*4)%books.length]!;
       if(u%4===0) light*=.57;
       if(y%8===2) light*=1.45;
+    } else if(id==='crafting_table') {
+      if(finish==='top') {
+        col=0xae683c;
+        if(x===0||y===0||x===15||y===15||((x-2)%4===0||(y-2)%4===0)&&x>=2&&x<=14&&y>=2&&y<=14)light*=.4;
+      } else {
+        if(x<2||x>13||y>12||y%4===0)light*=.58;
+        if(y>5&&y<13&&(x===4||x===10))col=0x6a4031;
+        if(y>9&&y<13&&x>=3&&x<=6)col=0x9b9da4;
+      }
+    } else if(id==='furnace') {
+      if(x===0||x===15||y===0||y===15)light*=.65;
+      if(finish==='face'&&x>=2&&x<=13&&((y>=2&&y<=6)||(y>=10&&y<=12)))col=0x251f24;
     } else if (stagger) {
       const small=/deepslate_tile|nether_brick|^brick/.test(id);
       const copper=/copper|purpur|prismarine/.test(id);
@@ -146,10 +195,7 @@ export function texture(id:string,finish:Finish) {
       if(copper && a<.15) light*=.86;
     } else if(mottled) {
       light=1+noise*1.45+(hash((x+1)>>2,(y+1)>>2,4)-.5)*.16;
-      if(chunky) {
-        const dx=(x+(Math.floor(y/4)%2)*2)%4;
-        light+=(dx===0||y%4===0?-.15:.025)+(b-.5)*.18;
-      }
+      if(chunky)light*=cobbleRelief[x+y*16]!;
     } else if (id==='water') {
       light=.97+noise*.6+(hash(x>>2,y,6)>.85?.18:0);
     } else if (/gold|amethyst|shroomlight|lantern/.test(id)) {

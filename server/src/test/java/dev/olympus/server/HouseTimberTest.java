@@ -15,6 +15,16 @@ import java.util.stream.IntStream;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class HouseTimberTest {
+    @Test void aSupplyRunAsksForActualBoardsAfterPreservingThePosts() {
+        var cost = Map.of("oak_log", 3, "oak_planks", 10);
+        var inventory = List.of(new CraftPlan.Stack("oak_log", 4), new CraftPlan.Stack("birch_planks", 3));
+        var bill = HouseTimber.reserve(cost, inventory, false);
+        assertEquals(1, bill.logs());
+        assertEquals(3, bill.boardShortage(cost, inventory));
+        var postOnly = Map.of("oak_log", 5);
+        assertEquals(0, HouseTimber.reserve(postOnly, inventory, false).boardShortage(postOnly, inventory));
+    }
+
     @Test void aBilledDepressionAndTwoIndependentRoofSlopesUseRealBatches() {
         var plan = Blueprint.house("medieval", 5, 5, "oak", -1)
                 .onFootings(List.of(new Block(2, -1, 0, "oak_planks", Role.FOUNDATION)));

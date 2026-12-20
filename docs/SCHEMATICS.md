@@ -6,7 +6,45 @@ On desktop, the app saves to the operating system's **Downloads** folder and dis
 
 Open the file in a tool that supports **Sponge schematic v3** and the Java 26.4 block registry. The file includes air throughout the unoccupied space inside the design bounds. If you use an editor to place it, review the bounds and air handling in a separate test world first. Older readers can lack newer block names and states.
 
-Large Studio plans are for external tools. They do not enter the server's blueprint folder, start a building task or change [survival import limits](IMPORTS.md). The **Projects** view handles survival construction.
+The local editor has no generation or export count limit. A 24-entry undo history limits memory use. File-size and input checks, survival import bounds and the owner's launch allowance for ChatGPT requests remain in force.
+
+## Generated house designs
+
+With a build area selected, **Generate house** creates a new design for that plot every time. The brief picks the archetype: castle or keep, tower house, cottage, manor, longhouse, chalet or courtyard house. It can also name roofs such as hip, mansard, gambrel, cross gable or flat with a parapet. Other cues include towers, storeys, L, T, U and courtyard plans, battlements, gatehouses, dormers, balconies, porches, arcades, banners and ivy. Named wall and roof materials and timber still apply. Details left open are varied for each design, and large plots are divided into separate wings, towers, courts and outbuildings. Facades project in depth. They have a sloped plinth, string courses between storeys, hoods over windows, quoins and pilasters, and corbels under the eaves. Long elevations break into pavilions and cross-gabled bays. Castles and tower houses always get stone or slate roofs. Large plots get forecourt parterres, side gardens, a hedge or fence boundary, and an outbuilding yard. To reproduce a design, include its seed, for example “seed 4127”. Use **Reroll** to keep the concept and try another seed, or change **Archetype**, **Massing**, **Roof** and **Storeys** directly. Undo and redo cover each change.
+
+Generated designs are for preview and **Export .schem** only. **Show survival frame** switches to the hall the crew can build. **Preview in Projects** always sends that frame.
+
+On a GPT-6.3 Astra design launch, choose **Designer → GPT-6.3 Astra** and the online designer. Generate then asks Astra for a validated concept and labels the result with the designer's name. Astra receives the brief, the size, timber, materials, palette preferences and the previous concept code, but no map or coordinates. Each request counts against the launch allowance. If Astra is unavailable or returns an unusable reply, the Studio shows a local design and explains why. See [ADR 0024](DECISIONS/0024-studio-concepts.md).
+
+## From Studio to a crew build
+
+**Projects → Open Design studio** opens the estate editor. Use the Survival row to view a buildable version with the current palette and wing. Choose the scale before ordering. Both pages use Studio 3D. Projects also offers Isometric for individual layers and verified placements.
+
+| Progression | Scale | Architectural features |
+| --- | --- | --- |
+| Early | Cottage, 7 × 7 | Three clear blocks of central headroom, grille windows, timber lintels and a steep crown |
+| Middle | Gallery, 11 × 7 | Offset bays, sheltered porch, flue, projecting lights and optional glazing |
+| Late | Manor, 15 × 9 | Long open hall, stepped ridge, dormers, deeper entry and matching stone roof courses if both roofers can afford them |
+
+**Preview in Projects** sends the edition, its specified timber and automatic orientation. The generator plans a house, floor, rooms, porch and garden together. Projects shows the build order and the planned finishes. The crew pays for the structure, then works through the fitting and planting jobs with materials it can actually gather. A finished frame can still have outstanding fittings. Builders report missing species instead of swapping wood. The full-size estate, its larger grounds and ornamental towers remain available via **Full estate**. **Export .schem** saves the visible design. Importing that file is a separate workflow.
+
+On a launch with a ChatGPT design allowance, choose an online designer, enter a brief, and optionally choose **Include a map area**. Enter the center X and Z of a discovered area. The owner can inspect the sample count. The provider receives the typed brief, alias, preferences and a 25 × 25 block area sampled at two-block spacing. Heights are relative and unknown cells remain unknown. The app keeps absolute map coordinates local. Do not type sensitive information in a brief.
+
+**Design … with Astra** requests a validated Studio edition. If the crew is already busy, **Draft … with Astra** updates the editor and leaves the project alone. Keep Studio open for the result. You can export this draft immediately or select its scale and use **Preview in Projects** when construction ends.
+
+Check **Projects → Build preview** to authorize workers. If the sampled center was known and dry, the confirmation offers a local meeting point. The three workers must be on the ground within 96 blocks. They walk there and survey for a door within 16 horizontal blocks and six vertical blocks of the point. Clear the checkbox to survey near the leader. The build may decline if the approach, clearances, claims or terrain fail. A separate site review can use another plan request to select among measured plots before work begins. The mod rechecks every placement.
+
+## Import into survival
+
+**Projects → Import and review** accepts any Sponge, structure or Litematica file up to 8 MiB. Small shelters and timber houses that match the [strict shapes](IMPORTS.md) use their tuned builders. Everything else, including an exported Studio estate, uses the [general survival builder](IMPORTS.md#any-other-schematic). Projects shows a **Survival feasibility** report with the blocks that can't be built in survival, the materials to supply and an effort estimate. Exact imports keep their materials and direction. The general builder expects a clear, level site. See [terrain decisions](EXPERT_BUILDING.md) for slope limits.
+
+## Mountain chalet
+
+Select **Mountain chalet** from the style menu or describe an alpine house. Hightrail Chalet uses a 19 × 19 footprint. The gabled timber frame stays level. A glazed end faces the valley, individual stone and timber piers support the frame, and a stepped terrace and uphill entrance follow the grade. Hearth, Tide and Briar change the roof and interior palette.
+
+The initial hillside is an illustration. **Fit terrain** uses only the crew’s recorded Overworld sightings. Choose ground rising 2–12 blocks, with at least 48 observed columns and sightings near both ends. The planner checks four directions, rejects observed trees, construction, fluids and reserved areas, and checks the trail and roof limits. Dim cells use estimated elevations. Inspect gaps, clearance, footings and access before using a file. Coordinates label the minimum corner at one block above the lowest surface.
+
+**Show terrain** affects only the preview. Neither the grass nor the rock in that overlay appears in the materials list or the schematic. Ignore air if placing a study with an external tool in a separate creative world. The survival crew still uses the smaller plans and work-area checks in **Projects**.
 
 ## Format and limits
 

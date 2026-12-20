@@ -25,6 +25,15 @@ pub struct Launch {
     target_mspt: u8,
     profile: String,
     performance: String,
+    /// Local Ollama categories for other players' unanswered public chat. On by default. See ADR 0023.
+    #[serde(default = "enabled", rename = "chatTriage")]
+    chat_triage: bool,
+    #[serde(default, rename = "triageModel", skip_serializing_if = "Option::is_none")]
+    triage_model: Option<String>,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq)]
@@ -113,6 +122,7 @@ impl Launch {
 
     fn valid(&self) -> bool {
         self.model.as_deref().is_none_or(model_name)
+            && self.triage_model.as_deref().is_none_or(model_name)
             && (10..=50).contains(&self.target_mspt)
             && self.models.iter().all(|(slot, model)| {
                 SLOTS.contains(&slot.as_str()) && model.as_deref().is_none_or(model_name)
@@ -153,6 +163,10 @@ impl Launch {
                     .ok()
                     .filter(|s| matches!(s.as_str(), "eco" | "balanced" | "maximum" | "auto"))
                     .unwrap_or_else(|| "auto".into()),
+                chat_triage: std::env::var("OLYMPUS_CHAT_TRIAGE").as_deref() != Ok("0"),
+                triage_model: std::env::var("OLYMPUS_TRIAGE_MODEL")
+                    .ok()
+                    .filter(|s| model_name(s)),
             }
         };
         if !settings.valid() {
@@ -172,7 +186,13 @@ impl Launch {
         if !self.valid() {
             return Err(SETTINGS);
         }
-        cmd.env_remove("OLYMPUS_MODEL").env_remove("OLYMPUS_MODELS");
+        cmd.env_remove("OLYMPUS_MODEL")
+            .env_remove("OLYMPUS_MODELS")
+            .env_remove("OLYMPUS_TRIAGE_MODEL")
+            .env("OLYMPUS_CHAT_TRIAGE", if self.chat_triage { "1" } else { "0" });
+        if let Some(model) = self.triage_model {
+            cmd.env("OLYMPUS_TRIAGE_MODEL", model);
+        }
         if !self.models.is_empty() {
             cmd.env(
                 "OLYMPUS_MODELS",
@@ -290,6 +310,8 @@ mod tests {
             target_mspt: 38,
             profile: "eco".into(),
             performance: "auto".into(),
+            chat_triage: true,
+            triage_model: None,
         };
         settings.save(tmp.path()).unwrap();
         assert_eq!(Launch::load(tmp.path()).unwrap(), settings);
@@ -342,5 +364,42 @@ mod tests {
             settings.models = BTreeMap::from([(slot.into(), Some(model.into()))]);
             assert!(settings.save(tmp.path()).is_err());
         }
+    }
+
+    #[test]
+    fn chat_categories_default_on_and_pass_only_a_local_model_to_the_controller() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let legacy = r#"{"model":"local:4b","profile":"balanced","performance":"auto"}"#;
+        std::fs::write(tmp.path().join(FILE), legacy).unwrap();
+        let mut settings = Launch::load(tmp.path()).unwrap();
+        assert!(settings.chat_triage);
+        assert_eq!(settings.triage_model, None);
+        let env = |settings: Launch| {
+            let mut child = Command::new("node");
+            child.env("OLYMPUS_TRIAGE_MODEL", "ambient:1b");
+            settings.apply(&mut child).unwrap();
+            child
+                .get_envs()
+                .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.map(|v| v.to_str().unwrap().to_owned()))))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let on = env(Launch::load(tmp.path()).unwrap());
+        assert_eq!(on["OLYMPUS_CHAT_TRIAGE"].as_deref(), Some("1"));
+        assert_eq!(on["OLYMPUS_TRIAGE_MODEL"], None);
+        settings.chat_triage = false;
+        settings.triage_model = Some("tiny:1b".into());
+        settings.save(tmp.path()).unwrap();
+        let saved = std::fs::read_to_string(tmp.path().join(FILE)).unwrap();
+        assert!(saved.contains(r#""chatTriage":false"#) && saved.contains(r#""triageModel":"tiny:1b""#));
+        let off = env(Launch::load(tmp.path()).unwrap());
+        assert_eq!(off["OLYMPUS_CHAT_TRIAGE"].as_deref(), Some("0"));
+        assert_eq!(off["OLYMPUS_TRIAGE_MODEL"].as_deref(), Some("tiny:1b"));
+        for bad in ["x:cloud", "bad\nstop", "https://example", ""] {
+            settings.triage_model = Some(bad.into());
+            assert!(settings.save(tmp.path()).is_err());
+        }
+        let unknown = r#"{"model":null,"profile":"eco","performance":"auto","chatTriage":true,"triage":"x"}"#;
+        std::fs::write(tmp.path().join(FILE), unknown).unwrap();
+        assert!(Launch::load(tmp.path()).is_err());
     }
 }

@@ -21,10 +21,17 @@ const roster = [
   ['Ares', 'defense', 'protective', 'disciplined', 'Help the group escape hostile mobs'],
   ['Hermes', 'logistics', 'efficient', 'outgoing', 'Get supplies to the people who need them'],
   ['Poseidon', 'coastal exploration', 'adventurous', 'watchful', 'Find safe shoreline routes'],
+  ['Iris', 'supply delivery', 'resourceful', 'prompt', 'Bring lumber and supplies to active building crews'],
+  ['Daedalus', 'carpentry and masonry', 'inventive', 'careful', 'Frame the houses and prepare stone for the roofs'],
+  ['Persephone', 'provisions', 'patient', 'practical', 'Keep the community fed through the night'],
+  ['Orion', 'cave mining', 'thorough', 'resolute', 'Find ore and keep a safe return route to town'],
+  ['Hestia', 'household crafts', 'welcoming', 'attentive', 'Finish rooms and keep common storage accessible'],
 ] as const;
 
 export const slots = roster.map(([slot]) => slot);
 
+// These profiles control permission to request unattended model calls. Survival
+// decisions run locally on the server even without that separate permission.
 export function defaults(): Record<string, AgentProfile> {
   return Object.fromEntries(roster.map(([slot, specialty, a, b, goal]) =>
     [slotId(slot), { specialty, traits: [a, b], goals: [goal], autonomy: 'manual' }]));

@@ -16,7 +16,7 @@ import java.util.stream.Collectors;
 
 import static dev.olympus.smoke.ServerScenario.check;
 
-/** Ten autonomous agents, normal generation, no fixtures. Report actual activity even after jobs finish. */
+/** Full roster of autonomous agents, normal generation, no fixtures. Report actual activity even after jobs finish. */
 final class EnduranceProbe {
     private static final org.slf4j.Logger LOG = LoggerFactory.getLogger("olympus-test");
     private final int duration = Integer.getInteger("olympus.test.soakSeconds", 180);
@@ -36,15 +36,15 @@ final class EnduranceProbe {
     boolean tick(MinecraftServer server, Consumer<String> command) throws IOException {
         var players = server.getPlayerList().getPlayers();
         if (roster == null) {
-            if (players.size() != 10) return false;
+            if (players.size() != ServerScenario.CREW_SIZE) return false;
             check(players.stream().allMatch(p -> p.getInventory().isEmpty()), "Fresh inventory expected");
             roster = players.stream().map(p -> p.getUUID()).collect(Collectors.toUnmodifiableSet());
-            check(roster.size() == 10, "Missing unique identities");
+            check(roster.size() == ServerScenario.CREW_SIZE, "Missing unique identities");
             samples = new long[duration * 20];
             command.accept("group mode autonomous");
             return false;
         }
-        check(players.size() == 10 && players.stream().allMatch(p -> roster.contains(p.getUUID())
+        check(players.size() == ServerScenario.CREW_SIZE && players.stream().allMatch(p -> roster.contains(p.getUUID())
                 && p.gameMode() == GameType.SURVIVAL && !p.getAbilities().instabuild
                 && !p.getAbilities().mayfly && !p.getAbilities().invulnerable), "Invalid roster or ability");
         if (++ticks < 100) return false;
@@ -76,9 +76,9 @@ final class EnduranceProbe {
         long endCpu = cpuTime();
         double cores = startCpu >= 0 && endCpu >= startCpu ? (endCpu - startCpu) / 1e9 / seconds : Double.NaN;
         Arrays.sort(samples);
-        LOG.info("ENDURANCE agents=10 ticks={} seconds={} tps={} meanMs={} p95Ms={} p99Ms={} maxMs={} "
+        LOG.info("ENDURANCE agents={} ticks={} seconds={} tps={} meanMs={} p95Ms={} p99Ms={} maxMs={} "
                         + "meanActive={} peakActive={} peakHeapMiB={} meanCpuCores={}",
-                measured, seconds, measured / seconds, Arrays.stream(samples).average().orElseThrow() / 1e6,
+                roster.size(), measured, seconds, measured / seconds, Arrays.stream(samples).average().orElseThrow() / 1e6,
                 samples[measured * 95 / 100 - 1] / 1e6, samples[measured * 99 / 100 - 1] / 1e6,
                 samples[measured - 1] / 1e6, total / (double) frames, peak, maxHeap, cores);
         check(peak > 0, "No activity observed");

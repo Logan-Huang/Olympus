@@ -2,12 +2,17 @@ import { useState, type FormEvent } from 'react';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
 import type { Control, Monitor } from './monitor';
 import { activeProject, BlueprintFile, dateTime, HouseSchema, humanize, ModeSchema, modelFor, previewSignature, PrioritySchema,
-  Expansion, ShelterSchema, Styles, Woods, worldScope } from './data';
+  Expansion, ShelterSchema, studioStyles, Styles, Woods, worldScope } from './data';
 import { Mark, Modal } from './ui';
 import { SiteWork } from './SiteWork';
+import { districtBuilders } from './district';
+import { isJob, jobs, type Job } from './jobRequest';
 import { LodgeMark } from './LodgeMark';
+import { houseContinuation, houseProgress } from './houseContinuation';
+import { HouseSizeEditor } from './HouseSizeEditor';
+import { fieldsFor, parseSize, plotText, previewBounds, sizeName, sizeText, studioSize } from './houseSize';
 
-export type Request = Exclude<Control, { type: 'profile' | 'inbox' }> | { type: 'assignment'; agent: string };
+export type Request = Exclude<Control, { type: 'profile' | 'inbox' | 'work' }> | { type: 'assignment'; agent: string; logs?: number; job?: Job };
 export type Ask = (action: Request) => void;
 type StandardRequest = Exclude<Request, { type: 'works' }>;
 const labels: Record<StandardRequest['type'], string> = {
@@ -16,9 +21,11 @@ const labels: Record<StandardRequest['type'], string> = {
   stop: 'Stop agent', inspect: 'Inspect agent', gather: 'Gather logs', craft: 'Craft item', follow: 'Follow player',
   assignment: 'Assign task', combat: 'Change defense', base: 'Build starter base', list: 'List agents', status: 'Check status',
   mode: 'Change mode', priority: 'Change priority', home: 'Return home', setHome: 'Set home', resumeAgent: 'Resume agent',
-  design: 'Design shelter', preview: 'Preview blueprint', build: 'Build preview',
-  house: 'Design house', join: 'Bring agents online', equip: 'Equip gear',
-  expand: 'Set house queue', group: 'Group order',
+  design: 'Design shelter', preview: 'Preview blueprint', build: 'Build preview', hallCrew: 'Choose builders',
+  house: 'Design house', join: 'Bring agents online', equip: 'Equip gear', finishRoof: 'Finish roof',
+  expand: 'Set house queue', group: 'Group order', continueGallery: 'Continue house',
+  technical: 'Preview technical build', technicalApprove: 'Approve technical build', technicalClear: 'Clear technical build',
+  technicalKill: 'Work the kill window',
 };
 
 export function Controls({ monitor: m, request, close }: { monitor: Monitor; request: Request; close: () => void }) {
@@ -28,32 +35,62 @@ export function Controls({ monitor: m, request, close }: { monitor: Monitor; req
 
 function Order({ monitor: m, request, close }: { monitor: Monitor; request: StandardRequest; close: () => void }) {
   const [error, fail] = useState('');
-  const [task, choose] = useState(request.type === 'group' ? 'priority' : 'gather');
+  const [task, choose] = useState(request.type === 'group' ? request.task.type === 'mode' ? 'mode' : 'priority'
+    : request.type === 'assignment' && request.job ? request.job : 'gather');
+  const [mode, selectMode] = useState<string>(request.type === 'mode' ? request.mode
+    : request.type === 'group' && request.task.type === 'mode' ? request.task.mode : 'manual');
   const [style, design] = useState(request.type === 'house' ? request.style : 'rustic');
   const lodge = style === 'lodge';
   const tower = style === 'watchtower';
+  const studio = studioStyles.some(s=>s===style);
+  const [span, resize] = useState<number>(request.type === 'house' ? request.width : 11);
+  const [shape, editShape] = useState(()=>fieldsFor(request.type==='house' && request.width>=7 && request.depth>=7
+    ? {width:request.width,depth:request.depth}:11));
+  const chosenSize=parseSize(shape);
+  const custom=studio&&chosenSize&&typeof studioSize(chosenSize)==='object';
+  const widths = lodge ? [15] : tower ? [7] : [5,7,11];
+  const width = widths.includes(span) ? span : widths.includes(11) ? 11 : widths[0]!;
+  const gallery = !studio && !lodge && width === 11;
   const [consent, confirm] = useState(false);
   const [world] = useState(() => worldScope(m.data));
   const offline = m.agents.filter(a => a.online === false && a.state !== 'joining');
   const [team, chooseTeam] = useState(() => {
+    if (request.type==='hallCrew') return request.agents;
     const ordered = offline.toSorted((a, b) => Number(b.slot === 'Hermes') - Number(a.slot === 'Hermes'));
     return ordered.slice(0, Math.max(1, 3 - m.agents.filter(a => a.online).length)).map(a => a.alias);
   });
-  const [approved] = useState(() => request.type === 'build' ? previewSignature(m.data?.project) : null);
+  const buildingPreview=request.type==='build'||request.type==='hallCrew';
+  const [approved] = useState(() => buildingPreview ? previewSignature(m.data?.project) : null);
+  const [area] = useState(()=>buildingPreview?m.studioArea:undefined);
+  const near=area?.near;
+  const [useArea,focusArea]=useState(!!near);
+  const canScout=buildingPreview&&(!!m.data?.project?.custom||!!m.data?.project?.schematic||m.data?.project?.blocks.some(b=>b.role.toLowerCase()==='post'));
+  const builders=districtBuilders(m.data,m.data?.agents??[]).filter(a=>a.state==='idle'||canScout);
   const online = m.agents.filter(a => a.online);
   const crewIds = JSON.stringify(online.map(a => a.id));
   const [recipients] = useState(crewIds);
   const agent = 'agent' in request ? request.agent : '';
   const plan = m.data?.project;
-  const disrupts = request.type === 'group' ? ['mode','home','follow'].includes(task)
-    : !!plan?.workers.includes(agent) && ['assignment','mode','equip','remove','stop','home'].includes(request.type);
-  const interruption = disrupts && activeProject(plan) ? JSON.stringify([plan?.name,plan?.workers,plan?.status, task]) : '';
+  const [receipt] = useState(() => request.type === 'finishRoof' || request.type === 'continueGallery' ? JSON.stringify(plan) : '');
+  const continuation = request.type === 'continueGallery'
+    ? houseContinuation(plan, m.agents, m.canSend, !!m.data?.stopped) : undefined;
+  const changedHouse = request.type === 'continueGallery' && (JSON.stringify(plan) !== receipt
+    || plan?.completed !== request.count || plan.workers[0] !== agent);
+  const changingMode = request.type === 'mode' || (request.type === 'group' && task === 'mode');
+  const disrupts = !(changingMode && mode === 'civilization') && (request.type === 'group'
+    ? ['mode','home','follow'].includes(task)
+    : !!plan?.workers.includes(agent) && ['assignment','mode','equip','remove','stop','home'].includes(request.type));
+  const interruption = disrupts && activeProject(plan) ? JSON.stringify([plan?.name,plan?.workers,plan?.status, task, mode]) : '';
   const [acceptedRisk, acknowledge] = useState('');
   const targets = [...(m.data?.humans ?? []), ...(m.data?.agents.filter(a => a.online && a.alias !== agent).map(a => 'AI.' + a.alias) ?? [])];
   const saved = request.type === 'restore' ? m.host?.backups.find(b => b.id === request.id) : null;
   const remove = ['restore', 'remove', 'stopServer', 'stopAll'].includes(request.type);
   const restore = request.type === 'restore';
   const description: Partial<Record<Request['type'], string>> = {
+    continueGallery: !plan || changedHouse ? 'The project changed. Open Projects and review the current house again.'
+      : houseProgress(plan) + '. ' + (continuation?.action
+      ? 'Builders will return to the recorded entrance with their own supplies. ' + continuation.detail
+      : continuation?.detail ?? 'The project changed. Check Projects for its current status.'),
     stopAll: 'Cancel all running tasks and pending joins immediately. Players remain in survival and can still take damage.',
     resume: 'Allow agents to work again. Cancelled tasks stay cancelled.',
     startServer: 'Launch the authenticated local server on this computer. Only loopback connections are accepted.',
@@ -65,17 +102,22 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
       'A rollback copy is created before replacement.',
     spawn: 'Connect ' + agent + ' as a survival player using its saved profile.',
     join: 'Pick a crew. Each agent keeps its own inventory and identity. You can change model assignments in AI providers while the server is stopped.',
+    finishRoof: agent + ' will use the original plan and carried materials for the remaining roof blocks. The builder can craft and install three ladders on a front corner for permanent roof access.',
     equip: 'Ask ' + agent + ' to fill empty armor slots and an empty offhand with eligible gear. Existing equipment stays in place. This replaces the current task.',
-    house: 'Choose an architectural style. The crew may substitute a different species of wood for the same type of block. This creates a preview for review.',
+    house: 'Choose a style and timber for the preview. The crew needs each wood species shown in the layout.',
     remove: 'Disconnect ' + agent + ' and save its position and inventory. This cancels its current task.',
     stop: 'Cancel the current task for ' + agent + '. This player stays in the world and can still take damage.',
     combat: request.type === 'combat' && request.allowed ? 'Allow ' + agent + ' to defend itself in melee combat.' : 'Disable melee defense for ' + agent + '.',
-    assignment: 'A new task replaces the current task for ' + agent + '. The server checks materials, visibility and reach.',
+    assignment: isJob(task) ? agent + ' needs to be free and on safe ground. Track progress and any missing supplies under Agents.'
+      : 'A new task replaces the current task for ' + agent + '. The server checks materials, visibility and reach.',
     base: 'Choose three different idle agents on solid ground in the Overworld, within 24 blocks of the leader.',
-    build: 'Build the selected preview with three different idle agents on solid ground in the Overworld, within 24 blocks of the leader.',
+    hallCrew: 'Choose one or more builders within 96 blocks of the site. Other residents can add matching blocks as they pass.',
+    build: 'Choose three available workers on solid Overworld ground. For houses, independent wood scouts can break off their search. Everyone must be within 96 blocks of the meeting point. Other builds use 24 blocks.',
     design: 'Create a shelter preview with two-block walls, one door and an interior torch. This replaces the current preview.',
-    preview: 'Replace the current preview with a server-side file. The server validates the shelter before making it available.',
-    mode: 'Changing mode cancels current work for ' + agent + '. Autonomous and Civilization modes allow new tasks without a fresh instruction this session.',
+    preview: 'Check the selected blueprint on the local server. This replaces the current preview. You can review the geometry and materials before confirming construction.',
+    mode: mode === 'civilization'
+      ? 'An active build continues. Other tasks end and ' + agent + ' can start independent settlement work this session.'
+      : 'Changing mode cancels current work for ' + agent + '. Autonomous mode allows new tasks this session.',
     priority: 'Choose which supplies ' + agent + ' should prioritize for this session.',
     home: 'Ask ' + agent + ' to walk to its saved home. Travel can fail if the route is blocked.',
     setHome: 'Save the current position of ' + agent + ' as its home in this world. This replaces the previous home.',
@@ -89,6 +131,13 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
       fail('The active world changed. Close this window and review the current server before continuing.');
       return;
     }
+    if (request.type === 'continueGallery' && (!continuation?.action || changedHouse)) {
+      fail('The site or crew changed. Check Projects and review the current house again.'); return;
+    }
+    if (request.type === 'finishRoof' && (!plan || JSON.stringify(plan) !== receipt || !plan.workers.includes(agent)
+        || !online.some(a=>a.alias===agent && a.state==='idle'))) {
+      fail('The project or builder changed. Check the roof and choose an idle crew member.'); return;
+    }
     const form = new FormData(event.currentTarget);
     const field = (key: string) => String(form.get(key) ?? '');
     let action: Control;
@@ -100,6 +149,7 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
         fail('The group changed. Reopen this window to review the current players.'); return;
       }
       if (task === 'mode') action = { type:'group', task:{ type:'mode', mode:ModeSchema.parse(field('mode')) } };
+      else if (task === 'defend' || task === 'disarm') action = { type:'group', task:{ type:'combat', allowed: task === 'defend' } };
       else if (task === 'priority') action = { type:'group', task:{ type:'priority', priority:PrioritySchema.parse(field('priority')) } };
       else if (task === 'follow' && targets.includes(field('player')))
         action = { type:'group', task:{ type:'follow', player:field('player') } };
@@ -119,13 +169,18 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
     } else if (request.type === 'house') {
       const plan = HouseSchema.safeParse({ style: field('style'), width: Number(field('width')), depth: Number(field('depth')),
         wood: field('wood'), turns: Number(field('turns')) });
-      if (!plan.success || activeProject(m.data?.project)) {
+      if (!plan.success || (studio&&!chosenSize) || activeProject(m.data?.project)) {
         fail('Check the house settings and finish the current project before making a preview.'); return;
       }
       action = { type: 'house', ...plan.data };
     } else if (request.type === 'assignment') {
       const count = Number(field('count'));
-      if (task === 'craft') action = { type: 'craft', recipe: field('recipe'), times: count, agent };
+      if (isJob(task)) {
+        if (!online.some(a => a.alias === agent && a.state === 'idle')) {
+          fail(agent + ' needs to be idle. Wait for the current job to finish.'); return;
+        }
+        action = { type: 'work', agent, job: task };
+      } else if (task === 'craft') action = { type: 'craft', recipe: field('recipe'), times: count, agent };
       else if (task === 'follow') action = { type: 'follow', agent, player: field('player') };
       else action = { type: 'gather', count, agent };
     } else if (request.type === 'mode') {
@@ -143,16 +198,25 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
       if (!selected.success || !m.host?.blueprintFiles.includes(selected.data)) { fail('Choose an available blueprint file.'); return; }
       if (activeProject(m.data?.project)) { fail('Wait for the active project to finish.'); return; }
       action = { type: 'preview', file: selected.data };
+    } else if (request.type === 'hallCrew') {
+      if (!approved || !(plan?.custom || plan?.schematic) || previewSignature(plan)!==approved || useArea && area!==m.studioArea) {
+        fail('The plan or site changed. Review the preview again.'); return;
+      }
+      if (!team.length || team.some(name=>!builders.some(a=>a.alias===name))) {
+        fail('Choose at least one available worker. Remove anyone who has started another task.'); return;
+      }
+      action={type:'hallCrew',agents:team,...(useArea && near ? {near} : {})};
     } else if (request.type === 'base' || request.type === 'build') {
-      if (request.type === 'build' && (!approved || previewSignature(m.data?.project) !== approved)) {
+      if (request.type === 'build' && (!approved || previewSignature(m.data?.project) !== approved || useArea&&area!==m.studioArea)) {
         fail('The server preview changed. Close this window and review the new plan.'); return;
       }
       const workers = [field('leader'), field('left'), field('right')];
       if (new Set(workers).size !== 3 || !workers.every(name =>
-        m.data?.agents.some(a => a.alias === name && a.online && a.state === 'idle'))) {
-        fail('Choose three distinct idle workers.'); return;
+        builders.some(a => a.alias === name))) {
+        fail('Choose three different available workers.'); return;
       }
-      action = { type: request.type, leader: workers[0]!, left: workers[1]!, right: workers[2]! };
+      const crew={leader:workers[0]!, left:workers[1]!, right:workers[2]!};
+      action = request.type==='build' && near && useArea ? {type:'build',...crew,near} : { type: request.type,...crew };
     } else action = request;
     try {
       await m.perform(action);
@@ -193,18 +257,24 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
           <option value="follow" disabled={!targets.length}>Follow a player</option>
           <option value="home">Go home</option>
           <option value="resume">Resume paused agents</option>
+          <option value="defend">Enable melee defense</option>
+          <option value="disarm">Disable melee defense</option>
         </select></label>
         {task === 'follow' && <label>Player<select name="player" required>
           {targets.map(name => <option key={name}>{name}</option>)}</select>
           <small>Agents must see the target. A player cannot follow itself.</small></label>}
         <small className="form-help">{task === 'mode'
-          ? 'Cancels each agent’s current task. Civilization and Autonomous allow agents to begin work independently.'
+          ? mode === 'civilization'
+            ? 'The crew finishes active construction. Other tasks end and agents can start settlement work independently.'
+            : 'Cancels current tasks, including active builds. Autonomous mode allows independent work.'
+          : task === 'defend' ? 'Permit automatic strikes and jump attacks against approaching hostile mobs for this session. Agents may craft axes.'
+          : task === 'disarm' ? 'Stop automatic melee attacks for the online crew. Agents may still retreat.'
           : task === 'priority' ? 'Sets supply priorities for future decisions. Current work continues.'
           : task === 'resume' ? 'Allows new work. Cancelled jobs stay cancelled.'
           : task === 'home' ? 'Replaces current tasks with a walk to each agent’s own saved home.'
           : 'Replaces current tasks with following the chosen player.'}</small>
       </>}
-      {(request.type === 'mode' || request.type === 'group' && task === 'mode') && <label>Decision mode<select name="mode" defaultValue={request.type === 'mode' ? request.mode : 'manual'}>
+      {(request.type === 'mode' || request.type === 'group' && task === 'mode') && <label>Decision mode<select name="mode" value={mode} onChange={event => selectMode(event.target.value)}>
         {ModeSchema.options.map(mode => <option key={mode} value={mode}>{humanize(mode)}</option>)}
       </select></label>}
       {request.type === 'expand' && <label>Pending houses
@@ -221,34 +291,49 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
         <label>Action<select value={task} onChange={event => choose(event.target.value)}>
           <option value="gather">Gather logs</option><option value="craft">Craft item</option>
           <option value="follow" disabled={!targets.length}>Follow a player</option>
+          <optgroup label="Survival requests">
+            {Object.entries(jobs).map(([id, [title]]) => <option value={id} key={id}>{title}</option>)}
+          </optgroup>
         </select></label>
         {task === 'craft' && <label>Recipe ID<input name="recipe" required pattern="[a-z_]{1,48}" maxLength={48} defaultValue="planks" />
           <small>For example, sticks, crafting_table or wooden_pickaxe</small></label>}
-        {task === 'follow' ? <label>Player<select required name="player">{targets.map(t => <option key={t}>{t}</option>)}</select></label>
-          : <label>{task === 'craft' ? 'Recipe executions' : 'Logs'}<input type="number" name="count" min="1" max="64" required defaultValue="1" /></label>}
+        {isJob(task) ? <p>{jobs[task][1]}</p> : task === 'follow' ? <label>Player<select required name="player">{targets.map(t => <option key={t}>{t}</option>)}</select></label>
+          : <label>{task === 'craft' ? 'Recipe executions' : 'Logs'}<input type="number" name="count" min="1" max="64" required defaultValue={task === 'gather' ? request.logs ?? 1 : 1} /></label>}
       </>}
       {request.type === 'house' && <>
         <label>Style<select name="style" value={style} onChange={event => design(event.target.value)}>
-          {Styles.options.map(style => <option value={style} key={style}>{style === 'lodge' ? 'Forest lodge' : humanize(style)}</option>)}
+          {Styles.options.map(style => <option value={style} key={style}>{style === 'lodge' ? 'Forest lodge' : humanize(style.replace(/west$/, '_west'))}</option>)}
         </select></label>
         {lodge && <div className="lodge-choice">
           <LodgeMark/><div><strong>Forest lodge · 15 × 9</strong>
           <p>Three gables, a raised ridge and a recessed porch with timber railings. Lamps depend on the crew’s supplies.</p></div>
         </div>}
-        <div className="form-pair" key={style}>
-          <label>Width<select name="width" defaultValue={lodge ? 15 : tower ? 7 : request.width === 7 ? 7 : 5}>{(lodge ? [15] : tower ? [7] : [5,7]).map(n => <option key={n}>{n}</option>)}</select></label>
-          <label>Depth<select name="depth" defaultValue={lodge ? 9 : tower ? 7 : Math.min(request.depth,7)}>{(lodge ? [9] : tower ? [7] : [5,6,7]).map(n => <option key={n}>{n}</option>)}</select></label>
-        </div>
+        {gallery && <div className="lodge-choice">
+          <LodgeMark/><div><strong>Gallery house · 11 × 7</strong>
+          <p>Covered porches flank the entrance. Builders use spare cobblestone or deepslate for the sills and rear chimney. Timber works on its own.</p></div>
+        </div>}
+        {studio && chosenSize && <p>Studio {sizeName(studioSize(chosenSize))} · {sizeText(chosenSize)}
+          {custom?' · includes flooring and room details.':' · includes the floor, furnishings, porch and garden.'}</p>}
+        {studio?<HouseSizeEditor value={shape} change={editShape}/>:<div className="form-pair" key={style}>
+          <label>Width<select name="width" value={width} onChange={event => resize(Number(event.target.value))}>
+            {widths.map(n => <option key={n}>{n}</option>)}
+          </select></label>
+          <label>Depth<select key={width} name="depth" defaultValue={width===15 ? 9 : tower || gallery ? 7 : Math.min(request.depth,7)}>
+            {(width===15 ? [9] : tower || gallery ? [7] : [5,6,7]).map(n => <option key={n}>{n}</option>)}
+          </select></label>
+        </div>}
         <div className="form-pair">
-          <label>Preferred wood<select name="wood" defaultValue={request.wood}>
+          <label>Timber<select name="wood" defaultValue={request.wood}>
             {Woods.options.map(wood => <option value={wood} key={wood}>{humanize(wood)}</option>)}
           </select></label>
-          <label>Entrance<select name="turns" defaultValue={request.turns}>
+          {custom?<label>Entrance<input type="hidden" name="turns" value={0}/><input readOnly value="North"/></label>
+            :<label>Entrance<select name="turns" defaultValue={request.turns}>
             <option value="-1">Fit to terrain</option>
             {['North', 'East', 'South', 'West'].map((name, n) => <option value={n} key={n}>{name}</option>)}
-          </select></label>
+          </select></label>}
         </div>
-        <small className="form-help">Fit to terrain lets the crew choose a rotation after surveying the site.</small>
+        <small className="form-help">{custom?'This footprint stays fixed. Choose a saved area in World to set its location. Every planned material is required.':
+          'The crew needs a level work area and clear headroom. Fit to terrain lets the crew try nearby orientations.'}</small>
       </>}
       {request.type === 'design' && <>
         <div className="form-pair">
@@ -269,16 +354,32 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
         <select name="file" required defaultValue={request.file}>
           {m.host?.blueprintFiles.filter(name => BlueprintFile.safeParse(name).success).map(name => <option key={name}>{name}</option>)}
         </select>
-        <small className="wraptext">server/run/config/olympus-blueprints</small>
+        <small>Private instance library · {m.host?.blueprintFiles.length ?? 0} saved</small>
       </label>}
-      {(request.type === 'base' || request.type === 'build') && <>
-        {request.type === 'build' && m.data?.project && <dl className="facts">
+      {(request.type === 'base' || request.type === 'build' || request.type==='hallCrew') && <>
+        {buildingPreview && m.data?.project && <dl className="facts">
           <div><dt>Preview</dt><dd>{m.data.project.name}</dd></div>
           <div><dt>Placements</dt><dd>{m.data.project.total}</dd></div>
         </dl>}
-        {(['leader', 'left', 'right'] as const).map((role, index) => <label key={role}>{['Leader', 'First helper', 'Second helper'][index]}
+        {area&&<label className="row"><input type="checkbox" checked={useArea} onChange={e=>focusArea(e.target.checked)}/>
+          <span>{m.data?.project?.schematic ? 'Center the schematic on '+area.near.join(', ')+'. The crew walks there first.'
+            : m.data?.project?.custom
+            ? 'Build at '+(area.district??'the Studio plot')+' · '+plotText(previewBounds(area))+' · North entrance.'
+            : 'Survey within 16 blocks of the Studio area at '+area.near.join(', ')+'. The crew walks there first.'}</span></label>}
+        {request.type==='hallCrew' ? <>
+          <div className="row spread crew-controls"><h3>{team.length} selected</h3>
+            <button type="button" onClick={()=>chooseTeam(team.length ? [] : builders.map(a=>a.alias))}>
+              {team.length ? 'Clear' : 'Select available'}</button></div>
+          <div className="crew-grid">{m.agents.filter(a=>team.includes(a.alias)||builders.some(b=>b.alias===a.alias)).map(a=>
+            <label className="row" key={a.slot}>
+              <input type="checkbox" checked={team.includes(a.alias)} onChange={()=>chooseTeam(team.includes(a.alias)
+                ? team.filter(name=>name!==a.alias) : [...team,a.alias])}/>
+              <Mark slot={a.slot}/><div>{a.alias}<small>{!builders.some(b=>b.alias===a.alias)?'Unavailable':a.state==='idle'?'Ready':'Can regroup'}</small></div>
+            </label>)}</div>
+          <small className="form-help">{!useArea&&team.length>0&&`Center at ${team[0]}’s position. `}The crew gathers or crafts missing materials and keeps the exact design.</small>
+        </> : (['leader', 'left', 'right'] as const).map((role, index) => <label key={role}>{['Leader', 'First helper', 'Second helper'][index]}
           <select name={role} required defaultValue={request[role]}>
-            {m.data?.agents.filter(a => a.online && a.state === 'idle').map(a => <option key={a.alias}>{a.alias}</option>)}
+            {builders.map(a => <option key={a.alias}>{a.alias}</option>)}
           </select></label>)}
       </>}
       {restore && <label className="row"><input type="checkbox" required checked={consent} onChange={event => confirm(event.currentTarget.checked)} />
@@ -290,6 +391,7 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
       {error && <div className="alert" role="alert"><AlertTriangle size={15} />{error}</div>}
       <div className="actions"><button type="button" disabled={m.busy} onClick={close}>Cancel</button>
         <button className={remove ? 'destructive' : 'primary'} disabled={m.busy || (restore && (!consent || !saved))
+          || request.type === 'continueGallery' && (!continuation?.action || changedHouse)
           || !!interruption && interruption !== acceptedRisk
           || (request.type === 'join' && !team.length)} type="submit">
           {m.busy ? 'Working…' : labels[request.type]}<ArrowRight size={14} /></button></div>

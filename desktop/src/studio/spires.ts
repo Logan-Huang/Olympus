@@ -110,7 +110,15 @@ function turret(k:Kit,cx:number,cz:number,r:number,eave:number,flag=false) {
   spire(k,cx,cz,r,eave,flag);
 }
 
-export function towers(k:Kit) {
+export function towers(k:Kit,home?:import('./rooms.ts').Home) {
+  if(home) {
+    // Greenery along the gallery sill frames the pair of gable windows.
+    const mid=home.width>>1;
+    const foliage=['crimson','warped','bamboo'].includes(home.wood)?'oak':home.wood;
+    for (let x=1;x<home.width-1;x++) if(Math.abs(x-mid)>=3&&k.get(x,5,3))
+      k.set(x,5,2,foliage+'_leaves[persistent=true]','detail');
+    return;
+  }
   const grand=k.brief.theme==='briar';
   const maritime=k.brief.theme==='tide';
   const height=(maritime?22:grand?23:20)+Math.floor(k.noise(13,1,8)*3);

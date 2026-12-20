@@ -1,19 +1,20 @@
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempDisposableSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MemoryPublisher } from './memory-publisher.js';
 import type { ChatPlan } from './plan-provider.js';
 import { listenBridge } from './bridge.js';
-import { IdSchema } from './contracts.js';
+import { consoleId, IdSchema } from './contracts.js';
 import { ModelsSchema, RoutingSchema } from './router.js';
 import { readCredential } from './vault.js';
 import { OlympusEngine, ProfileSchema, type EngineOptions } from './engine.js';
+import { triageSettings } from './chat-triage.js';
 
-export const consoleId = '00000000-0000-4000-8000-000000000001';
+export { consoleId };
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 type Mode = 'dev' | 'smoke';
 
@@ -102,6 +103,12 @@ export async function launch(mode: Mode, extra: string[], plan?: ChatPlan): Prom
   const directory = temporary?.path ?? join(instance ?? root, 'controller', 'run');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const options = configuration(mode, join(directory, 'memory.sqlite'), process.env);
+  if (mode === 'dev' && existsSync(join(directory, 'astra-designs-only'))) {
+    if (plan && !plan.designOnly) throw new Error('Select Astra for all designs in AI providers');
+    options.requireAstra = true;
+  }
+  // Smoke launches never categorize chat. See ADR 0023.
+  if (mode === 'dev') options.chatTriage = triageSettings(process.env, directory);
   const engine = new OlympusEngine(options, readCredential, plan);
   try {
     await using publisher = new MemoryPublisher(engine, directory);
@@ -117,6 +124,8 @@ export async function launch(mode: Mode, extra: string[], plan?: ChatPlan): Prom
         .map(([id]) => id).join(',');
       env['OLYMPUS_BRIDGE_PORT'] = String(bridge.port);
       env['OLYMPUS_BRIDGE_TOKEN'] = bridge.token;
+      // The server forwards unanswered public chat only with this grant and a usable local model.
+      if (engine.chatTriageActive) env['OLYMPUS_CHAT_TRIAGE'] = '1';
       const providers = engine.getCapabilities();
       const paid = options.routing?.providers.filter(item => item.kind === 'api') ?? [];
       for (const target of paid) {
@@ -124,6 +133,9 @@ export async function launch(mode: Mode, extra: string[], plan?: ChatPlan): Prom
           target.options.service, target.options.maxRequests);
       }
       console.info('Olympus controller ready on loopback (%s).', providers.length ? 'inference enabled' : 'deterministic');
+      if (options.chatTriage?.enabled) {
+        console.info('Chat categories %s.', engine.chatTriageActive ? 'use local Ollama' : 'need a local Ollama model');
+      }
       const child = spawn(file, args, { cwd: root, env, shell: false, stdio: 'inherit' });
       void engine.warmup().catch(() => console.warn('Local model warmup unavailable'));
       const interrupt = () => { child.kill('SIGINT'); };

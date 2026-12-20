@@ -47,7 +47,9 @@ final class Groundworks extends JobSteps {
         };
     }
 
-    private String missing(EntityPlayerMPFake player) {
+    int progress() { return verified; }
+
+    String missing(EntityPlayerMPFake player) {
         if (plan.kind().equals("road") && Cultivate.tool(player, false, plan.length()) < 0) return "shovel";
         if (plan.kind().equals("garden") && Cultivate.tool(player, true, plan.length()) < 0) return "hoe";
         var inventory = stock(player);

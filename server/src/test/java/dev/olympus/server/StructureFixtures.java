@@ -80,6 +80,43 @@ final class StructureFixtures {
         return tag("Schematic", data);
     }
 
+    /** Independent five-by-five house fixture with two gable slopes, panes and a masonry base. */
+    static Tag framed(int version) {
+        var root = sponge(version);
+        var data = version == 2 ? root : root.child("Schematic");
+        var blocks = version == 2 ? root : data.child("Blocks");
+        data.put("Width", (short) 5);
+        data.put("Length", (short) 5);
+        data.put("Height", (short) 5);
+        data.child("Metadata").put("Name", "Timber gable");
+        var palette = tag("minecraft:air", 0, "minecraft:spruce_door[half=lower]", 1,
+                "minecraft:spruce_door[half=upper]", 2, "minecraft:spruce_log[axis=y]", 3,
+                "minecraft:stone_bricks", 4, "minecraft:birch_planks", 5,
+                "minecraft:glass_pane[east=false,north=true,south=true,waterlogged=false,west=false]", 6,
+                "minecraft:oak_planks", 7, "minecraft:dark_oak_planks", 8,
+                "minecraft:spruce_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]", 9,
+                "minecraft:spruce_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]", 10,
+                "minecraft:spruce_slab[type=bottom,waterlogged=false]", 11);
+        blocks.put("Palette", palette);
+        if (version == 2) blocks.put("PaletteMax", palette.size());
+        var cells = new byte[125];
+        for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++) {
+            int offset = z * 5 + x;
+            boolean side = x == 0 || x == 4;
+            boolean end = z == 0 || z == 4;
+            if (side && end) cells[offset] = cells[25 + offset] = cells[50 + offset] = 3;
+            else if (side || end) {
+                cells[offset] = (byte) (x == 2 && z == 0 ? 1 : 4);
+                cells[offset + 25] = (byte) (cells[offset] == 1 ? 2 : side && z % 2 == 1 ? 6 : 5);
+                cells[offset + 50] = 7;
+            } else cells[offset + 50] = 8;
+            if (!side) cells[offset + 75] = (byte) (x == 1 ? 9 : x == 3 ? 10 : 8);
+            if (x == 2) cells[offset + 100] = 11;
+        }
+        blocks.put(version == 2 ? "BlockData" : "Data", cells);
+        return root;
+    }
+
     static Tag litematic(int version) {
         long[] words = new long[2];
         byte[] cells = cells();
@@ -168,10 +205,13 @@ final class StructureFixtures {
 
     public static void main(String[] args) throws IOException {
         if (args.length != 1) throw new IllegalArgumentException("Provide a new output directory");
-        Path dir = Files.createDirectory(Path.of(args[0]));
+        Path target = Path.of(args[0]).toAbsolutePath();
+        Files.createDirectories(target.getParent());
+        Path dir = Files.createDirectory(target);
         Files.write(dir.resolve("starter.nbt"), gzip(nbt("", vanilla())), StandardOpenOption.CREATE_NEW);
         Files.write(dir.resolve("starter-v2.schem"), gzip(nbt("Schematic", sponge(2))), StandardOpenOption.CREATE_NEW);
         Files.write(dir.resolve("starter.schem"), gzip(nbt("", sponge(3))), StandardOpenOption.CREATE_NEW);
+        Files.write(dir.resolve("specimen.schem"), gzip(nbt("", framed(3))), StandardOpenOption.CREATE_NEW);
         Files.write(dir.resolve("starter.litematic"), gzip(nbt("", litematic(7))), StandardOpenOption.CREATE_NEW);
     }
 }
