@@ -1,5 +1,15 @@
 # Progress · December 19, 2026
 
+## December 21 · Controller: Studio designs on local models and conflicting reports
+
+Controller only, developed from 7653045 in a Linux cloud container. No gameplay Java, world, real model or live server was involved.
+
+- Studio requests that left the panel or tile open needed 4,400–4,730 bytes with the starter materials in three measured samples, over the 4,096 of the `eco` and default `balanced` profiles. They returned the local design without reaching the model. A sample with both materials fixed already fit. `fitPalette` now shortens the guidance and then the menus. The same samples fit in 3,815–4,065 bytes, and 215 panels with 209 tiles fit both 4,096 and 8,192.
+- A local `budget` refusal no longer counts as a model failure. Before, three oversized designs put ordinary chat on the same model into the 30-second cooldown.
+- A repeated experience or outcome ID with different facts keeps the first report, logs `event=report_conflict` without its content and leaves the link open. Before, it closed the link and cancelled every pending request. Unknown proposals, malformed frames and all other errors still close it.
+
+Node 24.24.0: controller 95 of 95 (five new tests, 90 before), desktop 161 of 161. Tests used simulated Ollama servers, in-memory databases and temporary folders. How well a real local model designs from the shorter guidance is unmeasured.
+
 ## December 19 · Live-play fixes: plain requests, mining progression, owner house orders, the Nether
 
 This round answered the first live session on the reset world (seed 7028296076307901882, 19:30–19:41). There, requests went unanswered, the founding Hearth house halted three times on a hillside, a Studio design was dropped, miners could not reach stone and Poseidon died in lava. Each fix was developed in its own worktree, then merged and re-tested together. Windows 11, i9-14900F, Temurin 25.0.5.1+2, Minecraft Java 26.4, Gradle wrapper offline with `--no-daemon`, Node 24.24.0, no model calls. Other smoke servers often ran at the same time. Fixtures are flat unless a line names the owner's seed. Nothing here has run on the owner's save yet.

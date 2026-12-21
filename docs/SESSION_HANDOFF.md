@@ -1,5 +1,12 @@
 # Session handoff · December 19, 2026
 
+## December 21 · Controller fixes: integration notes
+
+- `fitPalette` in `controller/src/reasoning.ts` serves Ollama and API targets. `ReportConflict` in `contracts.ts` is the only report error the bridge tolerates.
+- Open, gameplay Java: `DistrictJobs.java:132` starts a retry with the same `job.id`, which `Tasks.java:365` reports as the event ID. The link now survives, but the retry's result is not remembered. Give each attempt its own ID, as `CrewSupplies.java:215` does. This path is from reading the code and has not been reproduced in a running server.
+- Open, desktop: restore requires an existing `world/level.dat`, and a cleanup failure after a successful swap is reported as an interrupted restore (`backup.rs`, `files.rs`). Both are from reading the code.
+- Try one Studio request on the default profile with a real local model and check that its source is `ollama`.
+
 ## December 19 · Live-play fixes: integration notes and next priorities
 
 What changed and where:
