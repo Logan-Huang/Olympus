@@ -100,7 +100,7 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
     backup: 'Save the stopped world and the controller memory database, when present. That database contains private memories for all worlds.',
     restore: 'Replace the stopped world with the backup' + (saved ? ' from ' + dateTime(saved.createdAt) : '') + '. ' +
       (saved?.includesMemory ? 'This also replaces the entire controller database, including memories for ALL worlds. ' : 'This copy has no controller database. ') +
-      'A rollback copy is created before replacement.',
+      'A complete world gets a verified rollback copy. If level.dat is missing, any remaining data is kept separately for recovery.',
     spawn: 'Connect ' + agent + ' as a survival player using its saved profile.',
     join: 'Pick a crew. Each agent keeps its own inventory and identity. You can change model assignments in AI providers while the server is stopped.',
     finishRoof: agent + ' will use the original plan and carried materials for the remaining roof blocks. The builder can craft and install three ladders on a front corner for permanent roof access.',

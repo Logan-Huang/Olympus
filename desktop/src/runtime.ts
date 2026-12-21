@@ -116,8 +116,11 @@ export const sendAction = (action: Action): Promise<void> => invoke('send_action
 export const importBlueprint = (file: { name: string; data: string }): Promise<string> => invoke('import_blueprint', file)
 export const readInbox = (world: string): Promise<unknown> => invoke('read_inbox', { world })
 export const backupWorld = (): Promise<Backup> => invoke('backup_world')
-/** Returns a verified rollback copy of the world as it was before the restore. */
-export const restoreWorld = (id: string): Promise<Backup> => invoke('restore_world', { id })
+export interface RestoreReceipt {
+  rollback: Backup | null
+  retained: string | null
+}
+export const restoreWorld = (id: string): Promise<RestoreReceipt> => invoke('restore_world', { id })
 export const openEula = (): Promise<void> => invoke('open_eula')
 export const openDependency = (name: 'jdk' | 'ollama' | 'usage'): Promise<void> => invoke('open_dependency', { name })
 export const saveRules = (settings: Rules): Promise<void> => invoke('save_rules', { settings })

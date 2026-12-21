@@ -127,7 +127,10 @@ export function useMonitor() {
       } else if (action.type === 'backup' && canBackup) {
         const saved = await backupWorld(); result = 'Backup saved with ' + saved.files + ' files.';
       } else if (action.type === 'restore' && canBackup) {
-        const saved = await restoreWorld(action.id); result = 'World restored. Rollback copy saved as ' + saved.id + '.';
+        const { rollback, retained } = await restoreWorld(action.id);
+        result = 'World restored.';
+        if (rollback) result += ' Rollback copy saved as ' + rollback.id + '.';
+        if (retained) result += (rollback ? ' Temporary files remain in ' : ' Previous data kept in ') + 'server/run/' + retained + '.';
       } else if (canSend && action.type !== 'startServer' && action.type !== 'stopServer' && action.type !== 'backup' && action.type !== 'restore') {
         const since = Date.now();
         await sendAction(action);

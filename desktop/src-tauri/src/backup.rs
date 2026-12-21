@@ -11,8 +11,7 @@ use tempfile::TempDir;
 const DATABASE: &str = "memory.sqlite";
 const IO: &str = "Snapshot I/O failed. Check permissions and free space";
 const INVALID: &str = "Snapshot integrity check failed";
-const RECOVERY: &str =
-    "Restore interrupted. Keep the original files in server/run/.olympus-replacement for recovery";
+const RECOVERY: &str = "Restore interrupted. Preserve server/run/.olympus-replacement and its listed recovery directory";
 const RESERVE: u64 = 256 * 1024 * 1024;
 
 fn require_space(free: Option<u64>, bytes: u64) -> Result<()> {
@@ -36,6 +35,12 @@ pub struct Backup {
     includes_memory: bool,
     #[serde(default)]
     kind: Kind,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Restore {
+    pub rollback: Option<Backup>,
+    pub retained: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -293,8 +298,13 @@ fn save(run: &Path, memory: Option<&mut File>, dir: &Path, kind: Kind) -> Result
     Ok(data.summary)
 }
 
-fn replace(run: &Path, db: &Path, staged: &Path, includes_memory: bool) -> Result<()> {
-    let holding = run.join(".olympus-replacement");
+fn replace(run: &Path, db: &Path, staged: &Path, includes_memory: bool) -> Result<PathBuf> {
+    let marker = run.join(".olympus-replacement");
+    let previous = tempfile::Builder::new()
+        .prefix(".olympus-previous-")
+        .tempdir_in(run)
+        .map_err(|_| IO)?;
+    let holding = previous.path();
     let world = run.join("world");
     let old = holding.join("world");
     let new = staged.join("world");
@@ -332,28 +342,44 @@ fn replace(run: &Path, db: &Path, staged: &Path, includes_memory: bool) -> Resul
         moves.push((db.to_owned(), holding.join(DATABASE)));
         moves.push((staged.join(DATABASE), db.to_owned()));
     }
-    fs::create_dir(&holding).map_err(|_| RECOVERY)?;
     #[cfg(windows)]
-    fs::create_dir(&old).map_err(|_| RECOVERY)?;
-    for (index, (from, to)) in moves.iter().enumerate() {
-        if files::present(to) == Ok(false) && fs::rename(from, to).is_ok() {
-            continue;
+    fs::create_dir(&old).map_err(|_| IO)?;
+    // The lockout marker names the originals. Never leave their lifetime tied
+    // to a TempDir destructor once the exchange has started.
+    let mut journal = tempfile::NamedTempFile::new_in(run).map_err(|_| IO)?;
+    writeln!(
+        journal,
+        "{}",
+        holding.file_name().and_then(|s| s.to_str()).ok_or(IO)?
+    )
+    .and_then(|_| journal.as_file().sync_all())
+    .map_err(|_| IO)?;
+    drop(journal.persist_noclobber(&marker).map_err(|_| RECOVERY)?);
+    let holding = previous.keep();
+    let mut completed = 0;
+    for (from, to) in &moves {
+        if files::present(to) != Ok(false) || fs::rename(from, to).is_err() {
+            break;
         }
-        // Never overwrite an unexpected entry during rollback. Keep the
-        // recovery marker and original files if the exchange cannot unwind.
-        for (original, moved) in moves[..index].iter().rev() {
-            if files::present(original) != Ok(false) {
-                return Err(RECOVERY);
-            }
-            fs::rename(moved, original).map_err(|_| RECOVERY)?;
-        }
-        #[cfg(windows)]
-        fs::remove_dir(&old).map_err(|_| RECOVERY)?;
-        fs::remove_dir(holding).map_err(|_| RECOVERY)?;
-        return Err("Replacement failed. Original world and memory retained");
+        completed += 1;
     }
-    // The verified pre-restore snapshot persists independently of this temporary holding directory.
-    fs::remove_dir_all(holding).map_err(|_| RECOVERY)
+    // Retiring the marker commits the exchange. Cleanup happens separately.
+    if completed == moves.len() && fs::remove_file(&marker).is_ok() {
+        return Ok(holding);
+    }
+    // Never overwrite an unexpected entry during rollback. Keep the
+    // recovery marker and original files if the exchange cannot unwind.
+    for (original, moved) in moves[..completed].iter().rev() {
+        if files::present(original) != Ok(false) {
+            return Err(RECOVERY);
+        }
+        fs::rename(moved, original).map_err(|_| RECOVERY)?;
+    }
+    #[cfg(windows)]
+    let _ = fs::remove_dir(&old);
+    let _ = fs::remove_dir(holding);
+    fs::remove_file(marker).map_err(|_| RECOVERY)?;
+    Err("Replacement failed. Original world and memory retained")
 }
 
 fn paused_memory(root: &Path) -> Result<(PathBuf, Option<File>)> {
@@ -375,10 +401,10 @@ fn paused_memory(root: &Path) -> Result<(PathBuf, Option<File>)> {
     Ok((path, file))
 }
 
-pub fn offline(root: &Path, restore: Option<&str>) -> Result<Backup> {
+pub fn offline(root: &Path) -> Result<Backup> {
     files::layout(root)?;
     let guard = files::lock_desktop(&root.join("server/run"))?;
-    offline_locked(root, restore, &guard, Kind::Manual)
+    offline_locked(root, &guard, Kind::Manual)
 }
 
 /// Prune only verified, explicitly automatic snapshots. Keep legacy, rollback and
@@ -421,30 +447,42 @@ fn trim_automatic(root: &Path, latest: &Backup, keep: u16) -> Result<()> {
 }
 
 pub fn automatic(root: &Path, guard: files::DesktopLock, keep: u16) -> Result<Backup> {
-    let saved = offline_locked(root, None, &guard, Kind::Automatic)?;
+    let saved = offline_locked(root, &guard, Kind::Automatic)?;
     trim_automatic(root, &saved, keep)
         .map_err(|_| "New backup saved. Older automatic backups need review")?;
     Ok(saved)
 }
 
 /// The host transfers its existing desktop lock directly to a post-shutdown backup.
-pub fn offline_locked(
-    root: &Path,
-    restore: Option<&str>,
-    _desktop: &files::DesktopLock,
-    kind: Kind,
-) -> Result<Backup> {
+pub fn offline_locked(root: &Path, _desktop: &files::DesktopLock, kind: Kind) -> Result<Backup> {
     files::layout(root)?;
     let run = root.join("server/run");
     let _session = files::reserve_world(&run)?;
-    let (db_path, mut db) = paused_memory(root)?;
+    let (_, mut db) = paused_memory(root)?;
     let dir = root.join("backups/desktop");
     files::ensure(&root.join("backups"))?;
     files::ensure(&dir)?;
-    let Some(id) = restore else {
-        return save(&run, db.as_mut(), &dir, kind);
-    };
+    save(&run, db.as_mut(), &dir, kind)
+}
+
+pub fn restore(root: &Path, id: &str) -> Result<Restore> {
+    restore_with(root, id, |path| fs::remove_dir_all(path))
+}
+
+fn restore_with(
+    root: &Path,
+    id: &str,
+    cleanup: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<Restore> {
+    files::layout(root)?;
+    let run = root.join("server/run");
+    let _guard = files::lock_desktop(&run)?;
+    if !files::directory(&root.join("backups")) {
+        return Err(INVALID);
+    }
+    let dir = root.join("backups/desktop");
     let requested = manifest(&dir, id)?;
+    let (db_path, mut db) = paused_memory(root)?;
     if requested.summary.includes_memory != db.is_some() {
         return Err("Backup and installation disagree about controller memory. No files replaced");
     }
@@ -457,9 +495,30 @@ pub fn offline_locked(
     } else {
         None
     };
-    let rollback = save(&run, db.as_mut(), &dir, Kind::Rollback)?;
-    replace(&run, &db_path, stage.path(), db.is_some())?;
-    Ok(rollback)
+    // Check the incoming copy before creating even a session lock in a missing world.
+    let session = files::reserve_restore_target(&run)?;
+    let world = run.join("world");
+    let complete = files::present(&world.join("level.dat"))?;
+    let rollback = complete
+        .then(|| save(&run, db.as_mut(), &dir, Kind::Rollback))
+        .transpose()?;
+    // A missing level.dat cannot be turned into a valid rollback. Keep every
+    // remaining file and the paired database outside snapshot retention.
+    let preserve = !complete
+        && (db.is_some()
+            || fs::read_dir(&world)
+                .map_err(|_| IO)?
+                .any(|item| item.is_err() || item.is_ok_and(|e| e.file_name() != "session.lock")));
+    let holding = replace(&run, &db_path, stage.path(), db.is_some())?;
+    drop(db);
+    // On Windows the existing session lock still protects the installed world.
+    #[cfg(not(windows))]
+    drop(session);
+    #[cfg(windows)]
+    let _session = session;
+    let retained = (preserve || cleanup(&holding).is_err())
+        .then(|| holding.file_name().unwrap().to_string_lossy().into_owned());
+    Ok(Restore { rollback, retained })
 }
 
 #[cfg(test)]
@@ -471,9 +530,9 @@ mod tests {
         let tmp = fixture();
         let root = tmp.path();
         let guard = || files::lock_desktop(&root.join("server/run")).unwrap();
-        let manual = offline(root, None).unwrap();
-        let saved = offline_locked(root, None, &guard(), Kind::Upgrade).unwrap();
-        let rollback = offline(root, Some(&manual.id)).unwrap();
+        let manual = offline(root).unwrap();
+        let saved = offline_locked(root, &guard(), Kind::Upgrade).unwrap();
+        let rollback = restore(root, &manual.id).unwrap().rollback.unwrap();
         for _ in 0..4 {
             std::thread::sleep(std::time::Duration::from_millis(2));
             automatic(root, guard(), 0).unwrap();
@@ -559,7 +618,7 @@ mod tests {
         let db = root.join("controller/run/memory.sqlite");
         let world = root.join("server/run/world/level.dat");
         let original = fs::read(&db).unwrap();
-        let first = offline(root, None).unwrap();
+        let first = offline(root).unwrap();
         assert!(first.includes_memory);
         assert_eq!(first.files, 3);
         assert_eq!(list(root), vec![first.clone()]);
@@ -580,35 +639,132 @@ mod tests {
         );
         let second = fs::read(&db).unwrap();
         assert_ne!(original, second);
-        let rollback = offline(root, Some(&first.id)).unwrap();
+        let rollback = restore(root, &first.id).unwrap().rollback.unwrap();
         assert_eq!(fs::read(&world).unwrap(), b"before");
         assert_eq!(fs::read(&db).unwrap(), original);
         std::thread::sleep(std::time::Duration::from_millis(2));
-        offline(root, Some(&rollback.id)).unwrap();
+        restore(root, &rollback.id).unwrap();
         assert_eq!(fs::read(&world).unwrap(), b"second");
         assert_eq!(fs::read(&db).unwrap(), second);
         assert!(!root.join("server/run/.olympus-replacement").exists());
     }
 
     #[test]
+    fn missing_world_is_created_only_after_verification() {
+        let temp = fixture();
+        let root = temp.path();
+        let run = root.join("server/run");
+        let world = run.join("world");
+        let saved = offline(root).unwrap();
+        fs::rename(&world, root.join("unavailable")).unwrap();
+        assert!(offline(root).is_err());
+        let level = root
+            .join("backups/desktop")
+            .join(&saved.id)
+            .join("world/level.dat");
+        fs::write(&level, b"damaged").unwrap();
+        assert!(restore(root, &saved.id).is_err());
+        assert!(!world.exists());
+        fs::write(level, b"before").unwrap();
+        let result = restore(root, &saved.id).unwrap();
+        assert!(result.rollback.is_none() && result.retained.is_none());
+        assert_eq!(fs::read(world.join("region/test.mca")).unwrap(), b"blocks");
+        assert_eq!(list(root), vec![saved]);
+        assert!(files::reserve_world(&run).is_ok());
+    }
+
+    #[test]
+    fn missing_level_retains_the_partial_world_and_its_memory() {
+        let temp = fixture();
+        let root = temp.path();
+        database(root);
+        let run = root.join("server/run");
+        let db = root.join("controller/run/memory.sqlite");
+        let original = fs::read(&db).unwrap();
+        let saved = offline(root).unwrap();
+        fs::remove_file(run.join("world/level.dat")).unwrap();
+        fs::remove_file(run.join("world/session.lock")).unwrap();
+        fs::write(run.join("world/region/test.mca"), b"salvage").unwrap();
+        fs::write(&db, b"other memory").unwrap();
+        assert!(offline(root).is_err());
+        let result = restore(root, &saved.id).unwrap();
+        assert!(result.rollback.is_none());
+        let prior = run.join(result.retained.unwrap());
+        assert_eq!(
+            fs::read(prior.join("world/region/test.mca")).unwrap(),
+            b"salvage"
+        );
+        assert_eq!(fs::read(prior.join(DATABASE)).unwrap(), b"other memory");
+        assert_eq!(fs::read(db).unwrap(), original);
+        assert_eq!(fs::read(run.join("world/level.dat")).unwrap(), b"before");
+        assert!(files::reserve_world(&run).is_ok());
+    }
+
+    #[test]
+    fn cleanup_failure_does_not_block_the_restored_world_or_rollback() {
+        let temp = fixture();
+        let root = temp.path();
+        let run = root.join("server/run");
+        let level = run.join("world/level.dat");
+        let saved = offline(root).unwrap();
+        fs::write(&level, b"after").unwrap();
+        let result = restore_with(root, &saved.id, |path| {
+            assert!(!run.join(".olympus-replacement").exists());
+            assert_eq!(fs::read(path.join("world/level.dat")).unwrap(), b"after");
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap();
+        let retained = run.join(result.retained.unwrap());
+        assert_eq!(
+            fs::read(retained.join("world/level.dat")).unwrap(),
+            b"after"
+        );
+        assert_eq!(fs::read(&level).unwrap(), b"before");
+        let rollback = result.rollback.unwrap();
+        assert_eq!(rollback.kind, Kind::Rollback);
+        restore(root, &rollback.id).unwrap();
+        assert_eq!(fs::read(level).unwrap(), b"after");
+    }
+
+    #[test]
+    fn interrupted_restore_and_active_desktop_still_block_recovery() {
+        let temp = fixture();
+        let root = temp.path();
+        let run = root.join("server/run");
+        let saved = offline(root).unwrap();
+        fs::remove_file(run.join("world/level.dat")).unwrap();
+        let guard = files::lock_desktop(&run).unwrap();
+        assert_eq!(restore(root, &saved.id).unwrap_err(), files::DESKTOP_BUSY);
+        drop(guard);
+        let marker = run.join(".olympus-replacement");
+        fs::write(&marker, b".olympus-previous-existing").unwrap();
+        assert!(restore(root, &saved.id).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), b".olympus-previous-existing");
+        fs::remove_file(marker).unwrap();
+        fs::create_dir(run.join(".olympus-replacement")).unwrap();
+        assert!(restore(root, &saved.id).is_err());
+        assert!(!run.join("world/level.dat").exists());
+    }
+
+    #[test]
     fn invalid_snapshot_mixed_database_state_and_sidecars_block_changes() {
         let temp = fixture();
         let root = temp.path();
-        let backup = offline(root, None).unwrap();
+        let backup = offline(root).unwrap();
         let current = root.join("server/run/world/level.dat");
         fs::write(&current, b"newer").unwrap();
-        assert!(offline(root, Some("../server/run/world")).is_err());
+        assert!(restore(root, "../server/run/world").is_err());
         let tampered = root
             .join("backups/desktop")
             .join(&backup.id)
             .join("world/level.dat");
         fs::write(&tampered, b"tamper").unwrap();
-        assert!(offline(root, Some(&backup.id)).is_err());
+        assert!(restore(root, &backup.id).is_err());
         fs::write(&tampered, b"before").unwrap();
         database(root);
-        assert!(offline(root, Some(&backup.id)).is_err());
+        assert!(restore(root, &backup.id).is_err());
         fs::write(root.join("controller/run/memory.sqlite-wal"), b"pending").unwrap();
-        assert!(offline(root, None).is_err());
+        assert!(offline(root).is_err());
         assert_eq!(fs::read(current).unwrap(), b"newer");
     }
 
@@ -649,7 +805,7 @@ mod tests {
         );
         fs::create_dir(run.join(".olympus-replacement")).unwrap();
         assert!(files::lock_world(&run).is_err());
-        assert!(offline(root, None).is_err());
+        assert!(offline(root).is_err());
     }
 
     #[cfg(windows)]
@@ -687,15 +843,15 @@ mod tests {
         let root = temp.path();
         let link = root.join("server/run/world/region/link");
         symlink(root.join("controller"), &link).unwrap();
-        assert!(offline(root, None).is_err());
+        assert!(offline(root).is_err());
         fs::remove_file(&link).unwrap();
         fs::hard_link(root.join("server/run/world/level.dat"), &link).unwrap();
-        assert!(offline(root, None).is_err());
+        assert!(offline(root).is_err());
         fs::remove_file(link).unwrap();
         let moved = root.join("other");
         fs::rename(root.join("controller"), &moved).unwrap();
         symlink(&moved, root.join("controller")).unwrap();
-        assert!(offline(root, None).is_err());
+        assert!(offline(root).is_err());
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub fn prepare(root: &Path, lock: &files::DesktopLock, digest: &str) -> Result<b
     }
     let save = pending(root, digest);
     if save {
-        backup::offline_locked(root, None, lock, backup::Kind::Upgrade)?;
+        backup::offline_locked(root, lock, backup::Kind::Upgrade)?;
     } else if files::present(&run.join("world"))?
         && std::fs::read_dir(run.join("world"))
             .map_err(|_| FAILED)?

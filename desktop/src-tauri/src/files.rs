@@ -230,10 +230,21 @@ pub fn lock_world(run: &Path) -> Result<Option<File>> {
 /// A restored world may not have a session.lock yet. Reserve a fresh lock before
 /// publishing it so another launch cannot enter during the database replacement.
 pub fn reserve_world(run: &Path) -> Result<File> {
+    reserve(run, false)
+}
+
+/// Only a verified restore may reserve an empty or incomplete destination.
+pub fn reserve_restore_target(run: &Path) -> Result<File> {
+    reserve(run, true)
+}
+
+fn reserve(run: &Path, restoring: bool) -> Result<File> {
     if let Some(file) = lock_world(run)? {
         return Ok(file);
     }
-    if !regular(&run.join("world/level.dat")) {
+    if restoring {
+        ensure(&run.join("world"))?;
+    } else if !regular(&run.join("world/level.dat")) {
         return Err("No complete local world was found");
     }
     let path = run.join("world/session.lock");
