@@ -2,7 +2,6 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Blaze;
 import net.minecraft.world.item.Item;
@@ -40,7 +39,7 @@ final class BlazeRods implements Skill {
     private final Set<BlockPos> refused = new HashSet<>();
     private Stage stage = Stage.GEAR;
     private Skill child;
-    private PortalTrip trip;
+    private final Agent agent;
     private BlockPos arrival, fortress, spawner, explore, nest;
     private Vec3 standoff;
     private List<BlockPos> route;
@@ -53,8 +52,12 @@ final class BlazeRods implements Skill {
     private String reason;
     private String detail = "readying gear for the Nether";
 
-    BlazeRods(Tasks tasks, int wanted) {
+    BlazeRods(Tasks tasks, int wanted) { this(tasks, wanted, null); }
+
+    /** With an agent, a missing portal is walked to or built first instead of ending the job. */
+    BlazeRods(Tasks tasks, int wanted, Agent agent) {
         this.tasks = tasks;
+        this.agent = agent;
         this.wanted = NetherRules.rods(wanted);
     }
 
@@ -71,7 +74,7 @@ final class BlazeRods implements Skill {
     }
 
     /** The portal trip inside this job has carried the agent across. */
-    boolean arrived(ServerPlayer p) { return trip != null && trip.arrived(p); }
+    @Override public boolean crossed(EntityPlayerMPFake p) { return child != null && child.crossed(p); }
 
     private int rods(EntityPlayerMPFake p) { return p.getInventory().countItem(Items.BLAZE_ROD) - start; }
 
@@ -93,6 +96,8 @@ final class BlazeRods implements Skill {
     @Override public Outcome tick(EntityPlayerMPFake p) {
         if (start < 0) start = p.getInventory().countItem(Items.BLAZE_ROD);
         ++stageTicks;
+        // Reaching the Nether has its own limits. This clock is for the hunt.
+        if (stage == Stage.OUTBOUND) ticks = 0;
         if (++ticks > LIMIT && stage != Stage.HOMEWARD && stage != Stage.INBOUND && stage != Stage.DONE)
             return home(p, "ran out of time");
         if (nether(p)) lowest = Math.min(lowest, p.getHealth());
@@ -116,8 +121,7 @@ final class BlazeRods implements Skill {
         return switch (stage) {
             case GEAR -> gear(p);
             case OUTBOUND -> {
-                trip = new PortalTrip(tasks, true);
-                child = trip;
+                child = agent == null ? new PortalTrip(tasks, true) : new NetherJourney(tasks, agent, true);
                 detail = "walking through the portal";
                 yield Outcome.RUNNING;
             }
@@ -127,8 +131,7 @@ final class BlazeRods implements Skill {
             case HOMEWARD -> homeward(p);
             case INBOUND -> {
                 // Hurt or burning, the agent still crosses: waiting by the portal under fire is worse.
-                trip = new PortalTrip(tasks, false).escape();
-                child = trip;
+                child = new PortalTrip(tasks, false).escape();
                 detail = "stepping back through the portal";
                 yield Outcome.RUNNING;
             }
@@ -521,7 +524,9 @@ final class BlazeRods implements Skill {
         return Outcome.FAILED;
     }
 
-    @Override public String detail() { return detail; }
+    @Override public String detail() {
+        return stage == Stage.OUTBOUND && child instanceof NetherJourney ? "on the way: " + child.detail() : detail;
+    }
 
     /** A meal or another reflex may pause the job anywhere: the fight and the walk resume from where it stands. */
     @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {
@@ -532,7 +537,7 @@ final class BlazeRods implements Skill {
         return true;
     }
 
-    @Override public boolean canResumeAway() { return true; }
+    @Override public boolean canResumeAway() { return !(child instanceof NetherJourney journey) || journey.canResumeAway(); }
 
     @Override public void stop(EntityPlayerMPFake p) {
         if (child != null) child.stop(p);

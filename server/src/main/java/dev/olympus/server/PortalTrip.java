@@ -6,7 +6,6 @@ import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
@@ -19,6 +18,7 @@ import java.util.UUID;
 /** Walk up to a visible active Nether portal. Only vanilla portal contact may change the dimension. */
 final class PortalTrip implements Skill {
     private final Claims claims;
+    private final PortalBook book;
     private final ResourceKey<Level> target;
     private final Navigator route = new Navigator();
     private ServerGamePacketListenerImpl connection;
@@ -26,12 +26,15 @@ final class PortalTrip implements Skill {
     private BlockPos portal;
     private BlockPos front;
     private BlockPos exit;
+    private BlockPos landed;
+    private boolean unseen;
     private int ticks, rays, entering, crossed;
     private boolean contact;
     private String detail = "looking for a lit portal";
 
     PortalTrip(Tasks tasks, boolean nether) {
         claims = tasks.claims();
+        book = tasks.portals;
         target = nether ? Level.NETHER : Level.OVERWORLD;
     }
 
@@ -50,7 +53,10 @@ final class PortalTrip implements Skill {
     @Override public String skillName() { return target == Level.NETHER ? "nether" : "overworld"; }
     @Override public int step() { return crossed > 0 ? 2 : portal == null ? 0 : 1; }
 
-    boolean arrived(ServerPlayer p) {
+    /** True when the trip ended only because no lit portal was in view: nothing was tried and nothing was lost. */
+    boolean unseen() { return unseen; }
+
+    @Override public boolean crossed(EntityPlayerMPFake p) {
         return contact && p.level().dimension() == target && p.connection == connection
                 && p.getUUID().equals(traveler) && p.isAlive() && !p.isRemoved();
     }
@@ -59,7 +65,7 @@ final class PortalTrip implements Skill {
         boolean ready = escaping ? MenuActions.canUseMenu(p) && p.containerMenu == p.inventoryMenu && !p.isPassenger()
                 && !p.isInLiquid() : Farm.ready(p);
         if (++ticks > 1000 || !ready) return fail("portal trip unsafe or timed out");
-        if (arrived(p)) return leave(p);
+        if (crossed(p)) return leave(p);
         if (p.level().dimension() != (target == Level.NETHER ? Level.OVERWORLD : Level.NETHER))
             return fail("wrong departure dimension");
         if (p.isOnPortalCooldown()) {
@@ -68,7 +74,11 @@ final class PortalTrip implements Skill {
         }
         if (portal == null) {
             if (!p.onGround()) return Outcome.RUNNING;
-            if (!find(p)) return rays >= 72 ? fail("need a lit portal in view on level ground") : Outcome.RUNNING;
+            if (!find(p)) {
+                unseen = rays >= 72;
+                return unseen ? fail("need a lit portal in view on level ground") : Outcome.RUNNING;
+            }
+            Portals.saw(book, p, PortalBook.Kind.PORTAL, portal, front);
             connection = p.connection;
             traveler = p.getUUID();
             detail = "walking to portal at " + portal.toShortString();
@@ -142,6 +152,7 @@ final class PortalTrip implements Skill {
             route.stop(p);
             claims.release(this);
             detail = "arrived in the " + skillName() + ", checking the exit";
+            if (p.getInBlockState().is(Blocks.NETHER_PORTAL)) landed = p.blockPosition().immutable();
         }
         if (crossed > 100) return fail("arrived but could not leave safely");
         if (exit == null) {
@@ -176,6 +187,8 @@ final class PortalTrip implements Skill {
     }
 
     private Outcome success(EntityPlayerMPFake p) {
+        // The way back: this portal, seen from the step the traveler just took out of it.
+        if (landed != null) Portals.saw(book, p, PortalBook.Kind.PORTAL, landed, p.blockPosition());
         detail = "walked through to the " + skillName() + " at " + p.blockPosition().toShortString();
         return Outcome.SUCCESS;
     }

@@ -142,7 +142,8 @@ record PlainRequest(Kind kind, String subject) {
         };
         String hint = switch (place) {
             case "end_city" -> " In the End, ask “@Hades raid an End city”.";
-            case "nether_portal" -> " With a lit portal in sight, ask “@Hades enter the Nether”.";
+            case "fortress" -> " Ask “get 7 blaze rods” and we'll look for one from the portal.";
+            case "stronghold" -> " Ask “find the stronghold” with eyes of ender in the pack.";
             default -> "";
         };
         return "Nobody can search for " + name + " on request yet." + hint

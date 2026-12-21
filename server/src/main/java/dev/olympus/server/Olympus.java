@@ -224,6 +224,7 @@ public final class Olympus implements DedicatedServerModInitializer {
             if (!canRequest(sender)) return "Crew work needs a local request permit.";
             return manager.request(sender, isCrew(alias) ? null : alias, WorkOrder.named(job));
         }
+        if (place.equals("nether_portal")) return manager.portal(sender);
         String question = PlainRequest.landmarkQuestion(place);
         return question != null ? manager.greet(sender, question) : PlainRequest.unsupported(place);
     }

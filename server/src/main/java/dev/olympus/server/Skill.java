@@ -22,6 +22,9 @@ interface Skill {
     /** True while the job only waits in place, so the player may look around without moving. */
     default boolean loitering() { return false; }
 
+    /** True on the tick this job's own portal contact has carried the player into another dimension. */
+    default boolean crossed(EntityPlayerMPFake player) { return false; }
+
     default String skillName() {
         String name = getClass().getSimpleName();
         return name.isEmpty() ? "follow" : name.toLowerCase(java.util.Locale.ROOT);

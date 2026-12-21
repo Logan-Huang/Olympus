@@ -55,7 +55,7 @@ final class PortalLight implements Skill {
     int already() { return already; }
 
     /** For {@link Tasks}: arriving in the End is this job's expected dimension change. */
-    boolean arrived(EntityPlayerMPFake p) { return entering && p.level().dimension() == Level.END; }
+    @Override public boolean crossed(EntityPlayerMPFake p) { return entering && p.level().dimension() == Level.END; }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
         ticks++;

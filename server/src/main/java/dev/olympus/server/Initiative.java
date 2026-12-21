@@ -38,6 +38,7 @@ final class Initiative implements AutoCloseable {
     private final CourtyardWork courtyard = new CourtyardWork();
     private final Hunt.Supplies game = new Hunt.Supplies();
     private final Commons commons = new Commons();
+    private final Endgame endgame = new Endgame();
     private final Map<UUID, Home> homes = new HashMap<>();
     private final Map<Agent, String> modes = new HashMap<>();
     private final Map<Agent, String> priorities = new HashMap<>();
@@ -210,6 +211,7 @@ final class Initiative implements AutoCloseable {
     void observe(Agent agent, EntityPlayerMPFake player, Tasks tasks) {
         tasks.claims().vision.observe(player);
         landmarks.observe(agent, player, tasks.claims());
+        Endgame.glance(agent, player, tasks);
     }
     BlockPos nearestCave(net.minecraft.server.level.ServerPlayer observer) { return landmarks.nearestCave(observer); }
     boolean provisioned() { return commons.provisioned(); }
@@ -279,6 +281,7 @@ final class Initiative implements AutoCloseable {
     }
 
     void outcome(Tasks.Completion result, int tick) {
+        endgame.outcome(result, tick);
         if (independent(result.agent()) && !result.status().equals("cancelled")) {
             triggers.put(result.agent(), result.status().equals("failed") ? "task_failed" : "task_completed");
         }
@@ -348,6 +351,16 @@ final class Initiative implements AutoCloseable {
 
     /** One low-cost decision per idle opportunity. Goals are inventory thresholds, never endless gathering. */
     Skill choose(Agent agent, EntityPlayerMPFake player, Tasks tasks, Settlement settlement, boolean defense) {
+        // The chores below assume the Overworld. Anywhere else they only send a worker further from its portal.
+        if (player.level().dimension() == net.minecraft.world.level.Level.END) return null;
+        if (player.level().dimension() == net.minecraft.world.level.Level.NETHER) {
+            var back = endgame.nether(agent, player, tasks);
+            if (back == null) return null;
+            goals.put(agent, back.goal());
+            obstacles.remove(agent);
+            return back.action();
+        }
+        endgame.home(agent);
         if (mode(agent).equals("civilization") && Farm.ready(player) && player.onGround()
                 && player.level() == server.overworld() && !requests.containsKey(agent)) {
             var previous = attempts.get(agent);
@@ -597,6 +610,14 @@ final class Initiative implements AutoCloseable {
                 goals.put(agent, kit.goal());
                 obstacles.remove(agent);
                 return kit.action();
+            }
+            if (!trail.active() && retries == 0) {
+                var quest = endgame.plan(agent, player, tasks, settlement, defense);
+                if (quest != null) {
+                    goals.put(agent, quest.goal());
+                    obstacles.remove(agent);
+                    return quest.action();
+                }
             }
             if (!Civilization.miner(agent)) {
                 // Toolmaking should help the crew found a home even when the first site is rejected.

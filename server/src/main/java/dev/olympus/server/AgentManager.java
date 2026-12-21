@@ -109,7 +109,8 @@ final class AgentManager {
         this.live = new LiveSnapshot(server, roster, initiative, performance, journal.settlement());
         this.conversations = new Conversations(server, controller, library, this::team, this::answerQuestion, live.palette());
         conversations.technical(technical);
-        this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()));
+        this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()),
+                new PortalBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
         Craters.track(server.overworld(), journal, tasks.claims(), founding);
         // Requests: a registered job (for example "diamonds") can obtain an item before the hand-over.
         this.supplies = new CrewSupplies(tasks, (id, agent, p, count) -> {
@@ -358,6 +359,7 @@ final class AgentManager {
         journal.close();
         live.close();
         initiative.close();
+        tasks.portals.close();
     }
 
     private java.util.List<Agent> availableBuilders(java.util.List<Agent> idle) {
@@ -1891,6 +1893,14 @@ final class AgentManager {
                 want.item().equals("gunpowder") ? null : want, 0);
     }
 
+    /** Where the nearest portal is, from what the crew has seen for itself, or how to get one. */
+    String portal(ServerPlayer sender) {
+        var here = LandmarkSight.point(sender.blockPosition());
+        var spot = tasks.portals.nearest(PortalBook.Kind.PORTAL, sender.level().dimension().identifier().toString(), here,
+                4096, s -> true);
+        return PortalBook.reply(spot, here);
+    }
+
     /** A counted blaze rod order from chat. The count only sizes the job. */
     String rods(ServerPlayer sender, String alias, int count) {
         NetherRules.rods(count);
@@ -1934,6 +1944,8 @@ final class AgentManager {
             return "[" + named.profileName() + "] I haven't started that order. " + why;
         }
         if (selected == null) throw new IllegalStateException("No free worker on solid ground within 96 blocks. Try again after the current shift.");
+        if (order == WorkOrder.NETHER && sender.level().dimension() == net.minecraft.world.level.Level.NETHER)
+            return "We're already in the Nether. Say “return to the overworld” when you want to head home.";
         if (order == WorkOrder.BED) {
             var actor = ready(selected);
             var missing = BedOrder.missing(actor);

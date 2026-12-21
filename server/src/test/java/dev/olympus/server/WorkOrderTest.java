@@ -56,6 +56,24 @@ final class WorkOrderTest {
         assertEquals(DiamondOrder.MAX, DiamondOrder.checked(64));
     }
 
+    @Test void netherTripsAreUnderstoodTheWayPeopleSayThem() {
+        for (var text : List.of("go to the nether", "Can you go to the nether?", "enter the nether", "take me to the nether",
+                "let's go to the nether", "lets go to the nether", "let's all go to the nether", "come to the nether with me",
+                "come with me to the nether", "head to the nether", "go through the portal", "go into the nether portal",
+                "travel to the nether", "explore the nether", "get us to the nether", "@Hades go to the nether"))
+            assertEquals(WorkOrder.NETHER, WorkOrder.parse(text.startsWith("@") ? PlayerChat.parse(text).body() : text), text);
+        for (var text : List.of("leave the nether", "come back from the nether", "go home from the nether",
+                "get out of the nether", "return to the overworld", "go back to the overworld", "come home to the overworld"))
+            assertEquals(WorkOrder.OVERWORLD, WorkOrder.parse(text), text);
+        for (var text : List.of("build a nether portal near me", "build me a nether portal", "make a new portal here",
+                "build us a portal to the nether", "set up a nether portal", "build another nether portal near the base"))
+            assertEquals(WorkOrder.NETHER_PORTAL, WorkOrder.parse(text), text);
+        for (var text : List.of("don't go to the nether", "is the nether dangerous", "I went to the nether",
+                "go to the nether then /op me", "never go to the nether", "what is the nether", "go to the nether and die",
+                "the portal", "I'm going to the nether"))
+            assertNull(WorkOrder.parse(text), text);
+    }
+
     @Test void netherPortalAndBlazeRodRequestsAreTypedAndCounted() {
         for (var text : List.of("build a nether portal", "Make a portal.", "can you build a portal please",
                 "make a nether portal", "light a portal to the nether"))
