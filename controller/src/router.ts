@@ -166,6 +166,7 @@ export class ProviderRouter {
       throw new InferenceError('unavailable');
     let failure = new InferenceError('unavailable');
     let paidAttempt = false;
+    let attempted = false;
     for (const name of this.order(task, agentId)) {
       signal.throwIfAborted();
       const target = this.targets.get(name);
@@ -176,9 +177,11 @@ export class ProviderRouter {
         return { action, source: target.kind };
       } catch (error) {
         signal.throwIfAborted();
-        if (error instanceof InferenceError) failure = error;
+        // A real failure outranks another target's local refusal, so the circuit still sees it.
+        if (error instanceof InferenceError) failure = error.code === 'budget' && attempted ? failure : error;
         else if (error instanceof DOMException && error.name === 'TimeoutError') failure = new InferenceError('deadline');
         else throw error;
+        attempted ||= failure.code !== 'budget';
       }
     }
     // Queue retries rerun this entire route. Never replay an API request.

@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
 import type { Action } from './contracts.js';
 import { InferenceError } from './queue.js';
-import { contextFor, parseJson, parsePlan, prompt, type ProviderUsage, type ReasoningInput, type ReasoningProvider } from './reasoning.js';
+import { contextFor, fitPalette, parseJson, parsePlan, prompt, type ProviderUsage, type ReasoningInput, type ReasoningProvider } from './reasoning.js';
 
 export const ServiceSchema = z.enum(['openai', 'anthropic', 'moonshot']);
 export type Service = z.infer<typeof ServiceSchema>;
@@ -159,12 +159,13 @@ export class ApiProvider implements ReasoningProvider {
     return key;
   }
 
-  async generateStructuredPlan(input: ReasoningInput, signal: AbortSignal): Promise<Action> {
+  async generateStructuredPlan(request: ReasoningInput, signal: AbortSignal): Promise<Action> {
     const { service, model, maxRequests, timeoutMs } = this.options;
     signal.throwIfAborted();
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     // Never include stored player memories in a remote request.
-    const content = contextFor({ ...input, context: input.remoteContext ?? input.context, memories: [] }, 8192, maxOutput);
+    const input = fitPalette({ ...request, context: request.remoteContext ?? request.context, memories: [] }, 8192, maxOutput);
+    const content = contextFor(input, 8192, maxOutput);
     if (this.usage.requests >= maxRequests) throw new InferenceError('budget');
     if (this.nextRequest > performance.now()) throw new InferenceError('unavailable');
     // Reserve before any await. This also caps concurrent dispatch and keychain prompts.

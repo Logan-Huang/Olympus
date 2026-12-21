@@ -199,7 +199,8 @@ export class InferenceQueue<T> {
       for (const listener of job.listeners) listener.resolve(result);
     } catch (error) {
       if (job.controller.signal.aborted) return;
-      this.fail(circuit);
+      // A local refusal, such as an oversized prompt, never reached the model and says nothing about its health.
+      if (!(error instanceof InferenceError && error.code === 'budget')) this.fail(circuit);
       if (error instanceof InferenceError && error.transient && !circuit.openUntil && !job.background
           && job.attempts <= this.options.retries) {
         this.counters.retries++;

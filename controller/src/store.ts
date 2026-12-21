@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  CommandError, ExperienceSchema, type Experience, IdSchema, MemoryInputSchema, MemoryQuerySchema, MemorySchema, OutcomeSchema, ProposalSchema,
+  CommandError, ExperienceSchema, type Experience, IdSchema, MemoryInputSchema, MemoryQuerySchema, MemorySchema, OutcomeSchema, ProposalSchema, ReportConflict,
   type Memory, type MemoryInput, type MemoryQuery, type Outcome, type Proposal,
 } from './contracts.js';
 
@@ -183,7 +183,7 @@ export class Store {
       if (!row) throw new Error('Unknown proposal');
       const serialized = JSON.stringify(outcome);
       if (row['outcome'] === serialized) return;
-      if (row['outcome'] !== null) throw new Error('Conflicting outcome');
+      if (row['outcome'] !== null) throw new ReportConflict('outcome');
       const { action } = ProposalSchema.parse(JSON.parse(String(row['proposal'])));
       this.db.prepare(`
         UPDATE commands SET outcome=?,finishedAt=? WHERE worldId=? AND agentId=? AND requestId=?
@@ -212,7 +212,7 @@ export class Store {
         'SELECT fingerprint FROM experiences WHERE worldId=? AND agentId=? AND eventId=?',
       ).get(worldId, agentId, eventId);
       if (row) {
-        if (row['fingerprint'] !== fingerprint) throw new CommandError('conflict');
+        if (row['fingerprint'] !== fingerprint) throw new ReportConflict('experience');
         return;
       }
       this.db.prepare('INSERT INTO experiences VALUES (?,?,?,?,?,?,?,?)')

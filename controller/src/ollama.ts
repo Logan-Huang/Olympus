@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Action } from './contracts.js';
 import { InferenceError } from './queue.js';
 import {
-  contextFor, prompt, parseJson, parsePlan, type ReasoningInput, type ReasoningProvider, type ProviderUsage,
+  contextFor, fitPalette, prompt, parseJson, parsePlan, type ReasoningInput, type ReasoningProvider, type ProviderUsage,
 } from './reasoning.js';
 
 export const OllamaOptionsSchema = z.strictObject({
@@ -175,7 +175,8 @@ export class OllamaProvider implements ReasoningProvider {
       this.usage.health = 'ready';
       return result;
     } catch (error) {
-      if (!signal.aborted || signal.reason instanceof InferenceError && signal.reason.code === 'deadline') {
+      const refused = error instanceof InferenceError && error.code === 'budget';
+      if (!refused && (!signal.aborted || signal.reason instanceof InferenceError && signal.reason.code === 'deadline')) {
         this.usage.health = error instanceof InferenceError && error.code === 'invalid_response'
         ? 'error' : 'unavailable';
       }
@@ -183,9 +184,10 @@ export class OllamaProvider implements ReasoningProvider {
     }
   }
 
-  private async generate(input: ReasoningInput, signal: AbortSignal): Promise<Action> {
+  private async generate(request: ReasoningInput, signal: AbortSignal): Promise<Action> {
     const { contextTokens, keepAliveSeconds, port, timeoutMs } = this.options;
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+    const input = fitPalette(request, contextTokens, prompt(request).output);
     const { output, format, system } = prompt(input);
     const content = contextFor(input, contextTokens, output);
     const started = performance.now();

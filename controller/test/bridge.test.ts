@@ -167,6 +167,49 @@ test('no recovery within sessions after malformed framing, invalid UTF-8, unboun
   assert.deepEqual(engine.recall({ ...scope, query: '' }), []);
 });
 
+test('a conflicting repeat report is ignored without closing the link, an unknown outcome still closes it', async t => {
+  const { bridge, engine } = await fixture(t);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const peer = await authenticate(bridge);
+  peer.send({ type: 'request', request: { ...command, instruction: 'Say hello' } });
+  await peer.read();
+  // Another player waits for its own answer throughout.
+  let waiting: AbortSignal | undefined;
+  t.mock.method(engine, 'interpretCommand', async (_: OwnerCommand, signal: AbortSignal) => {
+    waiting = signal;
+    await once(signal, 'abort');
+    throw new Error('cancelled');
+  });
+  const other = { ...command, requestId: randomUUID(), observation: { ...command.observation, agentId: randomUUID() } };
+  peer.send({ type: 'request', request: other });
+
+  const experience = { ...scope, eventId: randomUUID(), skill: 'road', status: 'failed', detail: 'missing shovel',
+    dimension: 'minecraft:overworld', x: 10, y: 64, z: 10, team: [] };
+  const outcome = { ...scope, requestId: command.requestId, status: 'succeeded', detail: 'Message delivered' };
+  for (const repeat of [{}, {}, { x: 11 }, { status: 'succeeded', detail: 'finished the road' }])
+    peer.send({ type: 'experience', experience: { ...experience, ...repeat } });
+  for (const repeat of [{}, {}, { status: 'failed' }, { detail: 'Something else' }])
+    peer.send({ type: 'outcome', outcome: { ...outcome, ...repeat } });
+  peer.send({ type: 'ping' });
+  assert.deepEqual(await peer.read(), { type: 'pong' });
+  assert.equal(waiting?.aborted, false);
+
+  // The first report of each stands, once.
+  const memories = engine.recall({ ...scope, query: '' });
+  assert.equal(memories.length, 2);
+  assert.ok(memories.every(m => m.occurrences === 1));
+  assert.ok(memories.some(m => m.text === 'road failed near minecraft:overworld 10 64 10. missing shovel'));
+  assert.ok(memories.some(m => m.text === 'Message delivered'));
+  const lines = warnings.mock.calls.map(call => String(call.arguments[0]));
+  assert.equal(lines.length, 4);
+  assert.ok(lines.every(line => line.startsWith('event=report_conflict ') && !/shovel|road|Something/u.test(line)));
+
+  // Another player's name on a known request is an unknown proposal, not a repeat.
+  peer.send({ type: 'outcome', outcome: { ...outcome, agentId: other.observation.agentId } });
+  assert.equal(await peer.read(), undefined);
+  assert.equal(waiting?.aborted, true);
+});
+
 test('cancel and disconnect abort pending work with no stale replies', async t => {
   const { bridge, engine } = await fixture(t);
   const signals: AbortSignal[] = [];
