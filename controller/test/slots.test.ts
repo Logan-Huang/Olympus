@@ -113,7 +113,7 @@ test('a dedicated architecture request previews a shelter, never commands a work
   const engine = new OlympusEngine({ ...options, queue: { minIntervalMs: 0 }, ollama: f.config });
   t.after(() => engine.close());
   assert.deepEqual((await engine.designArchitecture(request('Atlas', 'Preview a welcoming house'))).action, gallery);
-  assert.deepEqual((await engine.generateDialogue(request('Atlas', 'Preview a welcoming house'))).action, { type: 'wait' });
+  assert.equal((await engine.generateDialogue(request('Atlas', 'Preview a welcoming house'))).action.type, 'speak');
   assert.deepEqual((await engine.interpretCommand(request('Atlas', 'Preview a welcoming house'))).action, { type: 'wait' });
   assert.deepEqual((await engine.designArchitecture(request('Atlas', 'send a message'))).action, { type: 'wait' });
 });
@@ -192,7 +192,8 @@ test('rejected provider output and open circuit still return grounded replies or
   assert.equal(stats.health, 'error');
   for (const prompt of ['collect 3 logs', 'follow AI.Ares', 'craft sticks', 'place oak planks at 1 64 0', 'say private text']) {
     const declined = await engine.generateDialogue(request('Atlas', prompt));
-    assert.deepEqual(declined.action, { type: 'wait' });
+    assert.equal(declined.source, 'fallback');
+    assert.equal(declined.action.type, 'speak');
   }
   const blocked = request('Atlas', 'hi');
   blocked.observation.allowedActions = ['wait'];

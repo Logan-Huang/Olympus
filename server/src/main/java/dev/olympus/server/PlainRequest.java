@@ -152,7 +152,7 @@ record PlainRequest(Kind kind, String subject) {
     /** What works, for a request nothing matched. */
     static String help() {
         return "I couldn't match that. Try “give me 32 oak planks”, “get me a stone pickaxe”, “I need 16 torches”, "
-                + "“find diamonds”, “build a house near me”, “finish the house”, “find a cave”, “follow me”, “come here” "
+                + "“give me iron armor”, “find diamonds”, “build a house near me”, “finish the house”, “find a cave”, “follow me”, “come here” "
                 + "or “my request”.";
     }
 }

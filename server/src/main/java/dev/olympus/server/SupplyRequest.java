@@ -89,7 +89,17 @@ record SupplyRequest(Kind kind, String item, int count, boolean paired, boolean 
         return null;
     }
 
-    private static SupplyRequest give(String phrase) {
+    /** The item wording of every hand-over phrasing that fits a normalized message. */
+    static java.util.List<String> phrases(String normalized) {
+        var found=new java.util.ArrayList<String>();
+        for (var pattern:GIVE) {
+            var give=pattern.matcher(normalized);
+            if (give.matches()) found.add(give.group(1));
+        }
+        return found;
+    }
+
+    static SupplyRequest give(String phrase) {
         var amount=Amount.of(phrase);
         if (amount==null || !amount.item().matches("[a-z][a-z0-9' ]{0,47}")) return null;
         String id;

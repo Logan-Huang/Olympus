@@ -239,9 +239,12 @@ test('dialogue requests cannot authorize physical actions and events require an 
   const peer = await authenticate(bridge);
   const request = { ...command, requestId: randomUUID() };
   peer.send({ type: 'dialogue', request });
-  assert.deepEqual(await peer.read(), { type: 'proposal', proposal: {
-    ...scope, requestId: request.requestId, action: { type: 'wait' }, source: 'fallback',
-  } });
+  // Words are the only thing a conversation can produce, with or without a model.
+  const said = await peer.read() as { type: string; proposal: { action: { type: string }; source: string; requestId: string } };
+  assert.equal(said.type, 'proposal');
+  assert.equal(said.proposal.requestId, request.requestId);
+  assert.equal(said.proposal.action.type, 'speak');
+  assert.equal(said.proposal.source, 'fallback');
   const event = { requestId: randomUUID(), trigger: 'opportunity', observation: command.observation };
   peer.send({ type: 'situation', request: { ...event, instruction: 'gather 64 logs' } });
   assert.deepEqual(await peer.read(), { type: 'error', requestId: event.requestId, reason: 'invalid' });

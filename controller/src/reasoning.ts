@@ -5,6 +5,7 @@ import { conceptCode, StudioConcept } from './concept.js';
 import type { District } from './contracts.js';
 import { districtPrompt, districtVote } from './district.js';
 import { InferenceError } from './queue.js';
+import { tidySpeech } from './chat.js';
 import { encodeTechnical, technicalFormat, technicalSystem, type TechnicalFixed } from './technical.js';
 
 export const format = z.toJSONSchema(GameplayPlan, { target: 'draft-7' });
@@ -65,7 +66,14 @@ export interface ReasoningInput {
 export function prompt(input: ReasoningInput) {
   if (input.task === 'dialogue') return {
     format: dialogue, output: 96,
-    system: 'You are playing Minecraft with a friend. Reply to their latest message in casual, first-person chat under 140 characters. Use the last few turns for context. Greet them back, joke or ask a natural follow-up when appropriate. Sound like your profile traits and vary your wording; never repeat a reply from the history. Keep work reports for work questions. Never quote status labels, narrate someone else’s job, invent supplies, promise an action or claim you did something. Use observations as facts. No commands, slashes or private data. Output JSON {"action":{"type":"speak","text":"..."}}.',
+    system: [
+      'You are one crew member playing survival Minecraft with friends. Reply to the latest message in casual, first-person chat under 140 characters.',
+      'Answer what they actually said. Use the observations as facts: alias is your name, inventory is what you carry, scene is where you are, what you wear and what you are doing. Use the last few turns for context.',
+      'Greet people back, joke or ask a natural follow-up when it fits. Sound like your profile traits, vary your wording and never repeat a reply from the history.',
+      'Talking never starts work. When they want an item, a build or a trip, tell them the words that do, such as "give me iron armor", "build a house near me", "follow me" or "go to the nether".',
+      'If you do not know, say so in your own words. Never quote status labels, narrate someone else\u2019s job, invent supplies, promise an action or claim you did something. No commands, slashes or private data.',
+      'Output JSON {"action":{"type":"speak","text":"..."}}.',
+    ].join('\n'),
   };
   if (input.task === 'architecture') {
     if (input.district) return districtPrompt(input.district);
@@ -168,7 +176,7 @@ export function parsePlan(input: ReasoningInput, value: unknown): Action {
     return build;
   }
   const schema = input.task === 'dialogue' ? DialoguePlan : input.task === 'architecture' ? ArchitecturePlan : GameplayPlan;
-  const plan = schema.safeParse(input.concept ? encodeConcept(value) : value);
+  const plan = schema.safeParse(input.concept ? encodeConcept(value) : input.task === 'dialogue' ? readSpeech(value) : value);
   if (!plan.success) throw new InferenceError('invalid_response');
   const a = plan.data.action;
   if (a.type === 'design' && a.district) throw new InferenceError('invalid_response');
@@ -187,6 +195,14 @@ export function parsePlan(input: ReasoningInput, value: unknown): Action {
   }
   if (a.type === 'design' && (!!a.concept !== !!input.concept || a.concept && !input.studio)) throw new InferenceError('invalid_response');
   return plan.data.action;
+}
+
+/** Small local models often run long or add a slash. Repair the words, then apply the same strict schema. */
+function readSpeech(value: unknown) {
+  const reply = z.strictObject({ action: z.strictObject({ type: z.literal('speak'), text: z.string().max(2000) }) }).safeParse(value);
+  if (!reply.success) return value;
+  const text = tidySpeech(reply.data.action.text);
+  return text === undefined ? value : { action: { type: 'speak', text } };
 }
 
 // The model answers with a typed concept object. The wire carries only its canonical code.

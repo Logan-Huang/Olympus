@@ -39,7 +39,8 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
     private static final Map<String, String> LOG_FAMILY = new LinkedHashMap<>();
     private static final List<String> ADVERTISED;
     private static final Set<String> KIT = Set.of("diamond_helmet", "diamond_chestplate", "diamond_leggings",
-            "diamond_boots", "diamond_pickaxe", "diamond_axe", "diamond_sword", "cobbled_deepslate_stairs", "cobbled_deepslate_slab",
+            "diamond_boots", "diamond_pickaxe", "diamond_axe", "diamond_sword", "diamond_shovel", "diamond_hoe",
+            "golden_helmet", "golden_chestplate", "golden_leggings", "golden_boots", "cobbled_deepslate_stairs", "cobbled_deepslate_slab",
             "bone_meal", "sandstone", "red_sandstone", "sandstone_stairs", "sandstone_slab",
             "red_sandstone_stairs", "red_sandstone_slab", "blaze_powder", "ender_eye");
 
@@ -157,13 +158,18 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
         }
 
         // Standing equipment goals do not extend the 128-entry model vocabulary.
-        add("diamond_helmet", 1, "diamond", "XXX", "X X");
-        add("diamond_chestplate", 1, "diamond", "X X", "XXX", "XXX");
-        add("diamond_leggings", 1, "diamond", "XXX", "X X", "X X");
-        add("diamond_boots", 1, "diamond", "X X", "X X");
+        for (String tier : List.of("diamond", "golden")) {
+            String input = tier.equals("golden") ? "gold_ingot" : tier;
+            add(tier + "_helmet", 1, input, "XXX", "X X");
+            add(tier + "_chestplate", 1, input, "X X", "XXX", "XXX");
+            add(tier + "_leggings", 1, input, "XXX", "X X", "X X");
+            add(tier + "_boots", 1, input, "X X", "X X");
+        }
         add("diamond_pickaxe", 1, "diamond", "XXX", " S ", " S ");
         add("diamond_axe", 1, "diamond", "XX", "XS", " S");
         add("diamond_sword", 1, "diamond", "X", "X", "S");
+        add("diamond_shovel", 1, "diamond", "X", "S", "S");
+        add("diamond_hoe", 1, "diamond", "XX", " S", " S");
         // Eyes of ender locate a stronghold and fill its portal. Both recipes are shapeless and fit the 2x2 grid.
         add("blaze_powder", 2, "blaze_rod", "X");
         pair("ender_eye", 1, "ender_pearl", "blaze_powder", "XY");

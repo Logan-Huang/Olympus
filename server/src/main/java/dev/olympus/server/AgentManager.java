@@ -112,8 +112,12 @@ final class AgentManager {
         this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()));
         Craters.track(server.overworld(), journal, tasks.claims(), founding);
         // Requests: a registered job (for example "diamonds") can obtain an item before the hand-over.
-        this.supplies = new CrewSupplies(tasks, (id, agent, p) -> WorkOrder.ids().contains(id)
-                ? jobs.make(WorkOrder.named(id), tasks, agent, p) : null);
+        this.supplies = new CrewSupplies(tasks, (id, agent, p, count) -> {
+            if (!WorkOrder.ids().contains(id)) return null;
+            var work = WorkOrder.named(id);
+            if (work == WorkOrder.DIAMONDS) diamondCount(count);
+            return jobs.make(work, tasks, agent, p);
+        });
         this.district = new DistrictJobs(server,tasks,live);
         this.tasks.claims().vision.sharePalette(live.palette());
         this.peers = new PeerCouncil(server, live, initiative, tasks, controller, chat);
@@ -1845,6 +1849,20 @@ final class AgentManager {
             return "Nobody is carrying "+request.label()+". "+drops(sender,alias,new MobDrops.Request(request.item(),request.count()));
         admitRequest(sender.getUUID());
         return supplies.submit(order,this::carrier,server.getTickCount());
+    }
+
+    /** A set or a list of items. One item keeps the single order and its replies. */
+    String supply(ServerPlayer sender, String alias, SupplyKit kit) {
+        if (kit.parts().size()==1 && kit.missed().isEmpty()) return supply(sender,alias,kit.parts().getFirst());
+        if (!Olympus.canRequest(sender)) throw new IllegalStateException("Request permit required");
+        if (stopped || !sender.isAlive() || sender.isSpectator())
+            throw new IllegalStateException("Work is stopped or player unavailable.");
+        boolean crew=alias==null || alias.equalsIgnoreCase("everyone") || alias.equalsIgnoreCase("crew");
+        admitRequest(sender.getUUID());
+        return supplies.submit(sender,kit,order->{
+            for (var a:active.keySet()) if (!paused.contains(a) && (crew || a.alias().equalsIgnoreCase(alias)))
+                order.consider(a,active.get(a).player());
+        },this::carrier,server.getTickCount());
     }
 
     String request(ServerPlayer sender, String alias, WorkOrder order) {

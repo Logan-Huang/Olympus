@@ -91,6 +91,11 @@ export const ObservationSchema = z.strictObject({
     .max(slots.length).refine(entries => new Set(entries.map(row => row.alias.toLowerCase())).size === entries.length).optional(),
   health: z.number().min(0).max(20),
   food: z.int().min(0).max(20),
+  // What the player itself can tell a friend. Optional, so an older server keeps working.
+  scene: z.strictObject({
+    dimension: z.enum(['overworld', 'nether', 'end']), night: z.boolean(),
+    wearing: z.array(Item).max(6), doing: z.string().min(1).max(120).refine(plainText).optional(),
+  }).optional(),
   inventory: z.record(Item, z.int().min(0).max(4096))
     .refine(items => Object.keys(items).length <= 64).default({}),
   visiblePlayers: z.array(Player).max(64).default([]),

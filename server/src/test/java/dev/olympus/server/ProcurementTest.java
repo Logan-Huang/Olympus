@@ -115,4 +115,54 @@ final class ProcurementTest {
         assertTrue(steps.size() < 160, Integer.toString(steps.size()));
         assertNotEquals(Kind.FAIL, steps.getFirst().kind(), steps.getFirst().reason());
     }
+
+    private static final List<Procurement.Want> DIAMOND_ARMOR = java.util.stream.Stream.of("helmet", "chestplate", "leggings",
+            "boots").map(piece -> new Procurement.Want("diamond_" + piece, 1)).toList();
+
+    @Test void aSetIsOneMiningTrip() {
+        var steps = Procurement.plan(DIAMOND_ARMOR, List.of(), Site.NONE);
+        assertEquals(List.of(new Step(Kind.MINE, "diamond", 24)), steps.stream().filter(s -> s.kind() == Kind.MINE).toList());
+        assertEquals(24, Procurement.ore(steps));
+        assertEquals(4, steps.stream().filter(s -> s.item().startsWith("diamond_")).count());
+        // Part of the ore in hand: fetch the rest before crafting anything.
+        steps = Procurement.plan(DIAMOND_ARMOR, List.of(new Stack("diamond", 9), new Stack("crafting_table", 1)), Site.NONE);
+        assertEquals(new Step(Kind.MINE, "diamond", 15), steps.getFirst());
+        // Everything in hand: only the crafts are left.
+        steps = Procurement.plan(DIAMOND_ARMOR, List.of(new Stack("diamond", 24), new Stack("crafting_table", 1)), Site.NONE);
+        assertEquals(List.of(Kind.CRAFT, Kind.CRAFT, Kind.CRAFT, Kind.CRAFT), kinds(steps));
+        // A finished piece counts.
+        steps = Procurement.plan(DIAMOND_ARMOR, List.of(new Stack("diamond_chestplate", 1)), Site.NONE);
+        assertEquals(16, Procurement.ore(steps));
+    }
+
+    @Test void ironNeedsAStonePickBeforeTheWholeLoad() {
+        var wants = java.util.stream.Stream.of("helmet", "chestplate", "leggings", "boots")
+                .map(piece -> new Procurement.Want("iron_" + piece, 1)).toList();
+        var steps = Procurement.plan(wants, List.of(), Site.NONE);
+        int mine = steps.indexOf(new Step(Kind.MINE, "raw_iron", 24));
+        assertTrue(mine > steps.indexOf(new Step(Kind.CRAFT, "stone_pickaxe", 1)), steps.toString());
+        assertEquals(1, steps.stream().filter(s -> s.kind() == Kind.MINE).count(), steps.toString());
+        steps = Procurement.plan(wants, List.of(new Stack("raw_iron", 6)), new Site(true, true, 2));
+        assertEquals(new Step(Kind.MINE, "raw_iron", 18), steps.getFirst());
+    }
+
+    @Test void sharedIngredientsAreCountedOnce() {
+        var wants = List.of(new Procurement.Want("stick", 8), new Procurement.Want("torch", 16));
+        var pack = List.of(new Stack("stick", 8), new Stack("coal", 4), new Stack("oak_planks", 8));
+        var steps = Procurement.plan(wants, pack, Site.NONE);
+        assertEquals(List.of("torch", "sticks"), steps.stream().map(Step::item).toList());
+        assertFalse(Procurement.met(wants, pack));
+        assertEquals(8, Procurement.held(wants, pack));
+        assertTrue(Procurement.met(wants, List.of(new Stack("stick", 9), new Stack("torch", 16))));
+    }
+
+    @Test void aShortTripStillMakesWhatItCan() {
+        var pack = List.of(new Stack("diamond", 14), new Stack("crafting_table", 1));
+        var failed = new Step(Kind.MINE, "diamond", 10);
+        assertEquals(List.of(DIAMOND_ARMOR.get(0), DIAMOND_ARMOR.get(1)),
+                Procurement.without(DIAMOND_ARMOR, pack, Site.NONE, failed));
+        assertEquals(List.of(DIAMOND_ARMOR.get(3)), Procurement.without(DIAMOND_ARMOR,
+                List.of(new Stack("diamond", 4), new Stack("crafting_table", 1)), Site.NONE, failed));
+        assertTrue(Procurement.without(DIAMOND_ARMOR, List.of(), Site.NONE, failed).isEmpty());
+    }
 }
