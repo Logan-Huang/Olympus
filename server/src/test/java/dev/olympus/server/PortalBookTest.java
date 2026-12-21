@@ -49,6 +49,38 @@ class PortalBookTest {
         }
     }
 
+    @Test void aHousePortalIsRememberedUntilItStandsOrFailsThreeTimes() {
+        var first = new PortalCourt(0, 64, 0, 7, 7, 3, 0);
+        var second = new PortalCourt(60, 64, 0, 11, 7, null, null);
+        try (var book = new PortalBook(root)) {
+            assertFalse(book.wished());
+            book.wish(true);
+        }
+        try (var book = new PortalBook(root)) {
+            // Ordered with the house, which is still going up after a restart.
+            assertTrue(book.wished());
+            book.wish(false);
+            book.plan(first);
+            book.plan(second);
+            book.plan(second);
+        }
+        try (var book = new PortalBook(root)) {
+            assertFalse(book.wished());
+            assertEquals(first, book.court(5, 5, 96));
+            assertEquals(second, book.court(70, 0, 96));
+            assertNull(book.court(500, 500, 96));
+            book.built(first);
+            assertEquals(second, book.court(5, 5, 96));
+            book.missed(second);
+            book.missed(book.court(5, 5, 96));
+        }
+        try (var book = new PortalBook(root)) {
+            assertEquals(2, book.court(5, 5, 96).misses());
+            book.missed(book.court(5, 5, 96));
+            assertNull(book.court(5, 5, 96));
+        }
+    }
+
     @Test void aDistantGlanceNeverReplacesTheStepInFront() {
         try (var book = new PortalBook(root)) {
             assertTrue(book.record(spot(Kind.PORTAL, OVERWORLD, 40, 60, 100)));

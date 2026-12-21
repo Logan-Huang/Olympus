@@ -6,9 +6,9 @@ An authorized player can ask for one local job at a time in Minecraft chat. An o
 
 | Request | Job | What to prepare and expect |
 | --- | --- | --- |
-| Enter the Nether | `nether` | Start in the Overworld near a lit, accessible Nether portal. Leave a clear entrance, an exposed obsidian sill and a dry landing at the far end. |
+| Enter the Nether | `nether` | Start in the Overworld. A lit portal in view is used first, then one the crew remembers within 400 blocks, else the agent builds one as below. Leave a clear entrance and a dry landing at the far end. |
 | Return through the portal | `overworld` | Start in the Nether. The worker waits out the ordinary portal cooldown and looks for a visible portal. |
-| Build a Nether portal | `nether_portal`, or "build a nether portal", "make a portal" | Start in the Overworld with a diamond pickaxe, an iron ingot and four cobblestone or dirt. Bring ten obsidian, or a water bucket with a still lava pool in view. Gravel in view supplies flint. Level open ground in view takes the frame. See [The Nether](#the-nether-portals-and-blaze-rods). |
+| Build a Nether portal | `nether_portal`, or "build a nether portal", "make a portal" | Start in the Overworld. The agent makes the pickaxe, bucket and iron it lacks, searches on foot for water, gravel and lava, and builds where you asked. Carrying ten obsidian and a flint and steel skips all of that. "Add a nether portal to the house" builds beside a finished house. See [The Nether](#the-nether-portals-and-blaze-rods). |
 | Fetch blaze rods | `blaze_rods`, or "get blaze rods", "get 3 blaze rods" | Start beside a lit portal in the Overworld, or anywhere in the Nether. Bring a sword or a bow with arrows, a shield, armor, food and a gold piece to wear. Ask for 1 to 64 rods. The default is 7. An operator can add the count: `/olympus work Hades blaze_rods 3`. See [The Nether](#the-nether-portals-and-blaze-rods). |
 | Get a netherite ingot | `netherite` | Four scraps or four ancient debris and four gold ingots. A worker in the Nether at Y 8–23 with a diamond or netherite pick can open a level branch up to 24 blocks long, mine exposed debris and walk back. Bring food, fuel, a table and a furnace. Gold nuggets can be packed into ingots. Raw gold can be smelted. |
 | Trade with a piglin | `barter` | Equip gold armor and bring an ingot. A nearby neutral adult piglin with a free hand receives one ingot. The worker waits for that piglin's throw and checks for the same stack in its pack. A lost return never triggers a second payment. |
@@ -180,7 +180,7 @@ What is not yet measured:
 
 ## Boundaries
 
-Only `nether_portal` creates and lights a portal, and only in the Overworld; `end_portal` only fills the frames of a portal room that already exists. The jobs do not summon bosses, fight the dragon, transport villagers, guarantee an enchantment roll or install a beacon pyramid. The mining order does not use beds, TNT or underground scans. A branch may end at an obstruction or without finding a vein. Lava and enemies are still dangerous. A portal can lead to an unsafe destination. Begin a new task after a dimension change. Only an active portal trip, an End exit, the portal trips inside `blaze_rods` or `enter_end` may continue across their own expected crossing.
+Only `nether_portal` and the jobs that need a portal (`nether`, `blaze_rods`, `enter_end`) create and light one, and only in the Overworld; `end_portal` only fills the frames of a portal room that already exists. The jobs do not summon bosses, fight the dragon, transport villagers, guarantee an enchantment roll or install a beacon pyramid. The mining order does not use beds, TNT or underground scans. A branch may end at an obstruction or without finding a vein. Lava and enemies are still dangerous. A portal can lead to an unsafe destination. Begin a new task after a dimension change. Only a job whose own portal contact moved the agent continues across the crossing: portal trips, an End exit, following a player, `blaze_rods` and `enter_end`.
 
 ## Reproduction
 

@@ -76,5 +76,14 @@ class SiteReviewTest {
         assertFalse(brief.accepts(new Protocol.Design("rustic", 11, 7, "spruce", 2, null, 0)));
         assertFalse(brief.accepts(new Protocol.Design("medieval", 11, 7, "spruce", 0, null, 0)));
         assertFalse(brief.accepts(new Protocol.Design("rustic", 11, 7, "spruce", 0, null, null)));
+        // A portal can only be voted on when one was offered, and an older controller may leave it out.
+        var yes = new Protocol.Design("rustic", 11, 7, "spruce", 0, null, 0, null, null, null, true);
+        assertFalse(brief.accepts(yes));
+        var offered = new SiteReview.Brief(11, 7, 0, "spruce", List.of("rustic", "nordic"),
+                "early", 0, 0, 0, false, List.of(a, b), null, true);
+        assertTrue(offered.accepts(yes));
+        assertTrue(offered.accepts(new Protocol.Design("rustic", 11, 7, "spruce", 0, null, 0)));
+        // Null is left out of the request, so a review without an offer reads as it always did.
+        assertNull(brief.portal());
     }
 }

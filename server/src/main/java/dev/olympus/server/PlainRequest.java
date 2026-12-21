@@ -58,7 +58,29 @@ record PlainRequest(Kind kind, String subject) {
     static final Map<String, String> PLACE_JOBS = Map.of("village", "village", "stronghold", "stronghold",
             "fortress", "fortress", "end_city", "end_city");
 
-    static boolean buildHouse(String text) { return matches(BUILD, text); }
+    private static final String PORTAL = "(?:nether |working )?(?:portal|nether gate)";
+    /** The extra a house order may carry: "build a house with a nether portal near me". */
+    private static final Pattern WITH_PORTAL = Pattern.compile(" (?:with|and|plus|that has|which has|including) (?:a |an |the |its own |it's own )?"
+            + PORTAL + "(?: (?:too|as well|outside|inside|in it|attached|included|next to it|beside it|by it|room))?(?= |$)");
+    private static final Pattern BESIDE_HOUSE = Pattern.compile(ASK
+            + "(?:(?:build|make|construct|add|put|attach|set up|put up) (?:me |us )?(?:a |an |the |our |my )?(?:new )?" + PORTAL
+            + " (?:to|on|onto|near|by|beside|next to|outside|behind|at|for|with) (?:the |our |my |this |that )?" + HOUSE
+            + "|(?:give|get) (?:the |our |my |this |that )?" + HOUSE + " (?:a |its own )?" + PORTAL + ")");
+
+    static boolean buildHouse(String text) { return matches(BUILD, plain(text)); }
+
+    /** A house order that also asks for a Nether portal. */
+    static boolean housePortal(String text) {
+        return text != null && text.length() <= 160 && !plain(text).equals(clean(text)) && buildHouse(text);
+    }
+
+    /** A Nether portal for a house that already stands. */
+    static boolean portalBeside(String text) { return matches(BESIDE_HOUSE, text); }
+
+    /** The sentence without its portal clause. */
+    private static String plain(String text) {
+        return text == null ? null : WITH_PORTAL.matcher(clean(text)).replaceFirst("");
+    }
 
     static boolean finishHouse(String text) { return matches(FINISH, text); }
 
@@ -153,7 +175,7 @@ record PlainRequest(Kind kind, String subject) {
     /** What works, for a request nothing matched. */
     static String help() {
         return "I couldn't match that. Try “give me 32 oak planks”, “get me a stone pickaxe”, “I need 16 torches”, "
-                + "“give me iron armor”, “find diamonds”, “build a house near me”, “finish the house”, “find a cave”, “follow me”, “come here” "
+                + "“give me iron armor”, “find diamonds”, “build a house near me”, “build a house with a nether portal”, “finish the house”, “find a cave”, “follow me”, “come here” "
                 + "or “my request”.";
     }
 }

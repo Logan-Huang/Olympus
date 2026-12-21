@@ -16,7 +16,8 @@ import java.util.function.Predicate;
 
 /**
  * Lit portals and lava pools that crew members saw themselves, in either dimension. An entry is only a place to walk
- * to and look again: a portal that has gone is forgotten by whoever finds it missing.
+ * to and look again: a portal that has gone is forgotten by whoever finds it missing. The book also keeps which
+ * houses were designed with a portal and don't have it yet.
  */
 final class PortalBook implements AutoCloseable {
     static final String OVERWORLD = "minecraft:overworld", NETHER = "minecraft:the_nether";
@@ -47,9 +48,14 @@ final class PortalBook implements AutoCloseable {
         }
     }
 
-    private record Archive(int version, UUID world, List<Spot> spots) {}
+    private record Archive(int version, UUID world, List<Spot> spots, List<PortalCourt> courts, boolean wished) {}
 
+    private static final int COURTS = 8;
     private final List<Spot> spots = new ArrayList<>();
+    /** Finished houses still waiting for the portal their design asked for, oldest first. */
+    private final List<PortalCourt> courts = new ArrayList<>();
+    /** The house being built now should get one. */
+    private boolean wished;
     private final UUID world;
     private final LiveSnapshotWriter<Archive> writer;
 
@@ -62,6 +68,8 @@ final class PortalBook implements AutoCloseable {
         } catch (RuntimeException | IOException failure) {
             // Leave unreadable data untouched. This session's sightings remain usable.
             spots.clear();
+            courts.clear();
+            wished = false;
             id = null;
             System.getLogger("olympus").log(System.Logger.Level.WARNING,
                     "event=portals_unavailable type=" + failure.getClass().getSimpleName());
@@ -76,12 +84,51 @@ final class PortalBook implements AutoCloseable {
         var gson = new GsonBuilder().setStrictness(Strictness.STRICT).create();
         var archive = gson.fromJson(Files.readString(file), Archive.class);
         if (archive == null || archive.version != 1 || !id.equals(archive.world) || archive.spots == null
-                || archive.spots.size() > PER_KIND * Kind.values().length) throw new IOException("Wrong world or version");
+                || archive.spots.size() > PER_KIND * Kind.values().length || archive.courts == null
+                || archive.courts.size() > COURTS || archive.courts.contains(null)) throw new IOException("Wrong world or version");
         var seen = new HashSet<Point>();
         for (var spot : archive.spots) {
             if (spot == null || !Roster.known(spot.witness()) || !seen.add(spot.at())) throw new IOException("Invalid portal data");
             spots.add(spot);
         }
+        courts.addAll(archive.courts);
+        wished = archive.wished;
+    }
+
+    boolean wished() { return wished; }
+
+    void wish(boolean portal) {
+        if (wished == portal) return;
+        wished = portal;
+        publish();
+    }
+
+    /** A finished house that should get a portal next. */
+    void plan(PortalCourt court) {
+        courts.removeIf(court::same);
+        if (courts.size() >= COURTS) courts.removeFirst();
+        courts.add(court);
+        publish();
+    }
+
+    /** The nearest house still waiting for its portal. */
+    PortalCourt court(double x, double z, double range) {
+        return courts.stream().filter(c -> Math.hypot(c.centerX() - x, c.centerZ() - z) <= range)
+                .min(java.util.Comparator.comparingDouble(c -> Math.hypot(c.centerX() - x, c.centerZ() - z))).orElse(null);
+    }
+
+    void built(PortalCourt court) { if (courts.removeIf(court::same)) publish(); }
+
+    /** A failed try. After three the crew stops trying on its own, and this is false. */
+    boolean missed(PortalCourt court) {
+        for (int i = 0; i < courts.size(); i++) if (courts.get(i).same(court)) {
+            var next = courts.get(i).misses() + 1 >= PortalCourt.MISSES ? null : courts.get(i).missed();
+            if (next == null) courts.remove(i);
+            else courts.set(i, next);
+            publish();
+            return next != null;
+        }
+        return false;
     }
 
     /** Remember a sighting by a crew member. True when nobody had reported this place before. */
@@ -133,10 +180,12 @@ final class PortalBook implements AutoCloseable {
     }
 
     private void publish() {
-        if (writer != null) writer.publish(new Archive(1, world, List.copyOf(spots)));
+        if (writer != null) writer.publish(archive());
     }
 
     @Override public void close() {
-        if (writer != null) writer.finish(new Archive(1, world, List.copyOf(spots)));
+        if (writer != null) writer.finish(archive());
     }
+
+    private Archive archive() { return new Archive(1, world, List.copyOf(spots), List.copyOf(courts), wished); }
 }

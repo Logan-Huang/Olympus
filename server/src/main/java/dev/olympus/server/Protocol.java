@@ -87,13 +87,18 @@ final class Protocol {
     }
 
     record Design(String style, int width, int depth, String wood, int turns, String roof, Integer plot,
-                  StudioDecor studio, Finish finish, String concept) implements Action {
+                  StudioDecor studio, Finish finish, String concept, Boolean portal) implements Action {
+        Design(String style, int width, int depth, String wood, int turns, String roof, Integer plot,
+               StudioDecor studio, Finish finish, String concept) {
+            this(style, width, depth, wood, turns, roof, plot, studio, finish, concept, null);
+        }
         Design(String style, int width, int depth, String wood, int turns, String roof, Integer plot) {
             this(style, width, depth, wood, turns, roof, plot, null, null, null);
         }
         Design {
             if (!HouseStyle.accepts(style, width, depth, wood, turns)
                     && !(studio != null && CustomHouse.accepts(style, width, depth, wood, turns))
+                    || portal != null && plot == null
                     || concept != null && (studio == null || !Protocol.concept(concept))
                     || finish != null && (!StudioHouses.STYLES.contains(style) || studio == null && plot == null)
                     || studio != null && (plot != null || roof != null || !studio.valid() || !StudioHouses.STYLES.contains(style))
@@ -207,6 +212,11 @@ final class Protocol {
                     else fields(data, "type", "style", "width", "depth", "wood", "turns", "studio", "concept");
                 }
                 else if (data.has("district")) fields(data, "type", "style", "width", "depth", "wood", "turns", "district");
+                // Only a vote on a surveyed plot can choose to add a Nether portal beside the house.
+                else if (data.has("portal")) {
+                    if (data.has("finish")) fields(data, "type", "style", "width", "depth", "wood", "turns", "plot", "finish", "portal");
+                    else fields(data, "type", "style", "width", "depth", "wood", "turns", "plot", "portal");
+                }
                 else if (data.has("finish")) fields(data, "type", "style", "width", "depth", "wood", "turns",
                         data.has("plot") ? "plot" : "studio", "finish");
                 else if (data.has("plot")) fields(data, "type", "style", "width", "depth", "wood", "turns", "plot");
@@ -248,12 +258,15 @@ final class Protocol {
                     finish = new Finish(item(colors,"panel"), item(colors,"tile"));
                 }
                 String concept = null;
+                require(!data.has("portal") || data.get("portal").isJsonPrimitive()
+                        && data.getAsJsonPrimitive("portal").isBoolean());
                 if (data.has("concept")) {
                     concept = string(data, "concept");
                     require(concept(concept));
                 }
                 yield new Design(style, width, depth, wood, turns, roof,
-                        data.has("plot") ? number(data, "plot", 0, 3) : null, studio, finish, concept);
+                        data.has("plot") ? number(data, "plot", 0, 3) : null, studio, finish, concept,
+                        data.has("portal") ? data.get("portal").getAsBoolean() : null);
             }
             case "technical" -> {
                 fields(data, "type", "build");
@@ -320,6 +333,10 @@ final class Protocol {
                     String number = reader.nextString();
                     require(number.matches("-?(0|[1-9][0-9]{0,7})"));
                     result.addProperty(key, Integer.parseInt(number));
+                }
+                case BOOLEAN -> {
+                    require(depth == 2 && key.equals("portal"));
+                    result.addProperty(key, reader.nextBoolean());
                 }
                 default -> throw invalid();
             }

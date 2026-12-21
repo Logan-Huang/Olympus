@@ -11,7 +11,7 @@ import java.util.function.Predicate;
 final class Portals {
     private Portals() {}
 
-    static String dimension(EntityPlayerMPFake p) { return p.level().dimension().identifier().toString(); }
+    static String dimension(net.minecraft.server.level.ServerPlayer p) { return p.level().dimension().identifier().toString(); }
 
     /** Record a first-hand sighting. Protected ground and places without a safe front are never recorded. */
     static void saw(PortalBook book, EntityPlayerMPFake p, Kind kind, BlockPos at, BlockPos front) {
@@ -20,6 +20,11 @@ final class Portals {
                 p.level().getGameTime());
         if (book.record(spot)) Olympus.LOG.info("event=portal_book kind={} agent={} at={} dimension={}", kind,
                 p.getScoreboardName(), at.toShortString(), spot.dimension());
+    }
+
+    /** Obsidian this close to a known portal is its frame, and stays where it is. */
+    static boolean frame(PortalBook book, EntityPlayerMPFake p, BlockPos at) {
+        return book.nearest(Kind.PORTAL, dimension(p), LandmarkSight.point(at), 5, spot -> Math.abs(spot.at().y() - at.getY()) <= 6) != null;
     }
 
     static Spot nearest(PortalBook book, EntityPlayerMPFake p, Kind kind, double range, Predicate<Spot> usable) {

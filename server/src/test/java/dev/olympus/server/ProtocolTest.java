@@ -93,6 +93,20 @@ class ProtocolTest {
         assertTrue(Protocol.studioReceipt(longest, true).length() <= 320);
     }
 
+    @Test void aSurveyVoteMayAddAPortal() throws IOException {
+        String frame = PROPOSAL.formatted("""
+                {"type":"design","style":"hearth","width":7,"depth":7,"wood":"oak","turns":0,"plot":1,"portal":true}""");
+        assertEquals(true, ((Protocol.Design) ((Protocol.Proposal) Protocol.decode(frame)).action()).portal());
+        assertEquals(false, ((Protocol.Design) ((Protocol.Proposal) Protocol.decode(frame.replace("true", "false"))).action()).portal());
+        var finished = frame.replace("\"portal\"", "\"finish\":{\"panel\":\"mixed\",\"tile\":\"mixed\"},\"portal\"");
+        assertNotNull(((Protocol.Design) ((Protocol.Proposal) Protocol.decode(finished)).action()).finish());
+        assertNull(((Protocol.Design) ((Protocol.Proposal) Protocol.decode(frame.replace(",\"portal\":true", ""))).action()).portal());
+        for (var bad : java.util.List.of(frame.replace("true", "1"), frame.replace("true", "\"true\""), frame.replace("\"plot\":1,", ""),
+                frame.replace("\"plot\"", "\"roof\":\"cobblestone\",\"plot\""), frame.replace("\"turns\":0", "\"turns\":true")))
+            assertThrows(IOException.class, () -> Protocol.decode(bad), bad);
+        assertThrows(IllegalArgumentException.class, () -> new Protocol.Design("hearth", 7, 7, "oak", 0, null, null, null, null, null, true));
+    }
+
     @Test void studioConceptMayNameAClosedInterior() throws IOException {
         String shell = "manor/l/hip/pyramid/2/0/tall/trimmed/porch+lanterns";
         String code = shell + "/modern/checker/lounge+dining+bar";

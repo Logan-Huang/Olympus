@@ -1,5 +1,17 @@
 # Session handoff · December 19, 2026
 
+## December 21 · Chat, Nether and house portals: integration notes
+
+**First priority: run this in a disposable world.** Nothing here has. Start with `smokeNetherPortal` (180), `smokeBlazeRods` (181), `smokeEnterEnd` (193) and the house tasks (240–243), which cover changed code. Then watch one `nether_portal` from an ordinary spawn on a generated world, and one "build a house with a nether portal".
+
+- Entry points: `NetherJourney` (there), `NetherReturn` (back), `EndJourney` (End), `Endgame` (unasked). Pure and unit tested: `PortalKit`, `TrekPlan`, `PortalCourt`, `EndgamePlan`, `PortalBook`.
+- `Skill.crossed` replaces the class checks in `Tasks.expectedArrival`. A job whose own portal contact moved the player returns true.
+- House portals: `AgentManager.portalNext` runs when any of the three builders finishes. `PortalBook.wish` holds for the house going up, `plan` for a finished one. `startProject` and new schematic or custom builds reset the wish.
+- `AgentManager.orderHouse` has a fourth argument. `HouseProbe` was updated for it.
+- `Protocol.Design` and `SiteReview.Brief` have a new optional `portal`. Merge the server and controller together.
+- Likely conflicts with uncommitted local work: `AgentManager`, `Initiative`, `Olympus`, `SupplyRequest`, `CrewSupplies`, `PlainRequest`. The game last seen running had chat behavior ("… is typing", a set-word reply) that is not in 7653045.
+- Not covered: lava-safe reflexes for jobs other than `blaze_rods` in the Nether, two agents wanting one pool, and a portal for a Studio design whose surroundings are never level.
+
 ## December 21 · Controller fixes: integration notes
 
 - `fitPalette` in `controller/src/reasoning.ts` serves Ollama and API targets. `ReportConflict` in `contracts.ts` is the only report error the bridge tolerates.

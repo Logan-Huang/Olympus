@@ -46,7 +46,7 @@ final class NetherPortal implements Skill {
 
     private final Tasks tasks;
     private final Aim aim;
-    private PortalFrame.Site plot;
+    private PortalCourt court;
     private Need need = Need.NONE;
     private final SeenCells eyes;
     private Phase phase = Phase.SCAN;
@@ -76,9 +76,9 @@ final class NetherPortal implements Skill {
         this.eyes = new SeenCells(p);
     }
 
-    /** Build on this reserved plot and nowhere else. It is checked by eye first, like any other site. */
-    NetherPortal on(PortalFrame.Site reserved) {
-        plot = reserved;
+    /** Build beside this house and nowhere else, on ground checked by eye like any other site. */
+    NetherPortal beside(PortalCourt house) {
+        court = house;
         return this;
     }
 
@@ -189,11 +189,12 @@ final class NetherPortal implements Skill {
             var hit = Sight.ray(p, point, Sight.RANGE, ClipContext.Fluid.ANY);
             if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
             var pos = hit.getBlockPos().immutable();
-            if (!Protection.permits(p, pos)) continue;
+            if (!Protection.permits(p, pos) || tasks.claims().building(pos)) continue;
             var state = p.level().getBlockState(pos);
             if (state.is(Blocks.LAVA) && state.getFluidState().isSource()) {
                 if (!lava.contains(pos)) lava.add(pos);
-            } else if (state.is(Blocks.OBSIDIAN) && BlockCut.cuttable(p, pos, state)) obsidian.add(pos);
+            } else if (state.is(Blocks.OBSIDIAN) && BlockCut.cuttable(p, pos, state)
+                    && !Portals.frame(tasks.portals, p, pos)) obsidian.add(pos);
             else if (state.is(Blocks.GRAVEL) && !gravel.contains(pos)) gravel.add(pos);
         }
         if (cursor < PROBES.size()) return Outcome.RUNNING;
@@ -601,9 +602,8 @@ final class NetherPortal implements Skill {
     // ---- Building ----
 
     private Outcome home(EntityPlayerMPFake p) {
-        detail = plot == null ? "walking back to open ground" : "walking to the portal plot";
-        var home = plot == null ? this.home : pos(plot, PortalFrame.LOW_U, 1, PortalFrame.LOW_N);
-        if (p.blockPosition().distManhattan(home) <= (plot == null ? 1 : 0) || ticks % 400 == 399) {
+        detail = "walking back to open ground";
+        if (p.blockPosition().distManhattan(home) <= 1 || ticks % 400 == 399) {
             walker.stop(p);
             phase = Phase.SITE;
             candidates = null;
@@ -621,8 +621,8 @@ final class NetherPortal implements Skill {
         if (!p.onGround()) return Outcome.RUNNING;
         detail = "looking for level open ground for the frame";
         if (candidates == null) {
-            candidates = plot != null ? List.of(plot)
-                    : PortalFrame.around(p.getBlockX(), p.getBlockY() - 1, p.getBlockZ(), 5);
+            candidates = PortalFrame.around(p.getBlockX(), p.getBlockY() - 1, p.getBlockZ(), 5);
+            if (court != null) candidates = court.arrange(candidates);
             siteCursor = 0;
         }
         eyes.tick(64);
@@ -641,16 +641,14 @@ final class NetherPortal implements Skill {
                 return Outcome.RUNNING;
             }
         }
-        return lack(Need.SITE, plot != null ? "the portal plot is blocked or out of sight"
-                : "no level, open ground for a four by five frame in view");
+        return lack(Need.SITE, "no level, open ground for a four by five frame in view" + (court == null ? "" : " beside the house"));
     }
 
     private boolean diggable(EntityPlayerMPFake p, PortalFrame.Site candidate) {
         var claims = tasks.claims();
         for (int u = 0; u <= 3; u++) for (int v = 0; v <= 5; v++) for (int n = 0; n <= 2; n++) {
             var pos = pos(candidate, u, v, n);
-            // A reserved plot lies in the house's own yard. Everyone else's work is still off limits.
-            if (!Protection.permits(p, pos) || claims.building(pos) || plot == null && claims.inYard(pos)) return false;
+            if (!Protection.permits(p, pos) || claims.building(pos) || claims.inYard(pos)) return false;
         }
         for (int u = 1; u <= 2; u++) {
             var pos = pos(candidate, u, 0, 0);

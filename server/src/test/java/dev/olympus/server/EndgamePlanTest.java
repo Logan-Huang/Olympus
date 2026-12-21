@@ -53,6 +53,16 @@ class EndgamePlanTest {
         assertEquals(EndgamePlan.EYES + EndgamePlan.SPARE, eyes);
     }
 
+    @Test void anOrderedPortalNeedsAHealthyBuilderNotAFullKit() {
+        long morning = 24000L * 7 + 1000, dusk = 24000L * 7 + 12000;
+        assertNull(EndgamePlan.ready(new Fitness(20, 20, 4, 0, false, false, false, 12, false), morning));
+        assertNotNull(EndgamePlan.ready(new Fitness(20, 20, 4, 0, false, false, false, 12, false), dusk));
+        for (var weak : new Fitness[]{new Fitness(12, 20, 4, 4, true, true, true, 12, true),
+                new Fitness(20, 9, 4, 4, true, true, true, 12, true), new Fitness(20, 20, 0, 4, true, true, true, 12, true),
+                new Fitness(20, 20, 4, 4, true, true, true, 1, true)})
+            assertNotNull(EndgamePlan.ready(weak, morning), weak.toString());
+    }
+
     @Test void nobodySetsOutUnaskedUnready() {
         var fit = new Fitness(20, 20, 8, 4, true, true, true, 12, true);
         long morning = 24000L * 7 + 1000, dusk = 24000L * 7 + 12000;

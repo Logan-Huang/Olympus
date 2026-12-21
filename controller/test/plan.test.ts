@@ -14,6 +14,7 @@ import { issuer, resource } from '../src/plan-login.js';
 import { ChatPlan, catalog } from '../src/plan-provider.js';
 import { PlanStore } from '../src/plan-storage.js';
 import { slotId, slots } from '../src/profiles.js';
+import { parsePlan, prompt, type ReasoningInput } from '../src/reasoning.js';
 
 function vault() {
   let key: string | null = null;
@@ -239,9 +240,31 @@ test('largest site and its optional surface chart fit the existing request budge
     })),
   };
   assert.ok(Site.safeParse(site).success);
-  const review = Site.parse({ ...site, surroundings: Array<string>(13).fill('0WLT?1234az9h') });
+  const review = Site.parse({ ...site, portal: true, surroundings: Array<string>(13).fill('0WLT?1234az9h') });
   assert.ok(Buffer.byteLength(JSON.stringify(review)) <= 4096);
   assert.ok(!Site.safeParse({ ...review, x: 10, z: -10 }).success);
+  assert.ok(!Site.safeParse({ ...review, portal: false }).success);
+});
+
+test('a portal beside the house is only voted on when the survey offers one', () => {
+  const plot = { east: 0, up: 0, south: 0, effort: 12, overlap: 1, blocks: 181, rows: Array<string>(10).fill('.......') };
+  const site = Site.parse({ width: 7, depth: 7, turns: 0, wood: 'oak', styles: ['rustic'], stage: 'middle',
+    boards: 2, stone: 7, earth: 1, district: false, plots: [plot] });
+  const plain: ReasoningInput = { task: 'architecture', context: '{}', memories: [], site };
+  const offered: ReasoningInput = { ...plain, site: Site.parse({ ...site, portal: true }) };
+  const vote = { type: 'design', width: 7, depth: 7, wood: 'oak', turns: 0, style: 'rustic', plot: 0 };
+  const fields = (input: ReasoningInput) => JSON.parse(JSON.stringify(prompt(input).format)).properties.action;
+  assert.ok(fields(offered).required.includes('portal'));
+  assert.ok(!('portal' in fields(plain).properties));
+  assert.match(prompt(offered).system, /Nether portal/);
+  assert.doesNotMatch(prompt(plain).system, /Nether portal/);
+  for (const portal of [true, false]) {
+    assert.deepEqual(parsePlan(offered, { action: { ...vote, portal } }), { ...vote, portal });
+    assert.throws(() => parsePlan(plain, { action: { ...vote, portal } }), /invalid_response/);
+  }
+  assert.throws(() => parsePlan(offered, { action: { ...vote, portal: 'yes' } }), /invalid_response/);
+  const { plot: _, ...plotless } = vote;
+  assert.throws(() => parsePlan({ task: 'architecture', context: '{}', memories: [] }, { action: { ...plotless, portal: true } }), /invalid_response/);
 });
 
 test('only the all-Astra design launch can review anonymous plots, within cap and current offers', async t => {

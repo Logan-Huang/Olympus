@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -64,6 +65,8 @@ final class Vista implements Skill {
         if (kind == null || !Protection.permits(p, at)) return;
         // Never dig up or drain what belongs to a building. A portal in the yard is there to be used.
         if (kind != Kind.PORTAL && (claims.building(at) || claims.inYard(at))) return;
+        // Obsidian standing on its own is someone's work. Only what formed beside water or lava is worth a walk.
+        if (kind == Kind.OBSIDIAN && (Portals.frame(book, p, at) || !shore(p, at))) return;
         if (kind == Kind.PORTAL) Portals.saw(book, p, PortalBook.Kind.PORTAL, at, p.blockPosition());
         // A single source is a spring in a wall. A pool shows a second one beside it.
         if (kind == Kind.LAVA && !pool(p, at)) return;
@@ -75,11 +78,17 @@ final class Vista implements Skill {
     }
 
     /** Another ray just past the first hit still meets lava: more than one cell of surface is in view. */
-    private static boolean pool(EntityPlayerMPFake p, BlockPos at) {
+    private static boolean pool(EntityPlayerMPFake p, BlockPos at) { return beside(p, at, state -> state.is(Blocks.LAVA)); }
+
+    private static boolean shore(EntityPlayerMPFake p, BlockPos at) {
+        return beside(p, at, state -> !state.getFluidState().isEmpty());
+    }
+
+    private static boolean beside(EntityPlayerMPFake p, BlockPos at, java.util.function.Predicate<BlockState> wanted) {
         for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
             var next = at.relative(side);
             var hit = Sight.ray(p, Vec3.atBottomCenterOf(next).add(0, 0.85, 0), Sight.VIEW, ClipContext.Fluid.ANY);
-            if (Sight.hits(hit, next) && p.level().getBlockState(next).is(Blocks.LAVA)) return true;
+            if (Sight.hits(hit, next) && wanted.test(p.level().getBlockState(next))) return true;
         }
         return false;
     }

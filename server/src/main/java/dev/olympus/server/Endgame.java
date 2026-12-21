@@ -24,23 +24,43 @@ final class Endgame {
     private final Map<Agent, Integer> alone = new HashMap<>();
     private Agent away;
     private Step step;
+    private PortalCourt court;
+    private int courtRest;
+    private PortalBook book;
     private Skill job;
 
     /** The next step for this worker, or null when it is not fit, not free to go or someone else is out. */
     Civilization.Decision plan(Agent agent, EntityPlayerMPFake p, Tasks tasks, Settlement settlement, boolean combat) {
-        if (settlement.completed().isEmpty() || settlement.pending() > 0 || p.level().dimension() != Level.OVERWORLD) return null;
-        if (away != null && tasks.job(away) == job) return null;
+        if (p.level().dimension() != Level.OVERWORLD || away != null && tasks.job(away) == job) return null;
+        // A yard in use means a house is going up. Its builders and their site come first.
+        if (tasks.claims().meetingPoint() != null) return null;
+        int now = p.level().getServer().getTickCount();
+        long clock = p.level().getOverworldClockTime();
+        var fit = fitness(p, combat);
+        book = tasks.portals;
+        // One portal at a time, whether a player asked for it directly or it came with a house.
+        boolean building = tasks.portalBuilder() != null;
+        var asked = book.court(p.getX(), p.getZ(), 96);
+        if (asked != null && !building && now >= courtRest && EndgamePlan.ready(fit, clock) == null)
+            return begin(agent, null, asked, new NetherJourney(tasks, agent, false, asked), "Build the portal beside the house");
+        if (settlement.completed().isEmpty() || settlement.pending() > 0) return null;
         var home = settlement.completed().getFirst();
         if (Math.hypot(p.getX() - home.x(), p.getZ() - home.z()) > 96) return null;
         var next = EndgamePlan.next(EndJourney.pack(p, tasks));
-        int now = p.level().getServer().getTickCount();
-        if (now < rest.getOrDefault(next, 0)
-                || EndgamePlan.hold(next, fitness(p, combat), p.level().getOverworldClockTime()) != null) return null;
+        if (next == Step.PORTAL && (building || asked != null)) return null;
+        if (now < rest.getOrDefault(next, 0) || EndgamePlan.hold(next, fit, clock) != null) return null;
+        // The crew's own portal belongs beside its home, not wherever the obsidian was found.
+        return begin(agent, next, null, next == Step.PORTAL ? new NetherJourney(tasks, agent, false, PortalCourt.of(
+                new Settlement.Building(home))) : EndJourney.make(next, tasks, agent, p), EndgamePlan.title(next));
+    }
+
+    private Civilization.Decision begin(Agent agent, Step next, PortalCourt beside, Skill work, String title) {
         away = agent;
         step = next;
-        job = EndJourney.make(next, tasks, agent, p);
-        Olympus.LOG.info("event=endgame agent={} step={}", agent.alias(), next);
-        return new Civilization.Decision(new Civilization.Goal(EndgamePlan.title(next),
+        court = beside;
+        job = work;
+        Olympus.LOG.info("event=endgame agent={} step={} court={}", agent.alias(), next, beside);
+        return new Civilization.Decision(new Civilization.Goal(title,
                 List.of("Gather what the trip needs", "Do the job", "Come home"), 0, "Setting out from the settlement", ""), job);
     }
 
@@ -55,13 +75,21 @@ final class Endgame {
     }
 
     void outcome(Tasks.Completion result, int now) {
-        if (!result.agent().equals(away) || step == null) return;
-        boolean done = result.status().equals("succeeded");
-        int missed = done ? 0 : misses.merge(step, 1, Integer::sum);
-        if (done) misses.remove(step);
-        rest.put(step, now + (done ? STAY : DAY * Math.min(4, missed)));
+        if (!result.agent().equals(away) || job == null) return;
+        boolean failed = result.status().equals("failed");
+        if (court != null) {
+            if (failed && !book.missed(court)) Olympus.LOG.info("event=portal_given_up x={} z={} detail={}",
+                    court.x(), court.z(), result.detail());
+            courtRest = now + (failed ? DAY / 2 : STAY);
+        } else {
+            // An order that takes the worker away is not a failed trip.
+            int missed = failed ? misses.merge(step, 1, Integer::sum) : 0;
+            if (result.status().equals("succeeded")) misses.remove(step);
+            rest.put(step, now + (failed ? DAY * Math.min(4, missed) : STAY));
+        }
         away = null;
         step = null;
+        court = null;
         job = null;
     }
 

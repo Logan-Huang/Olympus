@@ -49,6 +49,20 @@ final class BaseProject {
 
     void allowSettlementStyle() { settlementStyle = true; }
 
+    // The crew may add a Nether portal beside this house once it is finished. The builders vote on it with the
+    // plot. Without a vote they take the offer: it is only made when someone can already mine obsidian.
+    private boolean portalOffer;
+
+    void offerPortal() { portalOffer = true; }
+
+    private void choosePortal(Boolean vote) {
+        if (!portalOffer) return;
+        portalOffer = false;
+        boolean chosen = !Boolean.FALSE.equals(vote);
+        tasks.portals.wish(chosen);
+        Olympus.LOG.info("event=portal_option house={} chosen={} source={}", name, chosen, vote == null ? "crew" : "vote");
+    }
+
     private void cancelReview(int worker) {
         if (review != null && review.worker == worker) {
             review.cancel();
@@ -612,13 +626,14 @@ final class BaseProject {
                     if (!reviewAttempted && layout.house() && !layout.exact()) {
                         reviewAttempted = true;
                         survey.stop(player);
-                        review = SiteReview.begin(controller, crew.get(index), player, index, survey, name, settlementStyle, live);
+                        review = SiteReview.begin(controller, crew.get(index), player, index, survey, name, settlementStyle, live, portalOffer);
                         if (review != null) return Outcome.RUNNING;
                     }
                     if (review != null) {
                         name = review.resolve(survey, name);
+                        choosePortal(review.portal());
                         review = null;
-                    }
+                    } else choosePortal(null);
                     origin = survey.origin();
                     terrain = survey.decision();
                     if (layout.house()) {

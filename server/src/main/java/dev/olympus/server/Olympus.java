@@ -61,7 +61,8 @@ public final class Olympus implements DedicatedServerModInitializer {
             // Requests: "@crew build a house" starts the house flow too, not only the unaddressed phrase.
             boolean starter = BaseProject.requested(text) || chat != null && isCrew(chat.alias()) && BaseProject.requested(body);
             String district = TownRequest.parse(body);
-            WorkOrder order = WorkOrder.parse(body);
+            boolean beside = PlainRequest.portalBeside(body);
+            WorkOrder order = beside ? WorkOrder.NETHER_PORTAL : WorkOrder.parse(body);
             SupplyRequest supply = SupplyRequest.parse(body);
             int powder = PlayerChat.gunpowder(body);
             SupplyKit kit = starter || order != null || supply != null || district != null ? null : kit(chat, body);
@@ -127,6 +128,7 @@ public final class Olympus implements DedicatedServerModInitializer {
                                 : supply != null ? manager.supply(sender,target,supply)
                                 : kit != null ? manager.supply(sender,target,kit)
                                 : order == null ? manager.requestStatus(sender, cancel)
+                                : beside ? manager.portalBeside(sender, target)
                                 : order == WorkOrder.BLAZE_RODS ? manager.rods(sender, target, WorkOrder.rods(body))
                                 : manager.request(sender, target, order, WorkOrder.count(body));
                         sender.sendSystemMessage(Component.literal(reply));
@@ -137,7 +139,7 @@ public final class Olympus implements DedicatedServerModInitializer {
                         // owner's newest Studio design (or a rotating cottage) on level ground in front of them.
                         boolean shelter = ChatIntent.shelter(text) || chat != null && ChatIntent.shelter(body);
                         sender.sendSystemMessage(Component.literal(!owner ? manager.greet(sender, "house progress")
-                                : shelter ? manager.starterRequest(sender, text) : manager.houseNear(sender)));
+                                : shelter ? manager.starterRequest(sender, text) : manager.houseNear(sender, PlainRequest.housePortal(body))));
                         return;
                     }
                     if (plain != null && plain.kind() == PlainRequest.Kind.PLACE) {

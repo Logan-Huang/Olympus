@@ -125,7 +125,7 @@ export function prompt(input: ReasoningInput) {
       const vote = z.strictObject({ action: z.strictObject({
         type: z.literal('design'), style: z.literal(s.styles), wood: z.literal(s.wood),
         width: z.literal(s.width), depth: z.literal(s.depth), turns: z.literal(s.turns),
-        plot: z.int().min(0).max(s.plots.length - 1), ...finish,
+        plot: z.int().min(0).max(s.plots.length - 1), ...finish, ...(s.portal && { portal: z.boolean() }),
       }) });
       const format = z.toJSONSchema(vote, { target: 'draft-7' });
       return { format, output: input.palette ? 180 : 112, system: [
@@ -136,6 +136,7 @@ export function prompt(input: ReasoningInput) {
         'Read . as level, ? as unmeasured outside the work, digits as blocks of soil to cut from a high bank, F as a one-block dirt fill, T as one paid timber footing. Compare every row, including access to storage through the central aisle.',
         'Prefer a level, open threshold, a continuous sill on the low side and an inset back against a bank. Preserve natural terraces. Avoid digging out the front garden or wrapping the house in fill. Reuse cut soil under the room. Resolve close choices by lower effort, especially early.',
         'Coordinate nearby rooflines. Studio hearth uses timber, tide a pointed Verdigris Hall crest, briar paired Wisteria Court dormers. A west suffix mirrors the larger bay to the left. Set it against the high bank. Nordic and rustic face opposite ways. Stage and stock describe the surveyor only.',
+        ...(s.portal ? ['Portal is offered: this crew has no known Nether portal and can mine obsidian. Vote portal true to have one built beside the finished house, clear of the door and its path. Vote false when the plot has little level ground around it.'] : []),
         JSON.stringify(format),
       ].join('\n') };
     }
@@ -186,6 +187,7 @@ export function parsePlan(input: ReasoningInput, value: unknown): Action {
       || (a.finish.tile !== 'mixed' && !input.palette.tiles.includes(a.finish.tile)))) {
     throw new InferenceError('invalid_response');
   }
+  if (a.type === 'design' && a.portal !== undefined && !s?.portal) throw new InferenceError('invalid_response');
   if (s && (a.type !== 'design' || a.plot === undefined || a.plot >= s.plots.length
       || a.width !== s.width || a.depth !== s.depth || a.wood !== s.wood || a.turns !== s.turns || !s.styles.includes(a.style))) {
     throw new InferenceError('invalid_response');

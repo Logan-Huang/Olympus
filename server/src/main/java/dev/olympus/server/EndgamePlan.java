@@ -56,6 +56,17 @@ final class EndgamePlan {
         return time < 5000 ? null : "waiting for morning";
     }
 
+    /**
+     * Someone asked for this portal with the house, so the worker may still be poorly armored and without a pick.
+     * It must be fed, healthy and off in the morning. Lava is usually hundreds of blocks away.
+     */
+    static String ready(Fitness fit, long clock) {
+        if (fit.health() < 16 || fit.food() < 12) return "resting first";
+        if (fit.meals() < 2) return "packing food first";
+        if (fit.free() < 4) return "emptying the pack first";
+        return Math.floorMod(clock, 24000L) < 5000 ? null : "waiting for morning";
+    }
+
     static String title(Step step) {
         return switch (step) {
             case PORTAL -> "Build a Nether portal";

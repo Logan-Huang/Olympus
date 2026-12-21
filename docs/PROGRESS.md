@@ -1,5 +1,16 @@
 # Progress · December 19, 2026
 
+## December 21 · Chat, the Nether from ordinary play, and portals beside houses
+
+Developed from 7653045 in a Linux cloud container (JDK 25, Node 24.24.0). **No smoke test, world, live server or real model was involved**, because Minecraft's EULA has not been accepted for that container. Everything below is unit tested and compiles against the server; none of it is shown to work in a world.
+
+- Chat. "give me diamond armor", other sets and short lists ("16 torches and a bed") become one order with one reply per item. When no model answers, agents reply from their own state instead of the fixed "I can't answer that right now" line.
+- The Nether. `nether`, `nether_portal`, `blaze_rods` and `enter_end` now fetch what they lack: the kit, then water, gravel and lava by searching on foot. Portals and surface lava the crew has seen are remembered per world. A follower uses the player's portal. An idle agent in the Nether walks home after a minute.
+- Portals beside houses. "build a house with a nether portal" and "add a nether portal to the house" work in chat. The crew can also choose one with its own next house, by model vote where that launch is used. The house is finished first.
+- The crew's own late game. One fit agent at a time builds the first portal, then fetches rods and pearls and crafts eyes. The stronghold and the End still wait for a player.
+
+Server unit tests: 753, 0 failed. Controller 102 of 102, desktop 161 of 161. Decisions are in [ADR 0030](DECISIONS/0030-nether-from-ordinary-play.md).
+
 ## December 21 · Controller: Studio designs on local models and conflicting reports
 
 Controller only, developed from 7653045 in a Linux cloud container. No gameplay Java, world, real model or live server was involved.

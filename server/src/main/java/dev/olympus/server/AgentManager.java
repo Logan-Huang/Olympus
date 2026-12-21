@@ -826,6 +826,7 @@ final class AgentManager {
                 releaseScouts(crew);
                 startProject(crew.get(0), crew.get(1), crew.get(2), null, plan);
                 project.allowSettlementStyle();
+                if (portalWorthwhile(online(crew.getFirst()))) project.offerPortal();
                 settlement.assigned();
                 if (!ownerExpansion) {
                     houseSurvey = true;
@@ -846,6 +847,7 @@ final class AgentManager {
                 releaseScouts(crew);
                 startProject(crew.get(0), crew.get(1), crew.get(2), null, firstHome, founding);
                 project.allowSettlementStyle();
+                if (portalWorthwhile(online(crew.getFirst()))) project.offerPortal();
                 autoProject = true;
             } catch (IllegalStateException blocked) {
                 crew.forEach(worker -> initiative.delay(worker, tick));
@@ -1153,7 +1155,11 @@ final class AgentManager {
         library.clear();
         Olympus.LOG.info("event=schematic_start name={} origin={} workers={} targets={} resume={}", plan.name,
                 origin.toShortString(), crew.size(), plan.targets.size(), resume != null);
-        for (var worker : crew) tasks.start(worker, online(worker), UUID.randomUUID(), assignment.member(worker), assignment::finished);
+        for (var worker : crew) tasks.start(worker, online(worker), UUID.randomUUID(), assignment.member(worker), result -> {
+            assignment.finished(result);
+            if (assignment.built()) portalNext(assignment.court());
+        });
+        if (resume == null) tasks.portals.wish(false);
         return assignment.status();
     }
 
@@ -1181,9 +1187,13 @@ final class AgentManager {
         project=null;
         custom=assignment;
         tasks.claims().reserveYard(plan.origin(center),plan);
+        tasks.portals.wish(false);
         library.clear();
         for(var worker:crew) {
-            tasks.start(worker,online(worker),UUID.randomUUID(),assignment.member(worker),assignment::finished);
+            tasks.start(worker,online(worker),UUID.randomUUID(),assignment.member(worker),result -> {
+                assignment.finished(result);
+                if (assignment.built()) portalNext(assignment.court());
+            });
         }
         return assignment.status();
     }
@@ -1220,6 +1230,8 @@ final class AgentManager {
         project = new BaseProject(server, tasks, crew, sender, controller, selection, journal, live);
         if (site != null) project.foundNear(site);
         else if (regroup) project.meetAt(foreman.blockPosition());
+        // A new house starts plain. Whoever orders or votes for a portal sets this again.
+        tasks.portals.wish(false);
         library.clear();
         return assignProject();
     }
@@ -1230,8 +1242,60 @@ final class AgentManager {
     static final int SITE_CREW = 5;
     private static final java.util.List<String> NEAR_HOMES =
             java.util.List.of("tide", "briar", "hearth", "tidewest", "briarwest", "hearthwest");
-    private record SiteOrder(UUID owner, String file, BlockPos stand, net.minecraft.core.Direction facing, boolean resume) {}
+    private record SiteOrder(UUID owner, String file, BlockPos stand, net.minecraft.core.Direction facing, boolean resume, boolean portal) {}
     private SiteOrder siteOrder;
+    private static final String PORTAL_AFTER = " The Nether portal goes up beside it once the house is finished.";
+
+    /** The house is finished. If it was ordered or voted for with a portal, that is the crew's next job here. */
+    private void portalNext(PortalCourt court) {
+        if (!tasks.portals.wished()) return;
+        tasks.portals.wish(false);
+        tasks.portals.plan(court);
+        Olympus.LOG.info("event=portal_planned x={} z={}", court.x(), court.z());
+        live.event(null, "The house is finished. Next, someone will build its Nether portal beside it.", "started");
+    }
+
+    /** Offer a portal with the crew's own next house: none is known nearby and somebody can mine obsidian. */
+    private boolean portalWorthwhile(EntityPlayerMPFake p) {
+        return Portals.nearest(tasks.portals, p, PortalBook.Kind.PORTAL, 400, spot -> true) == null
+                && tasks.portals.court(p.getX(), p.getZ(), 400) == null
+                && active.keySet().stream().anyMatch(a -> initiative.mode(a).equals("civilization")
+                        && online(a).level() == server.overworld() && FieldKit.diamondPick(online(a)));
+    }
+
+    /** The nearest finished building within 96 blocks: a crew house, a custom plan or a Studio design. */
+    private PortalCourt nearestHouse(BlockPos from) {
+        var courts = new java.util.ArrayList<PortalCourt>();
+        for (var house : journal.settlement().buildings()) courts.add(PortalCourt.of(house));
+        for (var hall : tasks.claims().halls().finished()) courts.add(new PortalCourt(hall.x(), hall.y(), hall.z(), hall.width(),
+                hall.depth(), hall.x() + hall.width() / 2, hall.z()));
+        for (var site : schematicArchive().finished())
+            courts.add(new PortalCourt(site.x(), site.y(), site.z(), site.width(), site.length(), null, null));
+        return courts.stream().filter(c -> Math.hypot(c.centerX() - from.getX(), c.centerZ() - from.getZ()) <= 96)
+                .min(java.util.Comparator.comparingDouble(c -> Math.hypot(c.centerX() - from.getX(), c.centerZ() - from.getZ())))
+                .orElse(null);
+    }
+
+    /** "add a nether portal to the house". */
+    String portalBeside(ServerPlayer sender, String alias) {
+        if (sender.level() != server.overworld()) throw new IllegalStateException("Ask me that in the Overworld, near the house.");
+        var house = nearestHouse(sender.blockPosition());
+        if (house == null) return "I don't know a finished house within 96 blocks of you. Say “build a nether portal here” "
+                + "for one where you are, or “build a house with a nether portal” for both.";
+        var middle = LandmarkSight.point(BlockPos.containing(house.centerX(), house.y(), house.centerZ()));
+        var standing = tasks.portals.nearest(PortalBook.Kind.PORTAL, Portals.dimension(sender), middle,
+                Math.max(house.width(), house.depth()) / 2.0 + PortalCourt.REACH, spot -> true);
+        if (standing != null) return "That house already has one. " + PortalBook.reply(standing, LandmarkSight.point(sender.blockPosition()));
+        var builder = tasks.portalBuilder();
+        if (builder != null) return builder.alias() + " is already out working on a portal.";
+        String reply = request(sender, alias, WorkOrder.NETHER_PORTAL, 0, null, 0, house);
+        // A named agent who is busy says so instead of starting.
+        if (tasks.portalBuilder() == null) return reply;
+        // Kept until it stands: the crew returns to it if this attempt is interrupted.
+        tasks.portals.plan(house);
+        return reply + ". It goes beside the house.";
+    }
+
     private boolean ownerHouse;
     private int nearHomes;
 
@@ -1289,18 +1353,20 @@ final class AgentManager {
      * "build a house near me". The owner's newest Studio export is built in front of them by up to
      * five free residents. Without one, three residents build a generated Studio cottage nearby,
      * rotating Tide, Briar, Hearth and their west-door variants. An automatic settlement house yields.
+     *
+     * @param portal put a Nether portal beside it once it is finished
      */
-    String houseNear(ServerPlayer owner) {
+    String houseNear(ServerPlayer owner, boolean portal) {
         if (!Olympus.canRequest(owner) || owner.isSpectator() || !owner.isAlive() || owner.level() != server.overworld())
             throw new IllegalStateException("A living Overworld player with a work permit can order a house.");
         if (stopped) throw new IllegalStateException("Agents are stopped. Resume them first.");
         checkChatRate(owner, false);
         if (!owner.onGround()) throw new IllegalStateException("Stand on the ground where the house should go.");
-        return orderHouse(owner.getUUID(), owner.blockPosition(), owner.getDirection());
+        return orderHouse(owner.getUUID(), owner.blockPosition(), owner.getDirection(), portal);
     }
 
     /** The order itself, after the owner's permission checks. The smoke suite starts here. */
-    private String orderHouse(UUID requester, BlockPos stand, net.minecraft.core.Direction facing) {
+    private String orderHouse(UUID requester, BlockPos stand, net.minecraft.core.Direction facing, boolean portal) {
         if (building() && !autoProject) return "The crew is building " + activeProjectName()
                 + ". Finish it, or stop it with Replace in Projects, before ordering another house.";
         if (library.loading() || siteOrder != null) throw new IllegalStateException("Wait for the current plan to finish loading");
@@ -1312,10 +1378,11 @@ final class AgentManager {
         if (design != null) {
             library.recipes(SchematicRecipes.capture(server));
             library.preview(design);
-            siteOrder = new SiteOrder(requester, design, stand, facing, false);
+            siteOrder = new SiteOrder(requester, design, stand, facing, false, portal);
             Olympus.LOG.info("event=house_near design={} at={} facing={}", design, stand.toShortString(), facing.getName());
             return replaced + "Checking your Studio design " + StudioDesigns.title(design)
-                    + ". The crew builds it in front of you as soon as the plan is ready.";
+                    + ". The crew builds it in front of you as soon as the plan is ready."
+                    + (portal ? PORTAL_AFTER : "");
         }
         String style = NEAR_HOMES.get(Math.floorMod(journal.settlement().completed().size() + nearHomes++, NEAR_HOMES.size()));
         String title = Character.toUpperCase(style.charAt(0)) + style.substring(1) + " house";
@@ -1327,8 +1394,9 @@ final class AgentManager {
         if (library.hasPlan()) library.clear();
         Olympus.LOG.info("event=house_near design={} at={}", title, at.toShortString());
         String status = startProject(crew.get(0), crew.get(1), crew.get(2), owner, choice, new FoundingSite(at.getX(), at.getY(), at.getZ()));
+        tasks.portals.wish(portal);
         return replaced + "No Studio design is saved, so " + String.join(", ", crew.stream().map(Agent::alias).toList())
-                + " will build a " + title + " near you. " + status;
+                + " will build a " + title + " near you. " + status + (portal ? PORTAL_AFTER : "");
     }
 
     private void startSiteOrder() {
@@ -1347,6 +1415,7 @@ final class AgentManager {
             var crew = recruit(center, SITE_CREW);
             if (crew.isEmpty()) throw new IllegalStateException("Nobody is free on solid ground within 90 blocks of the site");
             String status = schematicBuild(crew, center);
+            if (order.portal()) tasks.portals.wish(true);
             reply = (order.resume() ? "Back to " : "Building ") + title + " with "
                     + String.join(", ", crew.stream().map(Agent::alias).toList()) + ". " + status;
         } catch (IllegalArgumentException | IllegalStateException blocked) {
@@ -1397,7 +1466,7 @@ final class AgentManager {
         admitRequest(sender.getUUID());
         library.recipes(SchematicRecipes.capture(server));
         library.preview(site.name());
-        siteOrder = new SiteOrder(sender.getUUID(), site.name(), center, null, true);
+        siteOrder = new SiteOrder(sender.getUUID(), site.name(), center, null, true, false);
         return "Returning to " + title + " at " + center.toShortString() + ". The crew keeps every placed block.";
     }
 
@@ -1534,6 +1603,7 @@ final class AgentManager {
                     approachFailures.merge(result.agent(), 1, Integer::sum);
                 for (var member : assignment.builders()) initiative.finishBuilding(member, server.getTickCount());
                 if (assignment.built()) {
+                    if (journal.latest() != null) portalNext(PortalCourt.of(new Settlement.Building(journal.latest())));
                     nextDistrict = server.getTickCount() + 1400;
                     meetingTrips.clear();
                     assignment.reportGoals(initiative);
@@ -1873,24 +1943,24 @@ final class AgentManager {
 
     /** A work order with an optional count for counted jobs such as pearls or eyes; 0 keeps the default. */
     String request(ServerPlayer sender, String alias, WorkOrder order, int count) {
-        return request(sender, alias, java.util.Objects.requireNonNull(order), 0, null, count);
+        return request(sender, alias, java.util.Objects.requireNonNull(order), 0, null, count, null);
     }
 
     String gunpowder(ServerPlayer sender, String alias, int count) {
         if (count < 1 || count > 64) throw new IllegalArgumentException("Request 1 to 64 gunpowder.");
-        return request(sender, alias, null, count, null, 0);
+        return request(sender, alias, null, count, null, 0, null);
     }
 
     /** A counted mob-drop order from chat. Gunpowder keeps its own daytime order. */
     String drops(ServerPlayer sender, String alias, MobDrops.Request want) {
         if (want.item().equals("gunpowder")) return gunpowder(sender, alias, want.count());
-        return request(sender, alias, null, 0, java.util.Objects.requireNonNull(want), 0);
+        return request(sender, alias, null, 0, java.util.Objects.requireNonNull(want), 0, null);
     }
 
     /** The same order for one named agent, without a requesting player. */
     String drops(Agent agent, MobDrops.Request want) {
         return work(agent, null, null, want.item().equals("gunpowder") ? want.count() : 0,
-                want.item().equals("gunpowder") ? null : want, 0);
+                want.item().equals("gunpowder") ? null : want, 0, null);
     }
 
     /** Where the nearest portal is, from what the crew has seen for itself, or how to get one. */
@@ -1904,10 +1974,11 @@ final class AgentManager {
     /** A counted blaze rod order from chat. The count only sizes the job. */
     String rods(ServerPlayer sender, String alias, int count) {
         NetherRules.rods(count);
-        return request(sender, alias, WorkOrder.BLAZE_RODS, 0, null, count);
+        return request(sender, alias, WorkOrder.BLAZE_RODS, 0, null, count, null);
     }
 
-    private String request(ServerPlayer sender, String alias, WorkOrder order, int powder, MobDrops.Request drops, int count) {
+    private String request(ServerPlayer sender, String alias, WorkOrder order, int powder, MobDrops.Request drops, int count,
+                           PortalCourt beside) {
         if (!Olympus.canRequest(sender)) throw new IllegalStateException("Request permit required");
         if (stopped || !sender.isAlive() || sender.isSpectator()) throw new IllegalStateException("Work is stopped or player unavailable.");
         admitRequest(sender.getUUID());
@@ -1951,28 +2022,29 @@ final class AgentManager {
             var missing = BedOrder.missing(actor);
             if (!missing.isEmpty()) return "[" + selected.profileName() + "] I can't make a bed yet. " + missing;
         }
-        return work(selected, order, sender, powder, drops, count);
+        return work(selected, order, sender, powder, drops, count, beside);
     }
 
     String work(Agent agent, WorkOrder order, ServerPlayer sender) {
-        return work(agent, order, sender, 0, null, 0);
+        return work(agent, order, sender, 0, null, 0, null);
     }
 
     String work(Agent agent, WorkOrder order, ServerPlayer sender, int count) {
-        return work(agent, java.util.Objects.requireNonNull(order), sender, 0, null, count);
+        return work(agent, java.util.Objects.requireNonNull(order), sender, 0, null, count, null);
     }
 
     /** A counted diamond order (1 to 64) for one agent, or for a chat request about to be matched this tick. */
     String diamonds(Agent agent, int count, ServerPlayer sender) {
         diamondCount(count);
-        return work(agent, WorkOrder.DIAMONDS, sender, 0, null, 0);
+        return work(agent, WorkOrder.DIAMONDS, sender, 0, null, 0, null);
     }
 
     void diamondCount(int count) {
         jobs.diamonds(DiamondOrder.checked(count), server.getTickCount());
     }
 
-    private String work(Agent agent, WorkOrder order, ServerPlayer sender, int powder, MobDrops.Request drops, int count) {
+    private String work(Agent agent, WorkOrder order, ServerPlayer sender, int powder, MobDrops.Request drops, int count,
+                        PortalCourt beside) {
         var player = ready(agent);
         if (paused.contains(agent) || !reflexes.state(agent).isEmpty()
                 || tasks.busy(agent) && (sender == null || !tasks.current(agent, independentForage.get(agent)))
@@ -2001,7 +2073,9 @@ final class AgentManager {
             if (order == WorkOrder.ENDER_PEARLS && !reflexes.combat(agent))
                 throw new IllegalStateException(agent.alias() + " needs combat turned on to hunt endermen.");
             if (order == WorkOrder.BLAZE_RODS && count != 0) NetherRules.rods(count);
-            job = jobs.make(order, tasks, agent, player, count);
+            job = beside == null ? jobs.make(order, tasks, agent, player, count) : new NetherJourney(tasks, agent, false, beside);
+            // The portal goes where the player asked, not where the worker happened to be.
+            if (sender != null && job instanceof NetherJourney trip) trip.near(sender.blockPosition());
             initiative.requested(agent, order, job);
             title = order.title;
         }

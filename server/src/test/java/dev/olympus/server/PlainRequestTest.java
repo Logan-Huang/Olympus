@@ -37,6 +37,27 @@ final class PlainRequestTest {
         assertFalse(PlainRequest.buildHouse("build a house with a steep roof and a garden"));
     }
 
+    @Test void aHouseCanBeOrderedWithANetherPortal() {
+        for (var phrase : List.of("build a house with a nether portal", "Build me a house with a nether portal please!",
+                "build a house with a nether portal near me", "build us a house and a portal", "make a base with a portal",
+                "can you build a small house with its own nether portal next to it", "i want a house with a nether portal")) {
+            assertEquals(PlainRequest.Kind.BUILD_HOUSE, kind(phrase), phrase);
+            assertTrue(ChatIntent.starter(phrase), phrase);
+            assertTrue(PlainRequest.housePortal(phrase), phrase);
+            assertFalse(PlainRequest.portalBeside(phrase), phrase);
+            assertNull(WorkOrder.parse(phrase), phrase);
+        }
+        for (var phrase : List.of("build a house near me", "make house", "build a nether portal", "find a nether portal",
+                "don't build a house with a portal", "build a house with a portal and a moat", "the house with a portal"))
+            assertFalse(PlainRequest.housePortal(phrase), phrase);
+        for (var phrase : List.of("add a nether portal to the house", "build a portal next to the house", "build a nether portal by our base",
+                "can you put a nether portal beside my house?", "give the house a nether portal", "build a portal for the house"))
+            assertTrue(PlainRequest.portalBeside(phrase), phrase);
+        for (var phrase : List.of("build a nether portal", "build a nether portal here", "go through the portal by the house",
+                "build a house", "don't build a portal by the house"))
+            assertFalse(PlainRequest.portalBeside(phrase), phrase);
+    }
+
     @Test void finishRequestsResumeTheHouse() {
         for (var phrase : List.of("finish building the house", "finish the house", "Finish the house!", "continue building",
                 "keep building", "resume building", "finish building", "get back to building", "continue the house",

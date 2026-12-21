@@ -254,6 +254,12 @@ final class Tasks {
 
     int activeCount() { return jobs.size(); }
 
+    /** The agent out building a Nether portal, or null. */
+    Agent portalBuilder() {
+        return jobs.entrySet().stream().filter(e -> e.getValue().skill() instanceof NetherJourney trip && !trip.crossing())
+                .map(Map.Entry::getKey).findFirst().orElse(null);
+    }
+
     boolean surveyingTimber(Agent agent, UUID independent) {
         if (!current(agent, independent) || interrupted.containsKey(agent)) return false;
         var task = jobs.get(agent).skill();

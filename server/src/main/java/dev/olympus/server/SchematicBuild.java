@@ -228,6 +228,16 @@ final class SchematicBuild {
                 && p.getZ() >= origin.getZ() - 8 && p.getZ() < origin.getZ() + plan.length() + 8
                 && p.getY() >= origin.getY() - 8 && p.getY() < origin.getY() + plan.height() + 24;
     }
+    /** The ground around the build. Its front door is the lowest door closest to an outer edge. */
+    PortalCourt court() {
+        var door = plan.targets.stream().filter(t -> t.item() != null && t.item().endsWith("_door"))
+                .min(java.util.Comparator.comparingInt(Target::y).thenComparingInt(t -> Math.min(
+                        Math.min(t.x(), plan.width() - 1 - t.x()), Math.min(t.z(), plan.length() - 1 - t.z())))).orElse(null);
+        return new PortalCourt(origin.getX(), origin.getY(), origin.getZ(), plan.width(), plan.length(),
+                door == null ? null : origin.getX() + door.x(), door == null ? null : origin.getZ() + door.z());
+    }
+
+
     AABB area() {
         return new AABB(Vec3.atLowerCornerOf(origin), Vec3.atLowerCornerOf(origin.offset(plan.width(), plan.height(), plan.length())));
     }

@@ -25,7 +25,8 @@ final class NetherJourney extends JobSteps {
     private final Tasks tasks;
     private final Agent agent;
     private final boolean cross;
-    private final PortalFrame.Site plot;
+    private final PortalCourt court;
+    private final List<TrekPlan.Spot> stands;
     private final MineTrail trail = new MineTrail();
     private final List<Vista.Sighting> seen = new ArrayList<>();
     private final List<BlockPos> refused = new ArrayList<>();
@@ -42,15 +43,24 @@ final class NetherJourney extends JobSteps {
     /** @param cross walk through at the end; otherwise a lit portal is enough */
     NetherJourney(Tasks tasks, Agent agent, boolean cross) { this(tasks, agent, cross, null); }
 
-    /** Build on a plot reserved beside a house. */
-    NetherJourney(Tasks tasks, Agent agent, boolean cross, PortalFrame.Site plot) {
+    /** Build beside a finished house. The search still starts from wherever the worker is. */
+    NetherJourney(Tasks tasks, Agent agent, boolean cross, PortalCourt court) {
         this.tasks = tasks;
         this.agent = agent;
         this.cross = cross;
-        this.plot = plot;
+        this.court = court;
+        stands = court == null ? List.of() : court.stands();
         look = cross;
-        direct = plot == null;
+        direct = court == null;
     }
+
+    /** Bring the obsidian to this place, where the player who asked is standing. */
+    NetherJourney near(BlockPos place) {
+        base = place.immutable();
+        return this;
+    }
+
+    boolean crossing() { return cross; }
 
     @Override String name() { return activity; }
     @Override public String skillName() { return cross ? "nether" : "nether_portal"; }
@@ -110,7 +120,7 @@ final class NetherJourney extends JobSteps {
             if (++kits > 3) return fail("could not get " + PortalKit.describe(kit));
             return run("getting " + PortalKit.describe(kit), 0, new Procure(tasks, agent, kit, trail, this::mine));
         }
-        if (direct) {
+        if (direct && !far(p, base, 12)) {
             // Everything may already be in view of this spot. The builder finds that out in a second.
             direct = false;
             return run("checking this spot for a portal", 1, new NetherPortal(tasks, p));
@@ -124,18 +134,21 @@ final class NetherJourney extends JobSteps {
     }
 
     private Skill construct(EntityPlayerMPFake p) {
-        var to = plot == null ? base : low(plot);
-        if (!home && far(p, to, plot == null ? 12 : 3)) {
-            home = true;
-            return run("carrying the obsidian home", 1, Trek.to(to, 2.5));
+        if (court != null) {
+            // One stand per try: walk there, look for level ground, and move to the next if there is none.
+            if (!home) {
+                home = true;
+                var stand = stands.get(sites);
+                return run("carrying the obsidian to the house", 1,
+                        Trek.toward(BlockPos.containing(stand.x(), p.getY(), stand.z()), 2.5));
+            }
+            return run("building the portal beside the house", 1, new NetherPortal(tasks, p).beside(court));
         }
-        if (plot != null && far(p, to, 12)) return fail("could not get back to the portal plot with the obsidian");
-        return run("building the portal", 1, plot == null ? new NetherPortal(tasks, p) : new NetherPortal(tasks, p).on(plot));
-    }
-
-    static BlockPos low(PortalFrame.Site site) {
-        var at = site.at(PortalFrame.LOW_U, 1, PortalFrame.LOW_N);
-        return new BlockPos(at[0], at[1], at[2]);
+        if (!home && far(p, base, 12)) {
+            home = true;
+            return run("carrying the obsidian home", 1, Trek.to(base, 2.5));
+        }
+        return run("building the portal", 1, new NetherPortal(tasks, p));
     }
 
     private static boolean far(EntityPlayerMPFake p, BlockPos to, double blocks) {
@@ -225,6 +238,7 @@ final class NetherJourney extends JobSteps {
         } else if (done instanceof NetherPortal) {
             // An errand has a target. Without one the whole portal was built and lit.
             built = target == null;
+            if (built && court != null) tasks.portals.built(court);
             look = built && cross;
             target = null;
             stage = built ? 2 : 1;
@@ -268,7 +282,11 @@ final class NetherJourney extends JobSteps {
         boolean gathering = target != null;
         switch (portal.need()) {
             case SITE -> {
-                if (plot != null || ++sites > 6) return false;
+                if (court != null) {
+                    home = false;
+                    return ++sites < stands.size();
+                }
+                if (++sites > 6) return false;
                 // Circle outward from where the work began and look for level ground again.
                 var place = TrekPlan.stop(new TrekPlan.Spot(base.getX(), base.getZ()), sites - 1, 12, 0);
                 home = true;
