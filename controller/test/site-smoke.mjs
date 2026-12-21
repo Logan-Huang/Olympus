@@ -19,6 +19,14 @@ const bridge = await listenBridge(engine);
 let calls = 0;
 let selected = false;
 let built = false;
+const attempts = [];
+if (district) {
+  const record = engine.experience.bind(engine);
+  engine.experience = event => {
+    record(event);
+    if (event.skill === 'districtwork') attempts.push(event);
+  };
+}
 function answer(action) {
   calls++;
   const event = { type: 'response.completed', response: { status: 'completed', output: [
@@ -105,7 +113,12 @@ try {
   assert.equal(code, 0);
   assert.equal(calls, studio?3:1);
   assert.ok(selected, 'Server must execute a validated review, never fall through to the default silently');
-  if (district) assert.ok(built, 'Expected a verified material debit and completed bridge');
+  if (district) {
+    assert.ok(built, 'Expected a verified material debit and completed bridge');
+    assert.deepEqual(attempts.map(a => a.status), ['failed', 'succeeded']);
+    assert.equal(attempts[0].agentId, attempts[1].agentId);
+    assert.notEqual(attempts[0].eventId, attempts[1].eventId, 'A retry must report a new experience');
+  }
 } finally {
   await bridge.close();
   engine.close();
