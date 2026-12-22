@@ -28,7 +28,7 @@ final class ShieldRun implements Skill {
     private Walk approach;
     private BlockPos seen;
     private HandOver toss;
-    private int ticks, given, walks;
+    private int ticks, given, walks, misses, nextToss;
     private String detail = "bringing iron for shields";
 
     private ShieldRun(Tasks tasks) { this.tasks = tasks; }
@@ -72,13 +72,19 @@ final class ShieldRun implements Skill {
             var result = toss.tick(p);
             if (result == Outcome.RUNNING) return result;
             toss.stop(p);
-            toss = null;
             if (result == Outcome.SUCCESS) {
                 given++;
                 Olympus.LOG.info("event=shield_iron donor={} recipient={} left={}", p.getScoreboardName(),
                         mate.getScoreboardName(), p.getInventory().countItem(Items.IRON_INGOT));
+                mate = null;
+            } else {
+                // The partner went on working or stepped onto the toss. Wait for the next quiet moment.
+                Olympus.LOG.info("event=shield_iron_missed donor={} recipient={} reason={}", p.getScoreboardName(),
+                        mate.getScoreboardName(), toss.detail());
+                nextToss = ticks + 40;
+                if (++misses >= 3 || toss.thrown()) mate = null;
             }
-            mate = null;
+            toss = null;
             return Outcome.RUNNING;
         }
         if (mate == null) {
@@ -88,7 +94,7 @@ final class ShieldRun implements Skill {
                     .min(Comparator.comparingDouble(p::distanceToSqr)).orElse(null);
             if (mate == null) return end("everyone has been served");
             tried.add(mate.getUUID());
-            walks = 0;
+            walks = misses = 0;
             detail = "bringing " + mate.getScoreboardName() + " iron for a shield";
         }
         if (!unguarded(p, mate)) return skip(p);
@@ -108,6 +114,17 @@ final class ShieldRun implements Skill {
         }
         if (approach != null) approach.stop(p);
         approach = null;
+        if (ticks < nextToss) return Outcome.RUNNING;
+        var away = p.position().subtract(mate.position()).horizontal();
+        if (away.length() < 1.1) {
+            // Too close to throw: the donor would pick it up again.
+            away = away.length() < 0.05 ? p.getLookAngle().horizontal().reverse().normalize() : away.normalize();
+            if (!p.onGround() || !MeleeDefense.footing(p, away)) return ++walks > 60 ? skip(p) : Outcome.RUNNING;
+            Navigator.face(p, mate.getEyePosition(), 60f);
+            Survival.inputs(p).setForward(-0.6f);
+            return Outcome.RUNNING;
+        }
+        Survival.inputs(p).stopMovement();
         toss = new HandOver(mate, "iron_ingot", 1);
         return Outcome.RUNNING;
     }
