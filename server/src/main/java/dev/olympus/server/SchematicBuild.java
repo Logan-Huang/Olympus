@@ -20,6 +20,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
@@ -536,9 +537,8 @@ final class SchematicBuild extends ConstructionJob {
         if (trees == null) trees = new TreeRest(tasks.claims(), this);
         for (var log : trees.cut(p, cut.position(), cut.broken())) {
             sight.learn(log);
-            if (targetAt(log) >= 0 || scaffold.contains(log) || outstanding.contains(log) || claimedFix.contains(log)
-                    || !timber.add(log)) continue;
-            limbs.put(log, 0);
+            if (scaffold.contains(log) || outstanding.contains(log) || claimedFix.contains(log) || !timber.add(log)) continue;
+            if (!area().contains(Vec3.atCenterOf(log))) limbs.put(log, 0);
             obstructions.add(log);
         }
     }
@@ -1297,7 +1297,7 @@ final class SchematicBuild extends ConstructionJob {
         private List<BlockPos[]> columns;
         private int cursor, columnCursor, attempts, settle, idle, supplies, missed, clicksLeft, climbs;
         private BlockPos pillarTop, pillarBase, heading;
-        private BlockPos failedCutFrom;
+        private BlockPos failedCutFrom, veil;
         /** Footing up on the structure with a click, but no way up from the ground. Boarded from a pillar. */
         private BlockPos lofty;
         /** Footing where this worker keeps deferring work, for example stranded on a wall top. */
@@ -1936,9 +1936,9 @@ final class SchematicBuild extends ConstructionJob {
                     // Move to another stance before spending the next break attempt.
                     failedCutFrom = p.blockPosition().immutable();
                     if (++attempts > 3) {
-                        if (job.kind() == Kind.CLEAR || job.kind() == Kind.REMOVE) {
+                        if (job.kind() == Kind.CLEAR && !timber.contains(job.pos()) || job.kind() == Kind.REMOVE) {
                             blocker = "cannot clear " + job.pos().toShortString() + ": " + step.detail();
-                            if (timber.contains(job.pos())) avoid.put(job.pos(), level.getServer().getTickCount() + 1200);
+                            if (TreeRest.grown(level.getBlockState(job.pos()))) avoid.put(job.pos(), level.getServer().getTickCount() + 1200);
                             claimedFix.remove(job.pos());
                             // A temporary block stays on the list until it is really broken. Someone may be standing on it.
                             if (job.kind() == Kind.REMOVE) postponeRemoval(job.pos(), 400);
@@ -2010,7 +2010,7 @@ final class SchematicBuild extends ConstructionJob {
                 if (job.kind() == Kind.TEMP && job.temp() < 0 && helperOf.remove(job.pos(), job.target()))
                     helpers[job.target()]--;
                 if (job.kind() == Kind.REMOVE) postponeRemoval(job.pos(), ticks);
-                else if (members.size() > 1 || timber.contains(job.pos())) avoid.put(job.pos(), level.getServer().getTickCount() + 1200);
+                else if (members.size() > 1 || TreeRest.grown(level.getBlockState(job.pos()))) avoid.put(job.pos(), level.getServer().getTickCount() + 1200);
                 if (job.kind() == Kind.CLEAR) {
                     // One limb nobody can get at must not keep the crew. It is not in the way of the plan.
                     if (limbs.computeIfPresent(job.pos(), (pos, tries) -> tries + 1) instanceof Integer tries && tries >= LIMB_TRIES) {
@@ -2759,7 +2759,7 @@ final class SchematicBuild extends ConstructionJob {
                 var eye = SchematicPlace.eye(level, column[1]);
                 if (eye.distanceTo(Vec3.atCenterOf(pos)) > SchematicPlace.REACH) continue;
                 var hit = SchematicPlace.ray(p, eye, Vec3.atCenterOf(pos));
-                if (hit == null || !hit.getBlockPos().equals(pos)) continue;
+                if (veiled(hit, pos)) continue;
                 int height = column[1].getY() - column[0].getY();
                 String block = scaffoldFor(p, held, height);
                 if (block == null && TreeRest.grown(level.getBlockState(pos)) && (block = timberFor(held, height)) != null)
@@ -2772,11 +2772,35 @@ final class SchematicBuild extends ConstructionJob {
             return false;
         }
 
+        /** Anything but the block itself on the line to it. The first leaf that grew in the way is worth a cut. */
+        private boolean veiled(BlockHitResult hit, BlockPos pos) {
+            if (hit != null && hit.getBlockPos().equals(pos)) return false;
+            if (hit != null && veil == null && sight.known(hit.getBlockPos())) {
+                var state = level.getBlockState(hit.getBlockPos());
+                if (TreeRest.grown(state) && !TreeRest.wood(state)) veil = hit.getBlockPos().immutable();
+            }
+            return true;
+        }
+
+        /** A leaf hides the log from every side. Take the leaf first and come back for the log. */
+        private boolean part(BlockPos leaf) {
+            if (claimedFix.contains(leaf) || avoid.getOrDefault(leaf, 0) > level.getServer().getTickCount()
+                    || !area().contains(Vec3.atCenterOf(leaf)) && tasks.claims().building(leaf)
+                    || tasks.claims().inYard(leaf, SchematicBuild.this)) return false;
+            release(job);
+            obstructions.remove(leaf);
+            claimedFix.add(leaf);
+            job = new Job(Kind.CLEAR, -1, -1, leaf, null, null);
+            stances = null;
+            cursor = attempts = 0;
+            return true;
+        }
+
         /** Generic approach for clearing: any stance that sees the block. */
         private Outcome approach(EntityPlayerMPFake p, BlockPos pos, String unused) {
             var climbing = pillarStep(p);
             if (climbing != null) return climbing;
-            if (stances == null) { stances = stances(p, pos); cursor = climbs = 0; }
+            if (stances == null) { stances = stances(p, pos); cursor = climbs = 0; veil = null; }
             while (cursor < stances.size()) {
                 var feet = stances.get(cursor++);
                 if (feet.equals(failedCutFrom) || feet.below().equals(pos) || !available(p, feet)) continue;
@@ -2786,13 +2810,14 @@ final class SchematicBuild extends ConstructionJob {
                 var eye = SchematicPlace.eye(level, feet);
                 if (eye.distanceTo(Vec3.atCenterOf(pos)) > SchematicPlace.REACH) continue;
                 var hit = SchematicPlace.ray(p, eye, Vec3.atCenterOf(pos));
-                if (hit == null || !hit.getBlockPos().equals(pos)) continue;
+                if (veiled(hit, pos)) continue;
                 if (++attempts > 12) break;
                 heading = feet;
                 child = hop(p, feet);
                 return Outcome.RUNNING;
             }
             if (attempts <= 12 && pillarTo(p, pos)) return Outcome.RUNNING;
+            if (timber.contains(pos) && veil != null && part(veil)) return Outcome.RUNNING;
             defer(p, 600, "cannot reach " + pos.toShortString());
             return Outcome.RUNNING;
         }
