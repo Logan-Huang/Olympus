@@ -906,6 +906,9 @@ final class Combat {
         if (!healthy
                 && !(how == Plan.FIGHT && mob.getType() == EntityTypes.SILVERFISH
                 && CombatPlan.standAgainstSilverfish(health, p.getArmorValue(), crowd, danger, p.distanceTo(mob)))) return "health";
+        // Bare hands are slow, not weak: a few zombies kept at arm's length are a matter of time. Count them instead.
+        if (how == Plan.BARE && !archers && brawlers.stream().allMatch(Hostiles::weak))
+            return crowd > 3 ? "outnumbered" : null;
         if (how != Plan.ARM && CombatPlan.stance(archers ? danger : danger / FOOTWORK, capacity(p), engaged) == CombatPlan.Stance.WITHDRAW)
             return "outnumbered";
         return null;
