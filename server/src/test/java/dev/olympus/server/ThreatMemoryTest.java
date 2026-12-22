@@ -47,4 +47,10 @@ final class ThreatMemoryTest {
         assertTrue(route.x() < 0 && route.z() < 0);
         assertEquals(7, Math.hypot(route.x() - 2, route.z() - 2), 0.0001);
     }
+
+    @Test void onlyARunnerWithoutAShieldIgnoresTheArrow() {
+        assertTrue(ThreatMemory.outrunning(0.118, false));
+        assertFalse(ThreatMemory.outrunning(0.118, true));
+        assertFalse(ThreatMemory.outrunning(0, false));
+    }
 }

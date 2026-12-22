@@ -21,6 +21,9 @@ final class ThreatMemory {
         return health <= 8 ? 9 : 5;
     }
 
+    /** An archer aims at where the runner stands. Already moving at a walk is a better answer than a stop to sidestep. */
+    static boolean outrunning(double speed, boolean shield) { return !shield && speed > 0.07; }
+
     static boolean closing(double fromX, double fromZ, double toX, double toZ, double x, double z) {
         double now = Math.hypot(x - toX, z - toZ);
         return now <= 2.85 && now + 0.045 < Math.hypot(x - fromX, z - fromZ);

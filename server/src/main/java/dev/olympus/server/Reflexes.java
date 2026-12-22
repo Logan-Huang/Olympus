@@ -298,6 +298,10 @@ final class Reflexes {
                     fighter.waiting(player, now);
                     fight = false;
                 }
+                // Without a shield the way to cover is the dodge. A sidestep for every arrow forgets the route each
+                // time and leaves the runner dancing in the open until the last one hits.
+                if (fight && (response == Response.COVER || response == Response.RETREAT) && fighter.onlyArrow()
+                        && ThreatMemory.outrunning(player.getDeltaMovement().horizontalDistance(), Combat.ownsShield(player))) fight = false;
                 if (fight) {
                     takeOver(Response.FIGHT, agent, player, tasks);
                     defense.acknowledge(player);
