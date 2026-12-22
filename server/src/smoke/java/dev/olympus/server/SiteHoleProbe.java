@@ -189,7 +189,7 @@ public final class SiteHoleProbe {
         if (!running.isEmpty() || !waiting.isEmpty()) return false;
         lines.values().forEach(LOG::info);
         LOG.info("SITE_HOLES cases={} stuck={} names={}", lines.size(), trapped.size(), trapped);
-        check(REPORT || trapped.isEmpty(), "Builders stood in a pocket for more than " + LIMIT + " ticks: " + trapped);
+        check(REPORT || trapped.isEmpty(), "Builders stood too long in a pocket (limit " + LIMIT + " ticks, more for deep ones and rock): " + trapped);
         return true;
     }
 
@@ -261,6 +261,11 @@ public final class SiteHoleProbe {
         });
     }
 
+    /** Five blocks up without a block in the pack take five cuts of soil. A hand needs 150 ticks for one block of stone. */
+    private static int limit(String name) {
+        return name.startsWith("rock-") && name.endsWith("-bare") ? 4 * LIMIT : name.contains("-5-") || name.equals("cave-bare") ? 2 * LIMIT : LIMIT;
+    }
+
     private void finish(MinecraftServer server, ServerLevel level, Run run) {
         int worst = 0, pit = 0, used = 0, patch = 0;
         float hurt = 0;
@@ -284,7 +289,7 @@ public final class SiteHoleProbe {
                 1000 * run.build.clicks() / Math.max(1, run.age), run.failures, run.age, run.build.built());
         LOG.info(line);
         lines.put(run.work.name, line);
-        if (worst > LIMIT || !out) trapped.add(run.work.name);
+        if (worst > limit(run.work.name) || !out) trapped.add(run.work.name);
         run.build.pause();
         for (var agent : run.crew) tasks.cancel(agent, player(server, agent));
         for (var item : level.getEntitiesOfClass(ItemEntity.class, new AABB(run.origin).inflate(24))) item.discard();
