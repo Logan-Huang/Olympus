@@ -415,6 +415,11 @@ final class BaseProject extends ConstructionJob {
         return active() && index >= 0 && !vacancies.containsKey(agent) && (members[index] == null || !members[index].done);
     }
 
+    @Override boolean digs(java.util.UUID player) {
+        for (var agent : crew) if (agent.id().equals(player)) return working(agent);
+        return false;
+    }
+
     private boolean retained(int side) {
         return paidEntrance != null && side > 0 && (side == finishedGalleryWing || side == 1 && paidEntrance.westComplete());
     }

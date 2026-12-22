@@ -40,6 +40,8 @@ abstract class ConstructionJob {
     abstract Skill member(Agent agent);
     abstract void finished(Tasks.Completion completion);
     abstract boolean working(Agent agent);
+    /** This player works here and may move earth in the yard to get out of a hole. */
+    boolean digs(java.util.UUID player) { return false; }
     void releaseExtra(Agent agent) { throw new IllegalStateException("Cannot release a core builder"); }
     abstract void transfer(Agent from, Agent to);
     abstract BlockPos rally();
