@@ -1159,14 +1159,16 @@ final class SchematicBuild extends ConstructionJob {
         return t >= 0 && !done.get(t);
     }
 
-    /** Horizontal distance from a position to the footprint, zero inside it. */
-    /** Filled up a hole under a floor. It stays there as ground. */
+    /** Filled up a hole under a floor, or earth in a hole in front of the door. It stays there as ground. */
     private boolean buried(BlockPos pos) {
-        if (pos.getY() >= origin.getY() || level.getBlockState(pos).isAir()) return false;
+        var state = level.getBlockState(pos);
+        if (pos.getY() >= origin.getY() || state.isAir()) return false;
         int t = targetAt(pos.atY(origin.getY()));
-        return t >= 0 && plan.targets.get(t).mode() != Mode.BUCKET;
+        if (t >= 0) return plan.targets.get(t).mode() != Mode.BUCKET;
+        return state.is(Blocks.DIRT) && outstanding.contains(pos) && away(pos) > 0;
     }
 
+    /** Horizontal distance from a position to the footprint, zero inside it. */
     private int away(BlockPos pos) {
         int dx = Math.max(0, Math.max(origin.getX() - pos.getX(), pos.getX() - (origin.getX() + plan.width() - 1)));
         int dz = Math.max(0, Math.max(origin.getZ() - pos.getZ(), pos.getZ() - (origin.getZ() + plan.length() - 1)));
@@ -1431,7 +1433,7 @@ final class SchematicBuild extends ConstructionJob {
         private BlockPos[] pending;
         private String pendingBlock;
         private boolean fetching, descending, triedHere, ended;
-        private int asideWait, sourcingDue, scouted, exits, nextStorage, nextHandoff;
+        private int asideWait, sourcingDue, scouted, strolls, exits, nextStorage, nextHandoff;
         private String sourcing;
         /** Items this worker found no source for lately. A teammate holding the inputs takes those targets. */
         private final Map<String, Integer> shunned = new HashMap<>();
@@ -2155,6 +2157,16 @@ final class SchematicBuild extends ConstructionJob {
                     drop();
                     return Outcome.FAILED;
                 }
+                // Shut in, or cut off from the ground outside. A teammate out there fetches it.
+                if (step instanceof Walk && members.size() > 1) {
+                    strolls = outcome == Outcome.FAILED ? strolls + 1 : 0;
+                    if (strolls >= 2 && sourcing != null) {
+                        strolls = 0;
+                        shunned.put(sourcing, level.getServer().getTickCount() + 400);
+                        defer(p, 100, "no way out to fetch " + sourcing);
+                        return Outcome.RUNNING;
+                    }
+                }
                 scouted = outcome != Outcome.FAILED ? 0 : step instanceof MaterialTrip || step instanceof SlateTrip ? 3
                         : step instanceof Gather ? scouted + 1 : 0;
                 if (scouted >= 3 && job.kind() == Kind.PLACE && sourcing != null) {
@@ -2273,7 +2285,8 @@ final class SchematicBuild extends ConstructionJob {
                 if (job.kind() == Kind.TEMP && job.temp() < 0 && helperOf.remove(job.pos(), job.target()))
                     helpers[job.target()]--;
                 if (job.kind() == Kind.REMOVE) postponeRemoval(job.pos(), ticks);
-                else if (members.size() > 1 || TreeRest.grown(level.getBlockState(job.pos()))) avoid.put(job.pos(), level.getServer().getTickCount() + 1200);
+                else if (members.size() > 1 || TreeRest.grown(level.getBlockState(job.pos())))
+                    avoid.put(job.pos(), level.getServer().getTickCount() + (job.kind() == Kind.FILL ? 200 : 1200));
                 if (job.kind() == Kind.CLEAR) {
                     // One limb nobody can get at must not keep the crew. It is not in the way of the plan.
                     if (limbs.getOrDefault(job.pos(), Integer.MAX_VALUE) <= level.getServer().getTickCount()) {
@@ -2285,7 +2298,9 @@ final class SchematicBuild extends ConstructionJob {
                 }
                 if (job.kind() == Kind.FILL) {
                     // One hole nobody can close must not hold up the house. The floor above spans it.
-                    if (fillTries.merge(job.pos(), 1, Integer::sum) < FILL_TRIES) fills.addLast(job.pos());
+                    // The bottom of a deep one is out of reach from the edge. A lid on top is enough.
+                    int most = job.pos().getY() < origin.getY() - 1 ? 1 : FILL_TRIES;
+                    if (fillTries.merge(job.pos(), 1, Integer::sum) < most) fills.addLast(job.pos());
                     else {
                         footing.remove(job.pos());
                         Olympus.LOG.info("event=schematic_fill_skipped at={} reason=\"{}\"", job.pos().toShortString(), why);
@@ -2363,11 +2378,31 @@ final class SchematicBuild extends ConstructionJob {
         private Skill hop(EntityPlayerMPFake p, BlockPos feet) {
             if (Math.abs(feet.getY() - p.getBlockY()) > 1 && p.onGround()) {
                 var path = route(p, feet, ROUTE_EXPANSIONS);
-                if (path.size() > 1 && (feet.getY() > p.getY() || SchematicRoute.safeDescent(path)))
+                // On top of a wall with a shaft behind it, the last-resort drop on the open side is better than the shaft.
+                if (path.size() > 1 && (feet.getY() > p.getY() || SchematicRoute.safeDescent(path)
+                        || p.getHealth() >= 12 && shaftBeside(p)))
                     return new Follow(path);
             }
             if (feet.distSqr(p.blockPosition()) > 16 * 16) return new Walk(feet, 0.22).surfaceTrip(p.blockPosition());
             return new Hop(feet);
+        }
+
+        private boolean shaftBeside(EntityPlayerMPFake p) {
+            int now = level.getServer().getTickCount();
+            for (var side : Direction.Plane.HORIZONTAL) for (int down = 1; down <= 4; down++) {
+                var foot = p.blockPosition().relative(side).below(down);
+                if (!passable(foot)) break;
+                if (passable(foot.below())) continue;
+                if (pits.pit(foot, now)) return true;
+                break;
+            }
+            // Its own column stands in the shaft.
+            return scaffold.contains(p.blockPosition().below()) && pits.pit(pillarFoot(p.blockPosition()), now);
+        }
+
+        private BlockPos pillarFoot(BlockPos feet) {
+            while (scaffold.contains(feet.below())) feet = feet.below();
+            return feet;
         }
 
         // Look around the builder independently of the distant plan frontier.
