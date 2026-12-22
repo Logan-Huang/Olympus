@@ -99,7 +99,7 @@ final class BaseSupplies extends JobSteps {
         masonry = finishes;
     }
     private int floorBoards;
-    private int axeStops, hunts;
+    private int axeStops, hunts, shields;
     private int shovels;
     void floor(int count) { floorBoards = count; }
 
@@ -129,7 +129,7 @@ final class BaseSupplies extends JobSteps {
             return Farm.ready(p) && p.containerMenu == p.inventoryMenu;
         }
         // The axe and the meal are conveniences. COUNT prices the real bag again and Gather can cut by hand.
-        if (failed instanceof Armory || failed instanceof Hunt) return Farm.ready(p) && p.onGround() && p.containerMenu == p.inventoryMenu;
+        if (failed instanceof Armory || failed instanceof Hunt || failed instanceof ShieldKit) return Farm.ready(p) && p.onGround() && p.containerMenu == p.inventoryMenu;
         if (failed instanceof StarterDescent)
             Olympus.LOG.info("event=starter_canopy_failed agent={} at={} reason={}", p.getScoreboardName(), p.position(), failed.detail());
         return failed instanceof StarterDescent && Farm.ready(p) && p.onGround();
@@ -278,6 +278,12 @@ final class BaseSupplies extends JobSteps {
                             cost.merge(StudioTimber.log(layout.wood()), 2, Integer::sum);
                         }
                         timber = layout.reserve(cost, inventory, leader);
+                        // Six boards behind an arrow are worth more than in a wall. The next count buys them again.
+                        var guard = shields >= 3 ? null : ShieldKit.plan(tasks, player);
+                        if (guard != null) {
+                            shields++;
+                            return guard;
+                        }
                         if (timber.logs() > 0) {
                             var need = timber.exact() == null
                                     ? new StockRun.Need(timber.logs(), timber.boardShortage(cost, inventory), "", 0)

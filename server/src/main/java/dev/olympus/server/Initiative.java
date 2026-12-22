@@ -605,24 +605,11 @@ final class Initiative implements AutoCloseable {
                     return kit.action();
                 }
             }
-            if (Civilization.miner(agent) && trail.active() && retries < 3) {
-                // The furnace that smelted the ore also turns raw meat into four times the food.
-                var hearth = trail.returning() ? null : game.cook(agent, player, tasks);
-                if (hearth != null) {
-                    goals.put(agent, hearth.goal());
-                    obstacles.remove(agent);
-                    return hearth.action();
-                }
-                if (!trail.returning() && Math.floorMod(player.level().getOverworldClockTime(), 24000L) < 11000L
-                        && MealPolicy.retire(player.getFoodData().getFoodLevel(), player.getHealth(), Provisions.any(player))) {
-                    var up = trail.retrace(tasks, player, false, true);
-                    if (up != null) {
-                        Olympus.LOG.info("event=mine_retire agent={} health={} food={}", agent.alias(), player.getHealth(),
-                                player.getFoodData().getFoodLevel());
-                        goals.put(agent, up.goal());
-                        return up.action();
-                    }
-                }
+            var ready = Readiness.plan(agent, player, tasks, game, trail, Civilization.heading(agent, bearing), defense, retries);
+            if (ready != null) {
+                goals.put(agent, ready.goal());
+                obstacles.remove(agent);
+                return ready.action();
             }
             if (trail.shouldBank(player)) {
                 var homeward = trail.retrace(tasks, player, true, false);
@@ -662,15 +649,6 @@ final class Initiative implements AutoCloseable {
                 goals.put(agent, protection.goal());
                 obstacles.remove(agent);
                 return protection.action();
-            }
-            // Three seconds a log with bare hands, and nothing to meet the first skeleton with.
-            if (defense && retries == 0 && !trail.active()) {
-                var axe = Armory.firstAxe(player, tasks);
-                if (axe != null) {
-                    goals.put(agent, axe.goal());
-                    obstacles.remove(agent);
-                    return axe.action();
-                }
             }
             // Only a new autonomous shift can wait for a ration. Keep
             // active return paths, explicit orders and starter work clear.

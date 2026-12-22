@@ -39,6 +39,12 @@ final class ArmorPlan {
         return n > 0 ? new StockRun.Need(0, 0, "diamond", n) : null;
     }
 
+    /** Ingots a miner takes up to the builders. Two shields are worth the climb, or the last one that is missing. */
+    static int shields(int unguarded, int iron) {
+        int wanted = Math.min(unguarded, 5);
+        return iron >= Math.min(wanted, 2) ? Math.min(wanted, iron) : 0;
+    }
+
     static int surplus(Set<Part> open, int held, int reserve) {
         for (var part : open) reserve += part.cost;
         return Math.max(0, held - reserve);

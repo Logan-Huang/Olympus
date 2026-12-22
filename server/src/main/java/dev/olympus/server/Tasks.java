@@ -39,6 +39,10 @@ final class Tasks {
     final Settlement settlement;
     /** Who may strike an animal. The owner can take combat away from a single agent. */
     java.util.function.Predicate<Agent> hunters = agent -> true;
+    /** The builders who may be brought gear, and the miner who is on the way to them. */
+    java.util.function.Supplier<java.util.List<EntityPlayerMPFake>> crew = java.util.List::of;
+    Agent courier;
+    int courierUntil;
     private final Map<Agent, Job> jobs = new HashMap<>();
     // Safety preempts the current skill, which in turn preempts fresh autonomous decisions.
     // Keep its identity, progress and callback. A cancellation always removes the checkpoint.
