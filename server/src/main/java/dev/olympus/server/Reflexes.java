@@ -359,7 +359,9 @@ final class Reflexes {
             else if (lowSince == 0) lowSince = now;
             if (!civic || !MealPolicy.unhealed(level, player.getHealth())) hurtSince = 0;
             else if (hurtSince == 0) hurtSince = now;
-            if (now >= nextMeal && (level <= 16 || (level < 18 && player.getHealth() < player.getMaxHealth()))
+            // A food trip eats at its own fire. Eating before the fire is packed leaves the charcoal behind.
+            boolean ownMeal = !critical && level > 6 && tasks.skill(agent).equals("foodtrip");
+            if (now >= nextMeal && !ownMeal && (level <= 16 || (level < 18 && player.getHealth() < player.getMaxHealth()))
                     && (!tasks.busy(agent) || critical || level <= 6 || low || cover.active(now) || fighter.recovering(now)
                     || guarded && level <= 14 || player.getHealth() <= (level < 18 ? WOUNDED : 8))) {
                 nextMeal = now + 20;
