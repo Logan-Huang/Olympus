@@ -1149,7 +1149,7 @@ final class Gather implements Skill {
         borrowed -= repaid;
         collected += recovered - repaid;
         outstanding -= recovered;
-        boolean resume = (supply || ranging || starter) && TimberDrops.room(player, drop) && ++deferrals <= 2
+        boolean resume = (supply || ranging || starter) && TimberDrops.room(player, drop) && ++deferrals <= 2 + (tree == null ? 0 : tree.cut.size() / 8)
                 && player.onGround() && (stump == null || tree != null);
         Olympus.LOG.info("event=timber_deferred agent={} reason={} recovered={} missing={} witnessed={} at={} resume={}",
                 player.getGameProfile().name(), message, recovered, outstanding, timber != null,
