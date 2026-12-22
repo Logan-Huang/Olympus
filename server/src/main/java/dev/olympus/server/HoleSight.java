@@ -86,7 +86,7 @@ final class HoleSight implements HolePlan.Ground {
     }
 
     private BlockState look(BlockPos pos) {
-        if (rays > RAYS || !level.isInWorldBounds(pos)) return null;
+        if (rays > RAYS || !level.isInWorldBounds(pos) || covered(pos)) return null;
         for (var point : POINTS) {
             rays++;
             var to = new Vec3(pos.getX() + .5 + point[0], pos.getY() + .5 + point[1], pos.getZ() + .5 + point[2]);
@@ -98,17 +98,47 @@ final class HoleSight implements HolePlan.Ground {
         return null;
     }
 
+    /** Every face turned this way lies against a full block or against something that is out of view itself. */
+    private boolean covered(BlockPos pos) {
+        var eye = p.getEyePosition();
+        for (var side : Direction.values()) {
+            double off = switch (side.getAxis()) {
+                case X -> eye.x - pos.getX();
+                case Y -> eye.y - pos.getY();
+                case Z -> eye.z - pos.getZ();
+            };
+            if (side.getAxisDirection() == Direction.AxisDirection.POSITIVE ? off <= 1 : off >= 0) continue;
+            var next = pos.relative(side);
+            // From here on towards the eye, so this ends.
+            if (BlockPos.containing(eye).equals(next)) return false;
+            var state = state(next);
+            if (state != null && !state.isSolidRender()) return false;
+        }
+        return !BlockPos.containing(eye).equals(pos);
+    }
+
     HolePlan.Kind kind(BlockPos pos) {
         var state = state(pos);
         if (state == null) return HolePlan.Kind.UNKNOWN;
+        if (state.is(Blocks.WATER)) return HolePlan.Kind.WET;
         if (!state.getFluidState().isEmpty() || state.is(BlockTags.FIRE) || state.is(Blocks.POWDER_SNOW) || state.is(Blocks.COBWEB)
                 || state.is(Blocks.CACTUS) || state.is(Blocks.SWEET_BERRY_BUSH) || state.is(Blocks.MAGMA_BLOCK)) return HolePlan.Kind.BAD;
         if (state.is(BlockTags.WOODEN_DOORS)) return state.getValue(DoorBlock.OPEN) ? HolePlan.Kind.OPEN : HolePlan.Kind.DOOR;
         if (state.is(BlockTags.FENCE_GATES)) return state.getValue(FenceGateBlock.OPEN) ? HolePlan.Kind.OPEN : HolePlan.Kind.DOOR;
         var shape = state.getCollisionShape(level, pos);
-        if (shape.isEmpty()) return HolePlan.Kind.OPEN;
+        // Beside lava it will be full of it in a second.
+        if (shape.isEmpty()) return lava(pos) ? HolePlan.Kind.BAD : HolePlan.Kind.OPEN;
         double top = shape.max(Direction.Axis.Y);
         return top <= 0.51 ? HolePlan.Kind.LOW : top <= 1.001 ? HolePlan.Kind.FIRM : HolePlan.Kind.TALL;
+    }
+
+    private boolean lava(BlockPos pos) {
+        for (var side : Direction.values()) {
+            if (side == Direction.DOWN) continue;
+            var state = state(pos.relative(side));
+            if (state != null && state.is(Blocks.LAVA)) return true;
+        }
+        return false;
     }
 
     int cut(BlockPos pos) {
@@ -122,9 +152,23 @@ final class HoleSight implements HolePlan.Ground {
     private int measure(BlockPos pos) {
         if (claims == null || refused.contains(pos) || !Protection.permits(p, pos)) return HolePlan.NEVER;
         var state = state(pos);
-        if (state == null) return wetBelowMap(pos) || claims.building(pos) ? HolePlan.NEVER : usual();
+        if (state == null) return wetBelowMap(pos) || claims.building(pos) ? HolePlan.NEVER : usual() + risk(pos);
         if (!sound(state) || !rules.mayCut(p, pos, state) || besideFluid(pos)) return HolePlan.NEVER;
-        return ticks(p, pos, state);
+        return ticks(p, pos, state) + risk(pos);
+    }
+
+    /** Nobody of the crew has seen what lies behind it. With nothing to stop a leak, rather a longer way through known ground. */
+    private int risk(BlockPos pos) {
+        if (level != level.getServer().overworld()) return 0;
+        for (var side : Direction.Plane.HORIZONTAL)
+            if (state(pos.relative(side)) == null && claims.sighted(pos.getX() + side.getStepX(), pos.getZ() + side.getStepZ()) == null) return plug() == null ? 60 : 10;
+        return 0;
+    }
+
+    /** What a leak could be stopped with. */
+    String plug() {
+        int slot = plain(p, stack -> true);
+        return slot < 0 ? null : net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(p.getInventory().getItem(slot).getItem()).getPath();
     }
 
     /** What the walls in view take. Earth out of view is taken to be the same and a little worse. */
@@ -164,7 +208,7 @@ final class HoleSight implements HolePlan.Ground {
     }
 
     int dislike(BlockPos feet) {
-        int cost = 0;
+        int cost = refused.contains(feet) ? HolePlan.REFUSED : 0;
         for (var entry : disliked.entrySet()) if (entry.getKey().closerThan(feet, 1.5)) cost += entry.getValue();
         return cost;
     }
@@ -194,7 +238,7 @@ final class HoleSight implements HolePlan.Ground {
         return cell != null && (cell.block().equals("lava") || cell.block().equals("water")) && y <= cell.y() && y >= cell.y() - 4;
     }
 
-    boolean rich() { return rays <= RAYS; }
+    int rays() { return rays; }
 
     // What may be broken, and how long it takes.
 

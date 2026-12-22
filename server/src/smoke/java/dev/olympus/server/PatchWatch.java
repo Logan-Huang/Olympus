@@ -92,7 +92,7 @@ final class PatchWatch {
 
     private static long column(BlockPos pos) { return ((long) pos.getX() << 32) | (pos.getZ() & 0xffffffffL); }
 
-    private static boolean stands(ServerLevel level, BlockPos feet) {
+    static boolean stands(ServerLevel level, BlockPos feet) {
         var under = level.getBlockState(feet.below()).getCollisionShape(level, feet.below());
         return open(level, feet) && open(level, feet.above()) && !under.isEmpty() && under.max(Direction.Axis.Y) <= 1.01;
     }

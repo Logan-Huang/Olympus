@@ -214,7 +214,7 @@ final class Reflexes {
                 if (dam.tick(player, tasks.claims())) return true;
             }
             // Three seconds in the same puddle at the bottom of a hole: climb out of the hole.
-            if (response == Response.SURFACE && now - started > 60 && tasks.wade(player)) return false;
+            if (liquid && response == Response.SURFACE && tasks.pinned(player, 60)) return false;
             if ((liquid || player.isOnFire() || flame != null) && !burningGuarded) {
                 takeOver(liquid ? Response.SURFACE : Response.ESCAPE_FIRE, agent, player, tasks);
                 // Drink while steering out, only when the bottle prevents real harm.
@@ -325,6 +325,11 @@ final class Reflexes {
                 if (result == MeleeDefense.Result.HIT) return true;
             }
             var route = guarded ? null : danger.escape(now, player.getX(), player.getZ(), player.getHealth());
+            // Nowhere to run at the bottom of a hole: climb out of it.
+            if (route != null && response == Response.RETREAT && tasks.pinned(player, 60)) {
+                stopUse(player);
+                return false;
+            }
             if (route != null) {
                 takeOver(Response.RETREAT, agent, player, tasks);
                 if (barricade.tick(player, new Vec3(danger.sourceX(), player.getY(), danger.sourceZ()), tasks.claims(), now, () -> stopUse(player))) {
