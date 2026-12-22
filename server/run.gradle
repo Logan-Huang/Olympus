@@ -105,9 +105,9 @@ def registerServer = { String name, int phase ->
                 }
             }
             // Small holes of many shapes with a worker in each (HoleProbe).
-            if (phase == 276) {
+            if (phase == 276 || phase == 277) {
                 timeout = Duration.ofMinutes(30)
-                ['holeCases':'', 'holeRate':'100', 'holeStrict':'false', 'holeTrace':'false'].each { key, value ->
+                ['holeCases':'', 'holeRate':'100', 'holeStrict':'false', 'holeTrace':'false', 'wildHoles':'60', 'wildTicks':'4800', 'wildPlaces':''].each { key, value ->
                     systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
                 }
             }
@@ -478,6 +478,7 @@ def registerServer = { String name, int phase ->
                     'max-tick-time':'240000'])
                 else if (phase == 262 && providers.gradleProperty('treeWild').getOrElse('false').toBoolean())
                     defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal', 'max-tick-time':'-1'])
+                else if (phase == 277) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('100'), 'difficulty':'normal', 'max-tick-time':'-1'])
                 else if (phase == 6 || phase == 17) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 // The stronghold search needs generated terrain with real strongholds; the probe picks the start.
                 else if (phase == 191) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
@@ -666,6 +667,7 @@ registerServer('smokeNetherSearch', 182)
 registerServer('smokeDouse', 183)
 registerServer('smokeTimberField', 220)
 registerServer('smokeHoles', 276)
+registerServer('smokeWildHoles', 277)
 registerServer('smokeUnfinishedTrees', 262)
 registerServer('smokeUnfinishedReturn', 263)
 registerServer('smokeTreeRest', 264)

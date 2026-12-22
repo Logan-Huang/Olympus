@@ -129,8 +129,7 @@ class HolePlanTest {
             land.kept.add(new At(x, 0, z));
         }
         assertTrue(land.hole(0, 0, 0));
-        // The top of the fence is out of the pen already. From there it is a hop down.
-        assertEquals(List.of(Act.PILLAR, Act.WALK), acts(land.plan(0, 0, 0, 1)));
+        assertEquals(List.of(Act.PILLAR, Act.WALK, Act.DROP), acts(land.plan(0, 0, 0, 1)));
         // Without a block there is earth in the floor next door.
         assertEquals(Act.GATHER, land.plan(0, 0, 0, 0).first().act());
     }
@@ -166,6 +165,62 @@ class HolePlanTest {
         assertEquals(17, HolePlan.effort(0.5f, 1, true));
         assertEquals(152, HolePlan.effort(1.5f, 1, false));
         assertEquals(14, HolePlan.effort(1.5f, 4, true));
+    }
+
+    @Test
+    void waterIsNoWallButNoWayOutEither() {
+        var pit = new Land().dig(3, TWO);
+        pit.changed.put(new At(0, -3, 0), Kind.WET);
+        pit.changed.put(new At(0, -3, 1), Kind.WET);
+        assertTrue(pit.hole(0, -3, 0));
+        assertTrue(pit.plan(0, -3, 0, 0).open());
+        var lake = new Land();
+        for (int x = -5; x <= 5; x++) for (int z = -5; z <= 5; z++) lake.changed.put(new At(x, -1, z), Kind.WET);
+        assertFalse(lake.hole(0, -1, 0));
+    }
+
+    @Test
+    void aBodyThatGetsNowhereInTheOpenTakesAFewSteps() {
+        var steps = HolePlan.away(new Land(), new At(0, 0, 0), 1, 0);
+        assertTrue(steps.size() >= 5);
+        assertTrue(steps.getLast().to().x() >= 5);
+        assertEquals(List.of(), HolePlan.away(new Land().dig(2, TWO), new At(0, -2, 0), 1, 0));
+    }
+
+    @Test
+    void withNothingToStepOnAPenIsLeftFromBelow() {
+        var pen = new Land();
+        pen.gifts = false;
+        for (int x = -1; x <= 1; x++) for (int z = -1; z <= 2; z++) if (x != 0 || z < 0 || z > 1) {
+            pen.changed.put(new At(x, 0, z), Kind.TALL);
+            pen.kept.add(new At(x, 0, z));
+        }
+        var plan = pen.plan(0, 0, 0, 0);
+        assertTrue(plan.open());
+        assertTrue(plan.steps().stream().noneMatch(step -> step.cuts().stream().anyMatch(pen.kept::contains)));
+        assertEquals(0, plan.steps().getLast().to().y());
+    }
+
+    @Test
+    void theWatchNoticesPacingInAHollow() {
+        var stay = new HoleWatch.Stay();
+        int now = 1000;
+        for (int i = 0; i < 280; i++, now++) {
+            stay.feet(i / 5 % 8, i / 40 % 3, now);
+            stay.wish(now);
+        }
+        assertFalse(stay.pacing(now));
+        for (int i = 0; i < 40; i++, now++) {
+            stay.feet(i / 5 % 8, 0, now);
+            stay.wish(now);
+        }
+        assertTrue(stay.pacing(now));
+        // Somebody who gets on is left alone.
+        for (int i = 0; i < 40; i++, now++) {
+            stay.feet(i / 4, 0, now);
+            stay.wish(now);
+        }
+        assertFalse(stay.pacing(now));
     }
 
     @Test void theWatchWaitsForVainWalkingOrAFailure() {

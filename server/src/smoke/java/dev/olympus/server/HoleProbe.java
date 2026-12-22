@@ -44,7 +44,7 @@ import java.util.regex.Pattern;
  * <p>A last group must stay where it is: a smelter, a quarry worker and a sleeper in a night hole have reason to be there.
  */
 public final class HoleProbe {
-    private static final int F = -49, SETTLE = 40, PER_BATCH = 15;
+    private static final int F = -49, SETTLE = 120, PER_BATCH = 15;
     private static final List<String> CREW = List.of("Atlas", "Athena", "Apollo", "Hephaestus", "Hades", "Demeter", "Artemis",
             "Ares", "Hermes", "Poseidon", "Iris", "Daedalus", "Persephone", "Orion", "Hestia");
     private static final Pattern ONLY = Pattern.compile(System.getProperty("olympus.test.holeCases", ""));
@@ -212,7 +212,7 @@ public final class HoleProbe {
         float lowest = 20;
         int broken, placed, wear;
         String detail = "";
-        boolean running, left, over;
+        boolean running, left, over, good;
 
         Run(Case test, Agent agent, Agent leader, EntityPlayerMPFake p, Pit pit) {
             this.test = test;
@@ -236,7 +236,8 @@ public final class HoleProbe {
     public boolean tick(MinecraftServer server, Consumer<String> command) {
         if (!invited) {
             invited = true;
-            reach();
+            tasks = table().tasks();
+            roster = table().roster();
             server.tickRateManager().setTickRate(Integer.getInteger("olympus.test.holeRate", 100));
             for (var alias : CREW.subList(1, CREW.size())) command.accept("spawn " + alias);
             check(!cases.isEmpty(), "No case matches " + ONLY);
@@ -264,17 +265,33 @@ public final class HoleProbe {
         return false;
     }
 
-    private void reach() {
+    record Table(Tasks tasks, Roster roster, LiveTerrain live) {
+        /** The ground here is built anew all the time. What the crew's map says of it is from another case. */
+        void forget() {
+            try {
+                var columns = LiveTerrain.class.getDeclaredField("columns");
+                columns.setAccessible(true);
+                ((Map<?, ?>) columns.get(live)).clear();
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
+
+    static Table table() {
         try {
             var field = Olympus.class.getDeclaredField("manager");
             field.setAccessible(true);
             var manager = field.get(null);
             var work = AgentManager.class.getDeclaredField("tasks");
             work.setAccessible(true);
-            tasks = (Tasks) work.get(manager);
             var names = AgentManager.class.getDeclaredField("roster");
             names.setAccessible(true);
-            roster = (Roster) names.get(manager);
+            var map = LiveSnapshot.class.getDeclaredField("terrain");
+            map.setAccessible(true);
+            var live = AgentManager.class.getDeclaredField("live");
+            live.setAccessible(true);
+            return new Table((Tasks) work.get(manager), (Roster) names.get(manager), (LiveTerrain) map.get(live.get(manager)));
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("Benchmark cannot reach the job table", e);
         }
@@ -316,7 +333,9 @@ public final class HoleProbe {
             p.getFoodData().setSaturation(5);
             put(p, new Vec3(i * 6 - 45, F, 140));
         }
+        table().forget();
         for (var run : fresh) {
+            command.accept("combat " + run.agent.alias() + " " + run.test.job.equals("fight"));
             pack(run.p, run.test.pack);
             // First on the grass beside it, as somebody who walked here and has seen what lies around.
             put(run.p, Vec3.atBottomCenterOf(run.pit.origin.offset(-3, 0, 0)));
@@ -383,6 +402,7 @@ public final class HoleProbe {
         run.broken = -mined(run.p);
         run.placed = -used(run.p);
         run.wear = -worn(run.p);
+        weigh(run);
         if (run.test.job.equals("smelt")) level.setBlock(run.pit.start.south(2), Blocks.FURNACE.defaultBlockState()
                 .setValue(net.minecraft.world.level.block.FurnaceBlock.FACING, Direction.NORTH), Block.UPDATE_ALL);
         if (run.test.job.equals("fight")) {
@@ -393,6 +413,31 @@ public final class HoleProbe {
             husk.setTarget(run.p);
         }
         order(run);
+    }
+
+    private long looks, lookNanos, slowest, pocketRays, planRays, planStates;
+
+    /** What one look and one plan cost, taken apart from the run itself. */
+    private void weigh(Run run) {
+        long took = Long.MAX_VALUE;
+        // The first ones are slow before the compiler has seen them.
+        for (int i = 0; i < 3; i++) {
+            long began = System.nanoTime();
+            var sight = new HoleSight(run.p, tasks.claims(), HoleExit.ordinary(tasks.claims()), new java.util.HashMap<>(), Set.of(), Map.of());
+            var feet = HoleSight.at(HoleSight.feet(run.p));
+            var pocket = HolePlan.pocket(sight, feet);
+            int seen = sight.rays();
+            var plan = new HolePlan(sight, HoleSight.supply(run.p, stack -> true), 0, 1, 0);
+            plan.find(feet, pocket);
+            took = Math.min(took, System.nanoTime() - began);
+            if (i > 0) continue;
+            pocketRays += seen;
+            planRays += sight.rays();
+            planStates += plan.states();
+        }
+        looks++;
+        lookNanos += took;
+        slowest = Math.max(slowest, took);
     }
 
     private void order(Run run) {
@@ -443,16 +488,17 @@ public final class HoleProbe {
         run.wear += worn(p);
         run.fluids = fluids(run.pit) - run.fluids;
         if (run.detail.isEmpty()) run.detail = tasks.report(run.agent);
+        run.good = good(run);
         tasks.cancel(run.agent, p);
     }
 
-    private static int mined(ServerPlayer p) {
+    static int mined(ServerPlayer p) {
         int sum = 0;
         for (var block : BuiltInRegistries.BLOCK) if (!block.defaultBlockState().isAir()) sum += p.getStats().getValue(Stats.BLOCK_MINED, block);
         return sum;
     }
 
-    private static int used(ServerPlayer p) {
+    static int used(ServerPlayer p) {
         int sum = 0;
         for (var item : BuiltInRegistries.ITEM) if (item instanceof BlockItem) sum += p.getStats().getValue(Stats.ITEM_USED, item);
         return sum;
@@ -479,8 +525,8 @@ public final class HoleProbe {
 
     private void report(Run run) {
         LoggerFactory.getLogger("olympus-test").info(String.format(java.util.Locale.ROOT,
-                "HOLE case=%s good=%s out=%d done=%d failures=%d broken=%d placed=%d damage=%.1f wear=%d spill=%d at=%s detail=\"%s\"",
-                run.test.name(), good(run), run.outAt, run.doneAt, run.failures, run.broken, run.placed, 20 - run.lowest, run.wear,
+                "HOLE case=%s agent=%s good=%s out=%d done=%d failures=%d broken=%d placed=%d damage=%.1f wear=%d spill=%d at=%s detail=\"%s\"",
+                run.test.name(), run.agent.alias(), run.good, run.outAt, run.doneAt, run.failures, run.broken, run.placed, 20 - run.lowest, run.wear,
                 run.fluids, run.p.blockPosition().subtract(run.pit.origin).toShortString(), run.detail));
     }
 
@@ -492,13 +538,16 @@ public final class HoleProbe {
             groups.forEach((name, group) -> {
                 var times = group.stream().filter(r -> r.outAt >= 0 && !r.test.stays()).mapToInt(r -> r.outAt).sorted().toArray();
                 log.info(String.format(java.util.Locale.ROOT, "HOLES %s cases=%d good=%d out=%d medianOut=%d worstOut=%d broken=%d placed=%d damage=%.1f wear=%d", name,
-                        group.size(), group.stream().filter(HoleProbe::good).count(), group.stream().filter(r -> r.outAt >= 0).count(),
+                        group.size(), group.stream().filter(r -> r.good).count(), group.stream().filter(r -> r.outAt >= 0).count(),
                         times.length == 0 ? -1 : times[times.length / 2], times.length == 0 ? -1 : times[times.length - 1],
                         group.stream().mapToInt(r -> r.broken).sum(), group.stream().mapToInt(r -> r.placed).sum(),
                         group.stream().mapToDouble(r -> 20 - r.lowest).sum(), group.stream().mapToInt(r -> r.wear).sum()));
             });
         }
-        var bad = results.stream().filter(r -> !good(r)).map(r -> r.test.name()).toList();
+        long n = Math.max(1, looks);
+        log.info("HOLES_COST plans={} meanMicros={} maxMicros={} raysToLook={} raysToPlan={} states={}", looks, lookNanos / n / 1000, slowest / 1000,
+                pocketRays / n, planRays / n, planStates / n);
+        var bad = results.stream().filter(r -> !r.good).map(r -> r.test.name()).toList();
         if (STRICT) check(bad.isEmpty(), "Still stuck, hurt or driven off: " + bad);
         return true;
     }

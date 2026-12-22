@@ -375,14 +375,14 @@ final class Tasks {
                 else if (point == null && job != null && !job.skill().canResumeAway()) job.skill().displaced(player);
             }
             case AGAIN -> {
-                if (job != null) finish(agent, player, "failed", "the way leads into the same hole again and again");
+                if (job != null) finish(agent, player, "failed", "stuck in the same place again and again");
             }
         }
         return true;
     }
 
-    /** See {@link HoleWatch#wade}. For the swimmer's reflex. */
-    boolean wade(EntityPlayerMPFake player) { return holes.wade(player); }
+    /** See {@link HoleWatch#pinned}. For the reflexes, which keep the job from its turn. */
+    boolean pinned(EntityPlayerMPFake player, int patience) { return holes.pinned(player, patience); }
 
     void tick(Agent agent, EntityPlayerMPFake player) {
         var job = currentJob(agent,player);

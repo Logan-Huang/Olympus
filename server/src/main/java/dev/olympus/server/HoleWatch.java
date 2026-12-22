@@ -29,6 +29,12 @@ final class HoleWatch {
         static final int COLUMNS = 6;
         /** Ticks of vain walking before a look, ticks without a job, and how soon after a failure. */
         static final int VAIN = 30, IDLE = 100, FAILED = 100, RECENT = 40;
+        /** Ticks of vain walking on open ground before somebody else than the walk takes a few steps. */
+        static final int FUTILE = 200;
+        /** Pacing up and down in a hollow: ticks of vain walking inside a square this wide. */
+        static final int PACING = 300, WIDE = 9;
+        private int minX, maxX, minZ, maxZ, paced;
+        private boolean roams;
         private final Set<Long> columns = new HashSet<>();
         private int since, wished, lastWish = Integer.MIN_VALUE / 2, failed = Integer.MIN_VALUE / 2, idle, last = Integer.MIN_VALUE / 2;
 
@@ -36,6 +42,16 @@ final class HoleWatch {
             long column = ((long) x << 32) | (z & 0xffffffffL);
             // A gap in the watch, as after a fight or a night, starts it afresh.
             if (now < last || now - last > 40 || !columns.contains(column) && columns.size() >= COLUMNS) reset(now);
+            if (!roams || now - last > 40 || Math.max(maxX, x) - Math.min(minX, x) >= WIDE || Math.max(maxZ, z) - Math.min(minZ, z) >= WIDE) {
+                minX = maxX = x;
+                minZ = maxZ = z;
+                paced = 0;
+                roams = true;
+            }
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            minZ = Math.min(minZ, z);
+            maxZ = Math.max(maxZ, z);
             last = now;
             columns.add(column);
         }
@@ -44,19 +60,28 @@ final class HoleWatch {
             columns.clear();
             since = now;
             wished = idle = 0;
-            lastWish = failed = Integer.MIN_VALUE / 2;
+            failed = Integer.MIN_VALUE / 2;
         }
 
         void wish(int now) {
             if (now == lastWish) return;
             lastWish = now;
             wished++;
+            paced++;
         }
 
+        /** A fresh start: whatever was tried has been answered. */
+        void settle(int now) {
+            reset(now);
+            roams = false;
+        }
+
+        boolean pacing(int now) { return paced >= PACING && now - lastWish <= RECENT; }
         void failed(int now) { failed = now; }
         void job(boolean busy) { idle = busy ? 0 : idle + 1; }
 
         boolean vain(int now) { return wished >= VAIN && now - lastWish <= RECENT; }
+        boolean futile(int now) { return wished >= FUTILE && now - lastWish <= RECENT; }
         boolean restless(int now) { return idle > 0 && (idle >= IDLE || now - failed <= FAILED); }
         int length(int now) { return now - since; }
     }
@@ -66,6 +91,9 @@ final class HoleWatch {
         final Map<BlockPos, Integer> exits = new HashMap<>();
         Vec3 goal;
         int goalTick = Integer.MIN_VALUE / 2, watched = Integer.MIN_VALUE / 2, quiet = Integer.MIN_VALUE / 2;
+        /** Nothing to be done here for somebody without a job. One with a job may still have reason to leave. */
+        int content = Integer.MIN_VALUE / 2;
+        int pinned = Integer.MIN_VALUE / 2, pins;
         HoleExit exit;
         BlockPos hole;
         int holeTick, returns, began, leaves = Integer.MIN_VALUE / 2;
@@ -123,15 +151,22 @@ final class HoleWatch {
     }
 
     /**
-     * Standing in water at the bottom of a hole, where the swimmer's reflex has found no bank: the way out of the hole is
-     * the way out of the water.
+     * A reflex keeps the controls and gets nowhere: the swimmer finds no bank, or whoever retreats has no way to run. From
+     * the bottom of a hole the way out of the hole is the way out of that.
+     * @param patience ticks the reflex has for itself
      * @return whether the climb has the controls
      */
-    boolean wade(EntityPlayerMPFake p) {
-        if (!p.isInWater() || p.isUnderWater() || p.isInLava() || p.isOnFire()) return false;
+    boolean pinned(EntityPlayerMPFake p, int patience) {
+        if (p.isUnderWater() || p.isInLava() || p.isOnFire()) return false;
         var body = body(p);
         int now = now(p);
-        if (body.exit != null || body.urgent) return true;
+        if (body.exit != null) return true;
+        if (now - body.pinned > 40 || now < body.pinned || body.stay.columns.isEmpty()) body.pins = 0;
+        body.pinned = now;
+        var feet = p.blockPosition();
+        body.stay.feet(feet.getX(), feet.getZ(), now);
+        if (++body.pins < patience || body.stay.length(now) < patience) return false;
+        if (body.urgent) return true;
         if (now < body.quiet && body.quiet - now < 10_000 || now % 20 != Math.floorMod(p.getId(), 20) || !HoleExit.trapped(p)) return false;
         return body.urgent = true;
     }
@@ -170,8 +205,11 @@ final class HoleWatch {
         if (body == null || body.exit == null) return;
         body.exit.stop(p);
         body.exit = null;
-        body.stay.reset(now(p));
+        body.stay.settle(now(p));
     }
+
+    /** Columns of a hollow somebody can pace about in without finding the way out. */
+    private static final int HOLLOW = 64;
 
     enum Turn { NONE, START, BUSY, OUT, AGAIN }
 
@@ -195,20 +233,29 @@ final class HoleWatch {
             return Turn.NONE;
         }
         boolean idle = !busy && body.stay.restless(now);
-        if (!body.urgent && !idle && !body.stay.vain(now)) return Turn.NONE;
+        boolean pacing = body.stay.pacing(now);
+        if (!body.urgent && !idle && !pacing && !body.stay.vain(now)) return Turn.NONE;
+        if (idle && now < body.content && body.content - now < 10_000 && now - body.goalTick > Stay.FAILED) return Turn.NONE;
         // The job climbs out by itself.
         if (now >= body.leaves && now - body.leaves <= 5) return Turn.NONE;
         if (p.isSleeping() || p.isPassenger() || p.containerMenu != p.inventoryMenu || p.isUsingItem() || !p.onGround() && !p.isInWater()) return Turn.NONE;
         boolean urgent = body.urgent;
         body.urgent = false;
         if (!urgent && Math.floorMod(p.getId() + now, 5) != 0) return Turn.NONE;
-        var pocket = HoleExit.look(p);
+        int room = pacing ? HOLLOW : HolePlan.ROOM;
+        var pocket = HoleExit.look(p, room);
         // The job may be about something in this very hole.
         boolean errand = now - body.goalTick <= Stay.FAILED && body.goal != null;
         boolean here = errand && !urgent && busy && near(pocket, body.goal);
         // With nothing to do and something out of view, look around first.
-        if (!pocket.hole() || here || pocket.brink() && perch(p, pocket) || idle && pocket.doubt() && body.stay.idle < 2 * Stay.IDLE) {
+        boolean free = !pocket.hole() && errand && (pacing || body.stay.futile(now));
+        if (!free && !pocket.hole() || here || !free && perch(p, pocket) || idle && pocket.doubt() && body.stay.length(now) < 2 * Stay.IDLE) {
             body.quiet = now + 20;
+            return Turn.NONE;
+        }
+        // Without an errand a room with a closed door is as good a place as any, and so is any hole until morning.
+        if (!errand && !busy && (MobDrops.night(p.level().getOverworldClockTime()) || doors(p, pocket))) {
+            body.content = now + 200;
             return Turn.NONE;
         }
         if (body.hole != null && body.hole.closerThan(feet, 4) && now - body.holeTick < 12_000 && now >= body.holeTick) body.returns++;
@@ -218,17 +265,26 @@ final class HoleWatch {
         }
         body.hole = feet.immutable();
         body.holeTick = body.began = now;
-        body.exit = new HoleExit(claims, errand ? body.goal : null).avoiding(Map.copyOf(body.exits));
-        if (!errand && !busy) body.exit.indoors();
-        Olympus.LOG.info("event=hole_found agent={} at={} cells={} busy={} waited={} again={}", p.getScoreboardName(), feet.toShortString(),
+        body.exit = new HoleExit(claims, errand ? body.goal : null).avoiding(Map.copyOf(body.exits)).room(room);
+        if (free) body.exit.stroll();
+        Olympus.LOG.info("event={} agent={} at={} cells={} busy={} waited={} again={}", free ? "stuck_found" : "hole_found", p.getScoreboardName(), feet.toShortString(),
                 pocket.cells().size(), busy, body.stay.length(now), body.returns);
         return Turn.START;
+    }
+
+    private static boolean doors(EntityPlayerMPFake p, HolePlan.Pocket pocket) {
+        var sight = new HoleSight(p);
+        for (var cell : pocket.cells()) for (var side : HolePlan.Side.values())
+            if (sight.kind(cell.relative(side)) == HolePlan.Kind.DOOR) return true;
+        return false;
     }
 
     /** Up on a post, a scaffold or in a crown. There are other ways down from those. */
     private static boolean perch(EntityPlayerMPFake p, HolePlan.Pocket pocket) {
         var under = HoleSight.feet(p).below();
-        return pocket.cells().size() < 3 || !HoleSight.earth(p, under, p.level().getBlockState(under));
+        var state = p.level().getBlockState(under);
+        if (state.is(net.minecraft.tags.BlockTags.LEAVES) || state.is(net.minecraft.tags.BlockTags.LOGS)) return pocket.brink() || pocket.doubt();
+        return pocket.brink() && !HoleSight.earth(p, under, state);
     }
 
     private static boolean near(HolePlan.Pocket pocket, Vec3 goal) {
@@ -241,21 +297,24 @@ final class HoleWatch {
         var exit = body.exit;
         exit.stop(p);
         body.exit = null;
-        body.stay.reset(now);
+        body.stay.settle(now);
         boolean out = result == Skill.Outcome.SUCCESS;
         Olympus.LOG.info("event={} agent={} from={} at={} ticks={} cut={} placed={} detail={}", out ? "hole_exit" : "hole_giveup", p.getScoreboardName(),
                 exit.start() == null ? "" : exit.start().toShortString(), p.blockPosition().toShortString(), now - body.began, exit.cuts(), exit.placed(), exit.detail());
         if (out) {
             if (exit.exit() != null) body.exits.merge(exit.exit(), 150, Integer::sum);
+            // Back in the same hole after that: the way goes through it. Walks take another one from now on.
+            if (body.returns > 0) for (var cell : exit.hole()) remember(p, cell);
             body.quiet = now + 20;
             if (body.returns < 3) return Turn.OUT;
             // Said once. The next job has a fresh start, and all others keep out of this hole.
             body.returns = 0;
-            if (exit.start() != null) remember(p, exit.start());
             return Turn.AGAIN;
         }
         // Said once. The job goes on by its own means or gives up, and a later one may find things changed.
-        body.quiet = now + (body.returns == 0 ? 600 : 2400);
+        int rest = body.returns == 0 ? 600 : 2400;
+        if (now - body.goalTick > now - body.began + Stay.FAILED) body.content = now + rest;
+        else body.quiet = now + rest;
         return Turn.NONE;
     }
 }
