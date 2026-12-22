@@ -80,6 +80,19 @@ class CrownTest {
         assertEquals(Verdict.STANDING, study(0, 5, -1).verdict());
     }
 
+    @Test void aCrownOverHiddenGroundOnlyAsksForACloserLook() {
+        acacia();
+        for (int y = 0; y < 4; y++) scene.remove(new Cell(0, y, 0));
+        for (int y = 0; y > -30; y--) scene.put(new Cell(0, y, -1), Sighting.HIDDEN);
+        var crown = study(0, 5, -1);
+        assertEquals(Verdict.DOUBTFUL, crown.verdict());
+        assertEquals(new Cell(0, 1, -1), crown.foot());
+        assertEquals(3, crown.gap().size());
+        // Two clear cells could be a branch over a slope.
+        put(Sighting.HIDDEN, 0, 1, -1);
+        assertEquals(Verdict.UNSURE, study(0, 5, -1).verdict());
+    }
+
     @Test void looksAreBounded() {
         looks = 0;
         assertEquals(Verdict.UNSURE, Crown.study(new Cell(0, 90, 0), 300, pos -> {

@@ -13,7 +13,8 @@ import java.util.function.Function;
  */
 final class Crown {
     enum Sighting { LOG, LEAF, OPEN, GROUND, MADE, HIDDEN }
-    enum Verdict { HANGING, STANDING, MADE, UNSURE }
+    /** DOUBTFUL hangs in the air as far as the eye can tell, but the ground below is out of sight. */
+    enum Verdict { HANGING, DOUBTFUL, STANDING, MADE, UNSURE }
 
     /** The lowest sorts first. */
     record Cell(int x, int y, int z) implements Comparable<Cell> {
@@ -29,7 +30,7 @@ final class Crown {
         private static Finding of(Verdict verdict) { return new Finding(verdict, null, List.of(), List.of()); }
     }
 
-    private static final int LOGS = 48, REACH = 4, DROP = 20;
+    private static final int LOGS = 48, REACH = 4, DROP = 20, AIR = 3;
 
     private Crown() {}
 
@@ -73,6 +74,7 @@ final class Crown {
         }
         if (known.values().stream().filter(seen -> seen == Sighting.LEAF).count() < 3) return Finding.of(Verdict.UNSURE);
         // Any of the lowest logs may have had the trunk under it. Take the first one with a clear way down.
+        Finding doubt = Finding.of(Verdict.UNSURE);
         int bottom = logs.stream().mapToInt(Cell::y).min().orElseThrow();
         for (var log : logs) {
             if (log.y() != bottom) continue;
@@ -83,12 +85,14 @@ final class Crown {
                 if (seen != Sighting.OPEN && seen != Sighting.LEAF) break;
                 gap.add(cell);
             }
+            if (gap.size() >= AIR && look.apply(cell) == Sighting.HIDDEN)
+                doubt = new Finding(Verdict.DOUBTFUL, gap.getLast(), List.of(log), List.copyOf(gap));
             if (gap.isEmpty() || look.apply(cell) != Sighting.GROUND) continue;
             var foot = gap.getLast();
             var near = logs.stream().filter(pos -> Math.abs(pos.x() - foot.x()) <= REACH
                     && Math.abs(pos.z() - foot.z()) <= REACH).toList();
             return new Finding(Verdict.HANGING, foot, near, List.copyOf(gap));
         }
-        return Finding.of(Verdict.UNSURE);
+        return doubt;
     }
 }

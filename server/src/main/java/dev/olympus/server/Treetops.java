@@ -40,6 +40,8 @@ final class Treetops {
     private static final int REST = 1200;
     /** A crown without a trunk has to hang there this long. Someone may be cutting it right now. */
     private static final int SETTLE = 1000;
+    /** A closer look at one crown happens once a day at most, from this far away. */
+    private static final int VISIT = 24_000, CLOSE = 12;
     private static final int CHECKED = 2400, AGAIN = 400, GLANCES = 2048, LOOKS = 420;
 
     private final List<Tree> pending = new ArrayList<>();
@@ -49,6 +51,8 @@ final class Treetops {
     /** Parts of crowns somebody looked at lately, and when to look again. */
     private final LinkedHashMap<BlockPos, Long> checked = new LinkedHashMap<>();
     private final LinkedHashMap<BlockPos, Long> hanging = new LinkedHashMap<>();
+    /** Logs that seem to hang above ground nobody could see, and when somebody may go for a closer look. */
+    private final LinkedHashMap<BlockPos, Long> doubtful = new LinkedHashMap<>();
     private long glance;
     private TreeBook book;
 
@@ -111,17 +115,29 @@ final class Treetops {
     }
 
     /** A tree somebody else left, or a crown nobody remembers, for a worker with nothing better to do. */
-    Gather help(EntityPlayerMPFake p, Claims claims) {
+    Skill help(EntityPlayerMPFake p, Claims claims) {
         long now = p.level().getGameTime();
         if (!fit(p) || p.getFoodData().getFoodLevel() < 12 || p.getHealth() < 14
                 || helpers.size() >= TreeBook.helpers(p.level().getServer().getPlayerCount())
                 || rest.getOrDefault(p.getUUID(), 0L) > now || p.getInventory().getFreeSlot() < 0
                 || MobDrops.night(p.level().getOverworldClockTime())) return null;
-        var job = go(p, claims, choose(p, claims, p.blockPosition(), HELP, null, tree -> now >= tree.left + GRACE));
+        Skill job = go(p, claims, choose(p, claims, p.blockPosition(), HELP, null, tree -> now >= tree.left + GRACE));
+        if (job == null) job = approach(p, claims, now);
         if (job == null) return null;
-        helpers.add(job);
         rest.put(p.getUUID(), now + REST);
+        helpers.add(job);
         return job;
+    }
+
+    private Walk approach(EntityPlayerMPFake p, Claims claims, long now) {
+        var log = doubtful.entrySet().stream().filter(entry -> now >= entry.getValue()).map(Map.Entry::getKey)
+                .filter(pos -> pos.distSqr(p.blockPosition()) <= HELP * HELP && !claims.inYard(pos) && Protection.permits(p, pos))
+                .min(Comparator.comparingDouble(pos -> pos.distSqr(p.blockPosition()))).orElse(null);
+        if (log == null) return null;
+        doubtful.put(log, now + VISIT);
+        changed(log);
+        Olympus.LOG.info("event=crown_visit agent={} log={}", p.getScoreboardName(), log.toShortString());
+        return new Walk(log, CLOSE).timberTrip(p.blockPosition(), claims);
     }
 
     /** Whoever needs this wood anyway finishes a tree close by before starting a new one. */
@@ -244,7 +260,8 @@ final class Treetops {
                 seen -> sighting(p, at(seen), wood));
         // Another place may give a better view of it.
         checked(log, now + (crown.verdict() == Crown.Verdict.UNSURE ? AGAIN : CHECKED));
-        if (crown.verdict() != Crown.Verdict.HANGING) return;
+        boolean doubt = crown.verdict() == Crown.Verdict.DOUBTFUL;
+        if (crown.verdict() != Crown.Verdict.HANGING && !doubt) return;
         var logs = crown.logs().stream().map(Treetops::at).toList();
         for (var pos : logs)
             if (claims.inYard(pos) || claims.building(pos) || !Protection.permits(p, pos) || claims.harvesting(p, pos)
@@ -253,12 +270,21 @@ final class Treetops {
         var lowest = foot.above(crown.gap().size());
         var since = hanging.putIfAbsent(lowest, now);
         if (hanging.size() > 256) hanging.pollFirstEntry();
+        if (doubt) {
+            // Soon again. Whoever walks closer sees more with every step.
+            checked(cell, now + AGAIN / 4);
+            checked(log, now + AGAIN / 4);
+            if (since != null && now >= since + SETTLE) doubtful.putIfAbsent(lowest, now);
+            if (doubtful.size() > TreeBook.LIMIT) doubtful.pollFirstEntry();
+            return;
+        }
         if (since == null || now < since + SETTLE) {
             checked(cell, now + AGAIN);
             checked(log, now + AGAIN);
             return;
         }
         hanging.remove(lowest);
+        doubtful.remove(lowest);
         var tree = new Tree(foot, wood, null);
         for (var gap : crown.gap()) tree.cut.add(at(gap));
         for (var pos : logs) tree.seen.put(pos, p.level().getBlockState(pos));

@@ -482,7 +482,7 @@ final class Initiative implements AutoCloseable {
                 obstacles.remove(agent);
                 return pickup;
             }
-            var finish = tasks.claims().treetops.resume(player, tasks.claims());
+            Skill finish = tasks.claims().treetops.resume(player, tasks.claims());
             boolean mine = finish != null;
             if (!mine && canShare(agent)) finish = tasks.claims().treetops.help(player, tasks.claims());
             if (finish != null) {

@@ -21,13 +21,17 @@ import java.util.function.Consumer;
 /**
  * Phase 262 with -PtreeWild=true. Generated terrain around the natural spawn. The setup takes the trunks from under wild
  * trees, the way they hang in a world where earlier crews left them. The crew then lives its ordinary first day, and
- * nobody is told about the crowns. The fixture only counts what still hangs.
+ * nobody is told about the crowns. The fixture only counts what still hangs. The trees are picked around the world spawn
+ * and not around a player, so that two runs on one seed start with the same crowns.
  */
 public final class FloatingCrownProbe {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final List<String> CREW = List.of("Atlas", "Athena", "Hermes", "Hestia", "Apollo", "Iris", "Demeter", "Artemis");
     private static final int REACH = 48, CROWNS = 12, DAY = Integer.getInteger("olympus.test.treePatience", 12000);
     private final List<List<BlockPos>> crowns = new ArrayList<>();
+    /** Per crown: the closest any worker came, and for how many worker ticks one stood below it with a clear view. */
+    private double[] closest;
+    private int[] inView;
     private int ticks;
 
     public boolean tick(MinecraftServer server, Consumer<String> command) {
@@ -43,11 +47,25 @@ public final class FloatingCrownProbe {
             if (players.stream().anyMatch(p -> p == null || !p.onGround())) return false;
             for (var p : players) for (var item : List.of(new ItemStack(Items.IRON_AXE), new ItemStack(Items.COOKED_BEEF, 32)))
                 p.getInventory().add(item);
-            hang(level, players.getFirst().blockPosition());
+            hang(level, level.getRespawnData().pos());
             if (crowns.size() < 4) throw new AssertionError("Only " + crowns.size() + " wild trees near the spawn");
             for (var name : CREW) command.accept("mode " + name + " civilization");
         }
-        if (++ticks % 1200 == 2) {
+        ticks++;
+        if (closest == null) {
+            closest = new double[crowns.size()];
+            inView = new int[crowns.size()];
+            java.util.Arrays.fill(closest, 999);
+        }
+        for (int i = ticks % 5; i < crowns.size(); i += 5) for (var p : players) {
+            var log = crowns.get(i).getFirst();
+            if (!(p instanceof EntityPlayerMPFake fake) || !level.getBlockState(log).is(BlockTags.LOGS)) continue;
+            double away = Math.sqrt(log.distSqr(p.blockPosition()));
+            closest[i] = Math.min(closest[i], away);
+            if (away <= 48 && log.getY() > p.getBlockY() && Sight.hits(Sight.throughLeaves(fake, net.minecraft.world.phys.Vec3.atCenterOf(log)), log))
+                inView[i] += 5;
+        }
+        if (ticks % 1200 == 2) {
             var hanging = crowns.stream().map(crown -> crown.stream().filter(log -> level.getBlockState(log).is(BlockTags.LOGS)).toList())
                     .filter(crown -> !crown.isEmpty()).toList();
             LOG.info("CROWNS ticks={} hanging={} of {} logs={} at={}", ticks - 2, hanging.size(), crowns.size(),
@@ -55,14 +73,17 @@ public final class FloatingCrownProbe {
         }
         if (players.stream().filter(p -> p instanceof EntityPlayerMPFake && p.isAlive()).count() < CREW.size() / 2)
             throw new AssertionError("Lost half of the crew");
-        return ticks > DAY + 2;
+        if (ticks <= DAY + 2) return false;
+        for (int i = 0; i < crowns.size(); i++) LOG.info("CROWN_END at={} left={} closest={} inView={}", crowns.get(i).getFirst().toShortString(),
+                crowns.get(i).stream().filter(log -> level.getBlockState(log).is(BlockTags.LOGS)).count(), Math.round(closest[i]), inView[i]);
+        return true;
     }
 
     private void hang(ServerLevel level, BlockPos centre) {
         var visited = new HashSet<BlockPos>();
         for (var column : BlockPos.spiralAround(centre, REACH, net.minecraft.core.Direction.EAST, net.minecraft.core.Direction.SOUTH)) {
             if (crowns.size() == CROWNS) break;
-            if (!level.isLoaded(column)) continue;
+            level.getChunk(column);
             int top = level.getHeight(Heightmap.Types.WORLD_SURFACE, column.getX(), column.getZ());
             for (int y = top; y > top - 32; y--) {
                 var cell = new BlockPos(column.getX(), y, column.getZ());

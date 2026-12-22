@@ -191,7 +191,7 @@ final class FieldOfView {
             for (var pos : entry.getValue().reversed()) {
                 if (budget-- == 0) break;
                 int rise = pos.getY() - p.getBlockY();
-                if (rise >= 2 && rise <= 20 && pos.distSqr(p.blockPosition()) <= 24 * 24
+                if (rise >= 2 && rise <= 40 && pos.distSqr(p.blockPosition()) <= 48 * 48
                         && now - view.cells.get(pos).tick() <= 200) found.add(pos);
             }
         }
