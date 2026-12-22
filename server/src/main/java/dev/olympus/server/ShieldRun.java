@@ -24,9 +24,8 @@ final class ShieldRun implements Skill {
 
     private final Tasks tasks;
     private final Set<UUID> tried = new HashSet<>();
-    private final Navigator path = new Navigator();
     private EntityPlayerMPFake mate;
-    private Walk approach;
+    private Walk approach, around;
     private BlockPos seen;
     private HandOver toss;
     private int ticks, given, walks, misses, nextToss, still, patience;
@@ -133,16 +132,20 @@ final class ShieldRun implements Skill {
             Survival.inputs(p).setForward(-0.6f);
             return Outcome.RUNNING;
         }
-        if (!Sight.clearToss(p, HandOver.aim(p, mate))) {
-            // A furnace, a chest or a fence between the two would stop the ingot. Go around it.
-            if (path.rendezvous(p, mate.position(), 1.2) == Navigator.Result.WALKING) return Outcome.RUNNING;
-            path.stop(p);
-            if (!Sight.clearToss(p, HandOver.aim(p, mate))) {
+        boolean near = p.distanceToSqr(mate) <= 2.2 * 2.2;
+        if (!near || !Sight.clearToss(p, HandOver.aim(p, mate))) {
+            // Once near, a furnace, a chest or a fence between the two would stop the ingot. Go around it.
+            if (around == null) around = new Walk(mate.blockPosition(), near ? 1.3 : 1.9);
+            var result = around.tick(p);
+            if (result == Outcome.RUNNING) return result;
+            clearWay(p);
+            if (result == Outcome.FAILED || near && !Sight.clearToss(p, HandOver.aim(p, mate))) {
                 nextToss = ticks + 40;
                 return ++misses >= 3 ? skip(p) : Outcome.RUNNING;
             }
+            return ++walks > 60 ? skip(p) : Outcome.RUNNING;
         }
-        path.stop(p);
+        clearWay(p);
         Survival.inputs(p).stopMovement();
         toss = new HandOver(mate, "iron_ingot", 1);
         return Outcome.RUNNING;
@@ -153,8 +156,14 @@ final class ShieldRun implements Skill {
         return ++patience > 400 ? skip(p) : Outcome.RUNNING;
     }
 
+    private void clearWay(EntityPlayerMPFake p) {
+        if (around != null) around.stop(p);
+        around = null;
+    }
+
     private Outcome skip(EntityPlayerMPFake p) {
         tasks.endMeeting(mate, p);
+        clearWay(p);
         if (approach != null) approach.stop(p);
         approach = null;
         mate = null;
@@ -177,7 +186,7 @@ final class ShieldRun implements Skill {
     @Override public void stop(EntityPlayerMPFake p) {
         if (approach != null) approach.stop(p);
         if (toss != null) toss.stop(p);
-        path.stop(p);
+        clearWay(p);
         if (mate != null) tasks.endMeeting(mate, p);
         approach = null;
         toss = null;
