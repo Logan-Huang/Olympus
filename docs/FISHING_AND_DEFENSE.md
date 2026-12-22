@@ -8,7 +8,7 @@ A balanced Civilization player with melee defense enabled and a usable axe may t
 
 A hungry Civilization player can take a longer food trip when they have defense enabled, an axe or sword, and no food in the pack. The meal request must first stay open for 15 seconds with no donor, ration or doorstep forage. At most four players go out at once. A player whose trip failed waits three minutes before trying again. The trip is measured from the owner's home, else the nearest finished house door, else from where the player stands.
 
-By day the player needs 12 or less hunger, or less than 18 hunger with 12 or less health, and at least 8 health. At night they go only with a weapon, 6 or less hunger and at least 10 health. The search ends at 8 health or less, at nightfall without those night conditions, after 7.5 minutes, or once a 120-block spiral turns up nothing.
+By day the player needs 12 or less hunger, or less than 18 hunger with 12 or less health, and more than 6 health. At night they go only with a weapon, 6 or less hunger and at least 10 health. The search ends at 6 health or less, except for a patient who went out for a rescue meal, at nightfall without those night conditions, after 7.5 minutes, or once a 120-block spiral turns up nothing.
 
 The player first walks to where the crew last saw a herd. Civilization players note the average position of visible wild herds about every 12 seconds while they work. With no lead, the player walks an outward spiral of lookout points from 20 to 120 blocks around home. They turn and scan at each stop. Memory only says where to look. Every target must be seen from the player's own eyes. The route skips protected areas, yards and buildings. The player never takes an animal that is named, leashed, persistent or ridden, within 16 blocks of a finished home, or behind a visible fence or wall.
 
@@ -95,6 +95,18 @@ Workers can evade danger with melee defense off. A visible phantom or bow-carryi
 A worker with a shield can equip it in the free offhand, face a ranged threat and brace before moving to cover. Between melee swings the worker can guard while the weapon recovers. Blocking still requires time to raise the shield, the right facing and an available item. A wounded worker can still use emergency navigation. A sheltered worker with food can eat, and a hungry worker in Civilization can request help. A sighting expires after 50 ticks without a new observation. The display reports seeking cover, sheltering or evading. **Stop** cancels inputs. Knockback and damage still apply.
 
 These responses do not remove the need for beds, food, equipment or a safe retreat. A roof does not protect an exposed side, a moving archer can round a wall, and a worker may have no safe route in a ravine. No health or supplies appear through these responses.
+
+## Ready for the night
+
+A Civilization player with defense enabled makes a wooden axe from the first three logs, then cuts the rest of the timber with it. A miner with only a wooden sword or axe adds a stone sword at the first bench in the mine, out of surplus stone.
+
+A miner who has an iron pick and a shield brings iron to the builders before forging armor. It counts the builders within 128 blocks who have neither a shield nor an ingot, smelts one ingot for each of up to five, climbs out and throws them over by the ordinary hand-over. It leaves the mine until clock 14,000 and hands over until 17,000. One courier travels at a time. A builder on a house site makes the shield from six of its boards at the next count of its supplies and puts it in the off hand.
+
+A builder or miner who meets a huntable animal within 28 blocks by day takes it while the pack holds fewer than two meals, under the same rules for pets, pens and breeding pairs. A miner with raw meat cooks it at the furnace it already uses. A miner below 10 health and 18 hunger with nothing to eat climbs out by day.
+
+A player at 10 health or less, below 18 hunger and with nothing to eat cannot heal. By day it goes for food after 15 seconds. After dark it digs three blocks down in natural ground, closes the lid and climbs out at dawn, unless a finished house stands within 32 blocks. After 30 seconds at 12 health or less it also eats rotten flesh.
+
+After a death a player without a shield and a weapon does not walk more than 24 blocks through the dark for wood, stone or food. It goes at once for iron and better gear. A dead miner remembers the steps from the entrance and follows them back to the drops. If a step is missing, the trip ends.
 
 ## When a retreat is blocked
 

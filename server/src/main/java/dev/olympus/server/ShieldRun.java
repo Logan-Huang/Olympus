@@ -18,8 +18,8 @@ import java.util.UUID;
  * They are thrown to them like any other hand-over, and only what the pack really holds is given away.
  */
 final class ShieldRun implements Skill {
-    /** Leave early enough to be there before dark, and hand over at dusk at the latest. */
-    private static final int LEAVE = 11_000, DUSK = 12_800;
+    /** Most builders are shot between dusk and midnight. The one who comes has a shield, so an evening trip still pays. */
+    private static final int LEAVE = 14_000, LAST = 17_000;
     private static final int RANGE = 128;
 
     private final Tasks tasks;
@@ -41,7 +41,7 @@ final class ShieldRun implements Skill {
         int now = p.level().getServer().getTickCount();
         if (tasks.courier != null && !tasks.courier.equals(agent) && now < tasks.courierUntil) return null;
         long clock = Math.floorMod(p.level().getOverworldClockTime(), 24000L);
-        if (clock >= (trail.active() ? LEAVE : DUSK)) return null;
+        if (clock >= (trail.active() ? LEAVE : LAST)) return null;
         int ingots = p.getInventory().countItem(Items.IRON_INGOT), raw = p.getInventory().countItem(Items.RAW_IRON);
         if (ingots + raw == 0) return null;
         int load = ArmorPlan.shields((int) tasks.crew.get().stream().filter(mate -> unguarded(p, mate)).count(), ingots + raw);
