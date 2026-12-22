@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.Comparator;
 import java.util.HashSet;
@@ -126,11 +127,9 @@ final class ShieldRun implements Skill {
         var away = p.position().subtract(mate.position()).horizontal();
         if (away.length() < 1.1) {
             // Too close to throw: the donor would pick it up again.
-            away = away.length() < 0.05 ? p.getLookAngle().horizontal().reverse().normalize() : away.normalize();
-            if (!p.onGround() || !MeleeDefense.footing(p, away)) return ++walks > 60 ? skip(p) : Outcome.RUNNING;
-            Navigator.face(p, mate.getEyePosition(), 60f);
-            Survival.inputs(p).setForward(-0.6f);
-            return Outcome.RUNNING;
+            var room = stepBack(p, away.length() < 0.05 ? p.getLookAngle().horizontal().reverse().normalize() : away.normalize());
+            if (room != null) Navigator.steer(p, room, p.getDeltaMovement().horizontalDistance() < 0.1);
+            if (room != null || away.length() < 0.86) return ++walks > 80 ? skip(p) : Outcome.RUNNING;
         }
         boolean near = p.distanceToSqr(mate) <= 2.2 * 2.2;
         if (!near || !Sight.clearToss(p, HandOver.aim(p, mate))) {
@@ -154,6 +153,16 @@ final class ShieldRun implements Skill {
         return Outcome.RUNNING;
     }
 
+    /** Straight back, or past the bench behind. Null in a corner. */
+    private static Vec3 stepBack(EntityPlayerMPFake p, Vec3 away) {
+        if (!p.onGround()) return null;
+        for (int turn : new int[]{0, 45, -45, 90, -90}) {
+            var way = away.yRot((float) Math.toRadians(turn));
+            if (MeleeDefense.footing(p, way)) return way;
+        }
+        return null;
+    }
+
     private Outcome await(EntityPlayerMPFake p) {
         Survival.inputs(p).stopMovement();
         return ++patience > 400 ? skip(p) : Outcome.RUNNING;
@@ -165,6 +174,8 @@ final class ShieldRun implements Skill {
     }
 
     private Outcome skip(EntityPlayerMPFake p) {
+        Olympus.LOG.info("event=shield_iron_skipped donor={} recipient={} at={} to={} walks={} waited={} misses={}", p.getScoreboardName(),
+                mate.getScoreboardName(), p.position(), mate.position(), walks, patience, misses);
         tasks.endMeeting(mate, p);
         clearWay(p);
         if (approach != null) approach.stop(p);
