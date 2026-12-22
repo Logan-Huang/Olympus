@@ -56,6 +56,8 @@ final class CraterFill implements Skill {
     /** Footings already tried for each cell. A doorway that failed for one cell may suit the next. */
     private final Map<BlockPos, Set<BlockPos>> stances = new HashMap<>();
     private final Set<BlockPos> tried = new HashSet<>();
+    /** Somebody else in the bowl keeps a way out too. */
+    private final SitePits pits = new SitePits(this::ground);
     private BlockPos focus, door;
     private int closeTries, doorWalks;
     private boolean revisited, complete;
@@ -359,7 +361,8 @@ final class CraterFill implements Skill {
                 pause = PACE;
                 return Outcome.RUNNING;
             }
-            if (Place.occupied(p, target) || !keepsExit(p, target)) continue;
+            if (Place.occupied(p, target) || !keepsExit(p, target)
+                    || pits.shutsIn(p, target, level.getServer().getTickCount(), other -> other == p) != null) continue;
             var hit = support(p, target, openSet);
             if (hit != null) {
                 place(p, target, item, hit, before, top);
@@ -611,6 +614,13 @@ final class CraterFill implements Skill {
             if (open || step) return true;
         }
         return false;
+    }
+
+    private SchematicRoute.Ground ground() {
+        return new SchematicRoute.Ground() {
+            @Override public double stand(SchematicRoute.Cell c) { return clear(c) && !clear(c.offset(0, -1, 0)) ? c.y() : Double.NaN; }
+            @Override public boolean clear(SchematicRoute.Cell c) { return passable(new BlockPos(c.x(), c.y(), c.z())); }
+        };
     }
 
     private boolean lavaNear(BlockPos feet) {

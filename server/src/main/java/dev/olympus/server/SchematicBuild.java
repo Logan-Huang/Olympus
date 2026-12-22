@@ -11,6 +11,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -598,6 +599,79 @@ final class SchematicBuild extends ConstructionJob {
         }
         while (frontier < n && done.get(plan.order[frontier])) frontier++;
         if (paid && confirmed - lastRecord >= RECORD_EVERY) record(false);
+    }
+
+    /** A block somebody took out on the way out of a hole. A finished one is placed again and earth under the floor is
+     * filled again, by whoever comes past next. */
+    private void takenOut(BlockPos pos) {
+        scaffold.remove(pos);
+        outstanding.remove(pos);
+        int t = targetAt(pos);
+        if (t >= 0 && done.get(t)) {
+            var target = plan.targets.get(t);
+            done.clear(t);
+            if (paidHere.get(t)) confirmed--;
+            else prefilled--;
+            paidHere.clear(t);
+            if (plan.stage[t] < SchematicOrder.CLOSING) openWork++;
+            remaining.merge(target.item(), target.units(), Integer::sum);
+            for (int d : dependents[t]) missing[d]++;
+            frontier = 0;
+            while (frontier < n && done.get(plan.order[frontier])) frontier++;
+            lastRecord = Math.min(lastRecord, confirmed);
+        }
+        var floor = pos.atY(origin.getY());
+        int above = pos.getY() < origin.getY() ? targetAt(floor) : -1;
+        if (above >= 0 && !done.get(above) && plan.targets.get(above).mode() != Mode.BUCKET) foundation(floor);
+    }
+
+    /**
+     * What a builder may spend on the way out of a hole on its own site. A block left under the floor stays there as
+     * ground. One that stands in the plan comes down again with the other temporary blocks. A second try may use
+     * what the plan needs, and open finished work that the crew then closes again.
+     */
+    private final class WayOut implements HoleExit.Rules {
+        private final Map<String, Integer> held;
+        private final boolean anything;
+
+        WayOut(EntityPlayerMPFake p, boolean anything) {
+            held = SchematicSupply.held(p);
+            this.anything = anything;
+        }
+
+        private boolean free(BlockPos pos) {
+            return !claimedFix.contains(pos) && !tasks.claims().inYard(pos, SchematicBuild.this)
+                    && (area().contains(Vec3.atCenterOf(pos)) || !tasks.claims().building(pos))
+                    && members.stream().noneMatch(m -> m.pillarTop != null && m.pillarTop.getX() == pos.getX()
+                    && m.pillarTop.getZ() == pos.getZ() && m.pillarTop.getY() > pos.getY());
+        }
+
+        @Override public boolean mayCut(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
+            if (!free(pos)) return false;
+            if (scaffold.contains(pos) || outstanding.contains(pos)) return !benches.contains(pos);
+            return finished(pos) ? anything : HoleSight.natural(p, pos, state);
+        }
+
+        @Override public boolean mayPlace(EntityPlayerMPFake p, BlockPos pos) {
+            return free(pos) && !finished(pos) && !outstanding.contains(pos) && !scaffold.contains(pos);
+        }
+
+        @Override public boolean maySpend(ItemStack stack) {
+            String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
+            return (SCAFFOLD.contains(id) || stack.is(ItemTags.LOGS) || stack.is(ItemTags.PLANKS))
+                    && (anything || held.getOrDefault(id, 0) > Math.max(0, remaining.getOrDefault(id, 0)));
+        }
+
+        @Override public void cut(BlockPos pos, BlockState was) { takenOut(pos); }
+
+        @Override public void placed(BlockPos pos) {
+            if (pos.getY() < origin.getY()) {
+                if (footing.remove(pos)) fills.remove(pos);
+                return;
+            }
+            scaffold.add(pos.immutable());
+            if (!SCAFFOLD.contains(BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath())) timberSteps.add(pos.immutable());
+        }
     }
 
     private void record(boolean last) {
@@ -1538,6 +1612,8 @@ final class SchematicBuild extends ConstructionJob {
         }
 
         @Override public boolean canResumeAway() { return true; }
+        /** On the site it climbs out with rules of its own. On a trip it is anybody. */
+        @Override public boolean leavesHoles() { return body != null && inSite(body.blockPosition()); }
 
         @Override public boolean crossed(EntityPlayerMPFake p) { return child != null && child.crossed(p); }
 
@@ -1731,6 +1807,8 @@ final class SchematicBuild extends ConstructionJob {
                     }
                     retryExit = now + 40;
                 }
+                // Two blocks put off from the same spot: it is the spot. Get out before going through the rest of the plan.
+                if (stuckDefers >= 2 && pillarTop == null && p.onGround() && (child = climbOut(p, null)) != null) return Outcome.RUNNING;
                 if (wayOut != null && p.onGround() && pillarTop == null) {
                     var to = now > wayOutUntil ? null : pits.out(p, wayOut, now);
                     wayOut = null;
@@ -1894,14 +1972,9 @@ final class SchematicBuild extends ConstructionJob {
             if (trapped == null) Olympus.LOG.info("event=schematic_pocket agent={} at={} places={} goal={}", agent.alias(),
                     p.blockPosition().toShortString(), room.cells().size(), goal == null ? "-" : goal.toShortString());
             trapped = room;
-            climb = null;
-            var here = p.blockPosition();
-            var block = scaffoldFor(p, SchematicSupply.held(p), 1);
-            if (block != null && enclosedStep(p) && !finished(here) && !claimedFix.contains(here) && !outstanding.contains(here))
-                climb = SchematicPillar.escape(tasks.claims(), scaffold, here, block);
-            if (climb == null) climbFailed(now);
-            else reason = "climbing out of a hole";
-            return climb;
+            reason = "climbing out of a hole";
+            return climb = new HoleExit(tasks.claims(), new WayOut(p, climbFailures > 0), goal == null ? null : Vec3.atCenterOf(goal))
+                    .room(SitePocket.ROOM);
         }
 
         /** Others get this worker's work. It tries again soon, and keeps to what it can reach from where it is. */
@@ -1914,12 +1987,13 @@ final class SchematicBuild extends ConstructionJob {
             if (step == climb) {
                 climb = null;
                 int now = level.getServer().getTickCount();
-                if (outcome == Outcome.FAILED) {
+                boolean out = pits.room(p, now, true).open();
+                if (outcome == Outcome.FAILED || !out) {
                     climbFailed(now);
                     Olympus.LOG.info("event=schematic_pocket_failed agent={} at={} failures={} detail=\"{}\"", agent.alias(),
                             p.blockPosition().toShortString(), climbFailures, step.detail());
                     drop();
-                } else if (pits.room(p, now, true).open()) {
+                } else {
                     Olympus.LOG.info("event=schematic_pocket_left agent={} at={}", agent.alias(), p.blockPosition().toShortString());
                     trapped = null;
                     climbFailures = stuckDefers = 0;
@@ -2298,7 +2372,7 @@ final class SchematicBuild extends ConstructionJob {
                 String here = BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath();
                 if (job.kind() == Kind.REMOVE && (inside >= 0 && done.get(inside)
                         || !level.getBlockState(pos).isAir() && !SCAFFOLD.contains(here) && !here.equals("grass_block")
-                        && !(timberSteps.contains(pos) && TreeRest.wood(level.getBlockState(pos)))
+                        && !(timberSteps.contains(pos) && (TreeRest.wood(level.getBlockState(pos)) || level.getBlockState(pos).is(BlockTags.PLANKS)))
                         && !(here.equals("crafting_table") && benches.contains(pos)))) {
                     outstanding.remove(pos);
                     scaffold.remove(pos);
