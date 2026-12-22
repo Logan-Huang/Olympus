@@ -156,7 +156,7 @@ final class NightHole implements Skill {
         if (!centred(p, feet)) return Outcome.RUNNING;
         String block = material(p);
         if (block == null) return fail("nothing to climb out on");
-        child = new Place(claims, block, feet).raiseSpan();
+        child = new Place(claims, block, feet).escapeStep();
         return Outcome.RUNNING;
     }
 
