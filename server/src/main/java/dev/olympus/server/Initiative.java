@@ -235,6 +235,7 @@ final class Initiative implements AutoCloseable {
                 && player.getUUID().equals(agent.id()))
             tasks.stairs.observe(agent, player.blockPosition(), server.getTickCount());
         tasks.claims().vision.observe(player);
+        tasks.claims().treetops.look(player, tasks.claims());
         landmarks.observe(agent, player, tasks.claims());
         Endgame.glance(agent, player, tasks);
     }
@@ -481,11 +482,13 @@ final class Initiative implements AutoCloseable {
                 obstacles.remove(agent);
                 return pickup;
             }
-            var finish = tasks.claims().treetops.resume(player, tasks.claims());
+            Skill finish = tasks.claims().treetops.resume(player, tasks.claims());
+            boolean mine = finish != null;
+            if (!mine && canShare(agent)) finish = tasks.claims().treetops.help(player, tasks.claims());
             if (finish != null) {
-                goals.put(agent, new Civilization.Goal("Finish my tree",
+                goals.put(agent, new Civilization.Goal(mine ? "Finish my tree" : "Finish a tree",
                         List.of("Return to the trunk", "Clear the crown", "Recover the logs"), 0,
-                        "Checking my unfinished harvest", ""));
+                        mine ? "Checking my unfinished harvest" : "Clearing a crown that was left hanging", ""));
                 obstacles.remove(agent);
                 return finish;
             }

@@ -17,6 +17,7 @@ def geometryWorld = new File(disposable.parentFile, UUID.randomUUID().toString()
 def galleryWorld = new File(disposable.parentFile, UUID.randomUUID().toString())
 def schematicWorld = new File(disposable.parentFile, UUID.randomUUID().toString())
 def houseWorld = new File(disposable.parentFile, UUID.randomUUID().toString())
+def treeWorld = new File(disposable.parentFile, UUID.randomUUID().toString())
 def samples = new File(disposable.parentFile, UUID.randomUUID().toString())
 def makeSamples = tasks.register('smokeBlueprintFixture', JavaExec) {
     dependsOn testClasses
@@ -85,6 +86,14 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.timberPriority', providers.gradleProperty('timberPriority').getOrElse('wood')
                 systemProperty 'olympus.test.timberRate', providers.gradleProperty('timberRate').getOrElse('60')
                 systemProperty 'olympus.test.timberTrace', providers.gradleProperty('timberTrace').getOrElse('false')
+            }
+            // Trees somebody started, and crowns nobody remembers (UnfinishedTreeProbe). 263 restarts the world of 262.
+            if (phase == 262 || phase == 263) {
+                timeout = Duration.ofMinutes(15)
+                systemProperty 'olympus.test.treePatience', providers.gradleProperty('treePatience').getOrElse(providers.gradleProperty('treeWild').getOrElse('false').toBoolean() ? '12000' : '3600')
+                systemProperty 'olympus.test.treeFrom', providers.gradleProperty('treeFrom').getOrElse('0')
+                systemProperty 'olympus.test.treeWild', providers.gradleProperty('treeWild').getOrElse('false')
+                systemProperty 'olympus.test.treeReport', providers.gradleProperty('treeReport').getOrElse('false')
             }
             if (phase == 57) systemProperty 'olympus.test.portalFar', providers.gradleProperty('portalFar').getOrElse('stone')
             if (phase == 180) systemProperty 'olympus.test.portalShove', providers.gradleProperty('portalShove').getOrElse('false')
@@ -361,6 +370,7 @@ def registerServer = { String name, int phase ->
         if (phase == 14 || phase == 100) dependsOn 'smokeGeometry'
         if (phase == 10 || phase == 58) dependsOn makeSamples
         if (phase == 2) dependsOn 'smokeFirst'
+        if (phase == 263) dependsOn 'smokeUnfinishedTrees'
         // Only a deliberate non-test launch may select a separate installation.
         def instance = phase ? null : System.getenv('OLYMPUS_INSTANCE_DIR')
         if (instance != null && !new File(instance).isAbsolute()) {
@@ -368,7 +378,7 @@ def registerServer = { String name, int phase ->
         }
         def installation = instance == null ? development : new File(instance, 'server/run')
         def acceptance = new File(installation, 'eula.txt')
-        def directory = gallerySave || galleryRestore ? galleryWorld : schematicSave || schematicResume ? schematicWorld : houseSave || houseReturn ? houseWorld :
+        def directory = gallerySave || galleryRestore ? galleryWorld : schematicSave || schematicResume ? schematicWorld : houseSave || houseReturn ? houseWorld : phase == 262 || phase == 263 ? treeWorld :
                 phase == 5 || phase == 14 || phase == 100 ? geometryWorld : phase >= 3 ? new File(disposable.parentFile, UUID.randomUUID().toString()) :
                 (phase ? disposable : installation)
         workingDir directory
@@ -449,6 +459,8 @@ def registerServer = { String name, int phase ->
                 else if (phase == 182 && providers.gradleProperty('netherWild').getOrElse('false').toBoolean()) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal',
                     // The clock runs at ten times speed here. On a busy machine the watchdog takes the lag for one long tick.
                     'max-tick-time':'240000'])
+                else if (phase == 262 && providers.gradleProperty('treeWild').getOrElse('false').toBoolean())
+                    defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal', 'max-tick-time':'-1'])
                 else if (phase == 6 || phase == 17) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 // The stronghold search needs generated terrain with real strongholds; the probe picks the start.
                 else if (phase == 191) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
@@ -636,3 +648,5 @@ registerServer('smokeBlazeRods', 181)
 registerServer('smokeNetherSearch', 182)
 registerServer('smokeDouse', 183)
 registerServer('smokeTimberField', 220)
+registerServer('smokeUnfinishedTrees', 262)
+registerServer('smokeUnfinishedReturn', 263)

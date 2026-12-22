@@ -278,6 +278,9 @@ final class Claims {
 
     void release(Skill task) {
         animals.values().removeIf(holder -> holder == task);
+        if (task instanceof Gather) for (var entry : holders.entrySet())
+            if (entry.getValue() == task) treetops.changed(entry.getKey().pos());
         holders.values().removeIf(holder -> holder == task);
+        treetops.release(task);
     }
 }

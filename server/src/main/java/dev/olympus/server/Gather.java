@@ -28,6 +28,9 @@ final class Gather implements Skill {
     private BlockPos temporary;
     private Treetops.Tree tree;
     private boolean returning;
+    /** Opened cells of a tree we came back to, still to be looked around. Null until we stand there. */
+    private java.util.ArrayDeque<BlockPos> review;
+    private int adopted, reviewed;
     private boolean lowering;
     private boolean extending;
     private boolean reachedOverLip;
@@ -39,6 +42,7 @@ final class Gather implements Skill {
         stump = tree.steps.isEmpty() ? tree.base : tree.steps.peekLast();
         drop = tree.wood.asItem();
         returning = true;
+        review = null;
         transition(Stage.REJOIN);
         return this;
     }
@@ -264,29 +268,67 @@ final class Gather implements Skill {
 
     private Outcome rejoin(EntityPlayerMPFake player) {
         if (tree == null || !Protection.permits(player, column) || claims.building(column)
-                || claims.inYard(column)) return fail("old trunk unavailable");
+                || claims.inYard(column)) return leave(player, "old trunk unavailable");
         if (step != null) {
             var result = step.tick(player);
             if (result == Outcome.RUNNING) return result;
             step.stop(player);
             step = null;
-            if (result != Outcome.SUCCESS) return fail("cannot return to tree");
-        } else if (!tree.trunk(player.blockPosition())
+            if (result != Outcome.SUCCESS) return leave(player, "cannot return to tree");
+        } else if (review == null && !tree.trunk(player.blockPosition())
                 && Vec3.atCenterOf(column).subtract(player.position()).horizontalDistance() > 2.5) {
             // Returning to the old swing position at the foot of a hill
             // reproduces the same blind spot. Aim for our own cleared root.
-            var destination = tree.cut.contains(column) ? column : tree.stance.atY(column.getY());
+            var destination = tree.cut.contains(column) || tree.stance == null ? column : tree.stance.atY(column.getY());
             step = new Walk(destination, 2).timberTrip(player.blockPosition(), claims);
             return Outcome.RUNNING;
         }
-        if (!claims.tree(player, column, this)) return fail("tree in use");
-        if (stump != null && (!Protection.permits(player, stump) || claims.inYard(stump)
-                || claims.building(stump) || !Treetops.Tree.visible(player, stump)
-                || !player.level().getBlockState(stump).is(tree.wood) || !claims.tree(player, stump, this)))
-            return fail("old stump changed");
-        if (!tree.steps.isEmpty() && !player.blockPosition().equals(stump.above()))
-            return fail("lost temporary footing");
-        return nextCrown(player);
+        if (!claims.tree(player, column, this)) return leave(player, "tree in use");
+        if (review == null) {
+            // Somebody else may have come, or the worker fell off the paid logs. Whatever is left of them gets cut
+            // from the ground like the rest of the trunk.
+            if (stump != null && (!tree.steps.isEmpty() && !player.blockPosition().equals(stump.above())
+                    || !Protection.permits(player, stump) || claims.inYard(stump) || claims.building(stump)
+                    || !Treetops.Tree.visible(player, stump) || !player.level().getBlockState(stump).is(tree.wood)
+                    || !claims.tree(player, stump, this))) {
+                tree.abandonSteps();
+                stump = null;
+            }
+            tree.lookAgain(player, TimberCut.TREE_LIMIT);
+            tree.seen.keySet().removeIf(pos -> survey.joinery(player, pos));
+            review = new java.util.ArrayDeque<>(tree.cut);
+        }
+        // Logs that were hidden when the last worker left may show from here.
+        for (int i = 0; i < 2 && !review.isEmpty(); i++) tree.opened(player, claims, survey, review.removeFirst());
+        return review.isEmpty() ? nextCrown(player) : Outcome.RUNNING;
+    }
+
+    /** A log that was in the way of something a moment ago may be free now. Ask once after every cut. */
+    private boolean secondLook() {
+        if (reviewed == tree.cut.size() || !skipped.removeAll(tree.seen.keySet())) return false;
+        reviewed = tree.cut.size();
+        attempts = 0;
+        return true;
+    }
+
+    /** A tree this job came back for is out of reach. An order for wood goes on elsewhere. */
+    private Outcome leave(EntityPlayerMPFake player, String cause) {
+        if (returning) return fail(cause);
+        Olympus.LOG.info("event=tree_left agent={} root={} cause={}", player.getScoreboardName(), column.toShortString(), cause);
+        stump = null;
+        return rescan(player);
+    }
+
+    /** Finish a tree somebody left standing close by before starting another one. */
+    private boolean adopt(EntityPlayerMPFake player) {
+        if (targeted || !cut.finishColumn() || adopted >= 2 || outstanding > 0 || stump != null) return false;
+        var found = claims.treetops.adopt(player, claims, this, species,
+                localOrigin == null ? player.blockPosition() : localOrigin, localOrigin == null ? 24 : 16);
+        if (found == null) return false;
+        adopted++;
+        resume(found);
+        returning = false;
+        return true;
     }
 
     private Outcome nextCrown(EntityPlayerMPFake p) {
@@ -322,6 +364,7 @@ final class Gather implements Skill {
                 return Outcome.RUNNING;
             }
             if (stump != null) return descend(p);
+            if (!tree.seen.isEmpty() && secondLook()) return nextCrown(p);
             if (!tree.seen.isEmpty()) {
                 claims.treetops.remember(p, tree);
                 Olympus.LOG.info("event=tree_pending agent={} root={} remaining={} skipped={}",
@@ -381,6 +424,7 @@ final class Gather implements Skill {
     }
 
     private Outcome scan(EntityPlayerMPFake player) {
+        if (stageTicks == 1 && adopt(player)) return Outcome.RUNNING;
         if (ranging && (supply || collected == 0)) {
             if (!survey.covered() && !survey.horizon(player)) return Outcome.RUNNING;
         } else if (!survey.timberSweep(player)) return Outcome.RUNNING;
@@ -1023,8 +1067,10 @@ final class Gather implements Skill {
         borrowed -= repaid;
         collected += recovered - repaid;
         outstanding -= recovered;
-        boolean resume = (supply || ranging || starter) && TimberDrops.room(player, drop) && ++deferrals <= 2
-                && player.onGround() && stump == null;
+        // A lost drop is no reason to leave the rest of the trunk hanging.
+        boolean standing = tree != null && !tree.seen.isEmpty();
+        boolean resume = (supply || ranging || starter || standing) && TimberDrops.room(player, drop)
+                && ++deferrals <= (standing ? 6 : 2) && player.onGround() && stump == null;
         Olympus.LOG.info("event=timber_deferred agent={} reason={} recovered={} missing={} witnessed={} at={} resume={}",
                 player.getGameProfile().name(), message, recovered, outstanding, timber != null,
                 lastBroken.toShortString(), resume);
@@ -1035,8 +1081,7 @@ final class Gather implements Skill {
             if (timber != null) timber.halt(player);
             timber = null;
             outstanding = 0;
-            // A lost drop is no reason to leave the rest of the trunk hanging.
-            if (tree != null && !tree.seen.isEmpty() && !cut.satisfied(collected)) return nextCrown(player);
+            if (standing) return nextCrown(player);
             if (cut.satisfied(collected)) return Outcome.SUCCESS;
             return rescan(player);
         }
@@ -1217,6 +1262,9 @@ final class Gather implements Skill {
         if (stump != null && expected != null) return descend(player);
         if (supply || ranging || claims.aboveStarter(player.blockPosition().below())) scout.reject(target);
         stump = null;
+        // One log out of reach says nothing about the others.
+        if (tree != null && attempts <= 8 && !skipped.containsAll(tree.seen.keySet())) return nextCrown(player);
+        if (tree != null) attempts = 0;
         stop(player);
         if (returning || cut.satisfied(collected)) {
             Olympus.LOG.info("event=timber_remaining agent={} target={} cause={}",
