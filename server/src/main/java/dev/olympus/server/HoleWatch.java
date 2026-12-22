@@ -33,7 +33,10 @@ final class HoleWatch {
         static final int FUTILE = 200;
         /** Pacing up and down in a hollow: ticks of vain walking inside a square this wide. */
         static final int PACING = 300, WIDE = 9;
+        /** Walks refused inside such a square, how far apart they count, and over how long. A refused walk takes no time. */
+        static final int REFUSALS = 4, APART = 10, BALKED = 200;
         private int minX, maxX, minZ, maxZ, paced;
+        private int refusals, firstRefusal, lastRefusal;
         private boolean roams;
         private final Set<Long> columns = new HashSet<>();
         private int since, wished, lastWish = Integer.MIN_VALUE / 2, failed = Integer.MIN_VALUE / 2, idle, last = Integer.MIN_VALUE / 2;
@@ -45,7 +48,7 @@ final class HoleWatch {
             if (!roams || now - last > 40 || Math.max(maxX, x) - Math.min(minX, x) >= WIDE || Math.max(maxZ, z) - Math.min(minZ, z) >= WIDE) {
                 minX = maxX = x;
                 minZ = maxZ = z;
-                paced = 0;
+                paced = refusals = 0;
                 roams = true;
             }
             minX = Math.min(minX, x);
@@ -74,6 +77,21 @@ final class HoleWatch {
         void settle(int now) {
             reset(now);
             roams = false;
+        }
+
+        /** A walk was given up from here. Several legs of one plan fail at once and count once. */
+        void refused(int now) {
+            if (refusals > 0 && now >= lastRefusal && now - lastRefusal < APART) return;
+            if (refusals++ == 0) firstRefusal = now;
+            lastRefusal = now;
+        }
+
+        /** A walk got there: it is no bad place to start from. */
+        void arrived() { refusals = 0; }
+
+        /** The job is busy trying again and again, with a pause each time, and none of its walks gets away from here. */
+        boolean balked(int now) {
+            return refusals >= REFUSALS && lastRefusal - firstRefusal >= BALKED && now - lastRefusal <= FAILED;
         }
 
         boolean pacing(int now) { return paced >= PACING && now - lastWish <= RECENT; }
@@ -137,6 +155,15 @@ final class HoleWatch {
         body.goal = goal;
         body.goalTick = now;
         body.stay.wish(now);
+    }
+
+    /** How a walk that led away from here ended. */
+    static void walked(EntityPlayerMPFake p, Vec3 goal, boolean arrived, int ticks) {
+        var body = BODIES.get(p.getUUID());
+        if (body == null) return;
+        if (arrived) {
+            if (ticks > 20) body.stay.arrived();
+        } else if (goal.subtract(p.position()).horizontalDistanceSqr() >= 4) body.stay.refused(now(p));
     }
 
     /**
@@ -243,7 +270,8 @@ final class HoleWatch {
         }
         boolean idle = !busy && body.stay.restless(now);
         boolean pacing = body.stay.pacing(now);
-        if (!body.urgent && !idle && !pacing && !body.stay.vain(now)) return Turn.NONE;
+        boolean balked = body.stay.balked(now);
+        if (!body.urgent && !idle && !pacing && !balked && !body.stay.vain(now)) return Turn.NONE;
         if (idle && now < body.content && body.content - now < 10_000 && now - body.goalTick > Stay.FAILED) return Turn.NONE;
         // The job climbs out by itself.
         if (now >= body.leaves && now - body.leaves <= 5) return Turn.NONE;
@@ -251,17 +279,17 @@ final class HoleWatch {
         boolean urgent = body.urgent;
         body.urgent = false;
         if (!urgent && Math.floorMod(p.getId() + now, 5) != 0) return Turn.NONE;
-        int room = pacing ? HOLLOW : HolePlan.ROOM;
+        int room = pacing || balked ? HOLLOW : HolePlan.ROOM;
         var pocket = HoleExit.look(p, room);
         // The job may be about something in this very hole.
         boolean errand = now - body.goalTick <= Stay.FAILED && body.goal != null;
         boolean here = errand && !urgent && busy && near(pocket, body.goal);
         // With nothing to do and something out of view, look around first.
-        boolean vain = errand && (pacing || body.stay.futile(now));
+        boolean vain = errand && (pacing || balked || body.stay.futile(now));
         // A way on that is out of view counts, unless a good while of walking about in here has not found it.
-        boolean hole = pacing ? !pocket.room() : pocket.hole();
+        boolean hole = pacing || balked ? !pocket.room() : pocket.hole();
         boolean free = !hole && vain, crown = !here && vain && !pocket.room() && TreeDescent.stranded(p);
-        if (!crown && (!free && !hole || here || !free && perch(p, pocket) || idle && pocket.doubt() && body.stay.length(now) < 2 * Stay.IDLE)) {
+        if (!crown && (!free && !hole || here || (!free || balked) && perch(p, pocket) || idle && pocket.doubt() && body.stay.length(now) < 2 * Stay.IDLE)) {
             body.quiet = now + 20;
             return Turn.NONE;
         }

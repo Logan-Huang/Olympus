@@ -262,4 +262,32 @@ class HolePlanTest {
         stay.job(false);
         assertTrue(stay.restless(330));
     }
+
+    @Test void walksRefusedAgainAndAgainFromTheSamePlaceCount() {
+        var stay = new HoleWatch.Stay();
+        int now = 0;
+        for (; now <= 240; now++) {
+            stay.feet(now / 50 % 3, 0, now);
+            stay.job(true);
+            if (now % 60 == 0) for (int leg = 0; leg < 5; leg++) stay.refused(now);
+            if (now == 200) assertFalse(stay.balked(now), "four of them, not long enough");
+        }
+        assertFalse(stay.vain(240), "none of them took any time");
+        assertTrue(stay.balked(240));
+        assertFalse(stay.balked(400), "long over");
+        stay.arrived();
+        assertFalse(stay.balked(240), "the next one got there");
+        for (int t = 500; t < 800; t++) {
+            stay.feet(t / 20, 0, t);
+            if (t % 60 == 0) stay.refused(t);
+        }
+        assertFalse(stay.balked(799), "on its way");
+        // The ten that fail in half a second are one plan.
+        stay = new HoleWatch.Stay();
+        for (int t = 0; t < 10; t++) {
+            stay.feet(0, 0, t);
+            stay.refused(t);
+        }
+        assertFalse(stay.balked(10));
+    }
 }

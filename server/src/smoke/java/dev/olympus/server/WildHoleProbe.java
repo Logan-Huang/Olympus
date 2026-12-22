@@ -81,7 +81,7 @@ public final class WildHoleProbe {
             for (var alias : NAMES.subList(1, CREW)) command.accept("spawn " + alias);
             for (var text : PLACES.split(";")) if (!text.isBlank()) {
                 int[] at = Arrays.stream(text.split(",")).mapToInt(s -> Integer.parseInt(s.trim())).toArray();
-                named.add(new Place(new BlockPos(at[0], at[1], at[2]), "named"));
+                named.add(new Place(hollow(level, new BlockPos(at[0], at[1], at[2])), "named"));
             }
             return false;
         }
@@ -118,6 +118,27 @@ public final class WildHoleProbe {
         results.addAll(runs);
         runs = List.of();
         return false;
+    }
+
+    /**
+     * Some were dug by whoever was stuck there and are solid rock in a fresh world. Then the nearest hollow counts, or, with
+     * none near by, the nearest floor.
+     */
+    private static BlockPos hollow(ServerLevel level, BlockPos asked) {
+        level.getChunk(asked);
+        if (PatchWatch.stands(level, asked)) return asked;
+        BlockPos floor = null, best = null;
+        for (var near : BlockPos.withinManhattan(asked, 10)) {
+            if (!PatchWatch.stands(level, near) || !level.getFluidState(near).isEmpty()) continue;
+            if (floor == null) floor = near.immutable();
+            if (PatchWatch.reach(level, near, SMALL) < SMALL && !brink(level, near)) {
+                best = near.immutable();
+                break;
+            }
+        }
+        var chosen = best != null ? best : floor != null ? floor : asked;
+        LoggerFactory.getLogger("olympus-test").info("WILD_MOVED asked={} to={} hollow={}", asked.toShortString(), chosen.toShortString(), best != null);
+        return chosen;
     }
 
     /** Evenly over everything found. */
