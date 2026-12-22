@@ -94,7 +94,10 @@ final class PocketWatch {
         else if (body.still > PATCH) body.patch++;
         if (body.trap != null) body.trap.ticks++;
         if ((tick + who.hashCode()) % EVERY != 0 || !p.onGround() && !p.isInWater()) return;
-        var room = flood(world::getBlockState, feet);
+        // Somebody who leans over a hole stands on its rim, not at its bottom.
+        var rim = p.getOnPos().above();
+        boolean leaning = p.onGround() && Double.isNaN(stand(world::getBlockState, feet)) && !Double.isNaN(stand(world::getBlockState, rim));
+        var room = flood(world::getBlockState, leaning ? rim : feet);
         if (room.perch()) body.perch += EVERY;
         if (!room.pit()) {
             if (body.trap != null && ++body.free >= 2) {

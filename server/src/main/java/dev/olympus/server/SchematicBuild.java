@@ -99,6 +99,10 @@ final class SchematicBuild extends ConstructionJob {
     private final ArrayDeque<BlockPos> fills = new ArrayDeque<>();
     private final Set<BlockPos> footing = new HashSet<>();
     private static final int FILL_TRIES = 4;
+    /** Footing on top of the walls round a shaft, and no more than that. */
+    private static final int RIM = 12;
+    /** Blocks of soil brought to the foundation in one trip. */
+    private static final int SOIL = 8;
     private final Map<BlockPos, Integer> fillTries = new HashMap<>();
     private final Set<BlockPos> claimedFix = new HashSet<>();
     /** The rest of the steps up to a door that the crew could not get to. */
@@ -832,9 +836,10 @@ final class SchematicBuild extends ConstructionJob {
         }
         var held = SchematicSupply.held(p);
         // One worker can fetch a footing while others build on sound ground.
-        // Never cap an open hole or ask a second worker to fetch the same dirt.
-        if (!fills.isEmpty() && (held.containsKey("dirt") || members.stream().noneMatch(m -> m != worker
-                && (m.job != null && m.job.kind() == Kind.FILL || !m.ended && !m.stuck() && m.body != null && holds(m.body, "dirt"))))) {
+        // Never cap an open hole or ask a second worker to fetch the same dirt. A long foundation keeps more hands busy.
+        if (!fills.isEmpty() && (held.containsKey("dirt") || members.stream().filter(m -> m != worker
+                && (m.job != null && m.job.kind() == Kind.FILL || !m.ended && !m.stuck() && m.body != null && holds(m.body, "dirt")))
+                .count() <= fills.size() / SOIL)) {
             var nearest = fills.stream().filter(pos -> !claimedFix.contains(pos) && !footing.contains(pos.below())
                     && !worker.avoids(pos, now))
                     .min(Comparator.comparingDouble(pos -> pos.distSqr(here))).orElse(null);
@@ -1427,7 +1432,8 @@ final class SchematicBuild extends ConstructionJob {
         private final Map<BlockPos, Integer> avoid = new HashMap<>();
         /** The hole this worker is in and has not got out of yet. */
         private SitePocket.Room trapped;
-        private Skill climb, judged;
+        private HoleExit climb;
+        private Skill judged;
         private int climbFailures, retryClimb, partWay;
         /** A block that waits until this worker has stepped out, and how long it waits. */
         private BlockPos wayOut;
@@ -1561,7 +1567,8 @@ final class SchematicBuild extends ConstructionJob {
             var cell = entry.remove();
             var held = SchematicSupply.held(p);
             String material = scaffoldFor(p, held, 1);
-            if (material == null && pits.confined(p, level.getServer().getTickCount())) {
+            int now = level.getServer().getTickCount();
+            if (material == null && (pits.confined(p, now) || shunned.getOrDefault("dirt", 0) > now)) {
                 // Shut in, and no earth in here. A board does, too. It goes back into the pack at the end.
                 material = held.keySet().stream().filter(id -> id.endsWith("_planks"))
                         .max(Comparator.comparingInt(id -> held.get(id) - remaining.getOrDefault(id, 0))).orElse(null);
@@ -1841,7 +1848,9 @@ final class SchematicBuild extends ConstructionJob {
                         && p.onGround() && cut.position().getY() <= p.getBlockY() - 2
                         && scaffold.contains(cut.position()) && unbuilt(cut.position()) && sight.known(cut.position())
                         && level.getBlockState(cut.position()).isAir();
-                var outcome = cleared ? Outcome.SUCCESS : child.tick(p);
+                boolean over = child == climb && overWalls(p);
+                if (over) child.stop(p);
+                var outcome = cleared || over ? Outcome.SUCCESS : child.tick(p);
                 if (outcome == Outcome.RUNNING) return outcome;
                 var step = child;
                 child = null;
@@ -2063,6 +2072,16 @@ final class SchematicBuild extends ConstructionJob {
                     .room(SitePocket.ROOM);
         }
 
+        /** On its own column level with the top of walls that fall away on the far side. The climb would go on up in search
+         * of lower ground. The crew knows this ground, and its own drop starts from the wall. */
+        private boolean overWalls(EntityPlayerMPFake p) {
+            var here = p.blockPosition();
+            if (!p.onGround() || climb.start() == null || here.getY() <= climb.start().getY() || !climb.start().atY(here.getY()).equals(here)
+                    || !scaffold.contains(here.below())) return false;
+            var room = pits.room(p, level.getServer().getTickCount(), false);
+            return room.open() && room.cells().size() <= RIM;
+        }
+
         /** Others get this worker's work. It tries again soon, and keeps to what it can reach from where it is. */
         private void climbFailed(int now) {
             climbFailures++;
@@ -2081,6 +2100,11 @@ final class SchematicBuild extends ConstructionJob {
                     climbFailed(now);
                     Olympus.LOG.info("event=schematic_pocket_failed agent={} at={} failures={} detail=\"{}\"", agent.alias(),
                             p.blockPosition().toShortString(), climbFailures, step.detail());
+                    // A whole room with a ditch before the door. A step or two lets everybody out.
+                    if (job != null && trapped != null && trapped.cells().size() > RIM) {
+                        retrySteps = 0;
+                        if (steps(p)) return Outcome.RUNNING;
+                    }
                     drop();
                 } else {
                     Olympus.LOG.info("event=schematic_pocket_left agent={} at={}", agent.alias(), p.blockPosition().toShortString());
@@ -2257,7 +2281,7 @@ final class SchematicBuild extends ConstructionJob {
                 }
             }
             if (outcome == Outcome.FAILED) {
-                if (heading != null) unreachable.put(heading, level.getServer().getTickCount() + (changed ? 20 : 1200));
+                if (heading != null) unreachable.put(heading, level.getServer().getTickCount() + (changed ? 20 : frontier >= n ? 200 : 1200));
                 walkFailures++;
                 if (walkFailures % 25 == 1)
                     Olympus.LOG.info("event=schematic_step_failed agent={} from={} to={} job={} detail=\"{}\" failures={}", agent.alias(),
@@ -2397,11 +2421,16 @@ final class SchematicBuild extends ConstructionJob {
                 var path = route(p, feet, ROUTE_EXPANSIONS);
                 // On top of a wall with a shaft behind it, the last-resort drop on the open side is better than the shaft.
                 if (path.size() > 1 && (feet.getY() > p.getY() || SchematicRoute.safeDescent(path)
-                        || p.getHealth() >= 12 && shaftBeside(p)))
+                        || p.getHealth() >= 12 && shaftBeside(p) && !pitted(path)))
                     return new Follow(path);
             }
             if (feet.distSqr(p.blockPosition()) > 16 * 16) return new Walk(feet, 0.22).surfaceTrip(p.blockPosition());
             return new Hop(feet);
+        }
+
+        private boolean pitted(List<SchematicRoute.Step> path) {
+            int now = level.getServer().getTickCount();
+            return path.stream().anyMatch(at -> pits.pit(new BlockPos(at.feet().x(), at.feet().y(), at.feet().z()), now));
         }
 
         private boolean shaftBeside(EntityPlayerMPFake p) {
@@ -2612,6 +2641,17 @@ final class SchematicBuild extends ConstructionJob {
                 }
                 return fetch(p, item);
             }
+            // While the worker stands where soil may be dug, it takes enough for the next holes too.
+            if (job.kind() == Kind.FILL && "dirt".equals(sourcing) && supplies < SOIL && pillarTop == null && p.onGround()
+                    && SchematicSupply.held(p).getOrDefault("dirt", 0) <= Math.min(SOIL - 1, fills.size())
+                    && SchematicSupply.next(tasks, agent, p, item, 1, supplies, recipes, origin, upper()) instanceof CaveLid more) {
+                reason = "digging soil for the foundation";
+                supplies++;
+                child = more;
+                fetching = true;
+                return Outcome.RUNNING;
+            }
+            sourcing = job.kind() == Kind.FILL ? null : sourcing;
             // Movement or a new support may have opened a click.
             if (p.onGround() && !p.blockPosition().equals(missedFrom)
                     && (pending != null || aim != null && !p.blockPosition().equals(aim.stance()))
@@ -2674,7 +2714,7 @@ final class SchematicBuild extends ConstructionJob {
                 release(job);
                 parkItem(item, 1200);
                 job = null;
-            } else defer(p, 1200, "waiting to retry sourcing " + item);
+            } else defer(p, job.kind() == Kind.FILL ? 400 : 1200, "waiting to retry sourcing " + item);
             return Outcome.RUNNING;
         }
 
@@ -2892,6 +2932,12 @@ final class SchematicBuild extends ConstructionJob {
             }
             if (++attempts > 12) {
                 if (!steps(p)) defer(p, 400, "cannot reach a stance for " + job.pos().toShortString());
+                return Outcome.RUNNING;
+            }
+            // Nobody jumps into a hole to work from its bottom. It is known as one from now on, and another footing is next.
+            if (stance.getY() < p.getBlockY() - 1 && pits.pit(stance, level.getServer().getTickCount())) {
+                aim = null;
+                pending = null;
                 return Outcome.RUNNING;
             }
             heading = stance;
@@ -3177,7 +3223,8 @@ final class SchematicBuild extends ConstructionJob {
                 job = null;
                 return Outcome.RUNNING;
             }
-            defer(p, 600, "cannot reach " + pos.toShortString());
+            // With the house done there is nothing else to do meanwhile, and the others move about.
+            defer(p, frontier >= n ? 160 : 600, "cannot reach " + pos.toShortString());
             return Outcome.RUNNING;
         }
 

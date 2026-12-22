@@ -60,7 +60,7 @@ public final class SiteHoleProbe {
         final Map<Agent, Integer> hurt = new HashMap<>(), used = new HashMap<>(), again = new HashMap<>(), outAt = new HashMap<>(),
                 since = new HashMap<>(), longest = new HashMap<>();
         SchematicBuild build;
-        int age = -60, failures;
+        int age = -60, builtAt = -1, failures;
         Run(Case work, BlockPos origin, List<Agent> crew) { this.work = work; this.origin = origin; this.crew = crew; }
         String key(Agent a) { return work.name + "/" + a.alias(); }
     }
@@ -279,7 +279,10 @@ public final class SiteHoleProbe {
         if (run.age % 200 == 0) LOG.info("SITE_HOLES progress case={} age={} status=\"{}\" crew={}", run.work.name, run.age,
                 run.build.status(), run.crew.stream().map(a -> a.alias() + " " + offset(run, player(server, a)) + " "
                         + tasks.state(a)).toList());
-        boolean over = run.build.built() || run.age >= run.work.budget;
+        // Whoever is in a hole when the house is done has the usual time to get out.
+        if (run.build.built() && run.builtAt < 0) run.builtAt = run.age;
+        boolean over = run.builtAt >= 0 && (run.crew.stream().allMatch(run.outAt::containsKey) || run.age - run.builtAt > LIMIT)
+                || run.age >= run.work.budget;
         // Nothing to build with: the case ends some time after the last body is out.
         boolean broke = run.work.hands.stream().allMatch(h -> !h.pack.containsKey("oak_planks"));
         if (broke && run.crew.stream().allMatch(a -> run.outAt.containsKey(a) && run.age - run.outAt.get(a) > 200)) over = true;
@@ -323,7 +326,8 @@ public final class SiteHoleProbe {
                         + "placed=%d/%d per1000=%d failures=%d age=%d built=%s", run.work.name, out, String.join("/", times),
                 100 * pit / Math.max(1, run.age * run.crew.size()), patch / run.crew.size(), used,
                 holes.dug(run.build.area().inflate(8)), hurt, run.build.verified(), run.build.total(),
-                1000 * run.build.clicks() / Math.max(1, run.age), run.failures, run.age, run.build.built());
+                1000 * run.build.clicks() / Math.max(1, run.builtAt < 0 ? run.age : run.builtAt), run.failures,
+                run.builtAt < 0 ? run.age : run.builtAt, run.build.built());
         LOG.info(line);
         lines.put(run.work.name, line);
         if (worst > limit(run.work.name) || !out) trapped.add(run.work.name);
