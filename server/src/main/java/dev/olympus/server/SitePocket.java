@@ -96,16 +96,14 @@ final class SitePocket {
     }
 
     /**
-     * Whether a full block in this cell takes the last way out from a body, or narrows or caps a pocket it is already in.
-     * Raising the floor beside somebody in a hole is help, not harm.
+     * Whether a full block in this cell takes the last way out from a body, or caps the shaft it already stands in.
+     * Anything else beside somebody in a hole makes the hole smaller, and the climb no harder.
      */
     static boolean closes(Ground ground, Room before, Cell feet, double standing, Cell block) {
         if (!before.touches(block)) return false;
         var after = room(with(ground, block), feet, standing);
         if (after.open()) return false;
-        if (before.open()) return true;
-        for (var at : before.cells()) if (at.x() == block.x() && at.z() == block.z() && block.y() > at.y() + 1) return true;
-        return after.cells().size() < before.cells().size();
+        return before.open() || block.x() == feet.x() && block.z() == feet.z() && block.y() > feet.y() + 1;
     }
 
     /** The nearest place that stays open once this block is in, or null. For a body that has to step out first. */
