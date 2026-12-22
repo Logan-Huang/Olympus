@@ -130,6 +130,22 @@ final class CombatPlan {
         return oreCuts >= MiningReserve.ORE_RESERVE && stoneCuts - Math.max(1, wear) >= 64;
     }
 
+    /** A mob's blow on easy, normal or hard, as vanilla scales it. */
+    static double onDifficulty(double blow, int difficulty) {
+        return switch (difficulty) {
+            case 0 -> 0;
+            case 1 -> Math.min(blow / 2 + 1, blow);
+            case 3 -> blow * 1.5;
+            default -> blow;
+        };
+    }
+
+    /** What is left of a blow after armor points and toughness. */
+    static double blow(double raw, double armor, double toughness) {
+        double held = Math.clamp(armor - raw / (2 + toughness / 4), armor * 0.2, 20);
+        return raw * (1 - held / 25);
+    }
+
     /** Health below which a worker stops trading blows and retreats. A crowd raises the floor. */
     static double retreatHealth(int hostiles) {
         return hostiles > 1 ? 10 : 8;

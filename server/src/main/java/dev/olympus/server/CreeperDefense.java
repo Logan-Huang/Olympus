@@ -1,19 +1,23 @@
 package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
-import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 
-/** Never close the distance to a creeper. Meet an approaching one at maximum
- * reach, then break contact until its visible swelling has subsided. A worker
- * too hurt, hungry or unarmed to meet it breaks contact for good: beyond the
- * 16 blocks at which a vanilla creeper keeps following its target, curving
- * toward an armed teammate, or back toward where the escape began once it is
- * far from there, so a follower is never led across the map. */
+/** Never run up to a creeper. Meet an approaching one at maximum reach with a
+ * charged blow, which throws it back out of its fuse radius, and give ground
+ * while the weapon recharges so it is never within three blocks in between.
+ * If it does light, break contact until the visible swelling has subsided.
+ * Health is no reason to run: the blast kills a healthy worker just as well,
+ * and only the blows keep it away. An unarmed worker breaks contact for good:
+ * beyond the 16 blocks at which a vanilla creeper keeps following its target,
+ * curving toward an armed teammate, or back toward where the escape began once
+ * it is far from there, so a follower is never led across the map. With the
+ * way out blocked it is punched back, shut out with a block or two, or met
+ * behind a shield. */
 final class CreeperDefense {
     private static final int LIMIT = 6;
     /** A creeper follows its target to 16 blocks. Past this the chase is over. */
@@ -35,6 +39,8 @@ final class CreeperDefense {
     private final ArrayList<Vec3> nearby = new ArrayList<>(LIMIT);
     private Vec3 escape;
     private Vec3 origin;
+    private final FightGround ground = new FightGround();
+    private final Barricade barricade = new Barricade();
     private int lastSeen;
     private String detail = "watching a creeper";
 
@@ -113,7 +119,8 @@ final class CreeperDefense {
             }
             return null;
         }
-        if (separating && !unsafe && seen.getSwelling(1) <= 0 && distance >= (breaking ? BREAK : 7.5)) {
+        // An armed worker turns to meet it again as soon as the fuse is out and there is room to do so.
+        if (separating && !unsafe && seen.getSwelling(1) <= 0 && distance >= (breaking ? BREAK : 4.5)) {
             if (breaking) clear(p, "outran");
             separating = false;
             breaking = false;
@@ -146,48 +153,35 @@ final class CreeperDefense {
      */
     boolean respond(EntityPlayerMPFake p, Creeper c, Claims claims, Navigator navigator, Vec3 rally) {
         double distance = p.distanceTo(c);
-        boolean ready = !crowded && !c.isPowered() && !c.isIgnited() && !c.hasCustomName()
-                && !c.isPassenger() && !c.isVehicle() && !c.isLeashed() && !c.isPersistenceRequired()
-                && p.canAttack(c) && c.isPickable() && !p.isMobilityRestricted()
-                && p.getHealth() > 8 && p.getFoodData().getFoodLevel() >= 8
-                && p.containerMenu == p.inventoryMenu && !p.isUsingItem()
-                && EntityReach.permitted(p, c)
-                && p.level().getWorldBorder().isWithinBounds(c.getBoundingBox());
-        int slot = ready ? MeleeDefense.defenseWeapon(p, c) : -1;
+        // Someone's named or kept creeper is only ever avoided.
+        boolean fair = !c.hasCustomName() && !c.isPassenger() && !c.isVehicle() && !c.isLeashed() && !c.isPersistenceRequired()
+                && p.canAttack(c) && c.isPickable() && EntityReach.permitted(p, c)
+                && p.level().getWorldBorder().isWithinBounds(c.getBoundingBox())
+                && p.containerMenu == p.inventoryMenu && !p.isUsingItem();
+        int slot = fair ? MeleeDefense.defenseWeapon(p, c) : -1;
         boolean armed = slot >= 0 && !p.getInventory().getItem(slot).isEmpty();
-        // A stationary mob across a fence must not freeze an armed worker indefinitely.
-        boolean retreat = separating || !armed || c.getSwelling(1) > .12f || braced >= 18
-                || Math.abs(p.getY() - c.getY()) > 1.1;
-        if (!retreat) {
-            if (slot != p.getInventory().getSelectedSlot() && !Craft.select(p, slot)) retreat = true;
-            // Give the weapon time to charge outside the fuse radius. No jump, chase or
-            // running attack that could carry the player into the next blast.
-            if (!retreat) {
+        boolean cornered = blockedSince >= 0;
+        // A fist keeps a creeper off a worker with nowhere to go. It is no reason to stay otherwise.
+        if (slot >= 0 && (armed || cornered || distance < 3.6)) {
+            if (slot != p.getInventory().getSelectedSlot()) Craft.select(p, slot);
+            if (slot == p.getInventory().getSelectedSlot() && hit(p, c, distance, armed || cornered)) {
                 navigator.stop(p);
-                detail = "bracing for a creeper";
-                braced++;
-                boolean facing = Navigator.face(p, c.getBoundingBox().getCenter(), 55);
-                if (distance > 3.25 && !primed(c)) return false;
-                var held = p.getMainHandItem();
-                if (facing && p.onGround() && p.getAttackStrengthScale(0) >= 1 && !held.isEmpty()
-                        && !p.cannotAttackWithItem(held, 0) && c.hurtTime == 0
-                        && p.isWithinAttackRange(held, c.getBoundingBox(), 0)
-                        && EntityReach.aim(p, c) != null && MeleeDefense.strike(p, c)) {
-                    Olympus.LOG.info("event=creeper_hit player={} distance={} alive={}",
-                            p.getScoreboardName(), distance, c.isAlive());
-                    if (!c.isAlive()) return false;
-                } else if (distance > 3.03 && !primed(c)) return false;
+                braced = 0;
+                // The blow itself opened the gap. Unlit, it is met again as soon as the weapon is ready.
+                if (primed(c)) part(p);
+                return false;
             }
         }
-
-        if (!separating) {
-            braced = 0;
-            escape = null;
-            separating = true;
-            if (origin == null) origin = p.position();
+        boolean exchange = armed && !separating && !crowded && !c.isPowered() && !c.isIgnited() && !p.isMobilityRestricted()
+                && c.getSwelling(1) <= .12f && braced < BRACE && Math.abs(p.getY() - c.getY()) <= 1.1;
+        if (exchange) {
+            brace(p, c, navigator);
+            return false;
         }
-        if (!armed && !breaking) {
-            // Too weak to meet it: outrun its interest instead of stopping at the fuse margin.
+
+        part(p);
+        if (!armed && !breaking && !p.isUsingItem()) {
+            // Nothing to meet it with: outrun its interest instead of stopping at the fuse margin.
             breaking = true;
             Olympus.LOG.info("event=creeper_break player={} distance={} health={} rally={}", p.getScoreboardName(),
                     Math.round(distance * 10) / 10.0, p.getHealth(), rally != null);
@@ -201,8 +195,8 @@ final class CreeperDefense {
         var away = p.position().subtract(c.position()).horizontal().normalize();
         if (away.lengthSqr() < .5) away = new Vec3(1, 0, 0);
         if (escape == null || escape.subtract(p.position()).horizontalDistance() < 2.85 || p.horizontalCollision
-                || clearance(escape.subtract(p.position()).horizontal().normalize(), away) < (nearby.size() > 1 ? -.05 : 0))
-            escape = lane(p, claims, away, toward);
+                || EscapeLane.clearance(escape.subtract(p.position()).horizontal().normalize(), away, nearby) < (nearby.size() > 1 ? -.05 : 0))
+            escape = EscapeLane.choose(p, claims, away, nearby, toward);
         var result = navigator.flee(p, escape);
         if (result == Navigator.Result.WALKING) return false;
         if (blockedSince < 0) {
@@ -212,48 +206,69 @@ final class CreeperDefense {
         escape = null;
         navigator.stop(p);
         detail = "cornered by a creeper";
+        // Out of its sight the fuse goes out, and what is left of the blast hits the stone.
+        if (!Equipment.guardHand(p) && barricade.tick(p, c.position(), claims, lastSeen, () -> { })) return false;
+        Navigator.face(p, c.getBoundingBox().getCenter(), 60);
+        if (Equipment.guardHand(p)) return true;
+        // Use what room is left. Every block of distance takes several hearts off the blast.
+        give(p, c, 28, 6.5);
+        return false;
+    }
+
+    /** Ticks a worker waits for a creeper that comes no closer, such as one across a fence. */
+    private static final int BRACE = 18;
+
+    /** From now on, distance. */
+    private void part(EntityPlayerMPFake p) {
+        if (separating) return;
+        braced = 0;
+        escape = null;
+        separating = true;
+        if (origin == null) origin = p.position();
+    }
+
+    /** A charged blow at anything in reach, also at a lit creeper: it lands two blocks further off. */
+    private boolean hit(EntityPlayerMPFake p, Creeper c, double distance, boolean turn) {
+        var held = p.getMainHandItem();
+        if (distance > 3.6 || c.hurtTime > 0 || p.getAttackStrengthScale(0) < 1 || p.cannotAttackWithItem(held, 0)
+                || !p.isWithinAttackRange(held, c.getBoundingBox(), 0)) return false;
+        var center = c.getBoundingBox().getCenter();
+        // Turning back costs a runner more than the blow is worth.
+        if (!turn && Math.abs(Heading.difference((float) Math.toDegrees(Math.atan2(p.getX() - c.getX(), c.getZ() - p.getZ())), p.getYRot())) > 60)
+            return false;
+        if (!Navigator.face(p, center, 60) || EntityReach.aim(p, c) == null || !MeleeDefense.strike(p, c)) return false;
+        Olympus.LOG.info("event=creeper_hit player={} distance={} alive={} fuse={} health={}", p.getScoreboardName(), distance,
+                c.isAlive(), Math.round(c.getSwelling(1) * 100) / 100.0, p.getHealth());
         return true;
     }
 
-    /** The closest approach to any visible pursuer matters. Running
-     * straight away from one can run straight into a second. */
-    private double clearance(Vec3 heading, Vec3 away) {
-        double value = heading.dot(away);
-        if (nearby.size() > 1)
-            for (var direction : nearby) value = Math.min(value, heading.dot(direction));
-        return value;
+    /**
+     * Wait for it with the weapon charged. While it recharges, step back so the creeper does not get within its fuse
+     * radius. Without room for that the next blow is still the best way to keep it off, so the worker stays facing it.
+     */
+    private void brace(EntityPlayerMPFake p, Creeper c, Navigator navigator) {
+        navigator.stop(p);
+        detail = "bracing for a creeper";
+        Navigator.face(p, c.getBoundingBox().getCenter(), 55);
+        double cooldown = 20 / Math.max(0.05, p.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_SPEED));
+        int charge = Math.max(c.hurtTime, CombatPlan.ticksToCharge(p.getAttackStrengthScale(0), cooldown));
+        double distance = p.distanceTo(c);
+        if (charge == 0) {
+            braced++;
+            if (distance > 3) {
+                ground.stand(p);
+                return;
+            }
+        }
+        if (distance - Hostiles.pace(c) * charge > 3.3) ground.stand(p);
+        else give(p, c, charge + 2, 3.1);
     }
 
-    /** Prefer a clear outward lane. If a wall or drop is directly behind,
-     * turn along it. Do not lead the mob through a known building or yard.
-     * {@code toward}, when set, curves the lane up to 80 degrees toward a
-     * teammate or home. It never points back at the creeper.
-     * Navigator independently checks the full stopping distance each tick. */
-    private Vec3 lane(EntityPlayerMPFake p, Claims claims, Vec3 away, Vec3 toward) {
-        var terrain = new NavigationTerrain(p);
-        Vec3 best = away;
-        double score = -100;
-        // The pull toward a teammate or home never outweighs a blocked step, a yard or a building.
-        double weight = toward == null ? 1 : 3;
-        for (int degrees : new int[]{0, 45, -45, 80, -80, 90, -90}) {
-            if (Math.abs(degrees) == 90 && nearby.size() < 2) break;
-            var heading = away.yRot((float) Math.toRadians(degrees));
-            double value = clearance(heading, away) + (toward == null ? 0 : 2 * heading.dot(toward));
-            for (double ahead : new double[]{.75, 1.5, 2.4, 3.4}) {
-                var feet = BlockPos.containing(p.position().add(heading.scale(ahead)));
-                var ground = terrain.at(new NavigationRoute.Cell(feet.getX(), feet.getZ()));
-                if (!ground.usable() || Math.abs(ground.y() - p.getY()) > .1 || !Protection.canWalk(p, feet)) {
-                    value -= 3 * weight;
-                    break;
-                }
-                if (claims.inYard(feet) || claims.building(feet)) value -= weight;
-            }
-            if (value > score) {
-                score = value;
-                best = heading;
-            }
-            if (toward == null && value >= .999) break;
-        }
-        return p.position().add(best.scale(8));
+    /** Back away while still facing it, as far as the ground allows. */
+    private void give(EntityPlayerMPFake p, Creeper c, int ticks, double reach) {
+        if (!p.onGround()) return;
+        var foe = new Footwork.Foe(c.getX() - p.getX(), c.getZ() - p.getZ(), reach, Hostiles.pace(c), 12);
+        var step = Footwork.choose(java.util.List.of(foe), ground.room(p, lastSeen), ground.brink(), Math.clamp(ticks, 6, 16), 0, 0, ground.heading(), false);
+        if (step.stand() || !ground.walk(p, step.heading(), false)) ground.stand(p);
     }
 }
