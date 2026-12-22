@@ -1222,6 +1222,9 @@ final class Gather implements Skill {
         }
         if (tunnel.spent()) return false;
         if (stack != null && tunnel.begin(p, stack)) return true;
+        // A drop resting on foliage level with our feet is out of arm's reach too. Let it fall before we climb down.
+        if (stack != null && stack.onGround() && stack.getY() > p.getY()
+                && tunnel.clear(p, BlockPos.containing(stack.getX(), stack.getY() - 0.05, stack.getZ()))) return true;
         // Process a few fall lines per tick. An intervening leaf may hide
         // another one, so check that same line again after a successful cut.
         for (int i = 0; i < 6 && !branchFalls.isEmpty(); i++) {
