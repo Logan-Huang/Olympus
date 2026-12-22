@@ -11,8 +11,8 @@ import net.minecraft.world.level.block.Blocks;
 import java.util.List;
 
 /**
- * An unarmed worker makes a sword from what it carries, with ordinary crafting: planks from logs,
- * sticks, then a stone or wooden sword at a carried or nearby workbench. The portable workbench
+ * An unarmed worker makes a sword or a first axe from what it carries, with ordinary crafting: planks from
+ * logs, sticks, then a stone or wooden blade at a carried or nearby workbench. The portable workbench
  * is placed beside the worker and packed again by the same job. Only plain stacks are used.
  */
 final class Armory extends JobSteps {
@@ -51,6 +51,21 @@ final class Armory extends JobSteps {
                 List.of("Make a sword", "Pack the workbench"), 0, job.name(), ""), job);
     }
 
+    /** An axe from the first few logs: half the time per log and something to meet the night with. */
+    static Armory axe(Tasks tasks, EntityPlayerMPFake p) {
+        if (armed(p) || !p.onGround() || !Farm.ready(p)) return null;
+        var bag = count(p);
+        var order = bag == null ? null : FirstAxe.order(bag.logs(), bag.planks(), bag.sticks(), bag.stone(), bag.tables());
+        return order == null ? null : new Armory(tasks, p.getDirection(), order);
+    }
+
+    static Civilization.Decision firstAxe(EntityPlayerMPFake p, Tasks tasks) {
+        if (tasks.claims().building(p.blockPosition()) || tasks.claims().inYard(p.blockPosition())) return null;
+        var job = axe(tasks, p);
+        return job == null ? null : new Civilization.Decision(new Civilization.Goal("Make a first axe",
+                List.of("Mill a few boards", "Craft an axe", "Pack the workbench"), 0, job.name(), ""), job);
+    }
+
     /** Replace a starter blade only out of surplus. A portable bench, furnace,
      * replacement pick, fuel and two handles still fit the mining budget. */
     static Civilization.Decision upgrade(EntityPlayerMPFake p, Tasks tasks, Direction forward, MineTrail trail) {
@@ -71,7 +86,10 @@ final class Armory extends JobSteps {
                 List.of("Make a stone sword", "Pack the workbench"), 0, "Keep eleven stone in reserve", ""), action);
     }
 
-    private static CombatPlan.Arms arms(EntityPlayerMPFake p, boolean ahead, boolean miner) {
+    private record Bag(int logs, int planks, int sticks, int stone, int tables) {}
+
+    /** Plain materials only. Null without a free slot for the result. */
+    private static Bag count(EntityPlayerMPFake p) {
         var inventory = p.getInventory();
         if (inventory.getFreeSlot() < 0) return null;
         int logs = 0, planks = 0, sticks = 0, stone = 0, tables = 0;
@@ -83,8 +101,14 @@ final class Armory extends JobSteps {
             else if (stack.is(Items.COBBLESTONE) || stack.is(Items.COBBLED_DEEPSLATE)) stone += stack.getCount();
             else if (stack.is(Items.CRAFTING_TABLE)) tables += stack.getCount();
         }
-        return ahead ? CombatPlan.spareArms(logs, planks, sticks, stone, tables, miner)
-                : CombatPlan.arms(logs, planks, sticks, stone, tables);
+        return new Bag(logs, planks, sticks, stone, tables);
+    }
+
+    private static CombatPlan.Arms arms(EntityPlayerMPFake p, boolean ahead, boolean miner) {
+        var bag = count(p);
+        if (bag == null) return null;
+        return ahead ? CombatPlan.spareArms(bag.logs(), bag.planks(), bag.sticks(), bag.stone(), bag.tables(), miner)
+                : CombatPlan.arms(bag.logs(), bag.planks(), bag.sticks(), bag.stone(), bag.tables());
     }
 
     String recipe() { return arms.recipe(); }
@@ -124,7 +148,8 @@ final class Armory extends JobSteps {
                     if (arms.plankBatches() > 0) return new Craft("planks", arms.plankBatches());
                 }
                 case 1 -> {
-                    if (arms.sticks() && p.getInventory().countItem(Items.STICK) == 0) return new Craft("sticks", 1);
+                    if (arms.sticks() && p.getInventory().countItem(Items.STICK) < (arms.recipe().endsWith("_axe") ? 2 : 1))
+                        return new Craft("sticks", 1);
                 }
                 case 2 -> {
                     if (!armed(p)) return Workshop.craft(tasks, p, forward, arms.recipe(), 1);

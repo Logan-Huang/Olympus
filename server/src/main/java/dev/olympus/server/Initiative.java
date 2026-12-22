@@ -644,6 +644,15 @@ final class Initiative implements AutoCloseable {
                 obstacles.remove(agent);
                 return protection.action();
             }
+            // Three seconds a log with bare hands, and nothing to meet the first skeleton with.
+            if (defense && retries == 0 && !trail.active()) {
+                var axe = Armory.firstAxe(player, tasks);
+                if (axe != null) {
+                    goals.put(agent, axe.goal());
+                    obstacles.remove(agent);
+                    return axe.action();
+                }
+            }
             // Only a new autonomous shift can wait for a ration. Keep
             // active return paths, explicit orders and starter work clear.
             if (Civilization.miner(agent) && canShare(agent)) {
