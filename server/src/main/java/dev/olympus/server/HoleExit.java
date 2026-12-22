@@ -41,11 +41,11 @@ final class HoleExit implements Skill {
         default void placed(BlockPos pos) {}
     }
 
-    /** For anybody passing: natural blocks only, and nothing in a building or on the plot of one, except where they build themselves. */
+    /** For anybody passing: natural blocks only, and nothing in a building or in a yard, except where they build themselves. A block under the feet does no harm in the path round a house. */
     static Rules ordinary(Claims claims) {
         return new Rules() {
             @Override public boolean mayCut(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
-                return HoleSight.natural(p, pos, state) && !claims.foreignPlot(pos, p.getUUID()) && !claims.building(pos);
+                return HoleSight.natural(p, pos, state) && !claims.foreignYard(pos, p.getUUID()) && !claims.building(pos);
             }
             @Override public boolean mayPlace(EntityPlayerMPFake p, BlockPos pos) { return !claims.foreignPlot(pos, p.getUUID()) && !claims.building(pos); }
         };

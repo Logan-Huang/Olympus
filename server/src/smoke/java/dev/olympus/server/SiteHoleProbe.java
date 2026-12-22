@@ -197,7 +197,7 @@ public final class SiteHoleProbe {
     private final List<Agent> yardHands = new ArrayList<>();
 
     /** Last of all, ordinary walks out of a hole: in a plot by one who builds there and by a passer-by, who must leave the
-     * ground alone, and beside a plot by another passer-by. */
+     * ground alone, and beside a plot by another passer-by, who has earth to put under the feet. */
     private boolean yards(MinecraftServer server, ServerLevel level) {
         yardAge++;
         for (int i = 0; i < 3; i++) {
@@ -213,6 +213,7 @@ public final class SiteHoleProbe {
             if (yardAge == 40) {
                 dig(level, mouth, 1, 3, 2);
                 p.getInventory().clearContent();
+                if (i == 2) give(p, "dirt", 8);
                 put(p, mouth.below(3));
                 var yard = new YardHole(i == 0 ? agent : null, corner);
                 tasks.claims().reserveYard(yard, yard.area());
@@ -222,7 +223,8 @@ public final class SiteHoleProbe {
         if (yardAge < 460) return false;
         boolean own = player(server, yardHands.get(0)).getBlockY() >= FLOOR, other = player(server, yardHands.get(1)).getBlockY() >= FLOOR,
                 beside = player(server, yardHands.get(2)).getBlockY() >= FLOOR;
-        int cut = holes.dug(new AABB(new BlockPos(200 + 64 * (plots + 1), FLOOR, 0)).inflate(12));
+        int cut = 0;
+        for (int i = 1; i < 3; i++) cut += holes.dug(new AABB(new BlockPos(200 + 64 * (plots + i), FLOOR, 0)).inflate(12));
         LOG.info("SITE_YARD own_out={} beside_out={} other_out={} other_cuts={}", own, beside, other, cut);
         check(own && beside && cut == 0, "Somebody stayed in a hole of their own plot or beside one, or dug in another's");
         return true;
