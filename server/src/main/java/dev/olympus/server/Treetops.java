@@ -76,7 +76,7 @@ final class Treetops {
     }
 
     void remember(EntityPlayerMPFake p, Tree tree) {
-        if (tree == null || tree.cut.isEmpty() || p.level() != p.level().getServer().overworld()
+        if (tree == null || p.level() != p.level().getServer().overworld()
                 || tree.base == null && tree.steps.isEmpty() && tree.seen.isEmpty()) return;
         if (pending.contains(tree)) return;
         working.values().remove(tree);

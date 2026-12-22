@@ -46,7 +46,6 @@ final class TreeBook implements AutoCloseable {
             cells(steps, STEPS);
             single(base);
             single(stance);
-            if (cut.length == 0) throw new IllegalArgumentException("Nobody cut this tree");
         }
 
         private static void single(int[] offset) {

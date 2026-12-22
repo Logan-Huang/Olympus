@@ -66,7 +66,6 @@ class TreeBookTest {
                 good.replace(WORKER.toString(), UUID.randomUUID().toString()),
                 good.replace("minecraft:acacia_log", "minecraft:acacia log"),
                 good.replace("\"cut\":[0,0,0,0,1,0]", "\"cut\":[0,0,0,0,1]"),
-                good.replace("\"cut\":[0,0,0,0,1,0]", "\"cut\":[]"),
                 good.replace("\"seen\":[0,5,0,1,6,-1]", "\"seen\":[0,5,0,900,6,-1]"),
                 good.replace("\"seen\":[0,5,0,1,6,-1]", "\"seen\":null"),
                 good.replace("\"misses\":2", "\"misses\":-2"))) {
