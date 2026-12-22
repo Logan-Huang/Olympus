@@ -160,15 +160,24 @@ final class TreeRest {
             look(p, tree, new ArrayList<>());
             // From down here a beam may show the boards it carries.
             tree.left.keySet().removeIf(log -> survey.joinery(p, log));
-            if (tree.left.isEmpty()) continue;
-            var rest = new Treetops.Tree(tree.foot, tree.wood, null);
-            rest.cut.addAll(tree.cut);
-            rest.seen.putAll(tree.left);
-            rest.stance = tree.stance;
-            claims.treetops.remember(p, rest);
-            Olympus.LOG.info("event=tree_rest agent={} foot={} cut={} left={}", p.getScoreboardName(),
-                    tree.foot.toShortString(), tree.cut.size(), tree.left.size());
+            remember(p, tree, tree.left);
         }
         trees.clear();
+    }
+
+    /** The crew gives this log up for now. Whoever tried last comes back for it once the yard is free. */
+    void leave(EntityPlayerMPFake p, BlockPos log) {
+        for (var tree : trees) if (tree.left.get(log) instanceof BlockState state) remember(p, tree, Map.of(log, state));
+    }
+
+    private void remember(EntityPlayerMPFake p, Tree tree, Map<BlockPos, BlockState> logs) {
+        if (logs.isEmpty()) return;
+        var rest = new Treetops.Tree(tree.foot, tree.wood, null);
+        rest.cut.addAll(tree.cut);
+        rest.seen.putAll(logs);
+        rest.stance = tree.stance;
+        claims.treetops.remember(p, rest);
+        Olympus.LOG.info("event=tree_rest agent={} foot={} cut={} left={}", p.getScoreboardName(),
+                tree.foot.toShortString(), tree.cut.size(), logs.size());
     }
 }

@@ -100,9 +100,9 @@ final class SchematicBuild extends ConstructionJob {
     private final Set<BlockPos> claimedFix = new HashSet<>();
     /** Logs of the trees on the site. Their wood goes first and the leaves wither after it. */
     private final Set<BlockPos> timber = new HashSet<>();
-    /** Limbs of those trees outside the plan, which nothing would clear otherwise, with the failed tries at each. */
+    /** Limbs of those trees outside the plan, which nothing would clear otherwise, and until when the crew tries. */
     private final Map<BlockPos, Integer> limbs = new HashMap<>();
-    private static final int LIMB_TRIES = 8;
+    private static final int LIMB_TIME = 6000;
     /** Columns of the crew's own logs, climbed to reach a crown and taken down again. */
     private final Set<BlockPos> timberSteps = new HashSet<>();
     private TreeRest trees;
@@ -538,7 +538,7 @@ final class SchematicBuild extends ConstructionJob {
         for (var log : trees.cut(p, cut.position(), cut.broken())) {
             sight.learn(log);
             if (scaffold.contains(log) || outstanding.contains(log) || claimedFix.contains(log) || !timber.add(log)) continue;
-            if (!area().contains(Vec3.atCenterOf(log))) limbs.put(log, 0);
+            if (!area().contains(Vec3.atCenterOf(log))) limbs.put(log, level.getServer().getTickCount() + LIMB_TIME);
             obstructions.add(log);
         }
     }
@@ -2013,8 +2013,10 @@ final class SchematicBuild extends ConstructionJob {
                 else if (members.size() > 1 || TreeRest.grown(level.getBlockState(job.pos()))) avoid.put(job.pos(), level.getServer().getTickCount() + 1200);
                 if (job.kind() == Kind.CLEAR) {
                     // One limb nobody can get at must not keep the crew. It is not in the way of the plan.
-                    if (limbs.computeIfPresent(job.pos(), (pos, tries) -> tries + 1) instanceof Integer tries && tries >= LIMB_TRIES) {
+                    if (limbs.getOrDefault(job.pos(), Integer.MAX_VALUE) <= level.getServer().getTickCount()) {
+                        limbs.remove(job.pos());
                         timber.remove(job.pos());
+                        trees.leave(p, job.pos());
                         Olympus.LOG.info("event=schematic_limb_left at={} reason=\"{}\"", job.pos().toShortString(), why);
                     } else obstructions.addLast(job.pos());
                 }
