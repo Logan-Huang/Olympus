@@ -302,6 +302,13 @@ final class Tasks {
         return job == null ? null : job.skill();
     }
 
+    /** Busy with one tree, from the walk to its trunk until its last drop. Between two trees they can be called away. */
+    boolean felling(Agent agent) {
+        var job = jobs.get(agent);
+        return job != null && (job.skill() instanceof Gather gather ? !gather.canReceiveWood()
+                : job.skill() instanceof JobSteps steps && steps.felling());
+    }
+
     String skill(Agent agent) {
         var job = jobs.get(agent);
         return job == null ? "idle" : job.skill().skillName();

@@ -154,6 +154,8 @@ final class AgentManager {
                 .findFirst().orElse(available.getFirst())), center);
     }
 
+    private static final int TREE_TIME = 900;
+
     private void maintainConstruction() {
         int now = server.getTickCount();
         if (now % 20 != 0) return;
@@ -167,7 +169,9 @@ final class AgentManager {
             for (var next : rankedBuilders(center == null ? BlockPos.ZERO : center)) {
                 if (projectMember(next) || !b.accepts(prior, next) || !b.approaches.ready(next, now)
                         || !reflexes.state(next).isEmpty() || conversations.pending(next) || initiative.onExpedition(next)
-                        || !free(next) && !routine.onShift(next)) continue;
+                        || !free(next) && !routine.onShift(next)
+                        // Someone halfway through a tree finishes it first. The site can wait that long, not longer.
+                        || now < b.vacancies.get(prior) + TREE_TIME && tasks.felling(next)) continue;
                 var p = online(next);
                 // A long surface walk cannot begin in a shaft. Let the miner finish escaping first.
                 if (p.level() != server.overworld() || p.getHealth() <= 6 || p.getFoodData().getFoodLevel() < 5
@@ -1892,7 +1896,7 @@ final class AgentManager {
             }
             ranked.add(agent);
         }
-        ranked.sort(java.util.Comparator.comparingInt((Agent a) -> tasks.busy(a) ? 1 : 0)
+        ranked.sort(java.util.Comparator.comparingInt((Agent a) -> tasks.felling(a) ? 2 : tasks.busy(a) ? 1 : 0)
                 .thenComparingDouble(a -> online(a).blockPosition().distSqr(center)));
         var crew = java.util.List.copyOf(ranked.subList(0, Math.min(max, ranked.size())));
         if (supplyShift && crew.size() < max) return java.util.List.of();
