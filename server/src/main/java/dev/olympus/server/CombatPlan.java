@@ -98,9 +98,9 @@ final class CombatPlan {
         return danger > capacity * 1.4 ? Stance.CALL : Stance.FIGHT;
     }
 
-    /** A worker without a weapon still takes on one weak mob, never a crowd, and only while healthy and fed. */
+    /** A worker without a weapon still takes on up to three weak mobs, with a hit in hand for each of them, while fed. */
     static boolean bareHanded(boolean weak, int crowd, double health, int food, boolean provoked) {
-        return weak && crowd <= 1 && food > 6 && health >= (provoked ? 10 : 14);
+        return weak && crowd <= 3 && food > 6 && health >= 5 + crowd;
     }
 
     /** What an unarmed worker can make at once. Stone beats wood. A table costs four planks if none is carried. */
@@ -155,6 +155,22 @@ final class CombatPlan {
     static boolean healthyEnough(double health, int hostiles, boolean engaged, boolean provoked) {
         double floor = retreatHealth(hostiles);
         if (!engaged && !provoked) floor = Math.max(floor, 12);
+        return health > floor;
+    }
+
+    /**
+     * The same floor where nobody shoots. A worker that keeps its distance between blows is rarely hit, and turning
+     * away from a mob that is already on it costs more than finishing it. So it leaves when the next hit through its
+     * armor could be the last. Never above six, or eight in a crowd: a mob that kills in one hit is not outrun either.
+     */
+    static double retreatHealth(int hostiles, double blow) {
+        return hostiles > 1 ? Math.clamp(1.5 * blow, 3, 8) : Math.clamp(1.1 * blow, 2.5, 6);
+    }
+
+    /** A fresh fight there needs room for one more hit than continuing one. */
+    static boolean healthyEnough(double health, int hostiles, boolean engaged, boolean provoked, double blow) {
+        double floor = retreatHealth(hostiles, blow);
+        if (!engaged && !provoked) floor = Math.max(floor, Math.clamp((hostiles > 1 ? 2 : 1.5) * blow + 0.5, 4, 9));
         return health > floor;
     }
 
@@ -379,11 +395,13 @@ final class CombatPlan {
     }
 
     /**
-     * Should this worker take a mob that others also see? {@code engaged} armed teammates already
-     * fight it and {@code better} free teammates are better placed.
+     * Should this worker take a mob that others also see? {@code engaged} armed and {@code bare} unarmed teammates
+     * already fight it and {@code better} free teammates are better placed. An armed worker relieves one with bare
+     * hands. An unarmed one never adds to a fight that already has its fighters, and nobody is a third.
      */
-    static boolean assigned(double danger, int engaged, int better, boolean distress) {
-        int open = fighters(danger, distress) - engaged;
+    static boolean assigned(double danger, int engaged, int bare, int better, boolean armed, boolean distress) {
+        int fighters = fighters(danger, distress);
+        int open = Math.min(fighters - engaged - (armed ? 0 : bare), fighters + 1 - engaged - bare);
         return open > 0 && better < open;
     }
 }
