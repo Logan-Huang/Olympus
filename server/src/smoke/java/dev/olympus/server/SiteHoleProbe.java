@@ -65,7 +65,7 @@ public final class SiteHoleProbe {
         String key(Agent a) { return work.name + "/" + a.alias(); }
     }
 
-    private final HoleWatch holes = new HoleWatch(-64, -30);
+    private final PocketWatch holes = new PocketWatch(-64, -30);
     private final ArrayDeque<Case> waiting = new ArrayDeque<>();
     private final List<Run> running = new ArrayList<>();
     private final ArrayDeque<Agent> free = new ArrayDeque<>();

@@ -32,7 +32,7 @@ import java.util.UUID;
  * from a point the owner could stand on. Finding that point reads the heightmap, for the test's owner only.
  * With {@code houseBoot} the first server of a pair stops at half a house, and the second must finish that house.
  * The probe logs what every resident is doing at intervals, so a stall names its reason.
- * {@link HoleWatch} counts how long each resident stood in a pocket without a way out on foot.
+ * {@link PocketWatch} counts how long each resident stood in a pocket without a way out on foot.
  * {@link TreeAudit} counts the trees the crew left half cut. {@code houseAfter} keeps the world running that many
  * ticks after the house stands, as an owner does, so that trees the crew still finishes do not count as left behind.
  */
@@ -60,7 +60,7 @@ public final class OrdinaryHouseProbe {
     private final Map<String, Integer> deaths = new HashMap<>();
     private int finishedAt = -1;
     private TreeAudit audit;
-    private final HoleWatch holes = new HoleWatch(40, 130);
+    private final PocketWatch holes = new PocketWatch(40, 130);
     private AgentManager manager;
     private Tasks tasks;
     private Initiative initiative;

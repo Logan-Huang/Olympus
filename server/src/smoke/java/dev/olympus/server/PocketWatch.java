@@ -31,12 +31,12 @@ import java.util.function.Function;
  * out is only a longer fall, is counted apart. The first look at each chunk is kept, so a pocket can be told to be
  * natural ground, dug by somebody, or closed by blocks that were put down later.
  */
-final class HoleWatch {
+final class PocketWatch {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
     /** Places a body must be able to reach before it counts as out in the open. */
     static final int ROOM = 48;
     private static final int EVERY = 5, PATCH = 200;
-    private static HoleWatch current;
+    private static PocketWatch current;
 
     /** What a flood over the ground found. */
     record Room(int cells, boolean drop) {
@@ -70,7 +70,7 @@ final class HoleWatch {
     private int now;
 
     /** Remember the ground between these two heights. */
-    HoleWatch(int low, int high) {
+    PocketWatch(int low, int high) {
         this.low = low;
         this.high = high;
         if (current == null) PlayerBlockBreakEvents.AFTER.register((world, player, pos, state, entity) -> {
