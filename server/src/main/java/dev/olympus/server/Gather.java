@@ -545,7 +545,7 @@ final class Gather implements Skill {
      * there. Its floor while we stand outside it, or null.
      */
     private BlockPos columnFloor(EntityPlayerMPFake p) {
-        if (tree == null || targeted || lowering || temporary != null || !tree.trunk(target)
+        if (tree == null || targeted || lowering || temporary != null || tree.moved() || !tree.trunk(target)
                 || target.getY() <= p.getEyeY()) return null;
         var floor = stump == null ? tree.root : stump.above();
         if (Vec3.atBottomCenterOf(floor).subtract(p.position()).horizontalDistance() < 0.5
@@ -562,6 +562,8 @@ final class Gather implements Skill {
             if (tunnel.tick(player) != Outcome.RUNNING) navigator.stop(player);
             return Outcome.RUNNING;
         }
+        // One awkward log may cost its own turn, never the rest of the tree.
+        if (tree != null && !lowering && stageTicks > 300) return retry(player, "no way to it in time");
         var point = workFace(player, target);
         if (point == null && Protection.permits(player, target)) {
             // Walk up to the first natural screen or the lip of a hill.
@@ -733,7 +735,7 @@ final class Gather implements Skill {
         if (!Navigator.face(player, point, 28)) return Outcome.RUNNING;
         var hit = Sight.aim(player, target, point);
         if (hit == null) {
-            if (interruptions > 0 && stageTicks <= 25) return Outcome.RUNNING;
+            if (interruptions > 0 && stageTicks <= 25 || walkRound(player)) return Outcome.RUNNING;
             return retry(player, "no clear swing");
         }
         var inventory = player.getInventory();
