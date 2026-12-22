@@ -210,10 +210,23 @@ final class Treetops {
             return new Foot(pos(foot.cell()), foot.sure());
         }
 
-        /** Every answer comes from a sight line that reaches the cell from the worker's own eyes. */
-        private record Eyes(EntityPlayerMPFake p, Claims claims, Survey survey, Block wood,
-                            java.util.Collection<BlockPos> steps) implements TreeShape.View {
+        /**
+         * Every answer comes from a sight line that reaches the cell from the worker's own eyes.
+         * Lives for one look, so a cell that several rules ask about costs its sight lines once.
+         */
+        private record Eyes(EntityPlayerMPFake p, Claims claims, Survey survey, Block wood, java.util.Collection<BlockPos> steps,
+                            Map<TreeShape.Cell, TreeShape.Look> answers) implements TreeShape.View {
+            Eyes(EntityPlayerMPFake p, Claims claims, Survey survey, Block wood, java.util.Collection<BlockPos> steps) {
+                this(p, claims, survey, wood, steps, new HashMap<>());
+            }
+
             @Override public TreeShape.Look at(TreeShape.Cell cell) {
+                var known = answers.get(cell);
+                if (known == null) answers.put(cell, known = study(cell));
+                return known;
+            }
+
+            private TreeShape.Look study(TreeShape.Cell cell) {
                 var pos = pos(cell);
                 // Our own paid lift is not a limb.
                 if (steps.contains(pos)) return TreeShape.Look.OPEN;
