@@ -138,9 +138,12 @@ final class ShieldRun implements Skill {
             if (around == null) around = new Walk(mate.blockPosition(), near ? 1.3 : 1.9);
             var result = around.tick(p);
             if (result == Outcome.RUNNING) return result;
+            String why = around.detail();
             clearWay(p);
             if (result == Outcome.FAILED || near && !Sight.clearToss(p, HandOver.aim(p, mate))) {
                 nextToss = ticks + 40;
+                Olympus.LOG.info("event=shield_iron_blocked donor={} recipient={} at={} to={} walk={}", p.getScoreboardName(),
+                        mate.getScoreboardName(), p.position(), mate.position(), why);
                 return ++misses >= 3 ? skip(p) : Outcome.RUNNING;
             }
             return ++walks > 60 ? skip(p) : Outcome.RUNNING;
