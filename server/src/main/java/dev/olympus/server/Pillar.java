@@ -22,6 +22,7 @@ final class Pillar implements Skill {
     private String detail;
     private final Claims claims;
     private final String board;
+    private java.util.function.Predicate<net.minecraft.world.item.ItemStack> spare;
 
     Pillar(BlockPos start, int rises) {
         this(start, rises, null, null);
@@ -44,7 +45,15 @@ final class Pillar implements Skill {
         return repair.slot(p) < 0 ? null : repair;
     }
 
+    /** With whatever is carried and can best be spared, down to a log. For somebody who has to get out of a hole. */
+    static Pillar plain(BlockPos start, int rises, java.util.function.Predicate<net.minecraft.world.item.ItemStack> spend) {
+        var pillar = new Pillar(start, rises);
+        pillar.spare = spend;
+        return pillar;
+    }
+
     private int slot(EntityPlayerMPFake p) {
+        if (spare != null) return HoleSight.plain(p, spare);
         if (board == null) return material(p);
         for (int i = 0; i < 36; i++) {
             var stack = p.getInventory().getItem(i);

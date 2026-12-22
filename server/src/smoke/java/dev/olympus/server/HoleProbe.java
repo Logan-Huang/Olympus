@@ -167,6 +167,12 @@ public final class HoleProbe {
             pit.set(-1, 0, 0, door);
             pit.set(-1, 1, 0, door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER));
         });
+        // A pit with a row of rock still standing in it, for a quarry worker.
+        SHAPES.put("workface", pit -> {
+            pit.fill(-7, -8, -7, 8, -1, 8, Blocks.STONE.defaultBlockState());
+            for (int x = 0; x < 3; x++) for (int z = 0; z < 4; z++) pit.dig(4, new int[]{x, z});
+            pit.fill(0, -4, 2, 2, -4, 3, Blocks.STONE.defaultBlockState());
+        });
         // No sky at all: four blocks of earth over the head.
         SHAPES.put("cave", pit -> {
             pit.dig(6, TWO);
@@ -182,7 +188,7 @@ public final class HoleProbe {
 
     private static List<Case> cases() {
         var list = new ArrayList<Case>();
-        for (var shape : SHAPES.keySet()) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
+        for (var shape : SHAPES.keySet()) if (!shape.equals("workface")) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
             list.add(new Case(shape, pack, "walk", 1200));
         for (var shape : List.of("1x1d2", "2x1d2", "2x1d3", "2x2d3")) for (var pack : List.of("empty", "dirt"))
             list.add(new Case(shape, pack, "gather", 1800));
@@ -192,7 +198,7 @@ public final class HoleProbe {
             list.add(new Case(shape, pack, "idle", 1200));
         for (var shape : List.of("2x1d2", "2x1d3", "2x2d2")) list.add(new Case(shape, "sword", "fight", 1800));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
-        list.add(new Case("stone3", "pick", "quarry", 1500));
+        list.add(new Case("workface", "pick", "quarry", 1500));
         list.add(new Case("2x1d1", "pick", "nighthole", 1500));
         return list.stream().filter(c -> ONLY.matcher(c.name()).find()).sorted(java.util.Comparator.comparing(Case::stays)).toList();
     }
@@ -277,6 +283,7 @@ public final class HoleProbe {
     private void begin(MinecraftServer server, ServerLevel level, Consumer<String> command) {
         clock = 0;
         batch++;
+        HoleWatch.clear();
         for (var entity : level.getEntities((Entity) null, new AABB(-400, -64, -400, 400, 100, 400), e -> e instanceof ItemEntity || e instanceof Enemy)) entity.discard();
         boolean night = cases.get(next).job.equals("nighthole");
         server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), "time set " + (night ? 13000 : 1000));
@@ -376,8 +383,8 @@ public final class HoleProbe {
         run.broken = -mined(run.p);
         run.placed = -used(run.p);
         run.wear = -worn(run.p);
-        if (run.test.job.equals("smelt")) level.setBlock(run.pit.start.north(), Blocks.FURNACE.defaultBlockState()
-                .setValue(net.minecraft.world.level.block.FurnaceBlock.FACING, Direction.SOUTH), Block.UPDATE_ALL);
+        if (run.test.job.equals("smelt")) level.setBlock(run.pit.start.south(2), Blocks.FURNACE.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.FurnaceBlock.FACING, Direction.NORTH), Block.UPDATE_ALL);
         if (run.test.job.equals("fight")) {
             var husk = EntityTypes.HUSK.create(level, EntitySpawnReason.COMMAND);
             husk.snapTo(origin.getX() + 0.5, F, origin.getZ() + 6.5, 180, 0);
@@ -396,7 +403,7 @@ public final class HoleProbe {
                 case "walk", "fight" -> new Walk(origin.offset(14, 0, 0), 1);
                 case "gather" -> tasks.gather(3, null);
                 case "follow" -> tasks.follow(run.p, online(run.p.level().getServer(), run.leader));
-                case "smelt" -> tasks.smelt("iron_ingot", 6, run.pit.start.north());
+                case "smelt" -> tasks.smelt("iron_ingot", 6, run.pit.start.south(2));
                 case "quarry" -> tasks.quarry(6);
                 case "nighthole" -> new NightHole(tasks.claims());
                 default -> throw new AssertionError(run.test.job);

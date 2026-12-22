@@ -31,6 +31,7 @@ final class Walk implements Skill {
     private int replans;
     private Journey journey;
     private boolean obstructed;
+    private int holds;
     private int floorLimit = Integer.MIN_VALUE;
     private CanopyStep clearing;
     private boolean openedCrown;
@@ -187,6 +188,23 @@ final class Walk implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
+        HoleWatch.wants(player, goal);
+        var outcome = advance(player);
+        if (outcome != Outcome.FAILED || !obstructed || holds >= 3 || !HoleWatch.holds(player, goal)) return outcome;
+        // Nothing is wrong with the way, only with the hole the body stands in. It is about to be taken out of it.
+        holds++;
+        stop(player);
+        obstructed = false;
+        detail = "walking to " + BlockPos.containing(goal).toShortString();
+        checkpoint = null;
+        stalls = 0;
+        still = 0;
+        timeout = Math.max(timeout, ticks + 400);
+        journey = new Journey();
+        return Outcome.RUNNING;
+    }
+
+    private Outcome advance(EntityPlayerMPFake player) {
         if (skirt != null) {
             // The bearing has no surveyed arrival elevation. On reaching
             // its horizontal neighbourhood, resume the true 3D destination.

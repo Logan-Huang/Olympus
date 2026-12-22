@@ -213,6 +213,8 @@ final class Reflexes {
                 takeOver(Response.SURFACE, agent, player, tasks);
                 if (dam.tick(player, tasks.claims())) return true;
             }
+            // Three seconds in the same puddle at the bottom of a hole: climb out of the hole.
+            if (response == Response.SURFACE && now - started > 60 && tasks.wade(player)) return false;
             if ((liquid || player.isOnFire() || flame != null) && !burningGuarded) {
                 takeOver(liquid ? Response.SURFACE : Response.ESCAPE_FIRE, agent, player, tasks);
                 // Drink while steering out, only when the bottle prevents real harm.

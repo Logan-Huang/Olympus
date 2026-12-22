@@ -28,6 +28,9 @@ interface Skill {
     /** True while the job only waits in place, so the player may look around without moving. */
     default boolean loitering() { return false; }
 
+    /** True while the job gets its body out of holes by itself, so that {@link HoleWatch} keeps out of it. */
+    default boolean leavesHoles() { return false; }
+
     /** True on the tick this job's own portal contact has carried the player into another dimension. */
     default boolean crossed(EntityPlayerMPFake player) { return false; }
 
