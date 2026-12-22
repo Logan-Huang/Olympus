@@ -353,7 +353,8 @@ final class HolePlan {
             if (delve && low != Kind.LOW && low != Kind.WET) {
                 var pit = new Cuts();
                 var floor = ground.kind(next.below(2));
-                if ((floor == Kind.FIRM || floor == Kind.UNKNOWN) && ground.kind(next.below()) == Kind.FIRM
+                var under = ground.kind(next.below());
+                if ((floor == Kind.FIRM || floor == Kind.UNKNOWN) && (under == Kind.FIRM || under == Kind.UNKNOWN)
                         && pit.open(next.above(), false) && pit.open(next, false) && pit.open(next.below(), false))
                     moves.add(new Move(new State(next.below(), stock), DROP + 2 + HIDDEN + pit.cost, new Step(Act.DROP, feet, next.below(), pit.list())));
             }

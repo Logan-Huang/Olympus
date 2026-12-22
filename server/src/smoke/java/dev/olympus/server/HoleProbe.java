@@ -423,7 +423,8 @@ public final class HoleProbe {
 
     /** What one look and one plan cost, taken apart from the run itself. */
     private void weigh(Run run) {
-        long took = Long.MAX_VALUE;
+        var log = LoggerFactory.getLogger("olympus-test");
+        long took = Long.MAX_VALUE, before = planStates, raysBefore = planRays;
         // The first ones are slow before the compiler has seen them.
         for (int i = 0; i < 3; i++) {
             long began = System.nanoTime();
@@ -432,7 +433,18 @@ public final class HoleProbe {
             var pocket = HolePlan.pocket(sight, feet);
             int seen = sight.rays();
             var plan = new HolePlan(sight, HoleSight.supply(run.p, stack -> true), 0, 1, 0);
-            plan.find(feet, pocket);
+            var way = plan.find(feet, pocket);
+            if (TRACE && i == 0) {
+                log.info("HOLE_PLAN {} {}", run.test.name(), way);
+                for (int dy = 2; dy >= -3; dy--) for (int dz = -4; dz <= 4; dz++) {
+                    var row = new StringBuilder();
+                    for (int dx = -4; dx <= 4; dx++) {
+                        var at = new HolePlan.At(feet.x() + dx, feet.y() + dy, feet.z() + dz);
+                        row.append(String.format("%s/%d ", sight.kind(at).name().charAt(0), sight.cut(at)));
+                    }
+                    log.info("HOLE_SEEN {} dy={} dz={} {}", run.test.name(), dy, dz, row);
+                }
+            }
             took = Math.min(took, System.nanoTime() - began);
             if (i > 0) continue;
             pocketRays += seen;
@@ -442,6 +454,7 @@ public final class HoleProbe {
         looks++;
         lookNanos += took;
         slowest = Math.max(slowest, took);
+        if (took > 15_000_000) log.info("HOLES_SLOW case={} micros={} states={} rays={}", run.test, took / 1000, planStates - before, planRays - raysBefore);
     }
 
     private void order(Run run) {
