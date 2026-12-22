@@ -517,13 +517,13 @@ final class BaseSupplies extends JobSteps {
 
     /** Every builder's first tree pays for an axe, before the long order. A trip of a few logs needs none. */
     private Skill firstAxe(EntityPlayerMPFake player, java.util.List<CraftPlan.Stack> bag) {
-        if (axeStops >= 2 || timber.logs() < FirstAxe.TRIP || Armory.armed(player)) return null;
+        if (axeStops >= 2 || Armory.armed(player)) return null;
         var axe = Armory.axe(tasks, player);
         if (axe != null) {
             axeStops = 2;
             return axe;
         }
-        if (axeStops++ > 0 || !bag.contains(CraftPlan.Stack.EMPTY)) return null;
+        if (timber.logs() < FirstAxe.TRIP || axeStops++ > 0 || !bag.contains(CraftPlan.Stack.EMPTY)) return null;
         var contract = timber.exact();
         String species = contract == null ? null : contract.missing();
         int due = species == null ? timber.logs() : contract.needs().get(StudioTimber.log(species));

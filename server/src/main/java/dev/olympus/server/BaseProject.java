@@ -1526,7 +1526,9 @@ final class BaseProject extends ConstructionJob {
         private Outcome waitForCrew(EntityPlayerMPFake player) {
             if (ticks >= nextErrand && player.onGround()) {
                 nextErrand = ticks + 40;
-                errand = ShieldKit.waiting(tasks, player, owed());
+                var owed = owed();
+                errand = ShieldKit.waiting(tasks, player, owed);
+                if (errand == null && ShieldKit.spareAxe(player, owed)) errand = Armory.axe(tasks, player);
                 if (errand == null) errand = tasks.errands.apply(player);
                 if (errand != null) {
                     endReturnTrip(player);
