@@ -3261,7 +3261,7 @@ final class SchematicBuild extends ConstructionJob {
                 stances = null;
                 return descend(p);
             }
-            if (job.kind() == Kind.PLACE && (steps(p) || helper(p))) return Outcome.RUNNING;
+            if (job.kind() != Kind.TEMP && steps(p) || job.kind() == Kind.PLACE && helper(p)) return Outcome.RUNNING;
             if (job.kind() == Kind.PLACE && tries[job.target()] % 8 == 0)
                 Olympus.LOG.info("event=schematic_no_click agent={} at={} from={} stances={} columns={}", agent.alias(),
                         job.pos().toShortString(), p.blockPosition().toShortString(), stances == null ? 0 : stances.size(),
