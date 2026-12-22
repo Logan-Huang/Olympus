@@ -216,6 +216,17 @@ final class TreeShapeTest {
         assertTrue(cutAt(ROOT, false, natural).standing().contains(fork));
     }
 
+    @Test void columnHangingFromAGiantCrownIsTakenToItsEnd() {
+        var world = new Drawing().column(0, 0, 0, 6).column(1, 0, 0, 6).column(0, 1, 0, 6).column(1, 1, 0, 6).column(-1, 0, 1, 5);
+        var shape = cutAt(ROOT, true, world);
+        // The upper part was cut before the lower end came into view.
+        shape.lookAgain();
+        shape.look(world, 600);
+        assertEquals(world.wood(), shape.standing());
+        var post = new Drawing().column(0, 0, 0, 6).column(-1, 0, 1, 2);
+        assertTrue(cutAt(ROOT, false, post).standing().stream().allMatch(cell -> cell.x() == 0));
+    }
+
     @Test void lowForkOfTwoLogsIsTakenWhole() {
         var world = new Drawing().column(0, 0, 0, 5).put(Look.LOG, -1, 1, 0, -2, 2, 0);
         world.foliage.add(new Cell(-2, 2, 0));

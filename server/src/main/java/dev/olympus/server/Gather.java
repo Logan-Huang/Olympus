@@ -1208,6 +1208,8 @@ final class Gather implements Skill {
         var key = p.blockPosition();
         if (!key.equals(tunnelColumn)) {
             tunnelColumn = key;
+            // A leaf left half open would keep its claim, and with it this whole column, for good.
+            if (tunnel != null) tunnel.stop(p);
             tunnel = LeafShake.forForks(claims);
             branchFalls.clear();
             var cells = new java.util.LinkedHashSet<BlockPos>();

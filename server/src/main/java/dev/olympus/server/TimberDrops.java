@@ -115,6 +115,8 @@ final class TimberDrops {
         }
         lot.drops.add(found.getUUID());
         lot.last = block.immutable();
+        // A leaf the last route was still opening would stay claimed for good.
+        lot.halt(p);
         lot.route = new PickupRoute(claims);
         return lot;
     }

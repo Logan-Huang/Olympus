@@ -162,6 +162,8 @@ final class TreeShape {
         }
         // Upright wood on top of our own is ours at any height.
         if (hold == Hold.OURS && look == Look.LOG) return Hold.OURS;
+        // Giant oaks also drop short columns from the crown beside their trunk. The end hangs free under our own wood.
+        if (thick && hold == Hold.HANGING && look == Look.LOG && known(next.above())) return Hold.OURS;
         return next.y < root.y + LOW ? low(next, look, view) : Hold.OURS;
     }
 
