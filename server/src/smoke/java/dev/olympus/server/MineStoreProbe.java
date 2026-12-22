@@ -153,7 +153,7 @@ public final class MineStoreProbe {
                     throw new AssertionError("Opened overflow before seeing home capacity");
                 check=new StockCheck(tasks.storage(),roomChest);
             }
-            var result=check.tick(p);
+            var result=Solo.tick(check, p);
             if (result==Skill.Outcome.FAILED || ticks==6 && result!=Skill.Outcome.SUCCESS)
                 throw new AssertionError("Room inspection failed");
             if (result==Skill.Outcome.SUCCESS) check.stop(p);

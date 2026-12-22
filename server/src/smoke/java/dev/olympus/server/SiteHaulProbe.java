@@ -55,7 +55,7 @@ final class SiteHaulProbe {
             work = LoadedReturn.forSite(tasks,p,tasks.claims().meetingPoint(),6);
             if (work == null) throw new AssertionError("Missing route to first work site");
         }
-        var result = work.tick(p);
+        var result = Solo.tick(work, p);
         if (ticks % 200 == 0) Olympus.LOG.info("SITE_HAUL tick={} at={} {}", ticks,p.position(),work.detail());
         if (result == Skill.Outcome.RUNNING && ticks < 3000) return false;
         work.stop(p);

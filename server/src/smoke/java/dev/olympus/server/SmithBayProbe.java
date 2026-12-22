@@ -59,7 +59,7 @@ final class SmithBayProbe {
             work = MineCache.exit(tasks, p, Direction.EAST);
             if (work == null) throw new AssertionError("No bay at " + p.position() + " " + CaveAscent.landingView(p));
         }
-        var result = work.tick(p);
+        var result = Solo.tick(work, p);
         if (p.getHealth() < 18 || !p.getOffhandItem().is(Items.SHIELD) || bag.countItem(Items.DIAMOND) != 3)
             throw new AssertionError("Unsafe return " + p.position());
         if (stored && p.onGround() && p.getBlockY() >= AT.getY() + 5) {

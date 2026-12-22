@@ -31,7 +31,7 @@ final class FieldKilnProbe {
         }
         if (action==null) action=tasks.claims().kilns.collect(tasks,p);
         if (action==null) return false;
-        var result=action.tick(p);
+        var result=Solo.tick(action, p);
         if (result==Skill.Outcome.RUNNING) return false;
         action.stop(p);
         if (installed<4) {

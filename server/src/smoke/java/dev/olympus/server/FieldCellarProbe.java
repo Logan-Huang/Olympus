@@ -49,7 +49,7 @@ final class FieldCellarProbe {
             exit = CaveAscent.rescue(p, StockProbe.tasks(), 0, true);
             if (exit == null) throw new AssertionError("No exit");
         }
-        var result = exit.tick(p);
+        var result = Solo.tick(exit, p);
         if (!p.getOffhandItem().is(Items.SHIELD) || p.getHealth() < 6.92f
                 || !world.getBlockState(start.above(3)).is(Blocks.FARMLAND)
                 || !world.getBlockState(start.above(4)).is(Blocks.WHEAT))

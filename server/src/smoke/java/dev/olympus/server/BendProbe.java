@@ -74,7 +74,7 @@ final class BendProbe {
             if (plan == null) throw new AssertionError("No armor recipe despite paid table and gems");
             job = plan.action();
         }
-        var result = job.tick(p);
+        var result = Solo.tick(job, p);
         if (result == Skill.Outcome.RUNNING) return false;
         job.stop(p);
         if (result != Skill.Outcome.SUCCESS) throw new AssertionError(job.detail());

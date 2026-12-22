@@ -149,7 +149,7 @@ final class FieldReturnProbe {
             job = garden.plan(grower, p, StockProbe.tasks(), 0).action();
             if (!(job instanceof FieldHelp)) throw new AssertionError("No field trip");
         }
-        var result = job.tick(p);
+        var result = Solo.tick(job, p);
         if (result == Skill.Outcome.RUNNING && ticks < 1600) return false;
         job.stop(p);
         if (result != Skill.Outcome.SUCCESS || p.getInventory().countItem(Items.BREAD) != 1

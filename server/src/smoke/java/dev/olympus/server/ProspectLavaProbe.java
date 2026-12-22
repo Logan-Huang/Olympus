@@ -72,7 +72,7 @@ final class ProspectLavaProbe {
                 || hermes && !p.getItemBySlot(EquipmentSlot.FEET).is(Items.DIAMOND_BOOTS))
             throw new AssertionError("Breach tick=" + ticks + " at " + p.position() + " HP " + p.getHealth());
         if (job != null) {
-            var result = job.tick(p);
+            var result = Solo.tick(job, p);
             if (result != Skill.Outcome.RUNNING) {
                 Olympus.LOG.info("PROSPECT_LAVA stop={} at={} detail={}", result, p.position(), job.detail());
                 job.stop(p);

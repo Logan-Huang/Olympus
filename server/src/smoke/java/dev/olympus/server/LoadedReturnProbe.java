@@ -305,7 +305,7 @@ public final class LoadedReturnProbe {
             Olympus.LOG.info("MINE_HOP rejoined={} ticks={} approaches={}", p.blockPosition(), ticks, approaches);
             return true;
         }
-        if (escape.tick(p) != Skill.Outcome.RUNNING) {
+        if (Solo.tick(escape, p) != Skill.Outcome.RUNNING) {
             escape.stop(p);
             if (++approaches > 6) throw new AssertionError("Failed to climb from " + p.position() + " " + escape.detail());
             escape = null;
@@ -363,7 +363,7 @@ public final class LoadedReturnProbe {
             escape = CaveAscent.rescue(p, StockProbe.tasks(), 0, true);
             if (escape == null) throw new AssertionError("No shaft escape " + CaveAscent.landingView(p));
         }
-        var result = escape.tick(p);
+        var result = Solo.tick(escape, p);
         if (result == Skill.Outcome.RUNNING) return false;
         escape.stop(p);
         if (result != Skill.Outcome.SUCCESS || p.getBlockY() < start.getY() + 4)

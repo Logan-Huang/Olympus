@@ -64,7 +64,7 @@ final class SharedExitProbe {
             Olympus.LOG.info("SHARED_EXIT tick={} at={}", tick, p.position());
             return true;
         }
-        if (p.getBlockX() > start.getX() || tick > 550 || route.tick(p) != Skill.Outcome.RUNNING)
+        if (p.getBlockX() > start.getX() || tick > 550 || Solo.tick(route, p) != Skill.Outcome.RUNNING)
             throw new AssertionError("Missed reported turn at " + p.position() + " " + route.detail());
         return false;
     }

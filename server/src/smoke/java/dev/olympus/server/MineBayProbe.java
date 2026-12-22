@@ -74,7 +74,7 @@ final class MineBayProbe {
             };
             if (work == null) throw new AssertionError("No job for phase " + phase + " " + p.position());
         }
-        var result = work.tick(p);
+        var result = Solo.tick(work, p);
         if (shield && !p.getOffhandItem().is(Items.SHIELD)) throw new AssertionError("Displaced shield");
         if (!pickup && phase == 0 && p.containerMenu instanceof net.minecraft.world.inventory.ChestMenu) {
             // An unrelated loose item enters the bag before the first deposit click.
