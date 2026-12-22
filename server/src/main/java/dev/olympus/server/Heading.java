@@ -14,6 +14,10 @@ record Heading(float yaw, float pitch, float forward, float strafe) {
     }
 
     static Heading walking(float current, float pitch, double dx, double dy, double dz) {
+        return walking(current, pitch, dx, dy, dz, false);
+    }
+
+    static Heading walking(float current, float pitch, double dx, double dy, double dz, boolean airborne) {
         double distance = Math.hypot(dx, dz);
         if (distance < 0.001) return new Heading(current, pitch, 0, 0);
         float course = (float) Math.toDegrees(Math.atan2(-dx, dz));
@@ -23,7 +27,11 @@ record Heading(float yaw, float pitch, float forward, float strafe) {
         float error = Math.abs(difference(course, current));
         // Ease through short bends. Each local A* waypoint can alternate
         // between a diagonal and a cardinal even on a near-straight bearing.
-        float limit = distance <= 1.45 && error <= 70 ? 13 : WALK_TURN;
+        // While clearing a lip the landing point moves across the view quickly.
+        // Keep the checked course with strafe input instead of whipping the
+        // camera toward the centre of the landing and then back on touchdown.
+        float stepTurn = airborne ? 7 : 13;
+        float limit = distance <= 1.45 && error <= 70 ? stepTurn : WALK_TURN;
         float yaw = correction || error < 2
                 ? current : turn(current, course, Math.min(limit, 0.7f * error));
         float gaze = (float) Math.clamp(5 - 24 * Math.atan2(dy, Math.max(distance, 3)), -9, 16);

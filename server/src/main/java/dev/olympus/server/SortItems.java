@@ -19,6 +19,7 @@ final class SortItems implements Skill {
     private final DeliveryStore store;
     private final BlockPos chest;
     private final StorageLedger ledger;
+    private final boolean household;
     private List<Slot> slots;
     private List<Stack> expected;
     private AbstractContainerMenu menu;
@@ -29,7 +30,10 @@ final class SortItems implements Skill {
         this.store = store;
         this.chest = chest;
         this.ledger = ledger;
+        this.household = chest != null && store == null;
     }
+
+    static SortItems household(BlockPos pos, StorageLedger ledger) { return new SortItems(null, pos, ledger); }
 
     private List<Stack> snapshot() { return slots.stream().map(slot -> read(slot.getItem())).toList(); }
 
@@ -44,25 +48,31 @@ final class SortItems implements Skill {
                 slots.add(menu.getSlot(index.getAsInt()));
             }
         } else {
-            if (!UseBlock.open(p, chest, Blocks.CHEST) || !(p.containerMenu instanceof ChestMenu box)) return false;
+            if (!UseBlock.open(p, chest, household ? p.level().getBlockState(chest).getBlock() : Blocks.CHEST)
+                    || !(p.containerMenu instanceof ChestMenu box)) return false;
             menu = box;
             slots = box.slots.stream().filter(s -> s.container == box.getContainer()).toList();
-            if (slots.size() != 27) return false;
+            if (slots.size() != 27 || household && !ledger.observe(p, chest, box, snapshot(), "", 0)) return false;
         }
         expected = new ArrayList<>(snapshot());
         return true;
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (!p.onGround() || !canUseMenu(p) || chest != null && (!store.owns(p, chest)
+        if (!p.onGround() || !canUseMenu(p) || chest != null && (!(household ? ledger.owns(p, chest) : store.owns(p, chest))
                 || !p.isWithinBlockInteractionRange(chest, 0))) return fail("Storage unavailable");
         if (menu == null && !open(p)) return fail("Cannot open storage");
         if (p.containerMenu != menu || !expected.equals(snapshot())) return fail("Inventory changed while sorting");
-        var move = SortPlan.next(expected, slots.stream().map(s -> s.getMaxStackSize(s.getItem())).toList());
+        var receipt = household ? ledger.remembered(p, chest) : null;
+        if (household && (receipt == null || !ledger.fresh(receipt))) return fail("Storage changed while sorting");
+        var limits = slots.stream().map(s -> s.getMaxStackSize(s.getItem())).toList();
+        var move = household ? SortPlan.household(expected, limits, receipt) : SortPlan.next(expected, limits);
         if (move == null) {
             detail = "Sorted " + (chest == null ? "inventory" : "chest at " + chest.toShortString()) + " in " + moves + " moves";
-            if (chest != null && !ledger.observe(p, chest, (ChestMenu) menu, expected, "", 0))
+            if (chest != null && !household && !ledger.observe(p, chest, (ChestMenu) menu, expected, "", 0))
                 return fail("Cannot verify storage");
+            if (household && moves > 0)
+                Olympus.LOG.info("event=home_sorted agent={} chest={} moves={}", p.getScoreboardName(), chest.toShortString(), moves);
             return Outcome.SUCCESS;
         }
         if (++moves > 108) return fail("Sort exceeded move limit");
@@ -85,6 +95,8 @@ final class SortItems implements Skill {
         expected.set(move.to(), placed);
         if (p.containerMenu != menu || !menu.getCarried().isEmpty() || !expected.equals(snapshot()))
             return fail("Unconfirmed move");
+        if (household && !StorageProof.reordered(ledger, p, chest, (ChestMenu) menu, expected, receipt))
+            return fail("Cannot verify rearranged storage");
         detail = "Sorting " + moves + " moves";
         return Outcome.RUNNING;
     }
@@ -93,6 +105,6 @@ final class SortItems implements Skill {
     @Override public int step() { return moves > 0 ? 1 : 0; }
     @Override public String detail() { return detail; }
     @Override public void stop(EntityPlayerMPFake p) {
-        if (!p.isRemoved() && p.containerMenu == menu && (chest != null || !menu.getCarried().isEmpty())) p.closeContainer();
+        if (!p.isRemoved() && menu != null && p.containerMenu == menu && (chest != null || !menu.getCarried().isEmpty())) p.closeContainer();
     }
 }

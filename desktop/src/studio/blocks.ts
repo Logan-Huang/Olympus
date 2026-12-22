@@ -21,7 +21,8 @@ export const leaves = (wood:string) => wood+'_leaves[persistent=true]';
 export const id = (state:string) => state.split('[')[0]!;
 const boundary = (x:number,y:number,z:number)=> x>=0&&x<53&&z>=0&&z<43&&y>=0&&y<56;
 const chain = (s:string)=> /(?:_fence|_pane|_wall|iron_bars)$/.test(s);
-const isSolid = (s:string)=> !!s && !/(?:lantern|chain|torch|ladder|lightning_rod|campfire|_door|_trapdoor|_leaves|flower|daisy|tulip|lilac|tall_grass|fern|poppy|rose_bush|peony|water|vine|carpet|rail|_sapling|azalea|potted_.*|_bed|chest)$/.test(s);
+const plants = /^(?:allium|azure_bluet|blue_orchid|lily_of_the_valley|dandelion|pink_petals|wildflowers|short_grass|flower_pot)$/;
+const isSolid = (s:string)=> !!s && !plants.test(s) && !/(?:lantern|chain|torch|ladder|lightning_rod|campfire|_door|_trapdoor|_leaves|flower|daisy|tulip|lilac|tall_grass|fern|poppy|rose_bush|peony|water|vine|carpet|rail|_sapling|azalea|potted_.*|_bed|chest)$/.test(s);
 
 /** Rails and panes attach to the full side of a stair, never to a half slab.
  * Keep the preview and the exported block state on the same rules. */

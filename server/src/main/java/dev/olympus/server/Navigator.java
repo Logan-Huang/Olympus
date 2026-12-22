@@ -60,6 +60,14 @@ final class Navigator {
     private int stalled;
     private int retried;
     private static final HopGuard HOPS = new HopGuard();
+    private int hopLimit = HopGuard.LIMIT;
+
+    /** For a pickup or canopy with alternate stances, reject a failed
+     * step immediately so the caller can try another approach. */
+    Navigator singleHop() {
+        hopLimit = 1;
+        return this;
+    }
     private int elapsed;
     private boolean centering;
     private boolean sprint;
@@ -264,6 +272,18 @@ final class Navigator {
             clearPath();
             return Result.WALKING;
         }
+        // Picking up a table behind the miner can leave their heels at the
+        // far edge. From there the current tread hides the next lower step.
+        // Recenter on this known floor before looking down again.
+        boolean backEdge = mineStairs && delta.y < -0.9 && delta.y >= -1.01
+                && delta.horizontalDistance() > 1.19
+                && Math.abs(Math.floor(goal.x) - here.x()) + Math.abs(Math.floor(goal.z) - here.z()) == 1;
+        // Also wait for both heels to clear a current before jumping again.
+        if (mineStairs && !centering && (backEdge || wetHeel(player, terrain, here)) && align(player, terrain, here)) {
+            clearPath();
+            centering = true;
+            return Result.WALKING;
+        }
         if ((path.isEmpty() || path.getFirst().y() >= player.getY()) && recoverEdge(player, terrain, here)) {
             clearPath();
             centering = true;
@@ -361,12 +381,12 @@ final class Navigator {
             // A jump that lands where it took off is not progress. After a few, report a
             // real failure so the caller picks another stance instead of bobbing in place.
             var verdict = HOPS.takeoff(player.getUUID(), player.getX(), player.getZ(),
-                    player.level().getServer().getTickCount(), player.onGround());
+                    player.level().getServer().getTickCount(), player.onGround(), hopLimit);
             if (verdict == HopGuard.Verdict.BLOCKED) {
                 stop(player);
                 return Result.STUCK;
             }
-            if (verdict == HopGuard.Verdict.LAST) Olympus.LOG.info("event=hop_stuck agent={} at={} step={},{}",
+            if (verdict == HopGuard.Verdict.LAST && hopLimit > 1) Olympus.LOG.info("event=hop_stuck agent={} at={} step={},{}",
                     player.getScoreboardName(), player.blockPosition().toShortString(), step.cell().x(), step.cell().z());
             Survival.inputs(player).start(ActionType.JUMP, Action.once());
         }
@@ -396,6 +416,24 @@ final class Navigator {
      * each time would prevent a centered approach to the entrance. */
     private static boolean sameTread(Surface surface, EntityPlayerMPFake player) {
         return surface.usable() && Math.abs(surface.y() - player.getY()) <= 1.0 / 16 + 1e-5;
+    }
+
+    /** Centering must stay entirely on the current dry support. Only
+     * tolerate an existing overlap with one lower, visible water cell. */
+    private static boolean wetHeel(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here) {
+        var box = player.getBoundingBox();
+        if (box.minX >= here.x() && box.maxX < here.x() + 1 && box.minZ >= here.z() && box.maxZ < here.z() + 1)
+            return false;
+        if (player.isInLiquid() || !terrain.at(here).level(player.getY())) return false;
+        var feet = Sweep.cells(player.getX(), player.getZ(), 0, 0, (box.maxX - box.minX) / 2);
+        if (feet.size() != 2) return false;
+        var edge = feet.getFirst().equals(here) ? feet.getLast() : feet.getFirst();
+        if (terrain.at(edge) != Surface.DANGER) return false;
+        var water = new BlockPos(edge.x(), player.getBlockY() - 1, edge.z());
+        if (!Protection.permits(player, water)) return false;
+        var hit = Sight.ray(player, Vec3.atBottomCenterOf(water).add(0, .01, 0), 3,
+                net.minecraft.world.level.ClipContext.Fluid.ANY);
+        return Sight.hits(hit, water) && player.level().getBlockState(water).is(net.minecraft.world.level.block.Blocks.WATER);
     }
 
     /** An overhanging foot can keep an otherwise safe sweep blocked. Center on observed support. */
@@ -491,7 +529,7 @@ final class Navigator {
             Survival.inputs(player).setForward(0).setStrafing(0);
             return false;
         }
-        var input = Heading.walking(player.getYRot(), player.getXRot(), delta.x, delta.y, delta.z);
+        var input = Heading.walking(player.getYRot(), player.getXRot(), delta.x, delta.y, delta.z, !player.onGround());
         Survival.inputs(player).look(input.yaw(), input.pitch()).setForward(input.forward()).setStrafing(input.strafe());
         player.setYHeadRot(player.getYRot());
         return input.forward() != 0 || input.strafe() != 0;

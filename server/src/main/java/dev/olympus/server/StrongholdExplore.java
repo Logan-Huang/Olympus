@@ -23,10 +23,13 @@ final class StrongholdExplore implements Skill {
     private final Set<Long> walked = new HashSet<>();
     private final Set<BlockPos> failed = new HashSet<>();
     private final Set<BlockPos> pressed = new HashSet<>();
+    private final Set<BlockPos> crossed = new HashSet<>();
+    private final Set<BlockPos> approached = new HashSet<>();
     private final Set<BlockPos> viewpoints = new HashSet<>();
     private Skill child;
     private BlockPos goal;
     private int ticks, legs, idle, dwell, nudges;
+    private boolean approaching;
     private Vec3 legFrom;
     private String detail = "looking around the stronghold";
 
@@ -36,7 +39,8 @@ final class StrongholdExplore implements Skill {
         this.limit = limit;
     }
 
-    private static long coarse(BlockPos pos) { return BlockPos.asLong(pos.getX() >> 2, pos.getY() >> 2, pos.getZ() >> 2); }
+    // The top step or a door jamb can share a four-block cell with an explored corridor.
+    private static long coarse(BlockPos pos) { return BlockPos.asLong(pos.getX() >> 1, pos.getY(), pos.getZ() >> 1); }
 
     int walkedCells() { return walked.size(); }
 
@@ -61,7 +65,7 @@ final class StrongholdExplore implements Skill {
         if (doors(p)) return Outcome.RUNNING;
         if (child != null) {
             // A sighted ring takes over from wandering.
-            if (center != null && (goal == null || goal.distSqr(center) > 64)) stopChild(p);
+            if (center != null && !approaching && (goal == null || goal.distSqr(center) > 64)) stopChild(p);
             else {
                 var result = child.tick(p);
                 if (result == Outcome.RUNNING) return result;
@@ -83,7 +87,10 @@ final class StrongholdExplore implements Skill {
                     }
                 }
                 if (done instanceof Nudge) return Outcome.RUNNING;
-                if (result == Outcome.SUCCESS && center != null && goal != null) {
+                if (result == Outcome.SUCCESS && center == null && goal != null) walked.add(coarse(goal));
+                if (result == Outcome.SUCCESS && center != null && goal != null && goal.distSqr(center) > 36)
+                    walked.add(coarse(goal));
+                else if (result == Outcome.SUCCESS && center != null && goal != null) {
                     // Stand and look from this side of the ring before moving on.
                     viewpoints.add(goal);
                     dwell = 0;
@@ -96,10 +103,16 @@ final class StrongholdExplore implements Skill {
             return Outcome.RUNNING;
         }
         goal = center != null ? approach(p, center) : frontier(p);
+        approaching = center != null;
+        // A frame can be visible through a doorway well before a single floor beside it is.
+        if (goal == null && center != null) goal = advance(p.blockPosition(), center);
+        if (goal == null && center == null) goal = inspectDoor(p);
         if (goal == null) {
             if (center != null && ++idle > 60)
                 return fail("saw only " + view.frames.size() + " of 12 frames from " + viewpoints.size() + " places by the ring");
-            if (++idle > 100) return fail("no unexplored floor in sight after " + legs + " legs");
+            if (center == null && ++idle > 100) return fail("no unexplored floor in sight after " + legs + " legs, "
+                    + view.floors.size() + " floors, " + view.doors.size() + " doors, "
+                    + view.buttons.size() + " buttons, " + pressed.size() + " opened, " + view.frames.size() + " frames");
             detail = "looking for a way on";
             return Outcome.RUNNING;
         }
@@ -110,9 +123,27 @@ final class StrongholdExplore implements Skill {
                     p.getScoreboardName(), goal.toShortString(), center.toShortString(), view.frames.size(), view.centers().size(),
                     viewpoints.size());
         detail = center != null ? "walking to the portal frames" : "exploring the stronghold toward " + goal.toShortString();
-        child = new Walk(goal, center != null ? 1.5 : 1.2);
+        child = new Walk(goal, center != null && goal.distSqr(center) <= 36 ? 1.25 : 0.75);
         legFrom = p.position();
         return Outcome.RUNNING;
+    }
+
+    /** Approach along witnessed corridor floors outside the ring, including a step around a jamb. */
+    private BlockPos advance(BlockPos here, BlockPos center) {
+        BlockPos best = null;
+        double score = Double.MAX_VALUE;
+        double radius = Math.sqrt(here.distSqr(center)) + 3;
+        for (var feet : view.floors) {
+            var distance = feet.distSqr(center);
+            if (distance <= 36 || distance > radius * radius || failed.contains(feet)
+                    || walked.contains(coarse(feet)) || view.nearLava(feet) || claims.building(feet)) continue;
+            double cost = distance + 0.3 * here.distSqr(feet) + 3 * Math.abs(feet.getY() - here.getY());
+            if (cost < score) {
+                score = cost;
+                best = feet;
+            }
+        }
+        return best;
     }
 
     /** The nearest seen floor beside the frames, never over the opening. */
@@ -146,14 +177,50 @@ final class StrongholdExplore implements Skill {
         for (var feet : view.floors) {
             if (failed.contains(feet) || walked.contains(coarse(feet)) || view.nearLava(feet)) continue;
             double d = here.distSqr(feet);
-            if (d > 32 * 32 || d < 9) continue;
-            double cost = d + 16 * Math.abs(feet.getY() - here.getY());
+            if (d > 40 * 40 || d < 3) continue;
+            double cost = d + 5 * Math.abs(feet.getY() - here.getY());
+            if (view.spawner != null && view.spawner.distSqr(feet) <= 36) cost *= 0.15;
             if (cost < nearest) {
                 nearest = cost;
                 best = feet;
             }
         }
         return best;
+    }
+
+    /** A door may have been glimpsed at the end of a hallway, outside interaction range. */
+    private BlockPos inspectDoor(EntityPlayerMPFake p) {
+        for (var door : view.doors) {
+            if (crossed.contains(door) || door.distSqr(p.blockPosition()) > 40 * 40) continue;
+            for (var direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                var near = door.relative(direction);
+                if (view.floors.contains(near) && !view.nearLava(near) && !failed.contains(near)
+                        && approached.add(near)) return near;
+            }
+        }
+        return null;
+    }
+
+    /** A button or a door is much thinner than its cell. Aim inside its seen outline. */
+    private static net.minecraft.world.phys.BlockHitResult aim(EntityPlayerMPFake p, BlockPos pos) {
+        var shape = p.level().getBlockState(pos).getShape(p.level(), pos);
+        return shape.isEmpty() ? null : Sight.aim(p, pos, shape.bounds().move(pos).getCenter());
+    }
+
+    /** Check the far landing by sight after the door actually opens. */
+    private void through(EntityPlayerMPFake p, BlockPos door) {
+        var state = p.level().getBlockState(door);
+        if (!(state.getBlock() instanceof DoorBlock) || !state.getValue(DoorBlock.OPEN)) return;
+        var direction = state.getValue(DoorBlock.FACING);
+        if (door.relative(direction).distSqr(p.blockPosition()) < door.relative(direction.getOpposite()).distSqr(p.blockPosition()))
+            direction = direction.getOpposite();
+        var far = door.relative(direction);
+        view.look(p, far.below());
+        if (!view.floors.contains(far) || view.nearLava(far) || claims.building(far)) return;
+        crossed.add(door);
+        goal = far;
+        legFrom = p.position();
+        child = new Walk(far, 0.6);
     }
 
     /** Open a closed wooden door, or press a button beside a closed iron door, that is seen and in reach. */
@@ -168,11 +235,12 @@ final class StrongholdExplore implements Skill {
                     if (pressed.contains(button) || button.distManhattan(door) > 3) continue;
                     var b = p.level().getBlockState(button);
                     if (!(b.getBlock() instanceof ButtonBlock) || b.getValue(ButtonBlock.POWERED)) continue;
-                    var hit = Sight.aim(p, button, Vec3.atCenterOf(button));
+                    var hit = aim(p, button);
                     if (hit == null) continue;
                     stopChild(p);
                     UseBlock.click(p, hit);
                     pressed.add(button);
+                    through(p, door);
                     Olympus.LOG.info("event=stronghold stage=button agent={} door={} button={}", p.getScoreboardName(),
                             door.toShortString(), button.toShortString());
                     return true;
@@ -180,11 +248,12 @@ final class StrongholdExplore implements Skill {
                 continue;
             }
             for (var part : new BlockPos[]{door, door.above()}) {
-                var hit = Sight.aim(p, part, Vec3.atCenterOf(part));
+                var hit = aim(p, part);
                 if (hit == null) continue;
                 stopChild(p);
                 UseBlock.click(p, hit);
                 pressed.add(door);
+                through(p, door);
                 Olympus.LOG.info("event=stronghold stage=door agent={} door={} open={}", p.getScoreboardName(),
                         door.toShortString(), p.level().getBlockState(door).getValue(DoorBlock.OPEN));
                 return true;

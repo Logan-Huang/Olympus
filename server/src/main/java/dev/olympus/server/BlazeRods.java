@@ -38,6 +38,7 @@ final class BlazeRods implements Skill {
     private final NetherWalk walk = new NetherWalk();
     private final NetherFight fight = new NetherFight();
     private final Set<BlockPos> refused = new HashSet<>();
+    private final java.util.Map<Integer, Integer> retryPickup = new java.util.HashMap<>();
     private Stage stage = Stage.GEAR;
     private Skill child;
     private PortalTrip trip;
@@ -48,7 +49,7 @@ final class BlazeRods implements Skill {
     private Vec3 pickup, pickupFor;
     private int arrivedTicks;
     private int start = -1, ticks, stageTicks, sweep, legs, quiet, fetchTicks, trailIndex;
-    private boolean equipped, wore, returning, shielded;
+    private boolean equipped, wore, returning, shielded, checkedBottle;
     private float lowest = Float.MAX_VALUE;
     private String reason;
     private String detail = "readying gear for the Nether";
@@ -149,7 +150,7 @@ final class BlazeRods implements Skill {
         if (stage == Stage.INBOUND) {
             if (result == Outcome.FAILED) return fail("rods " + rods(p) + "/" + wanted + ", but " + done.detail());
             to(Stage.DONE);
-            return Outcome.RUNNING;
+            return done(p);
         }
         return Outcome.RUNNING;
     }
@@ -176,6 +177,14 @@ final class BlazeRods implements Skill {
         if (!wore) {
             wore = true;
             if (NetherSafety.carriesGold(p) && !NetherSafety.wearGold(p)) return fail("could not put on gold armor");
+        }
+        if (!checkedBottle) {
+            checkedBottle = true;
+            child = Potions.prepare(p, Potions.Purpose.FIRE);
+            if (child != null) {
+                detail = "drinking fire resistance before hunting blazes";
+                return Outcome.RUNNING;
+            }
         }
         shielded = shield(p) >= 0;
         if (!Equipment.guardHand(p)) Olympus.LOG.info("event=blaze_rods stage=gear agent={} shield=false", p.getScoreboardName());
@@ -402,13 +411,14 @@ final class BlazeRods implements Skill {
      */
     private Outcome fetch(EntityPlayerMPFake p, Item item) {
         if (fetching == null) {
+            retryPickup.values().removeIf(until -> ticks >= until);
             var drops = p.level().getEntitiesOfClass(ItemEntity.class, p.getBoundingBox().inflate(FETCH, 6, FETCH),
-                    drop -> drop.isAlive() && drop.getItem().is(item) && !refused.contains(drop.blockPosition())
+                    drop -> drop.isAlive() && drop.getItem().is(item) && !retryPickup.containsKey(drop.getId())
                             && visible(p, drop.position().add(0, 0.15, 0)));
             if (drops.isEmpty()) return null;
             drops.sort(Comparator.comparingDouble(drop -> drop.distanceToSqr(p)));
             fetching = drops.getFirst();
-            fetchTicks = 0;
+            fetchTicks = arrivedTicks = 0;
             pickup = null;
         }
         if (!fetching.isAlive()) {
@@ -419,39 +429,20 @@ final class BlazeRods implements Skill {
         detail = "picking up a blaze rod (" + rods(p) + "/" + wanted + ")";
         if (pickup == null || fetching.position().distanceToSqr(pickupFor) > 0.25) {
             pickupFor = fetching.position();
-            pickup = pickupStance(p, pickupFor);
+            pickup = NetherWalk.pickupStance(p, pickupFor);
         }
         var result = pickup == null ? NetherWalk.Result.BLOCKED : walk.toward(p, pickup, 0.35);
         // Standing at the stance, vanilla pickup takes the rod within a few ticks or never.
         if (result == NetherWalk.Result.ARRIVED && ++arrivedTicks > 40) result = NetherWalk.Result.BLOCKED;
         if (result != NetherWalk.Result.ARRIVED) arrivedTicks = 0;
         if (++fetchTicks > 400 || result == NetherWalk.Result.BLOCKED) {
-            refused.add(fetching.blockPosition());
+            // A temporary obstruction or fire can clear. Do not permanently blacklist
+            // this cell for the next rod, or for the route back to a safe firing spot.
+            if (retryPickup.size() < 64) retryPickup.put(fetching.getId(), ticks + 80);
             fetching = null;
             walk.stop(p);
         }
         return Outcome.RUNNING;
-    }
-
-    /** The rod's own cell, or the seen safe floor cell beside it whose centre is nearest the rod and in pickup reach. */
-    private static Vec3 pickupStance(EntityPlayerMPFake p, Vec3 drop) {
-        var terrain = new NavigationTerrain(p, true).lavaMargin();
-        int x = (int) Math.floor(drop.x), z = (int) Math.floor(drop.z);
-        Vec3 best = null;
-        double nearest = Double.MAX_VALUE;
-        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
-            var floor = terrain.at(new NavigationRoute.Cell(x + dx, z + dz));
-            if (!floor.usable() || Math.abs(floor.y() - drop.y) > 1.01) continue;
-            var stance = new Vec3(x + dx + 0.5, floor.y(), z + dz + 0.5);
-            // Vanilla pickup reaches one block past the body on each side.
-            if (Math.abs(stance.x - drop.x) > 1.2 || Math.abs(stance.z - drop.z) > 1.2) continue;
-            double d = stance.distanceToSqr(drop);
-            if (d < nearest) {
-                nearest = d;
-                best = stance;
-            }
-        }
-        return best;
     }
 
     private static boolean visible(EntityPlayerMPFake p, Vec3 point) {

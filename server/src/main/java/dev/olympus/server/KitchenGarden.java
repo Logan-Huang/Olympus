@@ -13,16 +13,21 @@ import java.util.List;
 
 /** Save loose seeds for a complete garden. Only a witnessed pair of rows may be tended. */
 final class KitchenGarden {
-    private static final List<String> STEPS = List.of("Save seven wheat seeds", "Make tools and six matching slabs",
-            "Lay out an irrigated garden", "Tend the wheat", "Harvest and replant", "Bake bread");
+    private static final List<String> STEPS = List.of("Save seven wheat seeds", "Prepare tools and any river edging",
+            "Lay out two wheat beds", "Tend the wheat", "Harvest and replant", "Bake bread");
     private RiversideGarden.Site field;
     private int missed;
     private int baked;
     private BlockPos unreachable;
     private int revisit;
+    private int nextMealCheck;
+    private int failedReturns;
     private int nextSurvey;
     private int nextSeedTrip;
+    private int nextGrass;
+    private int nextPantry;
     private int fieldMisses;
+    private boolean triedTerrace;
     private int nextDrop;
     private int nextFeed;
     private BlockPos scanned;
@@ -52,28 +57,73 @@ final class KitchenGarden {
     }
 
     List<BlockPos> sown() { return field == null ? List.of() : field.plots(); }
+    RiversideGarden.Site site() { return field; }
 
-    void restore(List<FieldNotes.Point> saved) { field = RiversideGarden.Site.restore(saved); }
+    void restore(List<FieldNotes.Point> saved, boolean rainFed) { field = RiversideGarden.Site.restore(saved, rainFed); }
+
+    boolean rainFed() { return field != null && field.rainFed(); }
+
+    // The location alone is not proof of food. Limit speculative trips
+    // across the whole crew, including right after planting or a visit.
+    boolean worthChecking(int tick) { return field != null && tick >= nextMealCheck; }
+    void checking(int tick) { nextMealCheck = tick + 3600; }
+
+    void loaf() { baked++; }
+
+    // A long failed visit can consume the entire original retry interval.
+    // Give the grower a shift elsewhere before another distant attempt.
+    void returned(int tick, boolean success, boolean worked) {
+        checking(tick);
+        failedReturns = success ? 0 : Math.min(3, failedReturns + 1);
+        revisit = tick + (success ? worked ? 400 : 800 : failedReturns * 1200);
+    }
 
     Civilization.Decision plan(Agent agent, EntityPlayerMPFake p, Tasks tasks, int turns) {
         var inv = p.getInventory();
         int wheat = inv.countItem(Items.WHEAT);
         int seeds = RiversideGarden.seeds(p);
         int tick = p.level().getServer().getTickCount();
+        if (tick >= nextPantry && wheat < 3) {
+            nextPantry = tick + 120;
+            Skill visit = field == null ? Pantry.collect(agent, p, tasks, GardenLayout.SEEDS - seeds, true) : null;
+            if (visit == null) visit = Pantry.share(agent, p, tasks, 0,
+                    MealPolicy.seedGift(seeds, field != null, missed >= 3));
+            if (visit != null) {
+                nextPantry = tick + 600;
+                return decision(0, visit, seeds, wheat);
+            }
+        }
         if (baked > 0 && Provisions.count(p) >= 3) return decision(STEPS.size(), null, seeds, wheat);
         if (field == null && wheat < 3 && seeds < GardenLayout.SEEDS) {
             if (tick < nextSeedTrip) return decision(0, null, seeds, wheat);
             if (missed < 3) return decision(0, new SeedSearch(tasks.claims()), seeds, wheat);
             missed = 0;
             unreachable = null;
+            if (tick >= nextGrass) {
+                var patch = SeedPatch.find(p, tasks);
+                if (patch != null) {
+                    nextGrass = tick + 1200;
+                    covered = 0;
+                    return decision(0, patch, seeds, wheat);
+                }
+            }
             nextSeedTrip = tick + 1200;
             if (agent.slot().equals("Artemis")) return decision(0, null, seeds, wheat);
             return decision(0, new FieldWalk(tasks.claims(), true), seeds, wheat);
         }
+        boolean inland = fieldMisses > 0 && Pantry.established(p, tasks)
+                || !tasks.settlement.completed().isEmpty() || inv.countItem(Items.BONE) > 0
+                || inv.countItem(Items.BONE_MEAL) > 0;
+        boolean noTrim = field == null && RiversideGarden.trim(p) == null;
+        // Try the smaller plot before sending an equipped grower out to
+        // chop a tree solely for edging. Keep the river option on a miss.
+        boolean terraceFirst = inland && noTrim && (fieldMisses % 3 == 0
+                || inv.getNonEquipmentItems().stream().noneMatch(s -> !s.isEmpty()
+                        && (s.is(net.minecraft.tags.ItemTags.LOGS) || s.is(net.minecraft.tags.ItemTags.PLANKS))));
         String recipe = wheat >= 3 ? "bread" : field != null ? null
                 : Cultivate.tool(p, true, GardenLayout.HOE) < 0 ? "wooden_hoe"
-                : Cultivate.tool(p, false, GardenLayout.SHOVEL) < 0 ? "wooden_shovel"
-                : RiversideGarden.trim(p) == null ? "slab" : null;
+                : Cultivate.tool(p, false, terraceFirst ? 3 : GardenLayout.SHOVEL) < 0 ? "wooden_shovel"
+                : noTrim && !terraceFirst ? "slab" : null;
         if (recipe != null) {
             int step = wheat >= 3 ? 5 : 1;
             int cost = switch (recipe) {
@@ -101,48 +151,58 @@ final class KitchenGarden {
             if (step == 1) return decision(1, Workshop.craft(tasks, p, Civilization.heading(agent, turns),
                     recipe, 1), seeds, wheat);
             return decision(5, new JobSteps() {
+                private int loaves;
                 @Override String name() { return "baking bread"; }
                 @Override public String skillName() { return "craft"; }
                 @Override Skill next(EntityPlayerMPFake actor) {
-                    return actor.getInventory().countItem(Items.WHEAT) >= 3 ? Workshop.craft(tasks, actor, Civilization.heading(agent, turns), "bread", 1) : null;
+                    loaves = Math.min(8, Progression.count(actor, Items.WHEAT) / 3);
+                    return loaves == 0 ? null : Workshop.craft(tasks, actor, Civilization.heading(agent, turns), "bread", loaves);
                 }
-                @Override void completed(EntityPlayerMPFake actor, Skill child) { baked++; }
+                @Override void completed(EntityPlayerMPFake actor, Skill child) { baked += loaves; }
             }, seeds, wheat);
         }
         if (field == null) {
             if (tick < nextSurvey) return decision(2, null, seeds, wheat);
-            if (++fieldMisses % 2 == 0) {
+            if (fieldMisses % 3 == 0) triedTerrace = false;
+            if (++fieldMisses % (inland ? 3 : 2) == 0) {
                 nextSurvey = tick + 1200;
                 return decision(2, new FieldWalk(tasks.claims(), false), seeds, wheat);
             }
-            return decision(2, new RiversideGarden(tasks.claims(), completed -> field = completed), seeds, wheat);
+            boolean terrace = terraceFirst || inland && !triedTerrace && fieldMisses % 3 == 2;
+            triedTerrace |= terrace;
+            return decision(2, new RiversideGarden(tasks, completed -> {
+                field = completed;
+                checking(p.level().getServer().getTickCount());
+            }, terrace), seeds, wheat);
         }
         // Saved locations guide travel. Require fresh evidence of the source and path.
+        if (!field.accessible(p, tasks.claims())) return decision(3, null, seeds, wheat);
         var center = field.center();
         if (p.position().distanceToSqr(Vec3.atBottomCenterOf(center)) > 0.64) {
             if (tick >= revisit && p.blockPosition().distSqr(center) < 128 * 128) {
-                revisit = tick + 80;
-                return decision(3, new Walk(center, .24), seeds, wheat);
+                checking(tick);
+                revisit = tick + 400;
+                return decision(3, new FieldHelp(tasks, field, true, this), seeds, wheat);
             }
             return decision(3, null, seeds, wheat);
         }
         if (!field.established(p, tasks.claims())) return decision(3, null, seeds, wheat);
+        var repair = field.repair(p, tasks.claims());
+        if (repair != null) return decision(4, repair, seeds, wheat);
+        // Young plants without bone meal won't be ready again after a
+        // four-second stroll. Give the grower a real shift for other work.
+        revisit = tick + (Farm.slot(p, Items.BONE_MEAL) >= 0 || Farm.slot(p, Items.BONE) >= 0 ? 80 : 600);
         BlockPos young = null;
         for (var plot : field.plots()) {
             if (tasks.claims().inYard(plot) || tasks.claims().building(plot) || tasks.claims().building(plot.below())
                     || !Protection.permits(p, plot) || !Protection.permits(p, plot.below())) continue;
-            var point = Vec3.atBottomCenterOf(plot).add(0, .08, 0);
-            if (!Sight.hits(Sight.ray(p, point), plot)) {
-                if (seeds > 0 && Sight.hits(Sight.ray(p, point.add(0, -.16, 0)), plot.below())
-                        && p.level().getBlockState(plot.below()).is(Blocks.FARMLAND)
-                        && p.level().getBlockState(plot).isAir())
-                    return decision(4, Cultivate.reseed(tasks.claims(), plot, field), seeds, wheat);
-                continue;
-            }
+            if (Farm.cropAim(p, plot) == null) continue;
             var state = p.level().getBlockState(plot);
             if (!state.is(Blocks.WHEAT)) continue;
-            if (((CropBlock) state.getBlock()).isMaxAge(state))
+            if (((CropBlock) state.getBlock()).isMaxAge(state)) {
+                revisit = tick;
                 return decision(4, Farm.ownWheat(tasks.claims(), plot, field), seeds, wheat);
+            }
             young = plot;
         }
         if (young != null && tick >= nextFeed) {
@@ -160,7 +220,8 @@ final class KitchenGarden {
 
     private Civilization.Decision decision(int step, Skill work, int seeds, int wheat) {
         var goal = new Civilization.Goal("Grow wheat and bake bread", STEPS, step,
-                (field == null ? seeds + "/7 seeds saved" : "Two irrigated rows · " + seeds + " seeds")
+                (field == null ? seeds + "/7 seeds saved" : (rainFed() ? "Rain-fed beds · " : "Two irrigated rows · ")
+                        + seeds + " seeds")
                         + " · " + wheat + " wheat · " + baked + " loaves", "");
         return new Civilization.Decision(goal, work);
     }
@@ -173,6 +234,7 @@ final class KitchenGarden {
         private double score = Double.NEGATIVE_INFINITY;
         private int sample;
         private boolean moved;
+        private boolean checked;
 
         FieldWalk(Claims claims, boolean seeds) { this.claims = claims; this.seeds = seeds; }
         @Override String name() { return seeds ? "looking for grass in a new clearing" : "looking for a riverbank"; }
@@ -223,7 +285,12 @@ final class KitchenGarden {
             if (explored.size() > 8) explored.removeFirst();
         }
         @Override Skill next(EntityPlayerMPFake p) {
-            if (moved) return null;
+            if (moved) {
+                // Search the new clearing before accepting another errand back in town.
+                if (!seeds || checked || RiversideGarden.seeds(p) >= GardenLayout.SEEDS) return null;
+                checked = true;
+                return new SeedSearch(claims);
+            }
             moved = true;
             var terrain = new NavigationTerrain(p, true);
             var shore = ShoreHop.find(p, terrain);

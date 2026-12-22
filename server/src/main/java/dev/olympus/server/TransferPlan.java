@@ -10,6 +10,7 @@ import java.util.TreeSet;
 /** Each step moves one ordinary item between two separately indexed inventories. */
 record TransferPlan(int source, int target) {
     static final List<String> ITEMS;
+    static final List<String> QUARRY = List.of("andesite", "diorite", "granite", "tuff");
 
     static {
         var items = new TreeSet<>(CraftPlan.materials());
@@ -18,12 +19,25 @@ record TransferPlan(int source, int target) {
     }
 
     static boolean allowed(String item) {
-        return !item.contains(":") && (ITEMS.contains(item) || SupplyRequest.EXTRA.contains(item) || StudioMasonry.material(item));
+        return !item.contains(":") && (ITEMS.contains(item) || QUARRY.contains(item)
+                || item.equals("lapis_lazuli") || item.equals("lapis_block") || item.equals("obsidian")
+                || item.equals("enchanting_table") || item.equals("wheat_seeds") || MealPolicy.RATIONS.contains(item)
+                || SupplyRequest.EXTRA.contains(item) || StudioMasonry.material(item));
+    }
+
+    static boolean crewCargo(String item) {
+        return item.equals("gravel") || item.equals("leaf_litter") || allowed(item);
     }
 
     static Optional<List<TransferPlan>> prepare(String item, int count, int limit,
                                                 List<Stack> source, List<Stack> target) {
-        if (!allowed(item) || count < 1 || count > 64 || limit < 1 || limit > 64) return Optional.empty();
+        return prepare(item, count, limit, source, target, false);
+    }
+
+    static Optional<List<TransferPlan>> prepare(String item, int count, int limit,
+                                                List<Stack> source, List<Stack> target, boolean crewDeposit) {
+        if (!(crewDeposit ? crewCargo(item) : allowed(item)) || count < 1 || count > 64 || limit < 1 || limit > 64)
+            return Optional.empty();
         var from = new ArrayList<Integer>();
         var to = new ArrayList<Integer>();
         for (int i = 0; i < source.size(); i++) {

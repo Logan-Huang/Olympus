@@ -224,8 +224,17 @@ final class HouseWork extends JobSteps {
             stance = vantage;
             return new Walk(stance, 0.23);
         }
-        String material = layout.exact() || layout.lockedWood() ? block.item()
-                : HouseTimber.choose(block, MenuActions.inventory(player));
+        var stock = MenuActions.inventory(player);
+        boolean locked = layout.exact() || layout.lockedWood();
+        String material = locked ? block.item() : HouseTimber.choose(block, stock);
+        // A rescue craft can spend the last boards after the crew priced its kits.
+        // Mill one log in the personal grid, then retry the same unpaid roof cell.
+        if (roof && block.item().endsWith("_planks") && (material == null
+                || stock.stream().noneMatch(s -> s.id().equals(material) && s.count() > 0))) {
+            var cut = new FrameKit.Batch("planks", block.item(), 1, java.util.Map.of());
+            if (CraftPlan.prepare("planks", 1, 2, cut.inputs(stock)).isPresent()) return tasks.craft(cut);
+            if (!locked && CraftPlan.prepare("planks", 1, 2, stock).isPresent()) return tasks.craft("planks", 1);
+        }
         if (material == null) return fail("missing boards for " + block.role());
         pending = layout.world(new Blueprint.Block(block.x(), block.y(), block.z(), material, block.role()));
         var target = origin.offset(pending.x(), pending.y(), pending.z());

@@ -14,7 +14,8 @@ import java.util.function.Consumer;
 
 /** Disposable phase 90. The large variant tracks each refill in the total inventory debit. */
 public final class CustomHouseProbe {
-    private static final boolean HANDS=Boolean.getBoolean("olympus.test.customHands");
+    private static final boolean MILL="mill".equals(System.getProperty("olympus.test.customHands"));
+    private static final boolean HANDS=MILL || Boolean.getBoolean("olympus.test.customHands");
     private static final boolean SOLO=Boolean.getBoolean("olympus.test.customSolo");
     private static final Agent EXTRA=new Agent("Ares","Ares");
     private static final List<Agent> CREW = List.of(new Agent("Atlas", "Atlas"),
@@ -67,6 +68,7 @@ public final class CustomHouseProbe {
                 for (var line : design.cost().entrySet()) {
                     var item = BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(line.getKey()));
                     int initial=hall?Math.min(64,line.getValue()):line.getValue();
+                    if (MILL && agent.equals(EXTRA)) initial=line.getKey().equals(wood+"_log") ? 1 : 0;
                     int remaining = initial;
                     supplied.merge(line.getKey(),initial,Integer::sum);
                     while (remaining > 0) {
@@ -97,7 +99,8 @@ public final class CustomHouseProbe {
         if (!launched) {
             check(ticks < 400, "No preview " + status);
             if (!status.contains("preview ready")) return false;
-            if (SOLO || HANDS) command.accept("hallcrew "+(SOLO?"Atlas":"Atlas+Hermes+Athena")+" near "
+            if (SOLO) manager.launchCustom(new CrewOrder<>(CREW,java.util.Map.of(),java.util.Set.of()),center);
+            else if (HANDS) command.accept("hallcrew Atlas+Hermes+Athena near "
                     +center.getX()+" "+center.getY()+" "+center.getZ());
             else LOG.info("CUSTOM_START {}", manager.buildNear(CREW.get(0), CREW.get(1), CREW.get(2), null, center));
             launched = true;
@@ -106,7 +109,10 @@ public final class CustomHouseProbe {
         }
         if (HANDS && !helped && !tasks.busy(EXTRA)) {
             var bag=list.getPlayer(EXTRA.id()).getInventory();
-            if (design.cost().entrySet().stream().anyMatch(line -> bag.countItem(
+            if (MILL ? bag.countItem(BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(wood+"_log")))==0
+                    && list.getPlayer(EXTRA.id()).getStats().getValue(net.minecraft.stats.Stats.ITEM_USED,
+                    BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(wood+"_planks")))>0
+                    : design.cost().entrySet().stream().anyMatch(line -> bag.countItem(
                     BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(line.getKey()))) < line.getValue())) {
                 helped=true;
                 command.accept("mode Ares manual");
@@ -125,6 +131,13 @@ public final class CustomHouseProbe {
             var material=tasks.claims().halls().repairItem(ORIGIN.offset(b.x(),b.y(),b.z()));
             if (material==null && ticks<8000) return false;
             check(b.item().equals(material),"Missing exact repair record");
+        }
+        if (MILL) {
+            int boards = list.getPlayer(EXTRA.id()).getStats().getValue(net.minecraft.stats.Stats.ITEM_CRAFTED,
+                    BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(wood + "_planks")));
+            check(boards == 4, "Expected an exact four-board batch");
+            supplied.merge(wood + "_log", -1, Integer::sum);
+            supplied.merge(wood + "_planks", boards, Integer::sum);
         }
         for (var c : design.cells()) {
             var pos = ORIGIN.offset(c.x(), c.y(), c.z());

@@ -55,6 +55,33 @@ final class StorageProof {
     }
 
     static boolean observe(StorageLedger ledger, EntityPlayerMPFake p, BlockPos pos, ChestMenu menu, List<Stack> slots, String item, int delta) {
+        return observe(ledger, p, pos, menu, slots, item, delta, null);
+    }
+
+    /** Verify the entire permutation and preserve only existing credits. */
+    static boolean reordered(StorageLedger ledger, EntityPlayerMPFake p, BlockPos pos, ChestMenu menu,
+                             List<Stack> expected, Entry before) {
+        return before != null && StorageLedger.totals(expected).equals(before.items())
+                && StorageLedger.reserved(expected).equals(before.reserved())
+                && expected.equals(menu.slots.stream().filter(s -> s.container == menu.getContainer())
+                .map(s -> MenuActions.read(s.getItem())).toList())
+                && observe(ledger, p, pos, menu, expected, "", 0, before);
+    }
+
+    /** After a verified shift-click, only the previously empty tool slot may
+     * have changed. Adding spare gear grants no withdrawal credit for it. */
+    static boolean stowed(StorageLedger ledger, EntityPlayerMPFake p, BlockPos pos, ChestMenu menu,
+                          List<Stack> previous, Entry before, int slot) {
+        var actual = menu.slots.stream().filter(s -> s.container == menu.getContainer())
+                .map(s -> MenuActions.read(s.getItem())).toList();
+        if (before == null || actual.size() != 27 || slot < 0 || slot >= 27 || actual.get(slot).count() != 1) return false;
+        var unchanged = new java.util.ArrayList<>(actual);
+        unchanged.set(slot, Stack.EMPTY);
+        return unchanged.equals(previous) && observe(ledger, p, pos, menu, actual, "", 0, before);
+    }
+
+    private static boolean observe(StorageLedger ledger, EntityPlayerMPFake p, BlockPos pos, ChestMenu menu,
+                                   List<Stack> slots, String item, int delta, Entry confirmed) {
         if (p.containerMenu != menu || !menu.stillValid(p) || menu.getRowCount() != 3
                 || !Protection.permits(p, pos) || !p.isWithinBlockInteractionRange(pos, 0) || !Sight.sees(p, pos)
                 || !(menu.getContainer() instanceof BlockEntity entity) || p.level().getBlockEntity(pos) != entity
@@ -64,17 +91,20 @@ final class StorageProof {
         var key = Location.of(p, pos);
         var old = ledger.known(key);
         boolean crew = old != null && old.crew() && old.kind().equals(kind) && old.placement() == mark.olympus$placement();
+        if (confirmed != null && (!crew || old != confirmed)) return false;
         if (!crew && kind.equals("chest")) {
             ledger.observe(key.dimension(), key.x(), key.y(), key.z(), slots);
             return true;
         }
         var counts = StorageLedger.totals(slots);
         var reserved = StorageLedger.reserved(slots);
-        var credit = crew && reserved.equals(old.reserved())
+        var credit = confirmed != null ? confirmed.credited() : crew && reserved.equals(old.reserved())
                 ? StorageLedger.reconcile(old, mark.olympus$revision(), counts, item, delta) : Map.<String, Integer>of();
-        ledger.put(new Entry(key, kind, crew ? old.placement() : 0, mark.olympus$revision(),
-                System.currentTimeMillis(), true, counts, credit, reserved), mark);
-        if (crew) ledger.slots(key, slots);
+        var receipt = new Entry(key, kind, crew ? old.placement() : 0, mark.olympus$revision(),
+                System.currentTimeMillis(), true, counts, credit, reserved);
+        ledger.put(receipt, mark);
+        if (crew) ledger.slots(receipt, slots, menu.slots.stream().filter(s -> s.container == menu.getContainer())
+                .map(s -> s.getMaxStackSize(s.getItem())).toList());
         return true;
     }
 

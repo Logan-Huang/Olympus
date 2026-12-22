@@ -29,6 +29,10 @@ import java.util.Set;
  * real click on a seen face. Missing tools end the job with the reason.
  */
 final class NetherPortal implements Skill {
+    record Shortage(String item, int total) {}
+    private Shortage shortage;
+    Shortage shortage() { return shortage; }
+
     private enum Phase { SCAN, CAST, HARVEST, FLINT, CRAFT, HOME, SITE, BUILD, DONE }
     private enum Cast { WALK, RAISE, POUR, WAIT, SCOOP, DRAIN, LOWER }
 
@@ -40,6 +44,9 @@ final class NetherPortal implements Skill {
 
     private final Tasks tasks;
     private final SeenCells eyes;
+    private final PortalSurvey survey;
+    private String returnFailure;
+    private int visits, siteMoves, homeAttempts;
     private Phase phase = Phase.SCAN;
     private Skill child;
     private final Navigator walker = new Navigator().detour().lavaMargin();
@@ -49,7 +56,7 @@ final class NetherPortal implements Skill {
     private final Set<BlockPos> obsidian = new HashSet<>();
     private final Set<BlockPos> refused = new HashSet<>();
     private final List<BlockPos> gravel = new ArrayList<>();
-    private boolean madePick, madeBucket, filled;
+    private boolean madePick, madeBucket, seekWater;
     private PortalFrame.Cast plan;
     private Cast cast = Cast.WALK;
     private List<PortalFrame.Site> candidates;
@@ -62,6 +69,12 @@ final class NetherPortal implements Skill {
     NetherPortal(Tasks tasks, EntityPlayerMPFake p) {
         this.tasks = tasks;
         this.eyes = new SeenCells(p);
+        this.survey = new PortalSurvey(tasks.claims());
+    }
+
+    NetherPortal returningTo(BlockPos workshop) {
+        home = workshop.immutable();
+        return this;
     }
 
     @Override public String skillName() { return "nether_portal"; }
@@ -113,6 +126,27 @@ final class NetherPortal implements Skill {
 
     /** A child finished. Failures end the job with the child's reason, except where a retry is safe. */
     private Outcome finished(EntityPlayerMPFake p, Skill done, Outcome result) {
+        if (phase == Phase.HOME) {
+            if (result == Outcome.FAILED && homeAttempts >= 2) return fail("portal return blocked: " + done.detail());
+            return Outcome.RUNNING;
+        }
+        if (phase == Phase.SITE) {
+            candidates = null;
+            return Outcome.RUNNING;
+        }
+        if (done instanceof FillBucket) {
+            seekWater = result == Outcome.FAILED;
+            restartScan();
+            return Outcome.RUNNING;
+        }
+        if (done == survey) {
+            if (result == Outcome.FAILED) return goBack("no accessible supply while " + done.detail());
+            if (seekWater) {
+                seekWater = false;
+                child = new FillBucket(tasks.claims());
+            } else restartScan();
+            return Outcome.RUNNING;
+        }
         if (phase == Phase.HARVEST || phase == Phase.FLINT) {
             // A missed cut or placement is retried from a fresh look, a bounded number of times.
             if (result == Outcome.FAILED) {
@@ -123,7 +157,6 @@ final class NetherPortal implements Skill {
             return Outcome.RUNNING;
         }
         if (result == Outcome.FAILED) {
-            if (phase == Phase.SCAN && done instanceof FillBucket) return fail("need water for the bucket: " + done.detail());
             return fail(done.detail());
         }
         if (phase == Phase.CAST) {
@@ -150,7 +183,22 @@ final class NetherPortal implements Skill {
     private void restartScan() {
         cursor = 0;
         lava.clear();
+        eyes.forget();
         phase = Phase.SCAN;
+    }
+
+    private Outcome goBack(String why) {
+        returnFailure = why;
+        phase = Phase.HOME;
+        return Outcome.RUNNING;
+    }
+
+    private Outcome seek(PortalSurvey.Need need) {
+        if (++visits > 10) return goBack("no usable shore for " + need);
+        if (!lava.isEmpty() && need == PortalSurvey.Need.WATER)
+            survey.remember(PortalSurvey.Need.POOL, lava.getFirst());
+        child = survey.seek(need);
+        return Outcome.RUNNING;
     }
 
     private Outcome scan(EntityPlayerMPFake p) {
@@ -163,7 +211,7 @@ final class NetherPortal implements Skill {
             var hit = Sight.ray(p, point, Sight.RANGE, ClipContext.Fluid.ANY);
             if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
             var pos = hit.getBlockPos().immutable();
-            if (!Protection.permits(p, pos)) continue;
+            if (!Protection.permits(p, pos) || tasks.claims().inYard(pos) || tasks.claims().building(pos)) continue;
             var state = p.level().getBlockState(pos);
             if (state.is(Blocks.LAVA) && state.getFluidState().isSource()) {
                 if (!lava.contains(pos)) lava.add(pos);
@@ -180,30 +228,32 @@ final class NetherPortal implements Skill {
             if (!FieldKit.diamondPick(p)) {
                 if (!madePick && count(p, Items.DIAMOND) >= 3 && count(p, Items.STICK) >= 2) {
                     madePick = true;
-                    child = tasks.craft("diamond_pickaxe", 1);
+                    child = Workshop.craft(tasks, p, p.getDirection(), "diamond_pickaxe", 1);
                     return Outcome.RUNNING;
                 }
+                shortage = new Shortage("diamond_pickaxe", 1);
                 return fail("need a diamond pickaxe to mine obsidian");
             }
             if (!obsidian.isEmpty()) {
                 phase = Phase.HARVEST;
                 return Outcome.RUNNING;
             }
-            int ground = p.getBlockY() - 1;
-            if (lava.stream().noneMatch(pos -> pos.getY() == ground))
-                return fail("need ten obsidian, or a lava pool in view and a water bucket");
+            if (seekWater && count(p, Items.BUCKET) > 0) return seek(PortalSurvey.Need.WATER);
+            if (lava.isEmpty()) return seek(PortalSurvey.Need.POOL);
             if (count(p, Items.WATER_BUCKET) == 0) {
-                if (count(p, Items.BUCKET) > 0 && !filled) {
-                    filled = true;
+                if (count(p, Items.BUCKET) > 0) {
+                    survey.remember(PortalSurvey.Need.POOL, lava.getFirst());
                     child = new FillBucket(tasks.claims());
                     return Outcome.RUNNING;
                 }
                 int iron = count(p, Items.IRON_INGOT) - (count(p, Items.FLINT_AND_STEEL) > 0 ? 0 : 1);
                 if (count(p, Items.BUCKET) == 0 && !madeBucket && iron >= 3) {
                     madeBucket = true;
-                    child = tasks.craft("bucket", 1);
+                    child = Workshop.craft(tasks, p, p.getDirection(), "bucket", 1);
                     return Outcome.RUNNING;
                 }
+                if (count(p, Items.BUCKET) == 0)
+                    shortage = new Shortage("iron_ingot", count(p, Items.FLINT_AND_STEEL) > 0 ? 3 : 4);
                 return fail(count(p, Items.BUCKET) > 0 ? "need water in view to fill the bucket"
                         : "need a bucket to turn lava into obsidian");
             }
@@ -213,19 +263,24 @@ final class NetherPortal implements Skill {
             return Outcome.RUNNING;
         }
         if (count(p, Items.FLINT_AND_STEEL) == 0) {
-            if (count(p, Items.IRON_INGOT) == 0) return fail("need an iron ingot for flint and steel");
+            if (count(p, Items.IRON_INGOT) == 0) {
+                shortage = new Shortage("iron_ingot", 1);
+                return fail("need an iron ingot for flint and steel");
+            }
             if (count(p, Items.FLINT) > 0) {
                 phase = Phase.CRAFT;
                 return Outcome.RUNNING;
             }
-            if (gravel.isEmpty() && count(p, Items.GRAVEL) == 0) return fail("need flint, or gravel in view");
+            if (gravel.isEmpty() && count(p, Items.GRAVEL) == 0) return seek(PortalSurvey.Need.GRAVEL);
             phase = Phase.FLINT;
             tries = 0;
             return Outcome.RUNNING;
         }
         int raisers = RAISER_ITEMS.stream().mapToInt(item -> Progression.count(p, item)).sum();
-        if (FacePlace.count(p, FacePlace.FILLER) < PortalFrame.FILLER || raisers < 2)
+        if (FacePlace.count(p, FacePlace.FILLER) < PortalFrame.FILLER || raisers < 2) {
+            shortage = new Shortage("cobblestone", PortalFrame.FILLER);
             return fail("need four cobblestone or dirt for the scaffold and corners");
+        }
         phase = Phase.HOME;
         return Outcome.RUNNING;
     }
@@ -245,8 +300,15 @@ final class NetherPortal implements Skill {
                 if (!p.onGround()) return Outcome.RUNNING;
                 if (plan == null) {
                     eyes.tick(80);
-                    var found = PortalFrame.cast(eyes, lava.stream().map(pos -> new int[]{pos.getX(), pos.getY(), pos.getZ()}).toList(),
-                            p.getBlockY() - 1, p.getBlockX(), p.getBlockZ());
+                    // The bank can be lower than the lookout. The pouring
+                    // stance must be level with the witnessed sources.
+                    PortalFrame.Known shore = (x,y,z) -> {
+                        var cell = new BlockPos(x,y,z);
+                        return tasks.claims().inYard(cell) || tasks.claims().building(cell)
+                                ? PortalFrame.Seen.UNKNOWN : eyes.at(cell);
+                    };
+                    var found = PortalFrame.cast(shore, lava.stream().map(pos -> new int[]{pos.getX(), pos.getY(), pos.getZ()}).toList(),
+                            lava.getFirst().getY(), p.getBlockX(), p.getBlockZ());
                     if (eyes.spent()) return Outcome.RUNNING;
                     if (found == null) return fail("no dry spot beside the lava pool to pour from");
                     plan = found;
@@ -265,6 +327,12 @@ final class NetherPortal implements Skill {
             }
             case RAISE -> {
                 if (!settled(p)) return Outcome.RUNNING;
+                // Recheck after braking. The crossing tick can be on centre while the final
+                // fraction of a step carries the player outside the legal jump placement.
+                if (!centered(p, new BlockPos(plan.sx(), plan.sy() + 1, plan.sz()))) {
+                    cast = Cast.WALK;
+                    return Outcome.RUNNING;
+                }
                 String name = raiser(p);
                 if (name == null) return fail("need a cobblestone or dirt block to stand on");
                 detail = "raising a block to pour from";
@@ -557,17 +625,15 @@ final class NetherPortal implements Skill {
 
     private Outcome home(EntityPlayerMPFake p) {
         detail = "walking back to open ground";
-        if (p.blockPosition().distManhattan(home) <= 1 || ticks % 400 == 399) {
+        if (p.position().distanceToSqr(Vec3.atBottomCenterOf(home)) <= 2.25) {
             walker.stop(p);
+            if (returnFailure != null) return fail(returnFailure);
             phase = Phase.SITE;
             candidates = null;
             return Outcome.RUNNING;
         }
-        var movement = walker.tick(p, Vec3.atBottomCenterOf(home), 0.4);
-        if (movement == Navigator.Result.WALKING) return Outcome.RUNNING;
-        walker.stop(p);
-        phase = Phase.SITE;
-        candidates = null;
+        if (++homeAttempts > 2) return fail("could not return to the frame site");
+        child = new Walk(home, 1.4).timberReturn(p.blockPosition(), tasks.claims());
         return Outcome.RUNNING;
     }
 
@@ -594,11 +660,22 @@ final class NetherPortal implements Skill {
                 return Outcome.RUNNING;
             }
         }
+        if (siteMoves < 4) {
+            var nearby = home.relative(Direction.from2DDataValue(siteMoves++), 11);
+            child = new Walk(nearby, 2).timberReturn(p.blockPosition(),tasks.claims());
+            return Outcome.RUNNING;
+        }
         return fail("no level, open ground for a four by five frame in view");
     }
 
     private boolean diggable(EntityPlayerMPFake p, PortalFrame.Site candidate) {
         var claims = tasks.claims();
+        // A waiting helper can otherwise end up in the trench after
+        // the first cut, blocking the frame once obsidian is committed.
+        var space = new net.minecraft.world.phys.AABB(pos(candidate,0,0,0))
+                .minmax(new net.minecraft.world.phys.AABB(pos(candidate,3,5,2)));
+        if (!p.level().getEntities(p, space, other -> other instanceof net.minecraft.world.entity.LivingEntity
+                && other.isAlive() && !other.isSpectator()).isEmpty()) return false;
         for (int u = 0; u <= 3; u++) for (int v = 0; v <= 5; v++) for (int n = 0; n <= 2; n++) {
             var pos = pos(candidate, u, v, n);
             if (!Protection.permits(p, pos) || claims.building(pos) || claims.inYard(pos)) return false;
@@ -738,7 +815,7 @@ final class NetherPortal implements Skill {
         return Outcome.FAILED;
     }
 
-    @Override public String detail() { return detail; }
+    @Override public String detail() { return child == null ? detail : detail + " · " + child.detail(); }
 
     /** Pause anywhere except while poured water is out. The current step restarts from its stance. */
     @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {

@@ -34,7 +34,7 @@ final class ForestReturn extends JobSteps {
         }
         if (player.level() != player.level().getServer().overworld() || logs < 5 && planks < 16
                 || home.getY() - player.getBlockY() < 6 || player.blockPosition().distSqr(home) > 128 * 128)
-            return new Walk(home, radius).homeward().surfaceTrip(player.blockPosition());
+            return new Walk(home, radius).timberReturn(player.blockPosition(), tasks.claims());
         return new ForestReturn(tasks, home, radius, player.getBlockY());
     }
 
@@ -58,6 +58,14 @@ final class ForestReturn extends JobSteps {
         if (arrived) return null;
         if (!Farm.ready(p) || !p.onGround() || ++actions > 128) return fail("lost the uphill route");
         var here = p.blockPosition();
+        // An uphill search can step onto the crown between the hollow and
+        // the yard. Holding the highest leaf as the minimum elevation traps
+        // the carrier on it. Resume a surface trip with visible descents.
+        if (here.distSqr(home) >= 32 * 32 && new NavigationTerrain(p).leaves(
+                new NavigationRoute.Cell(here.getX(), here.getZ()))) {
+            walkingHome = true;
+            return new Walk(home, radius).timberReturn(here, tasks.claims());
+        }
         // A wood run can end in a long mining staircase. Preserve the work
         // yard's exact arrival radius. A missing tread can cost one support.
         if (actions == 1 && home.getY() - here.getY() >= LoadedReturn.Evidence.MIN_RISE && CaveAscent.rockAbove(p)) {
@@ -71,7 +79,13 @@ final class ForestReturn extends JobSteps {
             if (!checked) {
                 var view = new NavigationTerrain(p, false, true);
                 var floor = view.at(new NavigationRoute.Cell(here.getX(), here.getZ()));
-                if (!floor.level(here.getY())) return fail("no visible footing");
+                if (!floor.level(here.getY())) {
+                    // The last pickup can leave the player's heels on the edge of
+                    // a higher block. A normal walk can recenter on observed support
+                    // underfoot. Never plan an uphill cut or a lift from this stance.
+                    walkingHome = true;
+                    return new Walk(home, radius).timberReturn(here, tasks.claims());
+                }
                 visited.add(here.immutable());
                 return new NaturalExit(here, visited, floor, home, sideSteps < 3);
             }
@@ -91,6 +105,9 @@ final class ForestReturn extends JobSteps {
         }
         walkingHome = true;
         var route = new Walk(home, radius).homeward();
-        return here.getY() + 1 < home.getY() ? route.mineApproach(highest) : route.surfaceTrip(here);
+        // Keep the no-descent rule under a roof. On an open hillside a
+        // timber carrier may need to cross the valley they came through.
+        return here.getY() + 1 < home.getY() && (here.distSqr(home) < 32 * 32 || CaveAscent.underBank(p))
+                ? route.mineApproach(highest) : route.timberReturn(here, tasks.claims());
     }
 }

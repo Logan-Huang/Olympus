@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -25,12 +26,16 @@ import java.util.UUID;
 final class Salvage {
     private static final EntityTypeTest<Entity, ItemEntity> ITEMS = EntityTypeTest.forClass(ItemEntity.class);
     private record PrivateSite(ResourceKey<Level> world, Vec3 site, long until) {}
-    private record Hazard(Vec3 position, double radius) {}
+    private record ArrowWarning(ResourceKey<Level> world, Vec3 site, long until) {}
+    private record Hazard(Vec3 position, double radius, UUID id) {}
     private record View(int tick, ResourceKey<Level> world, ArrayList<Hazard> hazards) {}
     private final Map<UUID, View> views = new HashMap<>();
     private final ArrayDeque<PrivateSite> privateSites = new ArrayDeque<>();
+    private final ArrayDeque<ArrowWarning> warnings = new ArrayDeque<>();
     private final ArrayDeque<Recovery> reports = new ArrayDeque<>();
     private final Map<UUID, Trip> trips = new HashMap<>();
+    private final Map<Recovery, Integer> dispatch = new HashMap<>();
+    private final Map<Recovery, Scout> searching = new HashMap<>();
     private final Map<UUID, Integer> next = new HashMap<>();
     private record Attempt(UUID worker, UUID item) {}
     private record Retry(int count, int next) {}
@@ -42,7 +47,9 @@ final class Salvage {
 
     void strand(UUID item, int tick) {
         int count = Math.min(4, stranded.getOrDefault(item, new Retry(0, 0)).count + 1);
-        stranded.put(item, new Retry(count, tick + 600 * count * count));
+        // One blocked side of a slope shouldn't black out the stack for its
+        // entire lifetime. Keep individual failures on a longer cooldown.
+        stranded.put(item, new Retry(count, tick + 20 * count * count));
     }
 
     boolean stranded(ItemEntity drop, int tick) {
@@ -50,15 +57,39 @@ final class Salvage {
         return retry != null && retry.next > tick;
     }
 
-    Recovery witness(EntityPlayerMPFake dead, boolean civic) {
-        var receipt = new Recovery(dead, civic, this);
+    Recovery witness(EntityPlayerMPFake dead, boolean civic, Claims claims) {
+        var receipt = new Recovery(dead, civic, claims);
+        var hit = dead.getLastDamageSource(3);
+        if (civic && dead.isDeadOrDying() && hit != null && hit.is(DamageTypes.ARROW)) {
+            // Report only our own last position and injury. A second
+            // death nearby matters even if that worker had no items left.
+            long now = dead.level().getGameTime();
+            warnings.removeIf(w -> w.until <= now);
+            int delay = warned(dead, dead.position()) ? 1200 : 600;
+            if (warnings.size() == 32) warnings.removeFirst();
+            warnings.addLast(new ArrowWarning(dead.level().dimension(), dead.position(), now + delay));
+            Olympus.LOG.info("event=arrow_warning agent={} at={} ticks={}", dead.getScoreboardName(),
+                    dead.blockPosition().toShortString(), delay);
+        }
         if (civic && receipt.witnessed()) {
             if (reports.size() >= 32) reports.removeLast();
             reports.addFirst(receipt);
             next.clear();
-            Olympus.LOG.info("event=drop_report agent={} stock={}", dead.getScoreboardName(), receipt.detail());
+            Olympus.LOG.info("event=drop_report agent={} stock={} at={}", dead.getScoreboardName(), receipt.detail(),
+                    dead.blockPosition().toShortString());
         }
         return receipt;
+    }
+
+    private boolean warned(EntityPlayerMPFake p, Vec3 point) {
+        for (var warning : warnings)
+            if (warning.world == p.level().dimension() && warning.until > p.level().getGameTime()
+                    && warning.site.distanceToSqr(point) <= 16 * 16) return true;
+        return false;
+    }
+
+    boolean unsafeReturn(EntityPlayerMPFake p, Vec3 point) {
+        return warned(p, point) && !Combat.readyForArrows(p);
     }
 
     /** A veto only. Never inspect a human's inventory or use their death as a destination. */
@@ -100,10 +131,26 @@ final class Salvage {
 
     /** Inspect only nearby visible hazards and claimed items. A nearby player is never a source of supplies. */
     boolean safe(EntityPlayerMPFake p, ItemEntity drop) {
-        return Protection.permits(p, drop.blockPosition()) && safePath(p, drop.position());
+        return Protection.canWalk(p, drop.blockPosition()) && safePath(p, drop.position());
     }
 
     boolean safePath(EntityPlayerMPFake p, Vec3 point) {
+        return safePath(p, point, null);
+    }
+
+    /** A paid-workshop throw is normally a hazard for every collector.
+     * Only its own thrower, with the exact receipt, can walk back to it. */
+    boolean safeReturn(EntityPlayerMPFake p, ItemEntity pile) {
+        var origin = (DropOrigin) pile;
+        var receipt = pile.getUUID();
+        return origin.olympus$thrower() != null && origin.olympus$target() == null
+                && pile.getOwner() == p && !protectedDrop(pile)
+                && !DropVeto.of(p.level()).contains(receipt, p.level().getGameTime())
+                && Protection.canWalk(p, pile.blockPosition()) && safePath(p, pile.position(), receipt);
+    }
+
+    private boolean safePath(EntityPlayerMPFake p, Vec3 point, UUID receipt) {
+        if (unsafeReturn(p, point)) return false;
         for (var zone : privateSites)
             if (zone.world == p.level().dimension() && zone.until > p.level().getGameTime()
                     && zone.site.distanceToSqr(point) <= 20 * 20) return false;
@@ -115,6 +162,7 @@ final class Salvage {
         }
         var direction = point.subtract(p.position());
         for (var hazard : view.hazards) {
+            if (receipt != null && receipt.equals(hazard.id())) continue;
             double t = hazard.position.subtract(p.position()).dot(direction) / Math.max(.01, direction.lengthSqr());
             var nearest = p.position().add(direction.scale(Math.clamp(t, 0, 1)));
             if (nearest.distanceToSqr(hazard.position) < hazard.radius * hazard.radius) return false;
@@ -129,18 +177,22 @@ final class Salvage {
                 e -> e != p && e.isAlive() && !e.isSpectator() && (e instanceof ServerPlayer && !(e instanceof EntityPlayerMPFake)
                         || e instanceof Mob && e instanceof Enemy || e instanceof ItemEntity stack
                         && (!unclaimed(stack) || protectedDrop(stack))), hazards, 32);
-        if (hazards.size() == 32) result.add(new Hazard(p.position(), 1));
+        if (hazards.size() == 32) result.add(new Hazard(p.position(), 1, null));
         for (var entity : hazards) {
-            if (!entity.isInvisibleTo(p) && NavigationTerrain.loaded(p.level(), p.blockPosition(), entity.blockPosition())
-                    && p.hasLineOfSight(entity)) result.add(new Hazard(entity.position(), entity instanceof Enemy ? 6 : 3));
+            if (entity.isInvisibleTo(p) || !NavigationTerrain.loaded(p.level(), p.blockPosition(), entity.blockPosition())
+                    || !p.hasLineOfSight(entity)) continue;
+            int radius = entity instanceof Enemy ? 6 : 3;
+            if (entity instanceof Mob mob && RangedCover.threat(mob) && !RangedCover.phantom(mob)
+                    && !Combat.readyForArrows(p)) radius = 16;
+            result.add(new Hazard(entity.position(), radius, entity.getUUID()));
         }
         return result;
     }
 
-    Skill plan(EntityPlayerMPFake p, Claims claims) {
+    Skill plan(EntityPlayerMPFake p, Claims claims, boolean mining) {
         int tick = p.level().getServer().getTickCount();
         if (!p.onGround() || !Farm.ready(p) || next.getOrDefault(p.getUUID(), 0) > tick
-                || !Protection.permits(p, p.blockPosition())) return null;
+                || !Protection.canWalk(p, p.blockPosition())) return null;
         if (tick != round) {
             round = tick;
             scans = 0;
@@ -150,6 +202,25 @@ final class Salvage {
         missed.values().removeIf(previous -> tick >= previous.next + 1200);
         stranded.values().removeIf(previous -> tick >= previous.next + 12000);
         reports.removeIf(r -> r.expired(p.level().getGameTime()));
+        dispatch.keySet().removeIf(r -> !reports.contains(r));
+        var visible = select(p, claims, mining, tick, null);
+        if (visible != null) return visible;
+        for (var receipt : reports) if (receipt.retry(p)) return receipt;
+        if (!mining && p.getInventory().getFreeSlot() >= 0 && p.getHealth() >= 10) {
+            for (var report : reports) {
+                if (searching.containsKey(report) || tick < dispatch.getOrDefault(report, 0)) continue;
+                var site = report.distress(p);
+                if (site == null || !Protection.canWalk(p, site) || !safePath(p, Vec3.atBottomCenterOf(site))) continue;
+                var scout = new Scout(p, report, site, claims);
+                searching.put(report, scout);
+                return scout;
+            }
+        }
+        next.put(p.getUUID(), tick + 20);
+        return null;
+    }
+
+    private Trip select(EntityPlayerMPFake p, Claims claims, boolean mining, int tick, Recovery only) {
         var drops = new ArrayList<ItemEntity>();
         p.level().getEntities(ITEMS, p.getBoundingBox().inflate(24, 10, 24), Entity::isAlive, drops, 64);
         double best = Double.NEGATIVE_INFINITY;
@@ -170,8 +241,13 @@ final class Salvage {
             boolean personal = report != null && report.personal(p);
             // Leave a redundant crew tool for someone who can use it. Recover
             // personal drops as usual and put incidental spares into storage.
-            if (!personal && FieldTools.redundant(p, FieldTools.id(drop.getItem()))) continue;
+            if (only != null && report != only) continue;
+            if (report == null && FieldTools.redundant(p, FieldTools.id(drop.getItem()))) continue;
             if (report != null && !personal && report.collecting(tick)) continue;
+            // Preserve the mining trip between cuts. Other residents can collect loose
+            // leaf litter while the miner still recovers gear, logs, food and death drops.
+            if (mining && report == null && !DropPriority.interruptsMining(FieldTools.id(drop.getItem()),
+                    Reflexes.edible(drop.getItem()))) continue;
             var score = score(p, drop);
             if (report == null && !ordinary(drop.getItem())) continue;
             score += personal ? 1280 : report != null ? 640 : 0;
@@ -185,10 +261,60 @@ final class Salvage {
             trips.put(selected.getUUID(), trip);
             return trip;
         }
-        for (var receipt : reports) if (receipt.retry(p)) return receipt;
-        // Make room for the rest of the roster in subsequent two-worker scans.
-        next.put(p.getUUID(), tick + 20);
         return null;
+    }
+
+    /** A house or the lip of a hill can hide a whole pile. Approach the call
+     * once, switching to the ordinary pickup checks at the first sighting. */
+    private final class Scout implements Skill {
+        final Recovery report;
+        final Claims claims;
+        final BlockPos site;
+        final Walk walk;
+        int age;
+        Trip pickup;
+
+        Scout(EntityPlayerMPFake p, Recovery report, BlockPos site, Claims claims) {
+            this.report = report;
+            this.claims = claims;
+            this.site = site;
+            walk = new Walk(site, 1.5).surfaceTrip(p.blockPosition());
+        }
+
+        @Override public Outcome tick(EntityPlayerMPFake p) {
+            if (pickup != null) return pickup.tick(p);
+            int tick = p.level().getServer().getTickCount();
+            if (++age > 600 || report.expired(p.level().getGameTime()) || report.collecting(tick)
+                    || p.level() != p.level().getServer().overworld() || p.isOnFire() || p.getHealth() <= 6
+                    || !Protection.canWalk(p, site)) return Outcome.FAILED;
+            if (age % 6 == 1 && p.onGround()) {
+                if (!safePath(p, Vec3.atBottomCenterOf(site))) return Outcome.FAILED;
+                pickup = select(p, claims, false, tick, report);
+                if (pickup != null) {
+                    walk.stop(p);
+                    return pickup.tick(p);
+                }
+            }
+            var result = walk.tick(p);
+            if (result == Outcome.SUCCESS) {
+                pickup = select(p, claims, false, tick, report);
+                if (pickup == null) return Outcome.FAILED;
+                walk.stop(p);
+                return pickup.tick(p);
+            }
+            return result;
+        }
+
+        @Override public String detail() {
+            return pickup == null ? "searching for crew drops near " + site.toShortString() : pickup.detail();
+        }
+
+        @Override public void stop(EntityPlayerMPFake p) {
+            if (pickup == null) walk.stop(p);
+            else pickup.stop(p);
+            searching.remove(report, this);
+            dispatch.put(report, p.level().getServer().getTickCount() + (pickup == null ? 300 : 80));
+        }
     }
 
     private static boolean ordinary(ItemStack stack) {
@@ -209,7 +335,7 @@ final class Salvage {
         Vec3 seen;
         final String source;
         final ItemStack stack;
-        final Navigator navigator = new Navigator();
+        final Navigator navigator = new Navigator().singleHop();
         final PickupRoute route;
         int age, before, possible, unseen;
         String reason = "";
@@ -263,7 +389,7 @@ final class Salvage {
                 // cannot redirect the walk or establish a pickup receipt.
                 possible = 0;
                 if (++unseen > 60 || p.distanceToSqr(seen) > 26 * 26) return stranded("lost sight of stack");
-                if (!Protection.permits(p, BlockPos.containing(seen)) || !safePath(p, seen))
+                if (!Protection.canWalk(p, BlockPos.containing(seen)) || !safePath(p, seen))
                     return fail("unsafe approach");
                 // A stack seen on a crown is hidden from below. Walk under its last sighting.
                 var under = canopy ? new Vec3(seen.x, p.getY(), seen.z) : seen;

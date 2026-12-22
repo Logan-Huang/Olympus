@@ -136,19 +136,44 @@ final class Replant implements Skill {
         var ground = target.below();
         var hit = Sight.ray(p, Vec3.atBottomCenterOf(target).add(0, -0.03, 0), Sight.RANGE, ClipContext.Fluid.ANY);
         if (!Sight.hits(hit, ground) || hit.getDirection() != Direction.UP) return false;
+        return earth(p, ground);
+    }
+
+    private static boolean earth(EntityPlayerMPFake p, BlockPos ground) {
         var state = p.level().getBlockState(ground);
         return state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT) || state.is(Blocks.PODZOL);
     }
 
+    /** A ring of grass or litter on forest soil is fine. Never replace it,
+     * or mistake a cultivated plot or a path for the edge of a clearing. */
+    private static boolean margin(EntityPlayerMPFake p, BlockPos neighbor) {
+        var hit = Sight.soil(p, Vec3.atBottomCenterOf(neighbor).add(0, -.03, 0));
+        if (!Sight.hits(hit, neighbor.below()) || hit.getDirection() != Direction.UP
+                || !earth(p, neighbor.below())) return false;
+        var clear = Sight.soil(p, Vec3.atCenterOf(neighbor));
+        if (clear == null || clear.getType() != HitResult.Type.MISS) return false;
+        var state = p.level().getBlockState(neighbor);
+        return state.isAir() || NavigationTerrain.cover(state);
+    }
+
     private boolean space(EntityPlayerMPFake p, BlockPos target) {
         if (!Protection.permits(p, target) || !Protection.permits(p, target.below())) return false;
-        for (int y = 1; y <= 6; y++) if (!clear(p, target.above(y))) return false;
+        // The crown is usually still there when the last log falls. Only
+        // natural, dry leaves may occupy the upper part of a growing column.
+        if (!clear(p, target.above())) return false;
+        for (int y = 2; y <= 6; y++) {
+            var pos = target.above(y);
+            var ray = Sight.throughLeaves(p, Vec3.atCenterOf(pos));
+            if (ray == null || ray.getType() != HitResult.Type.MISS) return false;
+            var state = p.level().getBlockState(pos);
+            if (!state.isAir() && !LeafShake.natural(state)) return false;
+        }
         // Keep a complete, observed ring of ordinary soil between the sapling and any paths,
         // farms, workstations, other saplings or cliff edges. Never replace vegetation.
         for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
             if (dx == 0 && dz == 0) continue;
             var neighbor = target.offset(dx, 0, dz);
-            if (!clear(p, neighbor) || !soil(p, neighbor)) return false;
+            if (!margin(p, neighbor)) return false;
         }
         // Reservation and protection checks only. Do not read terrain in the buffer.
         for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) {

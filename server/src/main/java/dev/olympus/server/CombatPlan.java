@@ -114,6 +114,22 @@ final class CombatPlan {
         return new Arms(stoneBlade ? "stone_sword" : "wooden_sword", batches, sticks < 1);
     }
 
+    /** Preparing ahead of night must leave a portable table and two handles. Miners also
+     * keep eight boards for fuel and enough cobble for a furnace and a replacement pick. */
+    static Arms spareArms(int logs, int planks, int sticks, int stone, int tables, boolean miner) {
+        int spareRock = miner ? Math.max(0, stone - 11) : stone;
+        var order = arms(logs, planks, sticks, spareRock, tables);
+        if (order == null) return null;
+        int used = (tables > 0 ? 0 : 4) + (order.sticks() ? 2 : 0) + (spareRock >= 2 ? 0 : 2);
+        int leftSticks = order.sticks() ? 3 : sticks - 1;
+        int reserve = (tables > 0 ? 0 : 4) + (leftSticks >= 2 ? 0 : 2) + (miner ? 8 : 0);
+        return logs * 4 + planks - used >= reserve ? order : null;
+    }
+
+    static boolean sparePick(int stoneCuts, int wear, int oreCuts) {
+        return oreCuts >= MiningReserve.ORE_RESERVE && stoneCuts - Math.max(1, wear) >= 64;
+    }
+
     /** Health below which a worker stops trading blows and retreats. A crowd raises the floor. */
     static double retreatHealth(int hostiles) {
         return hostiles > 1 ? 10 : 8;
@@ -126,7 +142,59 @@ final class CombatPlan {
         return health > floor;
     }
 
+    /** Avoid backing into hazards in a portal room for a pair of weak attackers. */
+    static boolean standAgainstSilverfish(double health, int armor, int crowd, double danger, double distance) {
+        return health > 8 && armor >= 12 && crowd <= 2 && danger <= 0.8 && distance <= 6;
+    }
+
+    static final int ARCHER_RANGE = 16;
+
+    /** Resolve immediate danger before applying the usual distance and target-retention bonuses. */
+    static int priority(double distance, boolean freshHit, boolean drawingBow) {
+        if (distance <= 3.5) return freshHit ? 0 : 1;
+        if (freshHit) return 2;
+        return drawingBow && distance <= ARCHER_RANGE ? 3 : 4;
+    }
+
+    /** A lone bow skeleton shoots even while a worker retreats. Counter it inside its
+     * firing range and finish the exchange, even when ordinary travel is too risky. */
+    static boolean duelArcher(int crowd, boolean counted, double distance, boolean engaged, boolean provoked) {
+        return crowd == (counted ? 1 : 0) && (distance <= ARCHER_RANGE || engaged || provoked);
+    }
+
+    /** Repeated punches push a strafing archer well past the original sighting.
+     * Permit up to three more blocks per landed melee hit while still in close contact. */
+    static boolean closeDuel(int hits, int quietTicks, double gap, double fromStart, double leash) {
+        return hits > 0 && quietTicks <= 50 && gap <= 7 && fromStart <= Math.min(72, leash + 3 * hits);
+    }
+
     enum Move { STRIKE, JUMP, WAIT, APPROACH, BACK_OFF, STRAFE, HOLD }
+
+    /** Keep up with an archer's knockback instead of backing away as for a melee attacker. */
+    static Move archerMove(double gap, boolean inReach, boolean ready, boolean shield, boolean dodge) {
+        // A player can swing during a sidestep. Losing this swing lets the
+        // skeleton back out of reach and take another shot.
+        if (ready && inReach) return Move.STRIKE;
+        if (!shield && dodge) return Move.STRAFE;
+        if (!inReach) return Move.APPROACH;
+        if (shield) return Move.HOLD;
+        return gap < 1.9 ? Move.STRAFE : Move.APPROACH;
+    }
+
+    /** Count consecutive ticks of visible draw. Begin a sidestep or keep a shield up
+     * ahead of a full draw, then allow a short flight time after release. */
+    static final class BowDraw {
+        private int last;
+        private int ticks;
+        private int until;
+
+        boolean imminent(int now, boolean drawing, double distance) {
+            ticks = !drawing ? 0 : last + 1 == now ? ticks + 1 : 1;
+            last = now;
+            if (ticks >= 14) until = now + Math.max(5, 3 + (int) Math.ceil(distance / 1.5));
+            return now < until;
+        }
+    }
 
     /**
      * One melee decision. {@code closing} is the observed approach speed in blocks per tick,
@@ -162,6 +230,16 @@ final class CombatPlan {
     /** Ticks after a shield is raised before vanilla blocks with it. */
     static final int SHIELD_DELAY = 5;
 
+    /** A shield needs to be active before impact. Do not abandon a guard already in use. */
+    static boolean lateToRaise(double flightTicks, boolean guarding) {
+        return !guarding && flightTicks <= SHIELD_DELAY;
+    }
+
+    /** A critical worker can counter up close. Do not force an exposed charge from across a field. */
+    static boolean exposedToArcher(double health, double distance, boolean shield, boolean launcher, boolean landedRecently) {
+        return health <= 6 && distance > 5 && !shield && !launcher && !landedRecently;
+    }
+
     record Approach(double distance, double ticks) {}
 
     /**
@@ -170,6 +248,11 @@ final class CombatPlan {
      */
     static Approach closest(double px, double py, double pz, double vx, double vy, double vz, double gravity,
                             double tx, double ty, double tz, int horizon) {
+        return closest(px, py, pz, vx, vy, vz, gravity, 1, tx, ty, tz, horizon);
+    }
+
+    static Approach closest(double px, double py, double pz, double vx, double vy, double vz, double gravity,
+                            double drag, double tx, double ty, double tz, int horizon) {
         double best = Double.MAX_VALUE, when = 0;
         for (int tick = 0; tick < horizon; tick++) {
             double length = vx * vx + vy * vy + vz * vz;
@@ -185,7 +268,9 @@ final class CombatPlan {
             px += vx;
             py += vy;
             pz += vz;
-            vy -= gravity;
+            vx *= drag;
+            vz *= drag;
+            vy = vy * drag - gravity;
         }
         return new Approach(best, when);
     }
@@ -193,6 +278,11 @@ final class CombatPlan {
     /** An airborne projectile that will pass within reach of the body soon enough to guard against. */
     static boolean incoming(Approach approach, double speed) {
         return speed > 0.25 && approach.distance() < 1.5 && approach.ticks() > 0 && approach.ticks() <= 14;
+    }
+
+    static boolean earlier(Approach candidate, Approach current) {
+        return current == null || candidate.ticks() < current.ticks()
+                || candidate.ticks() == current.ticks() && candidate.distance() < current.distance();
     }
 
     /** Arrow physics in vanilla order: move, apply drag, then gravity. */
@@ -227,7 +317,11 @@ final class CombatPlan {
      */
     static double elevation(double distance, double rise, double speed, double gravity, double drag) {
         if (distance < 0.5) return Math.atan2(rise, Math.max(0.01, distance));
-        double low = -Math.PI / 3, high = Math.PI / 4;
+        // A ledge can be steeper than 45 degrees while still in bow range.
+        // Allow three blocks above the sight line to bracket the low arc.
+        // The flight simulation must still reach that height.
+        double low = Math.min(-Math.PI / 3, Math.atan2(rise, distance));
+        double high = Math.max(Math.PI / 4, Math.atan2(rise + 3, distance));
         if (heightAt(distance, high, speed, gravity, drag) < rise) return Double.NaN;
         for (int i = 0; i < 40; i++) {
             double mid = (low + high) / 2;

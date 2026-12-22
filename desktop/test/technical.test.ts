@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { snapshot } from '../src/data.ts';
+import { farmAnchor, spawnerPins } from '../src/spawnerMap.ts';
 import { defaultChoice, technicalCode, technicalProject } from '../src/technical.ts';
 import { projectScene } from '../src/studio/projectPlan.ts';
 
@@ -43,6 +44,22 @@ test('the live snapshot carries a bounded technical preview and known spawners',
     { ...preview, file: '../escape.schem' },
     { ...preview, marks: [{ kind: 'Stand!', x: 0, y: 0, z: 0 }] },
   ]) assert.throws(() => snapshot({ ...offline, technical: { ...view, preview: wrong } }), /technical/);
+});
+
+test('spawner pins keep height, witness and dimension, including legacy Overworld sightings', () => {
+  const old = view.spawners[0]!;
+  const spawners = [old, { ...old, y: -10, mob: 'trial' },
+    { ...old, y: -12, mob: 'unknown' }, { ...old, dimension: 'minecraft:the_nether' }];
+  const parsed = snapshot({ ...offline, technical: { ...view, spawners } }).technical!.spawners;
+  const pins = spawnerPins(parsed, offline.dimension);
+  assert.deepEqual(pins.map(pin => pin.title), ['Skeleton spawner', 'Trial spawner', 'Monster spawner']);
+  assert.equal(pins[0]!.label, 'Skeleton spawner at 24, -30, 24 · Seen by Atlas');
+  assert.equal(new Set(pins.map(pin => pin.id)).size, 3);
+  assert.equal(spawnerPins(parsed, 'minecraft:the_nether').length, 1);
+  assert.deepEqual(spawnerPins(undefined, offline.dimension), []);
+  assert.deepEqual(parsed.filter(farmAnchor), [parsed[0]]);
+  for (const bad of [[{ ...old, dimension: 'not a dimension' }], Array(65).fill(old)])
+    assert.throws(() => snapshot({ ...offline, technical: { ...view, spawners: bad } }), /technical/);
 });
 
 test('owner choices compose only canonical clamped codes', () => {

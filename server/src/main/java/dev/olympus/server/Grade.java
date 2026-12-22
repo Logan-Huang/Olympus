@@ -22,6 +22,7 @@ final class Grade extends JobSteps {
     private int trims;
     private int sidesteps;
     private final java.util.Set<BlockPos> plot = new java.util.HashSet<>();
+    private final java.util.Set<BlockPos> cuts = new java.util.HashSet<>();
     // Skip-and-return on a hillside: one awkward cut or fill waits behind the rest of the plot.
     static final int DEFERRALS = 3;
     private final java.util.Map<BlockPos, Integer> deferrals = new java.util.HashMap<>();
@@ -49,6 +50,7 @@ final class Grade extends JobSteps {
                 .sorted(java.util.Comparator.comparing(Change::cut)
                         .thenComparingInt(c -> c.feet().getY()).reversed()).toList());
         for (var change : changes) {
+            if (change.cut()) cuts.add(change.feet());
             var cover = change.cut() ? change.feet().above() : change.feet().below();
             plot.add(cover);
             plot.add(cover.above());
@@ -66,9 +68,26 @@ final class Grade extends JobSteps {
         if (shortfall > 0 && Farm.ready(p) && p.getHealth() >= 12 && p.getFoodData().getFoodLevel() >= 10
                 && p.getInventory().getFreeSlot() >= 0)
             return new Gather(tasks.claims(), Math.min(4, Math.ceilDiv(shortfall, 4)), null, 16);
-        // Stay off all the surveyed cuts instead of blocking the shovel with our feet.
+        return stepClear(p, layout, origin, worker);
+    }
+
+    // A helper can finish a walk or a timber trip standing on the next cut.
+    // Check a short visible sidestep before aiming at a distant wing.
+    Skill stepClear(EntityPlayerMPFake p, BuildLayout layout, BlockPos origin, int worker) {
         if (!plot.contains(p.blockPosition())) return null;
         var terrain = new NavigationTerrain(p);
+        for (int radius = 1; radius <= 3; radius++) {
+            for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                var next = p.blockPosition().relative(dir, radius);
+                var cell = new NavigationRoute.Cell(next.getX(), next.getZ());
+                var floor = terrain.at(cell);
+                if (!floor.usable() || !floor.jumpClear() || floor.y() != Math.rint(floor.y())
+                        || Math.abs(floor.y() - p.getBlockY()) > 1 || terrain.leaves(cell)) continue;
+                var landing = next.atY((int) floor.y());
+                if (!plot.contains(landing) && Protection.permits(p, landing) && Protection.permits(p, landing.below()))
+                    return new Walk(landing, 0.28);
+            }
+        }
         int wing = worker == 1 ? 0 : layout.local().width() - 1;
         for (int dz = -2; dz >= -5; --dz) {
             var pos = SiteSurvey.at(origin, layout, wing, 0, dz);
@@ -98,7 +117,15 @@ final class Grade extends JobSteps {
         int count = deferrals.merge(change.feet(), 1, Integer::sum);
         if (count > DEFERRALS) return false;
         changes.remove(index);
-        changes.add(change);
+        // Keep the lower work platform intact until all higher cuts succeed.
+        // Cutting around a postponed top block leaves a two-high pillar whose
+        // surface is no longer visible from anywhere on the finished plot.
+        int after = index;
+        if (change.cut() && layered) {
+            while (after < changes.size() && changes.get(after).cut()
+                    && changes.get(after).feet().getY() == change.feet().getY()) after++;
+        } else after = changes.size();
+        changes.add(after, change);
         verify = approached = checking = false;
         trims = sidesteps = 0;
         brush = null;
@@ -147,10 +174,20 @@ final class Grade extends JobSteps {
         var cell = new NavigationRoute.Cell(feet.getX(), feet.getZ());
         var terrain = NavigationTerrain.grade(p);
         var surface = terrain.at(cell);
-        if (!verify && !approached && surface.level(feet.getY()) && surface.jumpClear() && Protection.permits(p, feet.below())) {
+        // A fresh retry replays the complete survey, even if both cuts on
+        // another column were paid for. Accept only a visible, permitted
+        // landing at an actual height in this column's survey.
+        var retained = feet;
+        if (layered && change.cut()) {
+            while (surface.usable() && surface.y() < retained.getY() && cuts.contains(retained.below()))
+                retained = retained.below();
+        }
+        if (!verify && surface.level(retained.getY()) && surface.jumpClear() && !terrain.leaves(cell)
+                && Protection.permits(p, retained.below()) && !tasks.claims().building(retained.below())) {
             Olympus.LOG.info("event=graded agent={} change={} feet={} retained=true", p.getGameProfile().name(),
                     change.cut() ? "cut" : "fill", feet.toShortString());
             index++;
+            approached = false;
             trims = sidesteps = 0;
             checking = false;
             return next(p);

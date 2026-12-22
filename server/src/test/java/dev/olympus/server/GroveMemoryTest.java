@@ -4,6 +4,40 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GroveMemoryTest {
+    @Test void distantForestsRequireDistinctHarvestedTrunksAndRestBetweenTrips() {
+        var grove = new GroveMemory();
+        var worker = java.util.UUID.randomUUID();
+        var first = new GroveMemory.Visit(132, 70, 20, 100);
+        var other = new GroveMemory.Visit(136, 70, 22, 1510);
+        grove.harvested(first, worker, 133, 20);
+        grove.harvested(new GroveMemory.Visit(134, 72, 20, 250), worker, 133, 20);
+        assertNull(grove.forest(0, 73, 25, 1500, p -> true));
+        grove.harvested(other, worker, 137, 22);
+        assertNull(grove.forest(0, 30, 25, 1700, p -> true));
+        assertNull(grove.forest(-80, 73, 25, 1700, p -> true));
+        assertNull(grove.forest(0, 73, 25, 1700, p -> false));
+        assertEquals(other, grove.forest(0, 73, 25, 1700, p -> true));
+        assertNull(grove.forest(0, 73, 25, 1701, p -> true));
+        assertEquals(other, grove.forest(0, 73, 25, 2900, p -> true));
+        grove.searched(137, 70, 22);
+        assertNull(grove.forest(0, 73, 25, 5000, p -> true));
+    }
+
+    @Test void rememberEmptySurveysUntilThisWorkerGetsTimberOrTheStandChanges() {
+        var grove = new GroveMemory();
+        var worker = java.util.UUID.randomUUID();
+        var other = java.util.UUID.randomUUID();
+        grove.missed(worker,100);
+        grove.missed(worker,940);
+        grove.remember(new GroveMemory.Visit(10,100,-15,1300),other);
+        assertEquals(2,grove.failures(worker,1301));
+        assertEquals(0,grove.failures(other,1301));
+        grove.remember(new GroveMemory.Visit(20,100,11,1500),worker);
+        assertEquals(0,grove.failures(worker,1501));
+        grove.missed(worker,1800);
+        assertEquals(0,grove.failures(worker,8000));
+    }
+
     @Test void allScoutsSeparateAndRetryInDifferentSectors() {
         var agents = Roster.SLOTS;
         assertEquals(agents.size(),

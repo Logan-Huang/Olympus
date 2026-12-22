@@ -23,6 +23,7 @@ final class BlockCut implements Skill {
     private final BlockPos pos;
     private final Vec3 point;
     private BlockState seen;
+    private boolean ownCast;
     private Direction side;
     private ItemStack tool;
     private float progress;
@@ -38,6 +39,15 @@ final class BlockCut implements Skill {
     /** Aim at the top of the block under the feet: the scaffold comes down one block at a time. */
     static BlockCut under(BlockPos pos) {
         return new BlockCut(pos, Vec3.atCenterOf(pos).add(0, 0.499, 0));
+    }
+
+    /** Only a witnessed, just-converted source. Its floor, water on three sides
+     * and dry bank were visible before pouring. No lookup behind the new block. */
+    static BlockCut cast(ObsidianCast.Receipt receipt) {
+        var cut = under(receipt.pos);
+        cut.seen = Blocks.OBSIDIAN.defaultBlockState();
+        cut.ownCast = true;
+        return cut;
     }
 
     static boolean ground(BlockState state) {
@@ -60,13 +70,15 @@ final class BlockCut implements Skill {
         return state.is(Blocks.GRAVEL) || ground(state);
     }
 
-    private static int toolFor(EntityPlayerMPFake player, BlockState state) {
+    private static int toolFor(EntityPlayerMPFake player, BlockState state, boolean ownCast) {
         var inventory = player.getInventory();
         int best = -1;
         float speed = 0;
         for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
             var stack = inventory.getItem(i);
             if (stack.isEmpty() || state.requiresCorrectToolForDrops() && !stack.isCorrectToolForDrops(state)) continue;
+            if (ownCast && (!FieldTools.ordinary(stack)
+                    || stack.getMaxDamage() - stack.getDamageValue() <= MiningReserve.ORE_RESERVE)) continue;
             if (stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= 2) continue;
             float s = stack.getDestroySpeed(state);
             if (s > speed) {
@@ -83,7 +95,7 @@ final class BlockCut implements Skill {
     }
 
     static boolean hasTool(EntityPlayerMPFake player, BlockState state) {
-        return !state.requiresCorrectToolForDrops() || toolFor(player, state) >= 0;
+        return !state.requiresCorrectToolForDrops() || toolFor(player, state, false) >= 0;
     }
 
     @Override
@@ -100,7 +112,7 @@ final class BlockCut implements Skill {
         if (hit == null) return fail("cannot aim at " + pos.toShortString());
         if (current != seen) return fail("block changed");
         if (side == null) {
-            int slot = toolFor(player, seen);
+            int slot = toolFor(player, seen, ownCast);
             if (slot < 0 || !Craft.select(player, slot)) return fail("need the right tool");
             tool = player.getMainHandItem().copy();
             side = hit.getDirection();

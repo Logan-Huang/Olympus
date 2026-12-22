@@ -15,6 +15,13 @@ dialog.villa-view:modal {position:fixed;width:100vw;height:100dvh;}
   border:1px solid #fff3;
 }
 .villa-view .villa-loading {bottom:50%;padding:14px 18px;width:max-content;max-width:80%;text-align:center;}
+.villa-view .villa-textures {
+  position:absolute;top:12px;left:12px;max-width:min(360px,calc(100% - 24px));max-height:calc(100% - 98px);
+  padding:6px 10px;border-radius:8px;color:#fff;background:#0d131cda;overflow:auto;
+  font-size:11.5px;overflow-wrap:anywhere;box-shadow:0 1px 4px #0002;
+}
+.villa-textures summary {cursor:pointer;}
+.villa-textures p {margin:7px 0 2px;color:#dfdfdf;}
 .villa-controls button {padding:8px 10px;height:33px;background:transparent;border:0;color:inherit;border-radius:9px;box-shadow:none;gap:7px;}
 .villa-controls button:hover {background:#ffffff20;}
 .villa-controls button[aria-pressed="true"] {color:#ffdf96;background:#eaad6025;}

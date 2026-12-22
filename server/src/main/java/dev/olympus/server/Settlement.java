@@ -92,12 +92,30 @@ final class Settlement implements AutoCloseable {
     }
 
     BlueprintLibrary.Selection next() {
+        return next(0);
+    }
+
+    // A full household needs space for another storage bay and beds. Bound
+    // growth by the actual population even when a quarry keeps filling chests.
+    static int homesFor(int residents, boolean full) {
+        if (residents < 3) return 0;
+        return Math.min(CAPACITY, Math.ceilDiv(residents, full ? 2 : 3));
+    }
+
+    /** Back off after the first three crews. Never replace a paid plot on this schedule. */
+    static int surveyDelay(int attempts, boolean noPlot) {
+        return attempts < 3 ? 600 : noPlot ? Math.min(6000, 1200 * (attempts - 1)) : -1;
+    }
+
+    /** Only a new autonomous commission may adapt after two surveys found no plot.
+     * Explicit plans and work already started keep their original dimensions. */
+    BlueprintLibrary.Selection next(int missedPlots) {
         if (expansion < 1) throw new IllegalStateException("No pending houses");
         int houses = (int) buildings.stream().filter(b -> b.name().endsWith(" house") || b.name().equals("Forest lodge")).count();
         String style = CYCLE.get(houses % CYCLE.size());
         String wood = Townscape.wood(completed());
         if (buildings.stream().anyMatch(b -> StudioHouses.STYLES.contains(b.name().split(" ")[0].toLowerCase(java.util.Locale.ROOT)))) {
-            int span = houses >= 3 && houses % 3 == 0 ? 15 : 11;
+            int span = missedPlots >= 2 ? 7 : houses >= 3 && houses % 3 == 0 ? 15 : 11;
             String edition = List.of("hearthwest", "tide", "briarwest", "briar", "tidewest", "hearth").get(houses % 6);
             String title = Character.toUpperCase(edition.charAt(0)) + edition.substring(1) + " house";
             return new BlueprintLibrary.Selection(title, Blueprint.cottage(edition, span, span == 15 ? 9 : 7, wood, -1), true);

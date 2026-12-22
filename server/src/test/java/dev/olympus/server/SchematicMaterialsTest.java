@@ -11,6 +11,32 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SchematicMaterialsTest {
+    @Test void eachCellCostsOneUnitAndOnlyWholeRunsAreFunded() {
+        var slate = List.of("cobbled_deepslate");
+        var polish = new Recipe("polish", Kind.CRAFT, "polished_deepslate", 4, 2, 2,
+                List.of(slate, slate, slate, slate));
+        assertEquals(slate, SchematicMaterials.allocate(polish, Map.of("cobbled_deepslate", 3)).missing());
+        assertEquals(15, SchematicMaterials.allocate(polish, Map.of("cobbled_deepslate", 63)).affordable());
+        assertEquals(16, SchematicMaterials.allocate(polish, Map.of("cobbled_deepslate", 64)).affordable());
+        var types = List.of("oak_planks", "spruce_planks");
+        var sticks = new Recipe("sticks", Kind.CRAFT, "stick", 4, 1, 2, List.of(types, types));
+        assertEquals(types, SchematicMaterials.allocate(sticks, Map.of("oak_planks", 1, "spruce_planks", 1)).inputs());
+    }
+
+    @Test void quartzIsGatheredRawAndChargedThroughBothRecipeSteps() {
+        var raw = List.of("quartz");
+        var recipes = List.of(
+                new Recipe("minecraft:quartz_block", Kind.CRAFT, "quartz_block", 1, 2, 2,
+                        List.of(raw, raw, raw, raw)),
+                new Recipe("minecraft:smooth_quartz", Kind.SMELT, "smooth_quartz", 1, 0, 0,
+                        List.of(List.of("quartz_block"))));
+        var plan = SchematicMaterials.plan(Map.of("smooth_quartz", 3), Map.of("quartz_block", 1, "quartz", 2),
+                recipes, Set.of("quartz"), Set.of(Kind.CRAFT, Kind.SMELT));
+        assertEquals(Map.of("quartz", 6), plan.gather());
+        assertTrue(plan.missing().isEmpty());
+        assertFalse(SchematicMaterials.sourceable("smooth_quartz", recipes, Set.of("quartz"), Set.of(Kind.CRAFT)));
+    }
+
     private static final List<String> PLANKS = List.of("oak_planks", "spruce_planks");
     // A small slice of the vanilla recipe book, in the shape the server snapshot produces.
     private static final List<Recipe> BOOK = List.of(
@@ -37,6 +63,27 @@ class SchematicMaterialsTest {
             new Recipe("minecraft:b", Kind.CRAFT, "copper_ingot", 9, 0, 0, List.of(List.of("copper_block"))));
     private static final Set<String> SOURCES = Set.of("oak_log", "spruce_log", "sand", "cobblestone");
     private static final Set<Kind> SKILLS = Set.of(Kind.CRAFT, Kind.SMELT);
+
+    @Test void reservesTimberByWholeBatchesAcrossWorkers() {
+        // Sixteen stairs need four runs. Rounding up a third of the item count per worker would make six.
+        int first = SchematicMaterials.share(16, 3, 0, 4);
+        int second = SchematicMaterials.share(16, 3, first, 4);
+        assertEquals(8, first);
+        assertEquals(8, second);
+        assertEquals(0, SchematicMaterials.share(16, 3, first + second, 4));
+        assertEquals(3, SchematicMaterials.share(1, 3, 0, 3), "one door requires one three-door craft");
+        assertEquals(0, SchematicMaterials.share(1, 3, 3, 3), "spare doors don't authorize a second craft");
+        assertEquals(6, SchematicMaterials.share(16, 3, 12, 6), "a partial slab run is paid in full");
+        assertEquals(30, SchematicMaterials.share(192, 3, 0, 6), "the supply skill accepts 32 items at a time");
+        assertEquals(16, SchematicMaterials.share(192, 3, 0, 2), "the joinery skill makes at most eight runs");
+    }
+
+    @Test void usesRealRecipeBatchesAndPricesOnlyTheRequiredBoards() {
+        var plan = SchematicMaterials.plan(Map.of("oak_stairs", 16, "oak_planks", 1), Map.of(), BOOK, SOURCES, SKILLS);
+        assertEquals(Map.of("oak_log", 7), plan.gather(), "25 planks require seven logs");
+        assertEquals(4, plan.steps().stream().filter(step -> step.recipe().output().equals("oak_stairs"))
+                .mapToInt(SchematicMaterials.Step::batches).sum());
+    }
 
     @Test void tracesEveryItemToGatherableSourcesWithRealYields() {
         var plan = SchematicMaterials.plan(Map.of("oak_stairs", 8, "torch", 4), Map.of(), BOOK, SOURCES, SKILLS);

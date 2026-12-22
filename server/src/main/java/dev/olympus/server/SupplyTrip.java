@@ -119,7 +119,7 @@ final class SupplyTrip extends JobSteps {
             if (++approaches>5) return fail("can't reach the destination from this side");
             if(p.getBlockY()+8<at.getY() && CaveAscent.rockAbove(p)) return new LoadedReturn(tasks,at);
             var goal=chest==null?at:sender.blockPosition().distSqr(at)<=16?sender.blockPosition():at;
-            return new Walk(goal,chest==null?2.25:1.45).surfaceTrip(p.blockPosition());
+            return new Walk(goal,chest==null?2.25:1.45).surveyTrip(p.blockPosition());
         }
         int n=Math.min(64,quantity-delivered);
         if (chest==null) {

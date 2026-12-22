@@ -27,7 +27,7 @@ final class TimberDrops {
     private static boolean visible(EntityPlayerMPFake p, ItemEntity stack) {
         return stack.isAlive() && !stack.isInvisibleTo(p) && p.distanceToSqr(stack) <= Sight.RANGE * Sight.RANGE
                 && NavigationTerrain.loaded(p.level(), p.blockPosition(), stack.blockPosition())
-                && Protection.permits(p, stack.blockPosition()) && p.hasLineOfSight(stack)
+                && Protection.canWalk(p, stack.blockPosition()) && p.hasLineOfSight(stack)
                 && Salvage.unclaimed(stack) && stack.getItem().getComponentsPatch().isEmpty();
     }
 

@@ -25,15 +25,19 @@ final class HopGuard {
 
     /** Called each tick a step-up jump is wanted. A takeoff counts only from the ground. */
     Verdict takeoff(UUID player, double x, double z, int tick, boolean grounded) {
+        return takeoff(player, x, z, tick, grounded, LIMIT);
+    }
+
+    Verdict takeoff(UUID player, double x, double z, int tick, boolean grounded, int limit) {
         var hop = hops.get(player);
         if (hop == null || tick - hop.tick() > WINDOW || Math.abs(hop.x() - x) > SPOT || Math.abs(hop.z() - z) > SPOT)
             hop = new Hop(x, z, 0, tick - AIRTIME);
-        if (hop.count() >= LIMIT) {
+        if (hop.count() >= limit) {
             hops.put(player, hop);
             return Verdict.BLOCKED;
         }
         if (grounded && tick - hop.tick() >= AIRTIME) hop = new Hop(hop.x(), hop.z(), hop.count() + 1, tick);
         hops.put(player, hop);
-        return hop.count() >= LIMIT ? Verdict.LAST : Verdict.JUMP;
+        return hop.count() >= limit ? Verdict.LAST : Verdict.JUMP;
     }
 }

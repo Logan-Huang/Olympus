@@ -142,6 +142,36 @@ class BayHouseTest {
         }
     }
 
+    @Test void onlyUnclaimedPlotsReceiveAnotherSurveyAfterTheThirdCrew() {
+        assertEquals(600, Settlement.surveyDelay(1, false));
+        assertEquals(600, Settlement.surveyDelay(2, true));
+        assertEquals(-1, Settlement.surveyDelay(3, false));
+        assertEquals(2400, Settlement.surveyDelay(3, true));
+        assertEquals(3600, Settlement.surveyDelay(4, true));
+        assertEquals(6000, Settlement.surveyDelay(40, true));
+        assertEquals(1, Settlement.homesFor(3, false));
+        assertEquals(5, Settlement.homesFor(15, false));
+        assertEquals(8, Settlement.homesFor(15, true));
+    }
+
+    @Test void twoEmptySurveysCanCommissionASmallerStudioHomeWithoutEditingAQueuedPlan(@TempDir Path root) {
+        try (var town = new Settlement(root.resolve("town.json"), null)) {
+            var first = Blueprint.cottage("hearth", 7, 7, "birch", -1);
+            town.record(complete(first, "Hearth house", 0));
+            town.expand(1);
+            assertEquals(11, town.next(1).plan().width());
+            var compact = StudioHouses.commission(town.next(2), List.of("birch"));
+            assertEquals("Tide house", compact.name());
+            assertTrue(compact.preview().automatic());
+            assertTrue(compact.expansion());
+            assertEquals(7, compact.plan().width());
+            assertEquals(7, compact.plan().depth());
+            assertEquals("birch_door", compact.plan().door().item());
+            assertEquals(11, town.next().plan().width());
+            assertEquals(1, town.pending());
+        }
+    }
+
     private static ProjectJournal.Entry complete(Blueprint plan, String name, int x) {
         return new ProjectJournal.Entry(1,name,"built",x,70,0,plan.width(),plan.depth(),
                 List.of("Atlas","Hermes","Ares"),plan.blocks(), IntStream.range(0,plan.blocks().size()).boxed().toList());

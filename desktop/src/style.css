@@ -479,6 +479,15 @@ label.search input { padding-left: 33px; }
   border-radius: 5px; background: #30261c; border-color: #937754; color: var(--amber);
 }
 .chest-pin[aria-pressed=true] { background: var(--amber); color: #30261c; }
+.spawner-pin {
+  position: absolute; transform: translate(-50%, -50%); padding: 4px;
+  border-radius: 50%; background: #2b1939; border-color: #d59df9; color: #f0d7ff;
+  box-shadow: 0 1px 4px #0a0317aa;
+}
+.spawner-pin:is(:hover,:focus-visible,[aria-pressed=true]) { z-index: 1; background: #e2b4ff; color: #281631; }
+.spawner-location { text-align: left; }
+.spawner-location small { display: block; margin-top: 3px; }
+.map-index .spawner-location[aria-pressed=true] { color: #e2b4ff; }
 .chest-detail {
   position: absolute; bottom: 55px; left: 14px; width: min(270px, 100% - 70px); max-height: 46%;
   overflow: auto; padding: 12px 14px; background: #15171afb; border-color: #414246; box-shadow: 0 6px 24px #0005;
@@ -600,8 +609,18 @@ label.search input { padding-left: 33px; }
 .blueprint select { padding-block: 5px; }
 .location .mark ~ small { text-overflow: ellipsis; overflow: hidden; min-width: 0; }
 
-button.lodge-preset { color: #f3ce93; border-color: #66513b; background-color: #2c251e; padding-block: 5px; }
-.lodge-preset svg { width: 32px; height: 22px; }
+.house-prompt { flex: 1 1 100%; min-width: 0; padding: 4px 0; }
+.house-prompt > .row {
+  background: var(--sunken); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  justify-content: flex-end;
+}
+.house-prompt > .row:has(textarea:focus) { border-color: var(--amber); }
+.house-prompt textarea {
+  flex: 1 1 320px; min-width: 0; max-height: 170px; resize: vertical; padding: 0;
+  background: transparent; color: var(--text); border: 0; outline: 0; font: inherit;
+}
+.house-prompt textarea::placeholder { color: var(--muted); }
+.house-prompt small { display: block; margin-top: 7px; }
 .lodge-choice { display: flex; align-items: center; gap: 14px; padding: 13px; margin-top: 12px; background: #27221c; border-radius: 8px; }
 .lodge-choice svg { flex: none; width: 61px; height: auto; color: var(--amber); }
 .lodge-choice strong { color: var(--amber); font-weight: 580; }

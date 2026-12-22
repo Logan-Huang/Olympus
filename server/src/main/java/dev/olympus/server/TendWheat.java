@@ -5,9 +5,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CropBlock;
-import net.minecraft.world.phys.Vec3;
 
-/** A gardener may dress a personally sown, visible plot. Verify an age gain for every paid use. */
+/** Dress a visible crop on a crew-sown plot. Verify an age gain for every paid use. */
 final class TendWheat implements Skill {
     private final Claims claims;
     private final BlockPos crop;
@@ -28,7 +27,8 @@ final class TendWheat implements Skill {
                 || !Protection.permits(p, crop) || !Protection.permits(p, crop.below())
                 || !claims.acquire(p, crop, this) || !claims.acquire(p, crop.below(), this)) return Outcome.FAILED;
         if (pause > 0) { pause--; return Outcome.RUNNING; }
-        var hit = Sight.aim(p, crop, Vec3.atBottomCenterOf(crop).add(0, 0.08, 0));
+        var point = Farm.cropAim(p, crop);
+        var hit = point == null ? null : Sight.aim(p, crop, point);
         if (hit == null) return Outcome.FAILED;
         var before = p.level().getBlockState(crop);
         if (!before.is(Blocks.WHEAT)) return Outcome.FAILED;

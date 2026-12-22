@@ -32,6 +32,13 @@ final class Craft implements Skill {
     private FrameKit.Batch frame;
     /** Requests: one tool made to hand to a player, so the crafter's own equal tool does not block it. */
     private boolean gift;
+    private boolean rockPick;
+
+    static Craft rockPick() {
+        var craft = new Craft("stone_pickaxe", 1);
+        craft.rockPick = true;
+        return craft;
+    }
 
     static Craft gift(String recipe) {
         var craft = new Craft(recipe, 1);
@@ -78,7 +85,10 @@ final class Craft implements Skill {
         if (outcome != Outcome.RUNNING) return outcome;
         if (!ready(player)) return fail(player, "No valid crafting menu");
         if (menu == null) {
-            if (FieldTools.tier(recipe) > 0 && (times != 1 || !gift && FieldTools.redundant(player, recipe)))
+            if (rockPick && (!FieldKit.advancedPick(player)
+                    || player.getInventory().countItem(net.minecraft.world.item.Items.STONE_PICKAXE) != 0))
+                return fail(player, "Mining loadout changed");
+            if (FieldTools.tier(recipe) > 0 && (times != 1 || !gift && !rockPick && FieldTools.redundant(player, recipe)))
                 return fail(player, "Already equipped or more than one tool requested");
             menu = (AbstractCraftingMenu) player.containerMenu;
             if (!empty(menu)) return fail(player, "Crafting grid in use");

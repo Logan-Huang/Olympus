@@ -9,6 +9,13 @@ import type { StudioBrief } from './types.ts';
 // Send only a small, relative view of the map the owner has already seen.
 // Sample from the few intersecting tiles. Unknown columns must stay unknown.
 type Size = {width:number;depth:number};
+// A saved schematic has no world coordinates. Use the same witnessed surface
+// as a new Studio plot, and never treat an empty coordinate as zero.
+export function projectCenter(surface:MapSurface|undefined, x:string, z:string) {
+  if (![x,z].every(v=>/^-?\d{1,8}$/.test(v.trim()))) return;
+  return surroundings(surface, Number(x), Number(z)).near;
+}
+
 export function surroundings(surface:MapSurface|undefined, x:number,z:number, size?:Size) {
   // Even spans have one extra column east/south of the lower midpoint.
   const offsets=(span=25)=>Array.from({length:13},(_,i)=>

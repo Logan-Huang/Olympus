@@ -44,6 +44,38 @@ final class Townscape {
     boolean established() { return !homes.isEmpty(); }
     boolean focused() { return meeting != null; }
 
+    /** Test only the offsets that are independent of the chosen grade and door. */
+    boolean nearStreet(int x, int z, int width, int depth) {
+        if (homes.isEmpty()) return true;
+        boolean close = false;
+        for (var home : homes) {
+            int gap = Math.max(Math.max(home.x() - x - width, x - home.x() - home.width()),
+                    Math.max(home.z() - z - depth, z - home.z() - home.depth()));
+            if (gap < 3) return false;
+            if (gap <= 20) close = true;
+        }
+        return close;
+    }
+
+    // Express the surveyor's position in the local coordinates of a hall
+    // facing the nearest existing entrance across a six-block courtyard.
+    BuildLayout.Point courtAnchor(int x, int z, int center) {
+        Plot nearest = null;
+        long distance = Long.MAX_VALUE;
+        for (var home : homes) {
+            long dx = x - home.doorX, dz = z - home.doorZ;
+            long d = dx * dx + dz * dz;
+            if (d < distance) {
+                nearest = home;
+                distance = d;
+            }
+        }
+        if (nearest == null) return null;
+        int dx = x - nearest.doorX, dz = z - nearest.doorZ;
+        return new BuildLayout.Point(center + dx * nearest.dz - dz * nearest.dx,
+                dx * nearest.dx + dz * nearest.dz - 7);
+    }
+
     int score(int x, int y, int z, Blueprint plan, int grading, int supports) {
         var plot = Plot.at(x, y, z, plan.width(), plan.depth(), plan.door());
         if (meeting != null) return meeting.score(plot.doorX(), plot.y(), plot.doorZ());

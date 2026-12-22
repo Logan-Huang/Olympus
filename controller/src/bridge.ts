@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type Socket } from 'node:net';
 import { z } from 'zod';
-import { ArchitectureCommand, CommandError, CommandSchema, ExperienceSchema, IdSchema, OutcomeSchema } from './contracts.js';
+import { ArchitectureCommand, CommandError, CommandSchema, ExperienceSchema, IdSchema, OutcomeSchema, ReportConflict } from './contracts.js';
 import { EventSchema, type OlympusEngine } from './engine.js';
 import { UnansweredSchema } from './chat-triage.js';
 
@@ -57,7 +57,7 @@ function readFrames(socket: Socket, receive: (value: unknown) => void) {
         offset = 0;
       }
     } catch {
-      // Includes malformed UTF-8/JSON and inconsistent outcome reports. Do not reflect payloads.
+      // Includes malformed UTF-8/JSON and outcomes for unknown proposals. Do not reflect payloads.
       socket.destroy();
     }
   });
@@ -117,6 +117,21 @@ function session(socket: Socket, engine: OlympusEngine, observe: Observe, authen
     }
   }
 
+  /**
+   * A repeated ID with different facts keeps the first report and the link. Every other failure, such as an
+   * outcome for an unknown proposal, still closes it.
+   */
+  function report(agentId: string, id: string, save: () => void) {
+    try {
+      save();
+      return true;
+    } catch (error) {
+      if (!(error instanceof ReportConflict)) throw error;
+      console.warn(`event=report_conflict kind=${error.kind} agent=${agentId} id=${id} action=ignored`);
+      return false;
+    }
+  }
+
   readFrames(socket, value => {
     if (!authenticated) {
       const result = hello.safeParse(value);
@@ -160,13 +175,16 @@ function session(socket: Socket, engine: OlympusEngine, observe: Observe, authen
       case 'request':
         void request(message);
         break;
-      case 'experience':
-        engine.experience(message.experience);
-        observe(message.experience.worldId, message.experience.agentId);
+      case 'experience': {
+        const { worldId, agentId, eventId } = message.experience;
+        if (report(agentId, eventId, () => engine.experience(message.experience))) observe(worldId, agentId);
         break;
-      case 'outcome':
-        engine.recordOutcome(message.outcome);
+      }
+      case 'outcome': {
+        const { agentId, requestId } = message.outcome;
+        report(agentId, requestId, () => engine.recordOutcome(message.outcome));
         break;
+      }
       case 'unanswered':
         engine.unansweredChat(message.message);
         break;

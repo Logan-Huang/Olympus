@@ -29,6 +29,9 @@ final class StockCheck implements Skill {
             return Outcome.RUNNING;
         }
         if (menu != p.containerMenu || menu.getRowCount() != 3) return Outcome.FAILED;
+        var slots = menu.slots.stream().filter(s -> s.container == menu.getContainer())
+                .map(s -> MenuActions.read(s.getItem())).toList();
+        if (slots.size() != 27 || !ledger.observe(p, pos, menu, slots, "", 0)) return Outcome.FAILED;
         if (storeGear) {
             int spare = FieldTools.spare(p);
             var empty = menu.slots.stream().filter(s -> s.container == menu.getContainer() && !s.hasItem()).findFirst();
@@ -36,18 +39,18 @@ final class StockCheck implements Skill {
                 int from = menu.findSlot(p.getInventory(), spare).orElse(-1);
                 if (from < 0 || !menu.getSlot(from).mayPickup(p)) return Outcome.FAILED;
                 var tool = p.getInventory().getItem(spare).copy();
+                var before = ledger.remembered(p, pos);
                 // A shift click preserves durability, including on recovered tools.
                 MenuActions.click(p, from, 0, net.minecraft.world.inventory.ContainerInput.QUICK_MOVE);
                 if (p.containerMenu != menu || !menu.getCarried().isEmpty() || menu.getSlot(from).hasItem()
-                        || !net.minecraft.world.item.ItemStack.matches(tool, empty.get().getItem())) return Outcome.FAILED;
+                        || !net.minecraft.world.item.ItemStack.matches(tool, empty.get().getItem())
+                        || !StorageProof.stowed(ledger, p, pos, menu, slots, before, empty.get().index)) return Outcome.FAILED;
                 Olympus.LOG.info("event=tool_stowed agent={} tool={} chest={}", p.getScoreboardName(),
                         FieldTools.id(tool), pos.toShortString());
                 return Outcome.RUNNING;
             }
         }
-        var slots = menu.slots.stream().filter(s -> s.container == menu.getContainer())
-                .map(s -> MenuActions.read(s.getItem())).toList();
-        return slots.size() == 27 && ledger.observe(p, pos, menu, slots, "", 0) ? Outcome.SUCCESS : Outcome.FAILED;
+        return Outcome.SUCCESS;
     }
 
     @Override public String detail() { return "checking stored supplies at " + pos.toShortString(); }

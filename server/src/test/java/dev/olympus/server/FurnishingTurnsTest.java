@@ -8,6 +8,15 @@ class FurnishingTurnsTest {
     private final Agent athena = new Agent("Athena", "Athena");
     private final Furnishings.Turns room = new Furnishings.Turns();
 
+    @Test void aFailedCrossingOnlyDelaysTheWalkerAtThatHouse() {
+        room.missedBank(ares, 500);
+        assertFalse(room.tryBank(ares, 1699));
+        assertTrue(room.tryBank(athena, 505));
+        assertTrue(room.ready(ares, 505));
+        assertTrue(new Furnishings.Turns().tryBank(ares, 505));
+        assertTrue(room.tryBank(ares, 1700));
+    }
+
     @Test void failedApproachLetsAnotherResidentEnter() {
         assertTrue(room.ready(ares, 0));
         room.finish(ares, 500, 0, false);

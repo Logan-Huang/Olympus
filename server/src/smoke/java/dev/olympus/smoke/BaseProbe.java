@@ -28,6 +28,7 @@ final class BaseProbe {
     private final boolean grading;
     private boolean observedDirt;
     private final boolean siting;
+    private final boolean stalledSurvey = Boolean.getBoolean("olympus.test.stalledSurvey");
     private BlockPos ridge;
     private final boolean relief;
     private final int[] starts = {0, -7, 7};
@@ -162,6 +163,15 @@ final class BaseProbe {
                 server.tickRateManager().setTickRate(75);
                 ridge = origin.south(3);
                 for (int dx = 0; dx < 3; dx++) level.setBlockAndUpdate(ridge.east(dx), Blocks.GRASS_BLOCK.defaultBlockState());
+                if (stalledSurvey) {
+                    for (var member : players.getPlayers()) {
+                        var feet = member.blockPosition();
+                        for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL)
+                            for (int y = 0; y < 3; y++)
+                                level.setBlockAndUpdate(feet.relative(dir).above(y), Blocks.OBSIDIAN.defaultBlockState());
+                        level.setBlockAndUpdate(feet.above(2), Blocks.OBSIDIAN.defaultBlockState());
+                    }
+                }
             }
             if (grading) {
                 server.tickRateManager().setTickRate(60);
@@ -191,12 +201,26 @@ final class BaseProbe {
         }
         int elapsed = ticks - started;
         if (siting) {
-            check(elapsed < 1600, "No verified house after moving the site");
+            if (stalledSurvey && elapsed == 1) {
+                var patient = players.getPlayerByName("AI.Athena");
+                patient.setHealth(5);
+                patient.getFoodData().setFoodLevel(17);
+                patient.getFoodData().setSaturation(0);
+            }
+            check(elapsed < (stalledSurvey ? 2700 : 1600), "Site choice timed out");
             if (elapsed % 10 != 0 || !java.nio.file.Files.isRegularFile(java.nio.file.Path.of("olympus-live.json"))) return false;
             var frame = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(
                     java.nio.file.Path.of("olympus-live.json"))).getAsJsonObject();
             if (!frame.has("project")) return false;
             var result = frame.getAsJsonObject("project");
+            if (stalledSurvey) {
+                check(result.get("completed").getAsInt() == 0, "No placements expected in enclosed yard");
+                var status = result.get("status").getAsString();
+                if (!status.startsWith("halted")) return false;
+                check(status.contains("no active scout") && elapsed >= 1200, "Unexpected end of survey " + status);
+                LoggerFactory.getLogger("olympus-test").info("STALLED_SURVEY ticks={} status={}", elapsed, status);
+                return true;
+            }
             check(!result.get("status").getAsString().startsWith("halted"), "Site choice halted the crew");
             if (!result.get("status").getAsString().startsWith("built ")) return false;
             var site = result.getAsJsonObject("site");

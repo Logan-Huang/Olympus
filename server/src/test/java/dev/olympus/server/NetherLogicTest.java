@@ -158,6 +158,7 @@ final class NetherLogicTest {
         assertFalse(NetherRules.volley(90));
         assertEquals(60, NetherRules.ticksToVolley(-1));
         assertEquals(0, NetherRules.ticksToVolley(55));
+        assertEquals(60, NetherRules.ticksToVolley(90));
         // A due shot raises the shield even with a target at range and a bow ready.
         assertEquals(NetherRules.Action.SHIELD, NetherRules.choose(true, false, true, false, true, true, 60));
         // A charged sword strikes a target in reach between shots.

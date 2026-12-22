@@ -15,13 +15,25 @@ export function houseProgress(plan: Project) {
 export function houseContinuation(plan: Project | null | undefined, agents: readonly Profile[],
   canSend: boolean, stopped: boolean): Review | undefined {
   if (!plan || plan.custom || !/^(?:halted|interrupted|incomplete)\b/u.test(plan.status)
-      || plan.completed <= 0 || plan.completed >= plan.total) return;
+      || plan.completed < 0 || plan.completed >= plan.total) return;
   const width = Math.max(0, ...plan.blocks.map(b => b.x + 1));
   const depth = Math.max(0, ...plan.blocks.map(b => b.z + 1));
   const compact = width === 7 && depth === 7 && /^(?:Rustic|(?:Hearth|Tide|Briar)(?:west)?) house$/u.test(plan.name);
   if (!compact && !(Math.max(width, depth) === 11 && Math.min(width, depth) === 7)) return;
   if (plan.workers.length !== 3 || new Set(plan.workers).size !== 3)
     return { detail: 'The original three builders are missing from this record.' };
+  if (plan.completed === 0) {
+    if (plan.status !== 'interrupted before shutdown' || plan.placedIndices?.length !== 0
+        || plan.x == null || plan.y == null || plan.z == null || plan.blocks.length !== plan.total
+        || !plan.blocks.some(b => b.role.toLowerCase() === 'door')) return;
+    if (stopped || !canSend) return { detail: 'Wait for the server and agents to be ready.' };
+    if (agents.filter(a => a.online && a.mode === 'civilization').length < 3)
+      return { detail: 'Bring three Civilization workers online to resume gathering.' };
+    return {
+      action: { type:'continueGallery', agent:plan.workers[0]!, count:0 },
+      detail: 'The crew will gather materials for the saved site at ' + [plan.x, plan.y, plan.z].join(', ') + '.',
+    };
+  }
   if (plan.completed >= 768 || plan.placedIndices?.length !== plan.completed
       || !plan.placedIndices.some(i => plan.blocks[i]?.role.toLowerCase() === 'door'))
     return { detail: 'A verified entrance and matching placement record are required.' };

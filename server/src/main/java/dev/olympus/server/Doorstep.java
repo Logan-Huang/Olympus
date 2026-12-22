@@ -9,6 +9,35 @@ import net.minecraft.world.phys.Vec3;
 final class Doorstep {
     private Doorstep() {}
 
+    /** A full pack can leave a sorter idle on the threshold. Take one
+     * visible, level step to the side so the next visitor can use the door. */
+    static Skill clearPath(EntityPlayerMPFake p, Tasks tasks, Interior room) {
+        var view = new NavigationTerrain(p);
+        var side = room.inward().getClockWise();
+        for (int sign : new int[]{1, -1}) {
+            var tile = room.outside().relative(side, sign);
+            if (!Protection.canWalk(p, tile) || tasks.claims().inYard(tile) || tasks.claims().building(tile)) continue;
+            var floor = view.at(new NavigationRoute.Cell(tile.getX(), tile.getZ()));
+            if (!floor.usable() || Math.abs(floor.y() - p.getY()) > 0.07) continue;
+            var point = new Vec3(tile.getX() + .5, floor.y(), tile.getZ() + .5);
+            return new Skill() {
+                private final Navigator step = new Navigator();
+                private int ticks;
+
+                @Override public Outcome tick(EntityPlayerMPFake actor) {
+                    // A moving neighbor may close this gap. A confirmed visit
+                    // stays complete even if we have to stop where we are.
+                    if (++ticks > 30 || !Farm.ready(actor) || !actor.onGround()) return Outcome.SUCCESS;
+                    return step.tick(actor, point, .16) == Navigator.Result.WALKING ? Outcome.RUNNING : Outcome.SUCCESS;
+                }
+                @Override public void stop(EntityPlayerMPFake actor) { step.stop(actor); }
+                @Override public String detail() { return "stepping clear of the front door"; }
+                @Override public boolean yieldForRetreat(EntityPlayerMPFake actor) { return true; }
+            };
+        }
+        return null;
+    }
+
     static Skill support(EntityPlayerMPFake p, Tasks tasks, Interior room) {
         if (!p.onGround() || p.isInLiquid() || p.isOnFire() || p.isShiftKeyDown() || !MenuActions.canUseMenu(p)
                 || Farm.slot(p, Items.DIRT) < 0 || !Protection.permits(p, room.door())

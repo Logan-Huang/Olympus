@@ -3,6 +3,8 @@ package dev.olympus.server;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.Stats;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -24,17 +26,30 @@ public final class SalvageProbe {
     private Vec3 previous;
     private double travel;
     private boolean equipmentFirst;
+    private Recovery gearTrip;
     private final boolean hollow = Boolean.getBoolean("olympus.test.dropHollow");
+    private final boolean search = Boolean.getBoolean("olympus.test.crewSearch");
     private final boolean hillside = Boolean.getBoolean("olympus.test.hillside");
+    private final boolean pocket = Boolean.getBoolean("olympus.test.orePocket");
     private final FieldKilnProbe kilns = Boolean.getBoolean("olympus.test.fieldKilns") ? new FieldKilnProbe() : null;
+    private final SlopeDropsProbe steps = hillside && kilns != null ? new SlopeDropsProbe() : null;
     private ItemEntity toolDrop;
     private int blindTicks;
+    private final CampedDropsProbe camp = switch (System.getProperty("olympus.test.gearRecovery", "")) {
+        case "camp" -> new CampedDropsProbe(false);
+        case "horse" -> new CampedDropsProbe(true);
+        default -> null;
+    };
 
     public boolean tick(MinecraftServer server, Consumer<String> command) {
         var atlas = server.getPlayerList().getPlayerByName("AI.Atlas");
         if (atlas == null) return false;
+        if (camp != null) return camp.tick((carpet.patches.EntityPlayerMPFake) atlas, command);
+        if (Boolean.getBoolean("olympus.test.gearRecovery")) return gearRecovery(atlas, command);
+        if (steps != null) return steps.tick((carpet.patches.EntityPlayerMPFake)atlas, StockProbe.tasks());
         if (kilns != null) return kilns.tick((carpet.patches.EntityPlayerMPFake)atlas, StockProbe.tasks());
         if (hillside) return hillside(atlas, command);
+        if (pocket) return orePocket(atlas, command);
         if (++ticks > 1800) throw new AssertionError("Salvage timeout stage " + stage);
         var p = server.getPlayerList().getPlayerByName("AI.Hermes");
         if (stage == 0) {
@@ -47,8 +62,14 @@ public final class SalvageProbe {
         if (stage == 1) {
             if (!atlas.onGround() || !p.onGround()) return false;
             at = atlas.blockPosition();
-            p.snapTo(Vec3.atBottomCenterOf(at.west(12)));
+            p.snapTo(Vec3.atBottomCenterOf(at.west(search ? 32 : 12)));
             p.connection.resetPosition();
+            if (search) {
+                // A worker behind the embankment cannot see the death pile.
+                for (var pos : BlockPos.betweenClosed(at.west(7).north(3), at.west(7).south(3).above(2)))
+                    p.level().setBlockAndUpdate(pos, net.minecraft.world.level.block.Blocks.DIRT.defaultBlockState());
+                p.getInventory().setItem(0, new ItemStack(Items.DIAMOND_PICKAXE));
+            }
             command.accept("mode Atlas civilization");
             var pick = new ItemStack(Items.IRON_PICKAXE);
             pick.setDamageValue(17);
@@ -83,6 +104,12 @@ public final class SalvageProbe {
             for (var s : bag.getNonEquipmentItems())
                 if (s.is(Items.IRON_PICKAXE) && s.getDamageValue() == 17) original = true;
             if (!original || travel < 8 || !atlas.getInventory().isEmpty()) throw new AssertionError("Unverified team pickups");
+            if (search) {
+                if (travel < 26 || bag.countItem(Items.DIAMOND_PICKAXE) != 1)
+                    throw new AssertionError("Did not walk over from out of sight with the better pick");
+                Olympus.LOG.info("CREW_SEARCH ticks={} travel={} pickDamage=17 ironChest=1 diamonds=3 logs=14", waited, travel);
+                return true;
+            }
             command.accept("mode Hermes manual");
             var base = p.blockPosition();
             personal = loose(p, base.west(6), new ItemStack(Items.NETHERITE_PICKAXE));
@@ -141,6 +168,85 @@ public final class SalvageProbe {
         if (++stable < 4) return false;
         if (travel < 21) throw new AssertionError("Did not retry the walk to the known death position");
         Olympus.LOG.info("SALVAGE ticks={} crewStacks=4 looseGearFirst=true coal=8 protected=3 persisted=true retryWalk={}", ticks, travel);
+        return true;
+    }
+
+    /** A filled pack plus worn equipment scatters 41 stacks into only 36 empty pack slots. */
+    private boolean gearRecovery(ServerPlayer p, Consumer<String> command) {
+        var pack = p.getInventory();
+        if (++ticks > 750) throw new AssertionError("Gear recovery timeout, armor=" + p.getArmorValue()
+                + " free=" + pack.getFreeSlot() + " stone=" + pack.countItem(Items.COBBLED_DEEPSLATE));
+        if (stage == 0) {
+            if (!p.onGround()) return false;
+            p.level().getServer().tickRateManager().setTickRate(80);
+            command.accept("mode Atlas civilization");
+            var pick = new ItemStack(Items.DIAMOND_PICKAXE);
+            pick.setDamageValue(191);
+            pack.setItem(0, pick);
+            for (int i = 1; i < 36; i++) pack.setItem(i, new ItemStack(Items.COBBLED_DEEPSLATE, 64));
+            for (var item : java.util.List.of(Items.DIAMOND_CHESTPLATE, Items.DIAMOND_LEGGINGS,
+                    Items.DIAMOND_HELMET, Items.DIAMOND_BOOTS, Items.SHIELD)) {
+                var piece = new ItemStack(item);
+                piece.setDamageValue(17);
+                p.setItemSlot(item == Items.SHIELD ? EquipmentSlot.OFFHAND : p.getEquipmentSlotForItem(piece), piece);
+            }
+            p.getRandom().setSeed(123L);
+            kill(p);
+            if (!pack.isEmpty()) throw new AssertionError("Vanilla death retained inventory");
+            return false;
+        }
+        if (p == dead) return false;
+        walked(p);
+        var job = StockProbe.tasks().job(new Agent("Atlas", "Atlas"));
+        if (gearTrip == null && job instanceof Recovery recovery) gearTrip = recovery;
+        if (job != null && job == gearTrip && p.getArmorValue() > 0) equipmentFirst = true;
+        if (pack.countItem(Items.COBBLED_DEEPSLATE) != 35 * 64 || p.getArmorValue() < 20
+                || !p.getOffhandItem().is(Items.SHIELD)) return false;
+        // The final item can enter the pack one tick before the job verifies its pickup.
+        if (++stable < 3) return false;
+        if (!equipmentFirst || gearTrip == null || !gearTrip.detail().equals("recover 2246/2246") || job == gearTrip)
+            throw new AssertionError("Original recovery did not re-equip and finish " +
+                    (gearTrip == null ? "missing task" : gearTrip.detail()));
+        if (travel < 21 || p.getStats().getValue(Stats.ITEM_PICKED_UP, Items.DIAMOND_PICKAXE) != 1
+                || pack.getNonEquipmentItems().stream().noneMatch(s -> s.is(Items.DIAMOND_PICKAXE) && s.getDamageValue() == 191))
+            throw new AssertionError("Expected a return on foot and the dropped pick");
+        for (var slot : java.util.List.of(EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS,
+                EquipmentSlot.FEET, EquipmentSlot.OFFHAND)) {
+            var piece = p.getItemBySlot(slot);
+            if (piece.getDamageValue() != 17 || p.getStats().getValue(Stats.ITEM_PICKED_UP, piece.getItem()) != 1)
+                throw new AssertionError("Expected the original worn " + slot);
+        }
+        Olympus.LOG.info("GEAR_RECOVERY ticks={} walked={} armor=20 shield=true pickDamage=191 stacks=41", ticks, travel);
+        return true;
+    }
+
+    /** A visible gem on a one-block shelf next to a miner in a two-high tunnel. */
+    private boolean orePocket(ServerPlayer p, Consumer<String> command) {
+        if (++ticks > 450) throw new AssertionError("Stranded gem at " + at + " player=" + p.position());
+        if (stage == 0) {
+            if (!p.onGround()) return false;
+            at = p.blockPosition();
+            var rock = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+            p.snapTo(Vec3.atBottomCenterOf(at).add(-.18, 0, 0));
+            p.connection.resetPosition();
+            for (int x = -2; x <= 2; x++) for (int y = 0; y < 3; y++) for (int z = -1; z <= 1; z++) {
+                if (z != 0 || x == -2 || x == 2 || y == 2 || x == 1 && y == 0)
+                    p.level().setBlockAndUpdate(at.offset(x, y, z), rock);
+            }
+            toolDrop = new ItemEntity(p.level(), at.getX() + 1.83, at.getY() + 1.1, at.getZ() + .5,
+                    new ItemStack(Items.DIAMOND), 0, 0, 0);
+            if (!p.level().addFreshEntity(toolDrop)) throw new AssertionError("Missing gem");
+            command.accept("mode Atlas civilization");
+            stage++;
+            return false;
+        }
+        walked(p);
+        if (p.getInventory().countItem(Items.DIAMOND) != 1) return false;
+        if (++stable < 3) return false;
+        if (toolDrop.isAlive() || travel < .04 || travel > .45 || p.getBlockX() > at.getX()
+                || !p.level().getBlockState(at.east()).is(net.minecraft.world.level.block.Blocks.STONE))
+            throw new AssertionError("Invalid pocket pickup");
+        Olympus.LOG.info("SALVAGE_POCKET ticks={} travel={} diamond=1", ticks, travel);
         return true;
     }
 

@@ -11,6 +11,32 @@ import static dev.olympus.server.SmeltPlan.Material.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class SmeltPlanTest {
+    @Test void smoothQuartzConsumesOneCraftedBlockAndFuelPerCook() {
+        assertEquals("quartz_block", FieldMaterials.input("smooth_quartz"));
+        assertTrue(FieldMaterials.furnace().contains("smooth_quartz"));
+        assertFalse(FieldMaterials.source("smooth_quartz"));
+        var blocks = new Stock(QUARTZ_BLOCK, 8);
+        var fuel = new Stock(COAL, 1);
+        var plan = SmeltPlan.prepare("smooth_quartz", 8, List.of(blocks, fuel)).orElseThrow();
+        assertEquals(8, plan.inputs().size());
+        assertEquals(List.of(1), plan.fuels());
+        assertTrue(SmeltPlan.prepare("smooth_quartz", 1, List.of(blocks)).isEmpty());
+        assertTrue(SmeltPlan.prepare("smooth_quartz", 1, List.of(new Stock(SMOOTH_QUARTZ, 1), fuel)).isEmpty());
+    }
+
+    @Test void exactClayAndKilnRecipesRequireCorrectInputsAndFuel() {
+        for (var id : FieldMaterials.GLAZED) {
+            assertTrue(SmeltPlan.prepare(id, 1, List.of(new Stock(COLORED, 1), new Stock(PLANK, 1))).isPresent());
+            assertTrue(SmeltPlan.prepare(id, 1, List.of(new Stock(TERRACOTTA, 1), new Stock(PLANK, 1))).isEmpty());
+            assertEquals(id.replace("_glazed_", "_"), FieldMaterials.input(id));
+        }
+        assertTrue(SmeltPlan.prepare("terracotta", 1, List.of(new Stock(CLAY, 1), new Stock(COAL, 1))).isPresent());
+        assertTrue(SmeltPlan.prepare("brick", 1, List.of(new Stock(CLAY_BALL, 1), new Stock(COAL, 1))).isPresent());
+        assertTrue(SmeltPlan.prepare("brick", 1, List.of(new Stock(CLAY_BALL, 1))).isEmpty());
+        assertFalse(FieldMaterials.source("iron_block"));
+        assertFalse(FieldMaterials.source("blue_glazed_terracotta"));
+        assertTrue(FieldMaterials.source("red_terracotta"));
+    }
     @ParameterizedTest
     @CsvSource({"cooked_chicken,CHICKEN", "cooked_rabbit,RABBIT", "cooked_beef,BEEF",
             "cooked_mutton,MUTTON", "cooked_porkchop,PORKCHOP"})

@@ -36,11 +36,19 @@ final class Walk implements Skill {
     private boolean openedCrown;
     private boolean recovery;
     private boolean homeward;
+    private boolean surfaceReturn;
+    private Claims ridgeClaims;
+    private int ridgeSteps;
+    private BlockPos checkedSnow;
+    private double skirtDistance;
+    private Walk skirt;
+    private int skirtTicks;
 
     /** Our own witnessed settlement can be farther away than a local order.
      * Keep each search local and the time budget bounded even for a long return. */
     Walk homeward() {
         homeward = true;
+        if (recovery) surfaceReturn = true;
         return this;
     }
     private boolean mineApproach;
@@ -72,7 +80,11 @@ final class Walk implements Skill {
     /** Do not let a surface route undo a witnessed underground ascent.
      * A single step down can still connect the next pair of landings. */
     Walk mineApproach(int highest) {
-        floorLimit = highest - 1;
+        return mineApproach(highest, false);
+    }
+
+    Walk mineApproach(int highest, boolean keepLanding) {
+        floorLimit = keepLanding ? highest : highest - 1;
         navigator.minimumY(floorLimit);
         mineApproach = true;
         return this;
@@ -94,10 +106,37 @@ final class Walk implements Skill {
         return walk;
     }
 
-    /** Only a lumberjack following another worker's harvest may open a natural leaf step. */
+    /** An injured worker can walk across a valley between the two hills.
+     * Widen only the total height range. Emergency steps still descend at
+     * most one block at a time and never sprint or cut through a canopy. */
+    void foodReturn(BlockPos from, Claims claims) {
+        homeward();
+        ridgeClaims = claims;
+        if (recovery && from.getY() >= 50 && span(from) >= 32) surveyTrip(from);
+    }
+
+    private int span(BlockPos from) {
+        return (int) goal.subtract(Vec3.atBottomCenterOf(from)).horizontalDistance();
+    }
+
+    /** Harvest trips and eye expeditions can open a witnessed natural leaf step. */
     Walk timberTrip(BlockPos from, Claims claims) {
         clearing = new CanopyStep(claims);
         return surfaceTrip(from);
+    }
+
+    /** Two hilltops may be separated by a lower, open valley. The local surface
+     * visibility, individual step height and hazard rules still apply at every step. */
+    Walk timberReturn(BlockPos from, Claims claims) {
+        homeward();
+        ridgeClaims = claims;
+        int span = span(from);
+        surfaceReturn = span >= 16;
+        if (span < 32) return surfaceTrip(from);
+        timberTrip(from, claims);
+        floorLimit -= Math.min(13, span / 7);
+        navigator.minimumY(floorLimit);
+        return this;
     }
 
     /** A shared timber report is not a reason to follow a staircase down into a mine. */
@@ -113,6 +152,19 @@ final class Walk implements Skill {
         return surfaceTrip(from);
     }
 
+    /** Keep short survey walks on the terrace. Longer trips between
+     * sightings may cross a valley, without cutting blocks for a plot hint. */
+    Walk surveyTrip(BlockPos from) {
+        surfaceTrip(from);
+        if (from.distSqr(BlockPos.containing(goal)) >= 16 * 16) {
+            surfaceReturn = true;
+            int span = span(from);
+            floorLimit -= span < 32 ? 4 : Math.min(13, span / 6);
+            navigator.minimumY(floorLimit);
+        }
+        return this;
+    }
+
     Walk(BlockPos destination, double radius) { this(destination, radius, false); }
 
     Walk(BlockPos destination, double radius, boolean mineStairs) {
@@ -126,6 +178,26 @@ final class Walk implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
+        if (skirt != null) {
+            // The bearing has no surveyed arrival elevation. On reaching
+            // its horizontal neighbourhood, resume the true 3D destination.
+            boolean across = player.onGround() && skirt.goal.subtract(player.position()).horizontalDistance() <= 5;
+            var result = across || player.position().distanceToSqr(goal) <= radius * radius ? Outcome.SUCCESS
+                    : ++skirtTicks <= 900 ? skirt.tick(player) : Outcome.FAILED;
+            if (result == Outcome.RUNNING) return result;
+            Olympus.LOG.info("event=route_rejoin agent={} at={} ticks={} outcome={} detail={}",
+                    player.getScoreboardName(), player.blockPosition(), skirtTicks, result, skirt.detail());
+            skirt.stop(player);
+            skirt = null;
+            // Only lower the floor to a point the player has really reached.
+            if (player.onGround() && player.getBlockY() < floorLimit) {
+                floorLimit = player.getBlockY();
+                navigator.minimumY(floorLimit);
+            }
+            checkpoint = null;
+            journey = new Journey();
+            return Outcome.RUNNING;
+        }
         if (flight != null) {
             var outcome = flight.tick(player);
             if (outcome == Outcome.RUNNING) return outcome;
@@ -354,6 +426,37 @@ final class Walk implements Skill {
                 return Outcome.RUNNING;
             }
             var here = new Cell(player.getBlockX(), player.getBlockZ());
+            // A strip of powder can divide a whole ridge. Pay for one
+            // step on a visible upper face, then survey the new floor.
+            if (ridgeClaims != null && ridgeSteps < 16 && player.getY() - goal.y > 12
+                    && player.onGround() && !player.blockPosition().equals(checkedSnow)) {
+                checkedSnow = player.blockPosition().immutable();
+                var step = PowderStep.ahead(player, goal, ridgeClaims);
+                if (step != null) {
+                    navigator.stop(player);
+                    path.clear();
+                    target = null;
+                    search = null;
+                    forgetAhead();
+                    ridgeSteps++;
+                    try {
+                        var result = step.place().tick(player);
+                        Olympus.LOG.info("event=powder_step agent={} at={} result={} detail={}",
+                                player.getScoreboardName(), checkedSnow, result, step.place().detail());
+                        if (result == Outcome.SUCCESS) {
+                            var terrain = view(player);
+                            var next = new Cell(step.at().getX(), step.at().getZ());
+                            var surface = terrain.at(next);
+                            if (surface.level(step.at().getY() + 1) && surface.reachableFrom(terrain.at(here), goal.y)) {
+                                target = new Step(next, surface.y());
+                                legTicks = 0;
+                            }
+                        }
+                    }
+                    finally { step.place().stop(player); }
+                    return Outcome.RUNNING;
+                }
+            }
             if (!here.equals(recent.peekLast())) {
                 recent.addLast(here);
                 if (recent.size() > 64) recent.removeFirst();
@@ -435,19 +538,26 @@ final class Walk implements Skill {
                         if (stale == LegRelay.POCKET) {
                             Olympus.LOG.info("event=route_pocket agent={} at={} cells={}", player.getScoreboardName(),
                                     player.blockPosition().toShortString(), pockets.getLast().size());
+                            skirtHillside(player, distance);
                             path.clear();
                             return Outcome.RUNNING;
                         }
                     }
                     // A broad crown may hide every route down. After a stalled search, try an
                     // adjacent natural leaf. Re-observe after each bounded cut.
-                    if (clearing != null && goal.y + 1.25 < player.getY() && (path.isEmpty() || stale >= LegRelay.CROWN)
+                    if (clearing != null && (goal.y + 1.25 < player.getY() || homeward && terrain.leaves(here))
+                            && (path.isEmpty() || stale >= LegRelay.CROWN)
                             && path.stream().noneMatch(step -> step.y() < player.getY())
                             && clearing.begin(player, terrain, goal.subtract(player.position()))) {
                         path.clear();
                         return Outcome.RUNNING;
                     }
-                    if (path.isEmpty() && clearing != null && clearing.openSide(player, terrain)) {
+                    if (path.isEmpty() && clearing != null && clearing.openSide(player, terrain, failed)) {
+                        return Outcome.RUNNING;
+                    }
+                    if (homeward && clearing != null && stale > LegRelay.POCKET
+                            && clearing.leavePocket(player, goal.subtract(player.position()))) {
+                        path.clear();
                         return Outcome.RUNNING;
                     }
                     if (path.isEmpty() && !mineStairs && !mineApproach && !recovery
@@ -628,7 +738,8 @@ final class Walk implements Skill {
         }
 
         private boolean pocketable() {
-            return !recovery && !mineStairs && !mineApproach && clearing == null && banks.isEmpty();
+            return (!recovery || surfaceReturn) && !mineStairs && !mineApproach
+                    && (clearing == null || homeward) && banks.isEmpty();
         }
 
         /** Replace a near target with a later tread on the same level when the body can walk straight
@@ -662,7 +773,44 @@ final class Walk implements Skill {
         return true;
     }
 
+    /** On a return between two high points the shortest way can end at
+     * a sheer drop. Try the rim after three failed looks. A long haul may
+     * meet a separate cut near home after getting past the first ridge.
+     * This is a search bearing only.
+     * Each step still needs a visible floor, headroom and a safe descent. */
+    private void skirtHillside(EntityPlayerMPFake player, double distance) {
+        var turn = Waypoints.hillside(distance, skirtDistance, homeward && !recovery);
+        if (turn == null || !surfaceReturn || mineApproach
+                || Math.abs(goal.y - player.getY()) > 8 || !player.onGround()
+                || player.level() != player.level().getServer().overworld()) return;
+        var sky = Sight.throughLeaves(player, player.getEyePosition().add(0, 8, 0));
+        if (sky == null || sky.getType() != net.minecraft.world.phys.HitResult.Type.MISS) return;
+        var dir = goal.subtract(player.position()).horizontal().normalize();
+        // Keep a full lateral search near home. Shortening the detour can
+        // put the next destination on the bottom of the very same gully.
+        var bearing = dir.scale(turn.forward()).add(-dir.z * turn.side(), turn.rise(), dir.x * turn.side());
+        var via = BlockPos.containing(player.position().add(bearing));
+        navigator.stop(player);
+        skirtDistance = distance;
+        skirtTicks = 0;
+        skirt = recovery ? Walk.toSafety(player, via, 4) : new Walk(via, 4).surfaceTrip(player.blockPosition());
+        if (turn.rise() == 0) {
+            // Follow the contour in single steps. A lower vertical goal
+            // would allow dropping off a ledge into the cut.
+            skirt.floorLimit = via.getY() - 7;
+            skirt.navigator.minimumY(skirt.floorLimit);
+        } else if (!recovery) {
+            skirt.floorLimit = via.getY() - 6;
+            skirt.navigator.minimumY(skirt.floorLimit);
+        }
+        skirt.timeout += 400;
+        timeout += 600;
+        Olympus.LOG.info("event=route_skirt agent={} via={}", player.getScoreboardName(), via);
+    }
+
     @Override public void stop(EntityPlayerMPFake player) {
+        if (skirt != null) skirt.stop(player);
+        skirt = null;
         if (flight != null) flight.stop(player);
         flight = null;
         if (swim != null) swim.stop(player);
@@ -674,6 +822,7 @@ final class Walk implements Skill {
         journey = null;
     }
     @Override public String detail() {
+        if (skirt != null) return "walking around the hillside " + skirt.detail();
         if (flight != null) return flight.detail();
         if (swim != null) return swim.detail();
         return shelf == null ? detail : shelf.detail();

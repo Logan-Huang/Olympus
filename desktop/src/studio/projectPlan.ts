@@ -35,6 +35,7 @@ export function projectScene(project: Project, roof = true, observed = false): {
   const turns = bearings.indexOf(side), front = turns * Math.PI / 2;
   const blocks: StudioBlock[] = [];
   const visible: StudioBlock[] = [];
+  const occupied=new Set(pieces.map(p=>[p.x,p.y,p.z].join(',')));
   for (const p of pieces) {
     const item = p.item;
     const {x,y,z}=p;
@@ -44,6 +45,15 @@ export function projectScene(project: Project, roof = true, observed = false): {
     };
     const role = p.role === 'roof' || p.role === 'foundation' ? p.role
       : p.role === 'post' || p.role === 'wall' ? 'wall' : 'detail';
+    // A state supplied by the project takes priority over the legacy roof,
+    // door and railing guesses used for older item-only receipts.
+    const explicit=p.state?.replace(/^minecraft:/,'');
+    if (explicit?.startsWith(item+'[')) {
+      add({x,y,z,role,state:explicit});
+      if (item.endsWith('_door') && explicit.includes('half=lower') && !occupied.has([x,y+1,z].join(',')))
+        add({x,y:y+1,z,role,state:explicit.replace('half=lower','half=upper')});
+      continue;
+    }
     let state = item;
     if (item.endsWith('_door')) {
       const base = item + '[facing=' + flip[side] + ',half=';

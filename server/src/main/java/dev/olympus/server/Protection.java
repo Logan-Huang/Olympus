@@ -26,11 +26,17 @@ final class Protection {
         return false;
     }
 
-    static boolean permits(ServerPlayer player, BlockPos pos) {
+    // Loose items are picked up by walking over them. Vanilla spawn protection
+    // restricts block interactions. Our own protected areas still forbid entry.
+    static boolean canWalk(ServerPlayer player, BlockPos pos) {
         var level = player.level();
         return level.isInWorldBounds(pos) && level.getWorldBorder().isWithinBounds(pos)
-                && level.isLoaded(pos) && !blocked(level, pos)
-                && !level.getServer().isUnderSpawnProtection(level, pos, player)
+                && level.isLoaded(pos) && !blocked(level, pos);
+    }
+
+    static boolean permits(ServerPlayer player, BlockPos pos) {
+        var level = player.level();
+        return canWalk(player, pos) && !level.getServer().isUnderSpawnProtection(level, pos, player)
                 && level.mayInteract(player, pos) && player.mayInteract(level, pos)
                 && !player.blockActionRestricted(level, pos, player.gameMode());
     }

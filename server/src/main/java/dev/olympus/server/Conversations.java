@@ -64,16 +64,20 @@ final class Conversations implements AutoCloseable {
         return "Private request received";
     }
 
+    boolean directReply(String body) {
+        return PlayerChat.directReply(body, triage.enabled() && link != null && link.ready());
+    }
+
     String ask(Agent agent, EntityPlayerMPFake player, ServerPlayer sender, String purpose, String body) {
         if (sender != null && !Olympus.authorized(sender)) throw new IllegalStateException("Owner access required");
         request(agent, player, sender, new Inbox.Message(UUID.randomUUID(), purpose, Inbox.validate(body)), false, false);
-        return purpose.equals("talk") && PlayerChat.factual(body) ? "" : agent.alias() + " is considering your " + (purpose.equals("design") ? "design" : "message");
+        return purpose.equals("talk") && directReply(body) ? "" : agent.alias() + " is considering your " + (purpose.equals("design") ? "design" : "message");
     }
 
     String playerChat(Agent agent, EntityPlayerMPFake player, ServerPlayer sender, String body) {
         if (!Olympus.canChat(sender)) throw new IllegalStateException("Player unavailable");
         request(agent, player, sender, new Inbox.Message(UUID.randomUUID(), "talk", Inbox.validate(body)), false, true);
-        return PlayerChat.factual(body) ? "" : agent.alias() + " is typing…";
+        return directReply(body) ? "" : agent.alias() + " is typing…";
     }
 
     private void request(Agent agent, EntityPlayerMPFake player, ServerPlayer sender, Inbox.Message message,
@@ -81,7 +85,7 @@ final class Conversations implements AutoCloseable {
         if (player == null || !player.isAlive() || !Survival.allowed(agent, player)) {
             throw new IllegalStateException("This agent is offline or paused");
         }
-        if (message.purpose().equals("talk") && PlayerChat.factual(message.body())) {
+        if (message.purpose().equals("talk") && directReply(message.body())) {
             String text = playerChat && StockQuestion.parse(message.body()) != null
                     ? "Only the owner can ask for the shared storage records." : workReport.apply(agent, message.body());
             if (desktop) inbox.publish(message.nonce(), agent, "talk", "succeeded", text, "server", 0);

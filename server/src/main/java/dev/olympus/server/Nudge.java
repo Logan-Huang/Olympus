@@ -54,7 +54,8 @@ final class Nudge implements Skill {
         }
         input.lookAt(new Vec3(goal.x, p.getEyeY(), goal.z));
         p.setYHeadRot(p.getYRot());
-        input.setForward(d < 0.6 ? 0.3f : 0.6f);
+        // Keep the landing aligned while airborne instead of circling the target.
+        input.setForward(d < 0.14 ? 0f : d < 0.6 ? 0.3f : 0.6f);
         if (p.horizontalCollision && p.onGround() && jumps < 3 && ticks - jumpedAt > 8 && feet.getY() >= p.getBlockY()) {
             jumps++;
             jumpedAt = ticks;

@@ -1,19 +1,22 @@
-import { useState } from 'react';
-import { Boxes, ChevronRight, Hammer, House, MapPin, MessageCircle, PencilRuler, Store } from 'lucide-react';
-import { activityLabel, activeProject, humanize, position, suggestedCrew } from './data';
+import { lazy, Suspense, useMemo, useState } from 'react';
+import {reviewedShape} from './studioHandoff';
+import type { StudioPlan } from './studio/types';
+import { Boxes, ChevronRight, Hammer, House, MapPin, Sparkles, Store } from 'lucide-react';
+import { activityLabel, humanize, position } from './data';
 import { BlueprintLibrary } from './BlueprintLibrary';
+import { SavedDesign } from './SavedDesign';
 import { TechnicalBuilds } from './TechnicalBuilds';
 import { StockPanel } from './StockPanel';
 import { DistrictBoard, DistrictGuide } from './DistrictBoard';
-import { districtBuilders } from './district';
+import { ConstructionControl } from './ConstructionControl';
+import { projectSite, verifiedWork } from './construction';
+import { districtBuilders, constructionCrew } from './district';
 import type { Monitor } from './monitor';
 import type { Ask } from './Controls';
-import type { StartChat } from './Messages';
 import { Empty, Mark, StateTag } from './ui';
 
 import { Preview } from './Preview';
 import { SiteDecisionView } from './SiteDecisionView';
-import { LodgeMark } from './LodgeMark';
 import { woodTone, workGroups } from './building';
 import { tileImage } from './localTiles';
 import { houseContinuation, houseProgress } from './houseContinuation';
@@ -50,57 +53,84 @@ function Material({item}:{item:string}) {
     : <i className="swatch" style={{background:woodTone(item)}}/>;
 }
 
-function Planner({ monitor: m, ask, converse }: { monitor: Monitor; ask: Ask; converse: StartChat }) {
-  const plan = m.data?.project;
-  if (m.file || !m.managed || activeProject(plan)) return null;
-  const preview = plan?.status.startsWith('preview');
-  const unsupported = preview && plan?.status !== 'preview ready';
-  // Studio halls and general schematics both take a free-form crew through the same confirmation.
-  const general = !!plan?.custom || !!plan?.schematic;
-  const ready = suggestedCrew(districtBuilders(m.data,m.data?.agents??[]), undefined, plan?.crewMaterials,
-    preview && (general || plan?.blocks.some(b => b.role.toLowerCase() === 'post')));
-  const missing = plan && !plan.custom && /^(halted|interrupted)/u.test(plan.status) && plan.placedIndices
-    ? plan.blocks.filter((_,i)=>!plan.placedIndices!.includes(i)) : [];
-  const compact = plan?.blocks.every(b=>b.x<7 && b.z<7);
-  const ridge = compact && missing.length > 0 && missing.every(b=>b.y===3 && b.role==='roof' && /_(stairs|slab)$/u.test(b.item));
-  const builders = ridge && plan ? m.data?.agents.filter(a=>a.online && plan.workers.includes(a.alias) &&
-    a.dimension==='minecraft:overworld' && missing.every(b=>
-      (a.inventory??[]).reduce((n,s)=>n+(s.item===b.item?s.count:0),0)>=missing.filter(v=>v.item===b.item).length)) : [];
-  const checking = m.previewResult?.kind === 'pending';
-  const architect = m.agents.find(a => a.online && a.id && m.memory?.agents[a.id]?.inference?.model)
-    ?? m.agents.find(a => a.online);
-  return <section className="panel padded planner">
-    <div className="row spread wrap">
-      <h2><Boxes size={17}/>Building planner</h2>
-      <div className="row wrap">
-        <button className="lodge-preset" title="Foxglove Keep · 15 × 9" disabled={!m.canSend}
-          onClick={() => ask({ type:'house', style:'hearth', width:15, depth:9, wood:'spruce', turns:-1 })}>
-          <LodgeMark/>Foxglove Keep</button>
-        <button disabled={!m.canSend} onClick={() => ask({ type: 'house', style: 'tide', width: 11, depth: 7, wood: 'oak', turns: -1 })}>
-          <House size={15}/>Design house</button>
-        {architect && <button disabled={!m.canSend || m.data?.stopped || m.data?.controller !== 'ready'}
-          onClick={() => converse(architect.alias, 'design')}><MessageCircle size={15}/>Ask an agent</button>}
-        <button disabled={!m.canSend} onClick={() => ask({ type: 'design', width: 3, depth: 4, wood: 'oak', turns: 0 })}>
-          <PencilRuler size={15}/>Design shelter</button>
-        {!unsupported && <button className="primary" disabled={checking || !m.canSend || m.data?.stopped || ready.length < (preview && general ? 1 : 3)}
-          onClick={() => ask(preview && general ? {type:'hallCrew', agents:ready.slice(0,3)}
-            : { type: preview ? 'build' : 'base', leader: ready[0]!, left: ready[1]!, right: ready[2]! })}>
-          <Hammer size={15}/>{preview ? 'Build preview' : 'Build starter base'}</button>}
-      </div>
+const StudioScene=lazy(async()=>({default:(await import('./studio/StudioScene')).StudioScene}));
+
+function DesignPreview({plan}:{plan:StudioPlan}) {
+  const [open,cut]=useState(false);
+  const view=useMemo(()=>open?{...plan,blocks:plan.blocks.filter(b=>b.role!=='roof')}:plan,[plan,open]);
+  return <>
+    <div className="project-views"><span>Studio design · {plan.blocks.length.toLocaleString()} blocks</span>
+      {plan.blocks.some(b=>b.role==='roof') && <button aria-pressed={open} onClick={()=>cut(!open)}>{open?'Show roof':'Hide roof'}</button>}
     </div>
-    {ridge && <div className="row wrap">
-      <strong>{missing.length} roof pieces left</strong>
-      {builders?.map(a=><button key={a.id} className="primary" disabled={!m.canSend || m.data?.stopped || a.state!=='idle'}
-        onClick={()=>ask({type:'finishRoof',agent:a.alias})}>Finish roof · {a.alias}</button>)}
-      <small>Use one original builder with the remaining parts and three ladders or enough wood to craft them. The server checks access and the unfinished side.</small>
-    </div>}
-    <p>{plan?.custom?'Choose a starting crew. Nearby residents can join with matching materials. The floor starts above clear ground at center height.':
-      'Check the exact materials before starting. Other residents can supply the crew and cover for unavailable builders.'}</p>
-    {!unsupported && (m.data?.stopped ? <p>Resume agents to start construction.</p> : preview && general ?
-      <p>Start with one or more builders within 96 blocks of the plot. Available · {ready.length}</p> : ready.length < 3 &&
-      <p>Choose three available workers on the ground in the Overworld. Use a 24-block radius for local projects. House crews can meet on foot from up to 96 blocks away. Available · {ready.length}.
-        {m.agents.some(a => !a.online) && <> <button className="more" onClick={() => ask({ type: 'join', agents: [] })}>Bring agents online<ChevronRight size={13}/></button></>}</p>)}
-  </section>;
+    <div className="project-scene"><Suspense fallback={<span role="status">Preparing the model…</span>}>
+      <StudioScene plan={view} front={0} custom/>
+    </Suspense></div>
+  </>;
+}
+
+function StartCrew({monitor: m, ask, crew}: {monitor: Monitor; ask: Ask; crew: string[]}) {
+  return <button className="primary" disabled={m.previewResult?.kind==='pending'||!m.canSend||m.data?.stopped||crew.length<3}
+    onClick={()=>ask({type:'hallCrew',agents:crew.slice(0,3)})}><Hammer size={15}/>Start construction</button>;
+}
+
+function Planner({design}: {design:(text:string)=>void}) {
+  const [text,setText] = useState('');
+  const [error,setError] = useState('');
+  return <form className="house-prompt" onSubmit={event=>{
+    event.preventDefault();
+    if (!text.trim()) return;
+    try { design(text); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not design this house.'); }
+  }}>
+    <div className="row wrap">
+      <textarea aria-label="Describe your house" aria-describedby="house-hint" aria-invalid={!!error}
+        placeholder="A two-storey spruce cottage with stone brick walls, a porch and a library…"
+        rows={2} maxLength={512} required value={text}
+        onChange={event=>{setText(event.currentTarget.value);setError('');}}
+        onKeyDown={event=>{
+          if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }
+        }}/>
+      <button type="submit" className="primary" disabled={!text.trim()}><Sparkles size={15}/>Generate house</button>
+    </div>
+    <small id="house-hint">{error ? <span role="alert" className="danger">{error}</span>
+      : 'Opens a local 3D preview in Design studio. No construction will start.'}</small>
+  </form>;
+}
+
+function PresetCrew({monitor: m, ask}: {monitor: Monitor; ask: Ask}) {
+  const plan = m.data?.project;
+  if (m.file || !m.managed || plan?.status!=='preview ready' || plan.custom || plan.schematic) return null;
+  const ready = constructionCrew(m.data,m.agents,m.studioArea?.near);
+  return <div className="row spread wrap">
+    <button className="primary" disabled={m.previewResult?.kind==='pending' || !m.canSend || m.data?.stopped || ready.length < 3}
+      onClick={() => ask({type:'build',leader:ready[0]!,left:ready[1]!,right:ready[2]!})}>
+      <Hammer size={15}/>Start construction</button>
+    {m.data?.stopped ? <span>Resume agents to start construction.</span> : ready.length < 3 &&
+      <span>This preset needs three workers to start. {ready.length} available.
+        {' '}Online residents can leave their current tasks to join.
+        {m.agents.some(a => !a.online) && <> <button className="more" onClick={() => ask({ type: 'join', agents: [] })}>Bring agents online<ChevronRight size={13}/></button></>}</span>}
+  </div>;
+}
+
+function FinishRoof({monitor: m, ask}: {monitor: Monitor; ask: Ask}) {
+  const plan = m.data?.project;
+  if (m.file || !m.managed || !plan || plan.custom || !/^(halted|interrupted)/u.test(plan.status) || !plan.placedIndices) return null;
+  const missing = plan.blocks.filter((_,i)=>!plan.placedIndices!.includes(i));
+  const compact = plan.blocks.every(b=>b.x<7 && b.z<7);
+  const ridge = compact && missing.length > 0 && missing.every(b=>b.y===3 && b.role==='roof' && /_(stairs|slab)$/u.test(b.item));
+  if (!ridge) return null;
+  const builders = m.data?.agents.filter(a=>a.online && plan.workers.includes(a.alias) &&
+    a.dimension==='minecraft:overworld' && missing.every(b=>
+      (a.inventory??[]).reduce((n,s)=>n+(s.item===b.item?s.count:0),0)>=missing.filter(v=>v.item===b.item).length));
+  return <div className="row wrap">
+    <strong>{missing.length} roof pieces left</strong>
+    {builders?.map(a=><button key={a.id} className="primary" disabled={!m.canSend || m.data?.stopped || a.state!=='idle'}
+      onClick={()=>ask({type:'finishRoof',agent:a.alias})}>Finish roof · {a.alias}</button>)}
+    <small>Use one original builder with the remaining parts and three ladders or enough wood to craft them. The server checks access and the unfinished side.</small>
+  </div>;
 }
 
 function Settlement({ monitor: m, ask }: { monitor: Monitor; ask: Ask }) {
@@ -126,57 +156,83 @@ function Settlement({ monitor: m, ask }: { monitor: Monitor; ask: Ask }) {
   </section>;
 }
 
-export function Projects({ monitor: m, inspect, ask, converse, studio, areas, incoming, received }: { monitor: Monitor; inspect: (agent: string) => void; ask: Ask; converse: StartChat; studio:()=>void; areas:()=>void;
+export function Projects({ monitor: m, inspect, ask, design, studio, areas, incoming, received }: { monitor: Monitor; inspect: (agent: string) => void; ask: Ask; design:(text:string)=>void; studio:()=>void; areas:()=>void;
   incoming?: string; received?: () => void }) {
   // An approved technical build waits here until the Blueprint library requests its preview.
   const [technical, queue] = useState<string>();
   const plan = m.data?.project;
-  // The library comes first: a design sent from the Studio is reviewed, or replaces the active project, here.
+  const drawing=useMemo(()=>plan&&reviewedShape(plan),[plan?.name,plan?.schematic?.fingerprint,!!plan?.schematic?.drawing]);
+  const scene=m.studioPlan??drawing;
+  // The library comes first: a design sent from the Studio can be reviewed while other projects run.
   const planner = <><BlueprintLibrary monitor={m} ask={ask} incoming={incoming ?? technical}
-      received={() => { received?.(); queue(undefined); }}/><section className="panel padded row spread wrap">
-    <div><h2>Design studio</h2><small>Choose a cottage, gallery or manor. Fit the design to your map with Astra.</small></div>
-    <div className="row wrap"><button onClick={areas} disabled={!m.data}><MapPin size={15}/>Plan an area</button>
-      <button className="primary" onClick={studio}>Open Design studio</button></div>
+      received={() => { received?.(); queue(undefined); }}/>
+  <section className="panel padded row spread wrap" aria-label="Building planner">
+    <h2><Boxes size={17}/>Building planner</h2>
+    <div className="row wrap"><SavedDesign files={m.file?undefined:m.host?.blueprintFiles}/>
+      <button className="more" onClick={areas} disabled={!m.data}><MapPin size={14}/>Plan an area</button>
+      <button className="more" onClick={studio}>Open Design studio<ChevronRight size={13}/></button></div>
+    <Planner design={design}/>
     <DistrictGuide/>
-  </section><DistrictBoard data={m.data} inspect={inspect}/>
-    <TechnicalBuilds monitor={m} build={queue}/><Planner monitor={m} ask={ask} converse={converse}/></>;
-  if (!plan) return <>{planner}{!m.data?.projects?.length&&<section className="panel blank">
+  </section><DistrictBoard monitor={m} inspect={inspect}/>
+    <TechnicalBuilds monitor={m} build={queue}/></>;
+  if (m.previewResult?.kind==='pending') return <>{planner}<section className="panel padded" role="status">
+    <h2>Checking {m.previewCheck?.file}</h2><progress aria-label="Checking schematic"/>
+  </section></>;
+  if (!plan) return <>{planner}{!m.data?.projects?.length&&!m.data?.construction?.length&&<section className="panel blank">
     <Empty icon={Boxes} title="No construction project">
-      {m.managed ? 'Design a shelter, preview a local blueprint or start the standard three-agent build.'
+      {m.managed ? 'Describe a house in Building planner or preview a saved blueprint.'
         : 'A running server can report its selected blueprint and construction progress here.'}
     </Empty>
   </section>}<StockPanel data={m.data} active={m.active}/><Settlement monitor={m} ask={ask}/></>;
   const preview = plan.status.startsWith('preview');
   const supported = plan.status === 'preview ready';
+  const crew = supported && (plan.schematic||plan.custom) && m.managed && !m.file
+    ? constructionCrew(m.data,m.agents,m.studioArea?.near) : undefined;
   const large = plan.name.toLowerCase() === 'forest lodge';
-  const verified = plan.total > 0 && plan.total === plan.completed && plan.placedIndices?.length === plan.total;
-  const percent = plan.total ? Math.round(plan.completed * 100 / plan.total) : 0;
+  const site=projectSite(m.data,plan);
+  const {completed,total,status}=site??plan;
+  const progress=verifiedWork({completed,total,prefilled:site?.prefilled??plan.schematic?.prefilled});
+  const verified = total > 0 && total === completed && (plan.schematic?status==='built':plan.placedIndices?.length === total);
   const {width,depth} = modelSize(plan);
   const continuation = houseContinuation(plan, m.agents, m.canSend, !!m.data?.stopped);
   const room=roomProgress(plan);
   const decorating = !preview&&!plan.custom&&(verified||plan.status.startsWith('built '))&&room&&(room.left>0||room.grounds);
-  const tone = decorating?'amber':supported || plan.status.startsWith('built ') ? 'good' : /halted|incomplete/.test(plan.status) ? 'danger' : 'amber';
+  const tone = decorating?'amber':supported || status.startsWith('built') ? 'good' : /halted|incomplete|stopped/.test(status) ? 'danger' : 'amber';
   return <>{planner}
     <div className="split">
       <section className="panel project-view">
-        <div className="panel-title"><h2>{plan.name}</h2><StateTag tone={tone} text={decorating?(room?.left?'Shell built · room unfinished':'Exterior details pending'):humanize(plan.status)} /></div>
-        <Preview key={plan.name+':'+width+'x'+depth} project={plan} terrain={m.data?.terrain ?? []} />
+        <div className="panel-title wrap"><h2>{plan.name}</h2><div className="row wrap">
+          <StateTag tone={tone} text={decorating?(room?.left?'Shell built · room unfinished':'Exterior details pending'):humanize(status)} />
+          {site&&<ConstructionControl monitor={m} site={site}/>}
+          {crew&&<StartCrew monitor={m} ask={ask} crew={crew}/>}
+        </div></div>
+        {scene?<DesignPreview key={plan.schematic?.fingerprint} plan={scene}/>:plan.schematic?
+          <div className="padded"><h3>{plan.schematic.name}</h3>
+            <p>{width} × {depth} · {plan.schematic.height} blocks tall · {plan.schematic.blocks} blocks in the file</p>
+            <p>This report has no 3D model. Review the material list and footprint below.</p></div>:
+          <Preview key={plan.name+':'+width+'x'+depth} project={plan} terrain={m.data?.terrain ?? []} />}
         <div className="padded">
           {preview ? <>
             <div className="row spread">
               <h3>Planned footprint</h3><span className="mono">{width} × {depth} · {plan.total} placements</span>
             </div>
-            {supported&&m.studioArea&&<p>{m.studioArea.district??'Studio area'} · {plan.custom
+            {supported&&m.studioArea&&<p>{m.studioArea.district??'Studio area'} · {plan.schematic
+              ? plotText(previewBounds(m.studioArea))+' · Center '+m.studioArea.near.join(', '):plan.custom
               ? plotText(previewBounds(m.studioArea))+' · Floor Y '+m.studioArea.near[1]+' · North entrance'
               : 'Survey near '+m.studioArea.near.join(', ')}</p>}
-            <p>{large ? (supported ? 'Plan approved. Check the materials and leave open ground around this 15 × 9 site before assigning a crew.' : 'Preview only. Check the latest server activity before assigning a crew.')
+            {crew ? <span>{m.data?.stopped ? 'Resume the agents first.' : crew.length>=3 ? crew.length+' builders to choose from' : 'Bring at least three agents online.'}</span>
+              : <PresetCrew monitor={m} ask={ask}/>}
+            <p>{crew ? 'Preview only. Confirm the crew to begin site work. Other residents can join and gather materials as construction progresses.' : plan.schematic ? 'Preview only. Check the material list and server status before assigning a crew.' : large ? (supported ? 'Plan approved. Check the materials and leave open ground around this 15 × 9 site before assigning a crew.' : 'Preview only. Check the latest server activity before assigning a crew.')
               : supported ? 'The server approved this layout. The crew still needs a safe site and enough supplies.'
               : 'Preview only. Check the latest server activity and supported shelter dimensions.'}</p>
           </> : <>
             <div className="row spread"><h3>Construction progress</h3>
-              <span className="mono">{continuation ? houseProgress(plan) : plan.completed + ' / ' + plan.total + ' · ' + percent + '%'}</span></div>
-            <span className="bar wide"><i style={{ width: percent + '%' }} /></span>
+              <span className="mono">{continuation ? houseProgress(plan) : completed + ' / ' + total + ' · ' + progress.percent + '%'}</span></div>
+            <span className="bar wide" role="progressbar" aria-label={plan.name} aria-valuenow={completed} aria-valuemax={total}>
+              <i style={{ width: progress.percent + '%' }} /></span>
+            {plan.schematic&&<p>{progress.summary}</p>}
             <p>{verified ? 'Structure verified' : 'Footprint'} · {width} × {depth} · {position(plan) === '—' ? 'Survey pending' : 'Origin ' + position(plan)}</p>
+            <FinishRoof monitor={m} ask={ask}/>
             {continuation && <>
               <button className="primary" disabled={!continuation.action}
                 onClick={() => continuation.action && ask(continuation.action)}>
@@ -221,7 +277,7 @@ export function Projects({ monitor: m, inspect, ask, converse, studio, areas, in
               <dd className="mono">{group.count == null ? group.total + ' blocks' : group.count + ' / ' + group.total}</dd></div>)}</dl>
           <p>Wall sections need supported footing. Roof tiers depend on the blocks below. Crews can work on separate sections at once.</p>
         </section>}
-        {!!plan.workers.length && <section className="panel padded"><h2>Assigned agents</h2>
+        {status!=='stopped'&&!!plan.workers.length && <section className="panel padded"><h2>Assigned agents</h2>
           {plan.workers.map(name => {
             const worker = m.data?.agents.find(a => a.alias === name);
             return <button key={name} className="location" disabled={!worker} onClick={() => inspect(name)}>

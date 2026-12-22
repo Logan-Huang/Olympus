@@ -2,6 +2,8 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
@@ -54,9 +56,24 @@ final class DoorCheck implements Skill {
         return Outcome.RUNNING;
     }
 
+    /** A resident may have left the door open. Verify its actual panel from
+     * the approach without toggling it or reading a block behind a wall. */
+    static boolean visibleEntrance(EntityPlayerMPFake player, BlockPos feet, String expected) {
+        var top = feet.above();
+        if (!Protection.permits(player, feet) || !Protection.permits(player, top)) return false;
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var point = Vec3.atCenterOf(top).add(side.getUnitVec3().scale(0.44));
+            if (!Sight.hits(Sight.ray(player, point), top)) continue;
+            var state = player.level().getBlockState(top);
+            return state.is(BlockTags.WOODEN_DOORS) && state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER
+                    && BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath().equals(expected);
+        }
+        return false;
+    }
+
     static boolean toggle(EntityPlayerMPFake player, BlockPos door, boolean opened, String expected) {
         BlockHitResult hit = null;
-        for (var direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+        for (var direction : Direction.Plane.HORIZONTAL) {
             Vec3 point = Vec3.atCenterOf(door).add(direction.getUnitVec3().scale(0.44));
             hit = Sight.aim(player, door, point);
             if (hit != null) break;
@@ -65,7 +82,7 @@ final class DoorCheck implements Skill {
         var state = player.level().getBlockState(door);
         if (!state.is(BlockTags.WOODEN_DOORS) || state.getValue(DoorBlock.HALF) != DoubleBlockHalf.LOWER
                 || state.getValue(DoorBlock.OPEN) != opened || expected != null
-                && !net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath().equals(expected))
+                && !BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath().equals(expected))
             return false;
         UseBlock.click(player, hit);
         var after = player.level().getBlockState(door);

@@ -20,6 +20,42 @@ final class ProjectJournalTest {
                 CREW, PLAN.blocks(), receipts);
     }
 
+    @Test void parallelReceiptsKeepThePrimaryAndEachRepairSite(@TempDir Path dir) {
+        var file = dir.resolve("olympus-project.json");
+        var first = entry("building", List.of(0));
+        var other = new ProjectJournal.Entry(1, "Second", "building", 23, 65, -8, 3, 4,
+                CREW, PLAN.blocks(), List.of(0, 1));
+        try (var journal = new ProjectJournal(file)) {
+            journal.record(first);
+            journal.parallel(other);
+        }
+        try (var journal = new ProjectJournal(file)) {
+            assertEquals(first, journal.latest());
+            assertEquals(first, journal.forRepair(4, 65, -8));
+            assertTrue(journal.reserved(23, 65, -8));
+            assertEquals(other, journal.forRepair(23, 65, -8));
+        }
+    }
+
+    @Test void interruptedSupplyRetainsTheOriginalTimberAndOrientation(@TempDir Path dir) {
+        var file = dir.resolve("olympus-project.json");
+        var plan = StudioHouses.commission(Settlement.foundingHome(15, 0), List.of("spruce")).plan().rotate(1);
+        try (var journal = new ProjectJournal(file)) {
+            journal.record(new ProjectJournal.Entry(1, "Hearth house", "building", 1, 104, -24,
+                    7, 7, CREW, plan.blocks(), List.of(), null, true));
+        }
+        try (var journal = new ProjectJournal(file)) {
+            var saved = journal.latest();
+            assertTrue(saved.verified().isEmpty());
+            var layout = saved.siteLayout();
+            assertTrue(layout.lockedWood());
+            assertEquals(plan.blocks(), layout.plan().blocks());
+            assertEquals("spruce_door", layout.plan().door().item());
+            assertEquals("interrupted before shutdown", journal.restored().status());
+        }
+        assertThrows(IllegalArgumentException.class, () -> entry("building", List.of()).siteLayout());
+    }
+
     @Test void roofRecoveryAcceptsOnlyOneOutstandingPitchedSideInAnyRotation() {
         for (int turns = 0; turns < 4; turns++) {
             // Previous saves include the shallow 5 × 5 cap. Recreate that receipt, including its old gaps.

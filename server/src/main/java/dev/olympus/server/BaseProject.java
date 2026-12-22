@@ -12,7 +12,7 @@ import java.util.Locale;
 import java.util.UUID;
 
 /** Three workers share one surveyed site. Each carries a disjoint portion of the materials. */
-final class BaseProject {
+final class BaseProject extends ConstructionJob {
     private enum Phase { SURVEY, GRADE, SUPPLY, BUILD, COMPLETE, HALTED }
 
     private final MinecraftServer server;
@@ -22,7 +22,17 @@ final class BaseProject {
     private final UUID owner;
     private final long nightfall;
     private int exhaustedSurveys;
+    private boolean lostScout;
+    private int lastSiteCheck;
     private BlockPos meeting;
+    private TerraceGuide terrace;
+
+    void lookForTerrace() {
+        if (!neighborhood.established() || !layout.house() || !layout.plan().automatic() || layout.exact()) return;
+        var home = journal.settlement().completed().getFirst();
+        var center = new FieldNotes.Point(home.x()+home.width()/2,home.y(),home.z()+home.depth()/2);
+        terrace = new TerraceGuide(live::seen, center, layout.local().width(), layout.local().depth());
+    }
 
     void meetAt(BlockPos where) {
         meeting = where.immutable();
@@ -57,6 +67,8 @@ final class BaseProject {
     }
     private final String requestedRoof;
     private final ProjectJournal journal;
+    private boolean parallel;
+    void parallel() { parallel = true; }
     private final Protocol.StudioDecor decor;
     private final Townscape neighborhood;
     private final CrewReports reports;
@@ -97,6 +109,9 @@ final class BaseProject {
     /** Mark only an automatic crew death, never a manual stop or an ordinary cancellation. */
     void teammateLost(Agent agent) {
         int index = crew.indexOf(agent);
+        // Only a death reported by the autonomous crew manager can set this.
+        // An owner stop or a preview replacement must stay cancelled.
+        if (index >= 0 && phase == Phase.SURVEY && origin == null && placed.isEmpty()) lostScout = true;
         if (index < 0 || firstRoofer == 0 || index == firstRoofer || !active()
                 || finishedGalleryWing != 0 || members[firstRoofer].done || members[firstRoofer].early == null) return;
         members[index].deferLoss = true;
@@ -140,7 +155,7 @@ final class BaseProject {
             members[paidSide].done = true;
             finished++;
         }
-        tasks.claims().reserveYard(origin, blueprint);
+        tasks.claims().reserveYard(BaseProject.this, origin, blueprint);
         Olympus.LOG.info("event=entrance_return origin={} receipts={}", origin.toShortString(), placed.size());
     }
 
@@ -157,7 +172,9 @@ final class BaseProject {
         }
         resumedSite = true;
         phase = Phase.SUPPLY;
-        tasks.claims().reserveYard(origin, blueprint);
+        tasks.claims().reserveYard(BaseProject.this, origin, blueprint);
+        // A second safety interruption can precede the replacement crew's first block.
+        if (layout.house() && !entry.workers().equals(crew.stream().map(Agent::alias).toList())) checkpoint();
         Olympus.LOG.info("event=site_return origin={} receipts={} total={}", origin.toShortString(), placed.size(),
                 blueprint.blocks().size());
     }
@@ -169,7 +186,7 @@ final class BaseProject {
         foremanLamps.addAll(trip.lamps());
         lit = blueprint.light() != null;
         phase = Phase.BUILD;
-        tasks.claims().reserveYard(origin, blueprint);
+        tasks.claims().reserveYard(BaseProject.this, origin, blueprint);
         Olympus.LOG.info("event=gallery_return origin={} receipts={}", origin.toShortString(), placed.size());
     }
 
@@ -238,9 +255,11 @@ final class BaseProject {
         if (paidEntrance != null && !paidEntrance.temporary().isEmpty() && members[0].arrival != null) return;
         var progress = progress();
         String state = phase == Phase.COMPLETE ? "built" : phase == Phase.HALTED ? "halted" : "building";
-        journal.record(new ProjectJournal.Entry(1, name, state, origin.getX(), origin.getY(), origin.getZ(),
+        var receipt = new ProjectJournal.Entry(1, name, state, origin.getX(), origin.getY(), origin.getZ(),
                 blueprint.width(), blueprint.depth(), crew.stream().map(Agent::alias).toList(), progress.cells(), progress.verified(),
-                decor, layout.lockedWood()));
+                decor, layout.lockedWood());
+        if (parallel) journal.parallel(receipt);
+        else journal.record(receipt);
     }
 
     private void verified(int index, Blueprint.Block block) {
@@ -259,7 +278,18 @@ final class BaseProject {
     private boolean rejectedSurvey;
     private boolean supplyFailure;
     boolean supplyFailure() { return supplyFailure; }
+    // Only a graded, recorded footprint can change crews. A rejected
+    // survey must never pick up the previous entry from the journal.
+    boolean canRegroup(ProjectJournal.Entry saved) {
+        if (saved == null || origin == null || !layout.house() || saved.state().equals("built")
+                || !name.equals(saved.name()) || saved.x() != origin.getX() || saved.y() != origin.getY()
+                || saved.z() != origin.getZ() || saved.width() != blueprint.width() || saved.depth() != blueprint.depth()
+                || !saved.workers().equals(crew.stream().map(Agent::alias).toList())) return false;
+        return GalleryEntrance.paid(saved) != null || saved.cells().equals(progress().cells());
+    }
     boolean rejectedSurvey() { return rejectedSurvey; }
+    boolean lostScout() { return lostScout; }
+    boolean noPlotFound() { return rejectedSurvey && exhaustedSurveys > 0 && origin == null && placed.isEmpty(); }
     void reportGoals(Initiative initiative) {
         int step = switch (phase) {
             case SURVEY -> 0;
@@ -287,9 +317,27 @@ final class BaseProject {
         return reports.wood.offer(helper, () -> phase == Phase.SUPPLY);
     }
 
+    @Override int width() { return blueprint.width(); }
+    @Override int depth() { return blueprint.depth(); }
+    @Override BlockPos rally() { return origin == null ? meeting : origin.offset(width()/2,0,depth()/2); }
+    @Override Skill volunteer(Agent agent, EntityPlayerMPFake player) {
+        var work = offerFrame(agent, player);
+        return work == null ? offerHarvest(agent, player) : work;
+    }
+    @Override void transfer(Agent from, Agent to) {
+        vacancies.remove(from);
+        int index = crew.indexOf(from);
+        crew.set(index, to);
+        reports.replace(index, to);
+    }
+
+    @Override boolean accepts(Agent prior, Agent candidate) {
+        return prior.equals(candidate) || !crew.contains(candidate);
+    }
+
     boolean working(Agent agent) {
         int index = crew.indexOf(agent);
-        return active() && index >= 0 && (members[index] == null || !members[index].done);
+        return active() && index >= 0 && !vacancies.containsKey(agent) && (members[index] == null || !members[index].done);
     }
 
     private boolean retained(int side) {
@@ -305,6 +353,52 @@ final class BaseProject {
     boolean seekingTimber() { return phase == Phase.SUPPLY; }
 
     private Agent framer;
+    private final java.util.Set<Integer> timberHands = new java.util.HashSet<>();
+
+    /** One short matching harvest per short-handed builder. A trip reserves
+     * no cells, and only a real handoff or placement can pay the bill. */
+    Skill offerHarvest(Agent helper, EntityPlayerMPFake p) {
+        if (phase != Phase.SUPPLY || origin == null || !layout.house() || layout.exact() || crew.contains(helper)
+                || p.blockPosition().distSqr(origin) > 64 * 64 || p.getHealth() < 12
+                || MenuActions.inventory(p).stream().filter(s -> s.count() == 0).limit(3).count() < 3) return null;
+        for (var worker : members) {
+            if (worker == null || worker.ready || worker.done || worker.relievedBy >= 0 || worker.supplies == null
+                    || worker.supplies.logsMissing() < 8 || timberHands.contains(worker.index)) continue;
+            String wood = worker.supplies.missingSpecies();
+            if (WoodPool.rank(p, wood) > 0) continue;
+            timberHands.add(worker.index);
+            var yard = SiteSurvey.at(origin, layout, layout.center(), 0, -4);
+            var gather = new Gather(tasks.claims(), 4, null, 40).ofWood(wood).search(GroveMemory.bearing(helper.slot(), 1));
+            Olympus.LOG.info("event=timber_volunteer agent={} worker={} species={} missing={}", helper.alias(),
+                    crew.get(worker.index).alias(), wood == null ? "any" : wood, worker.supplies.logsMissing());
+            return new JobSteps() {
+                private int stage;
+                @Override String name() { return "bringing timber to the builders"; }
+                @Override public String skillName() { return "build"; }
+                @Override Skill next(EntityPlayerMPFake player) {
+                    if (phase != Phase.SUPPLY) return null;
+                    if (stage++ == 0) return gather;
+                    if (stage == 2 && player.blockPosition().distSqr(yard) > 8 * 8)
+                        return ForestReturn.homeward(tasks, player, yard, 6);
+                    if (stage <= 3) {
+                        stage = 3;
+                        return offerWood(player);
+                    }
+                    return null;
+                }
+                @Override public Outcome tick(EntityPlayerMPFake player) {
+                    if (stage == 1 && (phase != Phase.SUPPLY || worker.ready || worker.done)
+                            && gather.canRegroup()) return Outcome.FAILED;
+                    return super.tick(player);
+                }
+                @Override public void stop(EntityPlayerMPFake player) {
+                    super.stop(player);
+                    timberHands.remove(worker.index);
+                }
+            };
+        }
+        return null;
+    }
 
     /** Lend a funded column to a passerby while the assigned carpenter keeps gathering.
      * Use the same yard lock and verified frame as the original workers. */
@@ -409,7 +503,13 @@ final class BaseProject {
     void finished(Tasks.Completion result) {
         if (!working(result.agent())) return;
         var worker = members[crew.indexOf(result.agent())];
-        if (worker.deferLoss && result.status().equals("cancelled")) {
+        if (commissioned && !result.status().equals("succeeded")) {
+            vacancies.put(result.agent(), server.getTickCount() + 80);
+            report = "reassigning " + result.agent().alias() + " after " + result.detail();
+            checkpoint();
+            return;
+        }
+        if (worker != null && worker.deferLoss && result.status().equals("cancelled")) {
             // This member's controls are already stopped. The one active roofer has a complete
             // kit. Let them pay for the remaining cells and descend before regrouping.
             worker.done = true;
@@ -425,7 +525,7 @@ final class BaseProject {
             report = "saved the finished roof after a teammate died";
         } else if (!result.status().equals("succeeded")) {
             supplyFailure = phase == Phase.SUPPLY && placed.isEmpty() && result.status().equals("failed");
-            rejectedSurvey = placed.isEmpty() && (result.detail().startsWith("safety interruption during ")
+            rejectedSurvey = placed.isEmpty() && (lostScout || result.detail().startsWith("safety interruption during ")
                     || result.status().equals("failed") && (phase == Phase.SURVEY || phase == Phase.GRADE));
             phase = Phase.HALTED;
             report = "halted by " + result.agent().alias() + " " + result.status() + " " + result.detail();
@@ -439,7 +539,7 @@ final class BaseProject {
                         + (server.overworld().getOverworldClockTime() < nightfall ? " before nightfall" : " after dusk");
             }
         } else return;
-        tasks.claims().releaseYard();
+        tasks.claims().releaseYard(this);
         checkpoint();
         Olympus.LOG.info("event=project_end result={}", status());
         if (controller != null && origin != null) {
@@ -463,8 +563,12 @@ final class BaseProject {
         private int supportWait;
         private int supplyTicks;
         private Walk approach;
+        private boolean checkedTerrace;
+        private int terraceTicks, nextGradeStep;
+        private FieldNotes.Point overlook;
         private Skill returnTrip;
         private boolean returned;
+        private int nextReturn, returnFailures;
         private int retreats;
         private int relievedBy = -1;
         private SiteSurvey survey = new SiteSurvey(layout, neighborhood, siteNotes);
@@ -564,8 +668,37 @@ final class BaseProject {
                 }
                 shortTrip.stop(player);
                 shortTrip = null;
+                if (relievedBy >= 0) returned = false;
                 nextTrip = ticks + 240;
                 return Outcome.RUNNING;
+            }
+            // Two surveyors may walk toward a known clearing. Keep the third
+            // searching locally. A stale hint or unreachable lead is harmless.
+            if (meeting == null && terrace != null && !checkedTerrace && index < 2 && phase == Phase.SURVEY && review == null) {
+                if (terraceTicks == 0 && approach != null) {
+                    approach.stop(player);
+                    approach = null;
+                }
+                if (!terrace.ready(server.getTickCount())) return Outcome.RUNNING;
+                if (terraceTicks == 0) overlook = terrace.lookout(index);
+                var lead = overlook;
+                var target = lead == null ? null : new BlockPos(lead.x(),lead.y(),lead.z());
+                if (target != null && player.blockPosition().distSqr(target) <= 56*56 && ++terraceTicks <= 840) {
+                    if (approach == null) {
+                        Olympus.LOG.info("event=terrace_lead agent={} center={}",crew.get(index).alias(),target.toShortString());
+                        // An adjacent block can be below the lip and lose
+                        // sight of the rest of the chosen terrace.
+                        approach = new Walk(target, 0.85).surveyTrip(player.blockPosition());
+                    }
+                    if (approach.tick(player) == Outcome.RUNNING) return Outcome.RUNNING;
+                }
+                checkedTerrace = true;
+                if (target != null) {
+                    boolean nearby = player.blockPosition().distSqr(target) <= 8 * 8;
+                    Olympus.LOG.info("event=terrace_arrival agent={} at={} nearby={} ticks={}",
+                            crew.get(index).alias(), player.blockPosition().toShortString(), nearby, terraceTicks);
+                    if (nearby) survey.prioritize(terrace);
+                }
             }
             if (meeting != null) {
                 if (ticks > 2400) return fail("crew could not reach the meeting point");
@@ -577,7 +710,7 @@ final class BaseProject {
                     return Outcome.RUNNING;
                 }
                 if (approach == null) approach = new Walk(meeting, neighborhood.focused() ? 5 : 8)
-                        .surfaceTrip(player.blockPosition());
+                        .surveyTrip(player.blockPosition());
                 var arrival = approach.tick(player);
                 if (arrival == Outcome.RUNNING) return Outcome.RUNNING;
                 approach.stop(player);
@@ -593,12 +726,21 @@ final class BaseProject {
                     survey.stop(player);
                     return Outcome.RUNNING;
                 }
-                if (ticks < 25 * index || exhausted) return Outcome.RUNNING;
+                if (ticks < 25 * index) return Outcome.RUNNING;
+                if (exhausted) {
+                    // A teammate in recovery does not tick their survey. Release the waiting
+                    // crew only after nobody has examined a site for a full minute. A pending
+                    // review above and every phase with real work already paid for are exempt.
+                    if (server.getTickCount() - lastSiteCheck >= 1200)
+                        return fail("survey paused for a minute with no active scout");
+                    return Outcome.RUNNING;
+                }
                 if (review != null && !survey.stillHere(player)) {
                     cancelReview(index);
                     survey = new SiteSurvey(layout, neighborhood, siteNotes);
                 }
                 if (review != null && !review.ready()) return Outcome.RUNNING;
+                lastSiteCheck = server.getTickCount();
                 var result = review == null ? survey.tick(player) : Outcome.SUCCESS;
                 if (result == Outcome.FAILED) {
                     exhausted = true;
@@ -628,8 +770,11 @@ final class BaseProject {
                         if (studio && !layout.exact()) floor = new StudioFloor(tasks.claims(), layout, origin, name);
                     }
                     survey.stop(player);
-                    tasks.claims().reserveYard(origin, blueprint);
-                    if (survey.changes().isEmpty()) phase = Phase.SUPPLY;
+                    tasks.claims().reserveYard(BaseProject.this, origin, blueprint);
+                    if (survey.changes().isEmpty()) {
+                        phase = Phase.SUPPLY;
+                        if (layout.house()) checkpoint();
+                    }
                     else {
                         grade = new Grade(tasks, survey.changes());
                         grader = index;
@@ -654,6 +799,10 @@ final class BaseProject {
                         preparedTrip = true;
                         preparationTrip = grade.helper(player, layout, origin, index);
                     }
+                    if (preparationTrip == null && player.onGround() && ticks >= nextGradeStep) {
+                        nextGradeStep = ticks + 40;
+                        preparationTrip = grade.stepClear(player, layout, origin, index);
+                    }
                     if (preparationTrip != null) advanceTrip(player);
                     return Outcome.RUNNING;
                 }
@@ -670,6 +819,7 @@ final class BaseProject {
                     grade = null;
                     reports.graded(index, origin);
                     phase = Phase.SUPPLY;
+                    if (layout.house()) checkpoint();
                 }
                 return Outcome.RUNNING;
             }
@@ -739,26 +889,29 @@ final class BaseProject {
                                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
                         if (strip.size() == 5) frame = new GalleryFrame(layout, strip);
                     }
-                    // Once the entrance is paid, its carpenter can help on the first shift too.
+                    // A relieved wall builder has no section to reserve materials for.
+                    // After returning to the yard they can supply the replacement carpenter.
                     // Do not spend a wing's kit or leave in the middle of an assigned column.
-                    if (index == 0 && coverage < 0 && currentColumn == columns.size()
+                    boolean canSupply = relievedBy >= 0 && returned
+                            || index == 0 && coverage < 0 && currentColumn == columns.size();
+                    if (canSupply
                             && layout.house() && !layout.exact() && !layout.local().tower()
                             && requestedRoof == null && ticks >= nextRun) {
                         if (timberRun == null) timberRun = reports.wood.offerFromYard(player, () -> phase == Phase.SUPPLY,
                                 origin, recipient -> shouldShare(player, recipient));
                         if (timberRun == null) {
                             nextRun = ticks + 10;
-                            if (frame != null && ticks >= nextTrip && player.getHealth() >= 12
+                            if ((frame != null || relievedBy >= 0) && ticks >= nextTrip && player.getHealth() >= 12
                                     && player.getFoodData().getFoodLevel() >= 10 && player.onGround()
                                     && !player.isInLiquid() && !player.isOnFire()
                                     && MenuActions.inventory(player).stream().filter(s -> s.count() == 0).count() >= 3) {
                                 for (var w : members) {
-                                    if (w.index == 0 || w.ready) continue;
+                                    if (w.ready || w.index == 0 && relievedBy < 0) continue;
                                     // A paid section temporarily replaces that worker's timber request.
                                     if (w.framing != null ? w.framing.logsMissing() < 16
                                             : w.supplies == null || w.supplies.logsMissing() < 16) continue;
                                     String wood = w.framing != null ? w.framing.missingSpecies() : w.supplies.missingSpecies();
-                                    if (WoodPool.rank(player, wood) != 0) continue;
+                                    if (WoodPool.rank(player, wood) != 0 || relievedBy >= 0 && wood == null) continue;
                                     shortTrip = new Gather(tasks.claims(), 6, null, 40).forCrew().ofWood(wood);
                                     Olympus.LOG.info("event=gallery_timber agent={} requested=6 species={}",
                                             crew.get(index).alias(), wood == null ? "any" : wood);
@@ -1107,7 +1260,7 @@ final class BaseProject {
         // Long timber trips can leave helpers in the forest through nightfall. Follow the
         // surveyed rotation back to separate ends of the yard while the foreman works.
         private Outcome waitForCrew(EntityPlayerMPFake player) {
-            if (index == 0 || returned) return Outcome.RUNNING;
+            if (index == 0 || returned || ticks < nextReturn) return Outcome.RUNNING;
             if (returnTrip == null) {
                 int inset = layout.local().lodge() ? 1 : 0;
                 // Keep the jump column and its approach open for the replacement carpenter.
@@ -1127,9 +1280,15 @@ final class BaseProject {
                 returnTrip = ForestReturn.homeward(tasks, player, corner, layout.local().lodge() ? 1.25 : 0.32);
             }
             // If blocked, the normal approach to the workbench can still try another aisle.
-            if (returnTrip.tick(player) != Outcome.RUNNING) {
+            var result = returnTrip.tick(player);
+            if (result != Outcome.RUNNING) {
                 endReturnTrip(player);
-                returned = true;
+                returned = result == Outcome.SUCCESS;
+                if (!returned) {
+                    nextReturn = ticks + Math.min(200, 20 * ++returnFailures);
+                    Olympus.LOG.info("event=return_replan agent={} from={} attempt={}",
+                            player.getScoreboardName(), player.blockPosition().toShortString(), returnFailures);
+                }
             }
             return Outcome.RUNNING;
         }
@@ -1163,7 +1322,7 @@ final class BaseProject {
                 }
                 survey.stop(player);
                 cancelReview(index);
-                survey = new SiteSurvey(layout, neighborhood, siteNotes);
+                if (!exhausted) survey = new SiteSurvey(layout, neighborhood, siteNotes);
                 retreats++;
                 return true;
             }
@@ -1238,6 +1397,12 @@ final class BaseProject {
 
         private Outcome setback(EntityPlayerMPFake player, String detail, Runnable restart) {
             if (!layout.house()) return fail(detail);
+            // WorkYard already tried the front strip and parallel aisles.
+            // Outside the hiring radius, save the receipts for a local crew
+            // instead of sending the same distant carpenter out four more times.
+            if (phase == Phase.BUILD && origin != null && owner == null && !placed.isEmpty()
+                    && player.blockPosition().distSqr(origin) > 96 * 96 && GalleryRetry.blockedApproach(detail))
+                return fail(detail);
             int progress = placed.size() + (grade == null ? 0 : grade.graded());
             if (progress != setbackProgress) {
                 setbackProgress = progress;

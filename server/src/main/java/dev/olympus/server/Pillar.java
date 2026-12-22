@@ -20,12 +20,38 @@ final class Pillar implements Skill {
     private int placed, ticks, jumpTicks;
     private boolean jumped;
     private String detail;
+    private final Claims claims;
+    private final String board;
 
     Pillar(BlockPos start, int rises) {
+        this(start, rises, null, null);
+    }
+
+    private Pillar(BlockPos start, int rises, Claims claims, String board) {
         if (rises < 1 || rises > 4) throw new IllegalArgumentException("Pillar 1 to 4 blocks.");
         this.start = start.immutable();
         this.rises = rises;
+        this.claims = claims;
+        this.board = board;
         detail = "pillaring up " + rises;
+    }
+
+    /** One missing floorboard already identified by the room plan. */
+    static Pillar floor(EntityPlayerMPFake p, Claims claims, Interior.Piece piece, String wood) {
+        if (piece.kind() != Interior.Kind.FLOOR || !piece.at().equals(p.blockPosition())
+                || !claims.building(piece.at()) || claims.inYard(piece.at())) return null;
+        var repair = new Pillar(piece.at(), 1, claims, wood + "_planks");
+        return repair.slot(p) < 0 ? null : repair;
+    }
+
+    private int slot(EntityPlayerMPFake p) {
+        if (board == null) return material(p);
+        for (int i = 0; i < 36; i++) {
+            var stack = p.getInventory().getItem(i);
+            if (stack.getComponentsPatch().isEmpty() && stack.getItem() instanceof BlockItem
+                    && MenuActions.read(stack).id().equals(board)) return i;
+        }
+        return -1;
     }
 
     /** Plain blocks a pillar may use, in order of preference. */
@@ -52,6 +78,10 @@ final class Pillar implements Skill {
             input.stopMovement();
             return p.onGround() && p.getY() >= from.getY() - 0.01 ? Outcome.SUCCESS : Outcome.RUNNING;
         }
+        if (claims != null && (!Farm.ready(p) || claims.inYard(from) || !claims.building(from)
+                || !Protection.permits(p, from) || !Protection.permits(p, from.below())
+                || !claims.acquire(p, from, this) || !claims.acquire(p, from.below(), this)))
+            return fail(p, "floor repair unavailable");
         if (!jumped) {
             if (!p.onGround()) return Outcome.RUNNING;
             var delta = Vec3.atBottomCenterOf(from).subtract(p.position());
@@ -65,7 +95,7 @@ final class Pillar implements Skill {
             var look = Sight.ray(p, Vec3.atCenterOf(head), Sight.RANGE);
             if (look == null || look.getType() == HitResult.Type.BLOCK && look.getBlockPos().equals(head))
                 return fail(p, "no headroom to pillar at " + from.toShortString());
-            if (material(p) < 0) return fail(p, "out of blocks to pillar with");
+            if (slot(p) < 0) return fail(p, "out of blocks to pillar with");
             input.stopMovement();
             input.setSneaking(false);
             input.start(ActionType.JUMP, Action.once());
@@ -78,7 +108,13 @@ final class Pillar implements Skill {
         var support = from.below();
         var hit = Sight.aim(p, support, Vec3.atBottomCenterOf(from).add(0, -0.001, 0));
         if (hit == null || hit.getDirection() != Direction.UP) return Outcome.RUNNING;
-        int slot = material(p);
+        if (claims != null) {
+            var state = p.level().getBlockState(support);
+            if (!p.level().getBlockState(from).isAir() || state.hasBlockEntity()
+                    || !state.isCollisionShapeFullBlock(p.level(), support) || !state.getFluidState().isEmpty())
+                return fail(p, "floor support changed");
+        }
+        int slot = slot(p);
         if (slot < 0) return fail(p, "out of blocks to pillar with");
         var block = ((BlockItem) p.getInventory().getItem(slot).getItem()).getBlock();
         if (!Craft.select(p, slot) || !p.mayUseItemAt(from, Direction.UP, p.getMainHandItem())) return fail(p, "cannot hold the block");
@@ -87,6 +123,10 @@ final class Pillar implements Skill {
         if (!p.level().getBlockState(from).is(block) || p.getInventory().countItem(block.asItem()) != before - 1)
             return fail(p, "placement unconfirmed at " + from.toShortString());
         placed++;
+        if (claims != null) {
+            FinishReceipt.record(p, from, "floor");
+            Olympus.LOG.info("event=home_floor_recovery agent={} item={} pos={}", p.getScoreboardName(), board, from.toShortString());
+        }
         jumped = false;
         detail = "pillared " + placed + "/" + rises;
         return Outcome.RUNNING;
@@ -102,6 +142,7 @@ final class Pillar implements Skill {
     @Override public String detail() { return detail; }
 
     @Override public void stop(EntityPlayerMPFake p) {
+        if (claims != null) claims.release(this);
         Survival.inputs(p).stopMovement();
         Survival.inputs(p).setSneaking(false);
     }

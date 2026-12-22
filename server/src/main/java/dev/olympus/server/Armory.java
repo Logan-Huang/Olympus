@@ -2,8 +2,13 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+
+import java.util.List;
 
 /**
  * An unarmed worker makes a sword from what it carries, with ordinary crafting: planks from logs,
@@ -29,6 +34,44 @@ final class Armory extends JobSteps {
     }
 
     static CombatPlan.Arms arms(EntityPlayerMPFake p) {
+        return arms(p, false, false);
+    }
+
+    /** Idle civic decision before the first night contact. No detours from a working or returning shaft. */
+    static Civilization.Decision prepare(Agent agent, EntityPlayerMPFake p, Tasks tasks) {
+        int time = Math.floorMod(p.level().getOverworldClockTime(), 24_000);
+        if (time < 10_500 || time >= 22_500 || !Farm.ready(p) || !p.onGround()
+                || tasks.claims().building(p.blockPosition()) || p.getInventory().getNonEquipmentItems().stream()
+                .filter(stack -> stack.isEmpty()).limit(3).count() < 3) return null;
+        if (armed(p)) return upgrade(p, tasks, p.getDirection(), null);
+        var order = arms(p, true, Civilization.miner(agent));
+        if (order == null) return null;
+        var job = new Armory(tasks, p.getDirection(), order);
+        return new Civilization.Decision(new Civilization.Goal("Prepare for night",
+                List.of("Make a sword", "Pack the workbench"), 0, job.name(), ""), job);
+    }
+
+    /** Replace a starter blade only out of surplus. A portable bench, furnace,
+     * replacement pick, fuel and two handles still fit the mining budget. */
+    static Civilization.Decision upgrade(EntityPlayerMPFake p, Tasks tasks, Direction forward, MineTrail trail) {
+        var pack = p.getInventory();
+        if (pack.countItem(Items.WOODEN_SWORD) == 0 || pack.countItem(Items.CRAFTING_TABLE) == 0
+                || !p.onGround() || !Farm.ready(p) || Prospect.packHeavy(p)
+                || tasks.claims().building(p.blockPosition())) return null;
+        for (var stack : pack.getNonEquipmentItems()) {
+            if (stack.is(Items.WOODEN_SWORD) && !stack.isEnchanted()) continue;
+            if ((stack.is(ItemTags.SWORDS) || stack.is(ItemTags.AXES)) && FieldTools.usable(stack)) return null;
+        }
+        var order = arms(p, true, true);
+        if (order == null || !order.recipe().equals("stone_sword")) return null;
+        Skill action = order.plankBatches() > 0 ? tasks.craft("planks", order.plankBatches())
+                : order.sticks() ? tasks.craft("sticks", 1)
+                : Workshop.craft(tasks, p, forward, order.recipe(), 1, trail);
+        return new Civilization.Decision(new Civilization.Goal("Upgrade the wooden sword",
+                List.of("Make a stone sword", "Pack the workbench"), 0, "Keep eleven stone in reserve", ""), action);
+    }
+
+    private static CombatPlan.Arms arms(EntityPlayerMPFake p, boolean ahead, boolean miner) {
         var inventory = p.getInventory();
         if (inventory.getFreeSlot() < 0) return null;
         int logs = 0, planks = 0, sticks = 0, stone = 0, tables = 0;
@@ -40,20 +83,39 @@ final class Armory extends JobSteps {
             else if (stack.is(Items.COBBLESTONE) || stack.is(Items.COBBLED_DEEPSLATE)) stone += stack.getCount();
             else if (stack.is(Items.CRAFTING_TABLE)) tables += stack.getCount();
         }
-        return CombatPlan.arms(logs, planks, sticks, stone, tables);
+        return ahead ? CombatPlan.spareArms(logs, planks, sticks, stone, tables, miner)
+                : CombatPlan.arms(logs, planks, sticks, stone, tables);
     }
 
     String recipe() { return arms.recipe(); }
 
-    private static boolean armed(EntityPlayerMPFake p) {
+    static boolean armed(EntityPlayerMPFake p) {
         for (var stack : p.getInventory().getNonEquipmentItems())
             if ((stack.is(ItemTags.SWORDS) || stack.is(ItemTags.AXES)) && FieldTools.usable(stack)) return true;
         return false;
     }
 
-    @Override String name() { return "making a " + arms.recipe().replace('_', ' '); }
+    /** Last resort in place of punching. Keep the ore pick untouched and leave at least
+     * two eight-tread surveys on the plain stone pick, even after the next attack. */
+    static int spareStonePick(EntityPlayerMPFake p) {
+        int slot = -1, stone = 0, ore = 0;
+        var inventory = p.getInventory();
+        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+            var stack = inventory.getItem(i);
+            if (!stack.is(ItemTags.PICKAXES) || !FieldTools.usable(stack)) continue;
+            int left = stack.getMaxDamage() - stack.getDamageValue();
+            if (stack.is(Items.STONE_PICKAXE) && !stack.isEnchanted() && left > stone) {
+                stone = left;
+                slot = i;
+            } else if (stack.isCorrectToolForDrops(Blocks.DIAMOND_ORE.defaultBlockState()))
+                ore = Math.max(ore, left);
+        }
+        if (slot < 0) return -1;
+        var weapon = inventory.getItem(slot).get(DataComponents.WEAPON);
+        return weapon != null && CombatPlan.sparePick(stone, weapon.itemDamagePerAttack(), ore) ? slot : -1;
+    }
 
-    @Override public String detail() { return name(); }
+    @Override String name() { return "making a " + arms.recipe().replace('_', ' '); }
 
     @Override Skill next(EntityPlayerMPFake p) {
         while (true) {

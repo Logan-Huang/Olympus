@@ -2,7 +2,6 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.item.Item;
@@ -47,6 +46,9 @@ final class FoodTrip implements Skill {
     private final BlockPos home;
     private final FoodSearch search;
     private final List<int[]> visited = new ArrayList<>();
+    private final Map<Integer, Integer> retryAfter = new LinkedHashMap<>();
+    private final Set<Integer> seenTogether = new java.util.HashSet<>();
+    private int quarry;
     private final Deque<BlockPos> crumbs = new ArrayDeque<>();
     private final Deque<Function<EntityPlayerMPFake, Skill>> steps = new ArrayDeque<>();
     private Stage stage = Stage.LOOK;
@@ -55,21 +57,40 @@ final class FoodTrip implements Skill {
     private Vec3 last, legStart;
     private double travelled, farthest;
     private int ticks, stageTicks, looks, failures, missed, leads, kills, ate, cooked, returns, nextLook, packWait;
-    private int foodBefore = -1, cookedMark, litWait, placements;
+    private int foodBefore = -1, cookedMark, cookedPeak, litWait, placements;
     private Skill packing;
     private float healthBefore;
     private boolean leadLeg, homeCook, fieldFurnace, gaveUp, finished;
     private String station = "none", reason = "", game = "", spared;
     private Map<String, Integer> before;
     private String detail = "setting out to look for game";
-    private Set<BlockPos> furnacesBefore = Set.of();
+    private boolean preparing;
 
-    FoodTrip(Tasks tasks, Settlement town, BlockPos home, int bearing, boolean clockwise) {
+    private final Agent agent;
+
+    FoodTrip(Agent agent, Tasks tasks, Settlement town, BlockPos home, int bearing, boolean clockwise) {
+        this.agent = agent;
         this.tasks = tasks;
         this.claims = tasks.claims();
         this.town = town;
         this.home = home.immutable();
         this.search = new FoodSearch(home.getX(), home.getZ(), bearing, clockwise, LIMIT);
+    }
+
+    /** Cook an existing haul before setting out. No scouting or hunting.
+     * Keep the workbench, a pick and the timber budget for the next shift. */
+    static Skill prepare(Agent agent, EntityPlayerMPFake p, Tasks tasks, Settlement town) {
+        if (!p.onGround() || !Farm.ready(p) || p.getHealth() < 14 || p.getFoodData().getFoodLevel() < 13
+                || tasks.claims().building(p.blockPosition()) || tasks.claims().inYard(p.blockPosition())
+                || p.getInventory().getNonEquipmentItems().stream().filter(s -> s.isEmpty()).limit(3).count() < 3)
+            return null;
+        var trip = new FoodTrip(agent, tasks, town, p.blockPosition(), 0, true);
+        var stock = trip.pack(p);
+        if (stock.raw() < 2 || stock.raw() > 6 || !stock.table() || CookPlan.furnace(stock) == null
+                || stock.planks() + 4 * stock.logs() - stock.raw() < (Civilization.miner(agent) ? 48 : 12)) return null;
+        trip.preparing = true;
+        trip.detail = "cooking provisions for the next shift";
+        return trip;
     }
 
     /** The owner's home, else the nearest finished house door, else where the player stands. */
@@ -125,10 +146,12 @@ final class FoodTrip implements Skill {
             var seen = claims.vision.locate(p, "furnace", claims);
             if (seen != null && seen.distSqr(home) <= 12 * 12) homeFurnace = seen;
         }
+        if (homeFurnace == null) homeFurnace = tasks.furnishings.stove(tasks, p, home, null);
         Olympus.LOG.info("event=food_trip_start agent={} home={} food={} health={} raw={} homeFurnace={} herds={}",
                 p.getScoreboardName(), home.toShortString(), foodBefore, p.getHealth(), Hunt.rawMeat(p),
                 homeFurnace == null ? "none" : homeFurnace.toShortString(), claims.herds.size());
-        if (Hunt.rawMeat(p) >= HuntEthics.ENOUGH_RAW) beginCook(p);
+        if (preparing || Hunt.rawMeat(p) >= HuntEthics.ENOUGH_RAW || Hunt.rawMeat(p) > 0 && homeFurnace != null
+                && CookPlan.fuel(pack(p), 0) >= 0) beginCook(p);
     }
 
     private void stage(Stage next, String text) {
@@ -194,15 +217,36 @@ final class FoodTrip implements Skill {
 
     // ---- Search ----
 
-    private HerdSight.View view(EntityPlayerMPFake p) {
+    private boolean needMeal(EntityPlayerMPFake p) {
+        return kills == 0 && p.getFoodData().getFoodLevel() <= 12
+                && Hunt.rawMeat(p) == 0 && Provisions.count(p) == 0;
+    }
+
+    private Animal target(EntityPlayerMPFake p, boolean close) {
         var view = HerdSight.look(p, claims, town, HerdSight.RANGE, true, true);
         HerdSight.remember(p, claims, view);
-        var kept = view.spared(HerdSight.RANGE);
+        var counts = HuntEthics.herds(view.candidates());
+        var choices = new ArrayList<HuntEthics.Candidate>(view.candidates());
+        for (int i = 0; i < choices.size(); i++) {
+            var a = view.animals().get(i);
+            var c = choices.get(i);
+            int count = counts.getOrDefault(c.species(), 0);
+            if (count >= 2 && c.wild()) seenTogether.add(a.getId());
+            // A pair briefly split by foliage is still a pair. A missed target still counts
+            // toward the herd while the walker tries a different approach or another animal.
+            if (count == 1 && seenTogether.contains(a.getId()) || retryAfter.getOrDefault(a.getId(), 0) > ticks
+                    || close && !withinChase(p, a)) {
+                choices.set(i, new HuntEthics.Candidate(c.species(), c.adult(), c.wild(), false, c.distance()));
+            }
+        }
+        int index = HuntEthics.choose(choices, HerdSight.RANGE, needMeal(p));
+        if (index >= 0) return view.animals().get(index);
+        var kept = HuntEthics.spared(choices, HerdSight.RANGE);
         if (kept != null && !kept.equals(spared)) {
             spared = kept;
             Olympus.LOG.info("event=food_trip_spared agent={} species={} reason=breeding_pair", p.getScoreboardName(), kept);
         }
-        return view;
+        return null;
     }
 
     private Outcome look(EntityPlayerMPFake p) {
@@ -212,7 +256,7 @@ final class FoodTrip implements Skill {
         // Turn and scan in three directions, like anyone looking for a herd.
         double yaw = Math.toRadians(p.getYRot() + 120);
         Survival.inputs(p).lookAt(p.getEyePosition().add(-Math.sin(yaw) * 10, -1, Math.cos(yaw) * 10));
-        var target = view(p).choose(HerdSight.RANGE);
+        var target = target(p, false);
         if (target != null && startHunt(p, target)) return Outcome.RUNNING;
         if (++looks < 3) return Outcome.RUNNING;
         looks = 0;
@@ -221,7 +265,8 @@ final class FoodTrip implements Skill {
             beginCook(p);
             return Outcome.RUNNING;
         }
-        if (leadLeg && legTarget != null) claims.herds.checked(legTarget.getX(), legTarget.getZ(), p.level().getGameTime());
+        if (leadLeg && legTarget != null && legTarget.distSqr(p.blockPosition()) <= 8 * 8)
+            claims.herds.checked(legTarget.getX(), legTarget.getZ(), p.level().getGameTime());
         return nextLeg(p);
     }
 
@@ -237,14 +282,21 @@ final class FoodTrip implements Skill {
         long now = p.level().getGameTime();
         BlockPos target = null;
         var lead = leads < 4 ? claims.herds.lead(p.getBlockX(), p.getBlockZ(), home.getX(), home.getZ(), LIMIT, now,
-                WANTED, visited) : null;
+                WANTED, visited, needMeal(p)) : null;
         if (lead != null && usable(p, lead.x(), lead.z())) {
             leads++;
             leadLeg = true;
             target = new BlockPos(lead.x(), lead.y(), lead.z());
-            Olympus.LOG.info("event=food_trip_leg agent={} kind=lead species={} to={} fromHome={}", p.getScoreboardName(),
-                    lead.species(), target.toShortString(), Math.round(lead.distance(home.getX(), home.getZ())));
+            Olympus.LOG.info("event=food_trip_leg agent={} kind=lead species={} to={} fromHome={} adults={}", p.getScoreboardName(),
+                    lead.species(), target.toShortString(), Math.round(lead.distance(home.getX(), home.getZ())), lead.count());
         } else {
+            // An injured resident seeking enough food to heal can look
+            // nearby, but should not burn a whole shift circling empty
+            // hills. Finish any current chase and follow useful reports.
+            if (foodBefore > 12 && ticks >= SEARCH_TICKS / 3) {
+                giveUp(p, "no fresh leads for a recovery meal");
+                return Outcome.RUNNING;
+            }
             var point = search.next((x, z) -> usable(p, x, z));
             if (point == null) {
                 giveUp(p, "searched " + search.reached() + " blocks around home");
@@ -268,7 +320,7 @@ final class FoodTrip implements Skill {
     private Outcome travel(EntityPlayerMPFake p) {
         if (ticks >= nextLook) {
             nextLook = ticks + 20;
-            var target = view(p).choose(HerdSight.RANGE);
+            var target = target(p, false);
             if (target != null) {
                 stopChild(p);
                 if (startHunt(p, target)) return Outcome.RUNNING;
@@ -292,10 +344,15 @@ final class FoodTrip implements Skill {
         return Outcome.RUNNING;
     }
 
+    private static boolean withinChase(EntityPlayerMPFake p, Animal target) {
+        return Math.abs(target.getY() - p.getY()) <= 4 && p.distanceToSqr(target) <= 14 * 14;
+    }
+
     private boolean startHunt(EntityPlayerMPFake p, Animal target) {
+        quarry = target.getId();
         double distance = p.distanceTo(target);
-        if (distance > 24) {
-            child = new Walk(target.blockPosition(), 12);
+        if (!withinChase(p, target)) {
+            child = new Walk(target.blockPosition(), 3.5);
             legStart = p.position();
             game = Hunt.species(target);
             stage(Stage.APPROACH, "walking toward a " + game);
@@ -303,7 +360,10 @@ final class FoodTrip implements Skill {
             return true;
         }
         var hunt = Hunt.chase(p, claims, town, target);
-        if (hunt == null) return false;
+        if (hunt == null) {
+            if (p.onGround()) retryAfter.put(quarry, ticks + 80);
+            return false;
+        }
         child = hunt;
         game = Hunt.species(target);
         Olympus.LOG.info("event=food_trip_target agent={} species={} distance={} fromHome={}", p.getScoreboardName(),
@@ -315,14 +375,19 @@ final class FoodTrip implements Skill {
     private Outcome approach(EntityPlayerMPFake p) {
         if (ticks >= nextLook) {
             nextLook = ticks + 10;
-            var target = view(p).choose(24);
+            var target = p.onGround() ? target(p, true) : null;
             if (target != null) {
                 stopChild(p);
                 if (startHunt(p, target)) return Outcome.RUNNING;
+                // Another hunter may have reserved it between the sighting and the chase.
+                looks = 0;
+                stage(Stage.LOOK, "checking for another target");
+                return Outcome.RUNNING;
             }
         }
         var result = stageTicks > 600 ? Outcome.FAILED : child.tick(p);
         if (result == Outcome.RUNNING) return result;
+        if (result == Outcome.FAILED) retryAfter.put(quarry, ticks + 280);
         stopChild(p);
         looks = 0;
         nextLook = ticks;
@@ -346,6 +411,7 @@ final class FoodTrip implements Skill {
             } else beginCook(p);
             return Outcome.RUNNING;
         }
+        retryAfter.put(quarry, ticks + 280);
         Olympus.LOG.info("event=food_trip_miss agent={} species={} misses={}", p.getScoreboardName(), game, missed + 1);
         if (++missed >= 4) {
             if (raw > 0) beginCook(p);
@@ -416,19 +482,9 @@ final class FoodTrip implements Skill {
         });
     }
 
-    /** Furnaces in the four cells around the player, seen through a visible face. */
-    private static Set<BlockPos> neighbours(EntityPlayerMPFake p) {
-        var found = new java.util.HashSet<BlockPos>();
-        for (var dir : Direction.Plane.HORIZONTAL) {
-            var pos = p.blockPosition().relative(dir);
-            if (p.level().getBlockState(pos).is(Blocks.FURNACE) && Sight.sees(p, pos)) found.add(pos.immutable());
-        }
-        return found;
-    }
-
     /** One batch per kind of raw meat. A batch waits until the furnace has visibly gone out. */
     private Skill smelt(EntityPlayerMPFake p) {
-        if (furnace == null || !p.level().getBlockState(furnace).is(Blocks.FURNACE)) return null;
+        if (furnace == null || !Sight.sees(p, furnace) || !p.level().getBlockState(furnace).is(Blocks.FURNACE)) return null;
         for (var entry : RECIPES.entrySet()) {
             int n = p.getInventory().countItem(entry.getKey());
             if (n == 0) continue;
@@ -448,13 +504,29 @@ final class FoodTrip implements Skill {
 
     /** Placement may first open an alcove. Look for the new furnace and try once more. */
     private Skill placeFurnace(EntityPlayerMPFake p) {
-        if (furnace == null) for (var pos : neighbours(p)) if (!furnacesBefore.contains(pos)) furnace = pos;
-        if (furnace != null) return smelt(p);
+        if (furnace != null) {
+            fieldFurnace = true;
+            return smelt(p);
+        }
         if (p.getInventory().countItem(Items.FURNACE) == 0 || ++placements > 2) return null;
-        furnacesBefore = neighbours(p);
-        fieldFurnace = true;
+        // A safe workshop spot may be diagonal. Recheck the exact position
+        // of our paid placement on the next step after it succeeds.
+        var setup = Workshop.fieldOven(tasks, p);
+        furnace = setup.placement();
         steps.addFirst(this::placeFurnace);
-        return Workshop.furnace(tasks, p, p.getDirection(), null);
+        return setup.action();
+    }
+
+    /** A remembered stove may be gone or unreachable. Retry once on the
+     * doorstep with the same paid field kit an outdoor hunt would use. */
+    private boolean fallback(EntityPlayerMPFake p) {
+        if (!station.equals("home") || !home(p) || !Farm.ready(p) || Hunt.rawMeat(p) == 0
+                || fieldFurnace || Provisions.count(p) > 0 || CookPlan.furnace(pack(p)) == null) return false;
+        homeFurnace = null;
+        furnace = null;
+        homeCook = false;
+        beginCook(p);
+        return true;
     }
 
     private Skill packFurnace(EntityPlayerMPFake p) {
@@ -478,22 +550,23 @@ final class FoodTrip implements Skill {
         if (child == null) {
             if (steps.isEmpty()) return afterCooking(p);
             int rawBefore = Hunt.rawMeat(p);
-            cookedMark = FieldCampfire.cooked(p);
+            cookedPeak = cookedMark = FieldCampfire.cooked(p);
             child = steps.poll().apply(p);
             if (child == null) {
                 Olympus.LOG.info("event=food_trip_cook_failed agent={} station={} reason=no_station raw={}",
                         p.getScoreboardName(), station, rawBefore);
-                steps.clear();
-                return afterCooking(p);
+                return cookingFailed(p);
             }
             detail = child.detail();
         }
         var result = child.tick(p);
+        // The cook may eat on the way back out of the kitchen. Observe the pickup
+        // before the next reflex tick, even when the room visit is still running.
+        cookedPeak = Math.max(cookedPeak, FieldCampfire.cooked(p));
         if (result == Outcome.RUNNING) return result;
         var finished = child;
         stopChild(p);
-        // A reflex may eat a fresh portion before the step ends. The campfire counts what it cooked.
-        cooked += finished instanceof FieldCampfire fire ? fire.cookedCount() : Math.max(0, FieldCampfire.cooked(p) - cookedMark);
+        cooked += finished instanceof FieldCampfire fire ? fire.cookedCount() : cookedPeak - cookedMark;
         if (finished == packing) {
             packing = null;
             if (result == Outcome.FAILED) {
@@ -506,13 +579,18 @@ final class FoodTrip implements Skill {
         if (result == Outcome.FAILED && !(finished instanceof Pause)) {
             Olympus.LOG.info("event=food_trip_cook_failed agent={} station={} step={} reason={}", p.getScoreboardName(),
                     station, finished.skillName(), finished.detail());
-            steps.clear();
-            if (homeFurnace != null) homeCook = true;
-            // Whatever cooked is kept. A field furnace still has to come back into the pack.
-            if (fieldFurnace && furnace != null && p.level().getBlockState(furnace).is(Blocks.FURNACE))
-                steps.add(this::packFurnace);
-            return Outcome.RUNNING;
+            return cookingFailed(p);
         }
+        return Outcome.RUNNING;
+    }
+
+    /** A missing stove and a rejected menu both leave uncooked meat.
+     * Pack any placed stove, then retry once at a remembered home oven. */
+    private Outcome cookingFailed(EntityPlayerMPFake p) {
+        steps.clear();
+        if (fallback(p)) return Outcome.RUNNING;
+        if (homeFurnace != null && !station.equals("home")) homeCook = true;
+        if (fieldFurnace && furnace != null) steps.add(this::packFurnace);
         return Outcome.RUNNING;
     }
 
@@ -560,11 +638,17 @@ final class FoodTrip implements Skill {
                 steps.clear();
                 var oven = homeFurnace != null && Sight.sees(p, homeFurnace) ? homeFurnace : Workshop.visible(p, Blocks.FURNACE);
                 var plan = CookPlan.fuel(pack(p), 0);
-                if (oven != null && plan >= 0) {
+                if ((oven != null || homeFurnace != null) && plan >= 0) {
                     furnace = oven;
                     station = "home";
                     if (plan > 0) steps.add(x -> new Craft("planks", plan));
-                    steps.add(this::smelt);
+                    // A resident can close the front door between sighting
+                    // the stove and reaching it. Use the recorded entrance.
+                    if (oven == null || oven.equals(homeFurnace)
+                            && p.getEyePosition().distanceToSqr(Vec3.atCenterOf(oven)) > 4.3 * 4.3
+                            && oven.equals(tasks.furnishings.stove(tasks, p, home, oven)))
+                        steps.add(x -> tasks.furnishings.cookAtHome(agent, x, tasks, homeFurnace));
+                    else steps.add(this::smelt);
                     stage(Stage.COOK, "cooking at home");
                     return Outcome.RUNNING;
                 }
@@ -617,7 +701,8 @@ final class FoodTrip implements Skill {
                 used.isEmpty() ? "none" : used, Provisions.count(p), String.format(java.util.Locale.ROOT, "%.1f", fromHome(p)),
                 why.isEmpty() ? "none" : why);
         var summary = new StringBuilder();
-        if (kills > 0) summary.append("hunted ").append(kills == 1 ? "a " + game : kills + " animals")
+        if (preparing) summary.append("prepared provisions");
+        else if (kills > 0) summary.append("hunted ").append(kills == 1 ? "a " + game : kills + " animals")
                 .append(" up to ").append(Math.round(farthest)).append(" blocks out");
         else summary.append("found no game I could take within ").append(Math.round(Math.max(farthest, search.reached())))
                 .append(" blocks");

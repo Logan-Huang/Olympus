@@ -111,24 +111,29 @@ fn import_blueprint(host: Managed<'_>, name: String, data: String) -> Result<Str
 }
 
 #[tauri::command(async)]
+fn read_schematic(host: Managed<'_>, name: String) -> Result<tauri::ipc::Response> {
+    host.read_schematic(&name).map(tauri::ipc::Response::new)
+}
+
+#[tauri::command(async)]
 fn read_inbox(host: Managed<'_>, world: String) -> Result<Option<serde_json::Value>> {
     host.inbox(&world)
 }
 
-async fn snapshot_task(host: Arc<Host>, restore: Option<String>) -> Result<Backup> {
-    tauri::async_runtime::spawn_blocking(move || host.backup(restore.as_deref()))
+#[tauri::command]
+async fn backup_world(host: Managed<'_>) -> Result<Backup> {
+    let host = host.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || host.backup())
         .await
         .map_err(|_| "Backup operation failed")?
 }
 
 #[tauri::command]
-async fn backup_world(host: Managed<'_>) -> Result<Backup> {
-    snapshot_task(host.inner().clone(), None).await
-}
-
-#[tauri::command]
-async fn restore_world(host: Managed<'_>, id: String) -> Result<Backup> {
-    snapshot_task(host.inner().clone(), Some(id)).await
+async fn restore_world(host: Managed<'_>, id: String) -> Result<backup::Restore> {
+    let host = host.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || host.restore(&id))
+        .await
+        .map_err(|_| "Restore operation failed")?
 }
 
 fn close(app: &tauri::AppHandle) {
@@ -214,6 +219,7 @@ fn main() {
             textures::installed_textures,
             schematic::save_schematic,
             import_blueprint,
+            read_schematic,
             open_eula,
             open_dependency,
             accept_eula,

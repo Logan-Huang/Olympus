@@ -22,6 +22,7 @@ fn main() {
         "studio_brief",
         "save_schematic",
         "import_blueprint",
+        "read_schematic",
         "open_eula",
         "open_dependency",
         "accept_eula",

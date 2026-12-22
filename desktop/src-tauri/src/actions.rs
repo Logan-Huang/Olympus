@@ -276,6 +276,13 @@ impl Group {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConstructionAction {
+    Start,
+    Stop,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
     Group {
@@ -369,6 +376,13 @@ pub enum Action {
         agents: Vec<String>,
         near: Option<[i32; 3]>,
     },
+    Construction {
+        action: ConstructionAction,
+        x: i32,
+        y: i32,
+        z: i32,
+        fingerprint: String,
+    },
     Design {
         width: u8,
         depth: u8,
@@ -416,6 +430,18 @@ pub enum Action {
 }
 
 impl Action {
+    pub fn urgent(&self) -> bool {
+        matches!(
+            self,
+            Self::StopAll {}
+                | Self::Stop { .. }
+                | Self::Construction {
+                    action: ConstructionAction::Stop,
+                    ..
+                }
+        )
+    }
+
     pub fn line(self) -> Result<String> {
         let command = match self {
             Self::Group { task } => format!("group {}", task.command()?),
@@ -433,7 +459,7 @@ impl Action {
                 return Ok(commands);
             }
             Self::FinishRoof { agent } => format!("roof {}", alias(&agent)?),
-            Self::ContinueGallery { agent, count } if (1..768).contains(&count) => {
+            Self::ContinueGallery { agent, count } if count < 768 => {
                 format!("gallery {} {count}", alias(&agent)?)
             }
             Self::Equip { agent } => format!("equip {}", alias(&agent)?),
@@ -525,6 +551,16 @@ impl Action {
                         | "stronghold"
                         | "end_portal"
                         | "enter_end"
+                        | "end_crystals"
+                        | "enchanting_table"
+                        | "enchant"
+                        | "brew_fire_resistance"
+                        | "brew_long_fire_resistance"
+                        | "brew_healing"
+                        | "brew_strong_healing"
+                        | "brew_strength"
+                        | "brew_long_strength"
+                        | "brew_strong_strength"
                 ) =>
             {
                 format!("work {} {job}", alias(&agent)?)
@@ -548,6 +584,26 @@ impl Action {
                 left,
                 right,
             } => format!("base {}", team(&leader, &left, &right)?),
+            Self::Construction {
+                action,
+                x,
+                y,
+                z,
+                fingerprint,
+            } if x.unsigned_abs() < 30_000_000
+                && z.unsigned_abs() < 30_000_000
+                && (-64..=319).contains(&y)
+                && fingerprint.len() == 16
+                && fingerprint
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+            {
+                let operation = match action {
+                    ConstructionAction::Start => "start",
+                    ConstructionAction::Stop => "stop",
+                };
+                format!("construction {operation} {x} {y} {z} {fingerprint}")
+            }
             Self::HallCrew { agents, near } if (1..=SLOTS.len()).contains(&agents.len()) => {
                 let mut seen = HashSet::new();
                 for agent in &agents {
@@ -647,6 +703,41 @@ impl Action {
 mod tests {
     use super::*;
     use serde_json::{from_value, json};
+
+    #[test]
+    fn construction_orders_target_an_exact_schematic_and_origin() {
+        let mut input = json!({"type":"construction","action":"stop","x":-41,"y":96,"z":0,
+                                "fingerprint":"0123456789abcdef"});
+        for operation in ["stop", "start"] {
+            input["action"] = json!(operation);
+            let action = from_value::<Action>(input.clone()).unwrap();
+            assert_eq!(action.urgent(), operation == "stop");
+            assert_eq!(
+                action.line().unwrap(),
+                format!("olympus construction {operation} -41 96 0 0123456789abcdef\n")
+            );
+        }
+        for (field, value) in [
+            ("action", json!("resume")),
+            ("x", json!(-30_000_000)),
+            ("y", json!(320)),
+            ("z", json!(30_000_000)),
+            ("fingerprint", json!(null)),
+            ("fingerprint", json!("0123456789abcde")),
+            ("fingerprint", json!("0123456789abcdeF")),
+            ("fingerprint", json!("0123456789a\nstop")),
+            ("agents", json!(["Atlas"])),
+        ] {
+            let mut bad = input.clone();
+            bad[field] = value;
+            assert!(
+                from_value::<Action>(bad)
+                    .ok()
+                    .and_then(|action| action.line().ok())
+                    .is_none()
+            );
+        }
+    }
 
     #[test]
     fn inbox_body_is_a_single_opaque_token_with_fixed_routing() {
@@ -786,7 +877,7 @@ mod tests {
             .line()
         };
         assert_eq!(resume(11).unwrap(), "olympus gallery Atlas 11\n");
-        assert!(resume(0).is_err());
+        assert_eq!(resume(0).unwrap(), "olympus gallery Atlas 0\n");
         assert_eq!(resume(767).unwrap(), "olympus gallery Atlas 767\n");
         assert!(resume(768).is_err());
     }
@@ -948,11 +1039,26 @@ mod tests {
             let nether: Action = from_value(json!({"type":"work","agent":"Hades","job":job})).unwrap();
             assert_eq!(nether.line().unwrap(), format!("olympus work Hades {job}\n"));
         }
-        for job in ["ender_pearls", "eyes_of_ender", "stronghold", "end_portal", "enter_end"] {
+        for job in ["ender_pearls", "eyes_of_ender", "stronghold", "end_portal", "enter_end", "end_crystals"] {
             let end: Action = from_value(json!({"type":"work","agent":"Hades","job":job})).unwrap();
             assert_eq!(end.line().unwrap(), format!("olympus work Hades {job}\n"));
         }
         assert!(Action::Work { agent: "Hades".into(), job: "end_portal stop".into() }.line().is_err());
+        for job in [
+            "enchanting_table",
+            "enchant",
+            "brew_fire_resistance",
+            "brew_long_fire_resistance",
+            "brew_healing",
+            "brew_strong_healing",
+            "brew_strength",
+            "brew_long_strength",
+            "brew_strong_strength",
+        ] {
+            let craft: Action = from_value(json!({"type":"work","agent":"Atlas","job":job})).unwrap();
+            assert_eq!(craft.line().unwrap(), format!("olympus work Atlas {job}\n"));
+        }
+        assert!(Action::Work { agent: "Atlas".into(), job: "brew_long_healing".into() }.line().is_err());
         for invalid in [
             json!({"type":"stopAll","command":"op"}),
             json!({"type":"run","text":"help"}),

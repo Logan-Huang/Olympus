@@ -27,6 +27,7 @@ final class RangedCover {
     private UUID target;
     private int seen;
     private boolean sky;
+    private boolean skeleton;
     private Vec3 source;
     private BlockPos anchor;
     private int index;
@@ -36,6 +37,8 @@ final class RangedCover {
     private int fallbackUntil;
     private int retry;
     private int scanStarted;
+    private record Watch(int started, int seen) {}
+    private final java.util.LinkedHashMap<UUID, Watch> ledges = new java.util.LinkedHashMap<>();
 
     static boolean phantom(Mob mob) {
         return mob.getClass() == Phantom.class && mob.getType() == EntityTypes.PHANTOM;
@@ -43,7 +46,7 @@ final class RangedCover {
 
     static boolean threat(Mob mob) {
         if (pillager(mob)) return mob.getMainHandItem().is(Items.CROSSBOW) || mob.getOffhandItem().is(Items.CROSSBOW);
-        return phantom(mob) || candidate(mob) && mob.getMainHandItem().is(Items.BOW);
+        return phantom(mob) || archer(mob);
     }
 
     static boolean pillager(Mob mob) {
@@ -61,7 +64,15 @@ final class RangedCover {
     }
 
     private static boolean candidate(Mob mob) {
-        return phantom(mob) || pillager(mob) || mob.getClass() == Skeleton.class && mob.getType() == EntityTypes.SKELETON
+        return phantom(mob) || pillager(mob) || skeleton(mob);
+    }
+
+    static boolean archer(Mob mob) {
+        return skeleton(mob) && (mob.getMainHandItem().is(Items.BOW) || mob.getOffhandItem().is(Items.BOW));
+    }
+
+    private static boolean skeleton(Mob mob) {
+        return mob.getClass() == Skeleton.class && mob.getType() == EntityTypes.SKELETON
                 || mob.getClass() == Stray.class && mob.getType() == EntityTypes.STRAY
                 || mob.getClass() == Parched.class && mob.getType() == EntityTypes.PARCHED
                 || mob.getClass() == Bogged.class && mob.getType() == EntityTypes.BOGGED;
@@ -82,6 +93,7 @@ final class RangedCover {
             if (distance > best || !mob.isAlive() || mob.isInvisibleTo(player) || player.isAlliedTo(mob)
                     || !NavigationTerrain.loaded(player.level(), player.blockPosition(), mob.blockPosition())
                     || !player.hasLineOfSight(mob) || !threat(mob)) continue;
+            if (archer(mob) && quietLedge(player, mob, now)) continue;
             best = distance;
             nearest = mob;
         }
@@ -98,11 +110,28 @@ final class RangedCover {
             if (!sky || !phantom(nearest)) clear();
             target = nearest.getUUID();
             sky = phantom(nearest);
+            skeleton = archer(nearest);
         }
         source = nearest.getEyePosition();
         seen = now;
         // A bow user may have rounded the wall. Do not keep using an exposed stance.
         if (sheltered && !sky && now - arrivedAt >= 6) blocked();
+    }
+
+    // A bow drawn behind a ledge is not proof of a clear shot. Give the
+    // fighter time to engage, then let it leave cover and resume its route.
+    // Actual damage or an archer closing on our floor resets the watch.
+    private boolean quietLedge(EntityPlayerMPFake p, Mob mob, int now) {
+        if (Math.abs(mob.getY() - p.getY()) <= 3
+                || p.getLastHurtByMob() == mob && p.tickCount - p.getLastHurtByMobTimestamp() <= MEMORY) {
+            ledges.remove(mob.getUUID());
+            return false;
+        }
+        var previous = ledges.get(mob.getUUID());
+        int start = previous == null || now - previous.seen() > MEMORY ? now : previous.started();
+        ledges.putLast(mob.getUUID(), new Watch(start, now));
+        while (ledges.size() > 8) ledges.pollFirstEntry();
+        return now - start >= (mob.isUsingItem() ? 200 : MEMORY);
     }
 
     boolean active(int now) {
@@ -155,7 +184,13 @@ final class RangedCover {
         sheltered = true;
     }
 
-    Vec3 destination(EntityPlayerMPFake player, int now) {
+    Vec3 destination(EntityPlayerMPFake player, int now, boolean combat) {
+        // A fighter unable to reach a skeleton may use a real wall. Do not keep running
+        // across open ground when no cover exists, particularly with a shield already up.
+        // A shield alone cannot resolve a vertical stalemate. Inspect the
+        // nearby wall positions while guarding, without a blind retreat.
+        if (combat && skeleton && (player.isBlocking() && Math.abs(source.y - player.getEyeY()) <= 3
+                || fallbackUntil > 0)) return null;
         if (fallbackUntil > 0 && now >= fallbackUntil) {
             fallbackUntil = 0;
             goal = null;
@@ -173,7 +208,7 @@ final class RangedCover {
             var pos = stance(player, terrain, anchor.offset(offset.x(), 0, offset.z()));
             if (pos != null) return goal = Vec3.atBottomCenterOf(pos);
         }
-        if (index < CoverGeometry.OFFSETS.size()) return null;
+        if (index < CoverGeometry.OFFSETS.size() || combat && skeleton) return null;
         // Give an equipped shield time to block a shot before stepping across the firing line.
         if (!sky && player.isBlocking() && now - scanStarted < 35) return null;
         var step = CoverGeometry.evade(player.getX(), player.getZ(), source.x, source.z, retry++ % 2 == 0);

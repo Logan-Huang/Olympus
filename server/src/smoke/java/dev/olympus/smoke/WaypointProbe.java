@@ -18,6 +18,7 @@ final class WaypointProbe {
     private Stage stage = Stage.SETUP;
     private BlockPos home;
     private Vec3 previous;
+    private boolean grounded;
     private int elapsed, ticks, settled;
     private double detour;
     private boolean descended;
@@ -37,9 +38,16 @@ final class WaypointProbe {
         elapsed++;
         var level = actor.level();
         if (previous != null && stage != Stage.PAUSE) {
-            check(actor.position().distanceTo(previous) < 0.65, "Unphysical step on long walk");
+            var delta = actor.position().subtract(previous);
+            // Check the jump impulse separately from horizontal travel on takeoff.
+            // The original displacement bound still applies on every other tick.
+            boolean launch = grounded && actor.isSprinting() && !actor.onGround()
+                    && Math.abs(delta.y - .42) < 1e-5 && delta.horizontalDistance() < .65;
+            check(delta.length() < 0.65 || launch, "Unphysical step on long walk " + stage + " delta=" + delta
+                    + " tick=" + elapsed + " sprint=" + actor.isSprinting() + " from=" + previous);
             previous = actor.position();
         }
+        grounded = actor.onGround();
         switch (stage) {
             case SETUP -> {
                 if (elapsed < 20 || !actor.onGround()) return false;

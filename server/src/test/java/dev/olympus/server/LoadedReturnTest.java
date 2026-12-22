@@ -5,6 +5,33 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LoadedReturnTest {
+    @Test void longBranchesUseLocalStairsBeforeScoutingForMoreWood() {
+        int span = 27 * 27 + 214 * 214;
+        assertTrue(Evidence.needsLocalExit(147, span, true));
+        assertTrue(Evidence.needsLocalExit(162, 10, true));
+        assertFalse(Evidence.needsLocalExit(147, span, false));
+        assertFalse(Evidence.needsLocalExit(147, 10, true));
+        assertFalse(Evidence.needsLocalExit(0, span, true));
+    }
+
+    @Test void aRestartedHaulCanHeadHomeFromAnOutlyingMountainShaft() {
+        int horizontal = 130 * 130 + 42 * 42;
+        assertTrue(horizontal > 128 * 128);
+        assertTrue(Evidence.inHaulRange(-36, horizontal));
+        assertTrue(Evidence.inHaulRange(160, 192 * 192));
+        assertFalse(Evidence.inHaulRange(161, horizontal));
+        assertFalse(Evidence.inHaulRange(-161, horizontal));
+        assertFalse(Evidence.inHaulRange(0, 193 * 193));
+    }
+
+    @Test void aMinerCanEndADeepShiftWithRoomLeftInTheBag() {
+        assertTrue(Evidence.endShift(117, 20, 1, 0));
+        assertTrue(Evidence.endShift(117, 2, 0, 64));
+        assertFalse(Evidence.endShift(117, 20, 0, 64));
+        assertFalse(Evidence.endShift(117, 2, 0, 0));
+        assertFalse(Evidence.endShift(3, 2, 1, 64));
+    }
+
     @Test void depthDoesNotSpendTheHorizontalReturnBudget() {
         int horizontalSquared = 79 * 79 + 67 * 67;
         assertTrue(horizontalSquared + 90 * 90 > 128 * 128);
@@ -51,6 +78,18 @@ class LoadedReturnTest {
         assertFalse(load.stranded(1, 0));
         assertFalse(load.stranded(2, 65));
         assertTrue(load.stranded(2, 16));
+        assertTrue(new Evidence(32, 512, 5, true, true).stranded(2, 0));
+    }
+
+    @Test void openRimNeedsTwoFailedWalksAndAMiningLoadButNoFixedMixOfStone() {
+        var load = new Evidence(710, 14, 7, false, true);
+        assertTrue(load.atRim(2, 9));
+        assertFalse(load.stranded(2, 9));
+        assertFalse(load.atRim(1, 9));
+        assertFalse(load.atRim(2, 65));
+        assertFalse(new Evidence(120, 7, 1, true, true).atRim(2, 0));
+        assertFalse(new Evidence(200, 0, 0, true, true).atRim(2, 0));
+        assertFalse(new Evidence(200, 0, 1, true, false).atRim(2, 0));
     }
 
     @Test void noTunnelForAnOrdinaryHaulAnUnpreparedMinerOrAnOpenPack() {

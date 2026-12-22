@@ -18,6 +18,7 @@ export type Action =
   | { type: 'base'; leader: string; left: string; right: string }
   | { type: 'build'; leader: string; left: string; right: string; near?:[number,number,number] }
   | { type: 'hallCrew'; agents: string[]; near?:[number,number,number] }
+  | { type: 'construction'; action:'start'|'stop'; x:number; y:number; z:number; fingerprint:string }
   | { type: 'design'; width: number; depth: number; wood: string; turns: number }
   | { type: 'house'; style: string; width: number; depth: number; wood: string; turns: number; finish?:[number,number]; decor?:number }
   | { type: 'preview'; file: string }
@@ -114,10 +115,14 @@ export const stopServer = (): Promise<void> => invoke('stop_server')
 /** Resolves on delivery to the server's input stream. Verify results using the next snapshot. */
 export const sendAction = (action: Action): Promise<void> => invoke('send_action', { action })
 export const importBlueprint = (file: { name: string; data: string }): Promise<string> => invoke('import_blueprint', file)
+export const readLibrarySchematic = (name:string):Promise<ArrayBuffer> => invoke('read_schematic',{name})
 export const readInbox = (world: string): Promise<unknown> => invoke('read_inbox', { world })
 export const backupWorld = (): Promise<Backup> => invoke('backup_world')
-/** Returns a verified rollback copy of the world as it was before the restore. */
-export const restoreWorld = (id: string): Promise<Backup> => invoke('restore_world', { id })
+export interface RestoreReceipt {
+  rollback: Backup | null
+  retained: string | null
+}
+export const restoreWorld = (id: string): Promise<RestoreReceipt> => invoke('restore_world', { id })
 export const openEula = (): Promise<void> => invoke('open_eula')
 export const openDependency = (name: 'jdk' | 'ollama' | 'usage'): Promise<void> => invoke('open_dependency', { name })
 export const saveRules = (settings: Rules): Promise<void> => invoke('save_rules', { settings })

@@ -55,6 +55,7 @@ final class LandmarkProbe {
             server.tickRateManager().setTickRate(75);
             entrance = new BlockPos(72, 64, atlas.getBlockZ());
             stale = entrance.west(11);
+            dev.olympus.server.SurfaceChoiceProbe.prepare(atlas, entrance.west(24).south(40));
             for (int x = -23; x <= 12; x++) for (int z = -11; z <= 5; z++)
                 level.setBlockAndUpdate(entrance.offset(x, -1, z), Blocks.GRASS_BLOCK.defaultBlockState());
             cave(level, entrance, Direction.EAST);
@@ -98,6 +99,7 @@ final class LandmarkProbe {
             inv.setItem(1, new ItemStack(Items.CRAFTING_TABLE));
             inv.setItem(2, new ItemStack(Items.OAK_PLANKS, 12));
             inv.setItem(3, new ItemStack(Items.STICK, 4));
+            dev.olympus.server.SurfaceChoiceProbe.choose(miner);
             command.accept("mode Hades civilization");
             stage++;
         }
@@ -113,7 +115,7 @@ final class LandmarkProbe {
         String data = archive(server);
         check(data.contains("CAVE") && data.indexOf("CAVE") == data.lastIndexOf("CAVE"), "Kept stale entrance");
         LoggerFactory.getLogger("olympus-test").info(
-                "LANDMARKS scout=Atlas miner=Hades stale=1 kiln=1 entered=true diamond=1 returned=true ticks={}", ticks);
+                "LANDMARKS scout=Atlas miner=Hades stale=1 kiln=1 entered=true diamond=1 returned=true sharedStair=true ticks={}", ticks);
         return true;
     }
 }

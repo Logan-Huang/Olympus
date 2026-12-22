@@ -39,13 +39,12 @@ export function previewOutcome(request: PreviewCheck | null, data: Pick<Snapshot
   const project = data?.project;
   const rejected = data?.events.findLast(e => e.timestamp >= request.since && e.agent === 'Olympus'
     && e.status === 'rejected' && e.detail.startsWith('Blueprint rejected.'));
-  if (project?.status.startsWith('preview') && project.name === request.file && data!.timestamp > request.since) {
+  if (project?.status.startsWith('preview') && (project.schematic?.name ?? project.name) === request.file && data!.timestamp > request.since) {
     return project.status === 'preview ready'
       ? { kind: 'ready', text: 'The server approved this preview. Review the plan before assigning a crew.' } as const
       : { kind: 'unsupported', text: 'Preview only. This layout cannot be built by the crew.' } as const;
   }
   if (rejected) return { kind: 'rejected', text: rejected.detail } as const;
-  if (data && data.timestamp > request.since && project && !project.status.startsWith('preview')) return null;
   if (now - request.since > 15_000)
     return { kind: 'timeout', text: 'No matching preview arrived. Check the server activity before retrying.' } as const;
   return { kind: 'pending', text: 'Checking blueprint geometry and materials on the server…' } as const;

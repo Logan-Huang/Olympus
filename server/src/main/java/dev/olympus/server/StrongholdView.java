@@ -112,7 +112,9 @@ final class StrongholdView {
         }
         if (Excavate.masonry(state)) masonry++;
         if (hit.getDirection() == Direction.UP && floors.size() < LIMIT
-                && (state.isFaceSturdy(level, pos, Direction.UP) || state.is(Blocks.END_PORTAL_FRAME)))
+                && (state.isFaceSturdy(level, pos, Direction.UP) || state.is(Blocks.END_PORTAL_FRAME)
+                || state.getBlock() instanceof net.minecraft.world.level.block.StairBlock
+                || state.getBlock() instanceof net.minecraft.world.level.block.SlabBlock))
             floors.add(pos.above());
     }
 

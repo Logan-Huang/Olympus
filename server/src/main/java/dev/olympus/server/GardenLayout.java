@@ -13,6 +13,8 @@ final class GardenLayout {
     static final int TRIM = 6;
     static final List<Tile> TILES = layout();
     static final List<Tile> ROWS = TILES.stream().filter(t -> t.kind == Kind.WHEAT).toList();
+    static final List<Tile> RAIN_BED = TILES.stream()
+            .filter(t -> Math.abs(t.right) <= 1 && Math.abs(t.forward) <= 1).toList();
 
     private GardenLayout() {}
 

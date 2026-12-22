@@ -117,6 +117,13 @@ public final class StockProbe {
     }
 
     // No production test hook. Drive the existing supply skill with the same room locks and ledger.
+    public static String roadWorker() {
+        var tasks = tasks();
+        for (String name : java.util.List.of("Atlas", "Athena", "Hermes"))
+            if (tasks.skill(new Agent(name, name)).equals("road")) return name;
+        return null;
+    }
+
     static Tasks tasks() {
         try {
             var manager = Olympus.class.getDeclaredField("manager");

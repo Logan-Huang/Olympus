@@ -98,3 +98,13 @@ test('legacy snapshots still parse and malformed project rows cannot enter the b
     assert.throws(()=>snapshot({...frame,projects:invalid}),/Invalid Olympus snapshot/);
   assert.equal(snapshot({...frame,projects:[{...job,direction:null,length:null,detail:null}]}).projects?.length,1);
 });
+
+test('a new preview keeps both live footprints and the district queue visible',()=>{
+  const site={name:'Gallery',workers:['Atlas','Hermes','Iris'],status:'building',x:1,y:79,z:5,
+    width:9,depth:7,completed:7,total:57};
+  const construction=[site,{...site,x:28,name:'Hall',workers:['Ares','Hades','Demeter']}];
+  for(const status of ['preview ready','build']) {
+    const data=snapshot({...frame,project:{...project,status},construction,projects:[job]});
+    assert.deepEqual(projectRows(data).map(row=>row.name),['Gallery','Hall','Mill crossing']);
+  }
+});

@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /** Short-lived, witnessed food reports. One observed target per round trip.
  * No entity reference crosses from the witness to the relief worker. */
@@ -60,7 +61,7 @@ final class ReliefScout {
     }
 
     Skill plan(EntityPlayerMPFake p, Tasks tasks, Settlement town, EntityPlayerMPFake patient,
-               BooleanSupplier requested, boolean combat) {
+               BooleanSupplier requested, boolean combat, Runnable meetNearby, Supplier<Skill> field) {
         int tick = p.level().getServer().getTickCount();
         if (p.level() != p.level().getServer().overworld() || !requested.getAsBoolean()
                 || !p.onGround() || !Farm.ready(p) || p.getHealth() < 16 || p.getFoodData().getFoodLevel() < 18
@@ -68,10 +69,11 @@ final class ReliefScout {
         if (MealRun.portions(p) > 0) return new MealRun(patient, requested, true);
         if (p.getInventory().getFreeSlot() < 0 || tick < next.getOrDefault(p.getUUID(), 0)) return null;
         next.put(p.getUUID(), tick + 60);
-        boolean hunt = combat && day(p) && (Hunt.axe(p) || !reports.isEmpty() && planksForAxe(p) >= 0);
+        var bread = MealRequests.bake(tasks, p);
+        boolean hunt = bread == null && combat && day(p) && (Hunt.axe(p) || !reports.isEmpty() && planksForAxe(p) >= 0);
         Report best = null;
         double cost = Double.POSITIVE_INFINITY;
-        for (var report : reports.values()) {
+        if (bread == null) for (var report : reports.values()) {
             if (tick > report.expiry || report.game && !hunt || tasks.claims().building(report.spot)
                     || tasks.claims().inYard(report.spot) || Protection.blocked(p.level(), report.spot)) continue;
             double there = p.blockPosition().distSqr(report.spot);
@@ -80,7 +82,12 @@ final class ReliefScout {
             double score = there + back + (report.game ? 12000 : 0);
             if (score < cost) { best = report; cost = score; }
         }
-        if (best == null && (!day(p) || Husbandry.rod(p) < 0 || !Fishing.nearWater(p))) return null;
+        String source = bread != null ? "wheat" : best == null ? "fish" : best.game ? "hunt" : "drop";
+        if (bread == null && best == null && (!day(p) || Husbandry.rod(p) < 0 || !Fishing.nearWater(p))) {
+            bread = field.get();
+            if (bread == null) return null;
+            source = "garden";
+        }
         if (best != null) {
             reports.remove(best.id);
             dispatched.putLast(best.id, tick + 800);
@@ -88,10 +95,10 @@ final class ReliefScout {
         }
         next.put(p.getUUID(), tick + 480);
         Olympus.LOG.info("event=field_relief donor={} recipient={} source={} witness={} at={}",
-                p.getScoreboardName(), patient.getScoreboardName(), best == null ? "fish" : best.game ? "hunt" : "drop",
+                p.getScoreboardName(), patient.getScoreboardName(), source,
                 best == null ? p.getScoreboardName() : best.witness,
                 (best == null ? p.blockPosition() : best.spot).toShortString());
-        return new Trip(tasks, town, patient, requested, best);
+        return new Trip(tasks, town, patient, requested, best, meetNearby, bread);
     }
 
     private static final class Trip extends JobSteps {
@@ -100,15 +107,20 @@ final class ReliefScout {
         private final EntityPlayerMPFake patient;
         private final BooleanSupplier requested;
         private final Report report;
+        private final Skill baking;
+        private Runnable meetNearby;
         private boolean approached, collected, cooked, delivered;
         private int preparations, settling;
 
-        Trip(Tasks tasks, Settlement town, EntityPlayerMPFake patient, BooleanSupplier requested, Report report) {
+        Trip(Tasks tasks, Settlement town, EntityPlayerMPFake patient, BooleanSupplier requested, Report report,
+             Runnable meetNearby, Skill baking) {
             this.tasks = tasks;
             this.town = town;
             this.patient = patient;
             this.requested = requested;
             this.report = report;
+            this.meetNearby = meetNearby;
+            this.baking = baking;
         }
 
         @Override String name() { return "finding a meal for " + patient.getScoreboardName(); }
@@ -132,6 +144,14 @@ final class ReliefScout {
                 settling--;
                 return Outcome.RUNNING;
             }
+            // Do not pull an injured resident along on the hunt. A helper returning with
+            // food can ask them to leave a crowd once the two are in sight at the door.
+            if (delivered && meetNearby != null && requested.getAsBoolean()
+                    && p.distanceToSqr(patient) <= 4.5 * 4.5 && p.hasLineOfSight(patient)
+                    && MealRun.crowded(patient, p)) {
+                meetNearby.run();
+                meetNearby = null;
+            }
             return super.tick(p);
         }
 
@@ -140,6 +160,12 @@ final class ReliefScout {
             if (!requested.getAsBoolean() || !patient.isAlive() || patient.level() != p.level() || !Farm.ready(p)
                     || p.getHealth() < 14 || p.getFoodData().getFoodLevel() < 16) return fail("request or safety changed");
             if (MealRun.portions(p) == 0 && !collected) {
+                if (baking != null) {
+                    // Finish the harvest and replant even if another donor
+                    // reaches the patient. Recheck the request before a toss.
+                    collected = cooked = true;
+                    return baking;
+                }
                 if (report != null && report.game && !Hunt.axe(p)) {
                     int batches = planksForAxe(p);
                     if (++preparations > 3 || batches < 0 || !day(p)) return fail("no materials for a hunting axe");
@@ -164,6 +190,11 @@ final class ReliefScout {
                 return gather == null ? fail("no safe pickup") : gather;
             }
             if (MealRun.portions(p) == 0) return fail("no safe ration collected");
+            if (baking instanceof FieldHelp garden && !approached) {
+                approached = true;
+                var exit = garden.leave(p, patient.blockPosition());
+                if (exit != null) return exit;
+            }
             if (!cooked && Provisions.count(p) == 0) {
                 cooked = true;
                 var food = MealRequests.cooking(tasks, p);

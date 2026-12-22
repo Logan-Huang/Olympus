@@ -9,6 +9,21 @@ type Pointer={id:number; x:number; y:number; pan:boolean; start:Camera};
 type Control={draw:()=>void; rotate:(on:boolean)=>void};
 const help='Drag to rotate · Shift-drag to pan · Scroll to zoom · Double-click to reset';
 
+type Assets=ReturnType<typeof scene>['assets'];
+function TextureInfo({assets}:{assets:Assets}) {
+  const {total,fallback,simplified}=assets;
+  const used=total-fallback.length;
+  return <details className="villa-textures">
+    <summary>{used ? `Java textures · ${used}/${total} layers` : 'Client textures unavailable'}
+      {!!used && !!fallback.length && ' · '+fallback.length+' fallback'}</summary>
+    <p>{used?'Studio uses installed Java Edition tiles. Plant colors use a fixed tint.'
+      :'Using generated materials. The desktop app looks for an installed Minecraft Java 26.4 client.'}</p>
+    {!!fallback.length&&<p><strong>Generated surfaces</strong> · {fallback.join(', ')}</p>}
+    {!!simplified.length&&<p><strong>Simplified models</strong> · {simplified.join(', ')}</p>}
+    <p>Lighting, terrain and block shapes are rendered by Studio. Animated and entity artwork may differ in game.</p>
+  </details>;
+}
+
 export function StudioScene({plan,front,cutaway=false,custom=false}:{plan:StudioPlan;front?:number;cutaway?:boolean;custom?:boolean}) {
   const canvas=useRef<HTMLCanvasElement>(null),shell=useRef<HTMLDialogElement>(null);
   const bearing=front??(Math.max(plan.width,plan.depth)<32?0:null);
@@ -17,6 +32,7 @@ export function StudioScene({plan,front,cutaway=false,custom=false}:{plan:Studio
   const lastView=useRef({bearing,cutaway});
   const [large,maximize]=useState(false), [orbit,spin]=useState(false);
   const [failure,fail]=useState(''), [loading,load]=useState(true);
+  const [assets,setAssets]=useState<Assets>();
   const [version,retry]=useState(0);
   const move=(next:Camera)=>{camera.current=next;controls.current?.draw();};
   const rotate=(on:boolean)=>{spin(on);controls.current?.rotate(on);};
@@ -49,10 +65,11 @@ export function StudioScene({plan,front,cutaway=false,custom=false}:{plan:Studio
           // start at the paid floor, unlike preset scenes with two terrain layers.
           const view=custom?{...plan,height:plan.height+2,blocks:plan.blocks.map(b=>({...b,y:b.y+2}))}:plan;
           drawing=scene(el,view,front);
+          setAssets(drawing.assets);
         }
         catch(error){
           blocked=true;
-          fail(error instanceof Error && error.message.startsWith('WebGL 2') ? error.message :
+          fail(error instanceof Error && /^(WebGL 2|Plan exceeds|Material count exceeds)/.test(error.message) ? error.message :
             'The graphics renderer could not draw this plan. Reopen the studio to try again.');
           return;
         }
@@ -125,7 +142,8 @@ export function StudioScene({plan,front,cutaway=false,custom=false}:{plan:Studio
       }}
       onLostPointerCapture={e=>{if(pointer.current?.id===e.pointerId)pointer.current=null;}}
     />
-    {failure||loading?<div className="villa-loading" role="status">{failure||<div>Preparing the model…<progress aria-label="Rendering preview"/></div>}</div>:null}
+    {failure||loading?<div className="villa-loading" role="status">{failure||<div>Preparing the model…<progress aria-label="Rendering preview"/></div>}</div>
+      :assets&&<TextureInfo assets={assets}/>}
     <div className="villa-controls" role="group" aria-label="View controls">
       {!failure && <>
         <button onClick={()=>rotate(!orbit)} title={orbit?'Pause':help} aria-pressed={orbit}>

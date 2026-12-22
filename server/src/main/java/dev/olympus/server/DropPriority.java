@@ -3,6 +3,9 @@ package dev.olympus.server;
 /** Priorities are for approaching a pile, not permission to take it. */
 final class DropPriority {
     private DropPriority() {}
+    static boolean interruptsMining(String item, boolean meal) {
+        return value(item, meal) >= 5;
+    }
     static int value(String item, boolean meal) {
         if (item.startsWith("netherite_") || item.startsWith("diamond") || item.equals("ancient_debris")
                 || item.equals("elytra") || item.equals("totem_of_undying")) return 12;
@@ -13,6 +16,8 @@ final class DropPriority {
         if (item.endsWith("_ingot") || item.startsWith("raw_") || item.endsWith("_log") || item.endsWith("_planks")
                 || item.equals("coal") || item.equals("torch") || item.equals("crafting_table") || item.equals("furnace")
                 || item.equals("arrow") || item.equals("emerald")) return 5;
+        // Favor loose enchanting supplies over rubble, without interrupting a mine shift.
+        if (item.equals("obsidian") || item.equals("lapis_lazuli") || item.equals("lapis_block")) return 4;
         // Material has a priority, never a whitelist. Even seeds, blocks and
         // ordinary mob loot get a turn when the tools and meals are safe.
         return 1;

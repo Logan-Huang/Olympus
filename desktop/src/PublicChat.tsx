@@ -9,11 +9,11 @@ import {
   type ChatFilter,
 } from './chatTriage';
 
-const notice = 'Runs on the local Ollama model on this computer. It reads other players\u2019 public chat that no agent answered.';
+const notice = 'Local Ollama reads signed public chat from eligible players, including requests and conversations the crew answers.';
 const filterLabel = (filter: ChatFilter) => filter === 'all' ? 'All' : filter === 'pending' ? 'Pending'
   : filter === 'unclassified' ? 'Unclassified' : categoryLabels[filter];
 
-/** Public chat that got no automatic response, with informational local categories. Nothing here acts. */
+/** Public chat, with informational local categories. Nothing here acts. */
 export function PublicChat({ monitor: m }: { monitor: Monitor }) {
   const [filter, choose] = useState<ChatFilter>('all');
   const chat = publicChat(m.host?.memory, m.memory);
@@ -21,9 +21,9 @@ export function PublicChat({ monitor: m }: { monitor: Monitor }) {
   const counts = chatCounts(chat.messages);
   const shown = filterChat(chat.messages, filter);
   const state = chatState(chat);
-  return <section className="panel public-chat" aria-label="Unanswered public chat">
+  return <section className="panel public-chat" aria-label="Public chat">
     <div className="panel-title wrap">
-      <h2><MessagesSquare size={17}/>Unanswered public chat <span className="count">{chat.messages.length}</span></h2>
+      <h2><MessagesSquare size={17}/>Public chat <span className="count">{chat.messages.length}</span></h2>
       <StateTag text={state} tone={chat.state === 'backoff' || chat.state === 'no_model' ? 'amber' : chat.enabled ? 'good' : ''}/>
     </div>
     <p className="chat-notice"><Info size={13}/>{notice} Categories are informational only and never start a job, command or build.</p>
@@ -46,7 +46,7 @@ export function PublicChat({ monitor: m }: { monitor: Monitor }) {
           </li>;
         })}
       </ul> : <p className="chat-notice">{chat.messages.length ? 'No messages in this category.'
-        : 'Public chat that no agent answers appears here.'}</p>}
+        : 'Player messages appear here when the crew is online.'}</p>}
       {chat.skipped > 0 && <small className="chat-notice">{chat.skipped} {chat.skipped === 1 ? 'message was' : 'messages were'} skipped to keep the game and agents responsive.</small>}
     </>}
   </section>;
@@ -76,7 +76,7 @@ export function ChatCategorySetting({ monitor: m, launch, tags }: { monitor: Mon
     <p>Categories ({chatCategories.map(category => categoryLabels[category]).join(', ')}) are informational only and never start a job, command or build.</p>
     <div className="row wrap">
       <label className="row"><input type="checkbox" checked={enabled} disabled={disabled} onChange={e => toggle(e.currentTarget.checked)}/>
-        Categorize unanswered public chat</label>
+        Categorize public chat and answer open conversation</label>
       <select aria-label="Chat category model" disabled={disabled || !enabled} value={model ?? '#auto'}
         onChange={e => select(e.currentTarget.value === '#auto' ? null : e.currentTarget.value)}>
         <option value="#auto">Smallest assigned player model</option>

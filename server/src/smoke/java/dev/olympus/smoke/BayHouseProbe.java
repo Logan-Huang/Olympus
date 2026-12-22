@@ -130,6 +130,8 @@ final class BayHouseProbe {
     private final StudioStoneProbe mixed = sandstone || Boolean.getBoolean("olympus.test.galleryMasonry")
             ? new StudioStoneProbe() : null;
     private final String style = System.getProperty("olympus.test.galleryStyle", "medieval");
+    private final dev.olympus.server.TownDesignProbe town = style.equals("town")
+            ? new dev.olympus.server.TownDesignProbe() : null;
     private final boolean studio = style.matches("(hearth|tide|briar)(west)?");
     // The second Studio species now pays its own courses, leaving less primary timber to source.
     // Keep this wing short of birch so a real handoff is still required after the checkpoint.
@@ -145,6 +147,7 @@ final class BayHouseProbe {
     private int ticks;
 
     boolean tick(MinecraftServer server, Consumer<String> command) throws IOException {
+        if (town != null) return town.tick(server, command);
         var level = server.overworld();
         var players = server.getPlayerList();
         if (studioRoom != null) return studioRoom.tick(players.getPlayerByName("AI.Atlas"));

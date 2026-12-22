@@ -51,7 +51,14 @@ final class InteractionProbe {
             broken = ticks;
         }
         if (broken > 0 && ticks == broken + 15) command.accept("follow Atlas QA.Observer");
-        check(ticks < 200, "Interaction timeout, log broken at " + broken);
+        if (ticks >= 200) {
+            var drops = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
+                    new net.minecraft.world.phys.AABB(log).inflate(8)).stream()
+                    .map(item -> item.getItem() + " at " + item.position()).toList();
+            throw new AssertionError("Interaction timeout, log broken at " + broken + " from " + start
+                    + " now " + atlas.position() + " logs=" + atlas.getInventory().countItem(Items.OAK_LOG)
+                    + " drops=" + drops);
+        }
         return broken > 0 && atlas.getInventory().countItem(Items.OAK_LOG) == 8;
     }
 }

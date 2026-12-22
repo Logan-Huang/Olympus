@@ -26,10 +26,35 @@ final class Claims {
     final HerdMemory herds = new HerdMemory();
 
     void timberPickup(ServerPlayer player) {
+        timberPickup(player, null);
+    }
+
+    void timberPickup(ServerPlayer player, BlockPos column) {
         if (player.level() != player.level().getServer().overworld()) return;
         chart.pickedUp(player.getBlockX(), player.getBlockZ(), player.level().getServer().getTickCount());
-        groves.remember(new GroveMemory.Visit(player.getBlockX(), player.getBlockY(), player.getBlockZ(),
-                player.level().getServer().getTickCount()), player.getUUID());
+        var visit = new GroveMemory.Visit(player.getBlockX(), player.getBlockY(), player.getBlockZ(),
+                player.level().getServer().getTickCount());
+        if (column == null) groves.remember(visit, player.getUUID());
+        else groves.harvested(visit, player.getUUID(), column.getX(), column.getZ());
+    }
+
+    GroveMemory.Visit forest(ServerPlayer player) {
+        var level = player.level();
+        int tick = level.getServer().getTickCount();
+        return groves.forest(player.getBlockX(), player.getBlockY(), player.getBlockZ(), tick, site -> {
+            var pos = new BlockPos(site.x(), site.y(), site.z());
+            return !inYard(pos) && !building(pos) && !chart.searchedRecently(site.x(), site.z(), tick)
+                    && level.getWorldBorder().isWithinBounds(pos) && !Protection.blocked(level, pos)
+                    && !level.getServer().isUnderSpawnProtection(level, pos, player);
+        });
+    }
+
+    int timberFailures(ServerPlayer player) {
+        return groves.failures(player.getUUID(), player.level().getServer().getTickCount());
+    }
+
+    void missedTimber(ServerPlayer player) {
+        groves.missed(player.getUUID(), player.level().getServer().getTickCount());
     }
 
     String trees(ServerPlayer player) {
@@ -81,7 +106,7 @@ final class Claims {
                 level.getServer().getTickCount(), patch -> {
                     var pos = new BlockPos(patch.x(), patch.y(), patch.z());
                     return level.getWorldBorder().isWithinBounds(pos) && !level.getServer().isUnderSpawnProtection(level, pos, player)
-                            && !Protection.blocked(level, pos) && !inYard(pos) && !building(pos);
+                            && !Protection.blocked(level, pos) && !nearSettlement(pos) && !building(pos);
                 });
     }
 
@@ -130,70 +155,92 @@ final class Claims {
         return false;
     }
 
-    private net.minecraft.world.phys.AABB yard;
+    private record Yard(net.minecraft.world.phys.AABB bounds, net.minecraft.world.phys.AABB margin,
+                        int roof, BlockPos origin, CustomHouse custom) {
+        boolean contains(BlockPos pos) { return margin.contains(net.minecraft.world.phys.Vec3.atCenterOf(pos)); }
+        boolean bed(BlockPos foot, net.minecraft.core.Direction facing, String wood) {
+            if (custom == null || !custom.wood().equals(wood)) return false;
+            var local = foot.subtract(origin);
+            var head = local.relative(facing);
+            return local.getY() == 1 && head.getX() >= 0 && head.getX() < custom.width()
+                    && head.getZ() >= 0 && head.getZ() < custom.depth()
+                    && ("white_bed[facing=" + facing.getName() + ",part=foot]").equals(custom.beds().get(
+                            new CustomHouse.Local(local.getX(),local.getY(),local.getZ())));
+        }
+    }
+    // Keep working margins independent. Two adjacent houses may share a path, never a foundation.
+    private final java.util.Map<ConstructionJob,Yard> yards = new java.util.LinkedHashMap<>();
 
-    private BlockPos customOrigin;
-    private CustomHouse customHouse;
-
+    boolean aboveStarter(BlockPos pos) {
+        for (var yard : yards.values()) if (pos.getY() > yard.roof && yard.contains(pos)) return true;
+        return false;
+    }
     boolean approvedBed(BlockPos foot, net.minecraft.core.Direction facing, String wood) {
-        if (customHouse == null || !customHouse.wood().equals(wood)) return false;
-        var local = foot.subtract(customOrigin);
-        var head = local.relative(facing);
-        return local.getY() == 1 && head.getX() >= 0 && head.getX() < customHouse.width()
-                && head.getZ() >= 0 && head.getZ() < customHouse.depth()
-                && ("white_bed[facing=" + facing.getName() + ",part=foot]").equals(customHouse.beds().get(
-                        new CustomHouse.Local(local.getX(),local.getY(),local.getZ())));
+        for (var yard : yards.values()) if (yard.bed(foot, facing, wood)) return true;
+        return false;
     }
-
-    void reserveYard(BlockPos origin, CustomHouse plan) {
-        customOrigin = origin.immutable();
-        customHouse = plan;
-        yard = new net.minecraft.world.phys.AABB(origin).expandTowards(plan.width()-1,12,plan.depth()-1).inflate(4);
+    void reserveYard(BlockPos origin, CustomHouse plan) { reserveYard(null, origin, plan); }
+    void reserveYard(BlockPos origin, Blueprint plan) { reserveYard(null, origin, plan); }
+    void reserveYard(net.minecraft.world.phys.AABB area) { reserveYard(null, area); }
+    void releaseYard() { releaseYard(null); }
+    void reserveYard(ConstructionJob owner, BlockPos origin, CustomHouse plan) {
+        var area = new net.minecraft.world.phys.AABB(origin).expandTowards(plan.width()-1,12,plan.depth()-1);
+        reserve(owner, new Yard(area,area.inflate(4),Integer.MAX_VALUE,origin.immutable(),plan));
     }
-
-    void reserveYard(BlockPos origin, Blueprint plan) {
-        customOrigin = null;
-        customHouse = null;
-        yard = new net.minecraft.world.phys.AABB(origin).expandTowards(plan.width(), Math.max(4, plan.surveyTop()), plan.depth()).inflate(4);
+    void reserveYard(ConstructionJob owner, BlockPos origin, Blueprint plan) {
+        var area = new net.minecraft.world.phys.AABB(origin).expandTowards(plan.width()-1, Math.max(4, plan.surveyTop()), plan.depth()-1);
+        int roof = plan.house() || plan.imported() ? Integer.MAX_VALUE : origin.getY() + plan.surveyTop() + 1;
+        reserve(owner, new Yard(area,area.expandTowards(1,0,1).inflate(4),roof,null,null));
     }
-
-    /** A general schematic reserves its footprint and working margin. */
-    void reserveYard(net.minecraft.world.phys.AABB area) {
-        customOrigin = null;
-        customHouse = null;
-        yard = area.inflate(4);
+    void reserveYard(ConstructionJob owner, net.minecraft.world.phys.AABB area) {
+        reserve(owner, new Yard(area,area.inflate(4),Integer.MAX_VALUE,null,null));
     }
-
-    void releaseYard() {
-        yard = null;
-        customOrigin = null;
-        customHouse = null;
+    private void reserve(ConstructionJob owner, Yard next) {
+        for (var e : yards.entrySet()) if (e.getKey() != owner && e.getValue().bounds.intersects(next.bounds))
+            throw new IllegalStateException("Another construction project occupies this footprint");
+        yards.put(owner,next);
     }
+    void releaseYard(ConstructionJob owner) { yards.remove(owner); }
     BlockPos meetingPoint() {
-        if (yard == null) return null;
+        if (yards.isEmpty()) return null;
+        var yard = yards.values().iterator().next().margin;
         var center = yard.getCenter();
         return BlockPos.containing(center.x, yard.minY + 4, center.z);
     }
     /** Keep the crew's material in their packs until the unfinished house can use it. */
     boolean keepTimber(Agent agent) {
         var job = buildings.latest();
-        return yard != null || job != null && !job.state().equals("built") && job.workers().contains(agent.alias());
+        return !yards.isEmpty() || job != null && !job.state().equals("built") && job.workers().contains(agent.alias());
     }
-    boolean inYard(BlockPos pos) { return yard != null && yard.contains(net.minecraft.world.phys.Vec3.atCenterOf(pos)); }
+    boolean inYard(BlockPos pos) { for (var yard : yards.values()) if (yard.contains(pos)) return true; return false; }
 
     // Ignore elevation. A tree just below a hillside door still blocks the view and the path.
     boolean nearSettlement(BlockPos pos) {
         int x = pos.getX(), z = pos.getZ();
-        if (yard != null && x >= yard.minX - 12 && x < yard.maxX + 12
-                && z >= yard.minZ - 12 && z < yard.maxZ + 12) return true;
+        for (var site : yards.values()) {
+            var yard = site.margin;
+            if (x >= yard.minX - 12 && x < yard.maxX + 12 && z >= yard.minZ - 12 && z < yard.maxZ + 12) return true;
+        }
         if (buildings.halls().near(x, z, 16) || nearHome(x, z, buildings.latest())) return true;
         for (var home : buildings.settlement().completed()) if (nearHome(x, z, home)) return true;
         return false;
     }
 
     private static boolean nearHome(int x, int z, ProjectJournal.Entry home) {
-        return home != null && x >= home.x() - 16 && x < home.x() + home.width() + 16
-                && z >= home.z() - 16 && z < home.z() + home.depth() + 16;
+        return nearHome(x, z, home, 16);
+    }
+
+    private static boolean nearHome(int x, int z, ProjectJournal.Entry home, int margin) {
+        return home != null && x >= home.x() - margin && x < home.x() + home.width() + margin
+                && z >= home.z() - margin && z < home.z() + home.depth() + margin;
+    }
+
+    /** Keep both crop rows outside the entry path, hedge, and front work lane. */
+    boolean outsideFrontage(BlockPos center, int margin) {
+        int x = center.getX(), z = center.getZ();
+        if (buildings.halls().near(x,z,margin) || nearHome(x,z,buildings.latest(),margin)) return false;
+        for (var home : buildings.settlement().completed()) if (nearHome(x,z,home,margin)) return false;
+        return true;
     }
 
     /** Hand a cleared cell to the paid jump placement. Keep the rest of the tree leased. */

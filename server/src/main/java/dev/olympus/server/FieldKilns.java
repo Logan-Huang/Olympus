@@ -105,6 +105,7 @@ final class FieldKilns {
         private final Claims claims;
         private final BlockPos at;
         private final Navigator nav=new Navigator();
+        private final PickupRoute route=new PickupRoute();
         private int age,before,pickup;
         private Excavate cut;
         Pack(Claims claims, BlockPos at) { this.claims=claims; this.at=at; }
@@ -117,8 +118,8 @@ final class FieldKilns {
                     Olympus.LOG.info("event=kiln_packed agent={} at={}", p.getScoreboardName(),at.toShortString());
                     return Outcome.SUCCESS;
                 }
-                if (++pickup>75) return Outcome.FAILED;
-                var result=nav.tick(p, Vec3.atBottomCenterOf(at),.45);
+                if (++pickup>120) return Outcome.FAILED;
+                var result=route.station(p,nav,claims,at,Items.FURNACE,pickup);
                 return result==Navigator.Result.ARRIVED || result==Navigator.Result.WALKING ? Outcome.RUNNING : Outcome.FAILED;
             }
             if (cut==null) {

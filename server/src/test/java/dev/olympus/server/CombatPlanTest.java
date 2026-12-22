@@ -8,6 +8,80 @@ import static dev.olympus.server.CombatPlan.Move.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CombatPlanTest {
+    @Test void onlyAnOngoingCloseExchangeExtendsTheArchersLeash() {
+        assertTrue(CombatPlan.closeDuel(8, 12, 3.5, 38, 36));
+        assertFalse(CombatPlan.closeDuel(0, 12, 3.5, 38, 36));
+        assertFalse(CombatPlan.closeDuel(8, 51, 3.5, 38, 36));
+        assertFalse(CombatPlan.closeDuel(8, 12, 8, 38, 36));
+        assertFalse(CombatPlan.closeDuel(8, 12, 4, 61, 36));
+        assertFalse(CombatPlan.closeDuel(20, 12, 4, 73, 36));
+    }
+
+    @Test void anEmergencySwingNeverSpendsTheOrePickOrTheLastStoneReserve() {
+        assertTrue(CombatPlan.sparePick(105, 2, 233));
+        assertTrue(CombatPlan.sparePick(66, 2, 96));
+        assertFalse(CombatPlan.sparePick(65, 2, 233));
+        assertFalse(CombatPlan.sparePick(131, 2, 95));
+        assertFalse(CombatPlan.sparePick(131, 2, 0));
+    }
+
+    @Test void preparingForNightRespectsTheMiningKit() {
+        assertNull(CombatPlan.spareArms(2, 0, 0, 0, 0, false));
+        assertEquals("wooden_sword", CombatPlan.spareArms(3, 0, 0, 0, 0, false).recipe());
+        assertNull(CombatPlan.spareArms(3, 0, 0, 13, 0, true));
+        assertEquals("stone_sword", CombatPlan.spareArms(5, 0, 0, 13, 0, true).recipe());
+        assertEquals("wooden_sword", CombatPlan.spareArms(5, 0, 0, 12, 0, true).recipe());
+        assertNull(CombatPlan.spareArms(0, 8, 1, 13, 1, true));
+        assertEquals("stone_sword", CombatPlan.spareArms(0, 8, 3, 13, 1, true).recipe());
+    }
+
+    @Test void aLoneArcherInRangeGetsAnAnswerEvenWhenOrdinaryCombatWouldBeDeclined() {
+        assertTrue(CombatPlan.duelArcher(0, false, 16, false, false));
+        assertTrue(CombatPlan.duelArcher(1, true, 4, false, false));
+        assertFalse(CombatPlan.duelArcher(0, false, 17, false, false));
+        assertTrue(CombatPlan.duelArcher(0, false, 17, false, true));
+        assertTrue(CombatPlan.duelArcher(0, false, 17, true, false));
+        assertFalse(CombatPlan.duelArcher(1, false, 12, true, true), "another mob is closer");
+        assertFalse(CombatPlan.duelArcher(2, true, 4, true, true), "crowd limits still apply");
+    }
+
+    @Test void closeOnAnArcherAndStayInRangeBetweenSwings() {
+        assertEquals(APPROACH, CombatPlan.archerMove(7, false, false, true, false));
+        assertEquals(APPROACH, CombatPlan.archerMove(4, false, true, false, false));
+        assertEquals(APPROACH, CombatPlan.archerMove(2.7, true, false, false, false));
+        assertEquals(HOLD, CombatPlan.archerMove(2, true, false, true, false));
+        assertEquals(STRAFE, CombatPlan.archerMove(1.5, true, false, false, false));
+        assertEquals(STRIKE, CombatPlan.archerMove(2, true, true, true, false));
+        assertEquals(STRIKE, CombatPlan.archerMove(2, true, true, false, false));
+    }
+
+    @Test void aReadySwingCanLandDuringAnUnshieldedDodge() {
+        assertEquals(STRAFE, CombatPlan.archerMove(4, false, true, false, true));
+        assertEquals(STRAFE, CombatPlan.archerMove(2, true, false, false, true));
+        assertEquals(STRIKE, CombatPlan.archerMove(2, true, true, false, true));
+    }
+
+    @Test void holdThroughReleaseOnlyAfterASustainedVisibleDraw() {
+        var draw = new CombatPlan.BowDraw();
+        for (int tick = 1; tick <= 10; tick++) assertFalse(draw.imminent(tick, true, 3));
+        assertFalse(draw.imminent(11, false, 3));
+        for (int tick = 12; tick <= 24; tick++) assertFalse(draw.imminent(tick, true, 3));
+        assertTrue(draw.imminent(25, true, 3));
+        assertTrue(draw.imminent(29, false, 3));
+        assertFalse(draw.imminent(30, false, 3));
+        for (int tick = 31; tick <= 50; tick++) draw.imminent(tick, true, 12);
+        assertTrue(draw.imminent(59, false, 12));
+        assertFalse(draw.imminent(61, false, 12));
+    }
+
+    @Test void armoredWorkerCanHoldAgainstTwoCloseSilverfish() {
+        assertTrue(CombatPlan.standAgainstSilverfish(9,15,2,.8,4));
+        assertFalse(CombatPlan.standAgainstSilverfish(8,15,2,.8,4));
+        assertFalse(CombatPlan.standAgainstSilverfish(9,3,1,.4,4));
+        assertFalse(CombatPlan.standAgainstSilverfish(9,15,3,1.2,4));
+        assertFalse(CombatPlan.standAgainstSilverfish(9,15,1,.4,8));
+    }
+
     // Vanilla 26.4 main-hand values: damage includes the player's base 1, speed the base 4.
     private static final CombatPlan.Weapon DIAMOND_SWORD = new CombatPlan.Weapon(0, 7, 1.6, true);
     private static final CombatPlan.Weapon IRON_SWORD = new CombatPlan.Weapon(1, 6, 1.6, true);
@@ -149,6 +223,47 @@ final class CombatPlanTest {
         assertEquals(STRIKE, CombatPlan.melee(2.2, true, 0, 0, false, false, false, false, 1.43));
     }
 
+    @Test void freshAttackersAndCloseThreatsBeatAnOrdinaryTargetLock() {
+        int previous = CombatPlan.priority(5, false, false);
+        int fresh = CombatPlan.priority(12, true, false);
+        int spider = CombatPlan.priority(3.5, false, false);
+        assertTrue(CombatPlan.priority(3, true, false) < spider);
+        assertTrue(spider < fresh, "do not turn away from a close attacker for a distant shot");
+        assertTrue(fresh < previous);
+        assertTrue(CombatPlan.priority(16, false, true) < previous);
+        assertEquals(previous, CombatPlan.priority(16.01, false, true));
+    }
+
+    @Test void shieldWarmupAndExposedArcherThresholdsAreInclusive() {
+        assertTrue(CombatPlan.lateToRaise(5, false));
+        assertFalse(CombatPlan.lateToRaise(5.1, false));
+        assertFalse(CombatPlan.lateToRaise(1, true));
+        assertTrue(CombatPlan.exposedToArcher(6, 6, false, false, false));
+        assertFalse(CombatPlan.exposedToArcher(6, 5, false, false, false));
+        assertFalse(CombatPlan.exposedToArcher(6, 10, true, false, false));
+        assertFalse(CombatPlan.exposedToArcher(6, 10, false, true, false));
+        assertFalse(CombatPlan.exposedToArcher(7, 10, false, false, false));
+        assertFalse(CombatPlan.exposedToArcher(4, 7, false, false, true), "continue after a successful counter");
+    }
+
+    @Test void earlierImpactWinsRegardlessOfQueryOrder() {
+        var slow = new CombatPlan.Approach(.1, 8);
+        var fast = new CombatPlan.Approach(.4, 5);
+        assertTrue(CombatPlan.earlier(slow, null));
+        assertTrue(CombatPlan.earlier(fast, slow));
+        assertFalse(CombatPlan.earlier(slow, fast));
+        assertTrue(CombatPlan.earlier(new CombatPlan.Approach(.1, 5), fast));
+        assertFalse(CombatPlan.earlier(fast, fast));
+    }
+
+    @Test void arrowDragSlowsTheShotBeforeTheNextTick() {
+        var path = CombatPlan.closest(3.98, 1, 0, -2, 0, 0, 0, .99, 0, 1, 0, 8);
+        assertEquals(2, path.ticks(), 1e-9);
+        assertEquals(0, path.distance(), 1e-9);
+        assertFalse(CombatPlan.incoming(new CombatPlan.Approach(0, 0), 2));
+        assertFalse(CombatPlan.incoming(new CombatPlan.Approach(.1, 4), .25));
+    }
+
     @Test void shieldGuardsBetweenSwingsAndLowersToStrike() {
         assertFalse(CombatPlan.block(false, true, true, true, false, true), "no usable shield");
         assertTrue(CombatPlan.block(true, true, false, false, true, true), "an arrow outranks a swing");
@@ -195,6 +310,14 @@ final class CombatPlanTest {
         // A half-drawn bow cannot reach 60 blocks.
         assertTrue(Double.isNaN(CombatPlan.elevation(60, 0, 1, 0.05, 0.99)));
         assertEquals(7, CombatPlan.flightTicks(20, flat, 3, 0.99));
+    }
+
+    @Test void aSteepLedgeCanBeInsideTheArchersRange() {
+        for (int rise : new int[] {13, -13}) {
+            double angle = CombatPlan.elevation(7, rise, 3, 0.05, 0.99);
+            assertEquals(rise, CombatPlan.heightAt(7, angle, 3, 0.05, 0.99), 0.01);
+            assertTrue(CombatPlan.flightTicks(7, angle, 3, 0.99) < 10);
+        }
     }
 
     @Test void helpAndPursuitStayLocal() {

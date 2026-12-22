@@ -21,18 +21,24 @@ import java.util.function.Consumer;
 /**
  * Test-only: a generated world. The fixture alone asks the server where the nearest stronghold is, only to put
  * the worker on dry land about 180 blocks away and to judge the result. The job itself only throws eyes,
- * watches them, digs and looks. The pass needs the first bearing within 3 degrees and the dig site within 24
+ * watches them, digs and looks. The pass needs the first bearing within 3 degrees and the dig site within 3
  * blocks of the stronghold. On seed 20261217 an aquifer lies over the stronghold, so the stair down and the
- * room search are logged, not required.
+ * room search can be required separately with deepStronghold and requirePortalRoom.
  */
 public final class StrongholdProbe {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final Agent HADES = new Agent("Hades", "Hades");
-    static final int EYES = 10, COBBLE = 48;
+    private static final boolean ENTER = Boolean.getBoolean("olympus.test.enterStrongholdPortal");
+    static final int EYES = ENTER ? 14 : 10, COBBLE = 48;
+    private PortalLight lighting;
+    private int beforeLighting;
     private int ticks, stage, mark;
     private Tasks tasks;
     private BlockPos located, start, portalRoom;
     private StrongholdSearch search;
+    private final boolean pauseClimb = ENTER && Boolean.getBoolean("olympus.test.pausePortalClimb");
+    private boolean paused;
+    private int beforeClimb = -1;
     private float lowest = 20;
 
     public boolean tick(MinecraftServer server, Consumer<String> command) {
@@ -44,7 +50,7 @@ public final class StrongholdProbe {
         lowest = Math.min(lowest, p.getHealth());
         switch (stage) {
             case 0 -> {
-                server.tickRateManager().setTickRate(60);
+                server.tickRateManager().setTickRate(Math.clamp(Integer.getInteger("olympus.test.strongholdRate", 60), 20, 500));
                 // Test-only: hold midday so the surface walk is not a night survival test as well.
                 level.getGameRules().set(GameRules.ADVANCE_TIME, false, server);
                 level.clockManager().setTotalTicks(level.registryAccess().lookupOrThrow(Registries.WORLD_CLOCK)
@@ -60,7 +66,7 @@ public final class StrongholdProbe {
                 var inv = p.getInventory();
                 inv.clearContent();
                 inv.add(new ItemStack(Items.IRON_SWORD));
-                inv.add(new ItemStack(Items.IRON_PICKAXE));
+                inv.add(new ItemStack(Boolean.getBoolean("olympus.test.deepStronghold") ? Items.DIAMOND_PICKAXE : Items.IRON_PICKAXE));
                 inv.add(new ItemStack(Items.ENDER_EYE, EYES));
                 inv.add(new ItemStack(Items.COBBLESTONE, COBBLE));
                 inv.add(new ItemStack(Items.COOKED_BEEF, 16));
@@ -92,11 +98,35 @@ public final class StrongholdProbe {
                     return false;
                 }
                 finish(level, p);
+                if (ENTER) {
+                    beforeLighting = p.getInventory().countItem(Items.ENDER_EYE);
+                    command.accept("work Hades enter_end");
+                    check(tasks.busy(HADES), "entry did not start: " + tasks.report(HADES));
+                    lighting = (PortalLight) tasks.job(HADES);
+                }
                 stage = 3;
                 mark = ticks;
             }
             default -> {
-                return ticks > mark + 5;
+                if (pauseClimb && !paused && tasks.job(HADES) == lighting && lighting.detail().equals("pillaring up beside the portal")) {
+                    var player = (carpet.patches.EntityPlayerMPFake)p;
+                    if (beforeClimb < 0) beforeClimb = Pillar.blocks(player);
+                    if (Pillar.blocks(player) < beforeClimb) {
+                        check(tasks.yieldForRetreat(HADES, player) != null, "could not pause after a paid pillar step");
+                        paused = true;
+                    }
+                }
+                if (ticks <= mark + 5 || tasks.busy(HADES)) return false;
+                if (ENTER) {
+                    check(!pauseClimb || paused, "did not exercise the interrupted portal climb");
+                    check(tasks.report(HADES).startsWith("succeeded") && p.level() == server.getLevel(net.minecraft.world.level.Level.END),
+                            "failed to enter the End: " + tasks.report(HADES));
+                    int consumed = beforeLighting - p.getInventory().countItem(Items.ENDER_EYE);
+                    check(consumed == lighting.placed() && consumed + lighting.already() == 12, "incorrect eye payment");
+                    LOG.info("STRONGHOLD_ENTRY ticks={} placed={} prefilled={} health={}", ticks - mark,
+                            consumed, lighting.already(), p.getHealth());
+                }
+                return true;
             }
         }
         return false;
@@ -124,9 +154,14 @@ public final class StrongholdProbe {
                 p.blockPosition().toShortString(), p.getHealth(), lowest, StrongholdSearch.trail(p.getUUID()).size());
         // Required: the eyes, read by sight, lead to the stronghold, and the worker survives with its eyes counted.
         check(error < 3, "first bearing was off by " + error + " degrees");
-        check(siteError >= 0 && siteError < 24, "eye sank " + siteError + " blocks from the stronghold");
+        check(siteError >= 0 && siteError < 3, "estimated site " + siteError + " blocks from the stronghold");
+        check(search.thrown() == 2, "expected two throws on this course, got " + search.thrown());
+        check(search.treads() > 0, "agent did not reach and start digging at the fix");
+        if (Boolean.getBoolean("olympus.test.deepStronghold")) check(search.inside(), "did not enter the stronghold");
         check(eyes >= EYES - search.thrown() + search.recovered(), "eye count mismatch: " + eyes);
-        // Measured, not required: the stair down through this seed's aquifer and the walk to the portal room.
+        if (Boolean.getBoolean("olympus.test.requirePortalRoom"))
+            check(room && portalRoom != null && p.blockPosition().distSqr(portalRoom) <= 12 * 12,
+                    "did not reach and identify the complete portal ring: " + report);
         if (search.inside()) check(inside, "reached masonry but ended outside every stronghold piece at " + p.blockPosition());
         else LOG.info("STRONGHOLD_DESCENT_UNFINISHED treads={} reason={}", search.treads(), report);
     }

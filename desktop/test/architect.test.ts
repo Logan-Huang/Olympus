@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {designRequest,studioReceipt,surroundings} from '../src/studio/architect.ts';
+import {designRequest,projectCenter,studioReceipt,surroundings} from '../src/studio/architect.ts';
 import {initialBook} from '../src/studio/brief.ts';
 import {generate} from '../src/studio/generate.ts';
 import {spans} from '../src/studio/survival.ts';
@@ -17,6 +17,9 @@ test('Studio sends a north up relative height map from observed chunks only',()=
   assert.deepEqual(surroundings({tiles:[tile(-1,-1,99,1)],colors:[]},-2,-3).near,[-2,100,-3]);
   assert.equal(surroundings({tiles:[tile(-1,-1,99,12)],colors:[]},-2,-3).near,undefined);
   assert.equal(surroundings(undefined,9000,9000).observed,0);
+  const map={tiles:[tile(-2,0,95,1),tile(0,0,95,1),tile(-1,0,95,12)],colors:[]};
+  assert.deepEqual(projectCenter(map,'-32','9'),[-32,96,9]);
+  for (const x of ['','0.1','0e1','-1','-33']) assert.equal(projectCenter(map,x,'9'),undefined);
   const request=designRequest(15,initialBook.editions[0]!.brief,'Teal roof',grid.rows);
   assert.match(request.message,/^Studio Manor · Teal roof/);
   assert.doesNotMatch(request.message,/\b(99|101|46)\b/);

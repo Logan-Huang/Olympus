@@ -47,6 +47,22 @@ public final class RoomMaterialsProbe {
                 count++;
             }
             check(orders.size() == count, "Unplanned furniture");
+            var extras = room.additions(home);
+            String context = style + "/" + span + "/" + index%4 + " " + extras;
+            check(extras.stream().filter(p0 -> p0.kind() == Interior.Kind.CHEST).count() == 2
+                    && extras.stream().filter(p0 -> p0.kind() == Interior.Kind.BED).count() == 1,
+                    "Missing expansion bays " + context);
+            var occupied = new java.util.HashSet<BlockPos>();
+            for (var piece : room.pieces()) {
+                occupied.add(piece.at());
+                occupied.add(piece.head());
+            }
+            for (var extra : extras) {
+                check(occupied.add(extra.at()) && (extra.kind() != Interior.Kind.BED || occupied.add(extra.head()))
+                        && !occupied.contains(extra.stance()) && extra.at().equals(extra.stance().relative(extra.facing()))
+                        && extra.facing().getAxis() != room.inward().getAxis(), "Blocked aisle " + context);
+            }
+            check(extras.get(0).at().distManhattan(extras.get(1).at()) >= 2, "Adjacent chests " + context);
             if (layouts++ < StudioHouses.STYLES.size() * 12) return false;
             LoggerFactory.getLogger("olympus-test").info("STUDIO_LAYOUTS verified={}", layouts - 1);
             return true;

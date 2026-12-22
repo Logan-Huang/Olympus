@@ -93,3 +93,23 @@ test('provider downtime cannot open the circuit or block queued dialogue on a di
   await assert.rejects(queue.submit('other', 2, async () => 9, undefined, 'bad'), /circuit_open/);
   assert.equal(queue.status().deduplicated, 0);
 });
+
+test('a local budget refusal never counts as provider failure, even while a route recovers', async t => {
+  const queue = new InferenceQueue<number>({ retries: 0, minIntervalMs: 0, failureLimit: 2, cooldownMs: 150 });
+  t.after(() => queue.close());
+  const refuse = async () => { throw new InferenceError('budget'); };
+  const down = async () => { throw new InferenceError('unavailable'); };
+  for (let i = 0; i < 4; i++) await assert.rejects(queue.submit('large', 1, refuse, undefined, 'shared'), /budget/);
+  assert.equal(queue.status().consecutiveFailures, 0);
+  assert.equal(await queue.submit('chat', 1, async () => 5, undefined, 'shared'), 5);
+  // A refusal says nothing about the model, so it neither clears real failures nor ends a recovery probe.
+  await assert.rejects(queue.submit('chat', 1, down, undefined, 'shared'), /unavailable/);
+  await assert.rejects(queue.submit('large', 1, refuse, undefined, 'shared'), /budget/);
+  await assert.rejects(queue.submit('chat', 1, down, undefined, 'shared'), /unavailable/);
+  await assert.rejects(queue.submit('chat', 1, async () => 5, undefined, 'shared'), /circuit_open/);
+  await sleep(170);
+  await assert.rejects(queue.submit('large', 1, refuse, undefined, 'shared'), /budget/);
+  assert.equal(queue.status().consecutiveFailures, 2);
+  assert.equal(await queue.submit('chat', 1, async () => 6, undefined, 'shared'), 6);
+  assert.equal(queue.status().consecutiveFailures, 0);
+});

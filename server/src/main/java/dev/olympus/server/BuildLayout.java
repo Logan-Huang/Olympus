@@ -123,6 +123,11 @@ final class BuildLayout {
                 ? center() - 1 : block.x();
     }
 
+    /** Only the first yard tile directly in front of this wall has a surveyed step back. */
+    boolean blockedFront(Blueprint.Block block, int dx, int dz) {
+        return house() && block.z() == 0 && point(block.x(), -1).equals(new Point(dx, dz));
+    }
+
     /** Shared ordering for physical placement and validating an interrupted run. */
     List<Blueprint.Block> lower(int column, java.util.Set<Integer> lamps) {
         return local.blocks().stream().filter(block -> lowerColumn(block) == column && block.y() >= 0 && block.y() <= 2

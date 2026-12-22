@@ -3,6 +3,7 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
@@ -18,6 +19,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 /** A short-lived view, per observer. Every entry is the first hit from a real eye ray.
  * Direct queries through Sight are available immediately, even between background samples. */
 final class FieldOfView {
+    final ForageMap forage = new ForageMap();
     private record Seen(BlockState state, int tick) {}
     private final Map<UUID, View> observers = new LinkedHashMap<>();
     private final Map<BlockPos, UUID> incoming = new java.util.HashMap<>();
@@ -75,6 +77,16 @@ final class FieldOfView {
         return BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
     }
 
+    void fieldSource(BlockState state, BlockPos pos, int tick) {
+        var item = id(state);
+        if (item.equals("grass_block") || item.equals("short_grass") || item.equals("white_wool")
+                || state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(false)) return;
+        if (item.equals("clay")) item = "clay_ball";
+        if (StudioHarvest.supports(item) || FieldMaterials.source(item) || item.equals("moss_carpet")
+                || item.endsWith("_log") && HouseEnvelope.log(item))
+            forage.remember(item, pos.getX(), pos.getY(), pos.getZ(), tick);
+    }
+
     void observe(EntityPlayerMPFake p) {
         if (p.level() != p.level().getServer().overworld()) {
             observers.remove(p.getUUID());
@@ -115,6 +127,7 @@ final class FieldOfView {
             if (!Protection.permits(p, pos)) { view.forget(pos); continue; }
             var state = p.level().getBlockState(pos);
             finishes.seen(pos,state);
+            fieldSource(state, pos, now);
             view.remember(pos,state,now,palette);
             KnownSpawners.seen(p, pos, state);
         }
@@ -182,6 +195,10 @@ final class FieldOfView {
     /** A direct, visible ledge takes precedence over wandering in search of a quarry.
      * The approach is only a waypoint. Mining still needs a fresh view, tool and safe pickup. */
     Skill ledge(EntityPlayerMPFake p, Claims claims) {
+        return ledge(p, claims, false);
+    }
+
+    Skill ledge(EntityPlayerMPFake p, Claims claims, boolean miningTrip) {
         var view = observers.get(p.getUUID());
         if (view == null || p.level() != p.level().getServer().overworld() || p.getInventory().getFreeSlot() < 0) return null;
         int tick = p.level().getServer().getTickCount();
@@ -194,7 +211,12 @@ final class FieldOfView {
             if (d < 9 || d > distance || Math.abs(pos.getY() - p.getBlockY()) > 4 || incoming.containsKey(pos)
                     || view.checked.getOrDefault(pos, 0) > tick || claims.inYard(pos) || claims.building(pos)) continue;
             var seen = view.cells.get(pos);
-            if (tick - seen.tick() > 400 || !Protection.permits(p,pos) || Excavate.pick(p,seen.state()) < 0) continue;
+            if (seen == null || tick - seen.tick() > 400 || !Excavate.ore(seen.state())
+                    || !Protection.permits(p,pos) || Excavate.pick(p,seen.state()) < 0) continue;
+            if (miningTrip) {
+                var item = ExposedOre.product(seen.state());
+                if (item != Items.DIAMOND && item != Items.RAW_IRON && item != Items.COAL) continue;
+            }
             distance = d;
             best = pos;
         }
@@ -229,8 +251,6 @@ final class FieldOfView {
         };
     }
 
-    /** After finishing the material list, spread out across witnessed high ground.
-     * Revisit a sector only after a minute. A new work order may recall the scout. */
     /** A recovering player can inspect the ground around witnessed oak crowns or berry bushes.
      * The report is a place to look. It says nothing about whether fruit has dropped. */
     BlockPos forageSpot(EntityPlayerMPFake p, Claims claims, ForageCircuit circuit) {
@@ -260,19 +280,29 @@ final class FieldOfView {
         // In a cleared yard there may be no canopy in view. Check fresh grass
         // just outside the entrance for food and regain sight of the tree line.
         int budget = 192;
+        BlockPos downhill = null;
         for (var seen : view.cells.reversed().entrySet()) {
             if (--budget < 0 || tick - seen.getValue().tick() > 100) break;
             if (!seen.getValue().state().is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)) continue;
             var at = seen.getKey().above();
-            double d = at.distSqr(p.blockPosition());
-            if (d < 36 || d > 144 || Math.abs(at.getY()-p.getBlockY()) > 1
+            int drop = p.getBlockY() - at.getY();
+            double d = at.atY(p.getBlockY()).distSqr(p.blockPosition());
+            if (d < 36 || d > 144 || drop < -1 || drop > 5
                     || !circuit.fresh(at.getX(), at.getZ())
                     || claims.building(at) || claims.inYard(at) || !Protection.permits(p,at)) continue;
-            if (claims.salvage.safePath(p, Vec3.atBottomCenterOf(at))) return at;
+            // Once the level patches have been searched, a hillside may
+            // be the only way out. This is a bearing for the ordinary
+            // recovery walk. Every individual step still drops at most one.
+            if (drop >= 2 && downhill != null && drop <= p.getBlockY() - downhill.getY()) continue;
+            if (!claims.salvage.safePath(p, Vec3.atBottomCenterOf(at))) continue;
+            if (drop <= 1) return at;
+            downhill = at;
         }
-        return null;
+        return downhill;
     }
 
+    /** After finishing the material list, spread out across witnessed high ground.
+     * Revisit a sector only after a minute. A new work order may recall the scout. */
     SurveyTrip patrol(EntityPlayerMPFake p, BlockPos center, Claims claims) {
         var view = observers.get(p.getUUID());
         if (view == null || p.level() != p.level().getServer().overworld()) return null;

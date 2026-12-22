@@ -25,7 +25,7 @@ pub struct Launch {
     target_mspt: u8,
     profile: String,
     performance: String,
-    /// Local Ollama categories for other players' unanswered public chat. On by default. See ADR 0023.
+    /// Local Ollama categories for eligible public chat. On by default. See ADR 0023.
     #[serde(default = "enabled", rename = "chatTriage")]
     chat_triage: bool,
     #[serde(default, rename = "triageModel", skip_serializing_if = "Option::is_none")]

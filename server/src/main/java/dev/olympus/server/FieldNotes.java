@@ -14,7 +14,16 @@ import java.util.UUID;
 
 /** A private record of the owner's Overworld trips and crops. No work orders or control state. */
 record FieldNotes(int version, List<Point> path, List<Exit> deadEnds, int initialGems, boolean returning,
-                  int spans, Point bridge, int turns, List<Point> plots) {
+                  int spans, Point bridge, int turns, List<Point> plots, boolean rainFed) {
+    static final int TRAIL_LIMIT = 1280;
+    FieldNotes(int version, List<Point> path, List<Exit> deadEnds, int initialGems, boolean returning,
+               int spans, Point bridge, int turns, List<Point> plots) {
+        this(version, path, deadEnds, initialGems, returning, spans, bridge, turns, plots, false);
+    }
+
+    FieldNotes withRainBed() {
+        return new FieldNotes(version, path, deadEnds, initialGems, returning, spans, bridge, turns, plots, true);
+    }
     record Point(int x, int y, int z) {
         Point {
             if (Math.abs((long) x) >= 30_000_000 || Math.abs((long) z) >= 30_000_000 || y < -64 || y > 320)
@@ -44,7 +53,8 @@ record FieldNotes(int version, List<Point> path, List<Exit> deadEnds, int initia
         path = List.copyOf(path);
         deadEnds = List.copyOf(deadEnds);
         plots = List.copyOf(plots);
-        if (version != 1 || path.size() > 512 || deadEnds.size() > 128 || plots.size() > GardenLayout.HOE
+        if (version != 1 || path.size() > TRAIL_LIMIT || deadEnds.size() > 128 || plots.size() > GardenLayout.HOE
+                || rainFed && plots.size() != GardenLayout.HOE
                 || initialGems < -1 || initialGems > 36 * 64 || spans < 0 || spans > 8
                 || (spans == 0) != (bridge == null) || turns < 0 || turns > 3
                 || returning && path.isEmpty() || new HashSet<>(plots).size() != plots.size())
@@ -61,7 +71,7 @@ record FieldNotes(int version, List<Point> path, List<Exit> deadEnds, int initia
     static Map<UUID, FieldNotes> read(Path file) {
         if (!Files.exists(file)) return Map.of();
         try {
-            if (Files.size(file) > 52_428L * Roster.SLOTS.size()) throw new IOException("Field notes too large");
+            if (Files.size(file) > 110_000L * Roster.SLOTS.size()) throw new IOException("Field notes too large");
             var gson = new GsonBuilder().setStrictness(Strictness.STRICT).create();
             var notes = gson.fromJson(Files.readString(file), new TypeToken<Map<UUID, FieldNotes>>() {});
             if (notes == null || notes.size() > Roster.SLOTS.size() || !notes.keySet().stream().allMatch(Roster::known))

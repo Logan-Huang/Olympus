@@ -113,6 +113,8 @@ final class CustomSupply {
         }
         var wood = Cut.price(id, due);
         if (wood != null) return cut(wood);
+        var ingredient = FieldMaterials.input(id);
+        if (ingredient != null && count(ingredient) > 0) return heat(id, Math.min(8, due));
         if (id.equals("cobblestone") || id.equals("cobbled_deepslate")) {
             int amount = Math.min(32, due);
             var quarry = new Quarry(tasks.claims(), amount, id.equals("cobbled_deepslate"));
@@ -187,7 +189,8 @@ final class CustomSupply {
         }
         int logs = stock.stream().filter(s -> s.id().endsWith("_log") && HouseEnvelope.log(s.id()))
                 .mapToInt(Stack::count).sum();
-        int held = switch (output) {
+        String ingredient = FieldMaterials.input(output);
+        int held = ingredient != null ? count(ingredient) : switch (output) {
             case "glass" -> count("sand") + count("red_sand");
             case "stone" -> count("cobblestone");
             default -> logs;

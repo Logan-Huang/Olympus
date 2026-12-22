@@ -43,8 +43,24 @@ def registerServer = { String name, int phase ->
             } else if (phase >= 93 && phase <= 96) {
                 timeout = Duration.ofMinutes(phase == 95 ? 40 : 15)
                 systemProperty 'olympus.test.schematicCrew', providers.gradleProperty('schematicCrew').getOrElse('3')
+                if (phase == 93) systemProperty 'olympus.test.schematicHands', providers.gradleProperty('schematicHands').getOrElse('false')
+                if (phase == 93) systemProperty 'olympus.test.quartzTrip', providers.gradleProperty('quartzTrip').getOrElse('false')
                 systemProperty 'olympus.test.schematicTicks', providers.gradleProperty('schematicTicks').getOrElse('0')
+                if (phase == 93 && providers.gradleProperty('studioFixture').isPresent()) {
+                    systemProperty 'olympus.test.studioFixture', rootProject.file(providers.gradleProperty('studioFixture').get()).absolutePath
+                    systemProperty 'olympus.test.studioTimber', providers.gradleProperty('studioTimber').getOrElse('false')
+                    systemProperty 'olympus.test.studioJoinery', providers.gradleProperty('studioJoinery').getOrElse('false')
+                systemProperty 'olympus.test.dirtPillars', providers.gradleProperty('dirtPillars').getOrElse('false')
+                }
             } else if (phase >= 240 && phase <= 244) {
+                if (phase == 243) systemProperty 'olympus.test.bankReplay', providers.gradleProperty('bankReplay').getOrElse('false')
+                if (phase == 244) systemProperty 'olympus.test.supplyDanger', providers.gradleProperty('supplyDanger').getOrElse('false')
+                if (phase == 244) systemProperty 'olympus.test.roofShortage', providers.gradleProperty('roofShortage').getOrElse('false')
+                if (phase == 240) {
+                    systemProperty 'olympus.test.terraceSurvey', providers.gradleProperty('terraceSurvey').getOrElse('false')
+                    systemProperty 'olympus.test.scoutLoss', providers.gradleProperty('scoutLoss').getOrElse('false')
+                    systemProperty 'olympus.test.terraceBuild', providers.gradleProperty('terraceBuild').getOrElse('false')
+                }
                 // Owner-seed hillside houses (HouseProbe). A 7x7 cottage on real terrain at 100x ticks.
                 timeout = Duration.ofMinutes(25)
             } else if (phase == 17) {
@@ -57,7 +73,7 @@ def registerServer = { String name, int phase ->
             } else {
                 timeout = Duration.ofMinutes(phase == 12 || phase == 27 || phase == 18 || phase == 20 || phase == 64 || phase == 130 || phase == 100 ? 12
                         : phase >= 160 && phase <= 169 ? 12 : phase >= 170 && phase <= 179 ? 10 : phase >= 180 && phase <= 184 ? 16
-                        : phase == 191 ? 30 : phase >= 190 && phase <= 194 ? 15
+                        : phase == 191 ? 30 : phase >= 190 && phase <= 194 ? 15 : phase >= 210 && phase <= 214 ? 10
                         : phase >= 230 && phase <= 234 ? 10 : phase == 6 ? 6 : 4)
             }
             if (phase == 220) {
@@ -80,31 +96,73 @@ def registerServer = { String name, int phase ->
             if (phase == 49) systemProperty 'olympus.test.woodlandGarden', providers.gradleProperty('woodlandGarden').getOrElse('false')
             if (phase == 49) systemProperty 'olympus.test.forageGarden', providers.gradleProperty('forageGarden').getOrElse('false')
             if (phase == 49) systemProperty 'olympus.test.boneGarden', providers.gradleProperty('boneGarden').getOrElse('false')
+            if (phase == 49) systemProperty 'olympus.test.rainGarden', providers.gradleProperty('rainGarden').getOrElse('false')
+            if (phase == 49) systemProperty 'olympus.test.roughGarden', providers.gradleProperty('roughGarden').getOrElse('false')
+            if (phase == 49) {
+                def standIn = providers.gradleProperty('standInGarden').getOrElse('false').toBoolean()
+                systemProperty 'olympus.test.sharedGarden', standIn || providers.gradleProperty('sharedGarden').getOrElse('false').toBoolean()
+                systemProperty 'olympus.test.standInGarden', standIn
+            }
             if (phase == 72) systemProperty 'olympus.test.rawMeal', providers.gradleProperty('rawMeal').getOrElse('false')
             if (phase == 72) systemProperty 'olympus.test.fieldMeal', providers.gradleProperty('fieldMeal').getOrElse('false')
+            if (phase == 72) systemProperty 'olympus.test.strandedMeal', providers.gradleProperty('strandedMeal').getOrElse('false')
             if (phase == 72) systemProperty 'olympus.test.hungerHunt', providers.gradleProperty('hungerHunt').getOrElse('false')
             if (phase == 32) systemProperty 'olympus.test.longMeal', providers.gradleProperty('longMeal').getOrElse('false')
+            if (phase == 32) systemProperty 'olympus.test.ridgeMeal', providers.gradleProperty('ridgeMeal').getOrElse('false')
+            if (phase == 32) systemProperty 'olympus.test.returnMeal', providers.gradleProperty('returnMeal').getOrElse('false')
+            if (phase == 32) systemProperty 'olympus.test.packedMeal', providers.gradleProperty('packedMeal').getOrElse('false')
+            if (phase == 32 || phase == 81) systemProperty 'olympus.test.crowdedMeal', providers.gradleProperty('crowdedMeal').getOrElse('false')
+            if (phase == 86) systemProperty 'olympus.test.kitchenMeal', providers.gradleProperty('kitchenMeal').getOrElse('false')
             if (phase == 70) systemProperty 'olympus.test.sideExit', providers.gradleProperty('sideExit').getOrElse('false')
             if (phase == 62) systemProperty 'olympus.test.bankExit', providers.gradleProperty('bankExit').getOrElse('false')
             if (phase == 62) systemProperty 'olympus.test.timberDrops', providers.gradleProperty('timberDrops').getOrElse('false')
             if (phase == 62) systemProperty 'olympus.test.horizon', providers.gradleProperty('horizon').getOrElse('false')
             if (phase == 62) systemProperty 'olympus.test.groveSearch', providers.gradleProperty('groveSearch').getOrElse('false')
+            if (phase == 62) systemProperty 'olympus.test.forestRevisit', providers.gradleProperty('forestRevisit').getOrElse('false')
             if (phase == 62) systemProperty 'olympus.test.sixChunks', providers.gradleProperty('sixChunks').getOrElse('false')
             if (phase == 62) systemProperty 'olympus.test.sixOre', providers.gradleProperty('sixOre').getOrElse('false')
             if (phase == 62) systemProperty 'olympus.test.highLog', providers.gradleProperty('highLog').getOrElse('false')
+            if (phase == 62) systemProperty 'olympus.test.branchOak', providers.gradleProperty('branchOak').getOrElse('false')
             if (phase == 62) systemProperty 'olympus.test.chartGrove', providers.gradleProperty('chartGrove').getOrElse('false')
             if (phase == 62) systemProperty 'olympus.test.woodStairs', providers.gradleProperty('woodStairs').getOrElse('false')
+            if (phase == 62) systemProperty 'olympus.test.forestBank', providers.gradleProperty('forestBank').getOrElse('false')
             if (phase == 62) systemProperty 'olympus.test.crewTimber', providers.gradleProperty('crewTimber').getOrElse('false')
             if (phase == 77) systemProperty 'olympus.test.meadowDelivery', providers.gradleProperty('meadowDelivery').getOrElse('false')
-            if (phase == 79) systemProperty 'olympus.test.forestReturn', providers.gradleProperty('forestReturn').getOrElse('false')
+            if (phase == 79) {
+                if (providers.gradleProperty('ridgeReturn').getOrElse('false').toBoolean()) {
+                    def recover = providers.gradleProperty('forestRecovery').getOrElse('false').toBoolean()
+                    systemProperty 'olympus.test.forestRecovery', recover
+                    if (recover && providers.gradleProperty('scatterSeed').isPresent())
+                        systemProperty 'olympus.test.scatterSeed', providers.gradleProperty('scatterSeed').get().toLong()
+                }
+                systemProperty 'olympus.test.ridgeReturn', providers.gradleProperty('ridgeReturn').getOrElse('false')
+                systemProperty 'olympus.test.shaftReturn', providers.gradleProperty('shaftReturn').getOrElse('false')
+                systemProperty 'olympus.test.valleyReturn', providers.gradleProperty('valleyReturn').getOrElse('false')
+                systemProperty 'olympus.test.westBank', providers.gradleProperty('westBank').getOrElse('false')
+                systemProperty 'olympus.test.ravineReturn', providers.gradleProperty('ravineReturn').getOrElse('false')
+                systemProperty 'olympus.test.valleyHunger', providers.gradleProperty('valleyHunger').getOrElse('20')
+                systemProperty 'olympus.test.valleyTown', providers.gradleProperty('valleyTown').getOrElse('false')
+                systemProperty 'olympus.test.buriedRidge', providers.gradleProperty('buriedRidge').getOrElse('false')
+                systemProperty 'olympus.test.snowRidge', providers.gradleProperty('snowRidge').getOrElse('false')
+                def valley = providers.gradleProperty('forestValley').getOrElse('false').toBoolean()
+                systemProperty 'olympus.test.forestReturn', valley || providers.gradleProperty('forestReturn').getOrElse('false').toBoolean()
+                systemProperty 'olympus.test.forestValley', valley
+            }
             if (phase == 79) systemProperty 'olympus.test.orionRoute', providers.gradleProperty('orionRoute').getOrElse('false')
+            if (phase == 79) systemProperty 'olympus.test.brokenReturn', providers.gradleProperty('brokenReturn').getOrElse('false')
+            if (phase == 79) systemProperty 'olympus.test.cappedReturn', providers.gradleProperty('cappedReturn').getOrElse('false')
+            if (phase == 79) systemProperty 'olympus.test.dripstoneReturn', providers.gradleProperty('dripstoneReturn').getOrElse('false')
             if (phase == 79) systemProperty 'olympus.test.stairQueue', providers.gradleProperty('stairQueue').getOrElse('false')
             if (phase == 79) systemProperty 'olympus.test.rushHour', providers.gradleProperty('rushHour').getOrElse('false')
             if (phase == 79) systemProperty 'olympus.test.deepReturn', providers.gradleProperty('deepReturn').getOrElse('false')
+            if (phase == 79) systemProperty 'olympus.test.gemReturn', providers.gradleProperty('gemReturn').getOrElse('false')
             if (phase == 79) systemProperty 'olympus.test.brokenStair', providers.gradleProperty('brokenStair').getOrElse('false')
             if (phase == 79) systemProperty 'olympus.test.upperStair', providers.gradleProperty('upperStair').getOrElse('false')
             if (phase == 82) systemProperty 'olympus.test.dropHollow', providers.gradleProperty('dropHollow').getOrElse('false')
+            if (phase == 82) systemProperty 'olympus.test.crewSearch', providers.gradleProperty('crewSearch').getOrElse('false')
+            if (phase == 82) systemProperty 'olympus.test.gearRecovery', providers.gradleProperty('gearRecovery').getOrElse('false')
             if (phase == 82) systemProperty 'olympus.test.hillside', providers.gradleProperty('hillside').getOrElse('false')
+            if (phase == 82) systemProperty 'olympus.test.orePocket', providers.gradleProperty('orePocket').getOrElse('false')
             if (phase == 82) systemProperty 'olympus.test.fieldKilns', providers.gradleProperty('fieldKilns').getOrElse('false')
             if (phase == 90) systemProperty 'olympus.test.customHands', providers.gradleProperty('customHands').getOrElse('false')
             if (phase == 90) systemProperty 'olympus.test.supplyRequests', providers.gradleProperty('supplyRequests').getOrElse('false')
@@ -112,10 +170,30 @@ def registerServer = { String name, int phase ->
             if (phase == 83) systemProperty 'olympus.test.creeper', providers.gradleProperty('creeper').getOrElse('false')
             if (phase == 14) systemProperty 'olympus.test.blastRepair', providers.gradleProperty('blastRepair').getOrElse('false')
             if (phase == 41) systemProperty 'olympus.test.busyRegroup', providers.gradleProperty('busyRegroup').getOrElse('false')
+            if (phase == 48) systemProperty 'olympus.test.stalledSurvey', providers.gradleProperty('stalledSurvey').getOrElse('false')
+            if (phase == 85) systemProperty 'olympus.test.blockedPorch', providers.gradleProperty('blockedPorch').getOrElse('false')
+            if (phase == 85) systemProperty 'olympus.test.porchWalk', providers.gradleProperty('porchWalk').getOrElse('false')
             if (phase == 25) systemProperty 'olympus.test.caveRoute', providers.gradleProperty('caveRoute').getOrElse('false')
+            if (phase == 25) systemProperty 'olympus.test.ironRoute', providers.gradleProperty('ironRoute').getOrElse('')
+            if (phase == 25) systemProperty 'olympus.test.materialRoute', providers.gradleProperty('materialRoute').getOrElse('0')
+            if (phase == 25) systemProperty 'olympus.test.studioHarvest', providers.gradleProperty('studioHarvest').getOrElse('false')
+            if (phase == 25) systemProperty 'olympus.test.gravelBurial', providers.gradleProperty('gravelBurial').getOrElse('false')
+            if (phase == 25) systemProperty 'olympus.test.mineFlood', providers.gradleProperty('mineFlood').getOrElse('false')
+            if (phase == 25) systemProperty 'olympus.test.oreTools', providers.gradleProperty('oreTools').getOrElse('false')
+            if (phase == 25) systemProperty 'olympus.test.mineStore', providers.gradleProperty('mineStore').getOrElse('0')
+            if (phase == 25) systemProperty 'olympus.test.mineBay', providers.gradleProperty('mineBay').getOrElse('false')
+            if (phase == 25) systemProperty 'olympus.test.fullHouse', providers.gradleProperty('fullHouse').getOrElse('false')
             if (phase == 60) systemProperty 'olympus.test.hunt', providers.gradleProperty('hunt').getOrElse('false')
             if (phase == 63) systemProperty 'olympus.test.splitStair', providers.gradleProperty('splitStair').getOrElse('false')
             if (phase == 63) systemProperty 'olympus.test.escapeMine', providers.gradleProperty('escapeMine').getOrElse('false')
+            if (phase == 63) systemProperty 'olympus.test.railEscape', providers.gradleProperty('railEscape').getOrElse('false')
+            if (phase == 63) systemProperty 'olympus.test.sparePick', providers.gradleProperty('sparePick').getOrElse('false')
+            if (phase == 63) systemProperty 'olympus.test.edgeEscape', providers.gradleProperty('edgeEscape').getOrElse('false')
+            if (phase == 84) systemProperty 'olympus.test.cornerDefense', providers.gradleProperty('cornerDefense').getOrElse('false')
+            if (phase == 61) systemProperty 'olympus.test.caveLedge', providers.gradleProperty('caveLedge').getOrElse('false')
+            if (phase == 84) systemProperty 'olympus.test.skeletonDefense', providers.gradleProperty('skeletonDefense').getOrElse('false')
+            if (phase == 84) systemProperty 'olympus.test.swarmDefense', providers.gradleProperty('swarmDefense').getOrElse('false')
+            if (phase == 84) systemProperty 'olympus.test.spawnDefense', providers.gradleProperty('spawnDefense').getOrElse('false')
             if (phase == 110) {
                 systemProperty 'olympus.test.foodTrip', providers.gradleProperty('foodTrip').getOrElse('field')
                 timeout = Duration.ofMinutes(9)
@@ -127,10 +205,14 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.realCrew', providers.gradleProperty('realCrew').getOrElse(phase == 226 ? '1' : '15')
                 systemProperty 'olympus.test.realRate', providers.gradleProperty('realRate').getOrElse('100')
                 systemProperty 'olympus.test.realDiamonds', phase == 226 ? providers.gradleProperty('realDiamonds').getOrElse('1') : '0'
-                timeout = Duration.ofMinutes(40)
+                if (phase == 226) systemProperty 'olympus.test.requireDiamonds', providers.gradleProperty('requireDiamonds').getOrElse('false')
+                if (phase == 225) systemProperty 'olympus.test.requireSwarm', providers.gradleProperty('requireSwarm').getOrElse('false')
+                timeout = Duration.ofMinutes(phase == 225 ? 300 : 40)
             }
             if (phase == 181) systemProperty 'olympus.test.blazeRods', providers.gradleProperty('blazeRods').getOrElse('7')
+            if (phase == 181) systemProperty 'olympus.test.burningReturn', providers.gradleProperty('burningReturn').getOrElse('false')
             if (phase == 160) systemProperty 'olympus.test.creeperTicks', providers.gradleProperty('creeperTicks').getOrElse('12000')
+            if (phase == 161) systemProperty 'olympus.test.spawnerSight', providers.gradleProperty('spawnerSight').getOrElse('false')
             if (phase >= 150 && phase <= 152) timeout = Duration.ofMinutes(10)
             if (phase == 150) systemProperty 'olympus.test.swimTrials', providers.gradleProperty('swimTrials').getOrElse('')
             if (phase == 151 || phase == 152) systemProperty 'olympus.test.flightTrials', providers.gradleProperty('flightTrials').getOrElse('')
@@ -144,9 +226,21 @@ def registerServer = { String name, int phase ->
                 timeout = Duration.ofMinutes(6)
             }
             if (phase == 63) systemProperty 'olympus.test.escapeByHand', providers.gradleProperty('escapeByHand').getOrElse('false')
+            if (phase == 210) systemProperty 'olympus.test.sharedEnchant', providers.gradleProperty('sharedEnchant').getOrElse('false')
+            if (phase == 191) {
+                def enter = providers.gradleProperty('enterStrongholdPortal').getOrElse('false').toBoolean()
+                def portal = enter || providers.gradleProperty('requirePortalRoom').getOrElse('false').toBoolean()
+                systemProperty 'olympus.test.enterStrongholdPortal', enter
+                systemProperty 'olympus.test.pausePortalClimb', providers.gradleProperty('pausePortalClimb').getOrElse('false')
+                systemProperty 'olympus.test.deepStronghold', portal || providers.gradleProperty('deepStronghold').getOrElse('false').toBoolean()
+                systemProperty 'olympus.test.requirePortalRoom', portal
+                systemProperty 'olympus.test.strongholdRate', providers.gradleProperty('strongholdRate').getOrElse('60')
+            }
+            if (phase == 200) systemProperty 'olympus.test.naturalCrystals', providers.gradleProperty('naturalCrystals').getOrElse('false')
             if (phase == 12) {
                 def lodge = providers.gradleProperty('wildernessLodge').getOrElse('false')
                 systemProperty 'olympus.test.wildernessLodge', lodge
+                systemProperty 'olympus.test.seedOneCanopy', providers.gradleProperty('seedOneCanopy').getOrElse('false')
                 systemProperty 'olympus.test.fastProbe', providers.gradleProperty('fastProbe').getOrElse('false')
                 if (lodge == 'true') timeout = Duration.ofMinutes(52)
                 systemProperty 'olympus.test.wildernessHouse', providers.gradleProperty('wildernessHouse').getOrElse('false')
@@ -262,7 +356,11 @@ def registerServer = { String name, int phase ->
             if (phase && phase != 2) new File(directory, 'eula.txt').bytes = acceptance.bytes
             // The owner's world has an operator, which turns on vanilla spawn protection. The benchmark
             // lists an offline placeholder operator so the same protected spawn applies to the crew.
-            if (phase >= 225 && phase <= 226 && providers.gradleProperty('realSpawnProtection').getOrElse('true').toBoolean())
+            if (phase >= 225 && phase <= 226 && providers.gradleProperty('realSpawnProtection').getOrElse('true').toBoolean()
+                    || phase == 62 && providers.gradleProperty('forestBank').getOrElse('false').toBoolean()
+                    || phase == 84 && providers.gradleProperty('spawnDefense').getOrElse('false').toBoolean()
+                    || phase == 79 && providers.gradleProperty('ridgeReturn').getOrElse('false').toBoolean()
+                    && providers.gradleProperty('valleyReturn').getOrElse('') == 'spawn')
                 new File(directory, 'ops.json').text = '[{"uuid":"6f1d1a52-9a64-4e43-9f43-2b3a2c0de225","name":"QA_Owner","level":4,"bypassesPlayerLimit":false}]'
             if (phase) {
                 def configDir = new File(directory, 'config')
@@ -276,12 +374,14 @@ def registerServer = { String name, int phase ->
                 // A 12-block Studio tower on the test plane at -60 needs its
                 // protected ceiling above the finial and the builder's jump.
                 def tallManor = phase == 90 || phase >= 93 && phase <= 96 && phase != 95 || phase == 64 && providers.gradleProperty('galleryManor').getOrElse('false').toBoolean()
+                        || phase == 84 && providers.gradleProperty('skeletonDefense').getOrElse('false').toBoolean()
                 new File(configDir, 'olympus-protected.txt').text = phase == 95 ? 'minecraft:overworld -64 -20 -64 64 -20 64' : tallManor
                         ? 'minecraft:overworld -64 -45 -64 64 -45 64'
                         : phase == 18 || phase == 20 || phase == 38 || phase == 46 || phase == 58 || phase == 62 || phase == 64 || phase == 66 || phase == 68 || phase == 78 || (phase == 82 && providers.gradleProperty('hillside').getOrElse('false').toBoolean())
                         ? 'minecraft:overworld -64 -50 -64 64 -50 64' : 'minecraft:overworld -64 -55 -64 64 -55 64'
             }
             def settings = new File(directory, 'server.properties')
+            if (phase == 200) new File(directory, 'config/olympus-protected.txt').append('\nminecraft:the_end 388 78 35 390 83 36\n')
             if (phase == 62 && providers.gradleProperty('groveSearch').getOrElse('false').toBoolean())
                 new File(directory, 'config/olympus-protected.txt').append('\nminecraft:overworld -4 -61 5 4 -53 13\n')
             def required = [
@@ -296,11 +396,16 @@ def registerServer = { String name, int phase ->
                 if (phase == 12 || phase == 27) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('8675309'), 'difficulty':'normal'])
                 else if (phase >= 225 && phase <= 229) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal'])
                 // The live owner world's seed. Its hillside near -10, 90, 40 halted a Hearth house three times.
-                else if (phase >= 240 && phase <= 244) defaults.putAll(['level-seed':'7028296076307901882', 'difficulty':'normal'])
+                else if (phase >= 240 && phase <= 244 || phase == 25 && providers.gradleProperty('ironRoute').getOrElse('') == 'natural'
+                        || phase == 79 && providers.gradleProperty('ridgeReturn').getOrElse('false').toBoolean()
+                        || phase == 32 && providers.gradleProperty('ridgeMeal').getOrElse('false').toBoolean())
+                    defaults.putAll(['level-seed':'7028296076307901882', 'difficulty':'normal'])
                 else if (phase == 220) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal'])
                 else if (phase == 6 || phase == 17) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 // The stronghold search needs generated terrain with real strongholds; the probe picks the start.
                 else if (phase == 191) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
+                else if (phase == 200 && providers.gradleProperty('naturalCrystals').getOrElse('false').toBoolean())
+                    defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 else if (phase) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
                     'generate-structures':'false', 'difficulty':'normal',
                     'generator-settings':groovy.json.JsonOutput.toJson([
@@ -447,6 +552,11 @@ registerServer('smokeEnderPearls', 190)
 registerServer('smokeStronghold', 191)
 registerServer('smokeEndPortal', 192)
 registerServer('smokeEnterEnd', 193)
+// Enchanting and brewing through real menus, and drinking potions when they help (ADR 0030).
+registerServer('smokeEndCrystals', 200)
+registerServer('smokeEnchanting', 210)
+registerServer('smokeBrewing', 211)
+registerServer('smokePotionReflex', 212)
 registerServer('smokeCraters', 100)
 registerServer('smokeSwim', 150)
 registerServer('smokeFlight', 151)
@@ -464,6 +574,7 @@ registerServer('smokeHillHouse', 240)
 registerServer('smokeStudioNear', 241)
 registerServer('smokeHouseResume', 242)
 registerServer('smokeHillGrade', 243)
+registerServer('smokeSupplyResume', 244)
 registerServer('smokeNetherPortal', 180)
 registerServer('smokeBlazeRods', 181)
 registerServer('smokeTimberField', 220)

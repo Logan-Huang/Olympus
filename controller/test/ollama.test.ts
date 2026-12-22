@@ -24,6 +24,22 @@ const valid = {
   prompt_eval_count: 47, eval_count: 21, total_duration: 5_000_000,
 };
 
+test('local public dialogue keeps the newest question separate from the previous answer', async t => {
+  const f = await fixture(t, (url, response) => response.end(JSON.stringify(url === '/api/tags' ? { models: [local] }
+    : { ...valid, message: { role: 'assistant', content: JSON.stringify({ action: { type: 'speak', text: 'Hi there!' } }) } })));
+  const engine = new OlympusEngine({ ...options, ollama: f.config });
+  t.after(() => engine.close());
+  const ask = (instruction: string) => engine.playerDialogue({ ...command(), ownerName: 'Sam', instruction,
+    observation: { ...command().observation, allowedActions: ['speak', 'wait'] } });
+  assert.equal((await ask('hello')).source, 'ollama');
+  assert.equal((await ask('Can you hear me?')).source, 'ollama');
+  const turns = f.posts.at(-1)!.messages;
+  assert.deepEqual(turns.slice(-3).map(m => m.role), ['user', 'assistant', 'user']);
+  assert.equal(turns.at(-1)?.content, 'Can you hear me?');
+  assert.equal(turns.at(-3)?.content, 'hello');
+  assert.doesNotMatch(turns[0]!.content, /Can you hear me/);
+});
+
 type Body = {
   model: string; stream: boolean; keep_alive: number; format: { type: string };
   messages: { role: string; content: string }[]; options: { temperature: number; num_ctx: number; num_predict: number };
@@ -179,4 +195,100 @@ test('task routes prioritize local models and fall back after timeouts, dialogue
   assert.equal(slow.urls.length, 1);
   assert.equal(f.posts.length, 3);
   assert.ok(f.posts[2]?.messages[1]?.content.includes('build a shelter'));
+});
+
+// The materials every world starts with. See StudioPalette on the server.
+const masonry = ['stone', 'cobblestone', 'stone_bricks', 'cobbled_deepslate', 'deepslate_bricks', 'deepslate_tiles',
+  'polished_deepslate', 'sandstone', 'smooth_sandstone'];
+const palette = { tiles: masonry, woods: [], panels: [...masonry, 'glass', 'deepslate', 'smooth_stone', 'chiseled_stone_bricks',
+  'cracked_stone_bricks', 'cut_sandstone'] };
+const envelope = (words: string, settings = '') => ('Studio Cottage · ' + words + ' · Current settings tide right clock grand rose'
+  + settings + ' · Map ' + Array<string>(13).fill('0123456789abc').join(' '));
+
+test('the default profile sends Studio designs to the local model with the materials the server offers', async t => {
+  // Like structured output, the stand-in model can only pick from the menus in the request it received.
+  let menus = { panels: [] as string[], tiles: [] as string[] };
+  let chosen = {};
+  const f = await fixture(t, (url, response) => {
+    if (url === '/api/tags') { response.end(JSON.stringify({ models: [local] })); return; }
+    const system = f.posts.at(-1)!.messages[0]!.content;
+    const { panel, tile } = JSON.parse(system.slice(system.lastIndexOf('\n') + 1)).properties.action.properties.finish.properties;
+    menus = { panels: panel.enum ?? [panel.const], tiles: tile.enum ?? [tile.const] };
+    chosen = { type: 'design', style: 'tide', width: 7, depth: 7, wood: 'oak', turns: -1,
+      studio: { facade: 'clock', skyline: 'grand', garden: 'rose' }, finish: { panel: menus.panels.at(-1), tile: menus.tiles.at(-1) } };
+    response.end(JSON.stringify({ ...valid, message: { role: 'assistant', content: JSON.stringify({ action: chosen }) } }));
+  });
+  const engine = new OlympusEngine({ ...options, ollama: f.config });
+  t.after(() => engine.close());
+  const design = async (instruction: string, choices: typeof palette) => {
+    assert.ok(instruction.length <= 512);
+    const { observation, ...rest } = command();
+    const result = await engine.designArchitecture({ ...rest, instruction, palette: choices,
+      observation: { ...observation, allowedActions: ['design', 'wait'] } });
+    assert.equal(result.source, 'ollama', instruction);
+    assert.deepEqual(result.action, chosen);
+    const body = f.posts.at(-1)!;
+    assert.equal(body.options.num_ctx, 4096);
+    assert.ok(Buffer.byteLength(body.messages.map(m => m.content).join('')) + body.options.num_predict + 384 <= 4096);
+  };
+  await design(envelope('Adapt this design to the site.'), palette);
+  assert.deepEqual(menus, { panels: ['mixed', ...palette.panels], tiles: ['mixed', ...palette.tiles] });
+
+  // The longest owner request and a long exploration stay in the same context with part of each menu.
+  const words = 'warm '.repeat(80).trim();
+  const longest = envelope(words.slice(envelope(words).length - 512));
+  assert.equal(longest.length, 512);
+  await design(longest, palette);
+  assert.ok(menus.panels.length > 5 && menus.tiles.length > 5);
+  const sighted = Array.from({ length: 200 }, (_, i) => 'sighted_material_' + i);
+  const wide = { ...palette, panels: [...palette.panels, ...sighted, 'tuff_bricks', 'calcite'], tiles: [...masonry, ...sighted, 'tuff_bricks'] };
+  for (const name of ['Tuff Bricks', 'tuff_bricks', 'tuff-bricks']) {
+    await design(envelope('Pale walls of ' + name), wide);
+    assert.ok(menus.panels.includes('tuff_bricks') && menus.tiles.includes('tuff_bricks'), name);
+    assert.ok(menus.panels.length > 5 && menus.panels.length < 60);
+  }
+  await design(envelope('Mine', ' timber oak panel sandstone tile cobblestone'), wide);
+  assert.deepEqual(menus, { panels: ['sandstone'], tiles: ['cobblestone'] });
+  assert.equal(f.posts.length, 6);
+});
+
+test('requests too large for the local context fall back without silencing the model for other players', async t => {
+  const speak = { type: 'speak', text: 'The river looks calm today.' };
+  const f = await fixture(t, (url, response) => response.end(JSON.stringify(url === '/api/tags' ? { models: [local] }
+    : { ...valid, message: { role: 'assistant', content: JSON.stringify({ action: speak }) } })));
+  const engine = new OlympusEngine({ ...options, ollama: f.config });
+  t.after(() => engine.close());
+  for (let i = 0; i < 4; i++) {
+    const request = command();
+    const result = await engine.designArchitecture({ ...request, instruction: envelope('河'.repeat(240) + i), palette,
+      observation: { ...request.observation, allowedActions: ['design', 'wait'] } });
+    assert.equal(result.source, 'fallback');
+    assert.equal(result.action.type, 'design');
+  }
+  assert.equal(f.posts.length, 0);
+  assert.equal(engine.getUsageStatus().queue.consecutiveFailures, 0);
+  assert.notEqual(engine.getUsageStatus().providers['local']?.health, 'unavailable');
+  const chat = await engine.generateDialogue({ ...command(), instruction: 'What do you think of the river view?' });
+  assert.equal(chat.source, 'ollama');
+  assert.deepEqual(chat.action, speak);
+});
+
+test('a small fallback model that refuses a prompt does not hide the failure of the first model', async t => {
+  const broken = await fixture(t, (_url, response) => { response.statusCode = 500; response.end(); });
+  const small = await fixture(t, (_url, response) => response.end(JSON.stringify({ models: [local] })));
+  const targets: Routing['providers'] = [
+    { name: 'first', kind: 'ollama', options: { ...broken.config, contextTokens: 65536 } },
+    { name: 'small', kind: 'ollama', options: { ...small.config, contextTokens: 4096 } },
+  ];
+  for (const [order, failures] of [[['first', 'small'], 1], [['small', 'first'], 1], [['small'], 0]] as const) {
+    const engine = new OlympusEngine({ ...options, routing: {
+      providers: targets.filter(({ name }) => order.some(id => id === name)), routes: { architecture: [...order] } } });
+    t.after(() => engine.close());
+    const { observation, ...rest } = command();
+    assert.equal((await engine.designArchitecture({ ...rest, instruction: envelope('河'.repeat(240)), palette,
+      observation: { ...observation, allowedActions: ['design', 'wait'] } })).source, 'fallback');
+    assert.equal(engine.getUsageStatus().queue.consecutiveFailures, failures, order.join());
+  }
+  assert.ok(broken.urls.length > 0);
+  assert.equal(small.posts.length, 0);
 });

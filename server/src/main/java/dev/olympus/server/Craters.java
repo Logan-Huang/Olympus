@@ -26,8 +26,8 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 
 /** Creeper damage to natural ground where the crew lives. Only the explosion callback may add a
- * cell. Any placement there retires it. Any later dig beside it hands the whole crater to whoever
- * is working there. This is a cause of loss, never permission to inspect or build unseen cells. */
+ * cell. Any placement there retires it. A human digging beside it takes over the whole crater.
+ * A damage record never gives permission to inspect or build unseen cells. */
 final class Craters {
     static final int MAX = 32;
     static final int CELLS = 256;
@@ -174,12 +174,14 @@ final class Craters {
         if (crater.cells.isEmpty()) memory.craters.remove(crater);
     }
 
-    /** Someone dug natural ground at the edge of a crater after the blast. Treat the whole hole as theirs. */
+    /** A human excavating the rim takes ownership of the hole. A teammate
+     * grading beside it has no reason to abandon the original blast cells. */
     private static void broken(Level world, Player player, BlockPos pos, BlockState state,
                                net.minecraft.world.level.block.entity.BlockEntity entity) {
         if (!(world instanceof ServerLevel level) || !level.getServer().isSameThread()) return;
         var memory = MEMORY.get(level);
         if (memory == null || memory.index.isEmpty()) return;
+        if (player instanceof carpet.patches.EntityPlayerMPFake && Roster.known(player.getUUID())) return;
         var key = BuiltInRegistries.BLOCK.getKey(state.getBlock());
         if (!CraterMaterials.natural(key.getPath())) return;
         for (var near : BlockPos.betweenClosed(pos.offset(-1, -1, -1), pos.offset(1, 1, 1))) {

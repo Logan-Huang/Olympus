@@ -77,7 +77,10 @@ public final class BlazeRodsProbe {
         lowest = Math.min(lowest, p.getHealth());
         boolean inNether = p.level().dimension() == Level.NETHER;
         if (inNether && arrived == 0) arrived = ticks;
-        if (!inNether && arrived > 0 && left == 0) left = ticks;
+        if (!inNether && arrived > 0 && left == 0) {
+            left = ticks;
+            if (Boolean.getBoolean("olympus.test.burningReturn")) p.igniteForSeconds(2);
+        }
         for (var blaze : nether.getEntitiesOfClass(Blaze.class, new AABB(SPAWNER).inflate(40))) {
             if (seenBlazes.add(blaze.getId())) tracked.put(blaze.getId(), blaze);
         }
@@ -125,6 +128,9 @@ public final class BlazeRodsProbe {
             check(p.level().dimension() == Level.OVERWORLD && p.blockPosition().distSqr(HOME) < 64,
                     "not back at the Overworld portal: " + p.position());
             check(rods >= wanted, "brought back " + rods + " of " + wanted + " rods: " + tasks.report(ATLAS));
+            check(tasks.report(ATLAS).equals("succeeded brought home " + rods + " blaze rods"),
+                    "Missing completion after safe landing: " + tasks.report(ATLAS));
+            check(!p.getInBlockState().is(Blocks.NETHER_PORTAL), "Still standing in the portal");
         }
         return ticks > finished + 5;
     }

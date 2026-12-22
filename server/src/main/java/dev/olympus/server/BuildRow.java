@@ -30,6 +30,7 @@ final class BuildRow extends JobSteps {
     // the navigator reports it UNREACHABLE (live 2026-12-19). Step one lane aside instead.
     private BlockPos stance;
     private int shift;
+    private boolean frontSetback;
 
     BuildRow(Tasks tasks, BlockPos origin, int column, BuildLayout layout, HousePalette palette,
              Consumer<Blueprint.Block> verify, java.util.Set<Integer> lamps) {
@@ -69,6 +70,17 @@ final class BuildRow extends JobSteps {
 
     @Override boolean reposition(EntityPlayerMPFake player, Walk failed) {
         if (stance != null && occupied(player, stance) && Math.abs(shift) < 2 && player.onGround()) {
+            // A sideways step here can hide the jamb behind the door. Reuse the
+            // surveyed approach lane first, with the same reach and aim checks.
+            if (!frontSetback && shift == 0 && position < work.size()
+                    && stance.getY() == origin.getY() && layout.blockedFront(work.get(position),
+                    stance.getX() - origin.getX(), stance.getZ() - origin.getZ())) {
+                frontSetback = true;
+                vantage = Integer.MIN_VALUE;
+                Olympus.LOG.info("event=row_setback agent={} column={} occupied={}", player.getScoreboardName(),
+                        column, stance.toShortString());
+                return true;
+            }
             shift = shift == 0 ? 1 : shift > 0 ? -shift : -shift + 1;
             Olympus.LOG.info("event=row_stance agent={} column={} occupied={} shift={}", player.getScoreboardName(),
                     column, stance.toShortString(), shift);
@@ -147,7 +159,7 @@ final class BuildRow extends JobSteps {
         }
         var block = work.get(position);
         boolean access = accessColumn && block.z() == 0;
-        int nextVantage = access ? 0 : Math.max(-1, block.z() - 3);
+        int nextVantage = access ? 0 : frontSetback && block.z() == 0 ? -2 : Math.max(-1, block.z() - 3);
         if (vantage != (block.x() != column ? -3 : nextVantage)) {
             var spot = SiteSurvey.at(origin, layout, lane(block.x()), 0, nextVantage);
             if (layout.house() && !trimmed.contains(spot)) {

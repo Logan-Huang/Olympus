@@ -5,7 +5,6 @@ import dev.olympus.server.PorchBeds.Detail;
 import dev.olympus.server.PorchBeds.Spot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.HitResult;
@@ -24,6 +23,7 @@ final class PorchGardener {
         final PorchBeds beds;
         final Set<Spot> finished = new HashSet<>();
         final Set<Spot> open = new HashSet<>();
+        long revision = -1;
         int retry;
         int survey;
 
@@ -52,9 +52,26 @@ final class PorchGardener {
             if (beds != null) gardens.add(new Garden(beds));
         }
         for (var garden : gardens) {
-            if (now < garden.retry || garden.finished.size() == garden.beds.spots().size()) continue;
+            if (now < garden.retry) continue;
             var door = pos(garden.beds.door().feet());
             if (tasks.claims().inYard(door) || p.blockPosition().distSqr(door) > 20 * 20) continue;
+            var receipts = FinishReceipt.archive(p.level());
+            if (garden.revision != receipts.revision()) {
+                for (var spot : garden.beds.spots()) {
+                    var target = pos(spot.target());
+                    boolean paid = switch (spot.detail()) {
+                        case PATH -> receipts.paid(target.below(), "path", "dirt_path");
+                        case FLOWER -> receipts.paid(target, "flower", null);
+                        case HEDGE -> receipts.paid(target, "hedge", null);
+                    };
+                    if (paid) {
+                        garden.finished.add(spot);
+                        garden.open.remove(spot);
+                    } else if (garden.finished.remove(spot)) garden.survey = now;
+                }
+                garden.revision = receipts.revision();
+            }
+            if (garden.finished.size() == garden.beds.spots().size()) continue;
             var wanted = EnumSet.noneOf(Detail.class);
             for (var spot : garden.open) wanted.add(spot.detail());
             boolean survey = now >= garden.survey;
@@ -87,20 +104,35 @@ final class PorchGardener {
         return Protection.permits(p, at) && !claims.inYard(at) && !claims.building(at);
     }
 
-    private static boolean sky(EntityPlayerMPFake p, BlockPos at) {
-        var hit = Sight.ray(p, Vec3.atCenterOf(at));
+    private static boolean sky(EntityPlayerMPFake p, BlockPos at, Vec3 offset) {
+        var hit = Sight.ray(p, Vec3.atCenterOf(at).add(offset));
         return hit != null && hit.getType() == HitResult.Type.MISS && p.level().getBlockState(at).isAir();
     }
 
     /** The actual placement/tilling click repeats all reach, claim and soil checks. */
     static boolean soil(EntityPlayerMPFake p, Claims claims, BlockPos at) {
-        if (!permitted(p, claims, at) || !permitted(p, claims, at.above()) || !permitted(p, claims, at.below())
-                || !sky(p,at) || !sky(p,at.above())) return false;
-        var hit = Sight.ray(p, Vec3.atCenterOf(at.below()).add(0,.39,0));
-        return Sight.hits(hit, at.below()) && hit.getDirection() == Direction.UP;
+        return plantingPoint(p, claims, at) != null;
     }
 
+    static Vec3 plantingPoint(EntityPlayerMPFake p, Claims claims, BlockPos at) {
+        if (!permitted(p, claims, at) || !permitted(p, claims, at.above()) || !permitted(p, claims, at.below())
+                || !p.isWithinBlockInteractionRange(at.below(), 0)) return null;
+        for (var offset : PLANT_OFFSETS) {
+            var point = Vec3.atCenterOf(at.below()).add(0,.39,0).add(offset);
+            if (p.getEyePosition().distanceToSqr(point) > 4.4 * 4.4) continue;
+            var hit = Sight.ray(p, point);
+            if (Sight.hits(hit, at.below()) && hit.getDirection() == Direction.UP
+                    && sky(p,at,offset) && sky(p,at.above(),offset)) return point;
+        }
+        return null;
+    }
+
+    private static final List<Vec3> PLANT_OFFSETS = List.of(Vec3.ZERO,
+            new Vec3(.25,0,.25), new Vec3(.25,0,-.25), new Vec3(-.25,0,.25), new Vec3(-.25,0,-.25));
+
     private final class Shift extends JobSteps {
+        private final PorchApproach approach = new PorchApproach();
+        @Override boolean reposition(EntityPlayerMPFake p, Walk failed) { return approach.retry(failed); }
         private final Garden garden;
         private final Tasks tasks;
         private GardenStock.Shoot shoot;
@@ -141,12 +173,11 @@ final class PorchGardener {
             if (claims.inYard(door)) return fail("construction resumed");
             if (!arrived) {
                 var start = pos(beds.spots().getFirst().stance());
-                if (!at(p, start)) return new Walk(start, .34).surfaceTrip(p.blockPosition());
-                var top = door.above();
-                var hit = Sight.ray(p, Vec3.atCenterOf(top).add(door.getX()-start.getX(),0,door.getZ()-start.getZ()));
-                if (!Protection.permits(p, top) || !Sight.hits(hit, top)
-                        || !BuiltInRegistries.BLOCK.getKey(p.level().getBlockState(top).getBlock()).getPath()
-                        .equals(beds.door().item())) return fail("entrance changed");
+                if (p.position().distanceToSqr(Vec3.atBottomCenterOf(start)) > 9
+                        || !DoorCheck.visibleEntrance(p, door, beds.door().item())) {
+                    var walk = approach.walk(p, claims, door, start);
+                    return walk != null ? walk : fail("entrance changed or blocked");
+                }
                 arrived = true;
             }
             while (index < beds.spots().size()) {
@@ -157,11 +188,19 @@ final class PorchGardener {
                 var material = pave ? null : GardenStock.carried(p, EnumSet.of(detail));
                 boolean supplied = pave ? canPave(p) : material != null;
                 if (!survey && !supplied) { index++; continue; }
-                var stance = pos(current.stance());
-                if (!at(p, stance)) return new Walk(stance, .34).surfaceTrip(p.blockPosition());
                 var target = pos(current.target());
+                if (!pave && p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(target))
+                        || !soil(p, claims, target)
+                        || pave && !Sight.hits(Sight.ray(p,Vec3.atCenterOf(target.below()).add(0,.42,0)),target.below())) {
+                    if (!Sight.sees(p, target)) {
+                        var walk = approach.walk(p, claims, target, pos(current.stance()));
+                        if (walk != null) return walk;
+                    }
+                    garden.open.remove(current);
+                    index++;
+                    continue;
+                }
                 garden.open.remove(current);
-                if (!soil(p, claims, target)) { index++; continue; }
                 var floor = p.level().getBlockState(target.below());
                 if (pave && floor.is(Blocks.DIRT_PATH)) { garden.finished.add(current); index++; continue; }
                 if (!floor.is(Blocks.DIRT) && !floor.is(Blocks.GRASS_BLOCK)) { index++; continue; }
@@ -172,10 +211,6 @@ final class PorchGardener {
                         : new GardenStock.Plant(claims, target, material);
             }
             return null;
-        }
-
-        private boolean at(EntityPlayerMPFake p, BlockPos stance) {
-            return p.position().distanceToSqr(Vec3.atBottomCenterOf(stance)) < .42 * .42;
         }
 
         @Override void completed(EntityPlayerMPFake p, Skill child) {

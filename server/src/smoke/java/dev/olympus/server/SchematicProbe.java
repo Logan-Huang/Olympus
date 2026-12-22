@@ -13,6 +13,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.stats.Stats;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.gamerules.GameRules;
@@ -41,22 +42,56 @@ public final class SchematicProbe {
     private static final org.slf4j.Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final int PHASE = Integer.getInteger("olympus.test.phase", 0);
     private static final String BOOT = System.getProperty("olympus.test.schematicBoot", "");
+    private static final String STUDIO = System.getProperty("olympus.test.studioFixture", "");
+    // The larger furnished export bills 117 oak logs plus 39 stripped oak
+    // wood. A 16-tree grove cannot even cover those two lines.
+    private static final boolean ESTATE_GROVE = "estate".equals(System.getProperty("olympus.test.studioJoinery"));
+    private static final boolean JOINERY = !STUDIO.isEmpty() && (ESTATE_GROVE || Boolean.getBoolean("olympus.test.studioJoinery"));
+    private static final boolean TIMBER = JOINERY || (!STUDIO.isEmpty() && Boolean.getBoolean("olympus.test.studioTimber"));
+    private static final List<String> PARTS = List.of("oak_door", "oak_fence", "spruce_stairs", "spruce_slab", "spruce_trapdoor");
+    private static boolean withheld(String id) { return (TIMBER && WITHHELD.contains(id)) || (JOINERY && PARTS.contains(id)); }
+    private static final List<String> WITHHELD = List.of("oak_log", "oak_wood", "stripped_oak_wood", "oak_planks");
+    private static final int TREES = ESTATE_GROVE ? 48 : 16;
+    private static final int SPRUCES = ESTATE_GROVE ? 18 : 12;
+    private static BlockPos grove(int i) {
+        int across = ESTATE_GROVE ? 8 : 4;
+        return ORIGIN.offset(-6 + i % across * 5, 0, -12 - i / across * 5);
+    }
+    private static BlockPos spruce(int i) { return ORIGIN.offset(-11 - i % 3 * 5, 0, -12 - i / 3 * 5); }
     private static final int CREW_SIZE = Math.clamp(Integer.getInteger("olympus.test.schematicCrew", 3), 1, 5);
+    private static final boolean HANDS = Boolean.getBoolean("olympus.test.schematicHands");
+    private static final boolean SITE = "start".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean LANDING = PHASE == 93 && "landing".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean TOOLS = "tools".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean RECOVERY = PHASE == 93 && "recovery".equals(System.getProperty("olympus.test.schematicHands"));
+    private int recovery, savedCells, existing;
+    private static final boolean PARALLEL = RECOVERY || PHASE == 93 && "parallel".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean BANKS = "banks".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean SUPPLY = BANKS || "supply".equals(System.getProperty("olympus.test.schematicHands"));
     private static final int BUDGET = Integer.getInteger("olympus.test.schematicTicks", 0);
     private static final BlockPos ORIGIN = new BlockPos(0, -60, 0);
+    private static final BlockPos WELL = ORIGIN.offset(7, 0, 2);
     private static final List<Agent> ALL = List.of(new Agent("Atlas", "Atlas"), new Agent("Hermes", "Hermes"),
-            new Agent("Athena", "Athena"), new Agent("Ares", "Ares"), new Agent("Apollo", "Apollo"));
+            new Agent("Athena", "Athena"), new Agent("Ares", "Ares"), new Agent("Apollo", "Apollo"), new Agent("Iris", "Iris"));
     private static final List<String> SCAFFOLD = List.of("dirt");
 
-    private final List<Agent> crew = ALL.subList(0, CREW_SIZE);
+    private final List<Agent> crew = PARALLEL ? ALL : ALL.subList(0, CREW_SIZE);
+    private final QuartzProbe quartz = PHASE == 93 && QuartzProbe.enabled() ? new QuartzProbe() : null;
     private final Map<String, Integer> supplied = new HashMap<>();
+    private final Map<BlockPos, Boolean> paidSoil = new HashMap<>();
+    private int dirtUses;
     private int joined, ticks, started;
+    private int previewTicks;
+    private int peakScouts;
+    private boolean concurrentSupply;
+    private BlockPos obstruction, hole;
     private AgentManager manager;
     private BlueprintLibrary library;
     private Spec spec;
     private SchematicPlan plan;
     private SchematicBuild build;
     private boolean launched;
+    private boolean joinedBuild;
     private int lastVerified = -1, lastChange;
 
     /** Scenario tick limit for ServerScenario. */
@@ -70,32 +105,77 @@ public final class SchematicProbe {
         if (joined < crew.size()) {
             if (list.getPlayerCount() != joined) return false;
             world.getGameRules().set(GameRules.RESPAWN_RADIUS, 0, server);
-            var pos = ORIGIN.offset(1 + 2 * joined, 0, -4);
+            var pos = ORIGIN.offset(PARALLEL && joined == 3 ? 124 : 1 + 2 * joined, 0, -4);
             world.setRespawnData(LevelData.RespawnData.of(world.dimension(), pos, 0, 0));
             command.accept("spawn " + crew.get(joined++).alias());
             return false;
         }
         if (list.getPlayerCount() != crew.size() || ticks == 0 && list.getPlayers().stream().anyMatch(p -> !p.onGround()))
             return false;
+        if (PHASE == 93 && "pillar".equals(System.getProperty("olympus.test.schematicHands"))) {
+            ticks++;
+            return pillar((carpet.patches.EntityPlayerMPFake) list.getPlayer(crew.getFirst().id()));
+        }
         if (++ticks == 1) return setup(server, world, command);
+        if (PARALLEL) return parallel(server);
         if (plan == null) {
             check(ticks < 1200, "No schematic preview: " + manager.projectStatus());
             if (!manager.projectStatus().contains("preview ready")) return false;
+            if (SITE) {
+                check(manager.schematicBuild() == null && crew.stream().noneMatch(a -> StockProbe.tasks().busy(a)),
+                        "A preview assigned real work before approval");
+                if (++previewTicks < 40) return false;
+            }
             plan = library.schematic();
             check(plan != null, "Preview did not load a general schematic: " + manager.projectStatus());
-            report();
-            kit(list);
+            if (quartz == null) report();
+            if (quartz != null) quartz.prepare(server, plan);
+            else if (SITE) prepareSite(world, list);
+            else if (SUPPLY) prepareSupplies(list);
+            else kit(list);
             var center = ORIGIN.offset((plan.width() - 1) / 2, 0, (plan.length() - 1) / 2);
-            String names = String.join("+", crew.stream().map(Agent::alias).toList());
-            LOG.info("SCHEMATIC_START {}", manager.hallCrew(names, center));
+            if (SITE) {
+                manager.stop(crew.getFirst());
+                try {
+                    manager.hallCrew(crew.getFirst().alias(), center);
+                    throw new AssertionError("Started an assignment with no eligible builders");
+                } catch (IllegalStateException expected) {
+                    check(manager.schematicBuild() == null && manager.projectStatus().contains("preview ready"),
+                            "An unavailable crew consumed the preview");
+                }
+            }
+            check(!HANDS || crew.size() >= 2, "Use at least two residents to test joining");
+            var assigned = HANDS ? crew.subList(0, crew.size()-1) : crew;
+            String names = String.join("+", assigned.stream().map(Agent::alias).toList());
+            // Keep the solo and volunteer microbenchmarks at their original crew sizes.
+            LOG.info("SCHEMATIC_START {}", assigned.size() < CrewOrder.MIN
+                    ? manager.launchSchematic(new CrewOrder<>(assigned,Map.of(),java.util.Set.of()),center,true)
+                    : manager.hallCrew(names, center));
             build = manager.schematicBuild();
             check(build != null && build.origin.equals(ORIGIN), "Unexpected schematic origin");
+            if (SITE) check(build.snapshot().workers().size() == crew.size() - 1
+                    && !build.snapshot().workers().contains(crew.getFirst().alias()), "Bad partial crew");
+            if (HANDS) {
+                check(!build.snapshot().workers().contains(crew.getLast().alias()), "Idle helper already assigned");
+                command.accept("mode " + crew.getLast().alias() + " civilization");
+            }
+            if (!STUDIO.isEmpty() && BOOT.isEmpty() && plan.bill.containsKey("dirt")) {
+                for (var t : plan.targets) if ("dirt".equals(t.item())) {
+                    var pos = ORIGIN.offset(t.x(), t.y(), t.z());
+                    check(world.getBlockState(pos).isAir(), "Expected an empty soil target at " + pos);
+                    paidSoil.put(pos.immutable(), false);
+                }
+                check(paidSoil.size() == plan.bill.get("dirt"), "Expected one dirt per soil target");
+            }
             started = server.getTickCount();
             launched = true;
             return false;
         }
         if (PHASE == 95 && ticks % 10 == 0) refill(list);
+        if (HANDS && !joinedBuild) joinedBuild = build.snapshot().workers().contains(crew.getLast().alias());
+        if (!paidSoil.isEmpty()) observeSoil(world, list);
         String status = build.status();
+        if (quartz != null && quartz.observe(server, build)) return true;
         if (ticks % 200 == 0 || status.contains("stopped"))
             LOG.info("SCHEMATIC_PROGRESS tick={} status={} clicks={} workers={}", ticks, status, build.clicks(),
                     list.getPlayers().stream().map(p -> p.getScoreboardName() + " " + p.blockPosition().toShortString()
@@ -108,6 +188,14 @@ public final class SchematicProbe {
             throw new AssertionError("No verified placement for 8000 ticks: " + status);
         }
         check(!status.contains("stopped"), "Schematic build stopped: " + status);
+        if (SITE) return startedOnSite(world, list);
+        if (SUPPLY) {
+            var out = build.scouting();
+            peakScouts = Math.max(peakScouts, out.size());
+            check(out.size() <= Math.max(1, crew.size() / 2) && out.stream().distinct().count() == out.size(),
+                    "Duplicate material trip or too few builders left at the site " + out);
+            if (build.ticks() >= (BUDGET > 0 ? BUDGET : 6000)) return supplyProgress(list);
+        }
         if (PHASE == 96 && BOOT.equals("save") && build.verified() * 5 >= build.total() * 2) {
             LOG.info("SCHEMATIC_SAVE verified={} total={} clicks={} ticks={}", build.verified(), build.total(),
                     build.clicks(), build.ticks());
@@ -118,13 +206,197 @@ public final class SchematicProbe {
             return true;
         }
         if (!status.contains("built")) return false;
+        if (HANDS) {
+            var volunteer = list.getPlayer(crew.getLast().id());
+            int paid = plan.bill.keySet().stream().mapToInt(id -> volunteer.getStats().getValue(Stats.ITEM_USED, item(id))).sum();
+            check(joinedBuild && paid > 0, "Spare resident never joined and paid for work");
+            LOG.info("SCHEMATIC_VOLUNTEER agent={} uses={} assigned={}", crew.getLast().alias(), paid, crew.size()-1);
+        }
         verify(world, list);
         if (PHASE == 95) throughput(world, "built");
         return true;
     }
 
+    private SchematicBuild first, second;
+    private boolean progressed;
+    private static Spec landing() {
+        var blocks = new LinkedHashMap<BlockPos,String>();
+        for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++) {
+            blocks.put(new BlockPos(x, 0, z), "minecraft:oak_planks");
+            blocks.put(new BlockPos(x, 4, z), "minecraft:polished_diorite");
+        }
+        return new Spec("landing", 5, 5, 5, blocks);
+    }
+
+    private static Spec panels() {
+        var blocks = new LinkedHashMap<BlockPos,String>();
+        for (int x=0; x<6; x++) for (int z=0; z<6; z++) blocks.put(new BlockPos(x,0,z),"minecraft:oak_planks");
+        return new Spec("Studio-Oakbrook",6,1,6,blocks);
+    }
+
+    private Skill climb;
+    private BlockPos foot;
+    private final java.util.Set<BlockPos> paid = new java.util.HashSet<>();
+    private int phase, takeoffs;
+    private boolean airborne;
+
+    /** A passable torch is not scaffold space. Short grass can be replaced with a real click. */
+    private boolean pillar(carpet.patches.EntityPlayerMPFake p) {
+        check(ticks < 120, "Builder kept jumping at " + foot);
+        if (foot == null) {
+            foot = p.blockPosition();
+            give(p, "dirt", 3);
+            p.setItemInHand(net.minecraft.world.InteractionHand.OFF_HAND, new ItemStack(item("shield")));
+            p.level().setBlockAndUpdate(foot.below(), Blocks.GRASS_BLOCK.defaultBlockState());
+            p.level().setBlockAndUpdate(foot, Blocks.TORCH.defaultBlockState());
+            check(p.level().getBlockState(foot).is(Blocks.TORCH), "No standing torch");
+        }
+        if (climb == null) climb = SchematicBuild.SchematicPillar.up(StockProbe.tasks().claims(), paid,
+                foot, foot.above(2), "dirt");
+        if (!p.onGround() && !airborne) takeoffs++;
+        airborne = !p.onGround();
+        var result = climb.tick(p);
+        if (result == Skill.Outcome.RUNNING) return false;
+        climb.stop(p);
+        if (phase == 0) {
+            check(result == Skill.Outcome.FAILED && takeoffs == 0 && p.level().getBlockState(foot).is(Blocks.TORCH)
+                    && paid.isEmpty(), "Jumped " + takeoffs + " times over the same torch: " + climb.detail());
+            phase++;
+            climb = null;
+            p.level().setBlockAndUpdate(foot, Blocks.SHORT_GRASS.defaultBlockState());
+            check(p.level().getBlockState(foot).is(Blocks.SHORT_GRASS), "No tuft underfoot");
+            return false;
+        }
+        check(result == Skill.Outcome.SUCCESS && p.blockPosition().equals(foot.above(2)) && p.onGround()
+                && takeoffs == 2 && paid.equals(java.util.Set.of(foot, foot.above()))
+                && p.level().getBlockState(foot).is(Blocks.DIRT) && p.level().getBlockState(foot.above()).is(Blocks.DIRT)
+                && p.getInventory().countItem(item("dirt")) == 1 && p.getOffhandItem().is(item("shield")),
+                "Failed to climb through grass: " + climb.detail() + " takeoffs " + takeoffs + " paid " + paid);
+        LOG.info("PILLAR_VERIFIED obstructed=0 takeoffs={} paid={} ticks={}", takeoffs, paid.size(), ticks);
+        return true;
+    }
+
+    private boolean parallel(MinecraftServer server) {
+        var players = server.getPlayerList();
+        var claims = StockProbe.tasks().claims();
+        check(ticks < 8000,"Parallel timeout " + manager.siteViews());
+        if (second == null) {
+            if (!manager.projectStatus().contains("preview ready")) return false;
+            var center = ORIGIN.offset(2,0,2);
+            if (first == null) {
+                if (RECOVERY) {
+                    for (var site : List.of(ORIGIN, ORIGIN.east(14))) {
+                        for (var offset : List.of(BlockPos.ZERO, new BlockPos(2,0,2), new BlockPos(2,0,3),
+                                new BlockPos(3,0,2), new BlockPos(3,0,3))) {
+                            var cell = site.offset(offset);
+                            server.overworld().setBlockAndUpdate(cell.below(), Blocks.GRASS_BLOCK.defaultBlockState());
+                            server.overworld().setBlockAndUpdate(cell, Blocks.SHORT_GRASS.defaultBlockState());
+                        }
+                    }
+                    // Supply scaffold so an unnecessary lookout really could be built over the grass.
+                    for (var agent : crew) {
+                        var player = players.getPlayer(agent.id());
+                        give(player, "cobblestone", 8);
+                        give(player, "stone_pickaxe", 1);
+                    }
+                }
+                for (var agent : crew) give(players.getPlayer(agent.id()),"oak_planks",32);
+                manager.hallCrew("Atlas+Hermes+Athena",center);
+                first = manager.schematicBuild();
+                manager.preview(spec.name()+".schem");
+                return false;
+            }
+            check(manager.siteViews().size()==1 && first.active(),"Preview replaced unfinished work");
+            try {
+                manager.hallCrew("Ares+Apollo+Iris",center);
+                throw new AssertionError("Overlapping sites accepted");
+            } catch (IllegalStateException expected) {
+                check(manager.siteViews().size()==1 && manager.siteViews().getFirst().workers().size()==3
+                        && library.schematic()!=null,"Overlap changed the crew or preview");
+            }
+            // Take one priority worker and a busy walker. The remaining resident backfills the first site.
+            var ares = crew.get(3);
+            check(players.getPlayer(ares.id()).blockPosition().distSqr(center.east(14)) > 96 * 96,
+                    "Expected a distant walker");
+            StockProbe.tasks().start(ares,(carpet.patches.EntityPlayerMPFake) players.getPlayer(ares.id()),
+                    java.util.UUID.randomUUID(),new Walk(ORIGIN.west(40),2),ignored -> {});
+            manager.hallCrew("Atlas+Ares+Apollo",center.east(14));
+            second = manager.schematicBuild();
+            var rows = manager.siteViews();
+            check(rows.size()==2 && rows.getFirst().workers().contains("Iris") && rows.getLast().workers().contains("Atlas")
+                    && rows.stream().allMatch(row -> row.workers().size()==3 && row.width()==6 && row.depth()==6)
+                    && rows.stream().flatMap(row->row.workers().stream()).distinct().count()==6,
+                    "Invalid crew transfer " + rows);
+            check(first.origin.equals(ORIGIN) && second.origin.equals(ORIGIN.east(14)), "Receipts changed the second site");
+            return false;
+        }
+        if (first.active() && second.active() && first.verified()>0 && second.verified()>0) progressed=true;
+        if (RECOVERY && recovery < 3) {
+            if (recovery == 0 && first.verified() >= 2) {
+                var worker = crew.get(1);
+                StockProbe.tasks().cancel(worker, (carpet.patches.EntityPlayerMPFake)players.getPlayer(worker.id()));
+                check(first.active() && first.snapshot().workers().size() == 2 && claims.inYard(first.origin),
+                        "Individual worker loss stopped the commission");
+                recovery++;
+            } else if (recovery == 1 && first.snapshot().workers().size() == 3) {
+                check(first.active(), "No backfill before project completion");
+                savedCells = first.verified();
+                existing = (int) spec.blocks().keySet().stream().filter(pos ->
+                        server.overworld().getBlockState(first.origin.offset(pos)).is(Blocks.OAK_PLANKS)).count();
+                check(existing >= savedCells, "Receipt credited unpaid work");
+                try {
+                    manager.construction("stop", first.origin.north(), first.fingerprint());
+                    throw new AssertionError("Accepted stale site command");
+                } catch (IllegalArgumentException expected) {
+                    check(first.active() && second.active(), "Stale command affected work");
+                }
+                manager.construction("stop", first.origin, first.fingerprint());
+                check(!first.active() && !claims.inYard(first.origin) && second.active()
+                        && manager.siteViews().stream().anyMatch(row -> row.status().equals("stopped")
+                            && row.completed() == savedCells && row.fingerprint().equals(first.fingerprint())), "Stop lost receipt");
+                manager.construction("start", first.origin, first.fingerprint());
+                recovery++;
+            } else if (recovery == 2 && manager.schematicBuild() != second) {
+                first = manager.schematicBuild();
+                check(first.active() && first.origin.equals(ORIGIN), "Reopened wrong site");
+                recovery++;
+            }
+            return false;
+        }
+        if (first.active() || second.active()) {
+            check(claims.inYard(first.origin)==first.active() && claims.inYard(second.origin)==second.active(),
+                    "Wrong yard released");
+            return false;
+        }
+        check(progressed && first.built() && second.built(),"No parallel progress " + first.status()+" / "+second.status());
+        check(manager.siteViews().isEmpty() && !claims.inYard(first.origin) && !claims.inYard(second.origin),"Stale sites");
+        for (var site : List.of(first,second)) for (var cell:spec.blocks().keySet())
+            check(server.overworld().getBlockState(site.origin.offset(cell)).is(Blocks.OAK_PLANKS),"Missing paid floor");
+        check(players.getPlayer(crew.get(3).id()).blockPosition().distSqr(second.origin)<32 * 32,
+                "Selected walker did not reach the site");
+        int remaining=crew.stream().mapToInt(a->players.getPlayer(a.id()).getInventory().countItem(item("oak_planks"))).sum();
+        check(remaining==32*crew.size()-72,"Unexpected inventory debit " + remaining);
+        if (RECOVERY) {
+            for (var agent : crew)
+                check(players.getPlayer(agent.id()).getStats().getValue(Stats.ITEM_USED, item("cobblestone")) == 0,
+                        "Built a scaffold for flat ground at " + agent.alias());
+            check(first.prefilled() == existing && second.prefilled() == 0,
+                    "Reopening did not revalidate paid cells " + first.prefilled() + "/" + existing);
+            LOG.info("RECOVERY_VERIFIED backfill=1 preserved={} debited=72", savedCells);
+        }
+        LOG.info("PARALLEL_VERIFIED distinct=6 builds=2 debited=72 ticks={}",ticks);
+        return true;
+    }
+
     private boolean setup(MinecraftServer server, ServerLevel world, Consumer<String> command) {
         server.tickRateManager().setTickRate(PHASE == 95 ? 400.0f : 200.0f);
+        if (TOOLS) {
+            // Irrigate the empty plot from outside the footprint. Random ticks can otherwise
+            // turn bare farmland back into dirt before the last worker has finished.
+            for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL)
+                world.setBlockAndUpdate(WELL.relative(side), Blocks.STONE.defaultBlockState());
+            world.setBlockAndUpdate(WELL, Blocks.WATER.defaultBlockState());
+        }
         try {
             var field = Olympus.class.getDeclaredField("manager");
             field.setAccessible(true);
@@ -135,25 +407,54 @@ public final class SchematicProbe {
         } catch (ReflectiveOperationException error) {
             throw new AssertionError(error);
         }
-        spec = switch (PHASE) {
+        spec = LANDING ? landing() : PARALLEL ? panels() : quartz != null ? QuartzProbe.spec() : switch (PHASE) {
             case 94 -> hut();
             case 95 -> hall();
-            default -> mixed(PHASE == 93);
+            default -> TOOLS ? toolGarden() : mixed(PHASE == 93);
         };
         var folder = FabricLoader.getInstance().getConfigDir().resolve("olympus-blueprints");
         try {
-            write(folder.resolve(spec.name() + ".schem"), spec);
+            if (!STUDIO.isEmpty()) {
+                var file = Path.of(STUDIO);
+                var model = SchematicFile.read(file);
+                spec = new Spec("Studio-cottage", model.width(), model.height(), model.length(), Map.of());
+                Files.createDirectories(folder);
+                Files.copy(file, folder.resolve(spec.name() + ".schem"));
+            } else write(folder.resolve(spec.name() + ".schem"), spec);
         } catch (IOException error) {
             throw new AssertionError(error);
         }
-        if (PHASE == 94) for (int i = 0; i < 8; i++) tree(world, ORIGIN.offset(-6 + (i % 4) * 5, 0, -12 - (i / 4) * 5), 5);
+        if (PHASE == 94 || TIMBER) for (int i = 0; i < (TIMBER ? TREES : 8); i++) tree(world, grove(i), 5);
+        if (SUPPLY) for (int i = 0; i < 16; i++) {
+            tree(world, grove(i), 5);
+            var base = grove(i).east(21);
+            for (int y = 0; y < 5; y++) world.setBlockAndUpdate(base.above(y), Blocks.BIRCH_LOG.defaultBlockState());
+            world.setBlockAndUpdate(base.above(5), Blocks.BIRCH_LEAVES.defaultBlockState().setValue(BlockStateProperties.DISTANCE, 1));
+        }
+        if (BANKS) {
+            // Exposed clay and calcite beyond the project's protected margin, never inside the plot.
+            for (int i = -16; i <= 36; i++) for (int d : new int[]{-36, 56}) {
+                var rock = i % 3 == 0 ? Blocks.CLAY : Blocks.CALCITE;
+                var ns = ORIGIN.offset(i, 0, d);
+                var ew = ORIGIN.offset(d, 0, i);
+                world.getChunkAt(ns);
+                world.getChunkAt(ew);
+                world.setBlockAndUpdate(ns, rock.defaultBlockState());
+                world.setBlockAndUpdate(ew, rock.defaultBlockState());
+            }
+        }
+        if (JOINERY) for (int i = 0; i < SPRUCES; i++) {
+            var base = spruce(i);
+            for (int y = 0; y < 5; y++) world.setBlockAndUpdate(base.above(y), Blocks.SPRUCE_LOG.defaultBlockState());
+            world.setBlockAndUpdate(base.above(5), Blocks.SPRUCE_LEAVES.defaultBlockState().setValue(BlockStateProperties.DISTANCE, 1));
+        }
         for (var agent : crew) {
             command.accept("mode " + agent.alias() + " manual");
             // The restart boot keeps what the saved players carried.
             if (!BOOT.equals("resume")) server.getPlayerList().getPlayer(agent.id()).getInventory().clearContent();
         }
         LOG.info("SCHEMATIC_FIXTURE phase={} name={} size={}x{}x{} blocks={} boot={}", PHASE, spec.name(), spec.w(),
-                spec.h(), spec.l(), spec.blocks().size(), BOOT);
+                spec.h(), spec.l(), STUDIO.isEmpty() ? spec.blocks().size() : "Studio", BOOT);
         LOG.info("SCHEMATIC_PREVIEW {}", manager.preview(spec.name() + ".schem"));
         return false;
     }
@@ -163,7 +464,21 @@ public final class SchematicProbe {
         LOG.info("SCHEMATIC_REPORT blocks={} targets={} buildable={} supplied={} unsupported={} impossible={} temporary={} effort={} skipped={} notes={} top={}",
                 r.blocks(), r.targets(), r.buildable(), r.supplied(), r.unsupported(), r.impossible(), r.temporary(),
                 r.effortTicks(), r.skipped(), r.notes(), r.materials().stream().limit(12).toList());
-        if (PHASE == 93) {
+        if (!STUDIO.isEmpty()) {
+            check(r.skipped().isEmpty(), "Studio export would be incomplete " + r.skipped());
+            check(plan.targets.stream().anyMatch(t -> t.item().endsWith("_bed")), "Missing the Studio bed");
+            check(plan.targets.stream().anyMatch(t -> t.item().endsWith("_door")), "Missing the Studio door");
+            if (TIMBER) {
+                check(plan.bill.containsKey("oak_log") && plan.bill.containsKey("stripped_oak_wood"), "Expected an oak design");
+                check(r.materials().stream().anyMatch(line -> line.item().equals("stripped_oak_wood")
+                        && line.tier().equals("buildable")), "No axe route for stripped oak wood");
+            }
+        } else if (LANDING) {
+            check(r.skipped().isEmpty() && r.temporary() == 3 && plan.targets.size() == 50,
+                    "Expected two full courses and a three-block support");
+        } else if (TOOLS) {
+            check(r.skipped().isEmpty() && plan.targets.size() == 3, "Expected three tool actions");
+        } else if (PHASE == 93) {
             check(r.impossible() == 3, "Expected three impossible blocks, got " + r.impossible());
             var skipped = r.skipped().stream().map(SchematicPlan.Issue::block).toList();
             for (var id : List.of("bedrock", "command_block", "infested_stone"))
@@ -174,6 +489,91 @@ public final class SchematicProbe {
         if (PHASE == 94) check(r.supplied() == 0 && r.impossible() == 0, "The oak hut should be buildable from trees: " + r.materials());
     }
 
+    /** Deliberately withhold almost the whole bill. The crew can only do early work. */
+    private void prepareSite(ServerLevel world, net.minecraft.server.players.PlayerList list) {
+        check(crew.size() >= 3, "Need two working builders and one unavailable resident");
+        var floor = plan.targets.stream().filter(t -> t.y() == 0 && t.item().equals("cobblestone"))
+                .map(t -> ORIGIN.offset(t.x(), t.y(), t.z())).toList();
+        check(floor.size() >= 12, "Need a cobblestone footing");
+        obstruction = floor.getFirst();
+        hole = floor.get(1).below();
+        world.setBlockAndUpdate(obstruction, Blocks.DIRT.defaultBlockState());
+        world.setBlockAndUpdate(hole, Blocks.AIR.defaultBlockState());
+        for (int i = 1; i < crew.size(); i++) {
+            var player = list.getPlayer(crew.get(i).id());
+            give(player, "bread", 4);
+            give(player, "stone_pickaxe", 1);
+            if (i < 3) {
+                give(player, "dirt", 8);
+                give(player, "cobblestone", 12);
+            }
+        }
+    }
+
+    private boolean startedOnSite(ServerLevel world, net.minecraft.server.players.PlayerList list) {
+        int paid = 0, cleared = 0;
+        for (var agent : crew) {
+            var stats = list.getPlayer(agent.id()).getStats();
+            paid += stats.getValue(Stats.ITEM_USED, item("cobblestone"));
+            cleared += stats.getValue(Stats.BLOCK_MINED, Blocks.DIRT);
+            if (build.verified() > 0 && build.verified() < 24
+                    && StockProbe.tasks().state(agent).contains(" gather ")) concurrentSupply = true;
+        }
+        boolean filled = world.getBlockState(hole).is(Blocks.DIRT);
+        boolean clear = world.getBlockState(obstruction).is(Blocks.COBBLESTONE);
+        check(paid <= 24, "Reused a paid block " + paid);
+        check(build.ticks() < 1800, "Early work stalled " + build.status() + " paid=" + paid + " cleared="
+                + cleared + " obstruction=" + obstruction + " " + world.getBlockState(obstruction)
+                + " hole=" + hole + " " + world.getBlockState(hole) + " above=" + world.getBlockState(hole.above()));
+        int goal = Math.min(24, plan.bill.getOrDefault("cobblestone", 0));
+        if (!clear || !filled || cleared == 0 || paid < goal || build.verified() < goal) return false;
+        check(!StockProbe.tasks().busy(crew.getFirst()), "Paused builder was assigned work");
+        if (crew.size() > 3) check(concurrentSupply, "No supply trip overlapped construction");
+        LOG.info("SCHEMATIC_SITE preview={} workers={}/{} verified={}/{} paid={} cleared={} filled={} sourcing={} ticks={}",
+                previewTicks, build.snapshot().workers().size(), crew.size(), build.verified(), build.total(), paid,
+                cleared, filled, concurrentSupply, build.ticks());
+        return true;
+    }
+
+    /** A mining crew can start with quarried stone and ordinary tools but no joinery or decorations. */
+    private void prepareSupplies(net.minecraft.server.players.PlayerList list) {
+        check(!STUDIO.isEmpty() && !TIMBER && plan.bill.containsKey("stripped_oak_wood"), "Need the furnished Studio export");
+        for (var member : crew) {
+            var p = list.getPlayer(member.id());
+            give(p, "stone_axe", 1);
+            give(p, "stone_pickaxe", 1);
+            give(p, "bread", 16);
+            give(p, "cobblestone", 40);
+            give(p, "andesite", 16);
+            give(p, "stone", 8);
+            give(p, "dirt", 16);
+        }
+        LOG.info("SCHEMATIC_SUPPLIES bill={} supplied={}", plan.bill, supplied);
+    }
+
+    private boolean supplyProgress(net.minecraft.server.players.PlayerList list) {
+        int logs = 0, birch = 0, clay = 0, calcite = 0;
+        for (var member : crew) {
+            var stats = list.getPlayer(member.id()).getStats();
+            logs += stats.getValue(Stats.BLOCK_MINED, Blocks.OAK_LOG);
+            birch += stats.getValue(Stats.BLOCK_MINED, Blocks.BIRCH_LOG);
+            clay += stats.getValue(Stats.BLOCK_MINED, Blocks.CLAY);
+            calcite += stats.getValue(Stats.BLOCK_MINED, Blocks.CALCITE);
+        }
+        var placed = new java.util.TreeMap<String, Integer>();
+        var due = build.due();
+        plan.bill.forEach((id, count) -> {
+            int n = count - due.getOrDefault(id, 0);
+            if (n > 0) placed.put(id, n);
+        });
+        LOG.info("SCHEMATIC_SUPPLY ticks={} verified={} oakLogs={} birchLogs={} clay={} calcite={} peakScouts={} placed={}",
+                build.ticks(), build.verified(), logs, birch, clay, calcite, peakScouts, placed);
+        check(logs > 0 && birch > 0 && build.verified() > 180 && placed.containsKey("stripped_oak_wood")
+                && placed.containsKey("birch_planks"), "No timber run or crews stopped during the first floor");
+        if (BANKS) check(calcite > 0 && placed.containsKey("calcite"), "Failed to install field stone");
+        return true;
+    }
+
     /** Supplied phases: split the bill across the crew. Large builds get rolling refills instead. */
     private void kit(net.minecraft.server.players.PlayerList list) {
         if (BOOT.equals("resume")) return;
@@ -181,17 +581,38 @@ public final class SchematicProbe {
         // so every crew carries food, as a player would. Food is never a building material here.
         for (var agent : crew) give(list.getPlayer(agent.id()), "bread", 24);
         if (PHASE == 94) return;
+        // Keep room for tools and temporary supports. For a large palette
+        // pack rare details together instead of occupying three slots with
+        // three flowers. Everyone still has to place from their own pack.
+        boolean packDetails = !STUDIO.isEmpty() && plan.bill.size() > 30;
         int k = 0;
         for (var line : plan.bill.entrySet()) {
+            if (withheld(line.getKey())) continue;
             int total = line.getValue();
-            for (int i = 0; i < crew.size(); i++) {
-                int share = total / crew.size() + (i < total % crew.size() ? 1 : 0);
+            int carriers = packDetails ? Math.clamp(total / 4, 1, crew.size()) : crew.size();
+            for (int i = 0; i < carriers; i++) {
+                int share = total / carriers + (i < total % carriers ? 1 : 0);
                 if (PHASE == 95) share = Math.min(share, 64);
-                give(list.getPlayer(crew.get((i + k) % crew.size()).id()), line.getKey(), share);
+                String stock = TOOLS && line.getKey().equals("stripped_oak_log") ? "oak_log" : line.getKey();
+                give(list.getPlayer(crew.get((i + k) % crew.size()).id()), stock, share);
             }
-            k++;
+            k += packDetails ? carriers : 1;
         }
-        for (var agent : crew) for (var block : SCAFFOLD) give(list.getPlayer(agent.id()), block, 64);
+        // The soil ledger also allows a control with ordinary dirt pillars
+        // at the same stack count as the default netherrack kit.
+        boolean shared = !STUDIO.isEmpty() && BOOT.isEmpty() && Boolean.getBoolean("olympus.test.dirtPillars");
+        var scaffold = plan.bill.containsKey("dirt") && !shared ? List.of("netherrack") : SCAFFOLD;
+        for (var agent : crew) {
+            var player = list.getPlayer(agent.id());
+            for (var block : scaffold) give(player, block, 64);
+            if (scaffold.contains("netherrack")) give(player, "stone_pickaxe", 1);
+            if (plan.targets.stream().anyMatch(t -> t.mode() == SchematicPlan.Mode.PATH)) give(player, "wooden_shovel", 1);
+            if (plan.targets.stream().anyMatch(t -> t.mode() == SchematicPlan.Mode.TILL)) give(player, "wooden_hoe", 1);
+            if (TOOLS) {
+                give(player, "wooden_axe", 1);
+                player.setItemSlot(net.minecraft.world.entity.EquipmentSlot.OFFHAND, new ItemStack(item("shield")));
+            }
+        }
         LOG.info("SCHEMATIC_KIT bill={} supplied={}", plan.bill, supplied);
     }
 
@@ -215,7 +636,7 @@ public final class SchematicProbe {
         while (left > 0) {
             var stack = new ItemStack(item, Math.min(left, new ItemStack(item).getMaxStackSize()));
             int n = stack.getCount();
-            check(p.getInventory().add(stack), "Cannot carry " + id + " for " + p.getScoreboardName());
+            check(p.getInventory().add(stack) && stack.isEmpty(), "Cannot carry " + id + " for " + p.getScoreboardName());
             left -= n;
         }
         supplied.merge(id, count, Integer::sum);
@@ -223,6 +644,26 @@ public final class SchematicProbe {
 
     private static Item item(String id) {
         return BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(id));
+    }
+
+    // Imported gardens can share their soil material with temporary
+    // supports. Track the actual placement at each billed cell before
+    // it is turned into path or farmland. Every use, including a pillar,
+    // must still reconcile with the crew's inventory at the end.
+    private void observeSoil(ServerLevel world, net.minecraft.server.players.PlayerList list) {
+        int used = list.getPlayers().stream().mapToInt(p -> p.getStats().getValue(Stats.ITEM_USED, item("dirt"))).sum();
+        int placed = 0;
+        for (var cell : paidSoil.entrySet()) {
+            var state = world.getBlockState(cell.getKey());
+            if (cell.getValue()) {
+                check(!state.isAir(), "Paid soil removed at " + cell.getKey());
+            } else if (state.is(Blocks.DIRT)) {
+                placed++;
+                cell.setValue(true);
+            }
+        }
+        check(placed <= used - dirtUses, "Missing survival dirt placement receipt");
+        dirtUses = used;
     }
 
     /** Every target matches, impossible blocks were skipped and no scaffold remains. */
@@ -252,17 +693,91 @@ public final class SchematicProbe {
             var s = world.getBlockState(pos);
             boolean inside = x >= 0 && z >= 0 && y < plan.height() && x < plan.width() && z < plan.length();
             if (inside) continue;
+            if (TOOLS && y == 0 && WELL.distManhattan(pos) <= 1) {
+                check(s.is(WELL.equals(pos) ? Blocks.WATER : Blocks.STONE), "Damaged irrigation at " + pos);
+                continue;
+            }
             if (PHASE == 94 && (s.is(Blocks.OAK_LOG) || s.is(Blocks.OAK_LEAVES) || s.is(Blocks.CRAFTING_TABLE))) continue;
             check(s.isAir(), "Leftover " + BlockStateParser.serialize(s) + " at " + pos.toShortString());
         }
         check(build.outstandingTemporary() == 0 && build.pillars().isEmpty(), "Temporary blocks remain");
+        if (LANDING) {
+            check(build.clicks() >= plan.targets.size() + 3, "No temporary support paid");
+            for (int y = 1; y < 4; y++) for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++)
+                check(world.getBlockState(ORIGIN.offset(x, y, z)).isAir(), "Temporary support left inside the house");
+        }
+        if (TOOLS) {
+            check(build.ticks() < 1500, "Crew went gathering despite carrying the materials and tools");
+            for (var p : list.getPlayers()) {
+                check(!p.isShiftKeyDown() && p.getOffhandItem().is(item("shield")), "Changed shield or left sneak pressed");
+                check(p.getInventory().countItem(item("oak_log")) == 0, "Unspent raw log");
+            }
+            for (var id : List.of("wooden_axe", "wooden_hoe", "wooden_shovel", "oak_log")) {
+                int uses = list.getPlayers().stream().mapToInt(p -> p.getStats().getValue(Stats.ITEM_USED, item(id))).sum();
+                check(uses == 1, "Expected one use of " + id + ", observed " + uses);
+            }
+            check(!supplied.containsKey("stripped_oak_log") && supplied.getOrDefault("oak_log", 0) == 1,
+                    "Only the raw log may be supplied");
+            LOG.info("SCHEMATIC_TOOLS stripped=1 tilled=1 paths=1 shields={} ticks={}", crew.size(), build.ticks());
+        }
         if (PHASE != 94 && !BOOT.equals("resume")) {
             for (var line : plan.bill.entrySet()) {
+                if (withheld(line.getKey()) || TOOLS && line.getKey().equals("stripped_oak_log")) continue;
                 var item = item(line.getKey());
                 int left = list.getPlayers().stream().mapToInt(p -> p.getInventory().countItem(item)).sum();
                 int paid = supplied.getOrDefault(line.getKey(), 0) - left;
+                if ("dirt".equals(line.getKey()) && !paidSoil.isEmpty()) {
+                    int picked = list.getPlayers().stream().mapToInt(p -> p.getStats().getValue(Stats.ITEM_PICKED_UP, item)).sum();
+                    check(paid + picked == dirtUses, "Dirt inventory does not reconcile with pickups and uses");
+                    paid = (int) paidSoil.values().stream().filter(Boolean::booleanValue).count();
+                    LOG.info("STUDIO_SOIL paid={} uses={} pickups={} left={}", paid, dirtUses, picked, left);
+                }
                 check(paid == line.getValue(), "Debit for " + line.getKey() + " was " + paid + ", expected " + line.getValue());
             }
+        }
+        if (TIMBER) {
+            int logs = 0;
+            for (int i = 0; i < TREES; i++) for (int y = 0; y < 5; y++)
+                if (!world.getBlockState(grove(i).above(y)).is(Blocks.OAK_LOG)) logs++;
+            int stripped = plan.bill.get("stripped_oak_wood");
+            int whole = plan.bill.get("oak_log");
+            check(WITHHELD.stream().noneMatch(supplied::containsKey), "Timber was supplied");
+            check(logs >= whole + 4 * Math.ceilDiv(stripped, 3), "Too few harvested logs");
+            int axes = list.getPlayers().stream().mapToInt(p -> p.getInventory().countItem(item("wooden_axe"))).sum();
+            check(axes > 0 && !supplied.containsKey("wooden_axe"), "Expected a crafted axe");
+            LOG.info("STUDIO_TIMBER harvested={} installedLogs={} strippedWood={} craftedAxes={} suppliedLogs=0", logs, whole, stripped, axes);
+            if (JOINERY) {
+                check(PARTS.stream().allMatch(plan.bill::containsKey) && PARTS.stream().noneMatch(supplied::containsKey), "Expected to craft all timber parts");
+                int spruceLogs = 0;
+                for (int i = 0; i < SPRUCES; i++) for (int y = 0; y < 5; y++)
+                    if (!world.getBlockState(spruce(i).above(y)).is(Blocks.SPRUCE_LOG)) spruceLogs++;
+                int boards = 6 * Math.ceilDiv(plan.bill.get("spruce_stairs"), 4) + 3 * Math.ceilDiv(plan.bill.get("spruce_slab"), 6)
+                        + 6 * Math.ceilDiv(plan.bill.get("spruce_trapdoor"), 2);
+                check(spruceLogs * 4 >= boards, "Too few spruce logs");
+                var surplus = new java.util.TreeMap<String, Integer>();
+                for (String id : PARTS) {
+                    int left = list.getPlayers().stream().mapToInt(p -> p.getInventory().countItem(item(id))).sum();
+                    int batchSize = CraftPlan.bill(CraftPlan.recipeFor(id), id).orElseThrow().count();
+                    check(left == Math.floorMod(-plan.bill.get(id), batchSize), "Unexpected " + id + " surplus " + left);
+                    surplus.put(id, left);
+                }
+                LOG.info("STUDIO_JOINERY harvestedSpruce={} minimumBoards={} surplus={}", spruceLogs, boards, surplus);
+            }
+        }
+        if (!STUDIO.isEmpty()) {
+            // Include all bed/door partners, empty room space and every neighbour-derived state.
+            // No tolerated or skipped differences in this reference export.
+            int blocks = 0;
+            var cells = plan.model.cells();
+            for (int i = 0; i < cells.length; i++) {
+                var pos = ORIGIN.offset(i % plan.width(), i / (plan.width() * plan.length()), i / plan.width() % plan.length());
+                var want = cells[i] < 0 ? Blocks.AIR.defaultBlockState() : plan.entries[cells[i]].state();
+                var have = world.getBlockState(pos);
+                check(want == have, "Studio mismatch at " + pos.toShortString() + " expected "
+                        + BlockStateParser.serialize(want) + ", found " + BlockStateParser.serialize(have));
+                if (!want.isAir()) blocks++;
+            }
+            LOG.info("STUDIO_EXACT blocks={} air={} materials={}", blocks, cells.length - blocks, plan.bill.size());
         }
         if (PHASE == 94) crewReport(world, list);
         LOG.info("SCHEMATIC_BUILT phase={} boot={} targets={} exact={} tolerated={} clicks={} prefilled={} ticks={} serverTicks={} workers={}",
@@ -367,6 +882,15 @@ public final class SchematicProbe {
 
     private static void put(Map<BlockPos, String> b, int x, int y, int z, String state) {
         b.put(new BlockPos(x, y, z), "minecraft:" + state);
+    }
+
+    /** Three separate cells each requiring a placement followed by a different tool action. */
+    private static Spec toolGarden() {
+        var b = new HashMap<BlockPos, String>();
+        put(b, 0, 0, 0, "stripped_oak_log[axis=y]");
+        put(b, 2, 0, 0, "dirt_path");
+        put(b, 4, 0, 0, "farmland[moisture=0]");
+        return new Spec("Tool-garden", 5, 2, 5, b);
     }
 
     /** Stairs, slabs of three kinds, a door, a bed, torches, a hanging lantern, panes, fences, a ladder, a trapdoor and a porch overhang. */

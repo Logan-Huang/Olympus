@@ -968,7 +968,14 @@ function roofs(b:Build) {
   const {g,m,vols,c}=b;
   const pitched=vols.filter(v=>sloped(v.roof));
   const field=new Map<number,Cand>();
+  // A high overhang can cast a shadow on a second, occupied roof.
+  // Track the roof over the actual footprint independently of the skyline.
+  const shell=new Map<number,Cand>();
   const rank=(v:Vol)=>v.kind==='dormer'?0:v.kind==='tower'||v.kind==='pavilion'?3:v.kind==='bay'?1:2;
+  const keep=(layer:Map<number,Cand>,key:number,cand:Cand)=>{
+    const prev=layer.get(key);
+    if(!prev||cand.top2>prev.top2||cand.top2===prev.top2&&rank(cand.v)>rank(prev.v)) layer.set(key,cand);
+  };
   for(const v of pitched) {
     const R=roofRect(v);
     for(let x=Math.max(0,R.x0);x<=Math.min(g.w-1,R.x1);x++) for(let z=Math.max(0,R.z0);z<=Math.min(g.d-1,R.z1);z++) {
@@ -977,32 +984,54 @@ function roofs(b:Build) {
       if(!own&&vols.some(o=>o!==v&&(o.kind==='tower'||o.kind==='wall'||o.kind==='gate')&&inFoot(o,x,z))) continue;
       const cand=profile(v,R,x,z);
       if(!cand) continue;
-      const prev=field.get(x+64*z);
-      if(!prev||cand.top2>prev.top2||cand.top2===prev.top2&&rank(v)>rank(prev.v)) field.set(x+64*z,cand);
+      keep(field,x+64*z,cand);
+      if(own) keep(shell,x+64*z,cand);
     }
   }
   const capped=(v:Vol)=>v.cap&&m.roofWood&&v.skin==='stone';
   const mats=(v:Vol)=>capped(v)?{full:'deepslate_tiles',stair:'deepslate_tile_stairs',slab:'deepslate_tile_slab'}
     :{full:m.roofFull,stair:m.roofStair,slab:m.roofSlab};
-  for(const [key,cd] of field) {
-    const x=key%64, z=Math.floor(key/64);
+  const tile=(x:number,z:number,cd:Cand)=>{
     const mat=mats(cd.v);
     const trimmed=c.ornament!=='plain'&&!cd.v.cap;
     let state:string;
-    const own=inFoot(cd.v,x,z);
-    const eaveCourse=!own&&cd.kind==='stair'&&!cd.verge&&cd.y===top(cd.v)+1-cd.v.eave&&!vols.some(o=>inFoot(o,x,z));
     if(cd.kind==='stair') state=(cd.verge&&trimmed?m.vergeStair:mat.stair)+'[facing='+cd.face+',half=bottom]';
     else if(cd.kind==='slab') state=(cd.face===null&&trimmed&&cd.v.roof!=='mansard'?m.vergeSlab:mat.slab)+'[type=bottom]';
     else if(cd.kind==='slabTop') state=(cd.verge&&trimmed?m.vergeSlab:mat.slab)+'[type=top]';
     else state=mat.full;
     g.put(x,cd.y,z,state,'roof');
+    return mat;
+  };
+  for(const [key,cd] of field) {
+    const x=key%64, z=Math.floor(key/64);
+    const own=inFoot(cd.v,x,z);
+    const eaveCourse=!own&&cd.kind==='stair'&&!cd.verge&&cd.y===top(cd.v)+1-cd.v.eave&&!vols.some(o=>inFoot(o,x,z));
+    const mat=tile(x,z,cd);
     let low=cd.y;
     for(const dir of bearings) {
-      const n=field.get(x+steps[dir][0]+64*(z+steps[dir][1]));
+      const nx=x+steps[dir][0], nz=z+steps[dir][1];
+      if(!g.inside(nx,0,nz)) continue;
+      const n=field.get(nx+64*nz), neighbor=shell.get(nx+64*nz);
       low=Math.min(low,n?n.y:cd.y);
+      if(own&&neighbor?.v===cd.v) low=Math.min(low,neighbor.y);
     }
     const floor=Math.max(top(cd.v)+1-cd.v.eave,low);
     for(let y=cd.y-1;y>=floor;y--) g.put(x,y,z,mat.full,'roof');
+    // Keep the lower pitch beneath a tower eave or dormer. Match its own
+    // rise, including two-block mansard steps. Never tile through a room.
+    const lower=shell.get(key);
+    if(!own&&lower&&lower.y<=floor&&lower.v.kind!=='dormer'
+        &&!vols.some(o=>o!==lower.v&&inFoot(o,x,z)&&top(o)>=lower.y)) {
+      const under=tile(x,z,lower), R=roofRect(lower.v);
+      let bottom=lower.y;
+      for(const dir of bearings) {
+        const [dx,dz]=steps[dir];
+        if(x+dx<R.x0||x+dx>R.x1||z+dz<R.z0||z+dz>R.z1) continue;
+        const adjacent=profile(lower.v,R,x+dx,z+dz);
+        if(adjacent) bottom=Math.min(bottom,adjacent.y);
+      }
+      for(let y=lower.y-1;y>=Math.max(top(lower.v)+1,bottom);y--) g.put(x,y,z,under.full,'roof');
+    }
     if(eaveCourse&&c.ornament!=='plain'&&(x+z)%2===0&&cd.face) {
       const ix=x+steps[cd.face][0], iz=z+steps[cd.face][1];
       if(inFoot(cd.v,ix,iz)&&g.get(ix,cd.y-1,iz)&&!/glass/.test(g.get(ix,cd.y-1,iz))) g.put(x,cd.y-1,z,(cd.v.skin==='stone'||cd.v.skin==='plaster'?m.trimStair:m.darkStair)+'[facing='+cd.face+',half=top]','detail');
@@ -1985,6 +2014,14 @@ export function composeConcept(c:Concept, brief:StudioBrief, width:number, depth
   const {path,entrance}=landscape(b,L);
   dress(b,L,path,brief.garden);
   repair(b,L,path);
+  // A shaded grass block can turn to dirt before a survival crew finishes the roof.
+  // Extend the plinth under projecting stonework in the design itself.
+  for(let x=0;x<width;x++) for(let z=0;z<depth;z++) {
+    if(g.get(x,0,z)!=='grass_block') continue;
+    const cover=g.get(x,1,z);
+    if(cover&&!plant.test(cover)&&!/_leaves|_fence|_wall|_carpet|_banner|torch|lantern|vine|potted_|flower_pot/.test(cover))
+      g.set(x,0,z,m.base,'foundation');
+  }
   stairShapes(g);
   connections(g);
   const pruned=settle(g);

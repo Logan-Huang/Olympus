@@ -72,6 +72,8 @@ final class ArchitectureProbe {
         if (players.getPlayerCount() != 3 || ticks == 0 && players.getPlayers().stream().anyMatch(p -> !p.onGround())) return false;
         if (++ticks == 1) {
             if (Boolean.getBoolean("olympus.test.fastProbe")) server.tickRateManager().setTickRate(100);
+            if (profile.style().equals("japanese"))
+                dev.olympus.server.SiteNotesProbe.checkMarker(players.getPlayerByName("AI.Atlas"));
             for (var name : CREW) {
                 var player = players.getPlayerByName("AI." + name);
                 check(player.getInventory().isEmpty(), "Expected an empty builder");

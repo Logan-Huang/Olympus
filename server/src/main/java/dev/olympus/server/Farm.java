@@ -41,6 +41,7 @@ final class Farm implements Skill {
     private final Claims claims;
     private final boolean ownWheat;
     private final RiversideGarden.Site field;
+    private boolean recovery;
     private boolean firstCrop;
     private final BlockPos target;
     private final Navigator navigator = new Navigator();
@@ -50,6 +51,7 @@ final class Farm implements Skill {
     private Crop crop;
     private Vec3 stance;
     private final Set<UUID> witnessed = new HashSet<>();
+    private int unseen;
     private int before;
     private String detail = "approaching crop";
 
@@ -58,8 +60,14 @@ final class Farm implements Skill {
     }
 
     static Farm ownWheat(Claims claims, BlockPos plot, RiversideGarden.Site field) {
+        return ownWheat(claims, plot, field, false);
+    }
+
+    static Farm ownWheat(Claims claims, BlockPos plot, RiversideGarden.Site field, boolean recovery) {
         if (!field.plots().contains(plot)) throw new IllegalArgumentException("Outside the garden");
-        return new Farm(claims, plot, field);
+        var harvest = new Farm(claims, plot, field);
+        harvest.recovery = recovery;
+        return harvest;
     }
 
     private Farm(Claims claims, BlockPos target, RiversideGarden.Site field) {
@@ -70,7 +78,7 @@ final class Farm implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
-        if (++ticks > 320 || !ready(player)) return fail("unsafe, busy or timed out");
+        if (++ticks > 320 || !ready(player, recovery)) return fail("unsafe, busy or timed out");
         if (ownWheat && (claims.inYard(target) || claims.building(target) || claims.building(target.below())))
             return fail("garden claimed for construction");
         if (!Protection.permits(player, target) || !Protection.permits(player, target.below())
@@ -85,9 +93,19 @@ final class Farm implements Skill {
         };
     }
 
+    /** From the aisle another plant can hide a ripe stalk's base.
+     * Check the ear itself as a second ordinary first-hit sightline. */
+    static Vec3 cropAim(EntityPlayerMPFake player, BlockPos target) {
+        var base = Vec3.atBottomCenterOf(target);
+        var low = base.add(0, .08, 0);
+        if (Sight.hits(Sight.ray(player, low), target)) return low;
+        var high = base.add(0, .8, 0);
+        return Sight.hits(Sight.ray(player, high), target) ? high : null;
+    }
+
     private Outcome approach(EntityPlayerMPFake player) {
-        var point = Vec3.atBottomCenterOf(target).add(0, 0.1, 0);
-        if (!Sight.hits(Sight.ray(player, point), target)) return fail("crop not visible");
+        var point = cropAim(player, target);
+        if (point == null) return fail("crop not visible");
         var state = player.level().getBlockState(target);
         if (expected != null && state != expected) return fail("crop changed");
         expected = state;
@@ -105,9 +123,17 @@ final class Farm implements Skill {
         if (!MenuActions.hasRoom(player, new ItemStack(crop.yield))) return fail("inventory full");
 
         // Pick a dry edge so a jump or fall never tramples the crop being tended.
-        if (stance == null) stance = edge(player, player.position());
+        if (stance == null) {
+            stance = edge(player, player.position());
+            // Stay on the same aisle tile, a little nearer the crop. Wheat
+            // can bounce over the edge of a hillside before pickup unlocks.
+            if (stance != null && ownWheat)
+                stance = stance.add(Vec3.atBottomCenterOf(target).subtract(stance).horizontal().scale(.18));
+        }
         if (stance == null) return fail("no visible safe edge");
-        var movement = navigator.tick(player, stance, 0.15);
+        // Include the tile center in the route search even when aiming
+        // toward its lip. The final stance still needs a valid crosshair.
+        var movement = recovery ? navigator.recover(player, stance, .22) : navigator.tick(player, stance, ownWheat ? .22 : .15);
         if (movement == Navigator.Result.WALKING) return Outcome.RUNNING;
         if (movement != Navigator.Result.ARRIVED) return fail("edge " + movement);
         if (player.getDeltaMovement().horizontalDistance() > 0.03) return Outcome.RUNNING;
@@ -189,6 +215,13 @@ final class Farm implements Skill {
             return Outcome.SUCCESS;
         }
         var item = visibleDrop(player, crop.yield);
+        // On a terrace the harvested wheat can disappear behind the lip
+        // for a few ticks as it settles and slides within pickup range.
+        // Keep still. Only a real pickup or a fresh sighting can advance.
+        if (ownWheat && item == null && ++unseen <= 12) {
+            navigator.stop(player);
+            return Outcome.RUNNING;
+        }
         return item == null ? fail("produce lost") : approachDrop(player, item);
     }
 
@@ -199,7 +232,13 @@ final class Farm implements Skill {
         }
         // A drop can scatter to the opposite edge. Approach from a safe adjacent tile.
         var goal = edge(player, item.position());
-        if (goal == null || navigator.tick(player, goal, 0.12) != Navigator.Result.WALKING) {
+        if (goal != null && ownWheat && BlockPos.containing(goal).equals(player.blockPosition())) {
+            // A seed can land two columns away. Stand near the lip of the
+            // same confirmed dry tile instead of stopping at its center.
+            goal = goal.add(item.position().subtract(goal).horizontal().normalize().scale(.42));
+        }
+        if (goal == null || (recovery ? navigator.recover(player, goal, .16)
+                : navigator.tick(player, goal, ownWheat ? .16 : .12)) != Navigator.Result.WALKING) {
             return fail("produce out of reach");
         }
         return Outcome.RUNNING;
@@ -242,10 +281,18 @@ final class Farm implements Skill {
     }
 
     static boolean ready(EntityPlayerMPFake player) {
+        return ready(player, false);
+    }
+
+    // Only a recovery meal on a recorded crew plot may use the same
+    // low-health footing as a walk back to safety.
+    static boolean ready(EntityPlayerMPFake player, boolean recovery) {
         return MenuActions.canUseMenu(player) && player.containerMenu == player.inventoryMenu
                 && !player.isPassenger() && !player.isOnFire() && !player.isInLiquid()
-                && player.getHealth() > 6 && player.getFoodData().getFoodLevel() > 0;
+                && (recovery || player.getHealth() > 6 && player.getFoodData().getFoodLevel() > 0);
     }
+
+    boolean replantedWheat() { return ownWheat && stage == Stage.PICKUP; }
 
     static int slot(EntityPlayerMPFake player, Item item) {
         for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {

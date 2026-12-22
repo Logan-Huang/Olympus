@@ -117,6 +117,31 @@ impl Import {
     }
 }
 
+/// Local 3D inspection only. Resolve a current library entry, never a webview path.
+pub(crate) fn read_schematic(run: &Path, name: &str) -> Result<Vec<u8>> {
+    const MISSING: &str = "Choose a saved .schem file from the local blueprint library.";
+    if !name.ends_with(".schem")
+        || !actions::blueprint(name)
+        || !actions::blueprints(run).iter().any(|entry| entry == name)
+    {
+        return Err(MISSING);
+    }
+    let path = run.join("config/olympus-blueprints").join(name);
+    if !files::regular(&path) {
+        return Err(MISSING);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|_| MISSING)?
+        .take((BINARY_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| MISSING)?;
+    if bytes.len() > BINARY_BYTES || !bytes.starts_with(&[31, 139, 8]) {
+        return Err("Expected a compressed schematic up to 8 MiB.");
+    }
+    Ok(bytes)
+}
+
 fn check_root(data: &[u8], sponge: bool) -> Result<()> {
     if data.len() >= 4
         && data.last() == Some(&0)
@@ -146,6 +171,40 @@ mod tests {
 
     fn decode(name: &str, bytes: &[u8]) -> Result<Import> {
         Import::decode(name, &STANDARD.encode(bytes))
+    }
+
+    #[test]
+    fn inspection_reads_only_an_existing_bounded_schematic_without_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Host::new(root.path().to_path_buf());
+        let dir = root.path().join("server/run/config/olympus-blueprints");
+        assert!(host.read_schematic("test.schem").is_err());
+        assert!(!dir.exists());
+        fs::create_dir_all(&dir).unwrap();
+        let bytes = gzip(NBT);
+        fs::write(dir.join("test.schem"), &bytes).unwrap();
+        fs::write(dir.join("test.nbt"), &bytes).unwrap();
+        fs::write(dir.join("invalid.schem"), NBT).unwrap();
+        let large = dir.join("large.schem");
+        fs::write(&large, &bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(large)
+            .unwrap()
+            .set_len(BINARY_BYTES as u64 + 1)
+            .unwrap();
+        for bad in [
+            "test.nbt",
+            "../test.schem",
+            "invalid.schem",
+            "large.schem",
+            "absent.schem",
+        ] {
+            assert!(host.read_schematic(bad).is_err());
+        }
+        assert_eq!(host.read_schematic("test.schem").unwrap(), bytes);
+        assert_eq!(fs::read(dir.join("test.schem")).unwrap(), bytes);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 4);
     }
 
     #[test]

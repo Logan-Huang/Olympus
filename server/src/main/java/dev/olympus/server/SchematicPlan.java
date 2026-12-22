@@ -46,7 +46,7 @@ import java.util.TreeMap;
  * registry data, block state logic and a recipe snapshot. Never reads or changes a world.
  */
 final class SchematicPlan {
-    enum Mode { AIR, SKIP, SECONDARY, PLACE, TILL, PATH, SPREAD, POT, BUCKET, WATERLOG }
+    enum Mode { AIR, SKIP, SECONDARY, PLACE, TILL, PATH, POT, BUCKET, WATERLOG }
 
     /** One distinct palette state. item is the vanilla item path that places it, or null. */
     record Entry(String text, BlockState state, Mode mode, Tier tier, String item, String extra, int units,
@@ -60,7 +60,37 @@ final class SchematicPlan {
     record Report(String name, String format, int width, int height, int length, int blocks, int targets,
                   int buildable, int supplied, int unsupported, int impossible, int temporary, int entities,
                   int blockEntities, int regions, long effortTicks, String fingerprint, List<Line> materials,
-                  List<Issue> skipped, List<String> notes) {}
+                  List<Issue> skipped, List<String> notes, Drawing drawing, int prefilled) {
+        Report withPrefilled(int count) {
+            return count == prefilled ? this : new Report(name, format, width, height, length, blocks, targets,
+                    buildable, supplied, unsupported, impossible, temporary, entities, blockEntities, regions, effortTicks,
+                    fingerprint, materials, skipped, notes, drawing, count);
+        }
+    }
+
+    // Keep the analyzed shape available after reopening Projects. A compact
+    // palette avoids a full block-state string for every cell on each poll.
+    record Drawing(List<String> palette, List<Integer> cells) {}
+    private static Drawing drawing(SchematicFile.Model model, Entry[] entries, int blocks) {
+        if (blocks == 0 || blocks > 8192 || model.width() > 128 || model.length() > 128 || model.height() > 128)
+            return null;
+        var palette = new LinkedHashMap<String, Integer>();
+        var encoded = new ArrayList<Integer>(2 * blocks);
+        var cells = model.cells();
+        for (int i = 0; i < cells.length; i++) {
+            if (cells[i] < 0) continue;
+            var e = entries[cells[i]];
+            if (e.mode() == Mode.AIR) continue;
+            if (e.state() == null) return null;
+            var text = BlockStateParser.serialize(e.state()).replaceFirst("^minecraft:", "");
+            if (text.length() > 192) return null;
+            int index = palette.computeIfAbsent(text, ignored -> palette.size());
+            if (index >= 512) return null;
+            encoded.add(i);
+            encoded.add(index);
+        }
+        return new Drawing(List.copyOf(palette.keySet()), List.copyOf(encoded));
+    }
 
     final String name;
     final SchematicFile.Model model;
@@ -80,11 +110,12 @@ final class SchematicPlan {
     int height() { return model.height(); }
     int length() { return model.length(); }
 
-    static final Set<String> SOURCES = Set.of("oak_log", "spruce_log", "birch_log", "jungle_log", "acacia_log",
+    static final Set<String> SOURCES = FieldMaterials.sources("oak_log", "spruce_log", "birch_log", "jungle_log", "acacia_log",
             "dark_oak_log", "mangrove_log", "cherry_log", "pale_oak_log", "cobblestone", "cobbled_deepslate", "sand",
-            "red_sand", "dirt", "white_wool");
+            "red_sand", "dirt", "white_wool", "quartz", "blackstone", "crimson_stem", "crimson_fungus",
+            "iron_ingot", "copper_ingot");
     /** CustomSupply heats only these. A furnace recipe for anything else needs a supplied input or output. */
-    static final Set<String> SMELTED = Set.of("stone", "glass", "charcoal");
+    static final Set<String> SMELTED = FieldMaterials.furnace();
     static final Set<SchematicMaterials.Kind> SKILLS = Set.of(SchematicMaterials.Kind.CRAFT, SchematicMaterials.Kind.SMELT);
 
     private SchematicPlan(String name, SchematicFile.Model model, Entry[] entries, List<Target> targets, int[] order,
@@ -166,6 +197,12 @@ final class SchematicPlan {
 
     static String path(Block block) { return BuiltInRegistries.BLOCK.getKey(block).getPath(); }
 
+    /** An axe retains the axis of the log or bark block it strips. */
+    static BlockState bark(BlockState target, String input) {
+        return BuiltInRegistries.BLOCK.getValue(net.minecraft.resources.Identifier.withDefaultNamespace(input))
+                .defaultBlockState().setValue(BlockStateProperties.AXIS, target.getValue(BlockStateProperties.AXIS));
+    }
+
     /** Classify one palette state. Pure apart from immutable registry and recipe reads. */
     static Entry classify(String text, BlockState state, java.util.function.Predicate<String> recipes) {
         if (state == null) return new Entry(text, null, Mode.SKIP, Tier.IMPOSSIBLE, null, null, 0, false,
@@ -190,7 +227,6 @@ final class SchematicPlan {
         switch (id) {
             case "farmland" -> { return new Entry(text, state, Mode.TILL, Tier.BUILDABLE, "dirt", "wooden_hoe", 1, false, null); }
             case "dirt_path" -> { return new Entry(text, state, Mode.PATH, Tier.BUILDABLE, "dirt", "wooden_shovel", 1, false, null); }
-            case "grass_block" -> { return new Entry(text, state, Mode.SPREAD, Tier.BUILDABLE, "dirt", null, 1, false, null); }
             default -> {}
         }
         if (state.getBlock() instanceof FlowerPotBlock pot && pot.getPotted() != Blocks.AIR) {
@@ -208,7 +244,8 @@ final class SchematicPlan {
                 "no item places this block");
         String itemId = BuiltInRegistries.ITEM.getKey(item).getPath();
         int units = SchematicRules.units(parsed);
-        Tier tier = tier(itemId, recipes);
+        String bark = SchematicRules.unstripped(itemId);
+        Tier tier = tier(bark == null ? itemId : bark, recipes);
         if (wet) tier = worse(tier, tier("water_bucket", recipes));
         return new Entry(text, state, Mode.PLACE, tier, itemId, null, units, wet, null);
     }
@@ -325,6 +362,20 @@ final class SchematicPlan {
             targets.add(new Target(i, x, y, z, cells[i], e.mode(), e.item(), e.units()));
         }
         int primaries = targets.size();
+        // Vertical chains over a chandelier need a vertical click face. Start at a solid ceiling
+        // and work down. Free-standing chains without a ceiling can still be built from below.
+        var suspended = new BitSet(primaries);
+        for (int t = primaries - 1; t >= 0; t--) {
+            var target = targets.get(t);
+            var state = entries[target.entry()].state();
+            if (!target.item().endsWith("_chain") || !state.hasProperty(BlockStateProperties.AXIS)
+                    || state.getValue(BlockStateProperties.AXIS) != Direction.Axis.Y || target.y() + 1 >= h) continue;
+            int above = targetAt[target.cell() + plane];
+            if (above < 0) continue;
+            var support = entries[targets.get(above).entry()].state();
+            if (suspended.get(above) || !(support.getBlock() instanceof FallingBlock)
+                    && support.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)) suspended.set(t);
+        }
         var temps = new ArrayList<SchematicOrder.Temp>();
         for (int t = 0; t < primaries; t++) {
             var target = targets.get(t);
@@ -346,6 +397,10 @@ final class SchematicPlan {
                 if (!survives(state, reader, pos)) deps.add(nt);
                 removed[0] = null;
             }
+            if (suspended.get(t)) {
+                int above = targetAt[target.cell() + plane];
+                if (!deps.contains(above)) deps.add(above);
+            }
             boolean falling = state.getBlock() instanceof FallingBlock;
             if (falling && target.y() > 0) {
                 int below = targetAt[((target.y() - 1) * l + target.z()) * w + target.x()];
@@ -354,6 +409,25 @@ final class SchematicPlan {
             }
             // A pair is placed whole from its primary half. The partner cell only has to be clear.
             var partner = partner(state, pos);
+            // Placing bark and then stripping it needs a clear second click. A wall or piece of
+            // furniture right beside the floor can close the last stance in a compact room.
+            if (target.y() == 1) {
+                for (int x = Math.max(0, target.x() - 1); x <= Math.min(w - 1, target.x() + 1); x++)
+                    for (int z = Math.max(0, target.z() - 1); z <= Math.min(l - 1, target.z() + 1); z++) {
+                        int floor = targetAt[z * w + x];
+                        if (floor >= 0 && SchematicRules.unstripped(targets.get(floor).item()) != null
+                                && !deps.contains(floor)) deps.add(floor);
+                    }
+            }
+            // Vanilla can place a floating bed. In a furnished room that can seal the unfinished
+            // floor under its head before a worker has a chance to strip the wood with an axe.
+            if (state.getBlock() instanceof BedBlock && partner != null && target.y() > 0) {
+                for (var cell : List.of(pos, partner)) {
+                    if (cell.getX() < 0 || cell.getX() >= w || cell.getZ() < 0 || cell.getZ() >= l) continue;
+                    int below = targetAt[((cell.getY() - 1) * l + cell.getZ()) * w + cell.getX()];
+                    if (below >= 0 && !deps.contains(below)) deps.add(below);
+                }
+            }
             int stage;
             var shape = state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
             boolean full = state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
@@ -413,11 +487,18 @@ final class SchematicPlan {
             issues.add(new Issue(s.getKey(), n, e.tier().name().toLowerCase(java.util.Locale.ROOT), e.reason()));
         }
         issues.sort(Comparator.comparingInt(Issue::count).reversed());
-        var planned = SchematicMaterials.plan(bill, Map.of(), recipes, SOURCES, SKILLS);
+        // Price the raw log/wood recipe while keeping the paid and displayed bill exact.
+        var inputs = new TreeMap<String, Integer>();
+        for (var b : bill.entrySet()) {
+            String bark = SchematicRules.unstripped(b.getKey());
+            inputs.merge(bark == null ? b.getKey() : bark, b.getValue(), Integer::sum);
+        }
+        var planned = SchematicMaterials.plan(inputs, Map.of(), recipes, SOURCES, SKILLS);
         var lines = new ArrayList<Line>();
         for (var b : bill.entrySet()) {
-            boolean mine = planned.acquirable().contains(b.getKey());
-            String source = !mine ? "supply" : SOURCES.contains(b.getKey()) ? "gather"
+            String bark = SchematicRules.unstripped(b.getKey());
+            boolean mine = planned.acquirable().contains(bark == null ? b.getKey() : bark);
+            String source = !mine ? "supply" : bark != null ? "strip with axe" : SOURCES.contains(b.getKey()) ? "gather"
                     : SMELTED.contains(b.getKey()) ? "smelt" : "craft";
             lines.add(new Line(b.getKey(), b.getValue(), mine ? "buildable" : "supplied", source));
         }
@@ -431,15 +512,16 @@ final class SchematicPlan {
         if (!temps.isEmpty()) notes.add(temps.size() + " temporary supports will be placed and removed");
         if (result.unsupported().cardinality() > 0)
             notes.add(result.unsupported().cardinality() + " blocks have no buildable support path");
-        boolean grass = targets.stream().anyMatch(t -> t.mode() == Mode.SPREAD);
-        if (grass) notes.add("grass is laid as dirt and left to spread");
+        if (bill.containsKey("grass_block")) notes.add("Grass blocks need Silk Touch or an existing supply.");
+        if (bill.keySet().stream().anyMatch(id -> SchematicRules.unstripped(id) != null))
+            notes.add("Workers can strip matching logs and wood in place with an axe.");
         if (model.regions() > 1) notes.add(model.regions() + " Litematica regions merged");
         long effort = planned.effortTicks() + (long) temps.size() * 2 * SchematicMaterials.PLACE_TICKS;
         var fingerprint = fingerprint(model, entries);
         var report = new Report(name, model.format(), w, h, l, blocks, targets.size(), buildable, supplied, unsupported,
                 impossible, temps.size(), model.entities(), model.blockEntities(), model.regions(), effort, fingerprint,
                 List.copyOf(lines.subList(0, Math.min(512, lines.size()))),
-                List.copyOf(issues.subList(0, Math.min(512, issues.size()))), List.copyOf(notes));
+                List.copyOf(issues.subList(0, Math.min(512, issues.size()))), List.copyOf(notes), drawing(model, entries, blocks), 0);
         int[] stageArray = stages.stream().mapToInt(Integer::intValue).toArray();
         boolean[] supportArray = new boolean[supports.size()];
         for (int i = 0; i < supportArray.length; i++) supportArray[i] = supports.get(i);

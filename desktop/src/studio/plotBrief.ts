@@ -1,8 +1,8 @@
 import { Woods, type MapSurface } from '../data.ts';
-import { containsPlot, dimensions, footprint, parseSize, sizeText, studioSize, type StudioPlot } from '../houseSize.ts';
-import { interpret, readPreferences, type Edition } from './brief.ts';
+import { containsPlot, dimensions, footprint, parseSize, sizeText, studioSize, suggestedSize, type StudioPlot } from '../houseSize.ts';
+import { description, interpret, readPreferences, rememberView, reroll, revise, type Book, type Edition } from './brief.ts';
 import { timber } from './survival.ts';
-import { readConcept } from './concept.ts';
+import { describe, designConcept, readConcept } from './concept.ts';
 
 const words=(id:string)=>id.replaceAll('_',' ');
 const names=(list:readonly string[])=>[...new Set(list)].sort((a,b)=>b.length-a.length);
@@ -38,7 +38,8 @@ export function plotDesign(text:string,edition:Edition,plot:StudioPlot,choices?:
     specified=true;
   }
   const prefs=readPreferences(prompt);
-  const recognized=!!match||woods.size>0||specified||Object.values(prefs).some(Boolean)||/\b(build|house|home|hall|cabin|cottage|manor|lodge)\b/.test(prompt)||!!readConcept(prompt).archetype;
+  const recognized=!!match||woods.size>0||specified||Object.values(prefs).some(Boolean)||/\b(build|house|home|hall|cabin|cottage|manor|lodge)\b/.test(prompt)
+    ||Object.values(readConcept(prompt)).some(cue=>Array.isArray(cue)?cue.length:cue);
   if(!recognized) throw Error('Describe the house size, wood, walls, roof or style. Try “spruce house with stone brick walls”.');
   const brief={...interpret(prompt,edition.brief),finish};
   const span=studioSize(size);
@@ -47,4 +48,25 @@ export function plotDesign(text:string,edition:Edition,plot:StudioPlot,choices?:
   const unsupported=typeof span==='object' && (prefs.garden||prefs.skyline||prefs.facade==='rose'||/\b(?:turrets?|spires?|towers?)\b/.test(prompt));
   return {span,edition:{brief,wood,source:'Local house design',detail},message:detail+
     (unsupported?'. Estate towers, rose windows and ornamental paths are available in Manor estate export.':'')};
+}
+
+/** The same furnished draft powers Projects and Studio's local Generate action. */
+export function localPlotDesign(prompt:string, current:Edition, plot:StudioPlot, choices?:MapSurface['choices']) {
+  const {span,edition}=plotDesign(prompt,current,plot,choices);
+  const size=dimensions(span);
+  const fixed=readPreferences(prompt).seed;
+  const seed=fixed??reroll(current.brief.seed);
+  const concept=designConcept(prompt,size.width,size.depth,seed,fixed?undefined:current.concept);
+  return {span,size,edition:{...edition,brief:{...edition.brief,seed},concept,
+    source:'Local designer',detail:describe(concept)+' · seed '+seed}};
+}
+
+/** Projects edits the Studio book only. The server's selected preview is independent. */
+export function planHouse(text:string, book:Book, plot:StudioPlot, choices?:MapSurface['choices']) {
+  const prompt=description.safeParse(text);
+  if(!prompt.success) throw Error('Write a plain brief of up to 512 characters.');
+  const target={...plot,span:plot.span??plot.anchor?.size??suggestedSize};
+  const {span,edition}=localPlotDesign(prompt.data,book.editions[book.index]!,target,choices);
+  const next=revise(rememberView(book,plot.span),edition);
+  return {book:{...next,text:prompt.data},plot:{...plot,span}};
 }

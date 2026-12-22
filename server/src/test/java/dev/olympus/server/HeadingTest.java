@@ -50,6 +50,16 @@ final class HeadingTest {
         assertTrue(hill.pitch() >= 3 && hill.pitch() <= 5);
     }
 
+    @Test void easesTheViewThroughAShortAirborneLandingWithoutChangingCourse() {
+        var ground = Heading.walking(-40, 0, 1, .25, 0);
+        var air = Heading.walking(-40, 0, 1, .25, 0, true);
+        assertTrue(Math.abs(air.yaw() + 40) < Math.abs(ground.yaw() + 40));
+        assertTrue(air.forward() > 0);
+        double yaw = Math.toRadians(air.yaw());
+        assertEquals(1, air.strafe() * Math.cos(yaw) - air.forward() * Math.sin(yaw), 1e-6);
+        assertEquals(0, air.strafe() * Math.sin(yaw) + air.forward() * Math.cos(yaw), 1e-6);
+    }
+
     @Test void usesASidestepForCloseCorrectionsAndIgnoresTinyWobbles() {
         var step = Heading.walking(0, 78, 0.35, 0, 0);
         assertEquals(0, step.yaw());

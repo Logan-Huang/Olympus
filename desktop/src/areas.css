@@ -3,6 +3,20 @@
 }
 .planning .pin-lines {display:none}
 .planning.picking canvas {cursor:crosshair}
+.build-lines {position:absolute;inset:0;pointer-events:none}
+.atlas .pin.build-pin {max-width:120px;gap:5px;background:#322215f5;color:#ffbf75;border-color:#c98142}
+.build-pin span,.site-index .location span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.atlas .map-readout {max-width:calc(100% - 80px);overflow:hidden;text-overflow:ellipsis}
+.site-index {padding-bottom:12px;margin-bottom:15px;border-bottom:1px solid var(--line)}
+.site-index h3 {display:flex;gap:6px;align-items:center}
+.site-index .location {font-size:12px;gap:8px;text-align:left}
+.site-index .location span {flex:1}
+.site-index .location small {display:block;margin-top:3px}
+.site-index .location b {font:550 11px var(--mono);color:#ffbf75}
+.site-index .map-area b {background:#14312f;color:#97e3d6;border-radius:4px;padding:4px;min-width:23px;text-align:center}
+.site-index h3 svg {color:#ffbf75}
+.plans-index .row button {font-size:11px;padding:5px 8px;gap:4px}
+.map-index .site-index + h3 {margin-top:14px}
 .area-editor {display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .area-editor label,.area-point {display:grid;gap:6px}
 .area-editor select,.area-editor input:not([type=checkbox]) {width:100%;min-width:0;margin:0;padding:7px 9px}

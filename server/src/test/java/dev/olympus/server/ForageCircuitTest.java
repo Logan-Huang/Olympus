@@ -5,6 +5,17 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class ForageCircuitTest {
+    @Test void exhaustedBearingsExpireEvenBeforeTheFirstHouseIsFinished() {
+        var circuit = new ForageCircuit();
+        var hill = new Cell(11, -30);
+        assertFalse(circuit.exploring(hill, 48_000, false));
+        circuit.remember(new Cell(9, -31));
+        assertFalse(circuit.exploring(hill, 49_199, false));
+        assertFalse(circuit.fresh(9, -31));
+        assertFalse(circuit.exploring(hill, 49_200, false));
+        assertTrue(circuit.fresh(9, -31));
+    }
+
     @Test void checksFreshGroundUntilReturnIsDue() {
         var circuit = new ForageCircuit();
         var door = new Cell(-6, 20);

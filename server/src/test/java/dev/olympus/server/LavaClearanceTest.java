@@ -33,6 +33,13 @@ final class LavaClearanceTest {
         assertEquals(3, LavaClearance.retreat(tunnel(7, 8), 7, 1, 5));
     }
 
+    @Test void aSpillBehindTheMinerCutsOffTheFarSideOfTheTunnel() {
+        // Daedalus was two blocks past the spill. The tunnel mouth was
+        // five blocks away, with the lava directly on the route.
+        assertEquals(-1, LavaClearance.retreat(tunnel(8, 5), 7, 4, 5));
+        assertEquals(2, LavaClearance.retreat(new double[]{25, 1, 9}, 3, 4, 5));
+    }
+
     @Test void theSearchLooksAtMostTwelveTreadsBack() {
         // Treads 0..19 all within 4 blocks except the start: only the last twelve are considered.
         var away = new double[20];

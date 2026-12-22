@@ -18,6 +18,7 @@ import static dev.olympus.smoke.ServerScenario.check;
 /** Reuse the real district crew. The isolated fixture contributes only loose stone and torches for the edging. */
 final class CourtyardProbe {
     private final BaseProbe district = new BaseProbe(46);
+    private String supplied;
     private int ticks;
     private int start;
     private String foreman;
@@ -31,6 +32,16 @@ final class CourtyardProbe {
         ticks++;
         var players = server.getPlayerList();
         var level = server.overworld();
+        if (supplied == null && ticks > 40) {
+            // At the start of the road shift, the foreman may already be
+            // surveying before the next live snapshot reaches disk.
+            supplied = dev.olympus.server.StockProbe.roadWorker();
+            if (supplied != null) {
+                var bag = players.getPlayerByName("AI." + supplied).getInventory();
+                check(bag.add(new ItemStack(Items.COBBLESTONE, 12)) && bag.add(new ItemStack(Items.TORCH, 2)),
+                        "No room for surplus stone");
+            }
+        }
         if (start == 0) {
             district.tick(server, command);
             var file = Path.of("olympus-live.json");
@@ -39,12 +50,6 @@ final class CourtyardProbe {
             if (!frame.has("project")) return false;
             var plan = frame.getAsJsonObject("project");
             if (!plan.get("name").getAsString().equals("Medieval house")) return false;
-            if (plan.get("completed").getAsInt() > 180 && foreman == null) {
-                foreman = plan.getAsJsonArray("workers").get(0).getAsString();
-                var inventory = players.getPlayerByName("AI." + foreman).getInventory();
-                check(inventory.add(new ItemStack(Items.COBBLESTONE, 12)) && inventory.add(new ItemStack(Items.TORCH, 2)),
-                        "No room for surplus stone");
-            }
             if (!plan.get("status").getAsString().startsWith("built ")) return false;
             check(plan.get("completed").getAsInt() == plan.get("total").getAsInt()
                     && frame.getAsJsonArray("buildings").size() == 2, "Need two verified homes");
@@ -56,8 +61,16 @@ final class CourtyardProbe {
             }
             frontage = starter.getZ() - z - 1;
             check(frontage >= 6 && frontage <= 9 && Math.abs(x) <= 2, "Unexpected door spacing " + x + " " + z);
-            for (String worker : java.util.List.of("Hermes", "Athena", "Atlas"))
-                if (!worker.equals(foreman)) command.accept("mode " + worker + " manual");
+            // Start the stocked road test at the handoff. Off-shift builders can
+            // spend early supplies on a pick and shovel while the roof is going up.
+            foreman = plan.getAsJsonArray("workers").get(0).getAsString();
+            for (String worker : java.util.List.of("Hermes", "Athena", "Atlas")) {
+                if (worker.equals(foreman)) continue;
+                command.accept("mode " + worker + " manual");
+                var helper = players.getPlayerByName("AI." + worker);
+                if (Math.abs(helper.getX()) < 3 && helper.getZ() > z && helper.getZ() < starter.getZ())
+                    command.accept("travel " + worker + (helper.getX() < 0 ? " -8" : " 8") + " -60 1");
+            }
             start = ticks;
             return false;
         }
@@ -87,6 +100,7 @@ final class CourtyardProbe {
             if (level.getBlockState(floor.above(2)).is(Blocks.TORCH)) lamps++;
         }
         if (lamps < 2 || edges < 4) return false;
+        check(foreman.equals(supplied), "The foreman must have received the road supplies");
         check(level.getBlockState(starter).is(Blocks.OAK_DOOR) && level.getBlockState(new BlockPos(x, -60, z)).is(Blocks.OAK_DOOR),
                 "Courtyard damaged a door");
         int tiles = path.size();

@@ -9,6 +9,12 @@ final class DescentPlan {
 
     enum Step { MINE_TOP, MINE_MID, MINE_LOW, STEP, DROP, LOOK, SEAL, TURN, ARRIVED }
 
+    // Try each side once. A thick aquifer earns at most two further
+    // branches, and only by gaining real depth between blocked landings.
+    static boolean branch(int attempts, int firstBlockedY, int y) {
+        return attempts < 4 || attempts < 6 && firstBlockedY - y >= 4 * (attempts - 3);
+    }
+
     /** The longest fall into an opening that costs no health. */
     static final int SAFE_DROP = 3;
 

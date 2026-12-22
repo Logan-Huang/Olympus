@@ -43,7 +43,7 @@ async function models(t: TestContext) {
       }
       active++;
       peak = Math.max(peak, active);
-      const prompt = String(body.messages[1].content);
+      const prompt = String(body.messages.at(-1).content);
       const action = prompt.includes('Preview a welcoming house') ? gallery
         : prompt.includes('a grand home') || prompt.includes('woodland manor')
           ? { type: 'design', style: 'lodge', width: 15, depth: 9, wood: 'spruce', turns: -1 } : speak;

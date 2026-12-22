@@ -24,14 +24,17 @@ export function customScene(name:string,cells:Cell[],roof=true):StudioPlan {
       }).join(',')+']';
     }
     blocks.push({x,y,z,role,state});
-    if(state.includes('_door[')) {
+    if(state.includes('_door[') && state.includes('half=lower') && !grid.has(key(x,y+1,z))) {
       height=Math.max(height,y+2);
       blocks.push({x,y:y+1,z,role,state:state.replace('half=lower','half=upper')});
     }
-    if(state.includes('_bed[')) {
-      const head=x+(state.includes('facing=east')?1:-1);
-      width=Math.max(width,head+1);
-      blocks.push({x:head,y,z,role,state:state.replace('part=foot','part=head')});
+    if(state.includes('_bed[') && state.includes('part=foot')) {
+      const facing=bearings.find(dir=>state.includes('facing='+dir));
+      if (!facing) continue;
+      const [dx,dz]=steps[facing], hx=x+dx, hz=z+dz;
+      if (hx<0 || hz<0 || hx>=64 || hz>=64 || grid.has(key(hx,y,hz))) continue;
+      width=Math.max(width,hx+1);depth=Math.max(depth,hz+1);
+      blocks.push({x:hx,y,z:hz,role,state:state.replace('part=foot','part=head')});
     }
   }
   return {name,width,depth,height,blocks};

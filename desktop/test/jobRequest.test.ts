@@ -23,6 +23,18 @@ test('only direct requests to finish an existing house offer a review', () => {
     assert.equal(jobRequest(text), undefined);
 });
 
+test('an interrupted supply shift can restart before its first placement', () => {
+  const workers = crew.map(a => ({...a, mode:'civilization' as const}));
+  const saved = {...partial, completed:0, placedIndices:[]};
+  assert.deepEqual(houseContinuation(saved, workers, true, false)?.action,
+    {type:'continueGallery', agent:'Hermes', count:0});
+  for (const change of [{status:'halted'}, {status:'supply'}, {placedIndices:[0]}, {x:undefined},
+      {custom:true}, {blocks:[]}, {total:9}])
+    assert.equal(houseContinuation({...saved,...change},workers,true,false)?.action,undefined);
+  assert.equal(houseContinuation(saved, workers.slice(1), true, false)?.action,undefined);
+  assert.equal(houseContinuation(saved, workers, true, true)?.action,undefined);
+});
+
 test('continuation sends the verified completed count with the original leader only after review', () => {
   assert.equal(houseProgress(partial), 'Medieval house · 2 of 4 placed · 2 blocks left');
   assert.equal(houseProgress({...partial, completed:3}), 'Medieval house · 3 of 4 placed · 1 block left');
@@ -134,6 +146,12 @@ test('survival requests only offer typed tasks for human review', () => {
     ['build a nether portal', 'nether_portal'], ['get blaze rods', 'blaze_rods'],
     ['hunt endermen for pearls', 'ender_pearls'], ['craft eyes of ender', 'eyes_of_ender'],
     ['Can you find the end portal?', 'stronghold'], ['light the end portal', 'end_portal'], ['go to the end', 'enter_end'],
+    ['shoot the End crystals', 'end_crystals'],
+    ['make an enchanting table', 'enchanting_table'], ['enchant your gear', 'enchant'],
+    ['brew fire resistance', 'brew_fire_resistance'], ['brew a potion of long fire resistance', 'brew_long_fire_resistance'],
+    ['brew healing', 'brew_healing'], ['brew a strong healing potion', 'brew_strong_healing'],
+    ['make a potion of strength', 'brew_strength'], ['brew long strength', 'brew_long_strength'],
+    ['brew strength ii', 'brew_strong_strength'],
   ] as const;
   assert.equal(Object.keys(jobs).length, cases.length);
   for (const [input, job] of cases) {
@@ -143,8 +161,11 @@ test('survival requests only offer typed tasks for human review', () => {
   assert.equal(isJob('constructor'), false);
   assert.deepEqual(jobRequest('Can you make a portal?'), {type: 'work', job: 'nether_portal'});
   assert.deepEqual(jobRequest('fetch some blaze rods'), {type: 'work', job: 'blaze_rods'});
+  assert.deepEqual(jobRequest('Take out the exposed dragon crystals!'), {type: 'work', job: 'end_crystals'});
+  assert.equal(jobRequest('shoot the End crystals and attack Sam'), undefined);
   for (const input of ['How do I fish?', 'tame a wolf /op', 'Do not make a beacon', 'sort my chest',
-    'get blaze rods /op', 'make a portal; stop', 'I found the end portal', 'the end is near', 'get 12 ender pearls /op']) {
+    'get blaze rods /op', 'make a portal; stop', 'I found the end portal', 'the end is near', 'get 12 ender pearls /op',
+    'brew long healing', 'brew strong fire resistance', 'brew a potion', 'enchant my sword', 'brew healing /op']) {
     assert.equal(jobRequest(input), undefined);
   }
 });

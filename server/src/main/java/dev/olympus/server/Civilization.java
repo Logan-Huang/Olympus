@@ -15,6 +15,9 @@ final class Civilization {
         Goal waiting(String reason) { return new Goal(objective, steps, current, progress, reason); }
     }
     record Decision(Goal goal, Skill action) {}
+    // A deep branch can load a pack several times before one diamond pick
+    // wears out. Carry three cache recipes plus four boards for handles.
+    private static final int BRANCH_SUPPLIES = 3 * 8 + 4;
     private static final List<String> MINE = List.of("Collect timber", "Prepare boards, sticks and a table",
             "Make a wooden pickaxe", "Mine three stone", "Upgrade to a stone pickaxe",
             "Find three raw iron and furnace stone", "Smelt iron", "Craft an iron pickaxe",
@@ -26,14 +29,18 @@ final class Civilization {
     private Civilization() {}
 
     static boolean miner(Agent a) {
-        return switch (a.slot()) { case "Hades", "Hephaestus", "Poseidon", "Orion" -> true; default -> false; };
+        return switch (a.slot()) {
+            case "Hades", "Hephaestus", "Poseidon", "Orion", "Ares", "Iris", "Daedalus", "Hestia",
+                    "Hermes", "Artemis" -> true;
+            default -> false;
+        };
     }
 
     static Direction heading(Agent a, int turns) {
         Direction initial = switch (a.slot()) {
-            case "Hades" -> Direction.EAST;
-            case "Orion" -> Direction.NORTH;
-            case "Hephaestus" -> Direction.WEST;
+            case "Hades", "Ares", "Hermes" -> Direction.EAST;
+            case "Orion", "Iris", "Artemis" -> Direction.NORTH;
+            case "Hephaestus", "Hestia" -> Direction.WEST;
             default -> Direction.SOUTH;
         };
         for (int i = 0; i < Math.floorMod(turns, 4); i++) initial = initial.getClockWise();
@@ -62,11 +69,20 @@ final class Civilization {
 
     private static Decision plan(Agent a, EntityPlayerMPFake p, Tasks tasks, int failures, int turns, MineTrail trail,
                                  boolean forIron, Landmarks landmarks, boolean toolTrip) {
+        if (landmarks == null) landmarks = tasks.landmarks;
         var inv = p.getInventory();
+        var buried = Excavate.freeFeet(p, tasks.claims());
+        if (buried != null) return new Decision(new Goal("Free the mining route",
+                List.of("Dig out of fallen sand or gravel"), 0, "Clear footing", ""), buried);
         // Leave two slots for ore and a last pickup on the way out.
-        if (trail.returning() || trail.active() && Prospect.packHeavy(p)) {
-            var retreat = trail.retrace(tasks, p, trail.newGems(inv.countItem(Items.DIAMOND)), true);
-            if (retreat != null) return retreat;
+        var bank = trail.bankLoad(tasks, p);
+        if (bank != null) return bank;
+        // Walking a circle in a depleted chamber is not progress. When
+        // even a fresh wall search failed, leave by the known stairs.
+        if (!forIron && trail.exhausted() && trail.active()) {
+            trail.rejectBranch(24);
+            var leave = trail.retrace(tasks, p, trail.newGems(inv.countItem(Items.DIAMOND)), true);
+            if (leave != null) return leave;
         }
         if (failures >= 4 && failures % 4 == 0) {
             var retreat = trail.backtrack(tasks, p);
@@ -108,27 +124,57 @@ final class Civilization {
         boolean stonePick = FieldTools.redundant(p, "stone_pickaxe");
         boolean woodPick = FieldTools.redundant(p, "wooden_pickaxe");
         int sticks = inv.countItem(Items.STICK);
-        int stage = diamonds >= 8 ? MINE.size() : ironPick && !forIron ? 8 : ingots >= 3 ? 7 :
+        int stage = diamonds >= 8 && !trail.active() ? MINE.size() : ironPick && !forIron ? 8 : ingots >= 3 ? 7 :
                 raw + ingots >= 3 && (stone >= 8 || inv.countItem(Items.FURNACE) > 0
                         || Workshop.visible(p, Blocks.FURNACE) != null) ? 6 :
                 stonePick || ironPick ? 5 : stone >= 3 ? 4 : woodPick ? 3 : 2;
         var reserve = FieldKit.reserve(p, trail);
+        if (!trail.active() && stage < 6 && failures == 0 && (forIron || !ironPick) && ingots + raw < 3) {
+            var visit = tasks.ironStock.supplement(a, p, tasks, 3, false);
+            if (visit != null) return new Decision(new Goal("Supply the first iron tool",
+                    List.of("Collect shared iron", "Craft the tool"), 0,
+                    (ingots + raw) + "/3 iron", ""), visit);
+        }
         if (!forIron && (stage == 5 || stage >= 8) && !trail.active()
                 && (trail.restock() || diamonds > 0 || p.getBlockY() >= 50)) {
             var pack = pack(a, p, tasks, direction, failures, trail, reserve, planks, stone);
             if (pack != null) return pack;
         }
-        // Don't manufacture a stone spare while carrying a useful iron or diamond pick.
-        // Walk home before the last safe cuts, then use the worn tool for shallow iron work.
-        boolean conserve = stage == 8 && reserve.protectPick();
-        if (conserve && trail.active() && reserve.stopCutting()) {
+        if (stage == 5 && !forIron && !ironPick && trail.length() >= 8 && failures == 0 && stone >= 13) {
+            var blade = Armory.upgrade(p, tasks, direction, trail);
+            if (blade != null) return blade;
+        }
+        // A stone axe doubles as a melee weapon and packs the portable
+        // table quickly. Keep the full furnace and handle budget first.
+        if (stage == 5 && !forIron && !ironPick && trail.length() >= 8 && failures == 0
+                && stone >= 11 && planks >= 6 && reserve.bench()
+                && !Armory.armed(p) && !Prospect.packHeavy(p)) {
+            Skill tool = sticks < 2 ? tasks.craft("sticks", 1)
+                    : Workshop.craft(tasks, p, direction, "stone_axe", 1, trail);
+            return new Decision(new Goal("Prepare for cave encounters",
+                    List.of("Pack a stone axe"), 0, "Keep eight stone for the furnace", ""), tool);
+        }
+        // A miner approaching the last iron edge needs a working tunnelling
+        // tool. Spend the iron on valuable ore and use stone on plain rock.
+        if (stage == 8 && trail.active() && reserve.needsRockPick() && stone >= 3
+                && inv.countItem(Items.STONE_PICKAXE) == 0 && failures < 3) {
+            Skill tool = planks < reserve.replacementBoards() ? tasks.craft("planks", 1)
+                    : sticks < 2 ? tasks.craft("sticks", 1)
+                    : !reserve.bench() && Workshop.visible(p, Blocks.CRAFTING_TABLE) == null
+                    ? tasks.craft("crafting_table", 1)
+                    : Workshop.rockPick(tasks, p, direction, trail);
+            return new Decision(new Goal("Save the iron pick for ore",
+                    List.of("Make a stone pick for the tunnel"), 0, reserve.gemCuts() + " iron cuts left", ""), tool);
+        }
+        boolean conserve = stage == 8 && !reserve.canWorkBranch();
+        if (conserve && trail.active()) {
             var retreat = trail.retrace(tasks, p, false, true);
             if (retreat != null) return retreat;
         }
         if (conserve) stage = 5;
         Skill action = null;
         if (stage == 8 || stage == 5 || stage == 3) {
-            if (!forIron && landmarks != null) {
+            if (landmarks != null) {
                 // A blocked face high in a fresh staircase is a reason to turn, not to climb home (benchmark: one
                 // "no dry bridge approach" at Y 50 walked Hades back to the surface). The fourth failure backtracks
                 // six treads into a new branch (above); only after six give up on this staircase.
@@ -153,6 +199,10 @@ final class Civilization {
                         : tasks.craft("torch", Math.min(4, Math.min(fuel, sticks - 2)));
             } else {
                 var branch = trail.branch(p.blockPosition(), direction);
+                if (branch != null && ironPick && stage == 8 && p.getBlockY() <= -46 && landmarks != null
+                        && p.level() == p.level().getServer().overworld()) {
+                    branch = freshBranch(p, tasks.claims(), trail, landmarks.lanes, branch);
+                }
                 if (branch == null) {
                     var retreat = trail.backtrack(tasks, p);
                     if (retreat != null) return new Decision(new Goal("Find a new mining route",
@@ -181,14 +231,27 @@ final class Civilization {
                     + (furnace ? inv.countItem(Items.COAL) > 0 ? 0 : 2 : sticks >= 2 ? 0 : 2)
                     + (stage == 2 ? 3 : 0);
             // Carry enough wood for the portable bench, replacement tools, torches and fuel.
-            if (stage == 2 && stone == 0 && failures < 2)
-                boards = Math.max(boards, (table || inv.countItem(Items.CRAFTING_TABLE) > 0 ? 24 : 28) - Math.min(sticks, 2));
+            if (stage == 2 && stone == 0 && failures < 2) {
+                int chest = !forIron && (toolTrip || miner(a)) && p.getBlockY() >= 48
+                        && MineStore.needsBoards(p, tasks) ? 8 : 0;
+                // Cutting the first boards or handles clears the failed
+                // forage counter. Keep a usable short kit instead of hiking
+                // back out for the same optional last logs after each craft.
+                int cache = miner(a) && !toolTrip && !forIron && !trail.active() && failures == 0
+                        && (planks == 0 || planks + logs * 4 < 36)
+                        ? BRANCH_SUPPLIES : 0;
+                boards = Math.max(boards, (table || inv.countItem(Items.CRAFTING_TABLE) > 0 ? 24 : 28)
+                        + chest + cache - Math.min(sticks, 2));
+            }
             // Fall back to a shorter expedition if a sparse forest cannot support a full kit.
             if (stage == 2 && (failures > 0 || planks >= 18 && planks < 24 && logs == 0))
                 boards = Math.min(boards, (table || inv.countItem(Items.CRAFTING_TABLE) > 0 ? 12 : 16) - Math.min(sticks, 2));
             if (planks + logs * 4 < boards) {
                 stage = 0;
-                action = tasks.forage(a, p, Math.ceilDiv(boards - planks - logs * 4, 4), failures);
+                int missing = boards - planks - logs * 4;
+                if (!trail.active() && !toolTrip && !forIron && failures == 0)
+                    action = tasks.mineStore.timber(a, p, tasks, missing);
+                if (action == null) action = tasks.forage(a, p, Math.ceilDiv(missing, 4), failures);
             } else if (planks < boards) {
                 stage = 1;
                 action = tasks.craft("planks", Math.ceilDiv(boards - planks, 4));
@@ -204,7 +267,7 @@ final class Civilization {
                         stage == 7 ? "iron_pickaxe" : stage == 4 ? "stone_pickaxe" : "wooden_pickaxe", 1, trail);
             }
         }
-        var ascent = trail.retrace(tasks, p, trail.newGems(diamonds), stage == 0 || trail.length() >= 480 || inv.getFreeSlot() < 0);
+        var ascent = trail.retrace(tasks, p, !forIron && trail.shouldBank(p), stage == 0 || trail.nearLimit() || inv.getFreeSlot() < 0);
         if (ascent != null) return ascent;
         if (conserve) return new Decision(new Goal("Prepare for the next mine trip",
                 List.of("Collect iron nearby", "Keep a safe route home"),
@@ -215,14 +278,50 @@ final class Civilization {
         return new Decision(new Goal("Mine diamonds", MINE, stage, progress, ""), action);
     }
 
+    static Direction freshBranch(EntityPlayerMPFake p, Claims claims, MineTrail trail, MiningLanes lanes,
+                                 Direction preferred) {
+        var here = p.blockPosition();
+        var best = preferred;
+        var landing = trail.deepLanding(here);
+        var heading = trail.heading(here);
+        if (heading == null) heading = preferred;
+        int penalty = Integer.MAX_VALUE;
+        for (var side : List.of(heading, heading.getClockWise(), heading.getCounterClockWise(), heading.getOpposite())) {
+            if (side != preferred && trail.branch(here, side) != side) continue;
+            int overlap = 3 * lanes.overlap(here.getX(), here.getY(), here.getZ(), side.getStepX(), side.getStepZ())
+                    + MiningLanes.distanceCost(here.getX()-landing.getX(), here.getZ()-landing.getZ(),
+                    side.getStepX(), side.getStepZ());
+            // An open junction can lead back into the same loop. After
+            // twelve empty steps, prefer a visible wall over another walk.
+            if (trail.seekWall()) {
+                var face = here.relative(side).above();
+                var aim = Prospect.nearFace(face, side);
+                if (!claims.inYard(face) && !claims.building(face) && Protection.permits(p, face)
+                        && Sight.hits(Sight.ray(p, aim, 3, net.minecraft.world.level.ClipContext.Fluid.ANY), face)
+                        && Excavate.stairRock(p.level().getBlockState(face))) overlap -= 200;
+            }
+            if (overlap < penalty) {
+                best = side;
+                penalty = overlap;
+                if (penalty == 0 && !trail.seekWall()) break;
+            }
+        }
+        return best;
+    }
+
     private static Decision pack(Agent agent, EntityPlayerMPFake p, Tasks tasks, Direction heading, int failures,
                                  MineTrail trail, MiningReserve reserve, int planks, int stone) {
-        int missing = reserve.packingBoards() - reserve.timber();
+        // Carry enough for a side chest and handles before a long descent.
+        // A failed timber search may still take the shorter normal trip.
+        int cache = miner(agent) && failures == 0 && p.getBlockY() >= 48
+                ? Math.max(0, BRANCH_SUPPLIES - p.getInventory().countItem(Items.CHEST) * 8) : 0;
+        int missing = reserve.packingBoards() + cache - reserve.timber();
         int stage;
         Skill action;
         if (missing > 0) {
             stage = 0;
-            action = tasks.forage(agent, p, Math.ceilDiv(missing, 4), failures);
+            action = failures == 0 ? tasks.mineStore.timber(agent, p, tasks, missing) : null;
+            if (action == null) action = tasks.forage(agent, p, Math.ceilDiv(missing, 4), failures);
         } else if (reserve.sticks() < 4) {
             stage = 1;
             action = planks < 2 ? tasks.craft("planks", 1) : tasks.craft("sticks", 1);

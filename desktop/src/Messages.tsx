@@ -2,7 +2,8 @@ import { Goal } from './Goal';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowUp, Box, LockKeyhole, MessageCircle, PenTool, UsersRound } from 'lucide-react';
 import type { Monitor, Page } from './monitor';
-import { activityLabel, activeProject, humanize, suggestedCrew, timeOf } from './data';
+import { activityLabel, activeProject, humanize, timeOf } from './data';
+import {constructionCrew} from './district';
 import { pending, type Note, type Purpose } from './inboxData';
 import { Choices } from './Profiles';
 import { Empty, Mark, StateTag } from './ui';
@@ -56,7 +57,7 @@ export function Messages({ monitor: m, who, purpose, select, go, ask }: {
   const status = finish && plan && !plan.status.startsWith('preview') && plan.total > 0
     ? houseProgress(plan) + '. ' : '';
   const disabled = !m.inbox.ready || !agent?.online || sending || waiting || !m.canSend || !m.data?.worldId || m.data.controller !== 'ready'
-    || m.data.stopped || agent?.state === 'stopped' || (design && activeProject(m.data.project));
+    || m.data.stopped || agent?.state === 'stopped';
   const set = (value: string) => write(prev => ({ ...prev, [field]: value }));
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
@@ -65,13 +66,12 @@ export function Messages({ monitor: m, who, purpose, select, go, ask }: {
   const preview = m.data?.project?.status === 'preview ready';
   function build(type:'base'|'build') {
     const plan = m.data?.project;
-    const workers = suggestedCrew(online, name, type === 'build' ? plan?.crewMaterials : undefined,
-      type === 'build' && plan?.blocks.some(b => b.role.toLowerCase() === 'post'));
-    if (activeProject(m.data?.project)) return fail('A project is underway. Open Projects to check its progress.');
+    const workers = constructionCrew(m.data,online,m.studioArea?.near,name);
     if (type === 'build' && !preview) return fail('Request a design first. Only a ready preview can be built.');
-    if (type==='build' && plan?.custom) {
-      if (!workers.length) return fail('A builder needs to be available to start the house.');
-      return ask({type:'hallCrew',agents:workers.slice(0,3)});
+    if (type==='build' && (plan?.custom || plan?.schematic)) {
+      const team=workers.slice(0,3);
+      if (team.length<3) return fail('Bring at least three builders online.');
+      return ask({type:'hallCrew',agents:team});
     }
     if (workers.length < 3) return fail('This plan needs three workers to start. Other residents can join as work opens up.');
     ask({type,leader:workers[0]!,left:workers[1]!,right:workers[2]!});
@@ -96,7 +96,6 @@ export function Messages({ monitor: m, who, purpose, select, go, ask }: {
       return;
     }
     if (job?.type === 'build' || job?.type === 'base') { build(job.type); return; }
-    if (job?.type === 'design' && activeProject(m.data?.project)) return fail('A project is underway. Check Projects first.');
     send(true);
     try {
       await m.inbox.post(agent!.slot,name, job?.type === 'design' ? 'design' : purpose, input);
@@ -170,7 +169,6 @@ export function Messages({ monitor: m, who, purpose, select, go, ask }: {
           'Chat alone keeps the current task. Use Assign task to send a job.'}</small>
         {lastWork && agent.state==='idle' && <small role="status">Last job · {timeOf(lastWork.timestamp)} · {humanize(lastWork.status)} · {lastWork.detail}</small>}
         {m.data?.controller !== 'ready' ? <small>Waiting for the local controller.</small>
-          : design && activeProject(m.data.project) ? <small>Finish the current build before requesting a new design.</small>
           : m.data.stopped ? <small>Resume agents to send messages.</small>
           : agent.state === 'stopped' && <small>Resume {name} in Agents to send a message.</small>}
         {error && <div role="alert" className="alert">{error}</div>}

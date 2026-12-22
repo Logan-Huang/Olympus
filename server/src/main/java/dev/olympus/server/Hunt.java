@@ -37,21 +37,47 @@ final class Hunt implements Skill {
     static final class Supplies {
         private final Map<Agent, Integer> huntAfter = new HashMap<>();
         private final Map<Agent, Integer> cookAfter = new HashMap<>();
+        private final Map<Agent, Integer> pantryAfter = new HashMap<>();
 
         Civilization.Decision choose(Agent a, EntityPlayerMPFake p, Tasks tasks, Settlement town, boolean defense) {
             int tick = p.level().getServer().getTickCount();
             int meals = Provisions.count(p);
             var pack = p.getInventory();
             int meat = raw(p);
-            if (meat > 0 && meals < 4 && tick >= cookAfter.getOrDefault(a, 0)) {
-                var cooking = MealRequests.cooking(tasks, p, 3);
+            boolean miner = Civilization.miner(a);
+            int reserve = MealPolicy.reserve(miner, miner && FieldKit.advancedPick(p));
+            if (meat > 0 && meals < Math.max(4, reserve) && tick >= cookAfter.getOrDefault(a, 0)) {
+                int batch = miner ? reserve : town.completed().isEmpty() ? 3 : 6;
+                var cooking = MealRequests.cooking(tasks, p, batch);
                 cookAfter.put(a, tick + 120);
                 if (cooking != null) {
                     return new Civilization.Decision(new Civilization.Goal("Cook provisions", List.of("Use an available furnace"),
                             0, meat + " raw portions", ""), cooking);
                 }
             }
-            if (!defense || Civilization.miner(a) || p.getHealth() <= 10 || p.getFoodData().getFoodLevel() <= 6
+            if (tick >= pantryAfter.getOrDefault(a, 0) && p.onGround() && Farm.ready(p)) {
+                pantryAfter.put(a, tick + 100);
+                int rations = meals == 0 ? 0 : Pantry.count(p);
+                Skill visit = miner && rations < reserve ? Pantry.collect(a, p, tasks, reserve - rations, false) : null;
+                boolean taking = visit != null;
+                if (!taking) visit = Pantry.share(a, p, tasks, rations - reserve,
+                        VillageWork.grower(a) ? 0 : RiversideGarden.seeds(p));
+                if (visit != null) {
+                    pantryAfter.put(a, tick + 600);
+                    return new Civilization.Decision(new Civilization.Goal(taking
+                            ? "Pack food for the mine" : "Stock the shared pantry", List.of("Visit the crew chest"),
+                            0, meals + " meals in pack", ""), visit);
+                }
+                if (meat >= 2 && meals == 0 && (miner ? reserve > 2 : !town.completed().isEmpty())) {
+                    var field = FoodTrip.prepare(a, p, tasks, town);
+                    if (field != null) {
+                        pantryAfter.put(a, tick + 1800);
+                        return new Civilization.Decision(new Civilization.Goal("Cook provisions",
+                                List.of("Cook the haul", "Pack the field furnace"), 0, meat + " raw portions", ""), field);
+                    }
+                }
+            }
+            if (!defense || miner || p.getHealth() <= 10 || p.getFoodData().getFoodLevel() <= 6
                     || tick < huntAfter.getOrDefault(a, 0) || pack.getFreeSlot() < 0
                     || Math.floorMod(p.level().getOverworldClockTime(), 24000L) >= 12000L) return null;
             huntAfter.put(a, tick + 120);
@@ -77,6 +103,8 @@ final class Hunt implements Skill {
     private int ticks, initial, swings, collecting;
     private boolean jumped;
     private Vec3 drop;
+    private Vec3 lastSeen;
+    private int obscured;
     private ItemEntity portion;
 
     private Hunt(Animal target, Claims claims, Settlement town, boolean recovery) {
@@ -115,6 +143,7 @@ final class Hunt implements Skill {
                 || !meat(animal).fits(p) || MeleeDefense.defenseWeapon(p, animal) < 0
                 || !claims.salvage.safePath(p, animal.position())) return null;
         var job = new Hunt(animal, claims, town, true);
+        job.lastSeen = animal.position();
         return claims.reserveAnimal(animal.getUUID(), job) ? job : null;
     }
 
@@ -283,10 +312,23 @@ final class Hunt implements Skill {
                 || p.containerMenu != p.inventoryMenu) return Outcome.FAILED;
         if (drop != null) return collect(p);
         int reach = range(p, recovery);
+        // A tree can briefly hide an animal on a long food trip. Walk only
+        // toward the last witnessed point, never its unseen current position.
+        // A fresh sighting must pass all the ordinary checks before any swing.
+        if (lastSeen != null && !p.hasLineOfSight(target)) {
+            var spot = BlockPos.containing(lastSeen);
+            if (++obscured > 50 || reach == 0 || !target.isAlive() || target.isInvisibleTo(p)
+                    || !Protection.permits(p, p.blockPosition()) || !Protection.permits(p, spot)
+                    || claims.inYard(spot) || claims.building(spot)
+                    || p.position().distanceToSqr(lastSeen) > 16 * 16 || !claims.salvage.safePath(p, lastSeen))
+                return Outcome.FAILED;
+            return walk(p, lastSeen, 1.75);
+        }
         if (reach == 0 || !allowed(p, target, claims, town, reach) || !meat.fits(p)
                 || swings >= (recovery ? 16 : 3) || !recovery && !axe(p)
                 || recovery && (Math.abs(target.getY() - p.getY()) > 4
                 || ticks % 10 == 1 && !claims.salvage.safePath(p, target.position()))) return Outcome.FAILED;
+        if (lastSeen != null) lastSeen = target.position();
         int slot = recovery ? MeleeDefense.defenseWeapon(p, target) : MeleeDefense.weapon(p, false);
         if (slot < 0) return Outcome.FAILED;
         if (slot != p.getInventory().getSelectedSlot() && !Craft.select(p, slot)) return Outcome.FAILED;

@@ -6,6 +6,7 @@ Run `/olympus equip Atlas` with management permission while Atlas is online and 
 
 - Atlas fills empty slots in order of chest, legs, head, feet and offhand. Any occupied slot stays untouched, even if the inventory holds a stronger piece. Only a shield goes into the offhand.
 - Candidates must be single, undamaged vanilla items with their default components. The agent leaves renamed, enchanted, trimmed, dyed and other customized gear alone. An armor piece needs a positive armor modifier for its slot.
+- During autonomous survival and death recovery the agent can also put on plain gear with remaining durability. It prefers more remaining durability when the defensive modifiers match. The explicit equip request still requires undamaged gear.
 - For each armor slot, Atlas compares armor points, then toughness, knockback resistance and maximum durability. The earliest inventory slot wins exact ties. This allows a choice between several pieces without trying them on.
 - A bare inventory screen, empty cursor and empty crafting grid are required. The skill declines while riding, using an item, sleeping, airborne or on fire. With no eligible item for an empty slot, it reports a failed request and makes no moves.
 

@@ -10,6 +10,7 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.PointedDripstoneBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.phys.AABB;
@@ -211,7 +212,8 @@ final class NavigationTerrain {
                 if (Math.abs(y - player.getY()) <= 0.01) occupiedLip = cell;
                 return Surface.UNKNOWN;
             }
-            boolean takeoff = mineStairs && offset == 0 && player.getBlockX() == cell.x() && player.getBlockZ() == cell.z();
+            boolean here = offset == 0 && player.getBlockX() == cell.x() && player.getBlockZ() == cell.z();
+            boolean takeoff = mineStairs && here;
             boolean above = clear(px, y + 2.1, pz, takeoff);
             boolean headroom = above && clear(px, y + 3.1, pz, takeoff);
             // A surface route may skirt a bank. Don't step down beneath the
@@ -222,14 +224,26 @@ final class NavigationTerrain {
                         && Protection.permits(player, cap.getBlockPos())
                         && CaveAscent.passageWall(level.getBlockState(cap.getBlockPos()))) return Surface.UNKNOWN;
             }
-            // A normal jump under a three-block tunnel ceiling can still climb a one-block tread.
-            // Only the miner's own takeoff cell gets this check. Never relax the drop test.
-            if (!headroom && takeoff && above && clear(px, y + 2.99, pz, true)) {
+            // A one-block jump also fits under a low porch when leaving a
+            // recessed workstation. Require the underside of a dry eave
+            // over this walker's own feet. Never relax the drop test.
+            boolean porch = here && passing && !survey && y == pos.getY();
+            if (!headroom && (takeoff || porch) && above && clear(px, y + 2.99, pz, takeoff)) {
                 var cap = cast(px, y + 3.1, pz);
-                if (cap.getType() == HitResult.Type.BLOCK && cap.getDirection() == Direction.DOWN
-                        && cap.getBlockPos().equals(pos.above(3)) && Protection.permits(player, cap.getBlockPos())) {
-                    var roof = level.getBlockState(cap.getBlockPos());
-                    headroom = !dangerous(roof) && roof.isCollisionShapeFullBlock(level, cap.getBlockPos());
+                var top = pos.above(3);
+                boolean solidCap = cap.getType() == HitResult.Type.BLOCK && cap.getDirection() == Direction.DOWN
+                        && cap.getBlockPos().equals(top);
+                if ((solidCap || cap.getType() == HitResult.Type.MISS) && Protection.permits(player, top)) {
+                    var roof = level.getBlockState(top);
+                    // A narrow hanging tip can sit beside or above the sample ray.
+                    // It leaves at least the same three blocks of vertical clearance
+                    // as a dry full ceiling. Never jump onto a spike or cut its base.
+                    boolean hanging = roof.is(Blocks.POINTED_DRIPSTONE)
+                            && roof.getValue(PointedDripstoneBlock.TIP_DIRECTION) == Direction.DOWN
+                            && roof.getFluidState().isEmpty() && y == pos.getY();
+                    boolean eave = roof.is(BlockTags.WOODEN_SLABS) || roof.is(BlockTags.PLANKS);
+                    headroom = takeoff && hanging || solidCap && !dangerous(roof)
+                            && (takeoff && roof.isCollisionShapeFullBlock(level, top) || porch && eave);
                 }
             }
             boolean drop = offset <= -2 && headroom && block.isCollisionShapeFullBlock(level, support)
@@ -303,14 +317,20 @@ final class NavigationTerrain {
         // These dry attachments can line a whole lit stair, including its
         // landings. Keep them out of building surveys and all placement checks.
         if ((passing || takeoff) && (state.is(Blocks.GLOW_LICHEN) || state.is(Blocks.SCULK_VEIN)
-                || state.is(Blocks.WALL_TORCH) || state.is(Blocks.SOUL_WALL_TORCH))) {
+                || state.is(Blocks.WALL_TORCH) || state.is(Blocks.SOUL_WALL_TORCH)
+                || passing && state.is(Blocks.RAIL))) {
             return !dangerous(state) && state.getCollisionShape(level, pos).isEmpty()
                     && Protection.permits(player, pos);
         }
         // Walking into a patch does not authorize a builder to replace or break it.
+        // A thin dusting has no collision. Keep the actual dry, witnessed
+        // support checks. Never grant a building site or snow removal here.
         return state.isAir() || state.is(Blocks.TORCH) || cover(state)
-                || passing && (state.is(Blocks.WILDFLOWERS) || state.is(Blocks.PINK_PETALS) || state.is(Blocks.SUGAR_CANE))
-                && state.getFluidState().isEmpty() && state.getCollisionShape(level, pos).isEmpty()
+                || passing && !survey && state.is(Blocks.SNOW) && !dangerous(state)
+                    && state.getCollisionShape(level, pos).isEmpty()
+                || passing && (state.is(Blocks.WILDFLOWERS) || state.is(Blocks.PINK_PETALS) || state.is(Blocks.SUGAR_CANE)
+                || GardenStock.flower(state) || state.getBlock() instanceof net.minecraft.world.level.block.SaplingBlock)
+                && !dangerous(state) && state.getCollisionShape(level, pos).isEmpty()
                 || state.is(BlockTags.WOODEN_DOORS) && state.getValue(net.minecraft.world.level.block.DoorBlock.OPEN)
                 || (state.is(BlockTags.SLABS) && pos.getY() + 0.5 <= y)
                 || bedUnderfoot(pos,state) && y >= player.getY();

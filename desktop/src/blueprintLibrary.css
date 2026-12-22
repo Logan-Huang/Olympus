@@ -37,3 +37,10 @@
 .blueprint-library details p { max-width: 85ch; margin: 8px 0 0 14px; }
 .library-handoff { margin-bottom: 10px; }
 .library-handoff .row { margin-top: 8px; gap: 8px; }
+dialog:has(.saved-design) { width: min(1100px, 94vw); max-height: 94dvh; }
+.saved-picker, .saved-caption, .saved-design > p { padding: 14px 20px; overflow-wrap: anywhere; }
+.saved-picker select { max-width: 100%; }
+.saved-picker small { flex: 1 1 180px; }
+.saved-design .project-scene { height: min(67dvh, 780px); min-height: 280px; }
+.saved-caption label { font-size: 12px; flex-wrap: wrap; }
+.saved-caption input { accent-color: var(--amber); }

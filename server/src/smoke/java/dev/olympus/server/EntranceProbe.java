@@ -26,7 +26,10 @@ import java.util.stream.IntStream;
 
 /** Phase 78 only. Recreate a halted, east-facing receipt before the normal server restore. */
 public final class EntranceProbe {
-    private final boolean west = Boolean.getBoolean("olympus.test.westComplete");
+    private final boolean harvest = "harvest".equals(System.getProperty("olympus.test.westComplete"));
+    private final boolean west = harvest || Boolean.getBoolean("olympus.test.westComplete");
+    private final Agent helper = new Agent("Hermes","Hermes");
+    private Skill timber;
     private final List<String> crew = List.of("Atlas", west ? "Ares" : "Hermes", "Athena");
     private static final BlockPos ORIGIN = new BlockPos(-3, -60, -3);
     private Path file;
@@ -100,13 +103,38 @@ public final class EntranceProbe {
         if (west && ticks == 52) {
             var spare = players.getPlayerByName("AI.Hermes");
             check(spare != null && spare.getInventory().isEmpty(), "Volunteer missing or already stocked");
-            spare.snapTo(Vec3.atBottomCenterOf(at(5, 0, -5)));
+            spare.snapTo(Vec3.atBottomCenterOf(at(5, 0, harvest ? -15 : -5)));
             spare.connection.resetPosition();
-            spare.getInventory().add(new ItemStack(Items.OAK_LOG, 18));
-            spare.getInventory().add(new ItemStack(Items.BIRCH_LOG, 3));
-            spare.getInventory().add(new ItemStack(Items.OAK_PLANKS, 48));
+            if (harvest) spare.getInventory().add(new ItemStack(Items.STONE_AXE));
+            else {
+                spare.getInventory().add(new ItemStack(Items.OAK_LOG, 18));
+                spare.getInventory().add(new ItemStack(Items.BIRCH_LOG, 3));
+                spare.getInventory().add(new ItemStack(Items.OAK_PLANKS, 48));
+            }
         }
-        if (west && ticks == 65) command.accept("group mode civilization");
+        if (west && ticks == 65) command.accept(harvest ? "mode Hermes civilization" : "group mode civilization");
+        if (harvest && ticks >= 65) {
+            var tasks = StockProbe.tasks();
+            var spare = players.getPlayer(helper.id());
+            if (timber == null && tasks.state(helper).startsWith("bringing timber to the builders")) {
+                timber = tasks.job(helper);
+                check(spare.getInventory().countItem(Items.OAK_LOG) == 0, "Started with timber");
+                for (int x : new int[]{4,8}) {
+                    var root = at(x, 0, -18);
+                    for (int y = 0; y < 4; y++) level.setBlockAndUpdate(root.above(y), Blocks.OAK_LOG.defaultBlockState());
+                    level.setBlockAndUpdate(root.above(4), Blocks.OAK_LEAVES.defaultBlockState()
+                            .setValue(BlockStateProperties.DISTANCE, 1));
+                }
+            }
+            check(ticks < 2500, "No timber return " + tasks.state(helper));
+            if (timber == null || tasks.job(helper) == timber) return false;
+            int mined = spare.getStats().getValue(net.minecraft.stats.Stats.BLOCK_MINED, Blocks.OAK_LOG);
+            int held = spare.getInventory().countItem(Items.OAK_LOG);
+            check(mined >= 4 && held > 0 && spare.blockPosition().distSqr(at(3,0,-4)) <= 8*8,
+                    "Volunteer failed to bring timber home " + mined + " held=" + held + " " + spare.position() + " " + timber.detail());
+            Olympus.LOG.info("TIMBER_HELP volunteer=Hermes mined={} retained={} ticks={}", mined,held,ticks);
+            return true;
+        }
         if (ticks < 25) return false;
         var door = level.getBlockState(at(3, 0, 0));
         check(door.is(Blocks.OAK_DOOR) && level.getBlockState(at(3, 1, 0)).is(Blocks.OAK_DOOR),

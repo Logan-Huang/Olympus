@@ -103,8 +103,12 @@ final class Progression extends JobSteps {
                 }
                 int scrap = 4 - count(p, Items.NETHERITE_SCRAP);
                 if (scrap > count(p, Items.ANCIENT_DEBRIS) && p.level().dimension() == net.minecraft.world.level.Level.NETHER
-                        && p.getBlockY() >= 8 && p.getBlockY() <= 23)
+                        && p.getBlockY() >= 8 && p.getBlockY() <= 23) {
+                    // Debris lies among lava. A carried fire-resistance bottle goes down first (ADR 0030).
+                    var drink = Potions.prepare(p, Potions.Purpose.FIRE);
+                    if (drink != null) yield drink;
                     yield new NetherMine(tasks.claims(), p.blockPosition(), scrap);
+                }
                 if (scrap > count(p, Items.ANCIENT_DEBRIS))
                     yield mine(p, Items.ANCIENT_DEBRIS, "need " + (scrap - count(p, Items.ANCIENT_DEBRIS))
                             + " exposed ancient debris and a diamond or netherite pick");

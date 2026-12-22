@@ -181,7 +181,8 @@ export class OlympusEngine {
     if (!ownerName || observation.allowedActions.some(kind => kind !== 'speak' && kind !== 'wait')) {
       throw new CommandError('unauthorized');
     }
-    const direct = /^what do you remember/iu.test(instruction.trim()) ? undefined : this.answer(instruction, observation);
+    const direct = this.playerModels?.enabled('dialogue', observation.agentId) || /^what do you remember/iu.test(instruction.trim())
+      ? undefined : this.answer(instruction, observation);
     return this.decide('dialogue', requestId, observation, command, { instruction }, direct, 4, signal, undefined, true);
   }
 
@@ -292,13 +293,14 @@ export class OlympusEngine {
         const history = task === 'dialogue' && prior && started - prior.at < 900_000 ? prior.turns : undefined;
         const facts = brief ? { instruction: objective.instruction, alias, team: task === 'dialogue' ? state.team : undefined }
           : { ...objective, alias, health, food, inventory, visiblePlayers, recipes, placements, allowedActions };
-        const context = JSON.stringify(task === 'dialogue' ? { ...facts, profile, mood, health, food, history,
+        const context = JSON.stringify(task === 'dialogue' ? { profile, mood, health, food, team: state.team,
           inventory: Object.fromEntries(Object.entries(inventory).slice(0, 8)) }
           : task === 'architecture' ? { ...facts, specialty: profile?.specialty } : { ...facts, profile, mood });
         const site = objective.site;
         const district = objective.district;
         const survey = district && districtContext(district);
         const request: ReasoningInput = { task, context: survey ?? context, remoteContext: survey ?? JSON.stringify(site ?? facts), memories,
+          ...(task === 'dialogue' && { chat: { alias, latest: objective.instruction, prior: history ?? [] } }),
           ...(district && { district }),
           ...(site && { site }),
           ...(objective.palette && { palette: objective.palette }),

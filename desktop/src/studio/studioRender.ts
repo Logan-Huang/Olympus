@@ -99,7 +99,7 @@ export function scene(canvas:HTMLCanvasElement,plan:StudioPlan,front=0) {
     const house=program(shaders.houseVert,shaders.houseFrag);
     const sky=program(shaders.skyVert,shaders.skyFrag);
     const glow=program(shaders.glowVert,shaders.glowFrag);
-    const {vertices,indices,solidCount,layers,lamps}=mesh(plan);
+    const {vertices,indices,solidCount,layers,lamps,assets}=mesh(plan);
     const total=indices.length;
     const geometry=vao();
     buffer(vertices);buffer(indices,gl.ELEMENT_ARRAY_BUFFER);
@@ -182,6 +182,6 @@ export function scene(canvas:HTMLCanvasElement,plan:StudioPlan,front=0) {
       g.drawArraysInstanced(g.TRIANGLES,0,6,lampCount);
       g.depthMask(true);g.disable(g.BLEND);g.bindVertexArray(null);g.useProgram(null);
     }
-    return {dispose,render};
+    return {dispose,render,assets};
   } catch(e){dispose();throw e;}
 }

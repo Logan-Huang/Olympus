@@ -22,6 +22,7 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile;
+import net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
@@ -95,6 +96,7 @@ final class NetherFight {
                 shot -> shot.isAlive() && !(shot.getOwner() instanceof Player), flying, 8);
         var body = p.getBoundingBox().getCenter();
         for (var shot : flying) {
+            if (shot instanceof SmallFireball && Potions.covered(p, Potions.Purpose.FIRE)) continue;
             var v = shot.getDeltaMovement();
             // Fireballs speed up toward about two blocks a tick: judge them at a block a tick so the shield is early.
             if (shot instanceof AbstractHurtingProjectile && v.lengthSqr() > 1e-4 && v.length() < 1)
@@ -128,7 +130,7 @@ final class NetherFight {
                 int age = since == null ? -1 : now - since;
                 // A near blaze's fireball arrives too soon to react to in flight: shield through its volley.
                 // A far one is watched in flight instead, so a crowd of blazes cannot hold the shield up forever.
-                if (blaze.distanceToSqr(p) > CLOSE * CLOSE) continue;
+                if (blaze.distanceToSqr(p) > CLOSE * CLOSE || Potions.covered(p, Potions.Purpose.FIRE)) continue;
                 toVolley = Math.min(toVolley, NetherRules.ticksToVolley(age));
                 if (since != null && NetherRules.volley(age) && due == null) due = blaze.getEyePosition();
             } else if (mob instanceof Ghast ghast && ghast.isCharging() && due == null) {
@@ -174,6 +176,7 @@ final class NetherFight {
             case STRIKE -> strike(p);
             case SHOOT -> shoot(p, launcher);
             case WAIT -> {
+                lowerShield(p);
                 lowerBow(p);
                 if (target != null) face(p, target.getEyePosition());
                 detail = target == null ? "watching" : "watching a " + name(target);

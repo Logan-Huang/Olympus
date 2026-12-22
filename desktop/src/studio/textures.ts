@@ -79,7 +79,7 @@ const cobbleRelief=Float32Array.from({length:256},(_,i)=>{
   }
   return shade*(second-nearest<2.8?.65:second-nearest<4.5?1.10:1);
 });
-export type Finish = 'face'|'top'|'side'|'bark'|'end'|'wood'|'board'|'iron'|'flower'|'upper'|'lower'|'foliage'|'vine'|'grass'|'ground'|'glass'|'soil'|'flame'|'door'|'upperDoor'|'hatch';
+export type Finish = 'face'|'top'|'side'|'bottom'|'lit'|'bark'|'end'|'wood'|'board'|'iron'|'flower'|'upper'|'lower'|'foliage'|'vine'|'grass'|'ground'|'glass'|'soil'|'flame'|'door'|'upperDoor'|'hatch';
 export function texture(id:string,finish:Finish) {
   const installed=studioTile(id,finish);
   if(installed) return installed;
@@ -166,7 +166,7 @@ export function texture(id:string,finish:Finish) {
     } else if(finish==='flame') {
       if(Math.abs(x-7.5)>6.8-y*.38 || y>7+hash(x>>1,4)*9) alpha=0;
       col=y>8?0xff6517:y>4?0xffb315:0xffef7f;
-    } else if (id==='shelf') {
+    } else if (id==='bookshelf' && finish!=='top') {
       const spine=x>>1;
       col=y%8===0||y%8===7?0x89542b:books[(spine+(y>>3)*4)%books.length]!;
       if(u%4===0) light*=.57;

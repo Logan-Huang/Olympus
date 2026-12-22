@@ -57,7 +57,12 @@ final class Smelt implements Skill {
         if (outcome != Outcome.RUNNING) return outcome;
         if (menu == null) return open(player);
         if (!accessible(player)) return fail("Lost access to furnace");
-        if (!observe() || !expected.equals(inventory(player))) return fail("Furnace or inventory changed");
+        // A block from digging the furnace alcove can arrive after opening
+        // the menu. Accept ordinary pickups only, retaining the same planned
+        // source slots and the exact container and per-click checks.
+        var observed = inventory(player);
+        if (!observe() || !CraftPlan.unchangedOrAdded(expected, observed)) return fail("Furnace or inventory changed");
+        expected = observed;
         if (++waiting > SmeltPlan.COOK_TICKS + 60) return fail("Furnace stalled");
         if (completed == times) {
             if (!fuel.equals(Stack.EMPTY) || fuelUsed != plan.fuels().size()
@@ -114,9 +119,13 @@ final class Smelt implements Skill {
         return outcome;
     }
 
-    private static Material material(ItemStack stack) {
+    private Material material(ItemStack stack) {
         String id = read(stack).id();
         if (stack.isEmpty() || id.startsWith("reserved:")) return Material.OTHER;
+        if (FieldMaterials.GLAZED.contains(recipe)) {
+            if (id.equals(FieldMaterials.input(recipe))) return Material.COLORED;
+            if (id.equals(recipe)) return Material.GLAZED;
+        }
         if (stack.is(ItemTags.LOGS_THAT_BURN)) return Material.LOG;
         if (stack.is(ItemTags.PLANKS) && stack.has(DataComponents.COOKING_FUEL)) return Material.PLANK;
         return switch (id) {
@@ -146,6 +155,12 @@ final class Smelt implements Skill {
             case "glass" -> Material.GLASS;
             case "cobblestone" -> Material.COBBLESTONE;
             case "stone" -> Material.STONE;
+            case "clay_ball" -> Material.CLAY_BALL;
+            case "clay" -> Material.CLAY;
+            case "brick" -> Material.BRICK;
+            case "terracotta" -> Material.TERRACOTTA;
+            case "quartz_block" -> Material.QUARTZ_BLOCK;
+            case "smooth_quartz" -> Material.SMOOTH_QUARTZ;
             case "coal" -> Material.COAL;
             case "charcoal" -> Material.CHARCOAL;
             default -> Material.OTHER;

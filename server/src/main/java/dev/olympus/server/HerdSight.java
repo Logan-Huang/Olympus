@@ -20,14 +20,7 @@ final class HerdSight {
     static final int LOOKS = 10;
 
     /** Visible food animals, nearest first, and what {@link HuntEthics} decides between. */
-    record View(List<Animal> animals, List<HuntEthics.Candidate> candidates) {
-        Animal choose(double leash) {
-            int index = HuntEthics.choose(candidates, leash);
-            return index < 0 ? null : animals.get(index);
-        }
-        String spared(double leash) { return HuntEthics.spared(candidates, leash); }
-        boolean any() { return !animals.isEmpty(); }
-    }
+    record View(List<Animal> animals, List<HuntEthics.Candidate> candidates) {}
 
     /** {@code judge} adds the pen and protection checks, {@code target} the hunt's reach and state checks. */
     static View look(EntityPlayerMPFake p, Claims claims, Settlement town, int range, boolean judge, boolean target) {
@@ -62,6 +55,12 @@ final class HerdSight {
             var c = view.candidates().get(i);
             if (!c.wild()) continue;
             var a = view.animals().get(i);
+            if (a instanceof net.minecraft.world.entity.animal.sheep.Sheep sheep
+                    && sheep.getColor() == net.minecraft.world.item.DyeColor.WHITE && !sheep.isSheared())
+                claims.vision.forage.remember("white_wool", a.getBlockX(), a.getBlockY(), a.getBlockZ(),
+                        p.level().getServer().getTickCount());
+            if (c.species().equals("cow")) claims.vision.forage.remember("leather", a.getBlockX(), a.getBlockY(),
+                    a.getBlockZ(), p.level().getServer().getTickCount());
             var sum = groups.computeIfAbsent(c.species(), ignored -> new int[4]);
             sum[0] += a.getBlockX();
             sum[1] += a.getBlockY();

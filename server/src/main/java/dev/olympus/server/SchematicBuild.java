@@ -18,6 +18,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -38,7 +39,7 @@ import java.util.Set;
  * within a moving rank window. Each placement is predicted, clicked from the worker's own inventory
  * and verified against the target. Temporary pillars and supports are recorded and removed.
  */
-final class SchematicBuild {
+final class SchematicBuild extends ConstructionJob {
     static final int MAX_WORKERS = 15;
     private static final int SCAN_PER_TICK = 8192;
     private static final int RESCAN_PER_TICK = 1024;
@@ -60,13 +61,19 @@ final class SchematicBuild {
     private final Set<String> relieved = new HashSet<>();
     private final int n;
     private final BitSet done, busy, parked, attempted;
-    private final int[] missing, tries, parkedUntil, helpers;
+    // A rescan may observe the placement before its owner ticks again.
+    private final BitSet paidHere = new BitSet();
+    private final int[] missing, tries, parkedUntil, helpers, observedAt;
     private final int[][] dependents;
     /** The unbuilt target directly below each target that must come first, or -1. A block never caps an open cell. */
     private final int[] beneath;
     private final int[] cellTarget;
     private final Map<String, Integer> remaining = new HashMap<>();
+    /** A supply failure delays procurement only. Someone arriving with the exact item can still install it. */
+    private final Map<String, Integer> supplyRetry = new HashMap<>();
+    private final Map<String, Integer> timberBatches = new HashMap<>();
     private final Map<Integer, int[]> tempsFor = new HashMap<>();
+    private final Map<Integer, Integer> carpetAfterTable = new HashMap<>();
     private final BitSet tempPlaced;
     /** Temporary blocks the crew placed that still stand. Keyed by world position. */
     private final LinkedHashSet<BlockPos> outstanding = new LinkedHashSet<>();
@@ -75,6 +82,7 @@ final class SchematicBuild {
     private final Set<BlockPos> scaffold = new HashSet<>();
     private final ArrayDeque<BlockPos> obstructions = new ArrayDeque<>();
     private final ArrayDeque<BlockPos> fills = new ArrayDeque<>();
+    private final Set<BlockPos> footing = new HashSet<>();
     private final Set<BlockPos> claimedFix = new HashSet<>();
     /** Temporary blocks whose removal failed. Each waits before the crew tries again. Never forgotten. */
     private final Map<BlockPos, Integer> fixWait = new HashMap<>();
@@ -84,8 +92,9 @@ final class SchematicBuild {
     /** Targets before doors and liquids. Doors close the way in and water spreads, so both wait for zero. */
     private int openWork;
     private final int window;
-    private int startTick = -1, lastProgress;
-    private String failure, blocker;
+    private int startTick = -1;
+    private String blocker;
+    private boolean paused;
     private boolean scannedAll, cleanup;
     private ServerLevel level;
     private SchematicSight sight;
@@ -101,7 +110,7 @@ final class SchematicBuild {
         this.archive = archive;
         this.recipes = SchematicPlan.executable(recipes);
         this.origin = origin.immutable();
-        workers = crew.stream().map(Agent::alias).toList();
+        workers = new ArrayList<>(crew.stream().map(Agent::alias).toList());
         n = plan.targets.size();
         done = new BitSet(n);
         busy = new BitSet(n);
@@ -109,6 +118,8 @@ final class SchematicBuild {
         attempted = new BitSet(n);
         missing = new int[n];
         tries = new int[n];
+        observedAt = new int[n];
+        java.util.Arrays.fill(observedAt, -1);
         parkedUntil = new int[n];
         helpers = new int[n];
         for (int t = 0; t < n; t++) if (plan.stage[t] < SchematicOrder.CLOSING) openWork++;
@@ -132,6 +143,19 @@ final class SchematicBuild {
         int layer = plan.width() * plan.length();
         for (int t = 0; t < n; t++) {
             int cell = plan.targets.get(t).cell(), self = t;
+            // A top-slab table surrounded by carpet needs a full side face to click.
+            // Leave one carpet until after the crew has placed and removed that helper.
+            var target = plan.targets.get(t);
+            if (target.item().endsWith("_slab") && plan.state(target).hasProperty(BlockStateProperties.SLAB_TYPE)
+                    && plan.state(target).getValue(BlockStateProperties.SLAB_TYPE) == SlabType.TOP) {
+                int face = -1;
+                for (var side : Direction.Plane.HORIZONTAL) {
+                    int adjacent = targetAt(at(target).relative(side));
+                    if (adjacent < 0 || !plan.targets.get(adjacent).item().endsWith("_carpet")) { face = -1; break; }
+                    if (face < 0 && !carpetAfterTable.containsKey(adjacent)) face = adjacent;
+                }
+                if (face >= 0) carpetAfterTable.put(face, t);
+            }
             int b = cell >= layer ? cellTarget[cell - layer] : -1;
             beneath[t] = b >= 0 && b != t && plan.stage[b] < SchematicOrder.CLOSING
                     && java.util.Arrays.stream(plan.deps[b]).noneMatch(d -> d == self) ? b : -1;
@@ -139,6 +163,10 @@ final class SchematicBuild {
         for (var t : plan.targets) {
             remaining.merge(t.item(), t.units(), Integer::sum);
             if (t.mode() == Mode.POT) remaining.merge(plan.entry(t).extra(), 1, Integer::sum);
+        }
+        for (String item : remaining.keySet()) {
+            var cut = CustomSupply.Cut.price(item, 1);
+            if (cut != null) CraftPlan.bill(cut.recipe(), item).ifPresent(b -> timberBatches.put(item, b.count()));
         }
         var byTarget = new HashMap<Integer, List<Integer>>();
         for (int i = 0; i < plan.temps.size(); i++) {
@@ -161,10 +189,55 @@ final class SchematicBuild {
 
     // ---- Views ----
 
-    boolean active() { return finished < workers.size(); }
+    String fingerprint() { return plan.fingerprint; }
+
+    boolean needsSlate() {
+        return active() && remaining.keySet().stream().anyMatch(id -> remaining.get(id) > 0
+                && (id.startsWith("cobbled_deepslate") || id.startsWith("polished_deepslate")
+                || id.startsWith("deepslate_brick") || id.startsWith("deepslate_tile")));
+    }
+    @Override int width() { return plan.width(); }
+    @Override int depth() { return plan.length(); }
+    @Override BlockPos rally() { return origin.offset((width()-1)/2,0,(depth()-1)/2); }
+    @Override boolean working(Agent agent) {
+        return active() && workers.contains(agent.alias()) && !relieved.contains(agent.alias());
+    }
+    @Override void releaseExtra(Agent agent) {
+        workers.remove(agent.alias());
+        members.removeIf(member -> member.agent.equals(agent));
+    }
+    @Override void transfer(Agent from, Agent to) {
+        workers.set(workers.indexOf(from.alias()), to.alias());
+        vacancies.remove(from);
+        relieved.remove(from.alias());
+        relieved.remove(to.alias());
+        members.removeIf(member -> member.agent.equals(from));
+    }
+
+    boolean active() { return !paused && finished < workers.size(); }
+
+    @Override
+    boolean accepts(Agent prior, Agent candidate) {
+        return candidate.equals(prior) || !workers.contains(candidate.alias());
+    }
+
+    boolean matches(SchematicArchive.Site site) {
+        return origin.equals(new BlockPos(site.x(), site.y(), site.z())) && fingerprint().equals(site.fingerprint());
+    }
+
+    List<Agent> pause() {
+        paused = true;
+        record(false);
+        tasks.claims().releaseYard(this);
+        return members.stream().filter(m -> !m.ended).map(m -> m.agent).distinct().toList();
+    }
+
+    void checkpoint() { record(false); }
+
     private String state() {
         if (active()) return blocker != null && idleAll() ? "waiting" : "build";
-        return failure != null ? "stopped" : done.cardinality() == n && outstanding.isEmpty() ? "built" : "stopped";
+        return !paused && done.cardinality() == n && outstanding.isEmpty() && scaffold.isEmpty()
+                ? "built" : "stopped";
     }
     boolean built() { return !active() && state().equals("built"); }
     private boolean idleAll() { return members.stream().allMatch(m -> m.job == null && m.child == null); }
@@ -173,12 +246,13 @@ final class SchematicBuild {
         int left = n - done.cardinality();
         return plan.name + " " + plan.width() + "x" + plan.height() + "x" + plan.length() + " | " + state() + " | "
                 + done.cardinality() + "/" + n + " placements" + (left > 0 && blocker != null ? " | " + blocker : "")
-                + (failure == null ? "" : " | " + failure);
+               ;
     }
 
     LiveSnapshot.Project snapshot() {
         var roster = new ArrayList<>(workers);
         roster.removeAll(relieved);
+        for (var member : members) if (member.volunteer && !member.ended) roster.add(member.agent.alias());
         var due = SchematicPlan.sorted(remaining);
         var top = new LinkedHashMap<String, Integer>();
         for (var e : due.entrySet()) {
@@ -187,26 +261,82 @@ final class SchematicBuild {
         }
         return new LiveSnapshot.Project(StudioDesigns.title(plan.name), state(), roster, done.cardinality(), n, origin.getX(), origin.getY(),
                 origin.getZ(), top, List.of(), List.of(), false, null, null, null, null, null, null, null, null,
-                plan.report);
+                plan.report.withPrefilled(prefilled));
     }
 
     void teammateLost(Agent agent) {
         if (active() && workers.contains(agent.alias())) relieved.add(agent.alias());
     }
 
+    List<String> scouting() {
+        var inputs = new ArrayList<String>();
+        for (var worker : members)
+            if (!worker.ended && worker.child instanceof MaterialTrip trip) inputs.add(trip.item());
+            else if (!worker.ended && worker.child instanceof QuartzTrip trip) inputs.add(trip.item());
+            else if (!worker.ended && worker.child instanceof SlateTrip trip) inputs.add(trip.item());
+        return inputs;
+    }
+
     Skill member(Agent agent) {
-        var worker = new Worker(agent);
+        var worker = new Worker(agent, false);
         members.add(worker);
         return worker;
     }
 
+    /** An idle resident can join a live build without extending the owner's
+     * assignment. The original crew still owns cancellation and completion. */
+    Skill volunteer(Agent agent, EntityPlayerMPFake p) {
+        if (!active() || cleanup || frontier >= n || members.size() >= MAX_WORKERS
+                || workers.contains(agent.alias()) || members.stream().anyMatch(m -> m.agent.equals(agent))
+                || p.level().dimension() != net.minecraft.world.level.Level.OVERWORLD
+                || level != null && p.level() != level || !approaches.ready(agent, p.level().getServer().getTickCount()))
+            return null;
+        // The original crew can all be in transit after a restart. A resident already
+        // on site can start the survey even before the first priority worker arrives.
+        if (!scannedAll && away(p.blockPosition()) > 16) return null;
+        if (scannedAll && obstructions.isEmpty() && fills.isEmpty()) {
+            int now = level.getServer().getTickCount();
+            boolean available = false;
+            for (int k = frontier, left = window; k < n && left > 0; k++) {
+                int t = plan.order[k];
+                if (done.get(t)) continue;
+                left--;
+                if (ready(t, now)) { available = true; break; }
+            }
+            if (!available) return null;
+        }
+        if (CaveAscent.underBank(p) && (away(p.blockPosition()) > 10 || p.getBlockY() < origin.getY() - 4)
+                && LoadedReturn.forSite(tasks, p, arrival(p.blockPosition()), 4) == null) return null;
+        // Full inventories can be precisely what the site needs. Selection, including
+        // procurement or a storage visit, happens after the worker reaches the yard.
+        return join(agent, p, !scannedAll ? "survey" : "construction and supplies");
+    }
+
+    private Skill join(Agent agent, EntityPlayerMPFake p, String activity) {
+        var worker = new Worker(agent, true);
+        worker.body = p;
+        members.add(worker);
+        Olympus.LOG.info("event=schematic_join agent={} workers={} material={}", agent.alias(), members.size(), activity);
+        return worker;
+    }
+
     void finished(Tasks.Completion result) {
-        if (!result.status().equals("succeeded") && failure == null && !result.status().equals("cancelled"))
-            failure = result.agent().alias() + " " + result.detail();
-        if (result.status().equals("cancelled")) relieved.add(result.agent().alias());
+        var agent = result.agent();
+        if (paused || !workers.contains(agent.alias()) || vacancies.containsKey(agent)) return;
+        if (!result.status().equals("succeeded") || relieved.contains(agent.alias())) {
+            // An interrupted approach may never have started its Worker. The reservation belongs
+            // to the site. Only this builder's work is released and offered to the next hand.
+            relieved.add(agent.alias());
+            members.removeIf(m -> m.agent.equals(agent));
+            vacancies.put(agent, level == null ? 0 : level.getServer().getTickCount() + 40);
+            blocker = "reassigning " + agent.alias() + " · " + result.detail();
+            record(false);
+            Olympus.LOG.info("event=schematic_relief name={} worker={} reason={}", plan.name, agent.alias(), result.detail());
+            return;
+        }
         if (++finished == workers.size()) {
             record(true);
-            tasks.claims().releaseYard();
+            tasks.claims().releaseYard(this);
             Olympus.LOG.info("event=schematic_finished name={} placed={} total={} prefilled={} clicks={} ticks={} state={}",
                     plan.name, done.cardinality(), n, prefilled, placements, ticks(), state());
         }
@@ -235,10 +365,15 @@ final class SchematicBuild {
     private BlockState want(Target t) {
         var state = plan.state(t);
         return switch (t.mode()) {
-            case TILL, PATH, SPREAD -> Blocks.DIRT.defaultBlockState();
+            case TILL, PATH -> Blocks.DIRT.defaultBlockState();
             case POT -> Blocks.FLOWER_POT.defaultBlockState();
             default -> state;
         };
+    }
+
+    private static boolean soilReady(Target t, BlockState actual) {
+        return (t.mode() == Mode.TILL || t.mode() == Mode.PATH)
+                && (actual.is(Blocks.DIRT) || actual.is(Blocks.GRASS_BLOCK));
     }
 
     /** The target is finished in the world, allowing neighbor-derived properties and growth. */
@@ -247,7 +382,6 @@ final class SchematicBuild {
         if (t.mode() == Mode.BUCKET) return actual.getFluidState().isSource() && actual.getFluidState().getType() == target.getFluidState().getType()
                 && actual.getBlock() instanceof LiquidBlock;
         if (t.mode() == Mode.WATERLOG) return actual.hasProperty(BlockStateProperties.WATERLOGGED) && actual.getValue(BlockStateProperties.WATERLOGGED);
-        if (t.mode() == Mode.SPREAD && (actual.is(Blocks.DIRT) || actual.is(Blocks.GRASS_BLOCK))) return true;
         var match = SchematicRules.compare(SchematicRules.State.parse(BlockStateParser.serialize(target)),
                 SchematicRules.State.parse(BlockStateParser.serialize(actual)));
         if (match == SchematicRules.Match.WRONG) return false;
@@ -266,8 +400,8 @@ final class SchematicBuild {
             for (int t = attempted.nextSetBit(0); t >= 0 && t < n; t = attempted.nextSetBit(t + 1)) sight.learn(at(plan.targets.get(t)));
             outstanding.forEach(sight::learn);
             startTick = level.getServer().getTickCount();
-            lastProgress = startTick;
         }
+        sight.look(p);
         int now = level.getServer().getTickCount();
         if (searchTick != now) {
             searchTick = now;
@@ -275,7 +409,6 @@ final class SchematicBuild {
             if (!scannedAll) scan();
             else rescan();
         }
-        sight.look(p);
     }
 
     /** Bounded scan of the site: count cells already correct, queue obstructions and missing foundation. */
@@ -290,8 +423,7 @@ final class SchematicBuild {
                 var target = plan.targets.get(t);
                 if (target.mode() == Mode.WATERLOG && !done.get(t) && sight.known(at(target))
                         && complete(target, level.getBlockState(at(target)))) {
-                    markDone(t, false);
-                    prefilled++;
+                    markDone(t);
                 }
             }
             // Restored receipts whose cell no longer matches are simply rebuilt.
@@ -320,13 +452,16 @@ final class SchematicBuild {
         if (t >= 0) {
             var target = plan.targets.get(t);
             if (!actual.isAir() && complete(target, actual)) {
-                markDone(t, false);
-                prefilled++;
+                markDone(t);
                 // A waterlogged twin is checked separately.
                 return true;
             }
             // An empty footprint cell also needs its ground seen, to tell whether it needs a footing.
-            if (y == 0 && target.mode() != Mode.BUCKET && !sight.known(pos.below())) return false;
+            String bark = SchematicRules.unstripped(target.item());
+            if (bark != null && actual == SchematicPlan.bark(plan.state(target), bark)) return true;
+            if (target.item().equals("grass_block") && actual.is(Blocks.DIRT)) return true;
+            if (soilReady(target, actual) || target.mode() == Mode.POT && actual.is(Blocks.FLOWER_POT)) return true;
+            if (y == 0 && target.mode() != Mode.BUCKET && actual.isAir() && !sight.known(pos.below())) return false;
             if (!actual.isAir() && !actual.canBeReplaced() && SchematicPlace.progress(want(target), actual)
                     == SchematicRules.Progress.NONE && actual.getFluidState().isEmpty()) obstructions.add(pos);
             if (y == 0 && target.mode() != Mode.BUCKET) foundation(pos);
@@ -358,12 +493,14 @@ final class SchematicBuild {
             if (!sight.known(below)) return;
             var s = level.getBlockState(below);
             if (s.isFaceSturdy(level, below, Direction.UP) || !s.canBeReplaced() && s.getFluidState().isEmpty()) return;
-            fills.addFirst(below.immutable());
+            if (footing.add(below.immutable())) fills.addFirst(below.immutable());
         }
     }
 
-    private void markDone(int t, boolean paid) {
+    private void markDone(int t) {
         if (done.get(t)) return;
+        boolean paid = paidHere.get(t);
+        if (!paid) prefilled++;
         done.set(t);
         if (sight != null) sight.learn(at(plan.targets.get(t)));
         if (plan.stage[t] < SchematicOrder.CLOSING) openWork--;
@@ -375,7 +512,6 @@ final class SchematicBuild {
         for (int d : dependents[t]) missing[d]--;
         if (paid) {
             confirmed++;
-            lastProgress = level.getServer().getTickCount();
             blocker = null;
         }
         while (frontier < n && done.get(plan.order[frontier])) frontier++;
@@ -384,7 +520,11 @@ final class SchematicBuild {
 
     private void record(boolean last) {
         lastRecord = confirmed;
-        if (level == null) return;
+        var previous = archive.resume(plan.fingerprint, origin.getX(), origin.getY(), origin.getZ());
+        if (!scannedAll && previous != null) {
+            archive.record(previous.running(!paused));
+            return;
+        }
         var temps = new ArrayList<List<Integer>>();
         for (var p : outstanding)
             temps.add(benches.contains(p) ? List.of(p.getX(), p.getY(), p.getZ(), 1) : List.of(p.getX(), p.getY(), p.getZ()));
@@ -393,7 +533,7 @@ final class SchematicBuild {
         try {
             archive.record(new SchematicArchive.Site(plan.fingerprint, plan.name.length() > 64 ? plan.name.substring(0, 64)
                     : plan.name, origin.getX(), origin.getY(), origin.getZ(), plan.width(), plan.height(), plan.length(), n,
-                    SchematicArchive.encode(done), temps.size() > 8192 ? temps.subList(0, 8192) : temps, complete));
+                    SchematicArchive.encode(done), temps.size() > 8192 ? temps.subList(0, 8192) : temps, complete, !complete && !paused));
         } catch (RuntimeException full) {
             Olympus.LOG.warn("event=schematic_receipt_failed name={} reason={}", plan.name, full.getMessage());
         }
@@ -401,19 +541,26 @@ final class SchematicBuild {
 
     private boolean ready(int t, int now) {
         if (done.get(t) || busy.get(t) || missing[t] > 0) return false;
+        var table = carpetAfterTable.get(t);
+        if (table != null && !done.get(table)) return false;
         if (plan.stage[t] >= SchematicOrder.CLOSING && openWork > 0) return false;
-        // A cell below that keeps failing no longer holds its column, so one stuck block cannot stall the site.
+        // One repeated miss needn't hold a whole column, but a roof cap would seal the last
+        // click face of its unfinished ridge block. Leave the top open until that block is paid.
         int below = beneath[t];
-        if (below >= 0 && !done.get(below) && tries[below] < 6) return false;
+        if (below >= 0 && !done.get(below)) {
+            var state = plan.state(plan.targets.get(t));
+            if (tries[below] < 6 || state.hasProperty(BlockStateProperties.SLAB_TYPE)
+                    && state.getValue(BlockStateProperties.SLAB_TYPE) == SlabType.BOTTOM) return false;
+        }
         if (parked.get(t)) {
             if (now < parkedUntil[t]) return false;
             parked.clear(t);
         }
         var target = plan.targets.get(t);
         var pos = at(target);
-        if (scaffold.contains(pos) || claimedFix.contains(pos)) return false;
-        var temps = tempsFor.get(t);
-        if (temps != null) for (int k : temps) if (!tempPlaced.get(k)) return false;
+        if (scaffold.contains(pos) || claimedFix.contains(pos) || target.y() == 0 && footing.contains(pos.below())) return false;
+        // select() installs temporary supports before claiming the target itself.
+        // Requiring them here would make the first support impossible to select.
         return true;
     }
 
@@ -424,19 +571,10 @@ final class SchematicBuild {
         if (reason != null) blocker = reason;
     }
 
-    /** Park every open target that needs this material until someone brings it. */
+    /** One cooldown per unavailable item avoids walking the entire plan for every shortage. */
     private void parkItem(String item, int ticks) {
-        int now = level.getServer().getTickCount();
-        int count = 0;
-        for (int t = 0; t < n; t++) {
-            var target = plan.targets.get(t);
-            boolean uses = item.equals(target.item()) || target.mode() == Mode.POT && item.equals(plan.entry(target).extra());
-            if (!uses || done.get(t) || busy.get(t)) continue;
-            parked.set(t);
-            parkedUntil[t] = now + ticks;
-            count += target.units();
-        }
-        var next = "needs supplied " + item + " x" + Math.max(count, remaining.getOrDefault(item, 0));
+        supplyRetry.put(item, level.getServer().getTickCount() + ticks);
+        var next = "waiting to retry sourcing " + item + " x" + remaining.getOrDefault(item, 1);
         if (!next.equals(blocker)) Olympus.LOG.info("event=schematic_blocked name={} reason=\"{}\"", plan.name, next);
         blocker = next;
     }
@@ -445,6 +583,16 @@ final class SchematicBuild {
 
     private enum Kind { PLACE, CLEAR, FILL, TEMP, REMOVE }
     private record Job(Kind kind, int target, int temp, BlockPos pos, BlockState want, String item) {}
+
+    /** A builder inside a room can see a column the rest of the crew cannot get to from the yard. */
+    private boolean canRemoveNow(Worker worker, BlockPos pos, int now) {
+        var p = worker.body;
+        if (p == null || worker.ended || relieved.contains(worker.agent.alias()) || worker.pillarTop != null
+                || worker.avoid.getOrDefault(pos, 0) > now || !p.isAlive() || !p.onGround()
+                || p.blockPosition().below().equals(pos) || p.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos))
+                > SchematicPlace.REACH * SchematicPlace.REACH) return false;
+        return Protection.permits(p, pos) && p.isWithinBlockInteractionRange(pos, 0) && Sight.sees(p, pos);
+    }
 
     private Job select(Worker worker, EntityPlayerMPFake p) {
         if (!scannedAll) return null;
@@ -460,41 +608,61 @@ final class SchematicBuild {
                 if (pos.getY() < top - 1 || checked++ > 256) break;
                 // One this worker could not reach, for example from inside before it has seen the yard, waits
                 // for a teammate or for later. Plan work goes on meanwhile.
-                if (claimedFix.contains(pos) || scaffold.contains(pos) || worker.avoid.getOrDefault(pos, 0) > now) continue;
+                int target = targetAt(pos);
+                if (target >= 0 && busy.get(target) || claimedFix.contains(pos) || scaffold.contains(pos)
+                        || worker.avoid.getOrDefault(pos, 0) > now) continue;
                 double s = pos.distSqr(here);
                 if (s < score) { score = s; best = pos; }
             }
             if (best != null) {
                 obstructions.remove(best);
-                if (level.getBlockState(best).isAir()) return select(worker, p);
+                int target = targetAt(best);
+                if (level.getBlockState(best).isAir() || target >= 0 && done.get(target)) return null;
                 claimedFix.add(best);
                 return new Job(Kind.CLEAR, -1, -1, best, null, null);
             }
             if (obstructions.stream().allMatch(claimedFix::contains)) return null;
         }
-        if (!fills.isEmpty()) {
-            for (var pos : fills) if (!claimedFix.contains(pos) && worker.avoid.getOrDefault(pos, 0) <= now) {
+        var held = SchematicSupply.held(p);
+        // One worker can fetch a footing while others build on sound ground.
+        // Never cap an open hole or ask a second worker to fetch the same dirt.
+        if (!fills.isEmpty() && (held.containsKey("dirt") || members.stream().noneMatch(m -> m != worker
+                && (m.job != null && m.job.kind() == Kind.FILL || !m.ended && m.body != null && holds(m.body, "dirt"))))) {
+            for (var pos : fills) if (!claimedFix.contains(pos) && !footing.contains(pos.below())
+                    && worker.avoid.getOrDefault(pos, 0) <= now) {
                 fills.remove(pos);
                 claimedFix.add(pos);
                 return new Job(Kind.FILL, -1, -1, pos, Blocks.DIRT.defaultBlockState(), "dirt");
             }
-            return null;
         }
-        if (frontier >= n) {
-            if (!cleanup && members.stream().allMatch(m -> m == worker || m.job == null)) cleanup = true;
-            if (!cleanup) return null;
-            for (var pos : outstanding) if (!claimedFix.contains(pos) && fixWait.getOrDefault(pos, 0) <= now
-                    && worker.avoid.getOrDefault(pos, 0) <= now) {
-                claimedFix.add(pos);
-                return new Job(Kind.REMOVE, -1, -1, pos, null, null);
+        // Leave entrances open until the crew has dismantled its columns. Otherwise a worker
+        // outside can repeatedly claim an inside cut after the door has closed behind a teammate.
+        if (frontier >= n || openWork == 0 && !scaffold.isEmpty()) {
+            if (worker.pillarTop != null) return null; // Descend our own column first.
+            if (frontier >= n) {
+                if (!cleanup && members.stream().allMatch(m -> m == worker || m.job == null)) cleanup = true;
+                if (!cleanup) return null;
+                for (var pos : outstanding) if (!claimedFix.contains(pos) && fixWait.getOrDefault(pos, 0) <= now
+                        && worker.avoid.getOrDefault(pos, 0) <= now) {
+                    claimedFix.add(pos);
+                    return new Job(Kind.REMOVE, -1, -1, pos, null, null);
+                }
             }
             // Pillars a worker walked away from. A pillar someone still stands on comes down with them.
             BlockPos highest = null;
+            boolean direct = false;
             for (var pos : scaffold) {
                 if (claimedFix.contains(pos) || fixWait.getOrDefault(pos, 0) > now || worker.avoid.getOrDefault(pos, 0) > now
                         || members.stream().anyMatch(m -> m.pillarTop != null
-                        && m.pillarTop.getX() == pos.getX() && m.pillarTop.getZ() == pos.getZ())) continue;
-                if (highest == null || pos.getY() > highest.getY()) highest = pos;
+                        && m.pillarTop.getX() == pos.getX() && m.pillarTop.getZ() == pos.getZ()
+                        || m.body != null && pos.equals(m.body.blockPosition().below()))) continue;
+                boolean reach = canRemoveNow(worker, pos, now);
+                if (!reach && (direct || members.stream().anyMatch(m -> m != worker && canRemoveNow(m, pos, now))))
+                    continue;
+                if (highest == null || reach && !direct || pos.getY() > highest.getY()) {
+                    highest = pos;
+                    direct = reach;
+                }
             }
             if (highest != null) {
                 claimedFix.add(highest);
@@ -526,30 +694,73 @@ final class SchematicBuild {
         }
         int best = -1;
         double score = Double.MAX_VALUE;
-        int seen = 0;
-        int strip = Math.max(1, Math.ceilDiv(plan.width(), workers.size()));
+        int funded = 0, unfunded = 0;
+        boolean sow = !held.containsKey("grass_block") && StudioHarvest.silk(p) < 0;
+        int strip = Math.max(1, Math.ceilDiv(plan.width(), members.size()));
         int lane = members.indexOf(worker);
-        var held = SchematicSupply.held(p);
-        for (int k = frontier, open = 0; k < n && open < window && seen < 96; k++) {
+        var reserved = new HashMap<String, Integer>();
+        int bestPriority = -1;
+        boolean portalKit = held.containsKey("diamond_pickaxe") || held.containsKey("netherite_pickaxe")
+                || held.getOrDefault("diamond", 0) >= 3 || held.getOrDefault("obsidian", 0) >= PortalFrame.OBSIDIAN;
+        var possible = new HashMap<String, Boolean>();
+        for (int k = frontier, open = 0; k < n && open < window && funded < 96; k++) {
             int t = plan.order[k];
             if (done.get(t) || parked.get(t) && now < parkedUntil[t]) continue;
+            var target = plan.targets.get(t);
+            boolean craft = possible.computeIfAbsent(target.item(), key -> SchematicSupply.readyCraft(key, held));
+            if (!craft && supplyRetry.getOrDefault(target.item(), 0) > now && !funded(p, held, target.item())) continue;
             open++;
             if (!ready(t, now)) continue;
-            seen++;
-            var target = plan.targets.get(t);
             var pos = at(target);
+            String next = target.item();
+            boolean lawn = next.equals("grass_block") && sow;
+            if (lawn) {
+                if (sight.known(pos) && level.getBlockState(pos).is(Blocks.DIRT)) {
+                    park(t, 400, null);
+                    continue;
+                }
+                next = "dirt";
+            }
+            if (target.mode() == Mode.POT && sight.known(pos) && level.getBlockState(pos).is(Blocks.FLOWER_POT))
+                next = plan.entry(target).extra();
+            final String needed = next;
+            boolean stocked = funded(p, held, needed);
+            // Don't spend the shift repeatedly climbing to the same failed upper
+            // course while a lower wall can be built by fetching its ingredients.
+            boolean accessible = target.y() < SchematicOrder.BAND || tries[t] == 0 || worker.pillarTop != null;
+            boolean nether = needed.contains("blackstone") || needed.startsWith("crimson_") || needed.contains("quartz");
+            boolean steel = needed.equals("iron_chain") || needed.equals("lantern") || StudioHarvest.sheared(needed);
+            boolean equipped = nether && portalKit || steel && (held.containsKey("shears") && StudioHarvest.sheared(needed)
+                    || held.getOrDefault("raw_iron", 0) + held.getOrDefault("iron_ingot", 0) >= 2);
+            int priority = !accessible ? 0 : stocked ? 3 : craft && needed.equals(target.item()) ? 2 : equipped ? 1 : 0;
+            if (priority < bestPriority || !stocked && !craft && !equipped && ++unfunded > 96) continue;
+            if (stocked && !lawn) funded++;
+            if (worker.avoid.getOrDefault(pos, 0) > now) continue;
             if (members.stream().anyMatch(m -> m != worker && m.job != null && m.job.pos().distManhattan(pos) <= 1)) continue;
-            double s = Math.sqrt(pos.distSqr(here)) + (k - frontier) * 0.02;
-            if (workers.size() > 1 && target.x() / strip != lane) s += 6;
-            if (held.getOrDefault(target.item(), 0) == 0) {
-                if (worker.shunned.getOrDefault(target.item(), 0) > now) continue;
-                // A teammate carrying the block places it. Only fetch what nobody on the crew holds.
-                if (members.stream().anyMatch(m -> m != worker && m.body != null && !relieved.contains(m.agent.alias())
-                        && m.body.isAlive() && holds(m.body, target.item()))) continue;
+            // Finish low fittings before enclosing them behind the next floor or roof.
+            double s = Math.sqrt(pos.distSqr(here)) + (k - frontier) * 0.02 + 7 * target.y();
+            // The lawn can cover hundreds of early cells. Leave room for the structure
+            // in both the candidate budget and the workers' immediate choices.
+            if (lawn) s += 20;
+            if (members.size() > 1 && target.x() / strip != lane) s += 6;
+            // Once on a pillar, use the material in hand while the neighboring course is within reach.
+            // Dismantling and rebuilding the column for each click burns through the pickaxe.
+            if (worker.pillarTop != null && held.getOrDefault(needed, 0) > 0
+                    && p.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos)) < SchematicPlace.REACH * SchematicPlace.REACH)
+                s -= Math.min(56, 7 * target.y());
+            if (!stocked) {
+                if (worker.shunned.getOrDefault(needed, 0) > now) continue;
+                // Reserve quantities, not entire materials. One remote block should
+                // never suppress crafting hundreds of stairs from stone at the site.
+                int stock = reserved.computeIfAbsent(needed, worker::crewHas);
+                if (stock >= remaining.getOrDefault(needed, 1) || !craft && stock > 0
+                        && remaining.getOrDefault(needed, 1) - stock <= members.size()) continue;
                 s += 12;
             }
             if (tries[t] > 0) s += 4 * tries[t];
-            if (s < score) { score = s; best = t; }
+            // Always prefer work that can begin out of this builder's own pack,
+            // even if another course of the same floor starts with 96 missing blocks.
+            if (priority > bestPriority || s < score) { score = s; best = t; bestPriority = priority; }
         }
         if (best < 0) {
             if (blocker == null && parked.cardinality() == 0 && members.stream().allMatch(m -> m == worker || m.job == null))
@@ -566,6 +777,8 @@ final class SchematicBuild {
         }
         busy.set(best);
         var target = plan.targets.get(best);
+        if (target.item().equals("grass_block") && sow)
+            return new Job(Kind.PLACE, best, -1, at(target), Blocks.DIRT.defaultBlockState(), "dirt");
         return new Job(Kind.PLACE, best, -1, at(target), want(target), target.item());
     }
 
@@ -573,6 +786,8 @@ final class SchematicBuild {
         if (job == null) return;
         if (job.target() >= 0 && job.kind() == Kind.PLACE) busy.clear(job.target());
         if (job.kind() != Kind.PLACE) claimedFix.remove(job.pos());
+        if (job.kind() == Kind.FILL) fills.addLast(job.pos());
+        if (job.kind() == Kind.CLEAR) obstructions.addLast(job.pos());
     }
 
     // ---- Standing places ----
@@ -608,7 +823,34 @@ final class SchematicBuild {
                 var pos = new BlockPos(c.x(), c.y(), c.z());
                 if (!sight.known(pos)) return false;
                 var state = level.getBlockState(pos);
-                return state.getFluidState().isEmpty() && state.getCollisionShape(level, pos).isEmpty();
+                return !hazard(state) && state.getCollisionShape(level, pos).isEmpty();
+            }
+
+            @Override public boolean plannedRung(SchematicRoute.Cell c) {
+                int t = targetAt(new BlockPos(c.x(), c.y(), c.z()));
+                return t >= 0 && plan.state(plan.targets.get(t)).is(Blocks.LADDER);
+            }
+
+            @Override public SchematicRoute.Facing rung(SchematicRoute.Cell c) {
+                var pos = new BlockPos(c.x(), c.y(), c.z());
+                int t = targetAt(pos);
+                if (t < 0 || !done.get(t) || !plan.state(plan.targets.get(t)).is(Blocks.LADDER)
+                        || !sight.known(pos)) return null;
+                var state = level.getBlockState(pos);
+                if (state != plan.state(plan.targets.get(t)) || !state.getFluidState().isEmpty()) return null;
+                var facing = state.getValue(BlockStateProperties.HORIZONTAL_FACING);
+                var wall = pos.relative(facing.getOpposite());
+                if (!sight.known(wall)) return null;
+                var backing = level.getBlockState(wall);
+                if (hazard(backing) || !backing.isFaceSturdy(level, wall, facing)) return null;
+                return new SchematicRoute.Facing(facing.getStepX(), facing.getStepZ());
+            }
+
+            @Override public boolean floor(SchematicRoute.Cell feet) {
+                var below = new BlockPos(feet.x(), feet.y() - 1, feet.z());
+                if (!sight.known(below)) return false;
+                var support = level.getBlockState(below);
+                return !hazard(support) && support.isFaceSturdy(level, below, Direction.UP);
             }
 
             @Override public double stand(SchematicRoute.Cell c) {
@@ -632,7 +874,11 @@ final class SchematicBuild {
                     // footing from the cell above. Fences, walls, panes, bars, ladders and doors are too tall
                     // or too thin to stand on.
                     double top = top(shape);
-                    if (!(top <= 0.55 || top >= 0.8 && top <= 0.99) || shape.min(Direction.Axis.Y) > 0.01) return Double.NaN;
+                    // A mattress is 9/16 high, a normal step. A worker can finish placing the
+                    // bed while standing at its head and must be able to cross the foot to leave.
+                    boolean bed = state.is(net.minecraft.tags.BlockTags.BEDS) && top == 9.0 / 16;
+                    if (!bed && (!(top <= 0.55 || top >= 0.8 && top <= 0.99) || shape.min(Direction.Axis.Y) > 0.01))
+                        return Double.NaN;
                     base = feet.getY() + top;
                 }
                 if (!clear(c.offset(0, 1, 0))) return Double.NaN;
@@ -672,6 +918,14 @@ final class SchematicBuild {
         return t >= 0 && done.get(t);
     }
 
+    /** A pillar can turn the finished lawn, path or farmland under it back into dirt. */
+    private boolean coversGarden(BlockPos base) {
+        int t = targetAt(base.below());
+        if (t < 0) return false;
+        var state = plan.state(plan.targets.get(t));
+        return state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT_PATH) || state.is(Blocks.FARMLAND);
+    }
+
     private int targetAt(BlockPos cell) {
         int lx = cell.getX() - origin.getX(), ly = cell.getY() - origin.getY(), lz = cell.getZ() - origin.getZ();
         if (lx < 0 || ly < 0 || lz < 0 || lx >= plan.width() || ly >= plan.height() || lz >= plan.length()) return -1;
@@ -701,15 +955,37 @@ final class SchematicBuild {
 
     boolean standable(EntityPlayerMPFake p, BlockPos feet) {
         if (!inSite(feet) || !Protection.permits(p, feet)) return false;
-        return !Double.isNaN(ground().stand(cell(feet)));
+        return !Double.isNaN(ground().stand(cell(feet))) && !suspendedSill(feet);
+    }
+
+    /** A top slab can be valid footing while still being an isolated window sill. Don't finish a
+     * walk or start a pillar on one which the planned shutters and glazing will cut off from the room. */
+    private boolean suspendedSill(BlockPos feet) {
+        if (feet.getY() - origin.getY() < 4) return false;
+        int t = targetAt(feet.below());
+        if (t < 0 || targetAt(feet.below(2)) >= 0) return false;
+        var floor = plan.state(plan.targets.get(t));
+        if (!floor.hasProperty(BlockStateProperties.SLAB_TYPE)
+                || floor.getValue(BlockStateProperties.SLAB_TYPE) != SlabType.TOP) return false;
+        int exits = 0;
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var next = feet.relative(side);
+            if (targetAt(next.below()) < 0 || targetAt(next) >= 0 || targetAt(next.above()) >= 0) continue;
+            if (targetAt(next.below(2)) >= 0 || ++exits >= 2) return false;
+        }
+        return true;
     }
 
     private List<BlockPos> stances(EntityPlayerMPFake p, BlockPos target) {
         var out = new ArrayList<BlockPos>();
         var here = p.blockPosition();
-        for (int dy : new int[]{-1, 0, -2, 1, -3, -4})
+        // A worker on the floor can click the ceiling six blocks above their feet.
+        // Search just beneath a hanging chain. The usual eye ray still decides actual reach.
+        int t = targetAt(target);
+        boolean chain = t >= 0 && plan.targets.get(t).item().endsWith("_chain");
+        for (int dy : chain ? new int[]{-1, 0, -2, 1, -3, -4, -5} : new int[]{-1, 0, -2, 1, -3, -4})
             for (int dx = -4; dx <= 4; dx++) for (int dz = -4; dz <= 4; dz++) {
-                if (dx * dx + dz * dz > 18) continue;
+                if (dx * dx + dz * dz > (dy == -5 ? 6 : 18)) continue;
                 var feet = target.offset(dx, dy, dz);
                 if ((dx == 0 && dz == 0 && dy >= -1)) continue;
                 // A head inside unbuilt work gets boxed in as that layer closes around it, for example on a
@@ -717,7 +993,6 @@ final class SchematicBuild {
                 if (standable(p, feet) && !unbuilt(feet.above())) out.add(feet);
             }
         // A door or gate is placed from outside when possible, so the worker is not left in the room it closes.
-        int t = targetAt(target);
         boolean closing = t >= 0 && plan.stage[t] == SchematicOrder.CLOSING;
         out.sort(Comparator.comparingDouble(f -> {
             double h = Math.sqrt(Math.pow(f.getX() - target.getX(), 2) + Math.pow(f.getZ() - target.getZ(), 2));
@@ -731,11 +1006,20 @@ final class SchematicBuild {
 
     /** A free column beside the target where a worker can pillar up. Returns {base, top}. */
     private List<BlockPos[]> columns(EntityPlayerMPFake p, BlockPos target) {
+        return columns(p, target, false);
+    }
+
+    private List<BlockPos[]> columns(EntityPlayerMPFake p, BlockPos target, boolean perimeter) {
         var out = new ArrayList<BlockPos[]>();
         // Up to four blocks out, so an edge pillar can reach the middle of a small roof over the eaves.
-        for (int dx = -4; dx <= 4; dx++) for (int dz = -4; dz <= 4; dz++) {
-            if (dx == 0 && dz == 0 || dx * dx + dz * dz > 18) continue;
-            for (int dy : new int[]{-1, -2, 0, 1}) {
+        int extent = perimeter ? 8 : 4;
+        for (int dx = -extent; dx <= extent; dx++) for (int dz = -extent; dz <= extent; dz++) {
+            if (perimeter) {
+                // The ridge can be out of reach of every yard pillar. Look
+                // for a boarding point along an eave, never a longer click.
+                if (Math.min(Math.abs(dx), Math.abs(dz)) > 1 || Math.max(Math.abs(dx), Math.abs(dz)) <= 4) continue;
+            } else if (dx == 0 && dz == 0 || dx * dx + dz * dz > 18) continue;
+            for (int dy : perimeter ? new int[]{-1, -2, 0, 1, -3, -4} : new int[]{-1, -2, 0, 1}) {
                 var top = target.offset(dx, dy, dz);
                 if (!passable(top) || !passable(top.above()) || !Protection.permits(p, top.above())) continue;
                 BlockPos base = null;
@@ -749,9 +1033,10 @@ final class SchematicBuild {
                 }
                 // A pillar starts where the worker can walk: its own level, one step up or a short drop.
                 int rise = base == null ? 0 : base.getY() - p.blockPosition().getY();
-                if (base == null || base.equals(top) || rise > 1 || rise < -3 || !standable(p, base)) continue;
+                if (base == null || base.equals(top) || rise > 1 || rise < -3 || coversGarden(base) || !standable(p, base)) continue;
                 boolean clear = true;
                 for (var c = base; c.getY() < top.getY(); c = c.above()) {
+                    if (!SchematicPillar.replaceable(level.getBlockState(c))) { clear = false; break; }
                     int lx = c.getX() - origin.getX(), ly = c.getY() - origin.getY(), lz = c.getZ() - origin.getZ();
                     if (lx >= 0 && ly >= 0 && lz >= 0 && lx < plan.width() && ly < plan.height() && lz < plan.length()) {
                         int t = cellTarget[(ly * plan.length() + lz) * plan.width() + lx];
@@ -779,17 +1064,54 @@ final class SchematicBuild {
         if (key == null) return -1;
         for (int i = 0; i < 36; i++) {
             var s = p.getInventory().getItem(i);
-            if (s.is(key) && s.getComponentsPatch().isEmpty()) return i;
+            if (s.is(key) && (s.getComponentsPatch().isEmpty() || usableGardenTool(s))) return i;
         }
         return -1;
     }
 
+    private static boolean usableGardenTool(ItemStack stack) {
+        return (stack.is(ItemTags.HOES) || stack.is(ItemTags.SHOVELS))
+                && FieldTools.ordinary(stack) && stack.getMaxDamage() - stack.getDamageValue() > 1;
+    }
+
+    private String scaffoldFor(EntityPlayerMPFake p, Map<String, Integer> held, int height) {
+        for (String id : SCAFFOLD) {
+            if (held.getOrDefault(id, 0) - Math.max(0, remaining.getOrDefault(id, 0)) < height) continue;
+            if (id.equals("dirt")) return id;
+            // Do not build a pillar its owner has no means of taking down.
+            var state = BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace(id)).defaultBlockState();
+            int slot = SchematicBreak.tool(p, state);
+            if (slot < 0) continue;
+            var tool = p.getInventory().getItem(slot);
+            if (tool.isCorrectToolForDrops(state) && tool.getMaxDamage() - tool.getDamageValue() > height) return id;
+        }
+        return null;
+    }
+
     private static boolean holds(EntityPlayerMPFake p, String item) { return slot(p, item) >= 0; }
+
+    private static boolean carriesForPlacement(EntityPlayerMPFake p, String item) {
+        if (holds(p, item)) return true;
+        String raw = SchematicRules.unstripped(item);
+        return raw != null && holds(p, raw) && FieldTools.best(p, "axe") >= 0;
+    }
+
+    /** Stripping happens after placing. The paid matching wood and an axe are ready to use now. */
+    private static boolean funded(EntityPlayerMPFake p, Map<String, Integer> held, String item) {
+        if (held.getOrDefault(item, 0) > 0) return true;
+        String raw = SchematicRules.unstripped(item);
+        return raw != null && held.getOrDefault(raw, 0) > 0 && FieldTools.best(p, "axe") >= 0;
+    }
 
     // ---- Worker ----
 
+    static boolean arrived(Skill skill, net.minecraft.server.level.ServerPlayer p) {
+        return skill instanceof Worker worker && worker.child instanceof QuartzTrip trip && trip.arrived(p);
+    }
+
     private final class Worker implements Skill {
         private final Agent agent;
+        private final boolean volunteer;
         private Job job;
         private Skill child;
         private SchematicPlace.Aim aim;
@@ -797,12 +1119,13 @@ final class SchematicBuild {
         private List<BlockPos[]> columns;
         private int cursor, columnCursor, attempts, settle, idle, supplies, missed, clicksLeft, climbs;
         private BlockPos pillarTop, pillarBase, heading;
+        private BlockPos failedCutFrom;
         /** Footing up on the structure with a click, but no way up from the ground. Boarded from a pillar. */
         private BlockPos lofty;
         /** Footing where this worker keeps deferring work, for example stranded on a wall top. */
         private BlockPos stuckAt;
-        private int stuckDefers, peeks;
-        private int approaches;
+        private int stuckDefers, peeks, retryYardAt;
+        private int approaches, contributions;
         private int boards;
         /** The pillar being climbed is a lookout over unseen work. Pause on top so the view rays sweep it. */
         private boolean looking;
@@ -814,17 +1137,17 @@ final class SchematicBuild {
         private BlockPos[] pending;
         private String pendingBlock;
         private boolean fetching, descending, triedHere, ended;
-        private int asideWait, sourcingDue, scouted, exits;
+        private int asideWait, sourcingDue, scouted, exits, nextStorage;
         private String sourcing;
         /** Items this worker found no source for lately. A teammate holding the inputs takes those targets. */
         private final Map<String, Integer> shunned = new HashMap<>();
         private String reason = "reading the plan";
 
-        Worker(Agent agent) { this.agent = agent; }
+        Worker(Agent agent, boolean volunteer) { this.agent = agent; this.volunteer = volunteer; }
 
         /**
          * No footing gives a click that reaches the target state, often a log whose axis needs a side face.
-         * Place a temporary dirt face beside it. The face is broken again before that cell's own block,
+         * Place a temporary support beside it. The face is broken again before that cell's own block,
          * or in cleanup.
          */
         private boolean helper(EntityPlayerMPFake p) {
@@ -833,11 +1156,28 @@ final class SchematicBuild {
             var pos = job.pos();
             var state = plan.state(plan.targets.get(t));
             var order = new ArrayList<Direction>();
-            // Only a pillar block's axis comes from the clicked face alone. Other states need a different
-            // footing, not an extra face, and a stray block could close a doorway.
-            if (!state.hasProperty(BlockStateProperties.AXIS)) return false;
-            var axis = state.getValue(BlockStateProperties.AXIS);
-            for (var d : Direction.values()) if (d.getAxis() == axis) order.add(d);
+            if (state.hasProperty(BlockStateProperties.SLAB_TYPE)
+                    && state.getValue(BlockStateProperties.SLAB_TYPE) == SlabType.TOP) {
+                // A tabletop over a full floor needs the upper half of
+                // a side face. Clicking the floor makes a bottom slab.
+                for (var d : Direction.Plane.HORIZONTAL) order.add(d);
+            } else if (state.hasProperty(BlockStateProperties.AXIS)) {
+                var axis = state.getValue(BlockStateProperties.AXIS);
+                // Keep the sole opening above a vertical floor log clear.
+                if (axis == Direction.Axis.Y && pos.getY() == origin.getY()) return false;
+                for (var d : Direction.values()) if (d.getAxis() == axis) {
+                    // One end of a beam is the click face, the other is the line of sight.
+                    // A second worker must not seal the opening while the first face goes in.
+                    if (helperOf.getOrDefault(pos.relative(d), -1) == t) return false;
+                    order.add(d);
+                }
+            } else if (plan.targets.get(t).mode() == Mode.PLACE && plan.targets.get(t).y() > 0
+                    && state.isCollisionShapeFullBlock(level, pos) && !faced(pos, pos)) {
+                // A suspended floor may be ordered after a border that the crew
+                // has not sourced yet. Give the first tile a real support below.
+                order.add(Direction.DOWN);
+                for (var d : Direction.Plane.HORIZONTAL) order.add(d);
+            } else return false;
             // The face goes in a cell the plan leaves empty. A temporary block in a planned cell would hold up that
             // cell's own block. A face with nothing to rest on gets a second temporary block beside it first.
             BlockPos cell = null;
@@ -854,13 +1194,25 @@ final class SchematicBuild {
                 }
                 if (cell != null) break;
             }
+            // Start longer columns at the lowest visible empty cell, one paid
+            // block at a time. No surveying or cutting through an unseen wall.
+            if (cell == null && order.contains(Direction.DOWN)) {
+                for (int depth = 1; depth <= 4; depth++) {
+                    var c = pos.below(depth);
+                    if (!spare(p, c)) break;
+                    if (faced(c, pos)) { cell = c; break; }
+                }
+            }
             if (cell != null) {
                 helpers[t]++;
                 busy.clear(t);
                 claimedFix.add(cell.immutable());
                 helperOf.put(cell.immutable(), t);
                 Olympus.LOG.info("event=schematic_helper agent={} target={} face={}", agent.alias(), pos.toShortString(), cell.toShortString());
-                job = new Job(Kind.TEMP, t, -1, cell.immutable(), Blocks.DIRT.defaultBlockState(), "dirt");
+                String material = scaffoldFor(p, SchematicSupply.held(p), 1);
+                if (material == null) material = "dirt";
+                var block = BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace(material));
+                job = new Job(Kind.TEMP, t, -1, cell.immutable(), block.defaultBlockState(), material);
                 aim = null;
                 stances = null;
                 columns = null;
@@ -872,13 +1224,13 @@ final class SchematicBuild {
         }
 
         private boolean spare(EntityPlayerMPFake p, BlockPos cell) {
-            if (!sight.known(cell)) return false;
+            if (!sight.known(cell) || coversGarden(cell) || avoid.getOrDefault(cell, 0) > level.getServer().getTickCount())
+                return false;
             var state = level.getBlockState(cell);
             if (!state.canBeReplaced() || !state.getFluidState().isEmpty() || claimedFix.contains(cell) || scaffold.contains(cell)
                     || outstanding.contains(cell) || !Protection.permits(p, cell) || Place.occupied(p, cell)) return false;
-            int lx = cell.getX() - origin.getX(), ly = cell.getY() - origin.getY(), lz = cell.getZ() - origin.getZ();
-            return lx < 0 || ly < 0 || lz < 0 || lx >= plan.width() || ly >= plan.height() || lz >= plan.length()
-                    || cellTarget[(ly * plan.length() + lz) * plan.width() + lx] < 0;
+            int t = targetAt(cell);
+            return t < 0 || !done.get(t) && !busy.get(t) && carpetAfterTable.getOrDefault(t, -1) == job.target();
         }
 
         private boolean faced(BlockPos cell, BlockPos except) {
@@ -904,6 +1256,21 @@ final class SchematicBuild {
         /** The nearest known footing out of the way, within a few steps. Bounded to one small box. */
         private BlockPos aside(EntityPlayerMPFake p) {
             var here = p.blockPosition();
+            // A wall top under the eaves can be two blocks above the furniture. A diagonal
+            // landing behind a wall is not an escape. Prefer a known, clear step straight down
+            // into the room when no same-level or one-step neighbour is available.
+            var terrain = ground();
+            for (int dy : new int[]{0, -1, -2}) for (var side : Direction.Plane.HORIZONTAL) {
+                var feet = here.relative(side).above(dy);
+                if (inTheWay(feet) || !reachable(feet) || !standable(p, feet)
+                        || Place.occupied(p, feet) || Place.occupied(p, feet.above())) continue;
+                double drop = p.getY() - terrain.stand(cell(feet));
+                if (drop < 0 || drop > SchematicRoute.SAFE_DROP) continue;
+                boolean clear = true;
+                for (int y = feet.getY() + 2; y <= here.getY() + 1; y++)
+                    if (!terrain.clear(cell(new BlockPos(feet.getX(), y, feet.getZ())))) clear = false;
+                if (clear) return feet;
+            }
             BlockPos best = null;
             double score = Double.MAX_VALUE;
             for (int dy : new int[]{0, -1, 1}) for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) {
@@ -916,11 +1283,22 @@ final class SchematicBuild {
             return best;
         }
 
+        private Skill stepAside(EntityPlayerMPFake p, BlockPos feet) {
+            if (p.blockPosition().getY() - feet.getY() > 1) {
+                var path = route(p, feet, 100);
+                if (path.size() > 1) return new Follow(path);
+            }
+            return hop(p, feet);
+        }
+
         @Override public String detail() {
             return "building " + plan.name + " " + (child == null ? reason : child.detail());
         }
 
+        @Override public boolean canResumeAway() { return true; }
+
         @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {
+            if (child instanceof MaterialTrip || child instanceof SlateTrip || child instanceof QuartzTrip) return child.yieldForRetreat(p);
             if (child != null && !child.yieldForRetreat(p)) return false;
             // Release the step's keys and claims. A pillar cut in progress goes back on the list.
             if (child != null) child.stop(p);
@@ -934,9 +1312,12 @@ final class SchematicBuild {
             if (child != null) child.stop(p);
             child = null;
             drop();
+            if (volunteer) members.remove(this);
         }
 
         private void drop() {
+            fetching = false;
+            sourcing = null;
             release(job);
             job = null;
             aim = null;
@@ -950,11 +1331,21 @@ final class SchematicBuild {
             return outcome;
         }
 
+        @Override public String skillName() {
+            return child instanceof QuartzTrip ? "quartz" : Skill.super.skillName();
+        }
+
         private Outcome shift(EntityPlayerMPFake p) {
             body = p;
-            pump(p);
-            if (failure != null) return Outcome.FAILED;
-            if (relieved.contains(agent.alias())) return Outcome.SUCCESS;
+            if (child instanceof QuartzTrip trip && (p.level() != level || trip.surveyed())) {
+                // Neither a Nether ray nor a Nether coordinate belongs in the site's observation cache.
+                // Finish stepping off the return portal even when the last target was just filled.
+                if (!active() || relieved.contains(agent.alias())) trip.recall();
+            } else {
+                if (volunteer && !active()) return Outcome.FAILED;
+                if (!(child instanceof MaterialTrip || child instanceof SlateTrip) || away(p.blockPosition()) <= 16) pump(p);
+                if (relieved.contains(agent.alias())) return Outcome.SUCCESS;
+            }
             if (child != null) {
                 var outcome = child.tick(p);
                 if (outcome == Outcome.RUNNING) return outcome;
@@ -965,6 +1356,29 @@ final class SchematicBuild {
             }
             if (settle > 0 && settle-- > 0) return Outcome.RUNNING;
             if (job == null) {
+                // At roof height all the exterior column bases are too far below to plan from here.
+                // After repeated misses, take an observed way back down (including the room ladder).
+                int now = level.getServer().getTickCount();
+                // A jump interrupted below the intended top can leave the
+                // worker on its own partial column after the return route
+                // expires. It is still our scaffold, not a new roof footing.
+                if (pillarTop == null && stuckDefers >= 2 && now >= retryYardAt && p.onGround()
+                        && scaffold.contains(p.blockPosition().below()) && !claimedFix.contains(p.blockPosition().below())
+                        && members.stream().noneMatch(m -> m != this && m.pillarTop != null
+                        && m.pillarTop.getX() == p.getBlockX() && m.pillarTop.getZ() == p.getBlockZ())) {
+                    retryYardAt = now + 160;
+                    return descend(p);
+                }
+                if (stuckDefers >= 6 && p.getBlockY() >= origin.getY() + 4 && pillarTop == null
+                        && p.onGround() && p.blockPosition().equals(stuckAt) && now >= retryYardAt) {
+                    retryYardAt = now + 160;
+                    exits = 0;
+                    if (leave(p, null)) {
+                        stuckDefers = 0;
+                        reason = "returning to the yard for a new approach";
+                        return Outcome.RUNNING;
+                    }
+                }
                 // A worker that defers everything from the same footing on the structure may not have seen the
                 // ground below the edge, so it knows no way down. Sneak to the edge and look before planning again.
                 if (stuckDefers >= 6 && peeks < 4 && pillarTop == null && p.onGround() && p.blockPosition().equals(stuckAt)) {
@@ -981,17 +1395,25 @@ final class SchematicBuild {
                 }
                 // A crew ordered from a distance, "build a house near me" from up a hill for example, first walks
                 // to the site. Its ground is planned only from what the crew has seen, within 16 blocks.
-                if (pillarTop == null && p.onGround() && approaches < 3 && away(p.blockPosition()) > 10) {
-                    approaches++;
+                if (pillarTop == null && (away(p.blockPosition()) > 10 || p.getBlockY() < origin.getY() - 5)) {
+                    if (!p.onGround()) return Outcome.RUNNING;
+                    if (++approaches > 3) {
+                        SchematicBuild.this.approaches.failed(agent, now);
+                        reason = "replanning the route to the yard";
+                        return Outcome.FAILED;
+                    }
                     var arrival = arrival(p.blockPosition());
                     Olympus.LOG.info("event=schematic_approach agent={} from={} to={} attempt={}", agent.alias(),
                             p.blockPosition().toShortString(), arrival.toShortString(), approaches);
-                    child = new Walk(arrival, 3.0).surfaceTrip(p.blockPosition());
+                    child = LoadedReturn.forSite(tasks, p, arrival, 4);
+                    if (child == null) child = new Walk(arrival, 4).timberReturn(p.blockPosition(), tasks.claims());
                     reason = "walking to the site";
                     return Outcome.RUNNING;
                 }
+                approaches = 0;
                 job = select(this, p);
-                cursor = columnCursor = attempts = supplies = missed = sourcingDue = scouted = exits = boards = 0;
+                cursor = columnCursor = attempts = supplies = missed = sourcingDue = scouted = exits = boards = clicksLeft = 0;
+                failedCutFrom = null;
                 lofty = null;
                 looking = false;
                 sourcing = null;
@@ -1002,10 +1424,20 @@ final class SchematicBuild {
                 columns = null;
                 if (job == null) {
                     if (pillarTop != null && !descending) return descend(p);
+                    if (volunteer && idle >= 120 && p.onGround()) {
+                        if (leave(p, null)) return Outcome.RUNNING;
+                        reason = "no more open work on this shift";
+                        return Outcome.SUCCESS;
+                    }
                     if (scannedAll && frontier >= n && cleanup && outstanding.stream().allMatch(claimedFix::contains)
                             && scaffold.stream().allMatch(claimedFix::contains)) {
-                        return members.stream().allMatch(m -> m == this || m.job == null && m.pillarTop == null && m.child == null)
-                                && outstanding.isEmpty() && scaffold.isEmpty() ? Outcome.SUCCESS : Outcome.RUNNING;
+                        if (members.stream().allMatch(m -> m == this || m.job == null && m.pillarTop == null && m.child == null)
+                                && outstanding.isEmpty() && scaffold.isEmpty()) {
+                            reason = "finished " + n + "/" + n + " targets and removed temporary blocks";
+                            return Outcome.SUCCESS;
+                        }
+                        reason = "waiting for scaffold cleanup";
+                        return Outcome.RUNNING;
                     }
                     reason = blocker == null ? "waiting for the next course" : blocker;
                     // Waiting inside unbuilt work or on a temporary block keeps teammates from finishing it.
@@ -1013,21 +1445,20 @@ final class SchematicBuild {
                         var aside = aside(p);
                         if (aside != null) {
                             heading = null;
-                            child = hop(p, aside);
+                            child = stepAside(p, aside);
                             reason = "stepping out of the work";
                             return Outcome.RUNNING;
                         }
                     }
-                    // Only doors, gates and liquids are left. Walk out while the doorway is still open, so nobody
-                    // is shut in a finished room.
-                    if (openWork == 0 && pillarTop == null && p.onGround() && asideWait % 40 == 20 && leave(p, null)) {
+                    // Free the remaining stances for the workers finishing a tight room.
+                    if (openWork <= members.size() && scaffold.isEmpty() && pillarTop == null && p.onGround()
+                            && asideWait % 40 == 20 && leave(p, null)) {
                         reason = "leaving before the door closes";
                         return Outcome.RUNNING;
                     }
-                    // A long wait ends the shift once the whole crew is stuck, for example on supplies. A teammate
-                    // still working may yet open the remaining targets. The receipt lets the owner resume later.
-                    if (++idle > 2400 && level.getServer().getTickCount() - lastProgress > 2400
-                            && members.stream().allMatch(m -> m == this || m.ended || m.idle > 2400)) return Outcome.SUCCESS;
+                    // Supplies and natural growth can take days. Keep the order and retry
+                    // cheaply while allowing volunteers to return to their own work.
+                    if (++idle > 120) settle = 9;
                     return Outcome.RUNNING;
                 }
                 idle = 0;
@@ -1039,9 +1470,25 @@ final class SchematicBuild {
             if (step instanceof SchematicPillar pillar) {
                 if (outcome == Outcome.FAILED) {
                     reason = pillar.detail();
-                    if (pillar.down) { pillarTop = null; descending = false; return Outcome.RUNNING; }
+                    if (pillar.down) {
+                        pillarTop = pillarBase = null;
+                        descending = false;
+                        // A broken pick or a blocked cut must not loop on the same underfoot block.
+                        // Leave the column registered for cleanup and free it for another crew member.
+                        pending = null;
+                        if (job != null) defer(p, 200, "cannot descend: " + pillar.detail());
+                        if (p.onGround()) {
+                            var exit = aside(p);
+                            if (exit != null) child = stepAside(p, exit);
+                            else leave(p, null);
+                        }
+                        return Outcome.RUNNING;
+                    }
                     // Try a different column next time.
                     if (pillarBase != null) unreachable.put(pillarBase, level.getServer().getTickCount() + 1200);
+                    // The intended top may never have existed. Only return to real, paid footing.
+                    if (p.onGround() && scaffold.contains(p.blockPosition().below())) pillarTop = p.blockPosition();
+                    else pillarTop = pillarBase = null;
                     if (job != null) defer(p, 200, "cannot climb for " + job.pos().toShortString() + ": " + pillar.detail());
                     return Outcome.RUNNING;
                 }
@@ -1052,6 +1499,18 @@ final class SchematicBuild {
             if (job == null) return Outcome.RUNNING;
             if (fetching) {
                 fetching = false;
+                if (step instanceof QuartzTrip trip && outcome == Outcome.FAILED) {
+                    reason = step.detail();
+                    blocker = trip.item() + " · " + reason;
+                    shunned.put(sourcing, level.getServer().getTickCount() + 1200);
+                    // Share a fruitless survey. Another worker may still have portal supplies
+                    // when the trip failed before departure, so only delay proven empty runs.
+                    if (trip.surveyed() && p.level() == level)
+                        supplyRetry.put(trip.item(), level.getServer().getTickCount() + 1200);
+                    Olympus.LOG.info("event=schematic_quartz_failed agent={} reason={}", agent.alias(), reason);
+                    drop();
+                    return p.level() == level ? Outcome.RUNNING : Outcome.FAILED;
+                }
                 // A portable workbench left standing, for example after a failed craft, is the crew's to take down.
                 if (step instanceof Workshop.BenchJob bench && bench.left() != null
                         && level.getBlockState(bench.left()).is(Blocks.CRAFTING_TABLE)) benched(bench.left());
@@ -1060,7 +1519,22 @@ final class SchematicBuild {
                             job.pos().toShortString(), step.detail(), supplies);
                 // Three fruitless searches mean this worker's surroundings are bare. Teammates may hold
                 // the inputs already, so hand the target back instead of wandering further.
-                scouted = outcome == Outcome.FAILED && step instanceof Gather ? scouted + 1 : 0;
+                if (away(p.blockPosition()) > 16 && p.level() == level
+                        && (step instanceof Procure || step instanceof Gather || step instanceof Walk)) {
+                    // A remote mining or timber job may end far from its launch.
+                    // Walk its cargo back before claiming further placements.
+                    if (outcome == Outcome.FAILED && sourcing != null)
+                        shunned.put(sourcing, level.getServer().getTickCount() + 400);
+                    drop();
+                    return Outcome.RUNNING;
+                }
+                if (outcome == Outcome.FAILED && (step instanceof MaterialTrip || step instanceof SlateTrip) && away(p.blockPosition()) > 32) {
+                    reason = step.detail();
+                    drop();
+                    return Outcome.FAILED;
+                }
+                scouted = outcome != Outcome.FAILED ? 0 : step instanceof MaterialTrip || step instanceof SlateTrip ? 3
+                        : step instanceof Gather ? scouted + 1 : 0;
                 if (scouted >= 3 && job.kind() == Kind.PLACE && sourcing != null) {
                     shunned.put(sourcing, level.getServer().getTickCount() + 1200);
                     Olympus.LOG.info("event=schematic_no_source agent={} item={} job={}", agent.alias(), sourcing,
@@ -1072,15 +1546,16 @@ final class SchematicBuild {
                 }
                 return Outcome.RUNNING;
             }
-            if (step instanceof SchematicBreak) {
+            if (step instanceof SchematicBreak cut) {
                 if (outcome == Outcome.SUCCESS) {
                     if (job.kind() == Kind.PLACE) {
                         // The cell is clear. Keep the placement, which still owns its target. A pillar block broken
                         // here is gone, so no later descent may take down what is placed in its cell.
-                        outstanding.remove(job.pos());
-                        scaffold.remove(job.pos());
-                        helperOf.remove(job.pos());
-                        fixWait.remove(job.pos());
+                        // A bed or door job may have cleared its partner instead.
+                        outstanding.remove(cut.position());
+                        scaffold.remove(cut.position());
+                        helperOf.remove(cut.position());
+                        fixWait.remove(cut.position());
                         aim = null;
                         stances = null;
                         cursor = 0;
@@ -1097,12 +1572,15 @@ final class SchematicBuild {
                     job = null;
                 } else {
                     reason = step.detail();
+                    // A view of the block can still miss under the actual crosshair.
+                    // Move to another stance before spending the next break attempt.
+                    failedCutFrom = p.blockPosition().immutable();
                     if (++attempts > 3) {
                         if (job.kind() == Kind.CLEAR || job.kind() == Kind.REMOVE) {
                             blocker = "cannot clear " + job.pos().toShortString() + ": " + step.detail();
                             claimedFix.remove(job.pos());
                             // A temporary block stays on the list until it is really broken. Someone may be standing on it.
-                            if (job.kind() == Kind.REMOVE) fixWait.put(job.pos(), level.getServer().getTickCount() + 400);
+                            if (job.kind() == Kind.REMOVE) postponeRemoval(job.pos(), 400);
                             job = null;
                         } else defer(p, 600, "cannot fix " + job.pos().toShortString());
                     } else { aim = null; stances = null; cursor = 0; }
@@ -1135,6 +1613,13 @@ final class SchematicBuild {
             return Outcome.RUNNING;
         }
 
+        private void postponeRemoval(BlockPos pos, int ticks) {
+            int now = level.getServer().getTickCount();
+            // Keep the failed worker away, but let a teammate approach from the other side.
+            if (members.size() > 1) avoid.put(pos, now + 1200);
+            fixWait.put(pos, now + (members.size() > 1 ? Math.min(ticks, 20) : ticks));
+        }
+
         private void defer(EntityPlayerMPFake p, int ticks, String why) {
             if (job == null) return;
             var here = p.blockPosition();
@@ -1142,11 +1627,21 @@ final class SchematicBuild {
             stuckDefers++;
             if (job.kind() == Kind.PLACE) {
                 tries[job.target()]++;
-                park(job.target(), ticks, why);
+                // A failed approach from the upstairs room says nothing
+                // about the same click from another worker's roof pillar.
+                boolean alternate = members.size() > 1 && tries[job.target()] >= 2 && ticks >= 200
+                        && members.stream().anyMatch(m -> m != this && m.body != null && !m.ended
+                        && !relieved.contains(m.agent.alias()) && m.body.isAlive() && carriesForPlacement(m.body, job.item()));
+                if (alternate) avoid.put(job.pos(), level.getServer().getTickCount() + ticks);
+                park(job.target(), alternate ? 20 : ticks, why);
             } else {
                 claimedFix.remove(job.pos());
-                if (members.size() > 1) avoid.put(job.pos(), level.getServer().getTickCount() + 1200);
-                if (job.kind() == Kind.REMOVE) fixWait.put(job.pos(), level.getServer().getTickCount() + ticks);
+                // A face we never managed to place used no material. Preserve the support
+                // budget and try a different side once the room or upper floor opens.
+                if (job.kind() == Kind.TEMP && job.temp() < 0 && helperOf.remove(job.pos(), job.target()))
+                    helpers[job.target()]--;
+                if (job.kind() == Kind.REMOVE) postponeRemoval(job.pos(), ticks);
+                else if (members.size() > 1) avoid.put(job.pos(), level.getServer().getTickCount() + 1200);
                 if (job.kind() == Kind.CLEAR) obstructions.addLast(job.pos());
                 if (job.kind() == Kind.FILL) fills.addLast(job.pos());
                 blocker = why;
@@ -1204,13 +1699,16 @@ final class SchematicBuild {
                     job = null;
                     return Outcome.RUNNING;
                 }
-                if (level.getBlockState(pos).isAir()) {
+                if (level.getBlockState(pos).isAir() || job.kind() == Kind.CLEAR && inside >= 0
+                        && (done.get(inside) || complete(plan.targets.get(inside), level.getBlockState(pos)))) {
                     if (job.kind() == Kind.REMOVE) { outstanding.remove(pos); scaffold.remove(pos); helperOf.remove(pos); }
                     claimedFix.remove(pos);
                     job = null;
                     return Outcome.RUNNING;
                 }
-                if (p.onGround() && p.isWithinBlockInteractionRange(pos, 0) && Sight.sees(p, pos)
+                if (p.onGround() && !p.blockPosition().equals(failedCutFrom)
+                        && p.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) <= SchematicPlace.REACH
+                        && p.isWithinBlockInteractionRange(pos, 0) && Sight.sees(p, pos)
                         && !pos.equals(p.blockPosition().below())) {
                     child = new SchematicBreak(tasks.claims(), pos);
                     return Outcome.RUNNING;
@@ -1222,14 +1720,41 @@ final class SchematicBuild {
                 var actual = level.getBlockState(pos);
                 if (complete(target, actual) && (target.mode() != Mode.TILL && target.mode() != Mode.PATH && target.mode() != Mode.POT
                         || actual.is(plan.state(target).getBlock()))) {
-                    if (!clickFix(p, target, actual)) return Outcome.RUNNING;
-                    markDone(job.target(), true);
+                    markDone(job.target());
+                    if (volunteer && ++contributions % 64 == 1)
+                        Olympus.LOG.info("event=schematic_contribution agent={} paid={} item={} at={}",
+                                agent.alias(), contributions, target.item(), pos.toShortString());
                     job = null;
                     return Outcome.RUNNING;
                 }
+                if (target.item().equals("grass_block") && actual.is(Blocks.DIRT) && job.item().equals("dirt")) {
+                    // Grow lawns from adjacent grass. Only the observed grass block earns credit.
+                    park(job.target(), 600, "waiting for grass to spread");
+                    drop();
+                    return Outcome.RUNNING;
+                }
+                String bark = SchematicRules.unstripped(target.item());
+                if (bark != null) {
+                    var raw = SchematicPlan.bark(plan.state(target), bark);
+                    if (actual == raw) {
+                        int axe = FieldTools.best(p, "axe");
+                        return axe < 0 ? fetch(p, "wooden_axe") : finishClick(p, pos, axe);
+                    }
+                    // An already stripped item is placed directly. Otherwise place the matching
+                    // timber only when equipped to finish it. Verification always uses plan.state.
+                    if (job.want() != raw && !holds(p, target.item()) && holds(p, bark)) {
+                        if (FieldTools.best(p, "axe") < 0) return fetch(p, "wooden_axe");
+                        job = new Job(Kind.PLACE, job.target(), -1, pos, raw, bark);
+                    }
+                }
+                // The first click installs a closed shutter. A separate click opens it. Do this
+                // before checking inventory, since the shutter has already been paid for.
+                if (actual.is(plan.state(target).getBlock()) && target.mode() == Mode.PLACE
+                        && SchematicPlace.progress(job.want(), actual) == SchematicRules.Progress.COMPLETE
+                        && needsToggle(target, actual)) return finishClick(p, pos, -1);
                 if (!actual.isAir() && !actual.canBeReplaced() && SchematicPlace.progress(job.want(), actual) == SchematicRules.Progress.NONE
                         && !(target.mode() == Mode.WATERLOG || target.mode() == Mode.POT && actual.is(Blocks.FLOWER_POT)
-                        || (target.mode() == Mode.TILL || target.mode() == Mode.PATH) && actual.is(Blocks.DIRT))) {
+                        || soilReady(target, actual))) {
                     // Something else is in the cell. Break it with real tools before placing.
                     if (p.onGround() && p.isWithinBlockInteractionRange(pos, 0) && Sight.sees(p, pos)) {
                         child = new SchematicBreak(tasks.claims(), pos);
@@ -1249,17 +1774,28 @@ final class SchematicBuild {
             }
             String item = itemFor(p);
             if (item == null) return Outcome.RUNNING;
-            if (!holds(p, item)) return fetch(p, item);
+            if (!holds(p, item)) {
+                // Another builder can finish a partially paid stack, such as the second
+                // half of a double slab, without spending boards on an extra recipe.
+                if (job.kind() == Kind.PLACE && (plan.targets.get(job.target()).mode() == Mode.POT
+                        && level.getBlockState(pos).is(Blocks.FLOWER_POT)
+                        || SchematicPlace.progress(job.want(), level.getBlockState(pos)) == SchematicRules.Progress.PARTIAL)
+                        && crewHas(item) > 0) {
+                    sight.learn(pos);
+                    drop();
+                    return Outcome.RUNNING;
+                }
+                return fetch(p, item);
+            }
             var climbing = pillarStep(p);
             if (climbing != null) return climbing;
             if (aim == null || !p.blockPosition().equals(aim.stance())) {
                 if (aim != null) return walkTo(p, aim.stance());
                 return search(p, item);
             }
-            // The click re-aims from the real eye, so a worker on a one-block pillar need not re-centre.
-            if (!p.onGround() || !aim.stance().equals(pillarTop)
-                    && Vec3.atBottomCenterOf(aim.stance()).subtract(p.position()).horizontalDistance() > 0.32)
-                return p.onGround() ? walkTo(p, aim.stance()) : Outcome.RUNNING;
+            // Half-block furniture and a second worker may prevent exact centring. The click checks
+            // the real eye ray and predicted state again, so don't repeatedly walk to the same cell.
+            if (!p.onGround()) return Outcome.RUNNING;
             return click(p, item);
         }
 
@@ -1271,17 +1807,16 @@ final class SchematicBuild {
             switch (target.mode()) {
                 case WATERLOG, BUCKET -> { return target.item(); }
                 case TILL, PATH -> {
-                    if (!actual.is(Blocks.DIRT)) return "dirt";
+                    if (!soilReady(target, actual)) return "dirt";
                     for (int i = 0; i < 36; i++) {
                         var s = p.getInventory().getItem(i);
-                        if (s.is(target.mode() == Mode.TILL ? ItemTags.HOES : ItemTags.SHOVELS))
+                        if (s.is(target.mode() == Mode.TILL ? ItemTags.HOES : ItemTags.SHOVELS) && usableGardenTool(s))
                             return BuiltInRegistries.ITEM.getKey(s.getItem()).getPath();
                     }
                     return target.mode() == Mode.TILL ? "wooden_hoe" : "wooden_shovel";
                 }
                 case POT -> { return actual.is(Blocks.FLOWER_POT) ? plan.entry(target).extra() : "flower_pot"; }
-                case SPREAD -> { return holds(p, "grass_block") ? "grass_block" : "dirt"; }
-                default -> { return target.item(); }
+                default -> { return job.item(); }
             }
         }
 
@@ -1291,23 +1826,80 @@ final class SchematicBuild {
                 parkItem(item, 1200);
                 release(job);
                 job = null;
-            } else defer(p, 1200, "needs supplied " + item);
+            } else defer(p, 1200, "waiting to retry sourcing " + item);
             return Outcome.RUNNING;
         }
 
         private Outcome fetch(EntityPlayerMPFake p, String item) {
-            if (supplies > 30) return lacking(p, item);
-            if (!item.equals("dirt") && leave(p, item)) return Outcome.RUNNING;
+            if (supplies > 30) {
+                shunned.put(item, level.getServer().getTickCount() + 400);
+                return lacking(p, item);
+            }
+            // Wait for the first inventory sample from the whole crew. A funded teammate may
+            // still be joining the job when the first worker reaches a crafting-table target.
+            if (ticks() < 20 && members.stream().anyMatch(m -> !m.ended && m.body == null)) return Outcome.RUNNING;
+            // A worker indoors or on furniture cannot see the outer ground to dig for dirt.
+            if (leave(p, item)) return Outcome.RUNNING;
+            int now = level.getServer().getTickCount();
+            if (now >= nextStorage && Prospect.packHeavy(p) && pillarTop == null && p.onGround()
+                    && !SchematicSupply.packedCraft(p, item, remaining.getOrDefault(item, 1) - crewHas(item))) {
+                nextStorage = now + 200;
+                var space = tasks.mineStore.construction(agent, p, tasks, due().keySet());
+                if (space != null) {
+                    child = space;
+                    fetching = true;
+                    reason = "making room for " + item;
+                    return Outcome.RUNNING;
+                }
+            }
             // Fetch a fair share of what the site still needs, less what teammates carry or are already
             // fetching. Every worker fetching the whole amount at once wastes most of a small forest.
             int left = remaining.getOrDefault(item, 1);
+            if (item.equals("dirt") && job.kind() == Kind.PLACE && plan.targets.get(job.target()).item().equals("grass_block"))
+                left = Math.max(left, remaining.getOrDefault("grass_block", 1));
             int crew = (int) Math.max(1, members.stream().filter(m -> m.body != null && m.body.isAlive()
                     && !relieved.contains(m.agent.alias())).count());
-            int due = Math.max(1, Math.min(64, Math.min(Math.ceilDiv(left, crew), left - crewHas(item))));
+            int reserved = crewHas(item);
+            if (job.kind() == Kind.PLACE && remaining.containsKey(item) && (reserved >= left
+                    || reserved > 0 && left - reserved <= crew && !SchematicSupply.readyCraft(item, SchematicSupply.held(p)))) {
+                drop();
+                return Outcome.RUNNING;
+            }
+            int due = Math.max(1, Math.min(64, Math.min(Math.ceilDiv(left, crew), left - reserved)));
+            if (FieldMaterials.source(item) || FieldMaterials.input(item) != null || item.equals("clay")
+                    || item.contains("quartz") || SchematicSupply.mineral(item) || StudioHarvest.supports(item)) {
+                due = Math.max(1, Math.min(64, left - reserved));
+            }
+            if (timberBatches.containsKey(item)) {
+                due = SchematicMaterials.share(left, crew, reserved, timberBatches.get(item));
+                if (due == 0) {
+                    // Someone else's in-flight batch now covers this target. Let them install it.
+                    drop();
+                    return Outcome.RUNNING;
+                }
+            }
             sourcing = item;
             sourcingDue = due;
             var skill = SchematicSupply.next(tasks, agent, p, item, due, supplies, recipes, origin, upper());
-            if (skill == null) return lacking(p, item);
+            if (skill == null) {
+                shunned.put(item, now + 400);
+                return lacking(p, item);
+            }
+            if (skill instanceof MaterialTrip || skill instanceof QuartzTrip || skill instanceof SlateTrip) {
+                // A brick and a flower pot can both send a builder looking for clay.
+                // Reserve by raw input and keep a crew at the site for local work.
+                var out = scouting();
+                String raw = skill instanceof MaterialTrip trip ? trip.item()
+                        : skill instanceof QuartzTrip nether ? nether.item() : ((SlateTrip) skill).item();
+                boolean otherSurvey = skill instanceof QuartzTrip && members.stream()
+                        .anyMatch(m -> m != this && m.child instanceof QuartzTrip);
+                if (supplyRetry.getOrDefault(raw, 0) > level.getServer().getTickCount() || out.contains(raw)
+                        || otherSurvey || out.size() >= Math.max(1, crew / 2)) {
+                    shunned.put(item, level.getServer().getTickCount() + 400);
+                    drop();
+                    return Outcome.RUNNING;
+                }
+            }
             if (skill instanceof SchematicSupply.Bench bench) benched(bench.spot());
             reason = "fetching " + item;
             fetching = true;
@@ -1323,11 +1915,18 @@ final class SchematicBuild {
         private boolean leave(EntityPlayerMPFake p, String item) {
             var feet = p.blockPosition();
             int lx = feet.getX() - origin.getX(), lz = feet.getZ() - origin.getZ();
-            boolean over = lx >= -1 && lz >= -1 && lx <= plan.width() && lz <= plan.length();
+            // Storage, smelting, and portal preparation need a real outside
+            // work area. The exclusion margin extends beyond the house walls.
+            boolean workshop = item != null && (Prospect.packHeavy(p) || SchematicSupply.mineral(item)
+                    || item.equals("flower_pot") || item.equals("brick") || StudioHarvest.sheared(item));
+            boolean over = workshop ? tasks.claims().inYard(feet)
+                    : lx >= -1 && lz >= -1 && lx <= plan.width() && lz <= plan.length();
             if (!over || pillarTop != null || !p.onGround() || ++exits > 3) return false;
             var goals = new ArrayList<BlockPos>();
-            for (int x = -3; x <= plan.width() + 2; x++) for (int z = -3; z <= plan.length() + 2; z++) {
+            int apron = workshop ? MARGIN : 3;
+            for (int x = -apron; x < plan.width() + apron; x++) for (int z = -apron; z < plan.length() + apron; z++) {
                 if (x >= -1 && z >= -1 && x <= plan.width() && z <= plan.length()) continue;
+                if (workshop && tasks.claims().inYard(origin.offset(x, 0, z))) continue;
                 for (int dy = 2; dy >= -3; dy--) {
                     var cell = origin.offset(x, dy, z);
                     if (standable(p, cell) && !inTheWay(cell)) { goals.add(cell); break; }
@@ -1349,26 +1948,41 @@ final class SchematicBuild {
         /** What the rest of the crew carries of an item, or is still fetching before it holds any. */
         private int crewHas(String item) {
             int n = 0;
+            String raw = SchematicRules.unstripped(item);
             for (var m : members) {
-                if (m == this || m.body == null || !m.body.isAlive() || relieved.contains(m.agent.alias())) continue;
-                int have = SchematicSupply.held(m.body).getOrDefault(item, 0);
+                if (m == this || m.ended || m.body == null || !m.body.isAlive() || relieved.contains(m.agent.alias())) continue;
+                // Inbound couriers have yet to prove they can reach this site.
+                if (m.job == null && (m.body.level() != level || away(m.body.blockPosition()) > 16)) continue;
+                if (m.job != null && m.job.kind() == Kind.PLACE && m.job.item().equals(item)
+                        && paidHere.get(m.job.target()) && !done.get(m.job.target())) n++;
+                var held = SchematicSupply.held(m.body);
+                int have = held.getOrDefault(item, 0);
+                if (raw != null && held.containsKey(raw) && FieldTools.best(m.body, "axe") >= 0) have += held.get(raw);
                 n += have == 0 && m.job != null && item.equals(m.sourcing) ? m.sourcingDue : have;
             }
             return n;
         }
 
         private Outcome walkTo(EntityPlayerMPFake p, BlockPos stance) {
-            // From a pillar a worker may step across onto the structure near the same level, never down.
-            if (pillarTop != null && Math.abs(stance.getY() - pillarTop.getY()) > 1) return descend(p);
+            // A higher ridge is accessible only when the crew knows a route up and back to the pillar.
+            if (pillarTop != null && Math.abs(stance.getY() - pillarTop.getY()) > 1) {
+                if (stance.getY() < pillarTop.getY() || route(stance, pillarTop, 600).size() <= 1) return descend(p);
+                var ascent = route(p, stance, 600);
+                if (ascent.size() <= 1) return descend(p);
+                if (++attempts > 12) { defer(p, 400, "cannot reach ridge for " + job.pos().toShortString()); return Outcome.RUNNING; }
+                heading = stance;
+                child = new Follow(ascent);
+                return Outcome.RUNNING;
+            }
             if (++attempts > 12) { defer(p, 400, "cannot reach a stance for " + job.pos().toShortString()); return Outcome.RUNNING; }
             heading = stance;
             // The navigator climbs one block at a time. Higher footing, such as a wall top reached from a
             // table inside, follows the yard route step by step.
-            if (stance.getY() - p.blockPosition().getY() > 1 && p.onGround()) {
+            if (Math.abs(stance.getY() - p.blockPosition().getY()) > 1 && p.onGround()) {
                 var climb = route(p, stance, ROUTE_EXPANSIONS);
-                if (climb.size() > 1) {
+                if (climb.size() > 1 && (stance.getY() > p.getY() || climb.stream().anyMatch(s -> s.ladder() != null))) {
                     child = new Follow(climb);
-                    reason = "climbing to " + stance.toShortString();
+                    reason = (stance.getY() > p.getY() ? "climbing to " : "descending to ") + stance.toShortString();
                     return Outcome.RUNNING;
                 }
             }
@@ -1378,16 +1992,18 @@ final class SchematicBuild {
         }
 
         /**
-         * A pillar column whose top sits beside footing on the structure, level with the goal, from which a
+         * A pillar column whose top sits beside footing on the structure, from which a
          * known yard route leads to the goal. The pillar does not exist yet, so the way back is checked again on top.
          */
         private BlockPos[] boarding(EntityPlayerMPFake p, BlockPos goal) {
             int routes = 0;
             for (var column : columns) {
                 var top = column[1];
-                if (Math.abs(top.getY() - goal.getY()) > 1 || !reachable(column[0])) continue;
+                if (top.getY() > goal.getY() + 1 || top.getY() < goal.getY() - 4 || !reachable(column[0])) continue;
                 for (int dy = 1; dy >= -1; dy--) for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
-                    if (dx == 0 && dz == 0) continue;
+                    // Follow uses cardinal steps. A diagonal-only contact
+                    // across an empty corner strands the worker on top.
+                    if (Math.abs(dx) + Math.abs(dz) != 1) continue;
                     var entry = top.offset(dx, dy, dz);
                     if (!standable(p, entry) || inTheWay(entry) || unbuilt(entry.below())) continue;
                     // A worker on the pillar steps up at most one block, for example onto a slab roof.
@@ -1457,6 +2073,15 @@ final class SchematicBuild {
                 child = hop(p, pending[0]);
                 return Outcome.RUNNING;
             }
+            // Reaching the block can leave us on its edge, particularly after a ladder dismount.
+            // Center before jumping so momentum cannot carry the worker off the column.
+            if (p.position().subtract(Vec3.atBottomCenterOf(pending[0])).horizontalDistance() > 0.22) {
+                if (++attempts > 8) { defer(p, 400, "cannot center on a pillar base"); return Outcome.RUNNING; }
+                var center = new Hop(pending[0]);
+                center.keys = true;
+                child = center;
+                return Outcome.RUNNING;
+            }
             pillarBase = pending[0];
             pillarTop = pending[1];
             child = SchematicPillar.up(tasks.claims(), scaffold, pending[0], pending[1], pendingBlock);
@@ -1475,8 +2100,7 @@ final class SchematicBuild {
                 var hit = SchematicPlace.ray(p, eye, Vec3.atCenterOf(pos));
                 if (hit == null || !hit.getBlockPos().equals(pos)) continue;
                 int height = column[1].getY() - column[0].getY();
-                String block = SCAFFOLD.stream().filter(b -> held.getOrDefault(b, 0)
-                        - Math.max(0, remaining.getOrDefault(b, 0)) >= height).findFirst().orElse(null);
+                String block = scaffoldFor(p, held, height);
                 if (block == null) return false;
                 pending = column;
                 pendingBlock = block;
@@ -1492,6 +2116,7 @@ final class SchematicBuild {
             if (stances == null) { stances = stances(p, pos); cursor = 0; }
             while (cursor < stances.size()) {
                 var feet = stances.get(cursor++);
+                if (feet.equals(failedCutFrom) || feet.below().equals(pos)) continue;
                 var eye = SchematicPlace.eye(level, feet);
                 if (eye.distanceTo(Vec3.atCenterOf(pos)) > SchematicPlace.REACH) continue;
                 var hit = SchematicPlace.ray(p, eye, Vec3.atCenterOf(pos));
@@ -1523,7 +2148,7 @@ final class SchematicBuild {
                 var aside = aside(p);
                 if (aside != null && ++attempts <= 12) {
                     heading = aside;
-                    child = hop(p, aside);
+                    child = stepAside(p, aside);
                     reason = "making room at " + job.pos().toShortString();
                     return Outcome.RUNNING;
                 }
@@ -1560,7 +2185,14 @@ final class SchematicBuild {
                 }
                 if (cursor < stances.size()) return Outcome.RUNNING;
                 // No footing within reach. Pillar up from a free column beside the target.
-                if (columns == null) columns = columns(p, job.pos());
+                if (columns == null) {
+                    // A blocked stance on a supported floor is a routing or
+                    // crowding issue. Don't tower up for a downward click.
+                    boolean ground = target != null && target.y() == 0 && job.pos().getY() <= p.getBlockY()
+                            && sight.known(job.pos().below())
+                            && level.getBlockState(job.pos().below()).isFaceSturdy(level, job.pos().below(), Direction.UP);
+                    columns = ground ? new ArrayList<>() : columns(p, job.pos());
+                }
                 while (columnCursor < columns.size() && budget[0] > 0) {
                     var column = columns.get(columnCursor);
                     if (!reachable(column[0])) { columnCursor++; continue; }
@@ -1570,8 +2202,7 @@ final class SchematicBuild {
                     if (found == null) continue;
                     int height = column[1].getY() - column[0].getY();
                     var held = SchematicSupply.held(p);
-                    String block = SCAFFOLD.stream().filter(b -> held.getOrDefault(b, 0)
-                            - Math.max(0, remaining.getOrDefault(b, 0)) >= height).findFirst().orElse(null);
+                    String block = scaffoldFor(p, held, height);
                     if (block == null) return fetch(p, "dirt");
                     aim = found;
                     pending = column;
@@ -1582,18 +2213,28 @@ final class SchematicBuild {
                 // Footing up on the structure, the middle of a roof for example, has a click that no pillar top
                 // reaches. Pillar up beside the structure and step across, then walk over to that footing.
                 if (++boards <= 2) {
+                    if (job.kind() == Kind.PLACE && tries[job.target()] >= 2
+                            && job.pos().getY() > p.getBlockY() + 3 && Math.max(plan.width(), plan.length()) > 8) {
+                        // The near and far rings must share a center. Shifting
+                        // only the far ring to an off-center stance skips the
+                        // columns just outside that side of the roof.
+                        columns.addAll(columns(p, job.pos(), true));
+                    }
                     var across = lofty == null ? null : boarding(p, lofty);
                     // Nobody has seen the top of the structure yet, so no footing up there is known. After two
                     // misses, climb beside it to look, then plan from the pillar.
-                    boolean lookout = across == null && job.kind() == Kind.PLACE && tries[job.target()] >= 2
+                    boolean lookout = across == null && job.kind() == Kind.PLACE
+                            && SchematicOrder.needsLookout(target.y(), job.pos().getY() - p.getBlockY(),
+                                    tries[job.target()], observedAt[job.target()], confirmed)
                             && (across = lookout(p, job.pos())) != null;
                     if (across != null) {
                         looking = lookout;
                         int height = across[1].getY() - across[0].getY();
                         var held = SchematicSupply.held(p);
-                        String block = SCAFFOLD.stream().filter(b -> held.getOrDefault(b, 0)
-                                - Math.max(0, remaining.getOrDefault(b, 0)) >= height).findFirst().orElse(null);
+                        String block = scaffoldFor(p, held, height);
                         if (block == null) return fetch(p, "dirt");
+                        // Revisiting the same view will not uncover a new route until the build changes.
+                        if (lookout) observedAt[job.target()] = confirmed;
                         aim = null;
                         stances = null;
                         cursor = 0;
@@ -1608,10 +2249,15 @@ final class SchematicBuild {
                 // From a pillar, step onto the structure, a roof for example, only where a yard route leads back.
                 if (stances == null) {
                     int top = pillarTop.getY();
-                    // A step up from the pillar is at most one block, so a slab roof needs a pillar level with it.
-                    stances = new ArrayList<>(stances(p, job.pos()).stream().filter(f -> Math.abs(f.getY() - top) <= 1
-                            && ground().stand(cell(f)) - top <= 1.01 && route(f, pillarTop, 600).size() > 1).toList());
+                    // A course several blocks above an eave can be reached over finished roof stairs.
+                    // Check both routes after finding a click, not for every nearby cell.
+                    stances = new ArrayList<>(stances(p, job.pos()).stream().filter(f -> f.getY() >= top - 1
+                            && f.getY() <= top + 4).toList());
+                    // Try the landing that justified boarding before spending
+                    // the limited route budget on closer interior floors.
+                    if (lofty != null && stances.remove(lofty)) stances.addFirst(lofty);
                     cursor = 0;
+                    climbs = 0;
                 }
                 while (cursor < stances.size() && budget[0] > 0) {
                     var feet = stances.get(cursor);
@@ -1619,7 +2265,8 @@ final class SchematicBuild {
                     var found = plan(p, feet, stack, pour, target, budget);
                     if (budget[0] <= 0 && found == null) return Outcome.RUNNING;
                     cursor++;
-                    if (found != null) { aim = found; return Outcome.RUNNING; }
+                    if (found != null && ++climbs <= 6 && route(feet, pillarTop, 600).size() > 1
+                            && route(p, feet, 600).size() > 1) { aim = found; return Outcome.RUNNING; }
                 }
                 if (cursor < stances.size()) return Outcome.RUNNING;
                 triedHere = false;
@@ -1630,7 +2277,7 @@ final class SchematicBuild {
             if (job.kind() == Kind.PLACE && tries[job.target()] % 8 == 0)
                 Olympus.LOG.info("event=schematic_no_click agent={} at={} from={} stances={} columns={}", agent.alias(),
                         job.pos().toShortString(), p.blockPosition().toShortString(), stances == null ? 0 : stances.size(),
-                        columns == null ? "none" : columns.stream().map(c -> c[0].toShortString() + ">" + c[1].getY()).toList());
+                        columns == null ? 0 : columns.size());
             defer(p, 300, "no reachable click for " + job.pos().toShortString());
             return Outcome.RUNNING;
         }
@@ -1640,9 +2287,9 @@ final class SchematicBuild {
             if (pour) return SchematicPlace.pourPlan(p, feet, job.pos(), target.mode() == Mode.WATERLOG, budget);
             var current = level.getBlockState(job.pos());
             var want = job.want();
-            if (target != null && (target.mode() == Mode.TILL || target.mode() == Mode.PATH) && current.is(Blocks.DIRT)) {
+            if (target != null && soilReady(target, current)) {
                 var eye = SchematicPlace.eye(level, feet);
-                var point = Vec3.atBottomCenterOf(job.pos()).add(0, 1.0005, 0);
+                var point = Vec3.atBottomCenterOf(job.pos()).add(0, 0.9995, 0);
                 var hit = SchematicPlace.ray(p, eye, point);
                 return hit != null && hit.getBlockPos().equals(job.pos()) && hit.getDirection() == Direction.UP
                         ? new SchematicPlace.Aim(feet, job.pos(), Direction.UP, SchematicPlace.inside(hit), false) : null;
@@ -1665,6 +2312,21 @@ final class SchematicBuild {
                 if (++missed > 40) defer(p, 200, "work space occupied at " + pos.toShortString());
                 return Outcome.RUNNING;
             }
+            // A side click can span a hole. Look through the intended ground cell
+            // before covering it, including when the first yard sweep missed the gap.
+            if (target != null && target.y() == 0 && target.mode() != Mode.BUCKET && level.getBlockState(pos).isAir()) {
+                var below = pos.below();
+                if (!sight.known(below)) {
+                    var hit = Sight.soil(p, Vec3.atBottomCenterOf(pos).add(0, -0.02, 0));
+                    if (hit != null && (hit.getType() == net.minecraft.world.phys.HitResult.Type.MISS
+                            || hit.getBlockPos().equals(below))) sight.learn(below);
+                }
+                foundation(pos);
+                if (footing.contains(below)) {
+                    drop();
+                    return Outcome.RUNNING;
+                }
+            }
             if (!tasks.claims().acquire(p, pos, this)) {
                 if (++missed > 40) defer(p, 200, "cell claimed at " + pos.toShortString());
                 return Outcome.RUNNING;
@@ -1674,16 +2336,20 @@ final class SchematicBuild {
                     boolean poured = SchematicPlace.pour(p, s, aim.support(), aim.point());
                     aim = null;
                     if (!poured) { if (++missed > 6) defer(p, 300, "pour refused at " + pos.toShortString()); }
-                    else placements++;
+                    else { placements++; paidHere.set(job.target()); }
                     return Outcome.RUNNING;
                 }
-                if (target != null && ((target.mode() == Mode.TILL || target.mode() == Mode.PATH) && level.getBlockState(pos).is(Blocks.DIRT)
+                if (target != null && (soilReady(target, level.getBlockState(pos))
                         || target.mode() == Mode.POT && level.getBlockState(pos).is(Blocks.FLOWER_POT))) {
                     if (!Craft.select(p, s)) return Outcome.RUNNING;
                     var hit = Sight.aim(p, aim.support(), aim.point());
                     aim = null;
-                    if (hit != null) { UseBlock.click(p, hit); placements++; }
-                    else if (++missed > 6) defer(p, 300, "cannot use the tool at " + pos.toShortString());
+                    if (hit != null) {
+                        if (target.mode() == Mode.POT) UseBlock.click(p, hit);
+                        else UseBlock.transform(p, hit);
+                        placements++;
+                        paidHere.set(job.target());
+                    } else if (++missed > 6) defer(p, 300, "cannot use the tool at " + pos.toShortString());
                     return Outcome.RUNNING;
                 }
                 var result = SchematicPlace.click(p, pos, job.want(), s, aim);
@@ -1691,7 +2357,11 @@ final class SchematicBuild {
                     case PLACED -> {
                         placements++;
                         aim = null;
-                        if (job.kind() == Kind.PLACE) return Outcome.RUNNING;
+                        if (job.kind() == Kind.PLACE) {
+                            paidHere.set(job.target());
+                            return Outcome.RUNNING;
+                        }
+                        if (job.kind() == Kind.FILL) footing.remove(pos);
                         if (job.kind() == Kind.TEMP) {
                             if (job.temp() >= 0) tempPlaced.set(job.temp());
                             outstanding.add(pos.immutable());
@@ -1699,7 +2369,10 @@ final class SchematicBuild {
                         claimedFix.remove(pos);
                         job = null;
                     }
-                    case PARTIAL -> { placements++; aim = null; cursor = 0; stances = null; }
+                    case PARTIAL -> {
+                        if (target != null) paidHere.set(job.target());
+                        placements++; aim = null; cursor = 0; stances = null;
+                    }
                     case WRONG -> {
                         placements++;
                         aim = null;
@@ -1719,23 +2392,31 @@ final class SchematicBuild {
             }
         }
 
-        /** Cycle clickable properties such as an open door, a repeater delay or a note. One click per tick. */
-        private boolean clickFix(EntityPlayerMPFake p, Target target, BlockState actual) {
+        /** A placed block needs one more use. Only the next survey of its actual state can finish the job. */
+        private Outcome finishClick(EntityPlayerMPFake p, BlockPos pos, int toolSlot) {
+            if (!p.onGround() || !p.isWithinBlockInteractionRange(pos, 0)) return approach(p, pos, null);
+            if (++clicksLeft > 32) defer(p, 300, "could not adjust " + pos.toShortString());
+            else if (tasks.claims().acquire(p, pos, this)) {
+                try {
+                    if (toolSlot >= 0 && !Craft.select(p, toolSlot)) return Outcome.RUNNING;
+                    if (!SchematicPlace.toggle(p, pos, toolSlot >= 0)) return approach(p, pos, null);
+                } finally {
+                    tasks.claims().release(this);
+                }
+            }
+            return Outcome.RUNNING;
+        }
+
+        private boolean needsToggle(Target target, BlockState actual) {
             var want = SchematicRules.State.parse(BlockStateParser.serialize(plan.state(target)));
             var have = SchematicRules.State.parse(BlockStateParser.serialize(actual));
             for (var e : want.properties().entrySet()) {
                 if (SchematicRules.policy(want.id(), e.getKey()) != SchematicRules.Policy.CLICK) continue;
                 String now = have.properties().get(e.getKey());
                 if (now == null || now.equals(e.getValue())) continue;
-                if (SchematicRules.clicks(want.id(), e.getKey(), now, e.getValue()) <= 0) continue;
-                if (++clicksLeft > 32) { clicksLeft = 0; return true; }
-                if (!p.isWithinBlockInteractionRange(job.pos(), 0) || !SchematicPlace.toggle(p, job.pos())) {
-                    if (clicksLeft > 6) { clicksLeft = 0; return true; }
-                }
-                return false;
+                if (SchematicRules.clicks(want.id(), e.getKey(), now, e.getValue()) > 0) return true;
             }
-            clicksLeft = 0;
-            return true;
+            return false;
         }
     }
 
@@ -1825,12 +2506,12 @@ final class SchematicBuild {
     }
 
     /** Walk a yard route one cell at a time. The navigator still checks and performs every step. */
-    private static final class Follow implements Skill {
+    private final class Follow implements Skill {
         private final List<SchematicRoute.Step> steps;
         private int index = 1, ticks, still, stall;
         private Vec3 anchor;
         private Navigator route = new Navigator();
-        private boolean direct;
+        private boolean direct, onRun, leaving;
         private String detail = "following the yard route";
 
         Follow(List<SchematicRoute.Step> steps) { this.steps = steps; }
@@ -1839,6 +2520,7 @@ final class SchematicBuild {
             var step = steps.get(index);
             boolean last = index == steps.size() - 1;
             var goal = new Vec3(step.feet().x() + 0.5, step.y(), step.feet().z() + 0.5);
+            if (step.ladder() != null) return climb(p, step, goal, last);
             if (++ticks > 60) { detail = "route step to " + step.feet() + " timed out"; return Outcome.FAILED; }
             var gap = goal.subtract(p.position());
             if (!last && p.onGround() && gap.horizontalDistance() < 0.4 && Math.abs(gap.y) < 0.3) return advance(p);
@@ -1882,6 +2564,64 @@ final class SchematicBuild {
             return Outcome.FAILED;
         }
 
+        /** Recheck the whole run before and during the climb. A teammate can remove temporary footing. */
+        private boolean intact(EntityPlayerMPFake p, SchematicRoute.Step step) {
+            var yard = ground();
+            var ladder = step.ladder();
+            var from = steps.get(index - 1);
+            if (yard.stand(from.feet()) != from.y() || yard.stand(step.feet()) != step.y()
+                    || !yard.floor(ladder.foot()) || !yard.clear(ladder.top().offset(0, 1, 0))
+                    || !yard.clear(ladder.top().offset(0, 2, 0))) return false;
+            for (var c = ladder.foot(); c.y() <= ladder.top().y(); c = c.offset(0, 1, 0)) {
+                if (!ladder.facing().equals(yard.rung(c)) || !Protection.permits(p, new BlockPos(c.x(), c.y(), c.z()))) return false;
+            }
+            var dest = new BlockPos(step.feet().x(), step.feet().y(), step.feet().z());
+            return Protection.permits(p, dest) && Protection.permits(p, dest.above());
+        }
+
+        /** Enter the shaft, climb by pressing the wall or slide down hands-free, then step off onto the landing. */
+        private Outcome climb(EntityPlayerMPFake p, SchematicRoute.Step step, Vec3 goal, boolean last) {
+            var ladder = step.ladder();
+            var foot = ladder.foot();
+            var shaft = new Vec3(foot.x() + 0.5, foot.y(), foot.z() + 0.5).subtract(p.position());
+            boolean up = step.y() > steps.get(index - 1).y();
+            if (++ticks > 50 + (ladder.top().y() - foot.y()) * 14 || !healthy(p) || !MenuActions.canUseMenu(p)
+                    || shaft.horizontalDistance() > 1.8 || shaft.y > 0.1 || !intact(p, step)) {
+                detail = "ladder to " + step.feet() + " interrupted at " + p.blockPosition().toShortString() + " after " + ticks + " ticks";
+                Survival.inputs(p).stopMovement();
+                return Outcome.FAILED;
+            }
+            var gap = goal.subtract(p.position());
+            Survival.inputs(p).setSneaking(false).setSprinting(false).start(ActionType.JUMP, null);
+            if (!onRun && p.getBlockX() == foot.x() && p.getBlockZ() == foot.z()
+                    && (p.onClimbable() || shaft.horizontalDistance() < 0.3)) onRun = true;
+            if (!onRun) {
+                Navigator.steer(p, shaft, true);
+                return Outcome.RUNNING;
+            }
+            if (up) {
+                // A room can open beside the top rung instead of over the wall. Rise above its carpet first.
+                if (gap.y < (goal.y > ladder.top().y() + 0.5 ? 0.05 : -0.22)) leaving = true;
+                if (gap.y > 0.18) leaving = false;
+            } else if (p.onGround() && Math.abs(gap.y) < 0.3) leaving = true;
+            if (leaving) {
+                int before = index;
+                var result = walk(p, goal, gap, last);
+                if (index != before || result == Outcome.SUCCESS)
+                    Olympus.LOG.info("event=schematic_ladder agent={} direction={} to={}", p.getGameProfile().name(),
+                            up ? "up" : "down", step.feet());
+                return result;
+            }
+            if (up) {
+                var wall = shaft.add(-ladder.facing().x(), 0, -ladder.facing().z());
+                Navigator.steer(p, wall, true);
+            } else {
+                // Release forward motion before hitting the backing, or the collision would make us climb.
+                Navigator.steer(p, shaft, shaft.horizontalDistance() > 0.3);
+            }
+            return Outcome.RUNNING;
+        }
+
         /** One short step with the movement keys, under the navigator's limits for injury and hunger. */
         static Outcome keys(EntityPlayerMPFake p, Vec3 goal, java.util.function.Predicate<EntityPlayerMPFake> stopped) {
             var gap = goal.subtract(p.position());
@@ -1923,7 +2663,7 @@ final class SchematicBuild {
             stall = 0;
             anchor = null;
             route = new Navigator();
-            direct = false;
+            direct = onRun = leaving = false;
             return Outcome.RUNNING;
         }
 
@@ -1940,7 +2680,12 @@ final class SchematicBuild {
         private final BlockPos base, top;
         private final String block;
         final boolean down;
-        private int air, ticks;
+        private int air, ticks, centering;
+        private BlockPos launch;
+
+        static boolean replaceable(BlockState state) {
+            return state.isAir() || state.is(Blocks.SHORT_GRASS) && state.canBeReplaced();
+        }
         private SchematicBreak cut;
         private BlockPos cutting;
         private String detail;
@@ -1975,29 +2720,47 @@ final class SchematicBuild {
             var feet = p.blockPosition();
             if (p.onGround() && feet.equals(top)) return Outcome.SUCCESS;
             if (feet.getX() != top.getX() || feet.getZ() != top.getZ()) return fail("off the column");
-            if (Math.abs(p.getX() - feet.getX() - 0.5) > 0.22 || Math.abs(p.getZ() - feet.getZ() - 0.5) > 0.22)
-                return fail("not centered on the column");
             if (p.onGround()) {
-                if (air > 0) { air = 0; return Outcome.RUNNING; }
+                if (air > 0) return fail("landed without adding a scaffold block");
+                // A landing can drift a few hundredths each jump. Let the
+                // builder stabilize on this tread instead of abandoning an
+                // entire tall pillar over cumulative horizontal motion.
+                var gap = Vec3.atBottomCenterOf(feet).subtract(p.position());
+                if (gap.horizontalDistance() > 0.20 || p.getDeltaMovement().horizontalDistance() > 0.01) {
+                    if (++centering > 24 || !Follow.healthy(p)) return fail("cannot settle on the column");
+                    Navigator.steer(p, gap, gap.horizontalDistance() > 0.18);
+                    return Outcome.RUNNING;
+                }
+                centering = 0;
+                Survival.inputs(p).setForward(0).setStrafing(0);
                 var head = feet.above(2);
                 if (!p.level().getBlockState(head).getCollisionShape(p.level(), head).isEmpty()
                         || !Protection.permits(p, head)) return fail("no headroom");
+                if (!replaceable(p.level().getBlockState(feet)) || !Protection.permits(p, feet))
+                    return fail("obstructed scaffold cell");
+                if (slot(p, block) < 0) return fail("missing scaffold material");
+                launch = feet.immutable();
                 Survival.inputs(p).start(ActionType.JUMP, Action.once());
                 air = 1;
                 return Outcome.RUNNING;
             }
             if (air == 0) return Outcome.RUNNING;
             if (++air > 14) return fail("jump too low");
-            var cell = BlockPos.containing(p.getX(), Math.floor(p.getY() - 1.0) + 0.5, p.getZ());
-            // Place into the cell we just left once the body is clear of it.
-            if (p.getY() < cell.getY() + 1.02 || !p.level().getBlockState(cell).isAir()) return Outcome.RUNNING;
+            // Only the cell just vacated can be used, even if a collision changes the jump.
+            var cell = launch;
+            if (p.getY() < cell.getY() + 1.02) return Outcome.RUNNING;
+            var state = p.level().getBlockState(cell);
+            if (!replaceable(state) || !Protection.permits(p, cell)) return fail("scaffold cell changed");
             int slot = slot(p, block);
             if (slot < 0 || !Craft.select(p, slot)) return fail("no " + block + " for the pillar");
-            var support = cell.below();
-            var hit = Sight.aim(p, support, Vec3.atBottomCenterOf(cell).add(0.1, -0.02, 0.1));
-            if (hit == null || hit.getDirection() != Direction.UP) return Outcome.RUNNING;
+            var point = Vec3.atBottomCenterOf(cell).add(0, -0.02, 0);
+            var hit = state.isAir() ? null : Sight.aim(p, cell, point);
+            if (hit == null) hit = Sight.aim(p, cell.below(), point);
+            if (hit == null || hit.getDirection() != Direction.UP
+                    || SchematicPlace.predict(p, p.getMainHandItem(), hit, cell) == null) return Outcome.RUNNING;
             if (!claims.acquire(p, cell, this)) return fail("pillar cell claimed");
-            int before = p.getInventory().countItem(p.getMainHandItem().getItem());
+            var placedItem = p.getMainHandItem().getItem();
+            int before = p.getInventory().countItem(placedItem);
             var inputs = Survival.inputs(p);
             inputs.setSneaking(true);
             try {
@@ -2006,7 +2769,8 @@ final class SchematicBuild {
                 inputs.setSneaking(false);
                 claims.release(this);
             }
-            if (p.level().getBlockState(cell).isAir() || p.getInventory().countItem(p.getMainHandItem().getItem()) == before)
+            if (p.level().getBlockState(cell).getBlock().asItem() != placedItem
+                    || p.getInventory().countItem(placedItem) != before - 1)
                 return fail("pillar placement unconfirmed");
             scaffold.add(cell.immutable());
             air = 0;
@@ -2051,6 +2815,7 @@ final class SchematicBuild {
                 cut = null;
             }
             Survival.inputs(p).start(ActionType.JUMP, null);
+            Survival.inputs(p).setForward(0).setStrafing(0);
             claims.release(this);
         }
     }

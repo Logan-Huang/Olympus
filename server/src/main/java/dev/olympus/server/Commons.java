@@ -99,7 +99,7 @@ final class Commons {
             if (tried.contains(pos) || tasks.claims().inYard(pos)) continue;
             var last = tasks.storage().remembered(p, pos);
             if (last == null || !last.kind().equals("chest")) continue;
-            var gift = need.match(last.credited());
+            var gift = need.match(last);
             if (gift == null) continue;
             tried.add(pos);
             var trip = new JobSteps() {

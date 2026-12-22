@@ -11,6 +11,18 @@ import static org.junit.jupiter.api.Assertions.*;
 class SchematicRulesTest {
     private static State s(String text) { return State.parse(text); }
 
+    @Test void strippingRequiresTheSameWoodAndExactResult() {
+        for (String id : new String[]{"oak_wood", "spruce_log", "dark_oak_wood", "mangrove_log",
+                "bamboo_block", "crimson_stem", "warped_hyphae"})
+            assertEquals(id, SchematicRules.unstripped("stripped_" + id));
+        for (String id : new String[]{"oak_wood", "stripped_stripped_oak_wood", "stripped_birch_planks", "stripped_unknown_log"})
+            assertNull(SchematicRules.unstripped(id));
+        var wanted = s("minecraft:stripped_oak_wood[axis=z]");
+        for (String actual : new String[]{"oak_wood[axis=z]", "stripped_oak_log[axis=z]",
+                "stripped_oak_wood[axis=x]", "stripped_spruce_wood[axis=z]"})
+            assertEquals(Match.WRONG, SchematicRules.compare(wanted, s("minecraft:" + actual)));
+    }
+
     @Test void classifiesImpossibleAndDerivedBlocks() {
         for (String id : new String[]{"bedrock", "barrier", "light", "structure_block", "jigsaw", "command_block",
                 "spawner", "trial_spawner", "vault", "budding_amethyst", "reinforced_deepslate", "petrified_oak_slab",
@@ -92,7 +104,7 @@ class SchematicRulesTest {
                 s("minecraft:repeater[delay=1,facing=north,locked=false,powered=false]")));
         assertEquals(Progress.NONE, SchematicRules.progress(s("minecraft:repeater[delay=1,facing=north,locked=false,powered=false]"),
                 s("minecraft:repeater[delay=1,facing=south,locked=false,powered=false]")));
-        assertEquals(Progress.COMPLETE, SchematicRules.progress(s("minecraft:grass_block[snowy=false]"), s("minecraft:dirt")));
+        assertEquals(Progress.NONE, SchematicRules.progress(s("minecraft:grass_block[snowy=false]"), s("minecraft:dirt")));
     }
 
     @Test void countsClicksAndUnits() {

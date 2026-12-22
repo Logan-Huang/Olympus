@@ -40,6 +40,7 @@ final class SiteSurvey implements Skill {
     private int protectedSpace;
     private int gradeLimit;
     private int spacing;
+    private int bestCoverage, lastReport;
     private final List<BuildLayout.Point> anchors = new ArrayList<>();
     private final Map<NavigationRoute.Cell, NavigationRoute.Surface> observed = new HashMap<>();
     private final Scout scout;
@@ -51,6 +52,41 @@ final class SiteSurvey implements Skill {
     private int index;
     private int trips;
     private int ticks;
+    private TerraceGuide terrace;
+    private int measured;
+
+    void prioritize(TerraceGuide terrace) { this.terrace = terrace; }
+
+    /** Chart the whole proposed clearing, including far corners a rejected
+     * first row would normally leave unobserved. Scouts share only actual
+     * sightings. The normal survey must still validate the entire plot. */
+    private boolean chart(EntityPlayerMPFake p) {
+        if (terrace == null || !p.onGround()) return false;
+        var center = terrace.lead();
+        int width = terrace.spanX() + 2;
+        int length = terrace.spanZ() + 2;
+        if (measured >= width * length) return false;
+        var terrain = NavigationTerrain.site(p);
+        for (int count = 0; count < 4 && measured < width * length; count++, measured++) {
+            var cell = new NavigationRoute.Cell(center.x() + measured % width - width/2,
+                    center.z() + measured / width - length/2);
+            notes.measure(p, terrain, cell, layout.local().surveyTop());
+        }
+        return true;
+    }
+
+    private void prioritizeOpening() {
+        var lead = terrace.lead();
+        int x = start.getX() - lead.x(), z = start.getZ() - lead.z();
+        int middle = (layout.local().depth() + 3) / 2 - 3;
+        for (int i = 0; i < orientations.size(); i++) {
+            var anchor = new BuildLayout.Point(layout.center() + x, middle + z);
+            if (anchors.remove(anchor)) anchors.addFirst(anchor);
+            int before = x;
+            x = z;
+            z = -before;
+        }
+    }
 
     private final Townscape neighborhood;
     private int bestCost = Integer.MAX_VALUE;
@@ -61,8 +97,10 @@ final class SiteSurvey implements Skill {
         this.terrainPlan = new GroundPlan(layout.local());
         this.neighborhood = neighborhood;
         this.layout = layout;
-        this.scout = layout.house() ? Scout.clearing(observed) : new Scout(18);
-        this.deadline = layout.local().galleries() ? 2400 : 1200;
+        // A shelter also needs an open work yard. Reuse the failed scan's visible
+        // ground to steer the next walk away from dense trees and narrow banks.
+        this.scout = Scout.clearing(observed);
+        this.deadline = wideSearch() ? 2400 : 1200;
         orientations.add(layout);
         if (layout.plan().automatic()) {
             for (int angle = 1; angle < 4; angle++) {
@@ -90,6 +128,8 @@ final class SiteSurvey implements Skill {
         }));
     }
 
+    private boolean wideSearch() { return !layout.house() || layout.local().galleries(); }
+
     static BlockPos at(BlockPos origin, BuildLayout layout, int x, int y, int z) {
         var p = layout.point(x, z);
         return origin.offset(p.x(), y, p.z());
@@ -102,6 +142,7 @@ final class SiteSurvey implements Skill {
             candidate = 0;
         }
         if (++ticks > deadline && bestOrigin == null) return Outcome.FAILED;
+        if (chart(player)) return Outcome.RUNNING;
         if (bestOrigin != null && ticks >= chooseBy) candidate = choices();
         if (candidate == choices()) {
             if (bestOrigin != null && start.equals(player.blockPosition())) {
@@ -109,7 +150,7 @@ final class SiteSurvey implements Skill {
                 layout = bestLayout;
                 return commit();
             }
-            if (trips == (layout.local().galleries() ? 10 : 5)) return Outcome.FAILED;
+            if (trips == (wideSearch() ? 10 : 5)) return Outcome.FAILED;
             var move = scout.tick(player, sight);
             if (move == Outcome.FAILED) return Outcome.FAILED;
             if (move == Outcome.SUCCESS) {
@@ -133,6 +174,13 @@ final class SiteSurvey implements Skill {
             observed.clear();
             samples.clear();
             candidate = index = 0;
+            // The comparison window may close before the default spiral
+            // reaches the opposite threshold. Reorder only normal candidates.
+            if (neighborhood.established() && layout.plan().automatic() && layout.local().galleries()) {
+                var court = neighborhood.courtAnchor(start.getX(), start.getZ(), layout.center());
+                if (anchors.remove(court)) anchors.addFirst(court);
+            }
+            if (terrace != null && trips == 0) prioritizeOpening();
         }
         var terrain = layout.house() ? NavigationTerrain.site(player) : NavigationTerrain.grade(player);
         // One observation may rule out several overlapping locations. Bound both lookups and rays.
@@ -149,6 +197,11 @@ final class SiteSurvey implements Skill {
                 if (retryHeight) origin = origin.atY(alternate);
                 else alternate = Integer.MIN_VALUE;
                 compared++;
+                if (!neighborhood.nearStreet(origin.getX(), origin.getZ(), layout.plan().width(), layout.plan().depth())) {
+                    spacing++;
+                    advance();
+                    continue;
+                }
             }
             int slot = Clearing.slot(index, width, inset);
             int localX = index < footprint ? slot % width : layout.center() + (index == footprint ? -2 : 2);
@@ -225,6 +278,7 @@ final class SiteSurvey implements Skill {
     }
 
     private void advance() {
+        bestCoverage = Math.max(bestCoverage, Math.min(footprint, index));
         if (retryHeight || alternate == Integer.MIN_VALUE) {
             candidate++;
             retryHeight = false;
@@ -386,10 +440,22 @@ final class SiteSurvey implements Skill {
         return "too close to or far from town";
     }
 
+    private void report(EntityPlayerMPFake player) {
+        if (!neighborhood.established() || compared == lastReport) return;
+        lastReport = compared;
+        Olympus.LOG.info("event=plot_scan agent={} at={} viewed={} bestCells={}/{} blocked={} uneven={} "
+                        + "headroom={} protected={} grade={} spacing={} feasible={}",
+                player.getScoreboardName(), player.blockPosition().toShortString(), compared, bestCoverage,
+                footprint, blocked, uneven, roof, protectedSpace, gradeLimit, spacing, feasible);
+    }
+
     @Override public String detail() {
         return ticks > deadline || candidate == choices() ? "no safe site · " + constraint() + " · " + activity()
                 : "comparing sites · " + compared + " checked, " + feasible + " feasible";
     }
 
-    @Override public void stop(EntityPlayerMPFake player) { scout.stop(player); }
+    @Override public void stop(EntityPlayerMPFake player) {
+        report(player);
+        scout.stop(player);
+    }
 }

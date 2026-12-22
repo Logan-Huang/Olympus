@@ -4,8 +4,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * Only direct mentions, greetings and recognized work or supply questions opt in. No agent answers other public chat.
- * With the owner's local categories on, {@link ChatTriage} forwards it for an informational label only (ADR 0023).
+ * Signed mentions and recognized questions. The optional local channel also handles open conversation (ADR 0023).
  */
 record PlayerChat(String alias, String body, boolean greeting) {
     private static final Pattern HELLO = Pattern.compile(
@@ -98,7 +97,7 @@ record PlayerChat(String alias, String body, boolean greeting) {
     }
 
     static boolean home(String text) {
-        return finishHome(text) || question(text).matches("(?:(?:where(?: is|'s| are)|how(?: is|'s)|what happened to|what about|where are (?:we|you) building) "
+        return finishHome(text) || houseCrew(text) || question(text).matches("(?:(?:where(?: is|'s| are)|how(?: is|'s)|what happened to|what about|where are (?:we|you) building) "
                 + "(?:(?:the|our|a|your|first|starter|new) )*(?:house|base|home|shelter)(?: at| going| being built)?"
                 + "|(?:house|base|building|build|shelter) (?:progress|status|coords|location)"
                 + "|(?:has (?:anyone|somebody|someone)|have (?:you|we)|why (?:has no one|hasn't anyone|haven't we|haven't you))"
@@ -106,6 +105,12 @@ record PlayerChat(String alias, String body, boolean greeting) {
                 + "|why (?:did|has) (?:the |our )?(?:building|house|construction|build|work) (?:stop|stopped|stall|stalled)(?: for no reason)?"
                 + "|why (?:did|have) (?:you|you guys|we|they|the builders) (?:stop|stopped) (?:building|working)(?: on)?(?: (?:our |the )?(?:house|base|shelter))?"
                 + "|why (?:is (?:nobody|no one)|isn't anyone|aren't (?:you|we)) building(?: (?:a |the )?(?:house|base|shelter))?(?: yet)?)");
+    }
+
+    static boolean houseCrew(String text) {
+        return question(text).matches("(?:who(?:'s| is| are)?|which (?:agents|builders|players)(?: are)?) "
+                + "(?:(?:currently|actually) )?(?:working on|building|assigned to|helping (?:with|build)|constructing) "
+                + "(?:(?:the|our|my|new|studio) )*(?:house|base|hall|home|shelter|build|project|blueprint)(?: right now)?");
     }
 
     static boolean cave(String text) {
@@ -178,8 +183,13 @@ record PlayerChat(String alias, String body, boolean greeting) {
                         + "|(?:is )?(?:anyone|anybody|someone) (?:there|listening)|are you there)[?!.]*");
     }
 
+    /** Only use a scripted social reply when local conversation is unavailable. */
+    static boolean directReply(String text, boolean localConversation) {
+        return localConversation && social(text, 20, 20) != null ? false : factual(text);
+    }
+
     static boolean factual(String text) {
-        return smallTalk(text, 0, 20, 20) != null || tasks(text) || statusQuestion(text) || location(text) || home(text) || bed(text)
+        return social(text, 20, 20) != null || tasks(text) || statusQuestion(text) || location(text) || home(text) || bed(text)
                 || trees(text) || cave(text) || findBlock(text) != null || CrewQuestion.parse(text) != null || StockQuestion.parse(text) != null;
     }
 

@@ -12,6 +12,18 @@ final class SortPlan {
 
     private static boolean plain(Stack item) { return !item.id().contains(":"); }
 
+    /** A contribution is recorded by item, not by slot. If even one unit of an
+     * item is private there is no safe way to choose a whole pile to shuffle. */
+    static Move household(List<Stack> items, List<Integer> limits, StorageLedger.Entry receipt) {
+        if (!receipt.crew() || !receipt.opened() || receipt.credited().isEmpty()
+                || !receipt.items().equals(StorageLedger.totals(items))
+                || !receipt.reserved().equals(StorageLedger.reserved(items))) return null;
+        var locked = new Stack("reserved:stock", 1);
+        var available = items.stream().map(s -> s.equals(Stack.EMPTY) || plain(s)
+                && receipt.credited().getOrDefault(s.id(), 0).equals(receipt.items().get(s.id())) ? s : locked).toList();
+        return next(available, limits);
+    }
+
     // A deterministic next move. Merge into the earliest partial stack, then sort by id.
     static Move next(List<Stack> items, List<Integer> limits) {
         for (int i = 0; i < items.size(); i++) {

@@ -132,7 +132,7 @@ final class SchematicPlace {
      * Rotation is changed only for the duration of the check and restored before returning.
      */
     static Aim plan(EntityPlayerMPFake p, BlockPos stance, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
-        var eye = eye(p.level(), stance);
+        var eye = p.onGround() && stance.equals(p.blockPosition()) ? p.getEyePosition() : eye(p.level(), stance);
         if (eye.distanceTo(Vec3.atCenterOf(target)) > REACH + 0.9) return null;
         var level = p.level();
         var current = level.getBlockState(target);
@@ -141,10 +141,13 @@ final class SchematicPlace {
         try {
             var supports = new ArrayList<BlockPos>(7);
             var faces = new ArrayList<Direction>(7);
-            if (!current.isAir() && current.getBlock() == want.getBlock()) {
-                // Stacking clicks go on the target block itself.
+            boolean stacking = !current.isAir() && current.getBlock() == want.getBlock();
+            // Short grass and litter can intercept every ray aimed at the dirt underneath.
+            // Try the plant itself too, subject to vanilla prediction and the real crosshair.
+            if (stacking || !current.isAir() && current.canBeReplaced() && current.getFluidState().isEmpty()) {
                 for (var d : Direction.values()) { supports.add(target); faces.add(d); }
-            } else for (var d : Direction.values()) {
+            }
+            if (!stacking) for (var d : Direction.values()) {
                 var support = target.relative(d);
                 var s = level.getBlockState(support);
                 if (s.isAir() || !s.getFluidState().isEmpty() && s.getShape(level, support).isEmpty()) continue;
@@ -260,20 +263,23 @@ final class SchematicPlace {
     }
 
     /** One plain use on the placed block to cycle a clickable property such as a door or repeater delay. */
-    static boolean toggle(EntityPlayerMPFake p, BlockPos target) {
+    static boolean toggle(EntityPlayerMPFake p, BlockPos target, boolean strip) {
+        if (!Protection.permits(p, target)) return false;
         var state = p.level().getBlockState(target);
         var shape = state.getShape(p.level(), target);
         if (shape.isEmpty()) return false;
         var center = shape.bounds().getCenter().add(target.getX(), target.getY(), target.getZ());
-        BlockHitResult hit = null;
+        BlockHitResult hit = Sight.aim(p, target, center);
         for (var d : Direction.values()) {
+            if (hit != null) break;
             var point = center.add(d.getUnitVec3().scale(0.45));
             hit = Sight.aim(p, target, point);
             if (hit != null) break;
         }
         if (hit == null) return false;
         var before = state;
-        UseBlock.click(p, hit);
+        if (strip) UseBlock.transform(p, hit);
+        else UseBlock.click(p, hit);
         return p.level().getBlockState(target) != before;
     }
 

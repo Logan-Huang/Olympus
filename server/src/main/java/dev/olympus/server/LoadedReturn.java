@@ -21,8 +21,28 @@ final class LoadedReturn extends JobSteps {
             return rise >= MIN_RISE && rise <= MAX_TREADS && horizontalSquared <= radius * radius;
         }
 
+        // A long stair can surface on the far side of a ridge. Losing the
+        // trail on restart must not strand a full pack beyond the normal
+        // regroup radius. Only extend travel to a known settlement.
+        static boolean inHaulRange(int rise, double horizontalSquared) {
+            return rise >= -MAX_TREADS && rise <= MAX_TREADS && horizontalSquared <= 192 * 192;
+        }
+
+        // Losing a long branch can leave a loaded miner outside the ordinary
+        // haul range. Clear the local stairs before planning a surface walk.
+        static boolean needsLocalExit(int rise, double horizontalSquared, boolean underground) {
+            return underground && rise >= MIN_RISE && !inHaulRange(rise, horizontalSquared);
+        }
+
         static boolean below(int feet, int home) {
             return home - feet > 2;
+        }
+
+        /** A miner who got the diamond or exhausted their rations must still
+         * head up after the remembered route ends inside a cave. A restart
+         * can leave a genuine load without an active trail or a full bag. */
+        static boolean endShift(int rise, int hunger, int gems, int rock) {
+            return rise >= MIN_RISE && (gems > 0 || hunger <= 6 && rock >= 64);
         }
 
         static boolean followStairs(int feet, int home, int steps, int lastRoof) {
@@ -38,8 +58,14 @@ final class LoadedReturn extends JobSteps {
         }
 
         boolean stranded(int failedWalks, double movedSquared) {
-            return failedWalks == 2 && movedSquared <= 8 * 8 && full && pick
-                    && cobblestone >= 64 && deepslate >= 64 && ore > 0;
+            // A side chest can hold most of either rock. Two stacks of
+            // remaining mine spoil still establish a load on the way up.
+            return full && atRim(failedWalks, movedSquared);
+        }
+
+        boolean atRim(int failedWalks, double movedSquared) {
+            return failedWalks == 2 && movedSquared <= 8 * 8 && pick && ore > 0
+                    && cobblestone + deepslate >= 128;
         }
     }
     private final Tasks tasks;
@@ -50,6 +76,9 @@ final class LoadedReturn extends JobSteps {
     // Keep junctions on the current level until an actual step up succeeds.
     private final java.util.ArrayDeque<BlockPos> junctions = new java.util.ArrayDeque<>();
     private BlockPos blocked, detour, previous;
+    private final Set<Integer> searchedLevels = new HashSet<>();
+    private java.util.ArrayDeque<BlockPos> reported;
+    private BlockPos reportedFrom, reportedTo;
     private int failedWalks, steps, levelMoves, waits;
     private int lastRoof = Integer.MIN_VALUE;
     private int highest = Integer.MIN_VALUE;
@@ -58,9 +87,32 @@ final class LoadedReturn extends JobSteps {
     private int repairs, recentered;
     private boolean passage;
     private boolean exitOnly;
+    private boolean ravineBank;
+    private boolean siteHaul;
+
+    LoadedReturn ravineBank() {
+        ravineBank = true;
+        return this;
+    }
 
     LoadedReturn(Tasks tasks, BlockPos home) {
         this(tasks, home, false, 8);
+    }
+
+    /** A reserved site is a real destination before the first house and
+     * its storage exist. Carry the pack there, keeping both failed-walk
+     * checks and all the usual mining evidence before any excavation. */
+    static LoadedReturn forSite(Tasks tasks, EntityPlayerMPFake p, BlockPos destination, double radius) {
+        if (destination == null || p.level() != p.level().getServer().overworld()
+                || !p.onGround() || !Farm.ready(p) || !Prospect.packHeavy(p) || Prospect.stone(p) < 64)
+            return null;
+        var here = p.blockPosition();
+        if (!Evidence.inHaulRange(destination.getY() - here.getY(), here.atY(destination.getY()).distSqr(destination))
+                || p.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(destination)) <= radius * radius)
+            return null;
+        var route = new LoadedReturn(tasks, destination, false, radius);
+        route.siteHaul = true;
+        return route;
     }
 
     /** Do not immediately walk back down the branch just retraced.
@@ -109,6 +161,11 @@ final class LoadedReturn extends JobSteps {
     @Override String name() { return stairsOnly ? "following the stairs home" : "hauling mining supplies home"; }
 
     @Override boolean reposition(EntityPlayerMPFake p, Walk walk) {
+        if (reportedTo != null) {
+            if (walk.obstructed()) tasks.stairs.blocked(reportedFrom, reportedTo);
+            reported.clear();
+            reportedTo = null;
+        }
         if (!walk.obstructed() || climbing || !p.onGround() || !Farm.ready(p)) return false;
         if (!approaching) {
             checked = true; // A side path closed. Recheck the actual route.
@@ -122,6 +179,17 @@ final class LoadedReturn extends JobSteps {
     }
 
     @Override void completed(EntityPlayerMPFake p, Skill child) {
+        // A paid haul stops after eight treads even on a much deeper
+        // branch. Search the new landing before attempting another lift.
+        if (siteHaul && child instanceof CaveAscent && p.getBlockY() > highest
+                && p.getBlockY() - startY < Evidence.MAX_TREADS) {
+            climbing = checked = false;
+            failedWalks = levelMoves = 0;
+            blocked = null;
+            visited.clear();
+            junctions.clear();
+        }
+        if (child instanceof Walk) reportedTo = null;
         if (child instanceof LedgeExit) {
             checked = false;
             junctions.clear();
@@ -136,30 +204,38 @@ final class LoadedReturn extends JobSteps {
         if (child instanceof Walk && approaching) failedWalks = -1;
     }
 
+    private Walk nextTread(BlockPos here, BlockPos step) {
+        detour = null;
+        previous = here;
+        if (step.getY() > here.getY()) junctions.clear();
+        else if (here.distManhattan(step) == 1 && lastRoof == here.getY()) junctions.addLast(here.immutable());
+        levelMoves = step.getY() > here.getY() ? 0 : levelMoves + 1;
+        steps++;
+        return new Walk(step, 0.28, true);
+    }
+
     @Override Skill next(EntityPlayerMPFake p) {
         if (failedWalks < 0) return null;
         approaching = false;
         var here = p.blockPosition();
         if (highest == Integer.MIN_VALUE) startY = here.getY();
         highest = Math.max(highest, here.getY());
-        if (detour != null) {
-            var step = detour;
-            detour = null;
-            previous = here;
-            if (step.getY() > here.getY()) junctions.clear();
-            else if (here.distManhattan(step) == 1 && lastRoof == here.getY()) junctions.addLast(here.immutable());
-            levelMoves = step.getY() > here.getY() ? 0 : levelMoves + 1;
-            steps++;
-            return new Walk(step, 0.28, true);
-        }
+        if (detour != null) return nextTread(here, detour);
         // The surface walker cannot use a three-high mining staircase. Follow
         // each witnessed tread, including corners leading temporarily away from
         // home, before handing control back to long-distance navigation.
-        boolean roof = !climbing && CaveAscent.underBank(p);
+        boolean covered = !climbing && CaveAscent.underBank(p);
+        // Local exit searches can follow a witnessed corridor under a
+        // protected roof. This evidence is for walking, never repairs.
+        boolean roof = covered || !climbing && passage && exitOnly && here.getY() < 0 && CaveAscent.passageWalls(p);
         if (roof) lastRoof = here.getY();
         boolean uphill = (passage || !stairsOnly) && roof || Evidence.followStairs(here.getY(), home.getY(), steps, lastRoof);
         boolean shortMine = roof && home.getY() - startY < Evidence.MIN_RISE;
-        boolean explore = shortMine && levelMoves < 48 && steps < 108;
+        // With no known exit a long deep branch may initially lead away
+        // from the meeting point. Keep checking bends and backtracking
+        // while still under a visible roof, bounded like a long stair.
+        boolean explore = shortMine && levelMoves < 48 && steps < 108
+                || exitOnly && roof && startY < 0 && levelMoves < 80 && steps < Evidence.MAX_TREADS;
         if (!checked && !climbing && failedWalks < 2 && (explore || Evidence.stepBudget(steps, startY, highest, lastRoof))
                 && (uphill || failedWalks == 1 && visited.isEmpty())) {
             if (!p.onGround() || !Farm.ready(p)) return fail("lost the haul route");
@@ -190,13 +266,37 @@ final class LoadedReturn extends JobSteps {
                 return fail("lost the haul route at " + here.toShortString());
             }
             visited.add(here.immutable());
-            return new NaturalExit(here, visited, floor, uphill ? home : null, explore || roof && levelMoves < 3);
+            if (roof && here.getY() < 48 && home.getY() >= here.getY() + Evidence.MIN_RISE && (passage || !stairsOnly)) {
+                if ((reported == null || reported.isEmpty()) && searchedLevels.add(here.getY()))
+                    reported = tasks.stairs.climb(here, visited);
+                if (reported != null && !reported.isEmpty()) {
+                    var next = reported.removeFirst();
+                    // Only walk to a cardinal neighbour visible and safe now.
+                    // Never dig or bridge on the strength of a reported route.
+                    if (MineRoutes.adjacent(here, next) && !visited.contains(next)
+                            && Protection.permits(p, next) && Protection.permits(p, next.below())) {
+                        var landing = terrain.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
+                        if (landing.level(next.getY()) && landing.reachableFrom(floor, next.getY())) {
+                            if (steps == 0) Olympus.LOG.info("event=shared_exit agent={} at={} steps={}",
+                                    p.getScoreboardName(), here.toShortString(), reported.size() + 1);
+                            reportedFrom = here;
+                            reportedTo = next;
+                            return nextTread(here, next);
+                        }
+                        tasks.stairs.blocked(here, next);
+                    }
+                    reported.clear();
+                }
+            }
+            return new NaturalExit(here, visited, floor, uphill ? home : null,
+                    explore || (roof || ravineBank) && levelMoves < 3);
         }
-        if (checked && uphill && !climbing && here.getY() == highest && lastRoof >= startY && p.onGround()) {
-            if (repairs < 4) {
+        if (checked && uphill && !climbing && here.getY() == highest && (lastRoof >= startY || ravineBank) && p.onGround()) {
+            if (repairs < 4 && (covered || !roof)) {
                 // At an open bank the route can require more than one lift.
                 // Under a roof, pay only for the missing tread we can see.
-                var step = roof ? LedgeExit.repair(p, tasks) : LedgeExit.plan(p, tasks);
+                Skill step = roof || ravineBank ? LedgeExit.repair(p, tasks) : null;
+                if (step == null && !roof) step = LedgeExit.plan(p, tasks);
                 if (step != null) {
                     repairs++;
                     return step;
@@ -223,9 +323,56 @@ final class LoadedReturn extends JobSteps {
             var stock = new Evidence(inv.countItem(Items.COBBLESTONE), inv.countItem(Items.COBBLED_DEEPSLATE),
                     inv.countItem(Items.DIAMOND) + inv.countItem(Items.RAW_IRON) + inv.countItem(Items.RAW_COPPER),
                     inv.getFreeSlot() < 0, Excavate.pick(p, Blocks.STONE.defaultBlockState()) >= 0);
-            if (!stock.stranded(failedWalks, blocked.distSqr(here))) return fail("no established mining haul");
-            var escape = CaveAscent.haul(p, tasks, home);
-            if (escape == null) return fail("no witnessed mine exit");
+            double drift = blocked.distSqr(here);
+            boolean stranded = stock.stranded(failedWalks, drift)
+                    || roof && here.getY() <= 50 && home.getY() - here.getY() >= 32
+                        && stock.atRim(failedWalks, drift) && Prospect.packHeavy(p)
+                    || drift <= 8 * 8 && stock.pick()
+                    && stock.ore() > 0 && tasks.mineStore.leavingCache(p);
+            // Use the checked escape before starvation or a broken last
+            // pick leaves a wounded miner stranded with a full load.
+            boolean critical = p.getHealth() <= 12 || p.getFoodData().getFoodLevel() <= 6;
+            // Both routes have just led us back down from a real higher
+            // landing. Use the visible bank to raise our footing instead
+            // of asking the same jump to fix the return route again.
+            if (highest > here.getY() && here.getY() > 50 && home.getY() - here.getY() >= Evidence.MIN_RISE
+                    && drift <= 8 * 8 && stock.cobblestone() + stock.deepslate() >= 128
+                    && (critical && roof && Prospect.packHeavy(p) || stock.atRim(failedWalks, drift))) {
+                var lift = CaveAscent.slipped(p, tasks, steps, home);
+                if (lift != null) {
+                    Olympus.LOG.info("event=haul_lift agent={} from={} highest={}", p.getScoreboardName(),
+                            here.toShortString(), highest);
+                    climbing = true;
+                    return lift;
+                }
+            }
+            // A loaded miner heads up with two slots still reserved for
+            // the last pickups. Waiting for those slots to fill can strand
+            // a wounded worker on a ledge with nothing left to collect.
+            if (critical && roof && Prospect.packHeavy(p) && stock.cobblestone() + stock.deepslate() >= 128
+                    && drift <= 8 * 8 && (home.getY() - here.getY() >= Evidence.MIN_RISE
+                        || siteHaul && CaveAscent.minePassage(p))) {
+                var exit = CaveAscent.rescue(p, tasks, steps, true);
+                if (exit != null) {
+                    Olympus.LOG.info("event=haul_rescue agent={} from={}", p.getScoreboardName(), here.toShortString());
+                    climbing = true;
+                    return exit;
+                }
+            }
+            if (stock.atRim(failedWalks, drift)) {
+                var rim = CaveAscent.rim(p, tasks, home);
+                if (rim != null) {
+                    Olympus.LOG.info("event=haul_rim agent={} from={}", p.getScoreboardName(), here.toShortString());
+                    climbing = true;
+                    return rim;
+                }
+                if (!stranded && !siteHaul) return fail("no safe haul landing · " + CaveAscent.landingView(p));
+            }
+            var escape = stranded ? CaveAscent.haul(p, tasks, home) : null;
+            if (escape == null && siteHaul && Prospect.packHeavy(p) && stock.atRim(failedWalks, drift))
+                escape = CaveAscent.siteBank(p, tasks, home);
+            if (escape == null && !stranded) return fail("no established mining haul");
+            if (escape == null) return fail("no witnessed mine exit · " + CaveAscent.landingView(p));
             climbing = true;
             return escape;
         }
@@ -245,8 +392,18 @@ final class LoadedReturn extends JobSteps {
         if (exitOnly && !roof && lastRoof >= startY && here.getY() >= lastRoof + 2) return null;
         approaching = true;
         var route = new Walk(home, radius).homeward();
-        if (roof && uphill) return route.mineApproach(highest);
-        return route.surfaceTrip(here);
+        if (ravineBank && !roof && uphill) return route.surfaceTrip(here).mineApproach(highest);
+        if (roof && uphill) {
+            // The surface bearing can point straight back down a deep stair.
+            // Keep the landing once a local search in an enclosed passage
+            // has exhausted every level and uphill approach. A rescue can
+            // then start here without repeatedly jumping the same step.
+            boolean keep = checked && (!stairsOnly || passage && exitOnly) && here.getY() == highest
+                    && (siteHaul || highest <= 50 && home.getY() - highest >= Evidence.MIN_RISE)
+                    && CaveAscent.minePassage(p);
+            return route.mineApproach(highest, keep);
+        }
+        return roof || exitOnly ? route.surfaceTrip(here) : route.timberReturn(here, tasks.claims());
     }
 
     private static boolean clearAscent(EntityPlayerMPFake p, NavigationTerrain terrain, NavigationRoute.Surface floor) {

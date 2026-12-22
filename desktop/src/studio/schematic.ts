@@ -3,8 +3,8 @@ import type { StudioPlan } from './types.ts'
 
 // world_version from the pinned Java 26.4 server's version.json. The registry check verifies this.
 const DATA_VERSION = 5136
-const MAX_VOLUME = 1_048_576
-const MAX_PALETTE = 4096
+export const MAX_VOLUME = 1_048_576
+export const MAX_PALETTE = 4096
 const AIR = 'minecraft:air'
 
 /** Big-endian Java NBT. Only the small set of tag types used by Sponge v3 is emitted. */
@@ -54,7 +54,7 @@ class Nbt {
   finish() { return this.buffer.slice(0, this.offset) }
 }
 
-function vanilla(state: string): string {
+export function vanilla(state: string): string {
   if (typeof state !== 'string' || state.length > 256) throw new Error('Invalid block state')
   const match = /^(?:minecraft:)?([a-z0-9_]+)(?:\[([a-z0-9_]+=[a-z0-9_]+(?:,[a-z0-9_]+=[a-z0-9_]+)*)\])?$/.exec(state)
   if (!match) throw new Error('Invalid vanilla block state')

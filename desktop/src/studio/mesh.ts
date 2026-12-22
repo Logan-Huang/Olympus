@@ -1,7 +1,8 @@
 import type { StudioPlan } from './types.ts';
 import { hash, texture, type Finish } from './textures.ts';
 import { opaque, sculpt, type Surface, type V3 } from './sculpt.ts';
-import { steps, type Dir } from './blocks.ts';
+import { bearings, steps, type Dir } from './blocks.ts';
+import { localTile } from '../localTiles.ts';
 
 type Axis=0|1|2;
 type Lamp = {x:number;y:number;z:number;power:number;cold:boolean};
@@ -13,6 +14,7 @@ const spec=(state:string):Cell=>{
     const [key,value]=token.split('=');
     if(key && value)props[key]=value;
   }
+  if (props.facing && !['up','down',...bearings].includes(props.facing)) throw Error('Invalid block facing');
   const cell:Cell={id,props,solid:opaque(id)};
   // Cache the actual silhouette once per state. A step should shade its tread
   // and adjacent rail, without casting a cube of darkness over the empty half.
@@ -28,12 +30,23 @@ const key=(x:number,y:number,z:number)=>x+1+(z+1)*128+(y+1)*16384;
 const log=/(_log|_stem|bamboo_block)$/;
 const board=/^(dark_oak|oak|pale_oak|poplar|spruce|birch|warped|crimson|acacia|jungle|mangrove|cherry|bamboo)_/;
 function finish(id:string,normal:Axis,sign:number,props:Cell['props'],surface?:Surface):Finish {
-  if(surface?.finish)return surface.finish;
-  if(id==='grass_block')return normal===1?'ground':'soil';
-  if(id==='crafting_table'||id==='furnace'){
-    if(normal===1)return 'top';
+  if(id==='barrel') {
+    const vector=props.facing==='up'||!props.facing?[0,1,0]:props.facing==='down'?[0,-1,0]:undefined;
     const [dx,dz]=steps[props.facing as Dir]??steps.north;
-    return sign===(normal===0?dx:dz)?'face':'side';
+    const end=(vector??[dx,0,dz])[normal];
+    return !end?'side':end===sign?'top':'bottom';
+  }
+  if(id==='azalea'||id==='flowering_azalea'||id.endsWith('_azalea_bush'))return normal===1?'top':'foliage';
+  if(surface?.finish)return surface.finish;
+  if(id==='grass_block')return normal===1?sign>0?'ground':'bottom':'soil';
+  if(id==='dirt_path'||id==='sandstone'||id==='red_sandstone'||id==='quartz_block'||id==='cactus')
+    return normal===1?sign>0?'top':'bottom':'side';
+  if(id==='bookshelf')return normal===1?'top':'face';
+  if(id==='crafting_table'||id==='furnace'||id==='smoker'||id==='blast_furnace'){
+    if(normal===1)return id==='smoker' && sign<0?'bottom':'top';
+    const [dx,dz]=steps[props.facing as Dir]??steps.north;
+    if(sign!==(normal===0?dx:dz))return 'side';
+    return id!=='crafting_table' && props.lit==='true'?'lit':'face';
   }
   if(/_(wood|hyphae)$/.test(id))return 'bark';
   if(id!=='mushroom_stem'&&log.test(id))return 'xyz'[normal]===(props.axis??'y')?'end':'bark';
@@ -49,11 +62,14 @@ export function mesh(plan:StudioPlan) {
   const cells=new Map<number,Cell>(),cache=new Map<string,Cell>();
   const lamps:Lamp[]=[], lampsNear=new Map<number,Lamp[]>(), tiles=new Map<string,number>();
   const layers:Uint8ClampedArray[]=[];
+  const fallback:string[]=[];
+  const simplified=new Set<string>();
   const layer=(id:string,style:Finish)=>{
     const name=id+':'+style;
     let i=tiles.get(name);
     if(i===undefined) {
       if(layers.length>=256) throw Error('Material count exceeds studio limits');
+      if(!localTile(id,style)) fallback.push(name);
       i=layers.length;layers.push(texture(id,style));tiles.set(name,i);
     }
     return i;
@@ -61,7 +77,11 @@ export function mesh(plan:StudioPlan) {
   for(const {x,y,z,state} of plan.blocks){
     if(!Number.isInteger(x)||!Number.isInteger(y)||!Number.isInteger(z)||x<0||y<0||z<0||x>=plan.width||y>=plan.height||z>=plan.depth)throw Error('Placement exceeds plan bounds');
     let cell=cache.get(state);
-    if(!cell) {cell=spec(state);cache.set(state,cell);}
+    if(!cell) {
+      cell=spec(state);cache.set(state,cell);
+      if (/(?:_bed|_banner|_sign|chest|campfire|torch|lantern|_gate|chain|iron_bars|ladder|barrel|composter|lightning_rod|azalea|rail|flower_pot|^potted_.*)$/.test(cell.id))
+        simplified.add(cell.id);
+    }
     cells.set(key(x,y,z),cell);
   }
   const bin=(x:number,y:number,z:number)=>key(Math.floor(x/4),Math.floor(y/4),Math.floor(z/4));
@@ -143,7 +163,7 @@ export function mesh(plan:StudioPlan) {
         }
         const s:Axis=d===0?2:0, t:Axis=d===1?2:1;
         const style=finish(id,d,sign,cell.props,surface);
-        const material=layer(id==='bookshelf'&&d!==1?'shelf':id,style);
+        const material=layer(id,style);
         const kind=style==='foliage'||style==='vine'?1:id==='water'?2:style==='glass'?3:id==='gold_block'?4:0;
         reserve((d===2?1:-1)!==sign,kind===3);
         for(const corner of [0,1,3,2]) {
@@ -182,5 +202,5 @@ export function mesh(plan:StudioPlan) {
   const solidCount=quads*6-glazing.length;
   indices.set(glazing,solidCount);
   return {vertices:vertices.subarray(0,count),indices:indices.subarray(0,quads*6),solidCount,layers,lamps,
-    palette:[...tiles.keys()],quads};
+    palette:[...tiles.keys()],quads,assets:{total:layers.length,fallback,simplified:[...simplified].sort()}};
 }

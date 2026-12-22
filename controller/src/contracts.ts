@@ -197,6 +197,14 @@ export class CommandError extends Error {
   }
 }
 
+/** The server reported an ID again with different facts. The first report stands. */
+export class ReportConflict extends Error {
+  constructor(readonly kind: 'experience' | 'outcome') {
+    super('Conflicting ' + kind);
+    this.name = 'ReportConflict';
+  }
+}
+
 export const ExperienceSchema = z.strictObject({
   ...Scope, eventId: IdSchema,
   status: z.enum(['succeeded', 'failed', 'cancelled', 'died']),

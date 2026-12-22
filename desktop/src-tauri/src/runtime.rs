@@ -496,6 +496,11 @@ impl Host {
         self.preferences(|run| settings.save(run))
     }
 
+    pub fn read_schematic(&self, name: &str) -> Result<Vec<u8>> {
+        files::layout(&self.root)?;
+        crate::blueprint::read_schematic(&self.root.join("server/run"), name)
+    }
+
     pub fn import_blueprint(&self, file: crate::blueprint::Import) -> Result<String> {
         let session = self.session()?;
         if self.closing.load(Ordering::SeqCst)
@@ -695,7 +700,7 @@ impl Host {
     }
 
     pub fn action(&self, action: Action) -> Result<()> {
-        let urgent = matches!(action, Action::StopAll {} | Action::Stop { .. });
+        let urgent = action.urgent();
         let mut session = if urgent {
             let mut current = self
                 .current
@@ -741,18 +746,31 @@ impl Host {
         }))
     }
 
-    pub fn backup(&self, restore: Option<&str>) -> Result<Backup> {
+    fn stopped_for_backup(&self) -> Result<MutexGuard<'_, Session>> {
         let session = self.session()?;
         if session.active() || self.closing.load(Ordering::SeqCst) {
             return Err("Stop the managed server before changing backups");
         }
-        let snapshot = backup::offline(&self.root, restore)?;
-        session.log(if restore.is_some() {
-            "Backup restored. Rollback copy verified"
-        } else {
-            "Backup verified"
-        });
+        Ok(session)
+    }
+
+    pub fn backup(&self) -> Result<Backup> {
+        let session = self.stopped_for_backup()?;
+        let snapshot = backup::offline(&self.root)?;
+        session.log("Backup verified");
         Ok(snapshot)
+    }
+
+    pub fn restore(&self, id: &str) -> Result<backup::Restore> {
+        let session = self.stopped_for_backup()?;
+        let restored = backup::restore(&self.root, id)?;
+        session.log(match (&restored.rollback, &restored.retained) {
+            (Some(_), None) => "Backup restored. Rollback copy verified",
+            (Some(_), Some(_)) => "Backup restored. Rollback verified. Temporary files remain",
+            (None, Some(_)) => "Backup restored. Incomplete previous data retained for recovery",
+            (None, None) => "Backup restored into an empty world directory",
+        });
+        Ok(restored)
     }
 
     pub fn status(&self) -> Result<ServerStatus> {
@@ -1032,7 +1050,7 @@ mod tests {
         assert!(ready.started_at.is_some());
         assert!(ready.live.is_none());
         assert!(!ready.logs.join(" ").contains("secret"));
-        assert!(host.backup(None).is_err());
+        assert!(host.backup().is_err());
         fs::write(root.path().join(SNAPSHOT), r#"{"hello":"world"}"#).unwrap();
         assert_eq!(host.status().unwrap().live.unwrap()["hello"], "world");
         let observer = Host::new(root.path().to_path_buf());
@@ -1133,7 +1151,7 @@ mod tests {
                 .unwrap_err(),
             files::INTERRUPTED
         );
-        assert_eq!(another.backup(None).unwrap_err(), files::INTERRUPTED);
+        assert_eq!(another.backup().unwrap_err(), files::INTERRUPTED);
     }
 
     #[test]

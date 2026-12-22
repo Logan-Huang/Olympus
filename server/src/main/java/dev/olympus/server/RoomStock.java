@@ -28,11 +28,34 @@ final class RoomStock {
 
     RoomStock(List<HomeChest> boxes) { this.boxes = boxes; }
 
+    private List<Shelf> shelves(EntityPlayerMPFake p, StorageLedger ledger) {
+        var shelves = new ArrayList<Shelf>();
+        for (var box : boxes) {
+            var entry = ledger.remembered(p, box.piece.at());
+            if (entry != null) shelves.add(new Shelf(box, entry, ledger.space(entry)));
+        }
+        return shelves;
+    }
+
+    /** Barrels still take deliveries, but only a witnessed shortage of chest
+     * slots after compaction can commission another chest. */
+    static boolean full(List<Shelf> shelves) {
+        boolean witnessed = false;
+        for (var shelf : shelves) {
+            if (!shelf.entry().crew() || !shelf.entry().kind().equals("chest")) continue;
+            if (shelf.space() == null || shelf.space().empty() != 0 || shelf.space().needsSort()) return false;
+            witnessed = true;
+        }
+        return witnessed;
+    }
+
+    boolean full(EntityPlayerMPFake p, StorageLedger ledger) { return full(shelves(p, ledger)); }
+
     static boolean loaded(List<Stack> pack) {
         int free = 0, stone = 0;
         for (var stack : pack) {
             if (stack.equals(Stack.EMPTY)) free++;
-            if (STONE.contains(stack.id())) stone += stack.count();
+            if (STONE.contains(stack.id()) || TransferPlan.QUARRY.contains(stack.id())) stone += stack.count();
         }
         return pack.size() == 36 && free <= 2 || stone >= 192;
     }
@@ -41,7 +64,17 @@ final class RoomStock {
         return id.equals("stick") || id.equals("coal") || STONE.contains(id);
     }
 
+    static boolean keepMineKit(List<Stack> bag) {
+        int boards = 0;
+        for (var stack : bag) {
+            if (HouseEnvelope.log(stack.id())) boards += stack.count() * 4;
+            else if (HouseEnvelope.family(stack.id(), "_planks")) boards += stack.count();
+        }
+        return boards <= 48;
+    }
+
     private static int reserve(String id, boolean keepTimber) {
+        if (TransferPlan.QUARRY.contains(id)) return 0;
         if (!TransferPlan.ITEMS.contains(id)) return -1;
         if (STONE.contains(id)) return 24;
         if (keepTimber) return -1;
@@ -61,9 +94,13 @@ final class RoomStock {
             int spare = totals.getOrDefault(id, 0) - reserve(id, false);
             if (spare >= 64) gifts.add(new Gift(id,64));
         }
+        for (var id : TransferPlan.QUARRY) {
+            int spare = totals.getOrDefault(id, 0);
+            if (spare > 0) gifts.add(new Gift(id, Math.min(64, spare)));
+        }
         if (!keepTimber) for (var id : new TreeSet<>(totals.keySet())) {
             int keep = reserve(id, false);
-            if (keep >= 0 && !STONE.contains(id) && totals.get(id) >= keep + 64) gifts.add(new Gift(id,64));
+            if (keep > 0 && !STONE.contains(id) && totals.get(id) >= keep + 64) gifts.add(new Gift(id,64));
         }
         return gifts;
     }
@@ -124,12 +161,7 @@ final class RoomStock {
 
         private boolean choose(EntityPlayerMPFake p, int now) {
             if (++legs > 40) return false;
-            var shelves = new ArrayList<Shelf>();
-            var ledger = tasks.storage();
-            for (var box : boxes) {
-                var entry = ledger.remembered(p, box.piece.at());
-                if (entry != null) shelves.add(new Shelf(box,entry,ledger.space(entry)));
-            }
+            var shelves = shelves(p, tasks.storage());
             if (shelves.isEmpty()) return false;
             if (!sorting && FieldTools.spare(p) >= 0) {
                 for (var shelf : shelves) {
@@ -138,10 +170,14 @@ final class RoomStock {
                     return true;
                 }
             }
-            boolean keep = tasks.claims().keepTimber(agent);
+            // A portable table, fuel, handles and a mine chest can cost more
+            // than the room's usual 16-board reserve. Do not donate the kit
+            // during the same trip in which the miner collected it.
             var bag = MenuActions.inventory(p);
+            boolean keep = tasks.claims().keepTimber(agent) || Civilization.miner(agent) && keepMineKit(bag);
             var offers = heavy && !sorting ? cargo(bag, keep) : List.<Gift>of();
-            if (!sorting && offers.isEmpty() && !delivered && now >= nextOffer.getOrDefault(agent, 0)) {
+            if (!sorting && offers.isEmpty() && !delivered && (heavy || tasks.settlement.pending() == 0)
+                    && now >= nextOffer.getOrDefault(agent, 0)) {
                 var single = HomeChest.spare(bag, keep);
                 if (single != null) offers = List.of(single);
             }
@@ -155,12 +191,21 @@ final class RoomStock {
                 }
                 return true;
             }
+            // A pickup permutation only touches the open box. Even a full
+            // pack can compact its delivery before another chest is ordered.
+            for (var shelf : shelves) {
+                if (shelf.space() == null || !shelf.space().needsSort()) continue;
+                sorting = true;
+                visit = shelf.box().sort(tasks, agent);
+                return true;
+            }
             if (delivered || p.getInventory().getFreeSlot() < 0) return false;
             for (var shelf : shelves) {
                 if (shelf.space() != null || !shelf.box().auditDue(now)) continue;
                 visit = shelf.box().inspect(tasks,now);
                 return true;
             }
+            if (legs > 6) return false;
             var move = consolidate(shelves);
             if (move == null) return false;
             sorting = true;
@@ -177,11 +222,9 @@ final class RoomStock {
                 return true;
             }
             int now = p.level().getServer().getTickCount();
-            if (visit.depositing()) {
-                if (sorting) return legs < 6 && choose(p,now);
+            if (visit.depositing() && !sorting) {
                 delivered = true;
                 nextOffer.put(agent, now + (heavy ? 120 : 2400));
-                if (!heavy) return false;
             }
             return choose(p,now);
         }

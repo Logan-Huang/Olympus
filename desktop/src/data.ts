@@ -22,7 +22,7 @@ export const LaunchSchema = z.strictObject({
   model: LocalModel.nullable(), models: z.partialRecord(AgentSlots, LocalModel.nullable()).optional(),
   targetMspt: z.int().min(10).max(50).optional(),
   profile: InferenceProfile, performance: ServerProfile,
-  // Local categories for unanswered public chat (ADR 0023). Absent means on.
+  // Local categories for eligible public chat (ADR 0023). Absent means on.
   chatTriage: z.boolean().optional(), triageModel: LocalModel.nullable().optional(),
 });
 export function modelFor(launch: { model: string | null; models?: Partial<Record<string, string | null>> }, slot: string) {
@@ -111,16 +111,21 @@ export const SiteDecision = z.object({
 /** Feasibility of a general survival schematic, written by the server's off-thread analysis. */
 const tier = z.enum(['buildable', 'supplied', 'unsupported', 'impossible']);
 const tally = z.int().nonnegative().max(1 << 23);
+const fingerprint = z.string().regex(/^[0-9a-f]{16}$/);
 export const SchematicReport = z.object({
   name: text, format: z.enum(['schem', 'nbt', 'litematic']),
   width: z.int().min(1).max(512), height: z.int().min(1).max(384), length: z.int().min(1).max(512),
   blocks: tally, targets: tally, buildable: tally, supplied: tally, unsupported: tally, impossible: tally,
   temporary: tally, entities: tally, blockEntities: tally, regions: z.int().nonnegative().max(256),
-  effortTicks: z.number().nonnegative().max(1e12), fingerprint: z.string().regex(/^[0-9a-f]{16}$/),
+  effortTicks: z.number().nonnegative().max(1e12), fingerprint, prefilled: tally.nullish(),
   materials: z.array(z.object({ item: key, count: z.int().positive(), tier: z.enum(['buildable', 'supplied']),
     source: z.string().max(32) })).max(512),
   skipped: z.array(z.object({ block: z.string().max(160), count: z.int().positive(), tier, reason: text })).max(512),
   notes: z.array(text).max(16),
+  drawing: z.object({
+    palette:z.array(z.string().max(192).regex(/^[a-z0-9_]+(?:\[[a-z0-9_=,\-]+\])?$/)).max(512),
+    cells:z.array(z.int().nonnegative().max(2097151)).max(16384),
+  }).nullish(),
 }).refine(r => r.buildable + r.supplied === r.targets && r.targets <= r.blocks);
 export type SchematicReport = z.infer<typeof SchematicReport>;
 const project = z.object({
@@ -208,7 +213,10 @@ const technicalPreview = z.object({
 export type TechnicalPreview = z.infer<typeof technicalPreview>;
 const technical = z.object({
   status: text, preview: technicalPreview.nullish(), kinds: z.array(TechnicalKind).max(8),
-  spawners: z.array(z.object({ x: blockPos, y: blockPos, z: blockPos, mob: key, witness: text, tick: z.int().nonnegative() })).max(64),
+  spawners: z.array(z.object({
+    dimension: key.default('minecraft:overworld'), x: blockPos, y: blockPos, z: blockPos,
+    mob: key, witness: text, tick: z.int().nonnegative(),
+  })).max(64),
 });
 export type TechnicalView = z.infer<typeof technical>;
 export const SnapshotSchema = z.object({
@@ -223,6 +231,12 @@ export const SnapshotSchema = z.object({
   buildings: z.array(building).max(32).optional(), expansion: Expansion.optional(),
   humans: z.array(text).max(256), agents: z.array(agent).max(AgentSlots.options.length), terrain: z.array(cell).max(8192),
   protectedAreas: z.array(area).max(256), events: z.array(event).max(60), project: project.nullish(),
+  construction: z.array(z.object({
+    name:text, status:text, workers:z.array(alias).max(AgentSlots.options.length),
+    completed:z.int().nonnegative(), total:z.int().nonnegative(), ...optionalPoint,
+    width:z.int().min(1).max(4096), depth:z.int().min(1).max(4096),
+    fingerprint:fingerprint.nullish(), prefilled:tally.nullish(),
+  }).refine(row=>row.completed<=row.total)).max(64+AgentSlots.options.length).optional(),
   projects:z.array(districtProject).max(64).refine(rows=>new Set(rows.map(row=>row.id)).size===rows.length).optional(),
   technical: technical.nullish(),
 }).refine(s => (['alias', 'slot', 'id'] as const).every(field =>
@@ -346,7 +360,7 @@ export function matchingMemory(value: unknown, current: Snapshot | null, now: nu
 }
 
 export function activeProject(project: Project | null | undefined) {
-  return !!project && ['survey', 'supply', 'build'].includes(project.status);
+  return !!project && ['survey', 'grade', 'supply', 'build', 'waiting'].includes(project.status);
 }
 export function previewSignature(project: Project | null | undefined) {
   // A re-imported schematic keeps its file name, so its content fingerprint is part of the approval.

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /**
- * Informational categories for other players' public chat that no agent answered. The local controller
+ * Informational categories for eligible signed public chat. The local controller
  * assigns them with Ollama. A category never starts a job, command or build. See ADR 0023.
  */
 export const chatCategories = ['request', 'question', 'building', 'trade', 'danger', 'feedback', 'social', 'other'] as const;
@@ -15,7 +15,7 @@ export const categoryLabels: Record<ChatCategory, string> = {
   feedback: 'Feedback', social: 'Social', other: 'Other',
 };
 export const reasonLabels = {
-  unaddressed: 'Not addressed to the crew', dropped: 'The crew could not take it', no_reply: 'No agent replied',
+  handled: 'Routed to the crew', unaddressed: 'Not addressed to the crew', dropped: 'The crew could not take it', no_reply: 'No agent replied',
   cancelled: 'Reply cancelled', fallback: 'Only a fallback reply',
 } as const;
 const failures: Record<string, string> = {
@@ -27,7 +27,7 @@ const plain = (text: string) => !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}§]/u.test(text
 const count = z.int().nonnegative();
 const row = z.object({
   id: z.uuid(), sender: z.string().regex(/^[A-Za-z0-9_]{1,16}$/u),
-  text: z.string().min(1).max(256).refine(plain), reason: z.enum(['unaddressed', 'dropped', 'no_reply', 'cancelled', 'fallback']),
+  text: z.string().min(1).max(256).refine(plain), reason: z.enum(['handled', 'unaddressed', 'dropped', 'no_reply', 'cancelled', 'fallback']),
   sentAt: z.int().nonnegative(), status: z.enum(['pending', 'classified', 'unclassified']),
   category: ChatCategory.nullable(), confidence: z.number().min(0).max(1).nullable(),
   label: z.string().max(40).refine(plain).nullable(), failure: z.string().regex(/^[a-z_]{1,32}$/u).nullable(),

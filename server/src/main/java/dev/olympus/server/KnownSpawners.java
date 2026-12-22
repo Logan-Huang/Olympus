@@ -20,8 +20,8 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Spawners a crew member actually saw, recorded by {@link FieldOfView} when one of its sight rays
- * hits a spawner outside protected areas. Nothing scans for them. The mob is the one vanilla shows
+ * Spawners a crew member actually saw via {@link FieldOfView} or {@link SpawnerSight} outside
+ * protected areas. For ordinary spawners the mob is the one vanilla shows
  * spinning inside the cage, read from the same data the game sends to clients. Saved with this world only.
  */
 final class KnownSpawners extends SavedData {
@@ -65,15 +65,25 @@ final class KnownSpawners extends SavedData {
         return server.overworld().getDataStorage().computeIfAbsent(TYPE);
     }
 
+    /** At most one previously reported spot per observer per tick. */
+    Sighting revisit(int turn) {
+        return sightings.isEmpty() ? null : sightings.get(Math.floorMod(turn, sightings.size()));
+    }
+
+    static boolean cage(BlockState state) {
+        return state.is(Blocks.SPAWNER) || state.is(Blocks.TRIAL_SPAWNER);
+    }
+
     /**
      * Server thread only. The caller has already established a real line of sight to this block.
      * A spawner is recorded. Anything else seen where a spawner was recorded forgets it.
      */
     static void seen(ServerPlayer witness, BlockPos pos, BlockState state) {
+        if (!SpawnerSight.nearby(witness.position(), pos) || witness.isSleeping()) return;
         var level = witness.level();
         var known = of(level.getServer());
         var dimension = level.dimension().identifier().toString();
-        if (!state.is(Blocks.SPAWNER)) {
+        if (!cage(state)) {
             if (!known.sightings.isEmpty() && known.at(dimension, pos) != null) known.forget(dimension, pos);
             return;
         }
@@ -81,7 +91,8 @@ final class KnownSpawners extends SavedData {
         var previous = known.at(dimension, pos);
         if (previous != null && now - previous.tick() < REFRESH) return;
         var name = witness.getScoreboardName();
-        var sighting = new Sighting(dimension, pos.getX(), pos.getY(), pos.getZ(), mob(level, pos),
+        var mob = state.is(Blocks.TRIAL_SPAWNER) ? "trial" : mob(level, pos);
+        var sighting = new Sighting(dimension, pos.getX(), pos.getY(), pos.getZ(), mob,
                 name.startsWith("AI.") ? name.substring(3) : name, now);
         known.record(sighting);
         if (previous == null)
@@ -120,8 +131,8 @@ final class KnownSpawners extends SavedData {
         return List.copyOf(list);
     }
 
-    Sighting latest(String mob) {
-        for (var s : all()) if (s.mob().equals(mob)) return s;
+    Sighting latest(String dimension, String mob) {
+        for (var s : all()) if (s.dimension().equals(dimension) && s.mob().equals(mob)) return s;
         return null;
     }
 }

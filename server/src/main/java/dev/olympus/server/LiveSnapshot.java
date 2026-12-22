@@ -98,13 +98,29 @@ final class LiveSnapshot implements AutoCloseable {
     }
 
     record Event(long timestamp, String agent, String detail, String status) {}
+    /** Small map and roster rows, independent of the selected plan and its potentially large drawing. */
+    record Site(String name, String status, List<String> workers, int completed, int total,
+                Integer x, Integer y, Integer z, int width, int depth, String fingerprint, Integer prefilled) {
+        Site(SchematicArchive.Site saved) {
+            this(StudioDesigns.title(saved.name()), saved.running() ? "waiting" : "stopped", List.of(),
+                    saved.done().cardinality(), saved.targets(), saved.x(), saved.y(), saved.z(),
+                    saved.width(), saved.length(), saved.fingerprint(), null);
+        }
+        Site(ConstructionJob assignment, Project view, List<String> crew) {
+            this(view.name(), view.status(), List.copyOf(crew), view.completed(), view.total(),
+                    view.x(), view.y(), view.z(), assignment.width(), assignment.depth(),
+                    assignment instanceof SchematicBuild b ? b.fingerprint() : null,
+                    assignment instanceof SchematicBuild b ? b.prefilled() : null);
+        }
+    }
+
     record Frame(int version, long timestamp, boolean online, boolean stopped, String world, String dimension,
                  long day, int time, double tps, double mspt, long heapMiB, long maxHeapMiB, String controller,
                  List<String> humans, List<Member> agents, List<LiveTerrain.Cell> terrain,
                  List<ProtectedArea> protectedAreas, List<Event> events, Project project,
                  String profile, String effectiveProfile, int activeTasks, int loadedChunks, double pathMillis, String worldId,
                  List<StorageLedger.Chest> storage, List<Settlement.Building> buildings, int expansion,
-                 LiveSurface.Surface surface, List<DistrictJobs.View> projects, TechnicalDesk.View technical) {
+                 LiveSurface.Surface surface, List<DistrictJobs.View> projects, TechnicalDesk.View technical, List<Site> construction) {
         Frame {
             humans = List.copyOf(humans);
             agents = List.copyOf(agents);
@@ -130,10 +146,12 @@ final class LiveSnapshot implements AutoCloseable {
     StudioPalette palette() { return surface.palette(); }
     DistrictLayout.Chart districtChart() { return surface.districtChart(); }
     private List<DistrictJobs.View> projects = List.of();
+    private List<Site> sites = List.of();
     void projects(List<DistrictJobs.View> views) { projects = List.copyOf(views); }
     private TechnicalDesk.View technical;
     void technical(TechnicalDesk.View view) { technical = view; }
     List<String> surroundings(int centerX, int centerZ) { return surface.surroundings(centerX, centerZ); }
+    LiveTerrain.Cell seen(int x, int z) { return terrain.seen(x,z); }
     private final ArrayDeque<Event> history = new ArrayDeque<>();
     private final LiveSnapshotWriter<Frame> writer;
     private int lastTick;
@@ -166,7 +184,7 @@ final class LiveSnapshot implements AutoCloseable {
     }
 
     void tick(boolean stopped, int activeTasks, StorageLedger ledger, ControllerLink controller, Function<Agent, EntityPlayerMPFake> online,
-              Function<Agent, String> state, Predicate<Agent> combat, Predicate<Agent> canRegroup, Supplier<Project> project) {
+              Function<Agent, String> state, Predicate<Agent> combat, Predicate<Agent> canRegroup, Supplier<Project> project, Supplier<List<Site>> construction) {
         if (closed) return;
         try {
             for (int i = 0; i < roster.size(); ++i) {
@@ -207,6 +225,7 @@ final class LiveSnapshot implements AutoCloseable {
             }
             worldId = controller == null ? null : controller.world().toString();
             String link = controller == null ? "off" : controller.ready() ? "ready" : "connecting";
+            sites = List.copyOf(construction.get());
             writer.publish(frame(true, stopped, tps, link, humans, members, project.get(), activeTasks));
             reported = false;
         } catch (RuntimeException failure) {
@@ -256,7 +275,7 @@ final class LiveSnapshot implements AutoCloseable {
                 controller, humans, members, terrain.cells(), Protection.areas(), List.copyOf(history), project,
                 performance.profile(), performance.active().name(), activeTasks, chunks, performance.consumePathMillis(), worldId, storage,
                 settlement.buildings(), online ? settlement.pending() : 0, surface.snapshot(server.getTickCount(), !online),
-                online ? projects : List.of(), online ? technical : null);
+                online ? projects : List.of(), online ? technical : null, online ? sites : List.of());
     }
 
     @Override public void close() {

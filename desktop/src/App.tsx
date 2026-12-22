@@ -20,6 +20,7 @@ import { Setup } from './Setup';
 import { More, Mountain, ServerState } from './ui';
 import logo from './olympus.svg';
 import { initialBook } from './studio/brief';
+import { planHouse } from './studio/plotBrief';
 
 const Studio = lazy(() => import('./studio/Studio'));
 
@@ -94,6 +95,15 @@ export function App() {
   const open = () => input.current?.click();
   const d = m.data;
   const mapKey = worldScope(d) + (m.file ? '/' + m.file.timestamp : '/live');
+  const plot = target?.scope===mapKey ? target.plot : {span:suggestedSize};
+  const editPlot = (plot:StudioPlot) => setTarget({scope:mapKey,plot});
+  const openStudio = () => { go('Design studio'); document.querySelector('main')?.scrollTo(0,0); };
+  function designHouse(text:string) {
+    const design = planHouse(text, book, plot, d?.surface?.choices);
+    edit(design.book);
+    editPlot(design.plot);
+    openStudio();
+  }
   const canResume = m.canSend && d?.stopped;
   const agent: Profile | undefined = m.agents.find(a => a.alias === who);
   const join = d?.agents.filter(a => a.online).length ?? 0;
@@ -148,9 +158,9 @@ export function App() {
           </div>
         </header>}
         {studio && <Suspense fallback={<h1>Design studio</h1>}>
-          <Studio monitor={m} book={book} edit={edit} go={go} plot={target?.scope===mapKey?target.plot:{span:suggestedSize}}
+          <Studio monitor={m} book={book} edit={edit} go={go} plot={plot}
             areas={()=>{go('World');setPlanning(true);document.querySelector('main')?.scrollTo(0,0);}}
-            editPlot={plot=>setTarget({scope:mapKey,plot})}
+            editPlot={editPlot}
             build={file=>{sendStudio(file);go('Projects');document.querySelector('main')?.scrollTo(0,0);}}
             halt={m.canHalt ? () => canResume ? ask({type:'resume'}) : m.emergency() : undefined}/>
         </Suspense>}
@@ -169,11 +179,11 @@ export function App() {
         {page === 'Overview' && <>
           {d ? <>
             <Metrics monitor={m}/>
-            <DistrictBoard data={d} open={()=>go('Projects')}/>
+            <DistrictBoard monitor={m} open={()=>go('Projects')}/>
             <div className="split overview">
               <section className="panel map-panel">
                 <div className="panel-title"><h2>World map</h2><More onClick={() => go('World')}>Explore</More></div>
-                <Atlas key={mapKey} data={d} inspect={inspect} />
+                <Atlas key={mapKey} data={d} inspect={inspect} liveAreas={!m.file} />
               </section>
               <section className="panel timeline">
                 <div className="panel-title"><h2>Recent activity</h2>
@@ -182,7 +192,7 @@ export function App() {
               </section>
             </div>
           </> : <><Welcome monitor={m} open={open} settings={setup}
-            studio={()=>{ go('Design studio'); document.querySelector('main')?.scrollTo(0,0); }} />
+            studio={openStudio} />
             <Setup monitor={m} go={page => { go(page); document.querySelector('main')?.scrollTo(0, 0); }}/></>}
           {m.agents.length > 0 && <Roster monitor={m} inspect={inspect} more={() => go('Agents')} />}
           {!m.native && !d && <div className="viewer-info">
@@ -196,11 +206,11 @@ export function App() {
         {page === 'Messages' && <Messages key={mapKey + m.host?.startedAt} monitor={m} {...chat} select={converse} go={go} ask={ask}/>}
         {page === 'Messages' && <PublicChat key={'chat' + mapKey + m.host?.startedAt} monitor={m}/>}
         {page === 'World' && <WorldMap key={mapKey} m={m} inspect={inspect} ask={ask} initiallyOpen={planning}
-          design={point=>{go('Design studio');setTarget({scope:mapKey,plot:selectPlot(point)});document.querySelector('main')?.scrollTo(0,0);}}/>}
-        {page === 'Projects' && <Projects monitor={m} inspect={inspect} ask={ask} converse={converse}
+          design={point=>{editPlot(selectPlot(point));openStudio();}}/>}
+        {page === 'Projects' && <Projects monitor={m} inspect={inspect} ask={ask} design={designHouse}
           incoming={studioFile} received={()=>sendStudio(undefined)}
           areas={()=>{go('World');setPlanning(true);document.querySelector('main')?.scrollTo(0,0);}}
-          studio={()=>{ go('Design studio'); document.querySelector('main')?.scrollTo(0,0); }} />}
+          studio={openStudio} />}
         {page === 'AI providers' && <Providers monitor={m} />}
         {page === 'Performance' && <Performance monitor={m} />}
         {page === 'Settings' && <Settings monitor={m} ask={ask} />}

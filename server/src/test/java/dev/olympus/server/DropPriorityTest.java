@@ -4,6 +4,23 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DropPriorityTest {
+    @Test void looseEnchantingSuppliesStayBelowTheMiningInterruptionThreshold() {
+        for (var item : java.util.List.of("obsidian", "lapis_lazuli", "lapis_block")) {
+            assertFalse(DropPriority.interruptsMining(item, false));
+            assertTrue(DropPriority.value(item, false) > DropPriority.value("cobblestone", false));
+            assertTrue(TransferPlan.allowed(item));
+            assertFalse(TransferPlan.allowed("reserved:minecraft:" + item));
+        }
+    }
+
+    @Test void aMinerPackingForDepartureCanLeaveLeafDropsForOtherResidents() {
+        for (var item : java.util.List.of("stick", "oak_sapling", "dirt", "wheat_seeds"))
+            assertFalse(DropPriority.interruptsMining(item, false));
+        for (var item : java.util.List.of("oak_log", "oak_planks", "diamond", "iron_pickaxe", "raw_iron", "coal"))
+            assertTrue(DropPriority.interruptsMining(item, false));
+        assertTrue(DropPriority.interruptsMining("bread", true));
+    }
+
     @Test void equipmentAndGemsComeBeforeOrdinarySupplies() {
         assertTrue(DropPriority.value("diamond", false) > DropPriority.value("iron_pickaxe", false));
         assertTrue(DropPriority.value("netherite_boots", false) > DropPriority.value("oak_log", false));

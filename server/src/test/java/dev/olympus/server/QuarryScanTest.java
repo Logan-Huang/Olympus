@@ -7,6 +7,21 @@ import java.util.HashSet;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class QuarryScanTest {
+    @Test void delayedCobbleCanMergeWithoutFailingOrCreditingExtraCuts() {
+        var pickups = new Quarry.Pickups();
+        assertTrue(pickups.observe(0));
+        for (int i = 1; i <= 6; i++) assertTrue(pickups.collect(i));
+        assertTrue(pickups.collect(8));
+        assertEquals(7, pickups.cuts());
+        assertTrue(pickups.observe(8));
+        assertFalse(pickups.collect(8));
+        assertFalse(pickups.observe(7));
+        assertTrue(pickups.observe(9));
+        assertFalse(pickups.collect(9));
+        assertTrue(pickups.collect(10));
+        assertEquals(8, pickups.cuts());
+    }
+
     @Test void scansBoundedHorizontalDiskNearestFirstAndSkipsOwnCell() {
         var scan = new QuarryScan();
         var seen = new HashSet<QuarryScan.Offset>();

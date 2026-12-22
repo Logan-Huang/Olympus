@@ -16,8 +16,7 @@ import net.minecraft.world.phys.Vec3;
 final class Quarry implements Skill {
     private final Claims claims;
     private final int count;
-    private int initial;
-    private int recovered;
+    private final Pickups pickups = new Pickups();
     private int ticks;
     private BlockPos origin;
     private QuarryScan scan;
@@ -33,7 +32,31 @@ final class Quarry implements Skill {
     boolean exhausted() { return exhausted; }
 
     /** Stone still owed on this order, for resuming it after a night's sleep. */
-    int remaining() { return count - recovered; }
+    int remaining() { return count - pickups.cuts; }
+
+    boolean betweenCuts() { return gather == null; }
+
+    // A delayed drop can land on its own or merge with the next cut's drop.
+    // Rebase on actual stock, but credit only one cut per successful Gather.
+    static final class Pickups {
+        private int held;
+        private int cuts;
+
+        int cuts() { return cuts; }
+
+        boolean observe(int now) {
+            if (now < held) return false;
+            held = now;
+            return true;
+        }
+
+        boolean collect(int now) {
+            if (now <= held) return false;
+            held = now;
+            cuts++;
+            return true;
+        }
+    }
 
     private final net.minecraft.world.item.Item product;
     private final net.minecraft.world.level.block.Block source;
@@ -59,12 +82,11 @@ final class Quarry implements Skill {
         if (gather == null) {
             if (!player.onGround()) return Outcome.RUNNING;
             if (scan == null) {
-                if (recovered == 0) initial = inventory.countItem(product);
-                if (!supplied(player, count - recovered)) return fail(player, "need pickaxe durability and storage");
+                if (!supplied(player, remaining())) return fail(player, "need pickaxe durability and storage");
                 origin = player.blockPosition().immutable();
                 scan = new QuarryScan();
             }
-            if (inventory.countItem(product) != initial + recovered) return fail(player, "inventory changed");
+            if (!pickups.observe(inventory.countItem(product))) return fail(player, "inventory changed");
             if (!choose(player)) {
                 exhausted = scan.exhausted();
                 return exhausted ? fail(player, "no exposed unclaimed stone") : Outcome.RUNNING;
@@ -78,7 +100,7 @@ final class Quarry implements Skill {
             // The walk can hide a distant ledge behind a tree or the slope itself.
             // Never retry a break, unpaid drop, unsafe player or changed inventory here.
             if (gather.inaccessible() && inaccessible.size() < 6 && inaccessible.add(target)
-                    && inventory.countItem(product) == initial + recovered) {
+                    && inventory.countItem(product) == pickups.held) {
                 Olympus.LOG.info("event=quarry_replan agent={} avoid={} reason={}",
                         player.getGameProfile().name(), target.toShortString(), gather.detail());
                 release(player);
@@ -90,11 +112,10 @@ final class Quarry implements Skill {
         }
         if (result == Outcome.RUNNING) return result;
         release(player);
-        if (inventory.countItem(product) != initial + recovered + 1) {
+        if (!pickups.collect(inventory.countItem(product))) {
             return fail(player, "pickup count changed");
         }
-        recovered++;
-        if (recovered == count) outcome = Outcome.SUCCESS;
+        if (remaining() == 0) outcome = Outcome.SUCCESS;
         scan = null;
         return outcome;
     }
@@ -172,7 +193,7 @@ final class Quarry implements Skill {
     }
 
     @Override public String detail() {
-        String suffix = reason != null ? reason : gather != null ? gather.detail() : recovered == count ? "done" : "scan";
-        return "quarry " + recovered + "/" + count + " " + suffix;
+        String suffix = reason != null ? reason : gather != null ? gather.detail() : remaining() == 0 ? "done" : "scan";
+        return "quarry " + pickups.cuts() + "/" + count + " " + suffix;
     }
 }

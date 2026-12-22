@@ -8,17 +8,8 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
-/**
- * Signed public chat that received no agent reply, forwarded once to the local controller for an informational
- * category. Server thread only. It holds no game objects, never reaches a command dispatcher and drops rather
- * than blocks. A conversation counts as answered when an agent spoke, a recognized job or report replied directly,
- * or an owner order was admitted. Everything else that an eligible human said is unanswered:
- * <ul>
- *   <li>{@code unaddressed}: the message never opted in to the crew, or named someone outside the roster;</li>
- *   <li>{@code dropped}: a conversation was refused before any request started, or every group member skipped;</li>
- *   <li>{@code no_reply}, {@code cancelled}, {@code fallback}: every started request ended without a real reply.</li>
- * </ul>
- */
+/** Classify each eligible signed public message once, including verified work orders.
+ * Keep only the delivery outcome while conversational replies are pending. */
 final class ChatTriage {
     record Message(UUID worldId, UUID messageId, String sender, String text, String reason, long sentAt, long dropped) {}
 
@@ -112,7 +103,13 @@ final class ChatTriage {
         if (current != null) current.dispatched = true;
     }
 
-    /** Closes the current dispatch. Unanswered messages without pending requests are queued now. */
+    /** A typed request or private server response has no pending conversation. */
+    void finishRoute(String sender, String text) {
+        if (current != null) end();
+        else if (enabled) offer(sender, text, "handled", clock.getAsLong());
+    }
+
+    /** Closes a conversation, including one with outstanding replies. */
     void end() {
         var t = current;
         current = null;
@@ -133,10 +130,10 @@ final class ChatTriage {
 
     private void conclude(Tracker t) {
         open.remove(t.id);
-        if (t.answered) return;
-        if (t.attached > 0) offer(t.sender, t.text, t.reason, t.sentAt);
+        if (t.answered || t.attached == 0 && t.dispatched && !t.group)
+            offer(t.sender, t.text, "handled", t.sentAt);
+        else if (t.attached > 0) offer(t.sender, t.text, t.reason, t.sentAt);
         else if (!t.dispatched || t.group) offer(t.sender, t.text, "dropped", t.sentAt);
-        // A non-group dispatch that returned without starting a conversation was answered directly.
     }
 
     /** Bounded per-tick work: expiry and at most {@link #PER_TICK} low-priority frames. */
@@ -148,7 +145,7 @@ final class ChatTriage {
             var t = it.next();
             if (now - t.sentAt <= PATIENCE_MS) break;
             it.remove();
-            if (!t.answered) offer(t.sender, t.text, "no_reply", t.sentAt);
+            offer(t.sender, t.text, t.answered ? "handled" : "no_reply", t.sentAt);
         }
         while (!queue.isEmpty() && now - queue.peekFirst().sentAt() > STALE_MS) {
             queue.pollFirst();

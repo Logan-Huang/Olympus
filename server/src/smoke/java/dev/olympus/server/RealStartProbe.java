@@ -3,6 +3,8 @@ package dev.olympus.server;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.stats.Stats;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import org.slf4j.Logger;
@@ -37,6 +39,55 @@ public final class RealStartProbe {
     private Tasks tasks;
     private int ticks;
     private long started;
+    private int homeTick, stackTick, kitTick;
+    private static final Map<EquipmentSlot, Item> ARMOR = Map.of(
+            EquipmentSlot.CHEST, Items.DIAMOND_CHESTPLATE, EquipmentSlot.LEGS, Items.DIAMOND_LEGGINGS,
+            EquipmentSlot.HEAD, Items.DIAMOND_HELMET, EquipmentSlot.FEET, Items.DIAMOND_BOOTS);
+
+    private void progress(MinecraftServer server) {
+        int ore = 0, gems = 0, worn = 0, sets = 0, enchanted = 0, picks = 0, iron = 0, deaths = 0;
+        int craftedPieces = 0, gemCost = 0, pickCost = 0, wornCost = 0;
+        for (var track : tracks.values()) {
+            var p = server.getPlayerList().getPlayer(track.agent.id());
+            deaths += track.deaths;
+            ore += p.getStats().getValue(Stats.BLOCK_MINED, Blocks.DIAMOND_ORE)
+                    + p.getStats().getValue(Stats.BLOCK_MINED, Blocks.DEEPSLATE_DIAMOND_ORE);
+            pickCost += 3 * p.getStats().getValue(Stats.ITEM_CRAFTED, Items.DIAMOND_PICKAXE);
+            for (var part : ArmorPlan.Part.values()) {
+                int made = p.getStats().getValue(Stats.ITEM_CRAFTED, ARMOR.get(EquipmentSlot.valueOf(part.name())));
+                craftedPieces += made;
+                gemCost += made * part.cost;
+            }
+            if (!p.isAlive()) continue;
+            gems += p.getInventory().countItem(Items.DIAMOND);
+            picks += p.getInventory().countItem(Items.DIAMOND_PICKAXE);
+            int pieces = 0;
+            for (var part : ARMOR.entrySet()) {
+                var equipped = p.getItemBySlot(part.getKey());
+                if (equipped.is(part.getValue())) {
+                    pieces++;
+                    wornCost += ArmorPlan.Part.valueOf(part.getKey().name()).cost;
+                    if (equipped.isEnchanted()) enchanted++;
+                } else if (equipped.is(Items.IRON_CHESTPLATE) || equipped.is(Items.IRON_LEGGINGS)
+                        || equipped.is(Items.IRON_HELMET) || equipped.is(Items.IRON_BOOTS)) iron++;
+            }
+            worn += pieces;
+            if (pieces == 4) sets++;
+        }
+        int houses = tasks.settlement.completed().size();
+        if (houses > 0 && homeTick == 0) homeTick = ticks;
+        if (ore >= 64 && stackTick == 0) stackTick = ticks;
+        if (sets == crew && kitTick == 0) kitTick = ticks;
+        if (ticks % 1000 == 0 || ticks == budget || homeTick == ticks || stackTick == ticks || kitTick == ticks)
+            LOG.info("SWARM tick={} houses={} oreMined={} held={} picks={} ironWorn={} diamondWorn={} enchanted={} fullSets={} deaths={} firstHouse={} first64Ore={} allEquipped={}",
+                    ticks, houses, ore, gems, picks, iron, worn, enchanted, sets, deaths, homeTick, stackTick, kitTick);
+        if (ticks % 1000 == 0 || ticks == budget) {
+            int credited = tasks.storage().entries().stream().filter(StorageLedger.Entry::crew)
+                    .mapToInt(e -> e.credited().getOrDefault("diamond", 0)).sum();
+            LOG.info("SWARM_COST tick={} craftedPieces={} armorDiamonds={} wornDiamonds={} pickDiamonds={} chestCredit={}",
+                    ticks, craftedPieces, gemCost, wornCost, pickCost, credited);
+        }
+    }
 
     private static final class Track {
         final Agent agent;
@@ -103,6 +154,7 @@ public final class RealStartProbe {
                         p.getBlockY());
             }
         }
+        if (order == 0 && (ticks % 20 == 0 || ticks == budget)) progress(server);
         if (ticks % 1000 == 0) {
             double seconds = (System.nanoTime() - started) / 1e9;
             LOG.info("REALSTART progress tick={} tps={}", ticks, String.format(Locale.ROOT, "%.1f", ticks / seconds));
@@ -110,13 +162,57 @@ public final class RealStartProbe {
                 var p = list.getPlayer(track.agent.id());
                 LOG.info("REALSTART status agent={} tick={} y={} idle={} state={}", track.agent.slot(), ticks,
                         p == null ? "?" : p.getBlockY(), percent(track.idle), tasks.state(track.agent));
+                if (p != null) {
+                    var stock = p.getInventory();
+                    if (ticks % 10000 == 0 || ticks == budget) {
+                        var bag = new java.util.TreeMap<String, Integer>();
+                        for (var item : stock.getNonEquipmentItems())
+                            if (!item.isEmpty()) bag.merge(net.minecraft.core.registries.BuiltInRegistries.ITEM
+                                    .getKey(item.getItem()).getPath(), item.getCount(), Integer::sum);
+                        LOG.info("SWARM_PACK tick={} agent={} missing={} bag={}", ticks, track.agent.slot(),
+                                ARMOR.entrySet().stream().filter(e -> !p.getItemBySlot(e.getKey()).is(e.getValue()))
+                                        .map(java.util.Map.Entry::getKey).toList(), bag);
+                    }
+                    LOG.info("REALSTART supplies agent={} at={} stoneCuts={} ironCuts={} planks={} sticks={} bench={} diamonds={} food={} emptySlots={} diamondCuts={} oreMined={} suit={} hp={} shield={}",
+                            track.agent.slot(), p.blockPosition().toShortString(), durability(p, Items.STONE_PICKAXE),
+                            durability(p, Items.IRON_PICKAXE), stock.getNonEquipmentItems().stream()
+                                    .filter(s -> s.is(net.minecraft.tags.ItemTags.PLANKS)).mapToInt(s -> s.getCount()).sum(),
+                            stock.countItem(Items.STICK), stock.countItem(Items.CRAFTING_TABLE),
+                            stock.countItem(Items.DIAMOND), p.getFoodData().getFoodLevel(),
+                            stock.getNonEquipmentItems().stream().filter(s -> s.isEmpty()).count(),
+                            durability(p, Items.DIAMOND_PICKAXE),
+                            p.getStats().getValue(Stats.BLOCK_MINED, Blocks.DIAMOND_ORE)
+                                    + p.getStats().getValue(Stats.BLOCK_MINED, Blocks.DEEPSLATE_DIAMOND_ORE),
+                            ARMOR.entrySet().stream().filter(e -> p.getItemBySlot(e.getKey()).is(e.getValue())).count(),
+                            p.getHealth(), p.getOffhandItem().is(Items.SHIELD));
+                }
             }
         }
         // An order run ends once every order has finished.
         boolean finished = order > 0 && tracks.values().stream().allMatch(t -> t.ordered && !tasks.busy(t.agent));
         if (ticks < budget && !finished) return false;
         summary();
+        if (Boolean.getBoolean("olympus.test.requireSwarm")) {
+            require(order == 0 && crew == 15, "Use 15 autonomous residents");
+            require(homeTick > 0 && homeTick < 72000 && stackTick > 0 && stackTick < 72000,
+                    "A house and 64 diamond ores were not achieved before hour one");
+            require(kitTick > 0 && kitTick <= 288000, "Not all 15 alive and wearing full diamond together by hour four");
+        }
+        if (order > 0 && Boolean.getBoolean("olympus.test.requireDiamonds")) {
+            require(finished, "A diamond order was still running at the end of the tick budget");
+            for (var track : tracks.values()) {
+                var p = list.getPlayer(track.agent.id());
+                require(track.ordered && track.deaths == 0 && p != null && p.isAlive()
+                                && p.getInventory().countItem(Items.DIAMOND) >= order,
+                        track.agent.slot() + " did not survive with " + order + " diamonds");
+            }
+        }
         return true;
+    }
+
+    private static int durability(ServerPlayer p, Item item) {
+        return p.getInventory().getNonEquipmentItems().stream().filter(s -> s.is(item))
+                .mapToInt(s -> s.getMaxDamage() - s.getDamageValue()).sum();
     }
 
     private void summary() {

@@ -123,7 +123,8 @@ final class EndCity implements Skill {
     /** The End jobs that guard themselves: generic fight and retreat movement is not void-safe there. */
     static boolean guarded(String skill, EntityPlayerMPFake player) {
         return player.level().dimension() == Level.END
-                && (skill.equals("endcity") || skill.equals("gatewayuse") || skill.equals("endexit"));
+                && (skill.equals("endcity") || skill.equals("gatewayuse") || skill.equals("endexit")
+                    || skill.equals("dragoncrystals"));
     }
 
     // ---- Stages ----

@@ -15,8 +15,10 @@ final class Tasks {
     record Completion(UUID id, Agent agent, String status, String detail) {}
     private record Job(UUID id, ResourceKey<Level> dimension, Skill skill, Consumer<Completion> callback) {}
     private final LiveSnapshot live;
+    LiveTerrain.Cell seen(int x, int z) { return live.seen(x,z); }
     private final ControllerLink controller;
-    Tasks(LiveSnapshot live, ControllerLink controller, ProjectJournal journal, StorageLedger storage) {
+    Tasks(LiveSnapshot live, ControllerLink controller, ProjectJournal journal, StorageLedger storage, Landmarks landmarks) {
+        this.landmarks = landmarks;
         this.claims = new Claims(journal, live.groves());
         this.storage = storage;
         this.settlement = journal.settlement();
@@ -27,15 +29,20 @@ final class Tasks {
     private final Claims claims;
     private final StorageLedger storage;
     final Furnishings furnishings = new Furnishings();
+    final MineStore mineStore = new MineStore();
+    final StairMemory stairs = new StairMemory();
+    final IronStock ironStock = new IronStock();
+    final Landmarks landmarks;
     final Settlement settlement;
     private final Map<Agent, Job> jobs = new HashMap<>();
     // Safety preempts the current skill, which in turn preempts fresh autonomous decisions.
     // Keep its identity, progress and callback. A cancellation always removes the checkpoint.
     private static final class Checkpoint {
         final BlockPos work;
+        final int since;
         Walk back;
         int ticks;
-        Checkpoint(BlockPos work) { this.work = work; }
+        Checkpoint(BlockPos work, int since) { this.work = work; this.since = since; }
     }
     private final Map<Agent, Checkpoint> interrupted = new HashMap<>();
     private final Map<Agent, String> last = new HashMap<>();
@@ -51,10 +58,17 @@ final class Tasks {
     Skill forage(Agent agent, EntityPlayerMPFake player, int count, int failures) {
         var server = player.level().getServer();
         if (player.level() != server.overworld()) return nearbyWood(count);
-        int range = GroveMemory.radius(agent.slot(), failures);
-        int bearing = GroveMemory.bearing(agent.slot(), failures);
+        int missed = claims.timberFailures(player);
+        int range = missed >= 3 ? GroveChart.RANGE : GroveMemory.radius(agent.slot(), Math.max(missed, failures));
+        int bearing = GroveMemory.bearing(agent.slot(), missed > 0 ? missed : failures);
         if (range == 16) return new Gather(claims, count, null, range).search(bearing);
         var tip = claims.timberTip(player);
+        if (tip == null && missed > 0 && player.getHealth() >= 12 && player.getFoodData().getFoodLevel() >= 12
+                && !CaveAscent.rockAbove(player)) {
+            tip = claims.forest(player);
+            if (tip != null) Olympus.LOG.info("event=forest_revisit agent={} x={} z={} misses={}",
+                    player.getScoreboardName(), tip.x(), tip.z(), missed);
+        }
         var home = player.blockPosition().immutable();
         var goal = tip == null ? null : new BlockPos(tip.x(), tip.y(), tip.z());
         var trip = new Gather(claims, count, null, goal == null ? range : 16);
@@ -78,7 +92,7 @@ final class Tasks {
                 }
                 if (stage++ == 1) return trip;
                 if (stage == 3 && actor.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(home)) > 64) {
-                    return new Walk(home, 2.5).surfaceTrip(actor.blockPosition());
+                    return ForestReturn.homeward(Tasks.this, actor, home, 2.5);
                 }
                 return null;
             }
@@ -265,17 +279,25 @@ final class Tasks {
                 || job.skill() instanceof EndExit exit && exit.arrived(player)
                 // The blaze job crosses through its own portal trips.
                 || job.skill() instanceof BlazeRods rods && rods.arrived(player)
+                || SchematicBuild.arrived(job.skill(), player)
                 // Stepping into a lit End portal is the enter_end job's own arrival.
                 || job.skill() instanceof PortalLight light && light.arrived(player));
     }
 
-    void tick(Agent agent, EntityPlayerMPFake player) {
+    // Survival reflexes run before the first ordinary tick on a landing.
+    // Validate an expected crossing before either path can checkpoint it.
+    private Job currentJob(Agent agent, EntityPlayerMPFake player) {
         var job = jobs.get(agent);
-        if (job == null) return;
         if (expectedArrival(agent, player)) {
             job = new Job(job.id(), player.level().dimension(), job.skill(), job.callback());
             jobs.put(agent, job);
         }
+        return job;
+    }
+
+    void tick(Agent agent, EntityPlayerMPFake player) {
+        var job = currentJob(agent,player);
+        if (job == null) return;
         if (job.dimension() != player.level().dimension() || Protection.blocked(player.level(), player.blockPosition())) {
             finish(agent, player, "failed", "dimension changed or inside protected area");
             return;
@@ -283,11 +305,21 @@ final class Tasks {
         try {
             var point = interrupted.get(agent);
             if (point != null) {
+                int away = player.level().getServer().getTickCount() - point.since;
                 if (++point.ticks > 800) {
                     finish(agent, player, "failed", "couldn't safely return to " + job.skill().detail());
                     return;
                 }
                 if (!player.onGround() && point.back == null) return;
+                // Check an automatic unload before retracing the route.
+                // A second interruption also clears the return walk.
+                if (point.back == null) {
+                    String reason = MineStore.recheckAfterRecovery(job.skill(), player, away);
+                    if (reason != null) {
+                        finish(agent, player, "failed", reason);
+                        return;
+                    }
+                }
                 if (point.work != null && (point.back != null || player.position().distanceToSqr(
                         net.minecraft.world.phys.Vec3.atBottomCenterOf(point.work)) > 0.64)) {
                     if (point.back == null) point.back = new Walk(point.work, 0.24);
@@ -301,7 +333,8 @@ final class Tasks {
                 }
                 interrupted.remove(agent);
                 live.event(agent, "Resuming " + job.skill().detail(), "started");
-                Olympus.LOG.info("event=task_resume agent={} id={} task={}", agent.alias(), job.id(), job.skill().skillName());
+                Olympus.LOG.info("event=task_resume agent={} id={} task={} awayTicks={}",
+                        agent.alias(), job.id(), job.skill().skillName(), away);
             }
             var result = job.skill().tick(player);
             if (result != Skill.Outcome.RUNNING) {
@@ -314,7 +347,7 @@ final class Tasks {
     }
 
     UUID yieldForRetreat(Agent agent, EntityPlayerMPFake player) {
-        var job = jobs.get(agent);
+        var job = currentJob(agent,player);
         if (job == null || job.dimension() != player.level().dimension()) return null;
         var paused = interrupted.get(agent);
         if (paused != null) {
@@ -325,7 +358,8 @@ final class Tasks {
         if (!job.skill().yieldForRetreat(player)) return null;
         boolean mobile = job.skill() instanceof Walk || job.skill() instanceof Gather
                 || job.skill().skillName().equals("regroup") || job.skill().canResumeAway();
-        interrupted.put(agent, new Checkpoint(mobile || !player.onGround() ? null : player.blockPosition().immutable()));
+        interrupted.put(agent, new Checkpoint(mobile || !player.onGround() ? null : player.blockPosition().immutable(),
+                player.level().getServer().getTickCount()));
         Survival.inputs(player).stopAll();
         live.event(agent, "Taking cover before resuming work", "paused");
         Olympus.LOG.info("event=task_yield agent={} id={} cause=retreat", agent.alias(), job.id());

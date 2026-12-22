@@ -24,6 +24,7 @@ final class BaseSupplies extends JobSteps {
     private int preparations;
     private int shaftExits;
     private boolean canopyDetour;
+    private boolean checkedCanopy;
     private final java.util.Set<BlockPos> timberVisits = new java.util.HashSet<>();
     private final java.util.Set<BlockPos> stockVisits = new java.util.HashSet<>();
     private boolean outfitted;
@@ -38,6 +39,9 @@ final class BaseSupplies extends JobSteps {
     private FrameKit kit;
     private int cut;
     private int nextMill;
+    private int millVisits;
+    private Skill millDeposit;
+    private final java.util.Set<BlockPos> millDoors = new java.util.HashSet<>();
 
     private Skill assemble(String recipe, int times) {
         return timber != null && timber.exact() != null
@@ -106,11 +110,80 @@ final class BaseSupplies extends JobSteps {
     java.util.Map<Blueprint.Block, String> stone() { return stone; }
     String wood() { return wood; }
 
+    @Override boolean recover(EntityPlayerMPFake p, Skill failed) {
+        if (failed == millDeposit) {
+            Olympus.LOG.info("event=mill_stow_failed agent={} reason={}", p.getScoreboardName(), failed.detail());
+            // Storage is optional. Recount after a closed or changed chest,
+            // and let the actual crafting menu report any remaining shortage.
+            if (millDoors.isEmpty() || p.getInventory().getFreeSlot() >= 0) millVisits = 4;
+            return Farm.ready(p) && p.containerMenu == p.inventoryMenu;
+        }
+        if (failed instanceof StarterDescent)
+            Olympus.LOG.info("event=starter_canopy_failed agent={} at={} reason={}", p.getScoreboardName(), p.position(), failed.detail());
+        return failed instanceof StarterDescent && Farm.ready(p) && p.onGround();
+    }
+
+    /** Keep any named roof, trim and wall inputs, plus one general building
+     * stack of each main rock. MenuActions marks modified items as reserved. */
+    static String millStack(java.util.List<CraftPlan.Stack> bag, java.util.Set<String> materials) {
+        if (bag.stream().filter(CraftPlan.Stack.EMPTY::equals).count() >= 4) return null;
+        var counts = GalleryRoof.counts(bag);
+        String best = null;
+        int largest = 63;
+        for (var stack : bag) {
+            String id = stack.id();
+            boolean main = id.equals("cobblestone") || id.equals("cobbled_deepslate");
+            if (stack.count() != 64 || !main && !TransferPlan.QUARRY.contains(id)) continue;
+            if (materials.contains(id) || materials.contains(id + "_stairs") || materials.contains(id + "_slab")
+                    || id.equals("cobblestone") && materials.stream().anyMatch(s -> s.startsWith("stone_brick"))) continue;
+            int spare = counts.get(id) - (main ? 64 : 0);
+            if (spare > largest) {
+                best = id;
+                largest = spare;
+            }
+        }
+        return best;
+    }
+
+    private Skill makeMillSpace(EntityPlayerMPFake player, java.util.List<CraftPlan.Stack> bag) {
+        if (millVisits >= 4 || batches <= 0 || !layout.house()) return null;
+        var protectedItems = new java.util.HashSet<>(layout.local().materials().keySet());
+        protectedItems.addAll(stone.values());
+        protectedItems.addAll(masonry.values());
+        if (requestedRoof != null) protectedItems.add(requestedRoof);
+        String rock = millStack(bag, protectedItems);
+        if (rock == null) return null;
+        var agent = tasks.assignedBuilder(player);
+        if (agent == null) return null;
+        millDeposit = tasks.furnishings.donate(agent, player, tasks, new HomeChest.Gift(rock, 64), millDoors);
+        if (millDeposit != null) millVisits++;
+        return millDeposit;
+    }
+
+    @Override void completed(EntityPlayerMPFake p, Skill child) {
+        if (child == millDeposit) millDoors.clear();
+    }
+
     @Override Skill next(EntityPlayerMPFake player) {
+        if (!checkedCanopy && !layout.house()) {
+            checkedCanopy = true;
+            if (StarterDescent.stranded(player, tasks.claims()))
+                return new StarterDescent(tasks.claims(), player.blockPosition());
+        }
         var inventory = MenuActions.inventory(player);
         var yard = SiteSurvey.at(origin, layout, layout.center(), 0, -3);
         var furnace = SiteSurvey.at(origin, layout, layout.center() + 2, 0, -3);
         while (true) {
+            // Unload before walking to the mill. A loose pickup en route can
+            // fill the last slot, in which case rejoin the yard after stowing.
+            if (stage == Stage.PLANKS || stage == Stage.MILL && leader && nextMill == 0
+                    && player.getInventory().getFreeSlot() < 0) {
+                var trip = makeMillSpace(player, inventory);
+                if (trip != null) {
+                    stage = Stage.PLANKS;
+                    return trip;
+                }
+            }
             switch (stage) {
                 case COUNT -> {
                     if (layout.house() && layout.exact()) {
@@ -415,26 +488,23 @@ final class BaseSupplies extends JobSteps {
     /** Plan just the next optional output. Assume every conversion may need its own
      * stack (different woods), and never count on consuming the last ingredient. */
     static String loggingRecipe(java.util.List<CraftPlan.Stack> stock, int milling) {
-        int free = 0, axes = 0, sticks = 0, boards = 0;
+        int free = 0, sticks = 0, boards = 0;
         for (var stack : stock) {
             if (stack.equals(CraftPlan.Stack.EMPTY)) free++;
-            else if (stack.id().endsWith("_axe")) axes++;
+            else if (stack.id().endsWith("_axe")) return null;
             else if (stack.id().equals("stick")) sticks += stack.count();
             else if (HouseEnvelope.family(stack.id(), "_planks")) boards += stack.count();
         }
         int cargo = Math.max(1, Math.ceilDiv(milling, 16));
-        for (int tools = 2 - axes; tools > 0; tools--) {
-            int binders = sticks >= tools * 2 ? 0 : 1;
-            int logs = Math.ceilDiv(Math.max(0, tools * 3 + binders * 2 - boards), 4);
-            if (free < cargo + tools + binders + logs) continue;
-            if (logs > 0) {
-                var plans = CraftPlan.prepare("planks", logs, 2, stock);
-                if (plans.isEmpty() || plans.get().stream().anyMatch(plan -> plan.amount() != 4)) continue;
-                return "planks";
-            }
-            return binders > 0 ? "sticks" : "wooden_axe";
+        int binders = sticks >= 2 ? 0 : 1;
+        int logs = Math.ceilDiv(Math.max(0, 3 + binders * 2 - boards), 4);
+        if (free < cargo + 1 + binders + logs) return null;
+        if (logs > 0) {
+            var plans = CraftPlan.prepare("planks", logs, 2, stock);
+            if (plans.isEmpty() || plans.get().stream().anyMatch(plan -> plan.amount() != 4)) return null;
+            return "planks";
         }
-        return null;
+        return binders > 0 ? "sticks" : "wooden_axe";
     }
 
     private final class LoggingTools extends JobSteps {
@@ -512,6 +582,7 @@ final class BaseSupplies extends JobSteps {
             this.boards = boards;
             harvest = species != null ? new Gather(tasks.claims(), requested, null).forCrew().ofWood(species)
                     : layout.local().galleries() ? new Gather(tasks.claims(), requested, null).forCrew()
+                    : !layout.house() ? new Gather(tasks.claims(), requested, null).forStarter()
                     : tasks.gather(requested, null);
         }
 
@@ -709,6 +780,8 @@ final class BaseSupplies extends JobSteps {
         private int retries;
         StoneSearch(Quarry search) { this.search = search; }
         @Override public Outcome tick(EntityPlayerMPFake player) {
+            // A late pickup can finish the furnace stock without another cut.
+            if (search.betweenCuts() && player.getInventory().countItem(Items.COBBLESTONE) >= 8) return Outcome.SUCCESS;
             var result = search.tick(player);
             if (result == Outcome.FAILED && search.missingDrop() && retries++ < 2) {
                 search.stop(player);

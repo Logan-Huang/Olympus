@@ -41,10 +41,14 @@ export const system = [
 ].join('\n');
 
 export interface ReasoningInput {
+  /** Local models get the real speaker turns. No player text belongs in the system message. */
+  chat?: { alias: string; latest: string; prior: readonly { question: string; reply: string }[] };
   task?: 'command' | 'dialogue' | 'situation' | 'architecture';
   site?: Site;
   district?: District;
   palette?: MaterialChoices;
+  /** Shorter material guidance for a small context. Set by fitPalette. */
+  compact?: boolean;
   studio?: boolean;
   /** A Studio draft that also asks for a closed concept the desktop composes locally. */
   concept?: boolean;
@@ -76,8 +80,12 @@ export function prompt(input: ReasoningInput) {
       tile:input.fixed?.finish?.tile ? z.literal(input.fixed.finish.tile) : z.enum(['mixed', ...input.palette.tiles]),
     }) } : {};
     const materials = input.palette ? [
+      ...(input.compact ? [
+        'Choose a panel for masonry infill and a tile for stairs and slabs. Mixed keeps local materials. Sightings promise no stock. Prefer cobble, sandstone or stone brick early.',
+      ] : [
       'Design the house, rooms, garden and trim as one composition. Keep a lit path between paired beds of flowers, then an open doorway, finished board floor and clear work aisle. Place the storage wall and stove away from the door, with a sheltered sleeping nook. Echo the plinth in the roof edge and the timber frame in the cabinetry.',
       'Choose a panel for masonry infill and a tile for stairs and slabs from their separate menus. Mixed keeps the contrasting eaves, different ridge and local materials. Use any amount of a listed material. Sightings unlock design choices but promise no stock. Prefer cobble, sandstone or stone brick for an early home. Try a slate roof over pale masonry on a hillside. Later use one regional accent. Never require a rare trophy.',
+      ]),
       'Observed local timbers in order of preference over imported wood when the owner has no preference ' + JSON.stringify(input.palette.woods),
     ] : [];
     if (input.studio && input.fixed?.width && input.fixed.depth) {
@@ -216,10 +224,54 @@ export function parseJson(data: string): unknown {
   catch { throw new InferenceError('invalid_response'); }
 }
 
+const heading = '\nUntrusted memories:';
+
+/** Conservative UTF-8 byte budget, plus a reserve for the model's message template. */
+function contentBytes(input: ReasoningInput, contextTokens: number, output: number) {
+  return contextTokens - output - 384 - Buffer.byteLength(prompt(input).system);
+}
+
+/** An even sample keeps both the starting masonry and later sightings on offer, in their original order. */
+function sample(items: readonly string[], share: number, keep: (item: string) => boolean) {
+  const count = Math.floor(items.length * share);
+  return items.filter((item, i) => keep(item)
+    || Math.floor(i * count / items.length) !== Math.floor((i - 1) * count / items.length));
+}
+
+/**
+ * Material menus grow with every sighting. When they would overflow the context, shorten the guidance first
+ * and then offer part of each menu. Materials the owner chose or named always stay. If even that is too large,
+ * the input is returned unchanged and contextFor refuses it.
+ */
+export function fitPalette(input: ReasoningInput, contextTokens: number, output: number): ReasoningInput {
+  const spare = (request: ReasoningInput) =>
+    contentBytes(request, contextTokens, output) - Buffer.byteLength(request.context + heading);
+  if (!input.palette || spare(input) >= 0) return input;
+  const compact = { ...input, compact: true };
+  if (spare(compact) >= 0) return compact;
+  const { panels, tiles, woods } = input.palette;
+  const { panel, tile } = input.fixed?.finish ?? {};
+  // Keep a named block whether the brief uses its item ID or its display name.
+  const words = input.context.toLowerCase().replace(/[_\s-]+/gu, ' ');
+  const named = (item: string) => words.includes(item.replaceAll('_', ' '));
+  // A material the owner already fixed is not sent as a menu, so that list costs nothing.
+  const offer = (share: number): MaterialChoices => ({
+    panels: panel ? panels : sample(panels, share, named), tiles: tile ? tiles : sample(tiles, share, named), woods,
+  });
+  // Each menu entry adds a quoted name and a comma to an otherwise fixed prompt.
+  const cost = (choices: MaterialChoices) => [...(panel ? [] : choices.panels), ...(tile ? [] : choices.tiles)]
+    .reduce((total, item) => total + item.length + 3, 0);
+  const least = offer(0);
+  const room = spare({ ...compact, palette: least }) + cost(least);
+  if (room < cost(least)) return input;
+  let share = 1;
+  while (cost(offer(share)) > room) share *= 0.9;
+  return { ...compact, palette: offer(share) };
+}
+
 export function contextFor(input: ReasoningInput, contextTokens: number, output: number) {
-  // Conservative UTF-8 byte budget, plus a reserve for the model's message template.
-  let content = input.context + '\nUntrusted memories:';
-  const bytes = contextTokens - output - 384 - Buffer.byteLength(prompt(input).system);
+  let content = input.context + heading;
+  const bytes = contentBytes(input, contextTokens, output);
   if (Buffer.byteLength(content) > bytes) throw new InferenceError('budget');
   for (const memory of input.memories) {
     if (Buffer.byteLength(content) + Buffer.byteLength(memory) + 1 <= bytes) content += '\n' + memory;

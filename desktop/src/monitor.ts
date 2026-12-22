@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInbox } from './useInbox';
 import { blueprintPayload, previewOutcome, type PreviewCheck } from './blueprintImport';
 import {matchingArea, type PreviewArea} from './houseSize';
+import {matchingReview, type StudioReview} from './studioHandoff';
 import { BlueprintFile } from './data';
 import { importBlueprint } from './runtime';
 import { appendSample, fresh, LaunchSchema, lifecycle, MaintenanceSchema, matchingMemory, RulesSchema,
@@ -29,6 +30,7 @@ export function useMonitor() {
   const [notice, setNotice] = useState('');
   const [previewCheck, setPreviewCheck] = useState<PreviewCheck | null>(null);
   const [area,suggestArea]=useState<PreviewArea>();
+  const [review,reviewStudio]=useState<StudioReview>();
   const [now, setNow] = useState(Date.now);
   const refreshing = useRef(false);
   const prev = useRef<Snapshot | null>(null);
@@ -127,7 +129,10 @@ export function useMonitor() {
       } else if (action.type === 'backup' && canBackup) {
         const saved = await backupWorld(); result = 'Backup saved with ' + saved.files + ' files.';
       } else if (action.type === 'restore' && canBackup) {
-        const saved = await restoreWorld(action.id); result = 'World restored. Rollback copy saved as ' + saved.id + '.';
+        const { rollback, retained } = await restoreWorld(action.id);
+        result = 'World restored.';
+        if (rollback) result += ' Rollback copy saved as ' + rollback.id + '.';
+        if (retained) result += (rollback ? ' Temporary files remain in ' : ' Previous data kept in ') + 'server/run/' + retained + '.';
       } else if (canSend && action.type !== 'startServer' && action.type !== 'stopServer' && action.type !== 'backup' && action.type !== 'restore') {
         const since = Date.now();
         await sendAction(action);
@@ -178,9 +183,11 @@ export function useMonitor() {
   }
 
   const agents: Profile[] = data?.agents ?? host?.roster.map(member => stopped ? { ...member, online: false } : member) ?? [];
+  const studio = managed && !file ? matchingReview(review,data?.project,worldScope(data),host?.startedAt) : undefined;
   return { native, host, data, file, memory, active, managed, inbox, canSend, canHalt, canStart, canStop, canBackup, busy, notice,
     fault, now, perform, canAccept, canConfigure, stopped, needsSetup, loadFile, refresh, canImport, copyBlueprint, suggestArea,
-    studioArea:matchingArea(area,data),
+    reviewStudio, studioPlan:studio?.plan,
+    studioArea:data?.project?.schematic ? (data.project.status==='preview ready'?studio?.area:undefined) : matchingArea(area,data),
     previewCheck, previewResult: previewOutcome(previewCheck, current, host?.startedAt, now),
     startWithPlan: (plan:PlanLaunch) => updateSettings(canStart, () => startServer(plan),
       'Starting the server with your selected ChatGPT plan settings for this launch.'),
