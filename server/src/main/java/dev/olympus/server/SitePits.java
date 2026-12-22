@@ -91,7 +91,7 @@ final class SitePits {
     boolean avoid(Player p, BlockPos feet, int now) {
         var until = marks.get(feet);
         if (until == null) return false;
-        if (until > now) return !p.blockPosition().equals(feet) && !room(p, now, false).cells().contains(cell(feet));
+        if (until > now) return !shares(p, feet, now);
         marks.remove(feet);
         // It may have been filled or bridged since.
         var room = SitePocket.room(ground.get(), cell(feet), Double.NaN);
@@ -102,7 +102,14 @@ final class SitePits {
 
     /** Look at a footing nobody has tried yet, and remember it if there is no way back up. */
     boolean trap(Player p, BlockPos feet, int now) {
-        return !p.blockPosition().equals(feet) && !room(p, now, false).cells().contains(cell(feet)) && pit(feet, now);
+        return !shares(p, feet, now) && pit(feet, now);
+    }
+
+    /** In the same hole. From the rim one also gets down there, but that is no reason to go. */
+    private boolean shares(Player p, BlockPos feet, int now) {
+        if (p.blockPosition().equals(feet)) return true;
+        var room = room(p, now, false);
+        return !room.open() && room.cells().contains(cell(feet));
     }
 
     /** No way out from here for anybody. */
