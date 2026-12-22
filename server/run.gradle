@@ -112,6 +112,14 @@ def registerServer = { String name, int phase ->
                     systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
                 }
             }
+            if (phase == 270) {
+                // Duels with live ranged mobs, several arenas at once (RangedDuelProbe).
+                timeout = Duration.ofMinutes(30)
+                ['duelCases':'standard', 'duelCount':'20', 'duelFrom':'0', 'duelSeed':'1', 'duelArenas':'12', 'duelRate':'100',
+                 'duelTrace':'false'].each { key, value ->
+                    systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
+                }
+            }
             if (phase == 57) systemProperty 'olympus.test.portalFar', providers.gradleProperty('portalFar').getOrElse('stone')
             if (phase == 180) systemProperty 'olympus.test.portalShove', providers.gradleProperty('portalShove').getOrElse('false')
             if (phase == 180) systemProperty 'olympus.test.portalDeep', providers.gradleProperty('portalDeep').getOrElse('false')
@@ -491,6 +499,8 @@ def registerServer = { String name, int phase ->
                     'generator-settings':groovy.json.JsonOutput.toJson([
                         biome:'minecraft:plains', layers:[[block:'minecraft:bedrock', height:1],
                             [block:'minecraft:dirt', height:2], [block:'minecraft:grass_block', height:1]]])])
+                // The duels run faster than a busy machine can follow. The watchdog would take the lag for one long tick.
+                if (phase == 270) defaults.putAll(['max-tick-time':'-1', 'difficulty':providers.gradleProperty('duelDifficulty').getOrElse('normal')])
                 settings.withOutputStream { defaults.store(it, 'Olympus private development server') }
             }
             def existing = readProperties(settings)
@@ -673,3 +683,4 @@ registerServer('smokeUnfinishedReturn', 263)
 registerServer('smokeTreeRest', 264)
 registerServer('smokeTreeFelling', 260)
 registerServer('smokeMeleeDuels', 272)
+registerServer('smokeRangedDuels', 270)
