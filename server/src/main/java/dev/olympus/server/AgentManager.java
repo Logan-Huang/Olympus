@@ -97,7 +97,7 @@ final class AgentManager {
     private int planningResumes, planningErrors;
     private final HouseDuty duty = new HouseDuty();
     private final SetAside setAside;
-    /** The owner's own house while it has no block yet: the design, the place and who asked. */
+    /** A house while it has no block yet: the design, the place and who asked. Nobody asked for a first home. */
     private record Wanted(BlueprintLibrary.Selection plan, FoundingSite site, UUID owner) {}
     private Wanted wanted;
     /** The owner's Studio order until its first block stands. */
@@ -115,6 +115,8 @@ final class AgentManager {
     private boolean ownReturn;
     private Agent lost;
     private final Map<Agent, Integer> nextDescent = new java.util.HashMap<>();
+    /** Since when nobody has worked on a first home, or -1. */
+    private int homeless = -1;
     private String houseNote = "";
     private int houseNoteAt;
 
@@ -769,6 +771,7 @@ final class AgentManager {
         routine.tick(tick, active.keySet().stream().filter(a -> !paused.contains(a)).toList(), this::onlineOrNull,
                 a -> conversations.pending(a) || project != null && project.working(a) || requestsFood(a));
         if (returnToGallery(tick) || returnToHouse(tick)) return;
+        callFoundingCrew(tick);
         if (project != null && project.active()) project.reportGoals(initiative);
         if (houseSurvey && !ownerExpansion && project != null && (project.rejectedSurvey() || project.supplyFailure()) && civicHouses < 3) {
             houseSurvey = false;
@@ -909,7 +912,8 @@ final class AgentManager {
             return;
         }
         // The owner's own house order replaces the automatic founding home for this session.
-        if (tick >= nextSurvey && !ownerHouse && !building() && project == null && journal.latest() == null && library.status() == null && crew.size() == 3) {
+        if (tick >= nextSurvey && !ownerHouse && wanted == null && !building() && project == null && journal.latest() == null
+                && library.status() == null && crew.size() == 3) {
             try {
                 var firstHome = StudioHouses.commission(Settlement.foundingHome(residents, surveyRotation),
                         live.palette().choices().woods());
@@ -1705,8 +1709,9 @@ final class AgentManager {
             if (wanted != null) {
                 var order = wanted;
                 var place = order.site().point();
-                boolean fresh = chosen == null;
-                var at = fresh ? nextPlace(place, 13) : chosen;
+                // Nobody asked for a first home at one place, so it goes where the ground and the builders are.
+                boolean fresh = chosen == null, anywhere = order.owner() == null && founding == null;
+                var at = fresh ? nextPlace(place, 13, anywhere) : chosen;
                 var crew = recruit(at, 3, 3, true);
                 // Somebody found no way there already, and the others have wandered off. Do not wait for them to come back.
                 if (crew.size() < 3 && cutOff >= 1 && active.keySet().stream().filter(a -> !paused.contains(a)
@@ -1723,16 +1728,20 @@ final class AgentManager {
                         order.plan(), new FoundingSite(at.getX(), at.getY(), at.getZ()));
                 tasks.portals.wish(portal);
                 wanted = order;
+                if (order.owner() == null) {
+                    project.allowSettlementStyle();
+                    ownReturn = true;
+                }
                 Olympus.LOG.info("event=house_resumed house=\"{}\" at={} attempt={} workers={}", order.plan().name(),
                         at.toShortString(), duty.attempts(), crew.stream().map(Agent::alias).toList());
-                if (fresh && at.distSqr(place) > 16 * 16) tellHouse(moved(order.plan().name(), at, place));
+                if (fresh && order.owner() != null && at.distSqr(place) > 16 * 16) tellHouse(moved(order.plan().name(), at, place));
                 else live.event(null, String.join(", ", crew.stream().map(Agent::alias).toList()) + " are taking over the "
                         + order.plan().name() + ".", "started");
                 return true;
             }
             if (wish != null && schematic != null && schematic.abandon()) {
                 var order = wish;
-                var at = nextPlace(order.stand(), 17);
+                var at = nextPlace(order.stand(), 17, false);
                 library.recipes(SchematicRecipes.capture(server));
                 library.preview(order.file());
                 siteOrder = new SiteOrder(order.owner(), order.file(), at, order.facing(), false, true, order.portal());
@@ -1770,6 +1779,43 @@ final class AgentManager {
         return false;
     }
 
+    /**
+     * The first home waits for three residents who happen to be free side by side. When two such crews found no plot,
+     * or none came together for a while, call three to the levelest ground they know, as for a house the owner ordered.
+     */
+    private void callFoundingCrew(int tick) {
+        long residents = active.keySet().stream().filter(a -> !paused.contains(a) && initiative.mode(a).equals("civilization")
+                && online(a).level() == server.overworld()).count();
+        if (stopped || ownerHouse || roofing || wanted != null || wish != null || siteOrder != null || building()
+                || journal.latest() != null || interruptedGallery != null || library.loading() || library.status() != null
+                || custom != null || schematic != null || journal.settlement().pending() > 0 || residents < 6) {
+            homeless = -1;
+            return;
+        }
+        if (homeless < 0) homeless = tick;
+        if (!HouseDuty.callCrew(surveyRotation, tick - homeless)) return;
+        tried.clear();
+        long began = System.nanoTime();
+        var place = founding == null ? nearBuilders(BlockPos.containing(meanPlace()), 13) : founding.point();
+        if (place == null) return;
+        want(StudioHouses.commission(Settlement.foundingHome((int) residents, 2), live.palette().choices().woods()),
+                new FoundingSite(place.getX(), place.getY(), place.getZ()), null);
+        homeless = -1;
+        project = null;
+        autoProject = false;
+        duty.waiting("it needs three free builders on solid ground within " + RETURN_REACH + " blocks", tick);
+        Olympus.LOG.info("event=founding_crew_called at={} crews={} micros={}", place.toShortString(), surveyRotation,
+                (System.nanoTime() - began) / 1000);
+        tellHouse(wanted.plan().name() + ": the crew is meeting near " + place.toShortString() + " to build the first home.");
+    }
+
+    private net.minecraft.world.phys.Vec3 meanPlace() {
+        var residents = active.keySet().stream().map(this::online).filter(p -> p.level() == server.overworld()).toList();
+        var sum = net.minecraft.world.phys.Vec3.ZERO;
+        for (var p : residents) sum = sum.add(p.position());
+        return sum.scale(1.0 / Math.max(1, residents.size()));
+    }
+
     /** Columns where the crew may build: outside protected areas and the protected spawn. */
     private StudioSite.Allowed allowed(int y) {
         var level = server.overworld();
@@ -1789,27 +1835,33 @@ final class AgentManager {
      * Where the next crew looks: the place the owner asked for, then level ground further round it. When two crews
      * found no way there, level ground near where three builders are close together, because those do reach it.
      */
-    private BlockPos nextPlace(BlockPos asked, int size) {
+    private BlockPos nextPlace(BlockPos asked, int size, boolean anywhere) {
         if (tried.isEmpty()) return asked;
-        if (cutOff > 1) {
-            var builders = active.keySet().stream().filter(a -> !paused.contains(a) && initiative.mode(a).equals("civilization"))
-                    .map(this::online).filter(p -> p != null && p.onGround() && p.level() == server.overworld() && !TreeDescent.stranded(p)
-                            && !Protection.blocked(p.level(), p.blockPosition())
-                            // A miner's height says nothing about the ground above.
-                            && surfaced(p))
-                    .map(ServerPlayer::blockPosition).toList();
-            builders = StudioSite.company(builders, asked, (a, b) -> Math.sqrt(a.distSqr(b)));
-            for (var builder : builders.subList(0, Math.min(4, builders.size()))) {
-                var at = levelGround(builder, size, 48);
-                if (at != null) return at;
-            }
-            // Nothing level is mapped yet. The survey looks round a different builder each time.
-            if (!builders.isEmpty()) return builders.get(tried.size() % builders.size());
+        if (anywhere || cutOff > 1) {
+            var at = nearBuilders(asked, size);
+            if (at != null) return at;
         }
         var at = levelGround(asked, size, 24 + 8 * Math.min(5, tried.size()));
         if (at != null) return at;
         var shift = HouseDuty.around(tried.size());
         return charted(asked.offset(shift[0], 0, shift[1]));
+    }
+
+    /** Level ground near where three builders are close together, or a builder's own place. Null when all are away. */
+    private BlockPos nearBuilders(BlockPos asked, int size) {
+        var builders = active.keySet().stream().filter(a -> !paused.contains(a) && initiative.mode(a).equals("civilization"))
+                .map(this::online).filter(p -> p != null && p.onGround() && p.level() == server.overworld() && !TreeDescent.stranded(p)
+                        && !Protection.blocked(p.level(), p.blockPosition())
+                        // A miner's height says nothing about the ground above.
+                        && surfaced(p))
+                .map(ServerPlayer::blockPosition).toList();
+        builders = StudioSite.company(builders, asked, (a, b) -> Math.sqrt(a.distSqr(b)));
+        for (var builder : builders.subList(0, Math.min(4, builders.size()))) {
+            var at = levelGround(builder, size, 48);
+            if (at != null) return at;
+        }
+        // Nothing level is mapped yet. The survey looks round a different builder each time.
+        return builders.isEmpty() ? null : builders.get(tried.size() % builders.size());
     }
 
     /** Level ground for a house, from the shared map of what the crew has seen. Null when none is mapped in reach. */

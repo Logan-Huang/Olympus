@@ -20,6 +20,13 @@ class HouseDutyTest {
         assertFalse(duty.due(1_000_000));
     }
 
+    @Test void theFirstHomeCallsItsCrewWhenChanceDoesNotBringOne() {
+        assertFalse(HouseDuty.callCrew(0, 0));
+        assertFalse(HouseDuty.callCrew(1, HouseDuty.MEET - 1));
+        assertTrue(HouseDuty.callCrew(2, 0));
+        assertTrue(HouseDuty.callCrew(0, HouseDuty.MEET));
+    }
+
     @Test void onlyAMissingWayMovesTheHouse() {
         assertTrue(HouseDuty.unreachable(LOST));
         assertTrue(HouseDuty.unreachable("crew could not reach the meeting point"));

@@ -13,6 +13,8 @@ final class HouseDuty {
     static final int DANGER = 400;
     /** How often a house that is ready to start looks again for free builders. */
     static final int RECHECK = 100;
+    /** Three free residents side by side form the founding crew. After this long without one they are called together. */
+    static final int MEET = 2400;
 
     private int best = -1, attempts, due = -1;
     private String reason = "";
@@ -92,6 +94,9 @@ final class HouseDuty {
             default -> new int[]{0, -reach};
         };
     }
+
+    /** Whether three residents are called together for the first home, instead of waiting until they meet by chance. */
+    static boolean callCrew(int failedCrews, int ticksWithoutCrew) { return failedCrews >= 2 || ticksWithoutCrew >= MEET; }
 
     /** Which materials only the owner can bring, in a line for chat. */
     static String shopping(java.util.Map<String, Integer> items) {
