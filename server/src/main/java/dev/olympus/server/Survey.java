@@ -56,16 +56,24 @@ final class Survey {
 
     boolean covered() { return covered && !full; }
 
+    // Interleave trunk-only sight lines with ordinary foliage samples. Do not
+    // double the scan budget or treat a spotted block as a clear swing.
+    private static BlockPos sample(EntityPlayerMPFake player, Vec3 end, boolean lookThroughLeaves) {
+        var hit = lookThroughLeaves ? Sight.throughLeaves(player, end) : Sight.ray(player, end, Sight.VIEW);
+        if (hit == null || hit.getType() != HitResult.Type.BLOCK || lookThroughLeaves && hit.isInside()) return null;
+        var pos = hit.getBlockPos().immutable();
+        return !lookThroughLeaves || trunk(player.level().getBlockState(pos)) ? pos : null;
+    }
+
     /** Quick horizon check during open-country travel. Inspect the entire tree before harvesting. */
     boolean horizon(EntityPlayerMPFake player) {
-        if (full) return tick(player);
+        if (full) return timberSweep(player);
         var eye = player.getEyePosition();
         for (int i = 0; i < 3 && glimpse < 360; i++, glimpse += 6) {
             for (int pitch : HORIZON) {
                 var end = eye.add(Vec3.directionFromRotation(pitch, glimpse).normalize().scale(Sight.VIEW));
-                var hit = Sight.ray(player, end, Sight.VIEW);
-                if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
-                var pos = hit.getBlockPos();
+                var pos = sample(player, end, pitch == 0 || pitch == 8 || pitch == -6);
+                if (pos == null) continue;
                 var block = player.level().getBlockState(pos);
                 boolean trunk = trunk(block) && wanted(block);
                 if (!trunk && !foliage(block)) continue;
@@ -124,7 +132,7 @@ final class Survey {
         BlockPos target = null;
         for (int i = 0; i < choices.length; i++) {
             var pos = choices[i];
-            if (pos == null || scores[i] >= best || !Sight.sees(player, pos)) continue;
+            if (pos == null || scores[i] >= best || !(leads.get(pos) ? Sight.spots(player, pos) : Sight.sees(player, pos))) continue;
             var state = player.level().getBlockState(pos);
             if (leads.get(pos) ? !trunk(state) || !wanted(state) : !state.is(BlockTags.LEAVES)
                     || state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true)) continue;
@@ -134,14 +142,19 @@ final class Survey {
         return target;
     }
 
-    boolean tick(EntityPlayerMPFake player) {
+    boolean tick(EntityPlayerMPFake player) { return sweep(player, false); }
+
+    boolean timberSweep(EntityPlayerMPFake player) { return sweep(player, true); }
+
+    private boolean sweep(EntityPlayerMPFake player, boolean timber) {
         var eye = player.getEyePosition();
         for (int i = 0; i < 2 && yaw < 360; i++, yaw += 3) {
             for (int pitch : PITCHES) {
                 int range = Sight.VIEW;
-                var hit = Sight.ray(player, eye.add(Vec3.directionFromRotation(pitch, yaw).normalize().scale(range)), range);
-                if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
-                var pos = hit.getBlockPos().immutable();
+                var end = eye.add(Vec3.directionFromRotation(pitch, yaw).normalize().scale(range));
+                var pos = sample(player, end, timber && (pitch == 0 || pitch == -10 || pitch == 9 || pitch == 30
+                        || pitch == -20 || pitch == -38 || pitch == -68 || pitch == -89));
+                if (pos == null) continue;
                 var state = player.level().getBlockState(pos);
                 if (trunk(state) && wanted(state)) {
                     witness(pos, true);
@@ -226,7 +239,7 @@ final class Survey {
     }
 
     private static boolean made(EntityPlayerMPFake player, BlockPos pos) {
-        if (!Sight.sees(player,pos)) return false;
+        if (!Sight.sees(player,pos) && !Sight.spots(player,pos)) return false;
         var state = player.level().getBlockState(pos);
         return state.is(BlockTags.PLANKS) || state.is(BlockTags.WOODEN_FENCES) || state.is(BlockTags.WOODEN_STAIRS)
                 || state.is(BlockTags.WOODEN_SLABS) || state.is(BlockTags.DOORS) || state.is(Blocks.CHEST)
@@ -243,9 +256,9 @@ final class Survey {
                         && !claims.building(pos) && Protection.permits(player, pos))
                 .sorted(Comparator.comparingDouble(pos -> player.distanceToSqr(Vec3.atCenterOf(pos))))
                 .limit(32)
-                .filter(pos -> Sight.sees(player, pos) || Sight.hits(Sight.ray(player,Vec3.atBottomCenterOf(pos).add(0,.012,0)),pos))
+                .filter(pos -> Sight.spots(player, pos) || Sight.hits(Sight.ray(player,Vec3.atBottomCenterOf(pos).add(0,.012,0)),pos))
                 .filter(pos -> trunk(player.level().getBlockState(pos)) && wanted(player.level().getBlockState(pos)))
-                .filter(pos -> !logs.contains(pos.below()) || !Sight.sees(player, pos.below())
+                .filter(pos -> !logs.contains(pos.below()) || !Sight.spots(player, pos.below())
                         || !trunk(player.level().getBlockState(pos.below())))
                 .limit(6)
                 .filter(pos -> crown(player,pos))

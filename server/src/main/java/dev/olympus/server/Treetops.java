@@ -77,6 +77,7 @@ final class Treetops {
             if (pos.equals(base)) base = null;
             if (cut.size() >= TimberCut.TREE_LIMIT) return;
             observe(p, claims, survey, pos.above());
+            if (trunk(pos)) observe(p, claims, survey, pos.below());
             if (pos.getY() < root.getY() + 2) return;
             for (var side : Direction.Plane.HORIZONTAL) {
                 observe(p, claims, survey, pos.relative(side));
@@ -88,12 +89,18 @@ final class Treetops {
         }
 
         void observe(EntityPlayerMPFake p, Claims claims, Survey survey, BlockPos next) {
-            if (cut.size() + seen.size() >= TimberCut.TREE_LIMIT || next.equals(base) || steps.contains(next) || cut.contains(next) || seen.containsKey(next) || next.getY() < root.getY()
+            // A hillside or low canopy can hide the foot until an upper log
+            // comes down. Follow only the newly exposed, connected column.
+            boolean belowRoot = next.getY() < root.getY();
+            if (belowRoot && (!trunk(next) || !cut.contains(next.above()))) return;
+            if (cut.size() + seen.size() >= TimberCut.TREE_LIMIT || next.equals(base) || steps.contains(next) || cut.contains(next) || seen.containsKey(next)
                     || next.getY() > root.getY() + 34 || Math.abs(root.getX() - next.getX()) > 4
                     || Math.abs(root.getZ() - next.getZ()) > 4 || claims.inYard(next) || claims.building(next)
                     || !Protection.permits(p, next) || !visible(p, next)) return;
             var state = p.level().getBlockState(next);
             if (!state.is(wood) || !state.is(BlockTags.OVERWORLD_NATURAL_LOGS)) return;
+            if (belowRoot && (state.getOptionalValue(BlockStateProperties.AXIS).orElse(null) != Direction.Axis.Y
+                    || survey.joinery(p, next))) return;
             if (!trunk(next)) {
                 var below = next.below();
                 if (next.getY() < root.getY() + 3 || survey.joinery(p, next)) return;
@@ -101,7 +108,9 @@ final class Treetops {
                     // An adjacent standing tree may share leaves with this one.
                     // Demand visible separation under a new upright offshoot.
                     if (!Protection.permits(p, below)) return;
-                    var hit = Sight.ray(p, Vec3.atCenterOf(below));
+                    // A leaf curtain can hide the *gap* under a visible fork too.
+                    // Never infer that gap across another trunk or a masonry wall.
+                    var hit = Sight.throughLeaves(p, Vec3.atCenterOf(below));
                     if (hit == null || !Sight.hits(hit, below) && hit.getType() != net.minecraft.world.phys.HitResult.Type.MISS) return;
                     var lower = p.level().getBlockState(below);
                     if (!lower.isAir() && (!lower.is(BlockTags.LEAVES)
@@ -111,9 +120,19 @@ final class Treetops {
             seen.put(next, state);
         }
 
+        // The centre can be out of reach from the trunk while the near corner
+        // is reachable. Aim just inside the block, never at a shared edge.
+        static Vec3 nearFace(EntityPlayerMPFake p, BlockPos pos) {
+            var c = Vec3.atCenterOf(pos);
+            var e = p.getEyePosition();
+            return new Vec3(Math.clamp(e.x, c.x - .46, c.x + .46),
+                    Math.clamp(e.y, c.y - .46, c.y + .46), Math.clamp(e.z, c.z - .46, c.z + .46));
+        }
+
         /** Seen the way a player sees a trunk: through the leaves of its crown, never through wood or stone. */
         static boolean visible(EntityPlayerMPFake p, BlockPos pos) {
-            return Sight.spots(p, pos) || Sight.hits(Sight.throughLeaves(p, Vec3.atBottomCenterOf(pos).add(0,.012,0)), pos);
+            return Sight.spots(p, pos) || Sight.hits(Sight.throughLeaves(p, Vec3.atBottomCenterOf(pos).add(0,.012,0)), pos)
+                    || Sight.hits(Sight.throughLeaves(p, nearFace(p, pos)), pos);
         }
     }
 }

@@ -28,7 +28,8 @@ The desktop shows the report as a **Survival feasibility** panel in Projects. Co
 
 - Any parseable schematic can be previewed and gets an honest report. A buildable one can be built by a crew that has or gathers the materials.
 - The crew can gather logs, cobblestone, sand, dirt and white wool, craft from the captured recipes and smelt stone, glass and charcoal. Other materials, such as ores, dyes, nether and end blocks, must be supplied. The report marks them.
-- Grass and other spreading blocks are laid as their base block. Water is poured from a bucket that a worker fills at visible water; the iron for the bucket must be supplied. Lava needs a supplied lava bucket. Redstone wiring is placed, but its live power state is not targeted.
+- A grass block must already match or be supplied. A dirt block can become grass eventually but never counts as a finished lawn. Shovels and hoes can work directly on existing dirt or grass for paths and farmland. Water is poured from a bucket a worker fills at visible water. The iron for the bucket must be supplied. Lava needs a supplied lava bucket. Redstone wiring is placed, but its live power state is not targeted.
+- Stripped timber retains its exact target and bill. The feasibility report prices the matching unstripped block, and an ordinary axe click completes its in-world conversion on the target axis. A restart can finish a partly stripped structure. An unstripped or wrong-species block never satisfies verification.
 - Multi-storey builds without internal stairs, very wide roofs and deep interiors depend on pillars and roof walking. They can stall. When they do, the build reports the first blocker rather than cheating.
 - The general path is slower than the special builders. Those keep their tuned behaviour and their own receipts.
 - The mixin only invokes the vanilla placement prediction. It changes no game behaviour.

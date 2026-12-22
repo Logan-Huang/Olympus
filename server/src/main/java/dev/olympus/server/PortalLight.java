@@ -42,7 +42,7 @@ final class PortalLight implements Skill {
     private final List<BlockPos> entries = new ArrayList<>();
     private final List<BlockPos> lookouts = new ArrayList<>();
     private int entry;
-    private boolean entering;
+    private boolean entering, checkingFromAbove;
     private String detail = "looking for the portal frames";
 
     PortalLight(Claims claims, StrongholdView view, boolean enter) {
@@ -302,10 +302,15 @@ final class PortalLight implements Skill {
         if (!p.onGround()) return Outcome.RUNNING;
         for (var frame : plan.get(index).frames()) {
             var pos = new BlockPos(frame.x(), frame.y(), frame.z());
-            var state = p.level().getBlockState(pos);
-            if (!state.is(Blocks.END_PORTAL_FRAME) || state.getValue(EndPortalFrameBlock.HAS_EYE)) continue;
+            if (Boolean.TRUE.equals(view.frames.get(pos))) continue;
             var hit = aim(p, pos);
             if (hit == null) continue;
+            var state = p.level().getBlockState(pos);
+            if (!state.is(Blocks.END_PORTAL_FRAME)) return fail(p, "a portal frame is missing");
+            if (state.getValue(EndPortalFrameBlock.HAS_EYE)) {
+                view.frames.put(pos, true);
+                continue;
+            }
             int slot = -1;
             for (int i = 0; i < 36; i++)
                 if (p.getInventory().getItem(i).is(Items.ENDER_EYE) && p.getInventory().getItem(i).getComponentsPatch().isEmpty()) {
@@ -330,8 +335,7 @@ final class PortalLight implements Skill {
         }
         // A frame this stance could not see stays empty: never plan from here again.
         for (var frame : plan.get(index).frames()) {
-            var state = p.level().getBlockState(new BlockPos(frame.x(), frame.y(), frame.z()));
-            if (state.is(Blocks.END_PORTAL_FRAME) && !state.getValue(EndPortalFrameBlock.HAS_EYE)) {
+            if (!Boolean.TRUE.equals(view.frames.get(new BlockPos(frame.x(), frame.y(), frame.z())))) {
                 refused.add(plan.get(index).feet());
                 Olympus.LOG.info("event=end_portal stage=unseen agent={} frame={},{},{} from={}", p.getScoreboardName(),
                         frame.x(), frame.y(), frame.z(), p.blockPosition().toShortString());
@@ -430,6 +434,7 @@ final class PortalLight implements Skill {
             if (again.filled() == 12) lit = 9;
         }
         if (lit == 9) {
+            checkingFromAbove = false;
             Olympus.LOG.info("event=end_portal stage=lit agent={} center={},{},{} placed={} already={} ticks={}", p.getScoreboardName(),
                     ring.cx(), ring.y(), ring.cz(), placed, already, ticks);
             if (!enter) {
@@ -437,6 +442,13 @@ final class PortalLight implements Skill {
                 StrongholdView.remember(p, view);
                 return Outcome.SUCCESS;
             }
+            stage(Stage.ENTER);
+            return Outcome.RUNNING;
+        }
+        // From below, even a lit portal can be hidden by the ring. Climb
+        // beside it, then verify the opening before taking a single step in.
+        if (enter && !checkingFromAbove && stageTicks >= 30 && lit == 0 && refreshed(p).filled() == 12) {
+            checkingFromAbove = true;
             stage(Stage.ENTER);
             return Outcome.RUNNING;
         }
@@ -478,6 +490,10 @@ final class PortalLight implements Skill {
             boolean high = p.onGround() && p.getBlockX() == step.getX() && p.getBlockZ() == step.getZ()
                     && Math.abs(p.getY() - (ring.y() + 1)) < 0.3;
             if (high) {
+                if (checkingFromAbove) {
+                    stage(Stage.VERIFY);
+                    return Outcome.RUNNING;
+                }
                 entering = true;
                 forward = 0;
             } else if (there) {
@@ -572,7 +588,14 @@ final class PortalLight implements Skill {
 
     @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {
         if (entering || stage == Stage.ARRIVE) return false;
-        if (child != null && !child.yieldForRetreat(p)) return false;
+        if (stage == Stage.ENTER && step != null && child instanceof Pillar pillar) {
+            // Silverfish can interrupt a jump. Each confirmed placement raises the
+            // floor we can return to. Never replay an eye or a paid block.
+            step = step.above(pillar.placed());
+            walked = null;
+            Olympus.LOG.info("event=end_portal stage=paused agent={} landing={} risesLeft={}",
+                    p.getScoreboardName(), step.toShortString(), ring.y() + 1 - step.getY());
+        } else if (child != null && !child.yieldForRetreat(p)) return false;
         // An exploration cut short by a fight did not get to look: it does not use up the budget.
         if (child instanceof StrongholdExplore && stage == Stage.SCAN && explores > 0 && refunds++ < 8) explores--;
         if (child != null) child.stop(p);

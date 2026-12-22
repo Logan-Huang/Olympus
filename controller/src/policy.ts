@@ -1,8 +1,10 @@
-import { ActionSchema, type Action, type ValidatedObservation } from './contracts.js';
+import { ActionSchema, type Action, type StudioSlot, type ValidatedObservation } from './contracts.js';
 
 // A final guard on proposals. Actual execution must recheck the live server state.
-export function permitted(action: Action, observation: ValidatedObservation, task = 'command'): boolean {
+export function permitted(action: Action, observation: ValidatedObservation | StudioSlot, task = 'command'): boolean {
   if (action.type === 'wait') return true;
+  if ('studioOnly' in observation) return task === 'architecture' && action.type === 'design'
+    && !!action.studio && action.plot === undefined && action.district === undefined;
   if (task === 'architecture' && action.type !== 'design' && action.type !== 'technical') return false;
   if (task === 'dialogue' && action.type !== 'speak') return false;
   // A technical build is a design preview: the same request permission, and never an order.

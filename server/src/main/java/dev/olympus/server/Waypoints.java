@@ -25,6 +25,23 @@ final class Waypoints {
     static final double TRAP = 25;
     // Honors the server profile: eco 1, balanced 3, maximum 5 expansions per search tick.
     static final int PER_TICK = 5;
+
+    /** A direction to look for a way around a drop, never evidence of a landing.
+     * A homeward walk that passed a distant ridge may skirt a second obstacle
+     * only after gaining at least 38 blocks. A short approach cannot repeat. */
+    record Bearing(int forward, int side, int rise) {}
+
+    static Bearing hillside(double distance, double previous, boolean longHaul) {
+        if (!Double.isFinite(distance) || distance < 16 || distance >= (longHaul ? 112 : 64)) return null;
+        if (previous > 0) {
+            // Keep the hard-won ground on the second crossing. Walk a little
+            // beyond the usual near-bank search before turning back toward home.
+            return longHaul && previous >= 64 && distance < 26 ? new Bearing(4, 42, 0) : null;
+        }
+        if (distance >= 64) return new Bearing(12, -34, -6);
+        if (distance < 26) return new Bearing(-6, 38, 0);
+        return new Bearing(12, 29, -6);
+    }
     private record Node(Step step, Node parent, int depth, double remaining, double penalty) {
         double estimate() { return remaining + depth * 0.18 + penalty; }
     }

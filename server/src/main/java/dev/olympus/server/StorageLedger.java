@@ -45,7 +45,8 @@ final class StorageLedger {
     private final Map<Location, WeakReference<StorageMark>> witnesses = new HashMap<>();
     // Stack totals do not reveal capacity: loose stacks and named items occupy
     // distinct slots. Keep this only for the current, witnessed menu revision.
-    record Space(int empty, Map<String,Integer> room) {
+    record Space(int empty, Map<String,Integer> room, boolean needsSort) {
+        Space(int empty, Map<String,Integer> room) { this(empty, room, false); }
         static Space of(List<Stack> slots) {
             int empty = 0;
             var room = new HashMap<String,Integer>();
@@ -63,7 +64,11 @@ final class StorageLedger {
     Space space(Entry entry) {
         return entry == known(entry.at()) && fresh(entry) ? spaces.get(entry.at()) : null;
     }
-    void slots(Location at, List<Stack> slots) { spaces.put(at, Space.of(slots)); }
+    void slots(Entry receipt, List<Stack> slots, List<Integer> limits) {
+        var space = Space.of(slots);
+        spaces.put(receipt.at(), new Space(space.empty(), space.room(),
+                SortPlan.household(slots, limits, receipt) != null));
+    }
     private final Runnable dirty;
 
     StorageLedger() { this(List.of(), () -> {}); }

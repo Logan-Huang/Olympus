@@ -42,18 +42,22 @@ final class ForestryProbe {
     private dev.olympus.server.TreetopProbe treetop;
     private final TimberDropProbe interrupted = new TimberDropProbe();
     private final dev.olympus.server.WoodStairsProbe stairs = new dev.olympus.server.WoodStairsProbe();
+    private final dev.olympus.server.ForestBankProbe bank = new dev.olympus.server.ForestBankProbe();
     private final dev.olympus.server.CrewTimberProbe crew = new dev.olympus.server.CrewTimberProbe();
     private final dev.olympus.server.SixChunksProbe distant = new dev.olympus.server.SixChunksProbe();
+    private final dev.olympus.server.ForestRevisitProbe revisit = new dev.olympus.server.ForestRevisitProbe();
 
     boolean tick(MinecraftServer server, Consumer<String> command) {
         if (Boolean.getBoolean("olympus.test.crewTimber")) return crew.tick(server, command);
         if (Boolean.getBoolean("olympus.test.timberDrops")) return interrupted.tick(server, command);
         var p = server.getPlayerList().getPlayerByName("AI.Atlas");
+        if (Boolean.getBoolean("olympus.test.forestRevisit")) return revisit.tick(p);
         if (Boolean.getBoolean("olympus.test.woodStairs")) return stairs.tick(p);
+        if (Boolean.getBoolean("olympus.test.forestBank")) return bank.tick(p);
         var level = p.level();
         var pack = p.getInventory();
         if (treetop != null) return treetop.tick(p);
-        if (Boolean.getBoolean("olympus.test.highLog")) {
+        if (Boolean.getBoolean("olympus.test.highLog") || Boolean.getBoolean("olympus.test.branchOak")) {
             if (++ticks == 1) {
                 server.tickRateManager().setTickRate(75);
                 level.getGameRules().set(net.minecraft.world.level.gamerules.GameRules.RANDOM_TICK_SPEED, 0, server);
@@ -108,6 +112,12 @@ final class ForestryProbe {
                 for (int dx = 1; dx <= 5; ++dx) for (int dz = -15; dz <= 15; ++dz)
                     for (int dy = 0; dy < Math.min(dx, 6 - dx); ++dy)
                         level.setBlockAndUpdate(origin.offset(dx, dy, dz), Blocks.STONE.defaultBlockState());
+                if (Boolean.getBoolean("olympus.test.groveSearch")) {
+                    // Walking east stalls against a bluff. A route around its
+                    // end must temporarily take Atlas farther from the crown.
+                    for (int dz = -21; dz <= 21; dz++) for (int dy = 0; dy < 4; dy++)
+                        level.setBlockAndUpdate(origin.offset(34, dy, dz), Blocks.STONE.defaultBlockState());
+                }
                 for (int i = 0; i < 4; ++i) level.setBlockAndUpdate(root.above(i), Blocks.OAK_LOG.defaultBlockState());
                 for (int x = -2; x <= 2; ++x) for (int z = -2; z <= 2; ++z)
                     level.setBlockAndUpdate(root.offset(x, 4, z), Blocks.OAK_LEAVES.defaultBlockState()
@@ -161,6 +171,16 @@ final class ForestryProbe {
                         level.setBlockAndUpdate(base.offset(x, 4, z), Blocks.OAK_LEAVES.defaultBlockState()
                                 .setValue(BlockStateProperties.DISTANCE, 1));
                 }
+                if (!six) {
+                    // A low natural skirt hides every log from the ordinary crosshair.
+                    // Leave an open path right up to those leaves. The six-chunk
+                    // variant still checks a directly exposed trunk.
+                    for (int y = 0; y < 4; y++) for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
+                        if (x == 0 && z == 0) continue;
+                        level.setBlockAndUpdate(root.offset(x, y, z), Blocks.OAK_LEAVES.defaultBlockState()
+                                .setValue(BlockStateProperties.DISTANCE, Math.abs(x) + Math.abs(z)));
+                    }
+                }
                 p.snapTo(net.minecraft.world.phys.Vec3.atBottomCenterOf(origin), 0, 0);
                 p.connection.resetPosition();
             }
@@ -180,6 +200,9 @@ final class ForestryProbe {
             check(ticks < 2000 && p.getHealth() == 20, "Did not reach distant legal tree");
             if (pack.countItem(Items.OAK_LOG) < 4) return false;
             check(level.getBlockState(root.above(3)).isAir(), "Abandoned the crown");
+            if (!six) check(net.minecraft.core.Direction.Plane.HORIZONTAL.stream()
+                    .anyMatch(side -> level.getBlockState(root.relative(side)).isAir()
+                            || level.getBlockState(root.relative(side).above()).isAir()), "Did not open the low crown");
             LoggerFactory.getLogger("olympus-test").info("GROVE paid=4 distance={} protected=4 ticks={}", root.getX(), ticks);
             return true;
         }

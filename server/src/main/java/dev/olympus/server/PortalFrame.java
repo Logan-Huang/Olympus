@@ -172,7 +172,7 @@ final class PortalFrame {
                 for (var other : lava) if (other[1] == ground && Math.abs(other[0] - rx) + Math.abs(other[2] - rz) <= 5) covered++;
                 for (var s : POURING) {
                     int sx = rx + s[0], sz = rz + s[1];
-                    if (sx == source[0] && sz == source[2] || !between(known, rx, ground, rz, s) 
+                    if (sx == source[0] && sz == source[2] || !between(known, rx, ground, rz, s)
                             || !open.at(sx, sz) || !dryStance(known, lava, sx, ground, sz, head)) continue;
                     double distance = Math.hypot(sx - fromX, sz - fromZ);
                     int pays = Math.min(covered, PLENTY), sofar = best == null ? -1 : Math.min(best.covered(), PLENTY);

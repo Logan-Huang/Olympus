@@ -125,12 +125,20 @@ final class WorksProbe {
                 if (!finished(actor, world.getBlockState(cell(16)).is(Blocks.CHEST))) return false;
                 check(world.getBlockState(cell(14)).is(Blocks.CRAFTING_TABLE)
                         && world.getBlockState(cell(15).above()).is(Blocks.TORCH), "Workshop incomplete");
-                if (Boolean.getBoolean("olympus.test.district"))
+                if (Boolean.getBoolean("olympus.test.district")) {
+                    // Only Apollo may retry. Obscure the far bank until his first survey fails.
+                    command.accept("stop Atlas");
+                    world.setBlockAndUpdate(origin.east(21), Blocks.STONE.defaultBlockState());
                     dev.olympus.server.DistrictProbe.submit(actor,origin.east(17));
-                else command.accept(order("bridge", 18, 3));
+                } else command.accept(order("bridge", 18, 3));
                 stage = Stage.BRIDGE;
             }
             case BRIDGE -> {
+                if (Boolean.getBoolean("olympus.test.district") && world.getBlockState(origin.east(21)).is(Blocks.STONE)
+                        && dev.olympus.server.DistrictProbe.bankRejected()) {
+                    check(inventory.countItem(Items.BIRCH_PLANKS) == 3, "Spent boards on the rejected crossing");
+                    world.setBlockAndUpdate(origin.east(21), Blocks.AIR.defaultBlockState());
+                }
                 if (actor.getBlockX() < origin.getX() + 21) return false;
                 for (int i = 18; i <= 20; ++i) {
                     check(world.getBlockState(origin.east(i).below()).is(Blocks.BIRCH_PLANKS)

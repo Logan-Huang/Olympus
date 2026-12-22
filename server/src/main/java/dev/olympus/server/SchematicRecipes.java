@@ -17,7 +17,9 @@ import net.minecraft.world.item.crafting.SmeltingRecipe;
 import net.minecraft.world.item.crafting.StonecutterRecipe;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** Snapshot of the server's own vanilla recipe data. Captured once on the server thread per preview. */
@@ -25,6 +27,14 @@ final class SchematicRecipes {
     private SchematicRecipes() {}
 
     private static volatile List<Recipe> cached;
+    private static volatile Map<String, List<Recipe>> crafting = Map.of();
+
+    /** Called for many placement candidates each tick. Only examine variants of this particular output. */
+    static Recipe stocked(String item, Map<String, Integer> held) {
+        for (var recipe : crafting.getOrDefault(item, List.of()))
+            if (SchematicMaterials.allocate(recipe, held).affordable() > 0) return recipe;
+        return null;
+    }
 
     static List<Recipe> capture(MinecraftServer server) {
         var known = cached;
@@ -38,6 +48,11 @@ final class SchematicRecipes {
                 // Dynamic or component recipes do not reduce to plain item inputs.
             }
         }
+        var index = new HashMap<String, List<Recipe>>();
+        for (var recipe : out) if (recipe.kind() == Kind.CRAFT)
+            index.computeIfAbsent(recipe.output(), ignored -> new ArrayList<>()).add(recipe);
+        index.replaceAll((key, values) -> List.copyOf(values));
+        crafting = Map.copyOf(index);
         cached = List.copyOf(out);
         return cached;
     }

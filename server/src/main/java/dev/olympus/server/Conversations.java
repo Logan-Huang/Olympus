@@ -21,8 +21,9 @@ final class Conversations implements AutoCloseable {
     private final ControllerLink link;
     private final BlueprintLibrary library;
     private final StudioPalette palette;
-    private record StudioRequest(UUID requestId, UUID ownerId, String ownerName, String instruction,
-                                 Consultation.Observation observation, StudioPalette.Choices palette) {}
+    private record StudioSlot(UUID worldId, UUID agentId, String alias, boolean studioOnly) {}
+    private record StudioRequest<T>(UUID requestId, UUID ownerId, String ownerName, String instruction,
+                                    T observation, StudioPalette.Choices palette) {}
     private final Inbox inbox;
     private final ChatTriage triage;
     private final java.util.function.Supplier<List<Consultation.Teammate>> team;
@@ -50,11 +51,12 @@ final class Conversations implements AutoCloseable {
 
     ChatTriage triage() { return triage; }
 
-    String desktop(Agent agent, EntityPlayerMPFake player, String data, boolean blocked) {
+    String desktop(Agent agent, EntityPlayerMPFake player, String data, boolean blocked, boolean paused) {
         if (link == null) throw new IllegalStateException("Controller required");
         var message = Inbox.decode(data, link.world());
         inbox.reserve(message, agent);
         try {
+            if (paused) throw new IllegalStateException("Olympus or this agent is paused");
             if (blocked && message.purpose().equals("design") && !message.studioDraft())
                 throw new IllegalStateException("Finish the current project first");
             request(agent, player, null, message, true, false);
@@ -64,24 +66,30 @@ final class Conversations implements AutoCloseable {
         return "Private request received";
     }
 
+    boolean directReply(String body) {
+        return PlayerChat.directReply(body, triage.enabled() && link != null && link.ready());
+    }
+
     String ask(Agent agent, EntityPlayerMPFake player, ServerPlayer sender, String purpose, String body) {
         if (sender != null && !Olympus.authorized(sender)) throw new IllegalStateException("Owner access required");
         request(agent, player, sender, new Inbox.Message(UUID.randomUUID(), purpose, Inbox.validate(body)), false, false);
-        return purpose.equals("talk") && PlayerChat.factual(body) ? "" : agent.alias() + " is considering your " + (purpose.equals("design") ? "design" : "message");
+        return purpose.equals("talk") && directReply(body) ? "" : agent.alias() + " is considering your " + (purpose.equals("design") ? "design" : "message");
     }
 
     String playerChat(Agent agent, EntityPlayerMPFake player, ServerPlayer sender, String body) {
         if (!Olympus.canChat(sender)) throw new IllegalStateException("Player unavailable");
         request(agent, player, sender, new Inbox.Message(UUID.randomUUID(), "talk", Inbox.validate(body)), false, true);
-        return PlayerChat.factual(body) ? "" : agent.alias() + " is typing…";
+        return directReply(body) ? "" : agent.alias() + " is typing…";
     }
 
     private void request(Agent agent, EntityPlayerMPFake player, ServerPlayer sender, Inbox.Message message,
                          boolean desktop, boolean playerChat) {
-        if (player == null || !player.isAlive() || !Survival.allowed(agent, player)) {
+        // An offline Studio slot identifies the launch grant. It has no gameplay observation or powers.
+        boolean studioOnly = desktop && player == null && message.studio();
+        if (!studioOnly && (player == null || !player.isAlive() || !Survival.allowed(agent, player))) {
             throw new IllegalStateException("This agent is offline or paused");
         }
-        if (message.purpose().equals("talk") && PlayerChat.factual(message.body())) {
+        if (message.purpose().equals("talk") && directReply(message.body())) {
             String text = playerChat && StockQuestion.parse(message.body()) != null
                     ? "Only the owner can ask for the shared storage records." : workReport.apply(agent, message.body());
             if (desktop) inbox.publish(message.nonce(), agent, "talk", "succeeded", text, "server", 0);
@@ -98,13 +106,19 @@ final class Conversations implements AutoCloseable {
         }
         UUID owner = sender == null ? Consultation.CONSOLE : sender.getUUID();
         UUID id = message.nonce();
-        var view = Consultation.observe(link.world(), agent, player,
-                design ? List.of("design", "wait") : List.of("speak", "wait"));
-        if (!design) view = view.withTeam(team.get());
         String ownerName = sender == null ? null : sender.getGameProfile().name();
-        Object request = design && message.body().startsWith("Studio ")
-                ? new StudioRequest(id,owner,ownerName,message.body(),view,palette.choices())
-                : new Consultation.Request(id,owner,ownerName,message.body(),view);
+        Object request;
+        if (studioOnly) {
+            var slot = new StudioSlot(link.world(), agent.id(), agent.alias(), true);
+            request = new StudioRequest<>(id, owner, null, message.body(), slot, palette.choices());
+        } else {
+            var view = Consultation.observe(link.world(), agent, player,
+                    design ? List.of("design", "wait") : List.of("speak", "wait"));
+            if (!design) view = view.withTeam(team.get());
+            request = design && message.body().startsWith("Studio ")
+                    ? new StudioRequest<>(id,owner,ownerName,message.body(),view,palette.choices())
+                    : new Consultation.Request(id,owner,ownerName,message.body(),view);
+        }
         var ticket = link.request(id, agent.id(), playerChat ? "playerChat" : design ? "architecture" : "dialogue", request);
         pending.put(agent, new Pending(agent, id, owner, desktop, playerChat, message.purpose(), ticket,
                 System.nanoTime(), library.revision(), desktop && message.studioDraft(),
@@ -234,8 +248,14 @@ final class Conversations implements AutoCloseable {
         }
     }
 
-    @Override public void close() {
+    int cancelAll() {
+        int count = pending.size();
         for (var agent : List.copyOf(pending.keySet())) cancel(agent);
+        return count;
+    }
+
+    @Override public void close() {
+        cancelAll();
         if (inbox != null) inbox.close();
     }
 }

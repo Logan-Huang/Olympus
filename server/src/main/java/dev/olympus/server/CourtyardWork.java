@@ -3,7 +3,6 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.HitResult;
@@ -75,6 +74,7 @@ final class CourtyardWork {
         private boolean crafting;
         private boolean milled;
         private String stone;
+        private final Courtyard.Edge[] selected = new Courtyard.Edge[2];
 
         Link(Tasks tasks, Courtyard route) {
             this.tasks = tasks;
@@ -108,16 +108,24 @@ final class CourtyardWork {
             return block.is(Blocks.GRASS_BLOCK) || block.is(Blocks.DIRT) || allowPath && block.is(Blocks.DIRT_PATH);
         }
 
-        private boolean entrance(EntityPlayerMPFake p, Courtyard.Door door, BlockPos feet) {
-            var head = pos(door.feet()).above();
-            if (!Protection.permits(p, head)) return false;
-            var hit = Sight.ray(p, Vec3.atCenterOf(head).add(head.getX() - feet.getX(), 0, head.getZ() - feet.getZ()));
-            return Sight.hits(hit, head) && BuiltInRegistries.BLOCK.getKey(p.level().getBlockState(head).getBlock())
-                    .getPath().equals(door.item());
-        }
-
         private boolean available(EntityPlayerMPFake p, Courtyard.Edge ledge) {
             return soil(p, pos(ledge.outer()), false) && soil(p, pos(ledge.inner()), false);
+        }
+
+        // A garden or a workstation can occupy one shoulder of the entrance.
+        // Keep the other end's light by trying the opposite side or a closer pair.
+        private Courtyard.Edge chooseEdge(EntityPlayerMPFake p, int end) {
+            var center = route.path().get(end == 0 ? 0 : length - 1);
+            var inner = route.edges().get(end).inner();
+            int dx = Integer.signum(inner.x() - center.x()), dz = Integer.signum(inner.z() - center.z());
+            for (int reach : new int[]{3, -3, 2, -2}) {
+                int far = reach + Integer.signum(reach);
+                var ledge = new Courtyard.Edge(
+                        new Courtyard.Tile(center.x() + dx * reach, center.y(), center.z() + dz * reach),
+                        new Courtyard.Tile(center.x() + dx * far, center.y(), center.z() + dz * far));
+                if (available(p, ledge)) return ledge;
+            }
+            return null;
         }
 
         private String edging(EntityPlayerMPFake p) {
@@ -171,9 +179,14 @@ final class CourtyardWork {
                 if (!standing) return new Walk(feet, 0.22);
                 if (!soil(p, feet, true)) return fail("courtyard blocked at " + feet.toShortString());
                 if (walked == 0 || walked == length - 1) {
-                    if (!entrance(p, walked == 0 ? route.first() : route.last(), feet)) return fail("entrance changed");
+                    var door = walked == 0 ? route.first() : route.last();
+                    if (!DoorCheck.visibleEntrance(p, pos(door.feet()), door.item())) return fail("entrance changed");
                     if (walked == 0) stone = edging(p);
-                    if (stone != null && !available(p, route.edges().get(walked == 0 ? 0 : 1))) stone = null;
+                    if (stone != null) {
+                        int end = walked == 0 ? 0 : 1;
+                        selected[end] = chooseEdge(p, end);
+                        if (selected[end] == null) stone = null;
+                    }
                 }
                 if (!p.level().getBlockState(feet.below()).is(Blocks.DIRT_PATH)) missing++;
                 if (++walked < length) return new Walk(pos(route.path().get(walked)), 0.22);
@@ -200,7 +213,7 @@ final class CourtyardWork {
                 return new Cultivate(tasks.claims(), feet.below(), false);
             }
             if (stone != null && edge < route.edges().size()) {
-                var ledge = route.edges().get(edge);
+                var ledge = selected[edge];
                 if (!standing) return new Walk(pos(route.path().get(edge == 0 ? 0 : length - 1)), 0.22);
                 if (piece == 0 && !available(p, ledge)) return null;
                 var target = switch (piece) {

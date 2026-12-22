@@ -16,6 +16,23 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StrongholdLogicTest {
+    @Test void onlyGainingDepthExtendsASealedDescent() {
+        assertTrue(DescentPlan.branch(3,37,37));
+        assertFalse(DescentPlan.branch(4,37,34));
+        assertTrue(DescentPlan.branch(4,37,33));
+        assertFalse(DescentPlan.branch(5,37,33));
+        assertTrue(DescentPlan.branch(5,37,29));
+        assertFalse(DescentPlan.branch(6,37,-12));
+    }
+
+    @org.junit.jupiter.api.Test void crossedBearingsFromSeenFlights() {
+        var first = fly(27.5, 94, -38.5, -1368, 892, 50).ray();
+        var step = first.survey(1).at(48);
+        var second = fly(step[0], 75, step[1], -1368, 892, 40).ray();
+        assertArrayEquals(new double[]{-1368, 892}, EyeBearing.fix(first, second), 0.01);
+        assertNull(EyeBearing.fix(first, first));
+        assertNull(EyeBearing.fix(first, new Ray(step[0], step[1], -first.dx(), -first.dz())));
+    }
     // ---- Eye flights ----
 
     /** Replays vanilla 26.4's EyeOfEnder.updateDeltaMovement for a throw from (x, y, z) toward a locate point. */

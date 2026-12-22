@@ -22,18 +22,27 @@ final class SoilExit extends JobSteps {
         this.side = side;
     }
 
-    static SoilExit find(EntityPlayerMPFake p, Claims claims, NavigationTerrain terrain) {
+    BlockPos start() { return from; }
+
+    static SoilExit find(EntityPlayerMPFake p, Claims claims, NavigationTerrain terrain, BlockPos previous) {
         var from = p.blockPosition().immutable();
         if (p.level() != p.level().getServer().overworld() || claims.inYard(from) || claims.building(from)
                 || !p.onGround() || p.isInLiquid() || p.isOnFire() || !Protection.permits(p, from)) return null;
         var here = terrain.at(new NavigationRoute.Cell(from.getX(), from.getZ()));
         if (!here.usable() || !here.jumpClear() || here.y() != from.getY()) return null;
+        boolean climbing = previous != null && previous.getY() == from.getY() - 1 && from.below().distManhattan(previous) == 1;
         SoilExit best = null;
         for (var side : Direction.Plane.HORIZONTAL) {
             var neighbor = from.relative(side);
             var surface = terrain.at(new NavigationRoute.Cell(neighbor.getX(), neighbor.getZ()));
-            // A previously visited escape is still better than digging another.
-            if (surface.reachableFrom(here, surface.y())) return null;
+            // One tread above a dead end, neither returning to the shelf
+            // nor dropping two or three blocks down the cliff is an exit.
+            // Other reachable steps take priority over cutting another.
+            if (surface.reachableFrom(here, surface.y())) {
+                if (climbing && (surface.y() < here.y() - 1 || neighbor.below().equals(previous)
+                        && surface.level(previous.getY()))) continue;
+                return null;
+            }
             var trial = new SoilExit(claims, from, side);
             if (!trial.soil(p, 0) || !trial.soil(p, 1) || !trial.clear(p, 3)) continue;
             if (trial.clear(p, 2)) best = trial;

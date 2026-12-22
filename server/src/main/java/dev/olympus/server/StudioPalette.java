@@ -31,7 +31,7 @@ final class StudioPalette {
             "netherrack","soul_soil","mushroom_stem","red_mushroom_block","brown_mushroom_block",
             "hay_block","dried_kelp_block","nether_wart_block","warped_wart_block",
             "honeycomb_block","snow_block","blue_ice","packed_ice","melon","pumpkin","crying_obsidian");
-    private static final Set<String> DYES = Set.of("white", "light_gray", "gray", "black", "brown",
+    static final Set<String> DYES = Set.of("white", "light_gray", "gray", "black", "brown",
             "red", "orange", "yellow", "lime", "green", "cyan", "light_blue", "blue", "purple",
             "magenta", "pink");
     private static final List<String> MASONRY = List.of("stone", "cobblestone", "stone_bricks",

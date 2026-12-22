@@ -26,13 +26,15 @@ final class GardenStock {
             Blocks.OXEYE_DAISY, Blocks.AZURE_BLUET, Blocks.BLUE_ORCHID, Blocks.ALLIUM,
             Blocks.RED_TULIP, Blocks.WHITE_TULIP, Blocks.ORANGE_TULIP, Blocks.PINK_TULIP);
 
+    static boolean flower(BlockState state) { return FLOWERS.contains(state.getBlock()); }
+
     private static Detail type(BlockState state) {
-        if (FLOWERS.contains(state.getBlock())) return Detail.FLOWER;
+        if (flower(state)) return Detail.FLOWER;
         return state.is(BlockTags.LEAVES) ? Detail.HEDGE : null;
     }
 
     static boolean natural(BlockState state) {
-        return FLOWERS.contains(state.getBlock()) || state.is(BlockTags.LEAVES)
+        return flower(state) || state.is(BlockTags.LEAVES)
                 && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true);
     }
 
@@ -133,12 +135,13 @@ final class GardenStock {
         }
 
         @Override public Outcome tick(EntityPlayerMPFake p) {
-            if (!p.onGround() || !Farm.ready(p) || !PorchGardener.soil(p, claims, at)
+            var point = PorchGardener.plantingPoint(p, claims, at);
+            if (!p.onGround() || !Farm.ready(p) || point == null
                     || Place.occupied(p,at) || !claims.acquire(p,at,this) || !claims.acquire(p,at.below(),this))
                 return Outcome.FAILED;
             var floor = p.level().getBlockState(at.below());
             if (!floor.is(Blocks.DIRT) && !floor.is(Blocks.GRASS_BLOCK)) return Outcome.FAILED;
-            var hit = Sight.aim(p,at.below(),Vec3.atCenterOf(at.below()).add(0,.39,0));
+            var hit = Sight.aim(p,at.below(),point);
             if (hit == null || hit.getDirection() != Direction.UP || !Craft.select(p,Farm.slot(p,item))
                     || !p.mayUseItemAt(at,Direction.UP,p.getMainHandItem())) return Outcome.FAILED;
             int before = p.getInventory().countItem(item);

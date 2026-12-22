@@ -1,7 +1,6 @@
 package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;

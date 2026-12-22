@@ -29,14 +29,39 @@ public final class PorchGardenProbe {
     private Skill shift;
     private ProjectJournal.Entry home;
     private BlockPos door;
+    private BlockPos table;
     private int ticks;
     private int shifts;
     private BlockPos leaves;
+    private BlockPos hole;
+    private Skill exit;
 
     public boolean tick(ServerPlayer actor) {
         var p = (EntityPlayerMPFake) actor;
         var bag = p.getInventory();
         var level = p.level();
+        if (Boolean.getBoolean("olympus.test.porchWalk")) return porchWalk(p);
+        if (hole != null) {
+            check(++ticks < 1500, "Indoor recovery timed out at " + p.position());
+            if (exit == null) {
+                if (!p.onGround()) return false;
+                check(tasks.furnishings.leaveRoom(atlas,p,tasks,tasks.settlement) == null,
+                        "Tried to patch an oak floor with spruce");
+                bag.add(new ItemStack(Items.OAK_PLANKS));
+                exit = tasks.furnishings.leaveRoom(atlas,p,tasks,tasks.settlement);
+                check(exit != null, "Did not recognize the missing floor tile at " + p.position());
+            }
+            var result = exit.tick(p);
+            if (result == Skill.Outcome.RUNNING) return false;
+            exit.stop(p);
+            check(result == Skill.Outcome.SUCCESS, "Indoor recovery failed " + exit.detail() + " at " + p.position());
+            check(level.getBlockState(hole).is(Blocks.OAK_PLANKS) && bag.countItem(Items.OAK_PLANKS) == 0
+                    && bag.countItem(Items.SPRUCE_PLANKS) == 1, "Wrong floor debit");
+            check(p.getBlockZ() < door.getZ() && !level.getBlockState(door).getValue(DoorBlock.OPEN),
+                    "Did not get outside and secure the door");
+            LoggerFactory.getLogger("olympus-test").info("INDOOR_RECOVERY oak=1 spruce=0 outside=true closed=true");
+            return true;
+        }
         if (++ticks == 1) {
             level.getServer().tickRateManager().setTickRate(70);
             tasks = StockProbe.tasks();
@@ -53,6 +78,10 @@ public final class PorchGardenProbe {
             home = new ProjectJournal.Entry(1,"Hearth house","built",door.getX()-3,door.getY(),door.getZ(),7,7,
                     List.of("Atlas","Hermes","Athena"),plan.blocks(),IntStream.range(0,plan.blocks().size()).boxed().toList());
             tasks.settlement.record(home);
+            if (Boolean.getBoolean("olympus.test.blockedPorch")) {
+                table = door.offset(-2,0,-3);
+                level.setBlockAndUpdate(table,Blocks.CRAFTING_TABLE.defaultBlockState());
+            }
             bag.setItem(0,new ItemStack(Items.WOODEN_SHOVEL));
             bag.setItem(1,new ItemStack(Items.POPPY,4));
             bag.setItem(2,new ItemStack(Items.OAK_LEAVES,1));
@@ -76,13 +105,21 @@ public final class PorchGardenProbe {
         var receipts = FinishReceipt.archive(level).forHome(home);
         if (shifts == 1) {
             check(receipts.size() == 8, "Unverified first pass " + receipts);
+            // A resident has just entered the house. The next gardener must still
+            // recognize the door by its side edge and leave it alone.
+            for (var part : List.of(door, door.above()))
+                level.setBlock(part, level.getBlockState(part).setValue(DoorBlock.OPEN, true), 2);
             leaves = door.east(8).north(5);
             level.setBlockAndUpdate(leaves.east(),Blocks.OAK_LOG.defaultBlockState());
             level.setBlockAndUpdate(leaves,Blocks.OAK_LEAVES.defaultBlockState());
             return false;
         }
         if (shifts == 2) {
-            check(receipts.size() == 9 && level.getBlockState(leaves).isAir(), "Missing cutting " + receipts);
+            check(level.getBlockState(door).getValue(DoorBlock.OPEN), "Gardener toggled the front door");
+            for (var part : List.of(door, door.above()))
+                level.setBlock(part, level.getBlockState(part).setValue(DoorBlock.OPEN, false), 2);
+            check(receipts.size() == 9 && level.getBlockState(leaves).isAir(),
+                    "Missing cutting at " + p.position() + " held " + bag.countItem(Items.OAK_LEAVES) + " " + receipts);
             bag.setItem(7,new ItemStack(Items.OAK_SLAB,3));
             bag.setItem(8,new ItemStack(Items.SPRUCE_FENCE,2));
             bag.setItem(6,new ItemStack(Items.COBBLESTONE,2));
@@ -104,6 +141,11 @@ public final class PorchGardenProbe {
         check(bag.countItem(Items.OAK_SLAB)==3 && bag.countItem(Items.SPRUCE_FENCE)==2,"Spent the wrong timber");
         check(bag.countItem(Items.OAK_FENCE) == 0 && bag.countItem(Items.COBBLESTONE) == 0
                 && bag.countItem(Items.SPRUCE_SLAB) == 0,"Unpaid trim");
+        if (table != null) check(level.getBlockState(table).is(Blocks.CRAFTING_TABLE), "Moved the workstation");
+        bag.add(new ItemStack(Items.COBBLESTONE,2));
+        check(new FrontDetail().plan(atlas,p,tasks,tasks.settlement)==null, "Reordered finished trim");
+        check(new PorchGardener().plan(p,tasks,tasks.settlement)==null, "Reordered finished garden");
+        LoggerFactory.getLogger("olympus-test").info("PORCH_REOPEN receipts=16 table={} repeated=false",table!=null);
         for (var spot : PorchBeds.from(home).spots()) {
             var tile = spot.target();
             var target = new BlockPos(tile.x(),tile.y(),tile.z());
@@ -141,6 +183,49 @@ public final class PorchGardenProbe {
             check(copy.forHome(home).size() == 15,"Removed detail did not lose its receipt");
         }
         LoggerFactory.getLogger("olympus-test").info("PORCH_GARDEN paths=3 flowers=4 hedges=2 sheared=1 seeds=8 trim=7 verified={} reloaded=true retired=1",receipts.size());
+        // Reproduce a one-cell drop into the rear corner behind a closed door.
+        for (var pos : List.of(door, door.above()))
+            level.setBlock(pos, level.getBlockState(pos).setValue(DoorBlock.OPEN, false), 2);
+        hole = door.offset(2, -1, 5);
+        level.setBlockAndUpdate(hole, Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(hole.above(4), Blocks.OAK_PLANKS.defaultBlockState());
+        p.setPos(hole.getX() + 0.7, hole.getY(), hole.getZ() + 0.5);
+        p.connection.resetPosition();
+        bag.clearContent();
+        bag.add(new ItemStack(Items.SPRUCE_PLANKS));
+        return false;
+    }
+
+    /** A player pushed into a planted border needs to walk out without damaging the garden. */
+    private boolean porchWalk(EntityPlayerMPFake p) {
+        var level = p.level();
+        if (door == null) {
+            if (!p.onGround()) return false;
+            door = p.blockPosition();
+            for (int x = 0; x < 3; x++) {
+                var plot = door.east(x);
+                level.setBlockAndUpdate(plot.below(), Blocks.GRASS_BLOCK.defaultBlockState());
+                level.setBlockAndUpdate(plot, (x == 1 ? Blocks.OAK_SAPLING : Blocks.POPPY).defaultBlockState());
+            }
+            var start = new NavigationRoute.Cell(door.getX(), door.getZ());
+            var adjacent = new NavigationRoute.Cell(door.getX() + 1, door.getZ());
+            var walking = new NavigationTerrain(p, false);
+            check(!NavigationTerrain.site(p).at(start).usable() && !NavigationTerrain.grade(p).at(adjacent).usable(),
+                    "Plant accepted as a building site");
+            check(walking.at(start).usable() && walking.at(adjacent).usable(), "Cannot leave the planted border");
+            level.setBlockAndUpdate(door.west(), Blocks.WITHER_ROSE.defaultBlockState());
+            check(!walking.at(new NavigationRoute.Cell(door.getX() - 1, door.getZ())).usable(),
+                    "Dangerous rose marked as safe");
+            exit = new Walk(door.east(6), 0.4);
+        }
+        check(++ticks < 240, "Stalled in the garden at " + p.position());
+        var result = exit.tick(p);
+        if (result == Skill.Outcome.RUNNING) return false;
+        exit.stop(p);
+        check(result == Skill.Outcome.SUCCESS && p.getBlockX() >= door.getX() + 5, exit.detail() + " at " + p.position());
+        check(level.getBlockState(door).is(Blocks.POPPY) && level.getBlockState(door.east()).is(Blocks.OAK_SAPLING)
+                && level.getBlockState(door.east(2)).is(Blocks.POPPY), "Damaged the garden");
+        LoggerFactory.getLogger("olympus-test").info("PORCH_WALK flowers=2 sapling=1 ticks={}", ticks);
         return true;
     }
 

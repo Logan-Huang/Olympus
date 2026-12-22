@@ -18,6 +18,38 @@ record Interior(BlockPos door, Direction inward, String entrance, List<Piece> pi
 
     BlockPos outside() { return door.relative(inward.getOpposite()); }
 
+    /** Optional additions for a lived-in house. Keep the approved Studio
+     * manifest intact. Both chests face the aisle and cannot join each other. */
+    List<Piece> additions(ProjectJournal.Entry home) {
+        if (!FurnitureStock.tallHome(home)) return List.of();
+        var across = inward.getCounterClockWise();
+        int width = inward.getStepX() == 0 ? home.width() : home.depth();
+        // Wider floor plans have an inset front corner, mirrored on west editions.
+        var aisle = door.relative(inward, width == 7 ? 2 : width == 11 ? 3 : 4);
+        var bunk = door.relative(inward, width == 7 ? 3 : 2);
+        var facing = spareTile(bunk.relative(across), home) ? across : across.getOpposite();
+        return List.of(new Piece(Kind.CHEST, aisle.relative(across), aisle, across),
+                        new Piece(Kind.CHEST, aisle.relative(across.getOpposite()), aisle, across.getOpposite()),
+                        new Piece(Kind.BED, bunk.relative(facing), bunk, facing)).stream()
+                .filter(p -> spareTile(p.at(), home) && spareTile(p.head(), home))
+                .toList();
+    }
+
+    private boolean spareTile(BlockPos at, ProjectJournal.Entry home) {
+        // A planned floor tile or a paid footing identifies the room. Keep
+        // access to the fixture behind this tile, including a wall cabinet.
+        if (pieces.stream().anyMatch(p -> p.kind() != Kind.FLOOR && (p.at().equals(at) || p.head().equals(at)
+                || p.at().equals(at.above()) || p.stance().equals(at)
+                || p.at().atY(at.getY()).equals(at.relative(p.facing()))))) return false;
+        boolean tile = pieces.stream().anyMatch(p -> p.kind() == Kind.FLOOR && p.at().equals(at.below()));
+        for (var b : home.cells()) {
+            if (home.x() + b.x() != at.getX() || home.z() + b.z() != at.getZ()) continue;
+            if (b.y() == 0 || b.y() == 1) return false;
+            if (b.y() == -1) tile = true;
+        }
+        return tile;
+    }
+
     /** One paid item per indoor fitting in the Studio manifest. Bed heads are part of the foot placement. */
     static java.util.Map<BlockPos, String> planned(ProjectJournal.Entry home) {
         if (!StudioMasonry.edition(home.name()) || !FurnitureStock.tallHome(home)) return java.util.Map.of();

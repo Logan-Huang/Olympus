@@ -13,6 +13,7 @@ final class AtBlock implements Skill {
     private final Navigator route = new Navigator();
     private boolean using;
     private int walking;
+    private int blocked;
     private String reason;
 
     AtBlock(Claims claims, BlockPos pos, Skill interaction) {
@@ -38,6 +39,15 @@ final class AtBlock implements Skill {
             }
             route.stop(player);
             if (!player.onGround()) return Outcome.RUNNING;
+            // Wait out a passerby before the very first click. Never replay
+            // a chest transfer or a furnace input.
+            if ((interaction instanceof Transfer || interaction instanceof StockCheck
+                    || interaction instanceof SortItems || interaction instanceof Smelt)
+                    && Sight.aim(player, pos, Vec3.atCenterOf(pos)) == null) {
+                if (++blocked > 40) return fail(interaction instanceof Smelt
+                        ? "furnace approach still obstructed" : "chest approach still obstructed");
+                return Outcome.RUNNING;
+            }
             using = true;
         }
         return interaction.tick(player);

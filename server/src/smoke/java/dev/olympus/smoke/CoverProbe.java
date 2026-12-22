@@ -19,7 +19,7 @@ import static dev.olympus.smoke.ServerScenario.check;
 
 /** Only this isolated arena places the opponents, the low roof and the two-block wall. */
 final class CoverProbe {
-    private enum Stage { ARCHER, STOP, AERIAL, DIVE, SHIELD, BANK }
+    private enum Stage { ARCHER, STOP, AERIAL, DIVE, SHIELD, LEDGE, BANK }
     private Stage stage = Stage.ARCHER;
     private int ticks;
     private int sheltered;
@@ -29,11 +29,13 @@ final class CoverProbe {
     private double wallWalk;
     private double roofWalk;
     private int blocks;
+    private int ledgeBlocks;
 
     boolean tick(MinecraftServer server, Consumer<String> command) {
         var p = server.getPlayerList().getPlayerByName("AI.Atlas");
         check(p != null && p.isAlive(), "No survivor");
-        check(++ticks <= 180, "No response in " + stage + " at " + p.position());
+        check(++ticks <= (stage == Stage.LEDGE && Boolean.getBoolean("olympus.test.caveLedge") ? 600 : 180),
+                "No response in " + stage + " at " + p.position());
         var level = p.level();
         switch (stage) {
             case ARCHER -> {
@@ -130,6 +132,33 @@ final class CoverProbe {
                 check(p.getHealth() <= 6 && p.getFoodData().getFoodLevel() <= 5, "Unexpected recovery");
                 enemy.discard();
                 command.accept("stop");
+                advance(Stage.LEDGE);
+            }
+            case LEDGE -> {
+                if (ticks < 8) break;
+                if (ticks == 8) {
+                    boolean cave = Boolean.getBoolean("olympus.test.caveLedge");
+                    var perch = p.blockPosition().offset(0, cave ? 6 : 13, cave ? 10 : 6);
+                    level.setBlockAndUpdate(perch.below(), Blocks.STONE.defaultBlockState());
+                    enemy = EntityTypes.SKELETON.create(level, EntitySpawnReason.EVENT);
+                    check(enemy != null, "No archer on high ledge");
+                    enemy.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.BOW));
+                    spawn(p, Vec3.atBottomCenterOf(perch).add(0, 0, -.5));
+                    check(p.hasLineOfSight(enemy), "Hidden ledge");
+                    if (cave) enemy.startUsingItem(net.minecraft.world.InteractionHand.MAIN_HAND);
+                    p.getInventory().setItem(12, new ItemStack(Items.APPLE));
+                    command.accept("combat Atlas true");
+                    command.accept("resume");
+                }
+                if (p.isBlocking()) ledgeBlocks++;
+                if (p.getFoodData().getFoodLevel() <= 5) break;
+                check(ledgeBlocks > 5 && p.hasLineOfSight(enemy) && p.getInventory().countItem(Items.APPLE) == 0,
+                        "Did not first guard and then eat in view of the idle archer");
+                LoggerFactory.getLogger("olympus-test").info("COVER_LEDGE guarded={} meal=true ticks={}", ledgeBlocks, ticks);
+                enemy.discard();
+                command.accept("combat Atlas false");
+                command.accept("stop");
+                p.getFoodData().setFoodLevel(5);
                 advance(Stage.BANK);
             }
             case BANK -> {

@@ -31,6 +31,32 @@ final class NetherWalk {
 
     List<BlockPos> trail() { return trail; }
 
+    /** The drop's own cell, or the seen safe floor cell beside it whose centre is nearest the drop and in pickup reach. */
+    static Vec3 pickupStance(EntityPlayerMPFake p, Vec3 drop) {
+        return pickupStance(p, drop, null);
+    }
+
+    static Vec3 pickupStance(EntityPlayerMPFake p, Vec3 drop, java.util.Set<Vec3> rejected) {
+        var terrain = new NavigationTerrain(p, true).lavaMargin();
+        int x = (int) Math.floor(drop.x), z = (int) Math.floor(drop.z);
+        Vec3 best = null;
+        double nearest = Double.MAX_VALUE;
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            var floor = terrain.at(new NavigationRoute.Cell(x + dx, z + dz));
+            if (!floor.usable() || Math.abs(floor.y() - drop.y) > 1.01) continue;
+            var stance = new Vec3(x + dx + 0.5, floor.y(), z + dz + 0.5);
+            if (rejected != null && rejected.contains(stance)) continue;
+            // Vanilla pickup reaches one block past the body on each side.
+            if (Math.abs(stance.x - drop.x) > 1.2 || Math.abs(stance.z - drop.z) > 1.2) continue;
+            double d = stance.distanceToSqr(drop);
+            if (d < nearest) {
+                nearest = d;
+                best = stance;
+            }
+        }
+        return best;
+    }
+
     /** Record where the walker stands, once per cell, so a return can retrace it. */
     void mark(EntityPlayerMPFake p) {
         if (!p.onGround()) return;

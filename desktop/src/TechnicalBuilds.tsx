@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Cog, Eye, Hammer, Swords, X } from 'lucide-react';
-import { activeProject, humanize } from './data';
+import { humanize } from './data';
+import { farmAnchor } from './spawnerMap';
 import type { Monitor } from './monitor';
 import { Preview } from './Preview';
 import { StateTag } from './ui';
@@ -31,8 +32,8 @@ export function TechnicalBuilds({ monitor: m, build }: { monitor: Monitor;
   const [error, fail] = useState('');
   if (!view || m.file || !m.managed) return null;
   const preview = view.preview;
-  const ready = m.canSend && !m.busy && !activeProject(m.data?.project) && !m.data?.stopped;
-  const spawners = view.spawners;
+  const ready = m.canSend && !m.busy && !m.data?.stopped;
+  const spawners = view.spawners.filter(farmAnchor);
   const code = technicalCode(choice);
   const killers = m.data?.agents.filter(a => a.online && a.state === 'idle') ?? [];
   async function send(action: Parameters<Monitor['perform']>[0]) {
@@ -75,7 +76,7 @@ export function TechnicalBuilds({ monitor: m, build }: { monitor: Monitor;
               mob: at ? at.mob === 'zombie' ? 'zombie' : 'skeleton' : choice.mob });
           }}>
             <option value="latest">Latest {choice.mob} sighting</option>
-            {spawners.filter(s => s.mob === 'skeleton' || s.mob === 'zombie').map(s =>
+            {spawners.map(s =>
               <option key={[s.x, s.y, s.z].join(',')} value={[s.x, s.y, s.z].join(',')}>
                 {humanize(s.mob)} · {s.x}, {s.y}, {s.z} · seen by {s.witness}</option>)}
           </select>

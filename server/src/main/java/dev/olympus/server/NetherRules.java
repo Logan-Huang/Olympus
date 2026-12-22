@@ -39,7 +39,7 @@ final class NetherRules {
 
     /** Ticks until the earliest due volley of a blaze that has been charging this long, or a large value. */
     static int ticksToVolley(int chargingFor) {
-        if (chargingFor < 0) return 60;
+        if (chargingFor < 0 || chargingFor > 86) return 60;
         return Math.max(0, 48 - chargingFor);
     }
 

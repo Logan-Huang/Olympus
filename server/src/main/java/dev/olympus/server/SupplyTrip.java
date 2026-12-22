@@ -2,7 +2,6 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 
 /** One assignee's share of a request, with independent receipts for every stack. */
@@ -153,7 +152,7 @@ final class SupplyTrip extends JobSteps {
             if (++approaches>5) return fail("can't reach the destination from this side");
             if(p.getBlockY()+8<at.getY() && CaveAscent.rockAbove(p)) return new LoadedReturn(tasks,at);
             var goal=chest==null?at:sender.blockPosition().distSqr(at)<=16?sender.blockPosition():at;
-            return new Walk(goal,chest==null?2.25:1.45).surfaceTrip(p.blockPosition());
+            return new Walk(goal,chest==null?2.25:1.45).surveyTrip(p.blockPosition());
         }
         int n=Math.min(64,quantity-delivered);
         if (chest==null) {

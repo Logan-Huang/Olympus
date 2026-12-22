@@ -21,10 +21,11 @@ import java.util.Set;
  * Down from a natural tree crown or a giant mushroom, where a first join can put a player. Walk to a lower tread in view, or open one
  * leaf beside the footing by hand and step into the gap, until there is ground underfoot. On a protected spawn tree
  * nothing can be cut, so a healthy resident steps off the edge instead, at most five blocks onto ground in view.
- * Over a longer drop it lays a few stones across to a slope or another floor in view at about the same height.
+ * Over a longer drop it lays a few stones across to a slope or another floor in view at about the same height. On a tall
+ * tree the trunk is the way: step into it and cut the log underfoot, one block at a time, down to the ground.
  */
 final class TreeDescent implements Skill {
-    private static final int LIMIT = 2400, CUTS = 40, REACH = 5, SPAN = 9;
+    private static final int LIMIT = 2400, CUTS = 40, REACH = 5, SPAN = 9, LOGS = 40;
     private final Claims claims;
     private final Set<Cell> refused = new HashSet<>();
     private final Set<Cell> stood = new HashSet<>();
@@ -37,6 +38,11 @@ final class TreeDescent implements Skill {
     private Direction across;
     private BlockPos far;
     private final Set<BlockPos> leapt = new HashSet<>();
+    private SchematicBreak chop;
+    private BlockPos trunk;
+    private boolean shaft, missed;
+    private int logs, level, swings;
+    private final Set<BlockPos> branches = new HashSet<>();
     private Cell target;
     private int ticks, cuts, settled;
     private String detail = "climbing down from a tree";
@@ -94,6 +100,19 @@ final class TreeDescent implements Skill {
             if (outcome == Outcome.FAILED) return fail("found no way down from the tree");
             return Outcome.RUNNING;
         }
+        if (chop != null) {
+            // The log underfoot is gone as soon as the fall begins. Its wood lands in the pack or stays behind.
+            var outcome = p.level().getBlockState(chop.position()).isAir() ? Outcome.SUCCESS : chop.tick(p);
+            if (outcome == Outcome.RUNNING) return outcome;
+            chop.stop(p);
+            settled = 0;
+            if (outcome == Outcome.FAILED) {
+                trace(p, "could not cut the trunk: " + chop.detail());
+                leaveTrunk();
+            }
+            chop = null;
+            return Outcome.RUNNING;
+        }
         if (stone != null) {
             var outcome = stone.tick(p);
             if (outcome == Outcome.RUNNING) return outcome;
@@ -115,7 +134,10 @@ final class TreeDescent implements Skill {
             if (outcome != Outcome.SUCCESS || cut.finishOpening(p, true)) return Outcome.RUNNING;
             var next = cut.landing(p, view(p));
             if (next != null) walk(p, next.cell(), next.y());
-            else trace(p, "no landing beside the cut");
+            else {
+                missed = true;
+                trace(p, "no landing beside the cut");
+            }
             return Outcome.RUNNING;
         }
         if (!p.onGround() || p.getDeltaMovement().horizontalDistance() > 0.025) {
@@ -124,6 +146,7 @@ final class TreeDescent implements Skill {
         }
         if (++settled < 3) return Outcome.RUNNING;
         if (across != null && onward(p)) return Outcome.RUNNING;
+        if (trunk != null && downTrunk(p)) return Outcome.RUNNING;
         if (!stranded(p)) {
             Olympus.LOG.info("event=tree_descent agent={} at={} cuts={} ticks={}", p.getScoreboardName(),
                     p.blockPosition().toShortString(), cuts, ticks);
@@ -134,6 +157,8 @@ final class TreeDescent implements Skill {
         if (look(p, here)) return Outcome.RUNNING;
         leap = ShelfDescent.offCrown(p, leapt);
         if (leap != null) return Outcome.RUNNING;
+        // A gap with no floor in reach below means a tall tree. Go for the trunk while there are leaves left to walk on.
+        if (missed && trunk(p, here)) return Outcome.RUNNING;
         if (cuts++ >= CUTS) return fail("found no way down from the tree");
         if (cut == null || !here.equals(cutFrom)) {
             cut = new CanopyStep(claims);
@@ -143,7 +168,7 @@ final class TreeDescent implements Skill {
         var bearing = Vec3.directionFromRotation(0, p.getYRot() + 90 * (cuts % 4));
         if (cut.begin(p, view(p), bearing) || cut.openSide(p, view(p))) return Outcome.RUNNING;
         if (aside(p, here)) return Outcome.RUNNING;
-        if (underfoot(p, here, 5) || reach(p, here) || underfoot(p, here, 9)) return Outcome.RUNNING;
+        if (underfoot(p, here, 5) || trunk(p, here) || reach(p, here) || underfoot(p, here, 9)) return Outcome.RUNNING;
         trace(p, "nothing to open or walk to, refused=" + refused.size() + " stood=" + stood.size());
         return fail("found no way down from the tree");
     }
@@ -175,6 +200,85 @@ final class TreeDescent implements Skill {
         trace(p, "opening the leaf underfoot, ground in view at " + ground);
         dig = new SchematicBreak(claims, here.below());
         return true;
+    }
+
+    /**
+     * The nearest place on this crown beside a trunk: two logs above each other in view at body height. Whether a third one
+     * carries them shows once those two are cut. A side branch has no three.
+     */
+    private boolean trunk(EntityPlayerMPFake p, BlockPos here) {
+        if (p.getHealth() < 14 || logs >= LOGS) return false;
+        var terrain = view(p);
+        var start = new Cell(here.getX(), here.getZ());
+        Map<Cell, NavigationRoute.Surface> floors = new HashMap<>();
+        floors.put(start, terrain.at(start));
+        if (!floors.get(start).usable()) return false;
+        var queue = new ArrayDeque<Cell>();
+        queue.add(start);
+        while (!queue.isEmpty() && floors.size() < 64) {
+            var cell = queue.remove();
+            var floor = floors.get(cell);
+            var feet = new BlockPos(cell.x(), (int) Math.floor(floor.y() + 1e-4), cell.z());
+            for (var side : Direction.Plane.HORIZONTAL) {
+                var beside = feet.relative(side);
+                if (!branches.contains(beside) && log(p, beside) && log(p, beside.above())
+                        && Sight.sees(p, beside.above()) && Sight.sees(p, beside)) {
+                    trunk = beside;
+                    trace(p, "down the trunk at " + beside.toShortString());
+                    if (!cell.equals(start)) walk(p, cell, floor.y());
+                    return true;
+                }
+                var next = new Cell(cell.x() + side.getStepX(), cell.z() + side.getStepZ());
+                if (floors.containsKey(next) || refused.contains(next)
+                        || Math.max(Math.abs(next.x() - start.x()), Math.abs(next.z() - start.z())) > REACH) continue;
+                var surface = terrain.at(next);
+                floors.put(next, surface);
+                if (surface.reachableFrom(floor, surface.y())) queue.add(next);
+            }
+        }
+        return false;
+    }
+
+    private boolean log(EntityPlayerMPFake p, BlockPos pos) {
+        return p.level().getBlockState(pos).is(BlockTags.LOGS) && Protection.permits(p, pos)
+                && !claims.building(pos) && !claims.inYard(pos);
+    }
+
+    /** Open the trunk, step in, and cut the log underfoot as long as there is one. */
+    private boolean downTrunk(EntityPlayerMPFake p) {
+        var here = p.blockPosition();
+        if (here.getX() == trunk.getX() && here.getZ() == trunk.getZ()) {
+            if (!shaft || here.getY() < level) {
+                level = here.getY();
+                logs++;
+                swings = 0;
+                // Bare hands take four seconds for a log. Every one of them is a way down, so the clock waits.
+                ticks = Math.min(ticks, LIMIT - 600);
+            }
+            shaft = true;
+            if (log(p, here.below()) && logs < LOGS && ++swings <= 5) {
+                chop = new SchematicBreak(claims, here.below());
+                return true;
+            }
+            trace(p, "out of the trunk after " + logs + " logs");
+        } else if (!shaft && here.getY() == trunk.getY() && here.distManhattan(trunk) == 1) {
+            for (var cell : new BlockPos[]{trunk.above(), trunk}) if (log(p, cell)) {
+                chop = new SchematicBreak(claims, cell);
+                return true;
+            }
+            if (log(p, trunk.below()) && !refused.contains(new Cell(trunk.getX(), trunk.getZ()))) {
+                walk(p, new Cell(trunk.getX(), trunk.getZ()), trunk.getY());
+                return true;
+            }
+        }
+        leaveTrunk();
+        return false;
+    }
+
+    private void leaveTrunk() {
+        if (trunk != null) branches.add(trunk);
+        trunk = null;
+        shaft = false;
     }
 
     /** A floor straight across open air in view, level with this one or up to three lower, and the stones to get there. */
@@ -332,6 +436,8 @@ final class TreeDescent implements Skill {
         if (leap != null) leap.stop(p);
         if (dig != null) dig.stop(p);
         if (stone != null) stone.stop(p);
+        if (chop != null) chop.stop(p);
+        chop = null;
         stone = null;
         step = null;
         leap = null;

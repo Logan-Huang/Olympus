@@ -42,11 +42,30 @@ enum WorkOrder {
     ENDER_PEARLS("Hunt endermen for pearls", "Roof a stance and wait for dark", "Provoke and fight from cover",
             "Collect the pearls"),
     EYES_OF_ENDER("Craft eyes of ender", "Grind blaze rods to powder", "Craft the eyes", "Check the count"),
-    STRONGHOLD("Find the stronghold", "Throw an eye and watch it", "Follow its bearing", "Dig down where it sinks",
+    STRONGHOLD("Find the stronghold", "Measure two eye bearings", "Walk to their intersection", "Dig a safe stair",
             "Explore to the portal room"),
     END_PORTAL("Light the End portal", "Count the frames with eyes", "Fill every empty frame", "Check that it is lit"),
     ENTER_END("Go to the End", "Gather blaze rods and pearls", "Craft eyes of ender", "Find the stronghold",
-            "Light the portal and step in");
+            "Light the portal and step in"),
+    END_CRYSTALS("Shoot exposed End crystals", "Check sight lines and blast clearance", "Draw the bow",
+            "Watch for the crystal to break"),
+    // Enchanting and brewing (ADR 0030). Each potion is its own job so that no argument travels with the id.
+    ENCHANTING_TABLE("Set up an enchanting table", "Check the book, diamonds and obsidian", "Craft the table",
+            "Place it and its bookshelves"),
+    ENCHANT("Enchant a weapon, tool or armor", "Choose the best plain piece", "Take worn armor off",
+            "Pay lapis and levels at the table", "Wear it again"),
+    BREW_FIRE_RESISTANCE("Brew fire resistance", Steps.BREW),
+    BREW_LONG_FIRE_RESISTANCE("Brew long fire resistance", Steps.BREW),
+    BREW_HEALING("Brew healing", Steps.BREW),
+    BREW_STRONG_HEALING("Brew strong healing", Steps.BREW),
+    BREW_STRENGTH("Brew strength", Steps.BREW),
+    BREW_LONG_STRENGTH("Brew long strength", Steps.BREW),
+    BREW_STRONG_STRENGTH("Brew strong strength", Steps.BREW);
+
+    private static final class Steps {
+        static final String[] BREW = {"Check ingredients and craft what is missing", "Fill bottles and set up the stand",
+                "Brew and collect"};
+    }
 
     final String title;
     final List<String> steps;
@@ -87,6 +106,29 @@ enum WorkOrder {
                     + "|(?:hunt|kill|fight) (?:some )?endermen(?: for (?:ender ?)?pearls)?");
     private static final Pattern EYES = Pattern.compile(
             "(?:craft|make) (?:me |us )?(?:some |an? |(\\d{1,2}) )?(?:eyes? of ender|ender eyes?)(?: for (?:me|us))?");
+
+    private static final Pattern BREW = Pattern.compile(
+            "(?:brew|make) (?:me |us )?(?:an? |one |some |the |three )?(?:(long|extended|strong) )?(?:potions? of )?"
+                    + "(?:(long|extended|strong) )?(fire resistance|healing|strength)(?: (ii|2))?(?: potions?)?(?: for (?:me|us))?");
+    private static final Pattern ENCHANTING_TABLE_REQUEST = Pattern.compile(
+            "(?:make|craft|build|set up|place) (?:me |us )?(?:an |a |the )?(?:enchanting|enchantment) table(?: for (?:me|us))?");
+    private static final Pattern ENCHANT_REQUEST = Pattern.compile(
+            "enchant(?: (?:something|your (?:best )?(?:gear|equipment|kit)))?");
+
+    /** The brewing job for a phrase such as "brew a long fire resistance potion", or null. Invalid pairs are refused. */
+    private static WorkOrder brew(String s) {
+        var match = BREW.matcher(s);
+        if (!match.matches() || match.group(1) != null && match.group(2) != null) return null;
+        String word = match.group(1) != null ? match.group(1) : match.group(2);
+        if (match.group(4) != null) {
+            if (word != null) return null;
+            word = "strong";
+        }
+        String modifier = word == null ? "" : word.equals("strong") ? "strong_" : "long_";
+        String id = "brew_" + modifier + match.group(3).replace(' ', '_');
+        for (var order : values()) if (order.id().equals(id)) return order;
+        return null;
+    }
 
     private static String normalize(String line) {
         if (line == null || line.length() > 160 || line.indexOf('\n') >= 0) return null;
@@ -132,6 +174,11 @@ enum WorkOrder {
         if (s.matches("(?:light|fill|activate|open|power) (?:the |an |a )?end portal")) return END_PORTAL;
         // The prefix already dropped a leading "go".
         if (s.matches("(?:(?:travel|head|jump) )?(?:in)?to the end|enter the end|through the end portal")) return ENTER_END;
+        if (s.matches("(?:shoot|destroy|break|take out) (?:the |any |some )?(?:visible |exposed )?(?:end|ender|dragon) crystals?"))
+            return END_CRYSTALS;
+        if (BREW.matcher(s).matches()) return brew(s);
+        if (ENCHANTING_TABLE_REQUEST.matcher(s).matches()) return ENCHANTING_TABLE;
+        if (ENCHANT_REQUEST.matcher(s).matches()) return ENCHANT;
         if (s.matches("(?:craft|make) (?:me |us )?(?:a |one |the )?bed(?: for (?:me|us))?")) return BED;
         if (s.matches("(?:craft|make|get|forge) (?:me |us )?(?:an? |one |the )?iron (?:pickaxe|pick)")) return IRON_PICKAXE;
         // Mining verbs only. "Give me / get me / find / collect 3 diamonds" is a hand-over to the speaker

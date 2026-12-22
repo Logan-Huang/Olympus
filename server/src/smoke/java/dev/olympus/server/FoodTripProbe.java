@@ -28,11 +28,16 @@ public final class FoodTripProbe {
     private final List<Animal> wild = new ArrayList<>(), kept = new ArrayList<>();
     private Vec3 origin;
     private BlockPos home, oven;
+    private BlockPos waystation;
+    private boolean missing;
     private int ticks, tripStart, tripEnd, campfires, furnaces;
     private double farthest, walked;
     private Vec3 last;
     private boolean onTrip, stopped;
     private int stopTick;
+    private BlockPos intervening;
+    private int hidden;
+    private boolean seenAgain;
 
     public boolean tick(EntityPlayerMPFake p, Consumer<String> command) {
         if (ticks == 0 && !p.onGround()) return false;
@@ -53,6 +58,33 @@ public final class FoodTripProbe {
             if (state.is(Blocks.FURNACE) && !p.blockPosition().relative(dir).equals(oven)) furnaces = Math.max(furnaces, 1);
         }
         boolean trip = tasks.skill(agent).equals("foodtrip");
+        if (mode.equals("reports") && trip)
+            check(p.getZ() >= origin.z - 8, "Set off toward a reported breeding pair");
+        if (waystation != null && !missing && tasks.report(agent).contains("cooking at a furnace on the way")) {
+            // Simulate the portable station's owner packing it before Atlas arrives.
+            p.level().setBlockAndUpdate(waystation, Blocks.AIR.defaultBlockState());
+            missing = true;
+        }
+        if (mode.equals("brush") && trip && !seenAgain) {
+            var animal = wild.getFirst();
+            boolean hunting = tasks.report(agent).contains("hunting a cow");
+            if (intervening == null && hunting && p.distanceTo(animal) > 3) {
+                // The hunter has seen this cow. Introduce one solid column on the sight line,
+                // leaving both sides open to normal walking. Leave it in place for the trip.
+                intervening = BlockPos.containing(p.position().lerp(animal.position(), .5));
+                for (int i = 0; i < 3; i++)
+                    p.level().setBlockAndUpdate(intervening.above(i), Blocks.STONE.defaultBlockState());
+                check(!p.hasLineOfSight(animal), "The column must actually obscure the cow");
+            }
+            if (intervening != null) {
+                check(hunting, "Abandoned the hunt before regaining sight");
+                if (p.hasLineOfSight(animal)) seenAgain = true;
+                else {
+                    hidden++;
+                    check(animal.getHealth() == animal.getMaxHealth(), "Hit an obscured animal");
+                }
+            }
+        }
         if (trip && !onTrip) {
             onTrip = true;
             tripStart = ticks;
@@ -70,12 +102,20 @@ public final class FoodTripProbe {
         switch (mode) {
             case "barren" -> check(food <= 8 && killed == 0 && farthest >= 100, "No honest give-up: food " + food
                     + " farthest " + Math.round(farthest));
-            case "field", "pen", "stock", "furnace", "home" -> {
+            case "recovery" -> check(food <= 15 && killed == 0 && farthest >= 35 && tripEnd - tripStart < 5000,
+                    "Did not cut short an empty recovery search at " + farthest + " after " + (tripEnd - tripStart));
+            case "field", "pen", "stock", "reports", "furnace", "home", "lone", "brush" -> {
+                if (mode.equals("brush")) {
+                    check(seenAgain && hidden > 0 && hidden <= 50
+                            && p.level().getBlockState(intervening).is(Blocks.STONE), "Failed the obscured approach");
+                    Olympus.LOG.info("HUNT_SIGHT hidden={} regained=true", hidden);
+                }
                 check(killed >= 1 && killed <= 2 && farthest >= 70, "No distant hunt: killed " + killed
                         + " farthest " + Math.round(farthest));
                 check(food >= 14, "Not fed: food " + food);
                 if (mode.equals("home")) check(campfires == 0 && furnaces == 0, "Cooked in the field instead of at home");
-                if (mode.equals("field") || mode.equals("pen") || mode.equals("stock"))
+                if (mode.equals("reports")) check(missing && campfires == 0 && walked < 260, "No direct trip via the missing stove");
+                if (mode.equals("field") || mode.equals("pen") || mode.equals("stock") || mode.equals("lone"))
                     check(campfires > 0 && bag.countItem(Items.CHARCOAL) >= 1, "No campfire cooked and packed");
                 if (mode.equals("furnace")) check(furnaces > 0 && bag.countItem(Items.FURNACE) == 1, "No field furnace packed");
             }
@@ -115,7 +155,7 @@ public final class FoodTripProbe {
         bag.clearContent();
         bag.setItem(0, new ItemStack(Items.STONE_AXE));
         switch (mode) {
-            case "home" -> {
+            case "home", "reports" -> {
                 bag.setItem(1, new ItemStack(Items.OAK_PLANKS, 4));
                 oven = home.east(2);
                 level.setBlockAndUpdate(oven, Blocks.FURNACE.defaultBlockState());
@@ -125,7 +165,7 @@ public final class FoodTripProbe {
                 bag.setItem(2, new ItemStack(Items.COBBLESTONE, 8));
                 bag.setItem(3, new ItemStack(Items.OAK_LOG, 3));
             }
-            case "barren" -> { }
+            case "barren", "recovery" -> { }
             default -> {
                 bag.setItem(1, new ItemStack(Items.OAK_LOG, 6));
                 bag.setItem(2, new ItemStack(Items.COAL));
@@ -133,7 +173,13 @@ public final class FoodTripProbe {
         }
         // The herd grazes about ninety blocks south, beyond the doorstep search and the hunter's view.
         switch (mode) {
-            case "barren" -> { }
+            case "barren", "recovery" -> { }
+            case "lone", "brush" -> {
+                wild.add(spawn(level, EntityTypes.COW, 2, 92));
+                var named = spawn(level, EntityTypes.PIG, -4, 76);
+                named.setCustomName(net.minecraft.network.chat.Component.literal("Bramble"));
+                kept.add(named);
+            }
             case "pen" -> {
                 for (int i = 0; i < 4; i++) wild.add(spawn(level, EntityTypes.COW, -6 + i * 4, 84));
                 var pen = BlockPos.containing(origin.add(0, 0, 100));
@@ -151,6 +197,17 @@ public final class FoodTripProbe {
                 kept.add(spawn(level, EntityTypes.PIG, 8, 74));
                 for (int i = 0; i < 4; i++) wild.add(spawn(level, EntityTypes.COW, -6 + i * 4, 96));
             }
+            case "reports" -> {
+                kept.add(spawn(level, EntityTypes.PIG, 2, -64));
+                kept.add(spawn(level, EntityTypes.PIG, -2, -64));
+                wild.add(spawn(level, EntityTypes.COW, 2, 96));
+                waystation = home.offset(4, 0, 96);
+                level.setBlockAndUpdate(waystation, Blocks.FURNACE.defaultBlockState());
+                // Test-only crew reports, neither group visible at home.
+                var reports = StockProbe.tasks().claims().herds;
+                reports.remember("pig", home.getX(), home.getY(), home.getZ() - 64, 2, level.getGameTime());
+                reports.remember("cow", home.getX() + 2, home.getY(), home.getZ() + 96, 1, level.getGameTime());
+            }
             default -> {
                 for (int i = 0; i < 4; i++) wild.add(spawn(level, EntityTypes.COW, -6 + i * 4, 90 + (i % 2) * 6));
             }
@@ -159,9 +216,9 @@ public final class FoodTripProbe {
         command.accept("mode Atlas civilization");
         command.accept("combat Atlas true");
         var food = p.getFoodData();
-        food.setFoodLevel(8);
+        food.setFoodLevel(mode.equals("recovery") ? 15 : 8);
         food.setSaturation(0);
-        p.setHealth(20);
+        p.setHealth(mode.equals("recovery") ? 10 : 20);
         Olympus.LOG.info("FOOD_TRIP_SETUP mode={} home={} wild={} kept={} pack={}", mode, home.toShortString(),
                 wild.size(), kept.size(), bag.getNonEquipmentItems().stream().filter(s -> !s.isEmpty())
                         .map(s -> s.getCount() + " " + LiveSnapshot.item(s)).toList());

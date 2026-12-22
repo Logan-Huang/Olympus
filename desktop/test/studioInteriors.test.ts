@@ -82,6 +82,14 @@ test('outside: window boxes, lit paths and a light at nearly every ground door',
   assert.ok(decor/designs.length>=25,'outside decoration per design '+(decor/designs.length).toFixed(1));
 });
 
+test('projecting stonework has a foundation that survives grass decay', () => {
+  for(const d of designs) {
+    const lawn=new Set(d.plan.blocks.filter(b=>b.y===0&&b.state==='grass_block').map(b=>b.x+64*b.z));
+    for(const b of d.plan.blocks) if(b.y===1&&/^(?:cobblestone|stone_bricks|bricks|\w+_planks)$/.test(b.state))
+      assert.ok(!lawn.has(b.x+64*b.z),d.label+' grass below '+b.state);
+  }
+});
+
 test('interiors use only survival blocks from the closed kits', () => {
   const seen=new Set<string>();
   for(const d of designs) for(const b of d.plan.blocks) if(b.role==='interior') seen.add(b.state.split('[')[0]!);

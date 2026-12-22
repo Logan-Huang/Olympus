@@ -1,7 +1,10 @@
 package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 
 import java.util.EnumMap;
@@ -33,6 +36,8 @@ final class Procure implements Skill {
     private Procurement.Step running;
     private String detail;
     private String lastPlan = "";
+    private BlockPos departure, bank;
+    private int climbs;
     private int steps, stalls, expeditions, registered, settle, waiting, lastStock = -1;
     private Outcome outcome = Outcome.RUNNING;
     private String refusal, shortfall;
@@ -79,8 +84,20 @@ final class Procure implements Skill {
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
         if (outcome != Outcome.RUNNING) return outcome;
+        if (departure == null && p.onGround() && !trail.active()) departure = p.blockPosition().immutable();
+        if (departure != null && running != null && running.kind() == Procurement.Kind.MINE && climbs == 0
+                && p.onGround() && !p.isInLiquid() && p.getBlockY() >= departure.getY() - 2
+                && p.getBlockY() <= departure.getY() + 3 && !p.blockPosition().equals(bank)
+                && !CaveAscent.underBank(p) && !CaveAscent.rockAbove(p))
+            bank = p.blockPosition().immutable();
         if (current != null) {
-            var result = current.tick(p);
+            // A mined order ends on the bank. The next job (delivery, armor
+            // or construction) chooses the actual destination. Walking all
+            // the way back to a stale departure can cross the ravine again.
+            boolean surfaced = running == null && climbs > 0 && departure != null && !trail.active()
+                    && p.onGround() && !p.isInLiquid() && p.getBlockY() + 3 >= departure.getY()
+                    && !CaveAscent.underBank(p) && !CaveAscent.rockAbove(p);
+            var result = surfaced ? Outcome.SUCCESS : current.tick(p);
             if (result == Outcome.RUNNING) return result;
             var child = current;
             current = null;
@@ -92,6 +109,10 @@ final class Procure implements Skill {
                         agent.alias(), wants.getFirst().item(), kind, missed, child.detail());
                 if (missed > RETRIES.getOrDefault(kind, 1))
                     return giveUp(p, running, verb(running) + " failed: " + child.detail());
+            } else if (running != null && (running.kind() == Procurement.Kind.MINE || running.kind() == Procurement.Kind.QUARRY)) {
+                // Travel to a different vantage or a completed mining stage opens new headings.
+                // The expedition limit still applies even if none of those steps yield the item.
+                misses.remove(running.kind());
             }
             // Let drops land and the pickup counter settle before reading the pack.
             settle = 10;
@@ -107,6 +128,18 @@ final class Procure implements Skill {
             // Climb out of any mine first, so the hand-over starts on the surface.
             var back = trail.active() ? trail.retrace(tasks, p, false, true) : null;
             if (back != null && back.action() != null) return start(p, null, back.action(), "returning to the surface");
+            // The last shared stair can start halfway down a long ravine. Follow the
+            // bank up to departure height before handing off the mined stock.
+            if (expeditions > 0 && departure != null && departure.getY() >= 48
+                    && p.getBlockY() + 3 < departure.getY() && departure.distSqr(p.blockPosition()) <= 96 * 96) {
+                // The route to town can cross the ravine a second time. From
+                // the lip, try the dry step we actually used on the way in.
+                if (++climbs > 2) return fail("holding the order, but still below the ravine rim");
+                var target = climbs == 1 && bank != null && bank.distSqr(p.blockPosition()) <= 32 * 32
+                        ? bank : departure;
+                Skill ascent = LoadedReturn.stairs(tasks, target, 0.7).fromTunnel(trail.tunnelSide()).ravineBank();
+                return start(p, null, ascent, "climbing out of the ravine");
+            }
             detail = "holding " + have + " " + label();
             return outcome = Outcome.SUCCESS;
         }
@@ -116,13 +149,18 @@ final class Procure implements Skill {
         }
         waiting = 0;
         if (++steps > 400) return fail("ran out of steps with " + have + "/" + goal());
+        var only = wants.size() == 1 ? wants.getFirst() : null;
+        if (only != null && !trail.active() && (only.item().equals("iron_ingot") || only.item().equals("raw_iron"))) {
+            var shared = tasks.ironStock.supplement(agent, p, tasks, only.count(), only.item().equals("raw_iron"));
+            if (shared != null) return start(p, null, shared, "collecting shared iron");
+        }
         var plan = Procurement.plan(wants, inventory, site(p));
         if (plan.isEmpty()) return Outcome.RUNNING;
         var next = Procurement.next(plan, inventory);
         if (next.kind() == Procurement.Kind.FAIL) return fail(next.reason());
         // A step that keeps "succeeding" without changing the plan or the stock is not progress.
         String fingerprint = plan.size() + ":" + next;
-        boolean mining = next.kind() == Procurement.Kind.MINE;
+        boolean mining = next.kind() == Procurement.Kind.MINE || next.kind() == Procurement.Kind.QUARRY;
         stalls = !mining && fingerprint.equals(lastPlan) && have == lastStock ? stalls + 1 : 0;
         lastPlan = fingerprint;
         lastStock = have;
@@ -131,6 +169,11 @@ final class Procure implements Skill {
                 : verb(next) + " made no progress");
         var dir = Civilization.heading(agent, misses.getOrDefault(Procurement.Kind.MINE, 0)
                 + misses.getOrDefault(Procurement.Kind.QUARRY, 0));
+        if (trail.active() && next.kind() == Procurement.Kind.CRAFT && next.item().equals("stone_pickaxe")
+                && !wanted(next.item()) && !site(p).table()) {
+            var replacement = Workshop.escapePick(tasks, p, dir);
+            if (replacement != null) return start(p, next, replacement, describe(next, have));
+        }
         Skill skill = switch (next.kind()) {
             case CHOP -> tasks.forage(agent, p, Math.min(32, next.count()), misses.getOrDefault(Procurement.Kind.CHOP, 0));
             // The requested tool itself is a gift: the crafter's own pickaxe or axe must not block it.
@@ -142,7 +185,7 @@ final class Procure implements Skill {
             case QUARRY -> misses.getOrDefault(Procurement.Kind.QUARRY, 0) == 0
                     ? tasks.quarry(Math.min(64, next.count()))
                     // No exposed ledge in reach: cut a walkable staircase into the rock instead.
-                    : new Prospect(tasks, dir, misses.get(Procurement.Kind.QUARRY) >= 2, trail, Prospect.Goal.STONE);
+                    : prospect(p, dir, Procurement.Kind.QUARRY, Prospect.Goal.STONE, null);
             case SMELT -> smelt(p, next, dir);
             case MINE -> mine(p, next, dir);
             case FAIL -> null;
@@ -196,9 +239,11 @@ final class Procure implements Skill {
             var back = trail.retrace(tasks, p, false, true);
             if (back != null && back.action() != null) return back.action();
         }
-        if (++expeditions > 60)
-            return refuse("searched " + (expeditions - 1) + " times without enough " + ItemNames.label(step.item(), 2));
         if (step.item().equals("diamond")) {
+            if (++expeditions > 60) {
+                fail("searched 60 times without enough diamonds");
+                return null;
+            }
             // A dedicated, registered diamond job takes precedence when one exists (see ADR 0022).
             // It is told how many are missing: its own default of three would end a set of armor early.
             if (jobs != null && registered < 3) {
@@ -211,8 +256,42 @@ final class Procure implements Skill {
             var decision = Civilization.toolMaterials(agent, p, tasks, trail, true);
             return decision.action() == null ? refuse("no route to diamond level from here") : decision.action();
         }
-        var goal = step.item().equals("raw_iron") || step.item().equals("coal") ? Prospect.Goal.IRON : Prospect.Goal.DIAMOND;
-        return new Prospect(tasks, dir, misses.getOrDefault(Procurement.Kind.MINE, 0) >= 2, trail, goal);
+        Item requested = switch (step.item()) {
+            case "coal" -> Items.COAL;
+            case "raw_iron" -> Items.RAW_IRON;
+            case "raw_gold" -> Items.RAW_GOLD;
+            case "raw_copper" -> Items.RAW_COPPER;
+            case "lapis_lazuli" -> Items.LAPIS_LAZULI;
+            case "redstone" -> Items.REDSTONE;
+            default -> null;
+        };
+        var goal = requested == Items.RAW_GOLD || requested == Items.REDSTONE
+                ? Prospect.Goal.DIAMOND : Prospect.Goal.IRON;
+        return prospect(p, dir, Procurement.Kind.MINE, goal, requested);
+    }
+
+    private Skill prospect(EntityPlayerMPFake p, Direction dir, Procurement.Kind kind, Prospect.Goal goal, Item requested) {
+        // A short, lit descent is a successful leg too. From the high plateaus a miner can
+        // complete sixty such legs before making even one branch at iron level.
+        int limit = goal == Prospect.Goal.IRON && trail.length() > 1 ? 140 : 60;
+        if (++expeditions > limit) {
+            fail("searched " + (expeditions - 1) + " times without enough " + label());
+            return null;
+        }
+        int failed = misses.getOrDefault(kind, 0);
+        if (failed >= 3 && trail.active() && p.getBlockY() > 48 && tasks.claims().nearSettlement(p.blockPosition())) {
+            var back = trail.retrace(tasks, p, false, true);
+            if (back != null && back.action() != null) return back.action();
+        }
+        // Counted orders use the same witnessed entrances as the independent miners. Rotating in
+        // place in the settlement buffer only exhausts four headings without ever leaving town.
+        int stage = switch (goal) { case STONE -> 3; case IRON -> 5; case DIAMOND, LAVA -> 8; };
+        var site = tasks.landmarks.prospect(p, tasks, trail, stage, failed);
+        if (site != null) return site.action();
+        var branch = trail.branch(p.blockPosition(), dir);
+        if (branch != null) return new Prospect(tasks, branch, failed >= 2 && trail.length() > 1, trail, goal, requested);
+        var back = trail.backtrack(tasks, p);
+        return back != null ? back : new Relocate(tasks.claims(), tasks.claims().prospect(p));
     }
 
     private Outcome fail(String reason) {

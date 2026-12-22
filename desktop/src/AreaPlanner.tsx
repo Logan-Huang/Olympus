@@ -12,7 +12,7 @@ import { areaCenter, areaSize, containsPlot, fieldsFor, footprint, HouseSize, pa
 import { HouseSizeEditor } from './HouseSizeEditor';
 import { approaches, besideWalls, crossings, footbridge, within } from './areas';
 import { Area, areaKey, bounds, buildingAccess, connection, depthOf, inside, observed, perimeter,
-  phaseOrder, phases, readAreas, reviewed, sideLimit, widthOf, writeAreas, type Bounds, type Trail } from './areas';
+  openCatalog, phaseOrder, phases, reviewed, sideLimit, widthOf, writeAreas, type Bounds, type Trail } from './areas';
 import './areas.css';
 
 type Props = {m:Monitor; inspect:(alias:string)=>void; initiallyOpen:boolean; ask:Ask; design:(point:HouseAnchor)=>void};
@@ -24,10 +24,6 @@ const pair=(p?:Point):Pair=>({x:p?String(p.x):'',z:p?String(p.z):''});
 const parse=({x,z}:Pair):Point|undefined=>[x,z].every(v=>/^-?\d{1,8}$/.test(v) && Math.abs(+v)<30_000_000)?{x:+x,z:+z}:undefined;
 const coords=(p:Point)=>p.x+', '+p.z;
 const size=(area:Bounds)=>widthOf(area)+' × '+depthOf(area);
-function openCatalog(id:string|null) {
-  try {return {items:readAreas(id?localStorage.getItem(id):null),failed:false};}
-  catch {return {items:[],failed:true};}
-}
 
 // App keys this component by world, dimension and file/live source.
 export function WorldMap({m,inspect,initiallyOpen,ask,design}:Props) {
@@ -101,6 +97,7 @@ export function WorldMap({m,inspect,initiallyOpen,ask,design}:Props) {
   }
   function start(next:Mode) {
     setMode(next);confirm(undefined);fail('');
+    if(next==='new') fit(undefined);
     aim(next==='road'||next==='bridge'?'from':next==='new'?'a':undefined);
     if(next==='plans') return;
     rename(next==='edit'?selected?.name??'':'');
@@ -183,7 +180,7 @@ export function WorldMap({m,inspect,initiallyOpen,ask,design}:Props) {
       !storage?<small>Temporary preview. Open the live world to save areas.</small>:null}
     {!!items.length&&<select aria-label="Saved areas" value={mode==='new'?'':index} onChange={e=>openArea(+e.currentTarget.value,items[+e.currentTarget.value])}>
       {mode==='new'&&<option value="" disabled>New area</option>}
-      {items.map((s,i)=><option value={i} key={i}>{s.name} · {coords(s.a)}</option>)}</select>}
+      {items.map((s,i)=><option value={i} key={i}>{i+1}. {s.name} · {coords(s.a)}</option>)}</select>}
     {pick&&<small role="status">Click the map for {fields[pick].toLowerCase()}. Drag to pan or enter X and Z.</small>}
     {edit?<>{title}{field('a')}{field('b')}
       <small>{area?size(area)+' blocks':'Up to '+sideLimit+' blocks per side'}. A saved area is a local plan. It does not reserve the land.</small>
@@ -259,7 +256,9 @@ export function WorldMap({m,inspect,initiallyOpen,ask,design}:Props) {
       :(d?.terrain.length.toLocaleString()??'—')+' observed columns'}</small>
       <button disabled={!d} aria-pressed={open} onClick={()=>{toggle(!open);if(!open&&selected)fit({...selected});}}>
         <MapPinned size={15}/>{open?'Map layers':'Plan area'+(items.length?' · '+items.length:'')}</button></div>
-    <Atlas full data={d} inspect={inspect} plan={open?{panel,bounds:area,house,focus,picking:!!pick,choose:p=>pick&&place(pick,p),
+    <Atlas full data={d} inspect={inspect}
+      catalog={{items,open:i=>{toggle(true);openArea(i,items[i]);},add:()=>{toggle(true);start('new');}}}
+      plan={open?{panel,bounds:area,house,focus,picking:!!pick,choose:p=>pick&&place(pick,p),
       anchors:points.filter((p):p is Point=>!!p),paths:mode==='new'?[]:selected?.trails??[],
       active:run&&path?run.indices.map(i=>path.points[i]!):[]}:undefined}/>
   </section>;

@@ -31,14 +31,50 @@ final class SchematicMaterials {
 
     record Step(Recipe recipe, int batches, List<String> inputs) {}
 
+    record Allocation(List<String> inputs, List<String> missing, int affordable) {}
+
+    /** One payable run. Four occupied slots require four units, even if all four accept the same item. */
+    static Allocation allocate(Recipe recipe, Map<String, Integer> held) {
+        var used = new HashMap<String, Integer>();
+        var inputs = new ArrayList<String>();
+        int affordable = Integer.MAX_VALUE;
+        for (var slot : recipe.slots()) {
+            if (slot.isEmpty()) { inputs.add(""); continue; }
+            String input = null;
+            for (String choice : slot) if (held.getOrDefault(choice, 0) > used.getOrDefault(choice, 0)) {
+                input = choice;
+                break;
+            }
+            if (input == null) return new Allocation(List.of(), slot, 0);
+            inputs.add(input);
+            int perRun = used.merge(input, 1, Integer::sum);
+            affordable = Math.min(affordable, held.get(input) / perRun);
+        }
+        return new Allocation(inputs, List.of(), used.isEmpty() ? 0 : affordable);
+    }
+
     record Plan(Map<String, Integer> fromStock, Map<String, Integer> gather, List<Step> steps,
                 Map<String, Integer> missing, Set<String> acquirable, long effortTicks) {}
 
     /** Rough worker-tick costs for estimates only. A real site can be much slower. */
-    static final Map<String, Integer> GATHER_TICKS = Map.of("log", 140, "cobblestone", 70, "sand", 40, "dirt", 40);
+    static final Map<String, Integer> GATHER_TICKS = Map.of("log", 140, "cobblestone", 70, "sand", 40, "dirt", 40,
+            "quartz", 140);
     static final int CRAFT_TICKS = 10, SMELT_TICKS = 200, PLACE_TICKS = 30;
 
+    /** Divide whole recipe runs across the crew. A partially filled last run still costs all its inputs. */
+    static int share(int left, int crew, int reserved, int batchSize) {
+        int runs = Math.ceilDiv(Math.max(0, left - reserved), batchSize);
+        int fair = Math.ceilDiv(Math.ceilDiv(left, batchSize), crew);
+        // CustomSupply accepts up to 32 items and cuts at most eight batches at a time.
+        int capacity = Math.clamp(32 / batchSize, 1, 8);
+        return Math.min(Math.min(fair, runs), capacity) * batchSize;
+    }
+
     static int gatherTicks(String item) {
+        // A small load through an existing gate. Building a portal is a separate, site-dependent cost.
+        if (item.equals("quartz") || item.equals("blackstone") || item.equals("crimson_fungus")
+                || item.equals("crimson_stem")) return GATHER_TICKS.get("quartz");
+        if (item.equals("iron_ingot") || item.equals("copper_ingot")) return SMELT_TICKS + GATHER_TICKS.get("cobblestone");
         if (item.endsWith("_log") || item.endsWith("_stem")) return GATHER_TICKS.get("log");
         if (item.contains("cobble")) return GATHER_TICKS.get("cobblestone");
         if (item.contains("sand")) return GATHER_TICKS.get("sand");

@@ -30,6 +30,7 @@ final class ExpeditionProbe {
     private boolean displaced;
     private boolean climbed;
     private boolean reused;
+    private boolean rolledBench;
     private BlockPos tree;
 
     boolean tick(MinecraftServer server, Consumer<String> command, int phase) {
@@ -39,8 +40,11 @@ final class ExpeditionProbe {
         var inv = player.getInventory();
         var level = player.level();
         boolean byHand = Boolean.getBoolean("olympus.test.escapeByHand");
-        if (byHand || Boolean.getBoolean("olympus.test.escapeMine")) {
-            int oldSteps = byHand ? 72 : 40;
+        boolean rail = Boolean.getBoolean("olympus.test.railEscape");
+        boolean spare = rail && Boolean.getBoolean("olympus.test.sparePick");
+        boolean edge = Boolean.getBoolean("olympus.test.edgeEscape");
+        if (byHand || rail || Boolean.getBoolean("olympus.test.escapeMine")) {
+            int oldSteps = byHand ? 72 : spare ? 2 : 40;
             if (++ticks == 1) {
                 check(phase == 63 && inv.isEmpty(), "Invalid escape fixture");
                 server.tickRateManager().setTickRate(100);
@@ -55,6 +59,9 @@ final class ExpeditionProbe {
                 player.connection.resetPosition();
                 if (byHand) {
                     level.setBlockAndUpdate(entrance.above(2), Blocks.DEEPSLATE.defaultBlockState());
+                } else if (spare) {
+                    inv.setItem(0, new ItemStack(Items.STICK, 4));
+                    inv.setItem(1, new ItemStack(Items.STONE_AXE));
                 } else {
                     var iron = new ItemStack(Items.IRON_PICKAXE);
                     iron.setDamageValue(iron.getMaxDamage() - 95);
@@ -64,7 +71,46 @@ final class ExpeditionProbe {
                 inv.setItem(2, new ItemStack(Items.COBBLESTONE, 10));
                 inv.setItem(3, new ItemStack(Items.CRAFTING_TABLE));
                 inv.setItem(4, new ItemStack(Items.DIAMOND));
+                if (rail) {
+                    level.setBlockAndUpdate(entrance, Blocks.RAIL.defaultBlockState());
+                    if (edge) {
+                        for (int y = -1; y <= 1; y++) level.setBlockAndUpdate(entrance.south().above(y), Blocks.AIR.defaultBlockState());
+                        player.snapTo(Vec3.atBottomCenterOf(entrance).add(0, 0, 0.68));
+                        player.connection.resetPosition();
+                    }
+                    player.getFoodData().setFoodLevel(0);
+                    player.getFoodData().setSaturation(0);
+                    player.setHealth(10);
+                }
                 command.accept("mode Hades civilization");
+            }
+            if (rail) {
+                // Force the vanilla table drop to roll toward the lower step.
+                // The worker still has to find it, pick it up and walk back up.
+                if (spare && !rolledBench) {
+                    var tables = level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
+                            player.getBoundingBox().inflate(3), e -> e.getItem().is(Items.CRAFTING_TABLE));
+                    if (!tables.isEmpty()) {
+                        tables.getFirst().setDeltaMovement(-0.17, 0.16, 0);
+                        rolledBench = true;
+                    }
+                }
+                check(ticks < 1400, "Starving worker did not leave the rail at " + player.blockPosition());
+                check(level.getBlockState(entrance).is(Blocks.RAIL) && inv.countItem(Items.DIAMOND) == 1
+                        && player.isAlive(), "Lost the rail or miner's load");
+                if (!player.onGround() || player.getBlockY() < entrance.getY() + 12) return false;
+                if (spare) {
+                    LoggerFactory.getLogger("olympus-test").info("SPARE_PICK tools={} sticks={} bench={} hp={}",
+                            inv.countItem(Items.STONE_PICKAXE), inv.countItem(Items.STICK),
+                            inv.countItem(Items.CRAFTING_TABLE), player.getHealth());
+                    check(rolledBench && inv.countItem(Items.STONE_PICKAXE) == 1 && inv.countItem(Items.STICK) == 2
+                            && inv.countItem(Items.CRAFTING_TABLE) == 1, "Missing replacement pick or portable table");
+                    check(inv.getNonEquipmentItems().stream().anyMatch(stack -> stack.is(Items.STONE_PICKAXE)
+                            && stack.getDamageValue() > 0), "Unused rescue pick");
+                }
+                LoggerFactory.getLogger("olympus-test").info("RAIL_ESCAPE at={} hunger={} diamond=1 ticks={}",
+                        player.blockPosition(), player.getFoodData().getFoodLevel(), ticks);
+                return true;
             }
             check(ticks < 8200, "Stranded miner did not surface at " + player.blockPosition());
             if (ticks % 500 == 0) command.accept("inspect Hades");

@@ -156,7 +156,12 @@ export const District = z.strictObject({
 }).refine(d => d.focus === 'town' || d.focus === 'detail' || d.candidates.some(c => c.group === 0));
 export type District = z.infer<typeof District>;
 
+// A Studio request may use a granted slot without a player session. This shape
+// is deliberately unavailable on the gameplay, dialogue and situation routes.
+const StudioSlot = z.strictObject({ ...Scope, alias: Alias, studioOnly: z.literal(true) });
+export type StudioSlot = z.output<typeof StudioSlot>;
 export const ArchitectureCommand = CommandSchema.extend({
+  observation: z.union([ObservationSchema, StudioSlot]),
   site: Site.optional(), palette: MaterialChoices.optional(), district: District.optional(),
 }).refine(c => !c.district || (!c.site && !c.palette));
 

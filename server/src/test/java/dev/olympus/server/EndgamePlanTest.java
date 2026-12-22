@@ -85,4 +85,13 @@ class EndgamePlanTest {
         assertNotNull(EndgamePlan.hold(Step.PORTAL, new Fitness(20, 20, 8, 4, true, true, false, 12, true), morning));
         for (var step : Step.values()) assertFalse(EndgamePlan.title(step).isBlank());
     }
+
+    @Test void eyesAlreadyInTheFramesAreNotFetchedAgain() {
+        // Five frames still empty and seven eyes left in the pack: straight back to the frames.
+        assertEquals(Step.ENTER, EndgamePlan.next(new EndgamePlan.Pack(7, 0, 0, 0, false, true, 5)));
+        assertEquals(Step.ENTER, EndgamePlan.next(new EndgamePlan.Pack(0, 0, 0, 0, false, true, 0)));
+        assertEquals(Step.PEARLS, EndgamePlan.next(new EndgamePlan.Pack(3, 0, 1, 0, true, true, 5)));
+        assertEquals(2, EndgamePlan.rods(new EndgamePlan.Pack(3, 0, 0, 0, true, true, 5)));
+        assertEquals(4, EndgamePlan.pearls(new EndgamePlan.Pack(3, 0, 1, 0, true, true, 5)));
+    }
 }

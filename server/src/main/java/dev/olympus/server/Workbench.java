@@ -39,13 +39,25 @@ final class Workbench implements Skill {
             detail = craft.detail();
             return result;
         }
+        // A newly placed table can fall between the landscape survey's
+        // sampled rays. Try a direct, in-reach sight check first. Retain
+        // the full survey for walking to a distant or alternate table.
+        if (table == null && ticks == 1) {
+            var nearby = Workshop.withinReach(player, Blocks.CRAFTING_TABLE, pos -> true);
+            if (nearby != null && claims.acquire(player, nearby, holder)) table = nearby;
+        }
         if (table == null) {
             if (!survey.tick(player)) return Outcome.RUNNING;
-            for (var candidate : survey.tables(player)) {
+            var tables = survey.tables(player);
+            for (var candidate : tables) {
                 if (claims.acquire(player, candidate, holder)) {
                     table = candidate;
                     break;
                 }
+            }
+            if (table == null && !tables.isEmpty() && ticks < 120) {
+                detail = "waiting for shared workbench";
+                return Outcome.RUNNING;
             }
             if (table == null) return fail("no visible unclaimed crafting table");
         }

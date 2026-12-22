@@ -38,7 +38,8 @@ import java.util.function.Consumer;
  * The fixture only observes, except for two test-only measures that never reach the
  * shipped jar: it postpones the automatic first-house survey so the crew stays on
  * timber, and it banks surplus logs from a worker between timber jobs so the
- * priority-wood threshold never ends the shift. Nothing is given, moved or built.
+ * priority-wood threshold never ends the shift. The optional ridge variant starts
+ * the empty crew on the northern hillside instead of at spawn before counting ticks.
  */
 public final class TimberFieldProbe {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
@@ -49,7 +50,9 @@ public final class TimberFieldProbe {
 
     private final int crewSize = Math.clamp(Integer.getInteger("olympus.test.timberCrew", 4), 3, 6);
     private final int duration = Integer.getInteger("olympus.test.timberTicks", 7200);
-    private final String priority = System.getProperty("olympus.test.timberPriority", "wood");
+    private final boolean ridge = "ridge".equals(System.getProperty("olympus.test.timberPriority"));
+    private final String priority = ridge ? "wood" : System.getProperty("olympus.test.timberPriority", "wood");
+    private boolean positioned;
     private final boolean bank = priority.equals("wood");
     private final boolean trace = Boolean.getBoolean("olympus.test.timberTrace");
     private final List<String> crew = ROSTER.subList(0, crewSize);
@@ -84,6 +87,17 @@ public final class TimberFieldProbe {
             if (p != null) players.add(p);
         }
         if (ticks == 0 && (players.size() < crewSize || players.stream().anyMatch(p -> !p.onGround()))) return false;
+        if (ridge && !positioned) {
+            for (int i = 0; i < players.size(); i++) {
+                var p = players.get(i);
+                var start = server.overworld().getHeightmapPos(Heightmap.Types.MOTION_BLOCKING,
+                        new BlockPos(-8 + i * 3, 104, -25));
+                p.snapTo(Vec3.atBottomCenterOf(start));
+                p.connection.resetPosition();
+            }
+            positioned = true;
+            return false;
+        }
         if (++ticks == 1) start(server, players, command);
         try {
             survey.setInt(manager, Integer.MAX_VALUE / 2);

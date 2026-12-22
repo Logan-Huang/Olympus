@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { LocalModel } from '../data.ts';
+import type { StudioSize } from '../houseSize.ts';
 import { themes, type StudioBrief, type StudioPlan } from './types.ts';
 import type { Concept } from './concept.ts';
 
@@ -13,12 +14,14 @@ export const Palette = z.strictObject({ theme:z.enum(themes), tower:z.enum(['lef
 export const StudioAnswer = z.strictObject({
   model:LocalModel, design:Palette, elapsedMs:z.int().nonnegative().max(60_000),
 });
-export const description = z.string().trim().min(1).max(512).refine(value => !/[\p{Cc}\p{Cf}]/u.test(value));
+export const description = z.string().transform(text=>text.replace(/[\r\n\t]+/gu,' '))
+  .pipe(z.string().trim().min(1).max(512).refine(value => !/[\p{Cc}\p{Cf}]/u.test(value)));
 export type Choices = z.infer<typeof Palette>;
 /** `concept` composes a preview-only plot design. `frame` shows the survival frame the crew can build instead. */
 export type Edition = { brief:StudioBrief; mountain?:boolean; source:string; detail?:string; wood?:string;
   concept?:Concept; frame?:boolean };
-export type Book = { editions:Edition[]; index:number; slot:string; text:string };
+type SavedView = { text:string; span:StudioSize|undefined };
+export type Book = { editions:(Edition & {view?:SavedView})[]; index:number; slot:string; text:string };
 export const initialBook: Book = {
   editions:[{ brief:{theme:'tide',tower:'right',garden:'rose',seed:827,facade:'clock',skyline:'grand'}, source:'Studio preset' }],
   index:0, slot:'', text:'',
@@ -27,6 +30,22 @@ export const initialBook: Book = {
 export function revise(book: Book, change: Edition): Book {
   const editions = [...book.editions.slice(0,book.index+1),change].slice(-24);
   return { ...book, editions, index:editions.length - 1 };
+}
+
+// A Projects prompt replaces both editor fields. Remember them on the inactive
+// edition for undo/redo, keeping map coordinates under the current world's control.
+export function rememberView(book:Book, span:StudioSize|undefined):Book {
+  const editions=book.editions.slice();
+  editions[book.index]={...editions[book.index]!,view:{text:book.text,span}};
+  return {...book,editions};
+}
+
+export function moveDesign(book:Book, span:StudioSize|undefined, index:number) {
+  const {view,...edition}=book.editions[index]!;
+  if (!view) return {book:{...book,index},span};
+  const saved=rememberView(book,span);
+  saved.editions[index]=edition;
+  return {book:{...saved,index,text:view.text},span:view.span};
 }
 
 const signals = {

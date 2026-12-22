@@ -38,6 +38,7 @@ import java.util.function.Consumer;
 public final class SpawnerFarmProbe {
     private static final org.slf4j.Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final int MEASURE = 6000;
+    private final SpawnerSightProbe sight = Boolean.getBoolean("olympus.test.spawnerSight") ? new SpawnerSightProbe() : null;
     private enum Stage { DUNGEON, SIGHT, APPROVE, BUILD, SETTLE, FARM, DONE }
     private Stage stage = Stage.DUNGEON;
     private int ticks;
@@ -60,6 +61,7 @@ public final class SpawnerFarmProbe {
     }
 
     public boolean tick(MinecraftServer server, Consumer<String> command) throws java.io.IOException {
+        if (sight != null) return sight.tick(server, command);
         var atlas = server.getPlayerList().getPlayerByName("AI.Atlas");
         check(atlas != null && atlas.isAlive(), "Atlas died in " + stage);
         var level = (ServerLevel) atlas.level();

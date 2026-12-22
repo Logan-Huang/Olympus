@@ -58,12 +58,22 @@ record FinishReceipt(int x, int y, int z, String item, String role, String facin
         var data = archive(p.level());
         data.entries.putLast(pos.immutable(),receipt);
         if (data.entries.size() > LIMIT) data.entries.pollFirstEntry();
+        data.revision++;
         data.setDirty();
     }
 
     static final class Archive extends SavedData {
         private final LinkedHashMap<BlockPos,FinishReceipt> entries = new LinkedHashMap<>();
         private final ArrayDeque<BlockPos> revisit = new ArrayDeque<>();
+        private long revision;
+
+        long revision() { return revision; }
+
+        boolean paid(BlockPos pos, String role, String material) {
+            var receipt = entries.get(pos);
+            return receipt != null && receipt.role.equals(role)
+                    && (material == null || receipt.item.equals(material));
+        }
 
         Archive(List<FinishReceipt> rows) {
             for (var row : rows) entries.put(new BlockPos(row.x,row.y,row.z),row);
@@ -96,6 +106,7 @@ record FinishReceipt(int x, int y, int z, String item, String role, String facin
             var old = entries.get(pos);
             if (old != null && !BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath().equals(old.item)) {
                 entries.remove(pos);
+                revision++;
                 setDirty();
             }
         }

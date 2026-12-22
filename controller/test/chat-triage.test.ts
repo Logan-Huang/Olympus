@@ -263,7 +263,9 @@ test('background work runs only while idle, never retries and yields to agent re
   const busy = Promise.withResolvers<string>();
   const work = shared.submit('agent', 1, () => busy.promise, undefined, 'local');
   chat.accept(message('can someone help me build a bridge?'));
-  await sleep(40);
+  // Wait for model discovery and the first denied background turn. Slow
+  // loopback on a busy machine can still be checking /api/tags at 40 ms.
+  await until(() => chat.snapshot(worldId).state === 'waiting');
   assert.equal(f.posts.length, 0);
   assert.equal(chat.snapshot(worldId).state, 'waiting');
   busy.resolve('done');

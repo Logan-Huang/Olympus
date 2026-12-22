@@ -16,6 +16,21 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RoomStockTest {
+    @Test void aMinerKeepsTheBenchFuelChestAndHandlesInMixedWood() {
+        assertTrue(RoomStock.keepMineKit(List.of(new Stack("birch_log", 8), new Stack("oak_planks", 16))));
+        assertFalse(RoomStock.keepMineKit(List.of(new Stack("birch_log", 9), new Stack("oak_planks", 16))));
+    }
+
+    @Test void minersCanStowPartialQuarryStacksAndKeepOrePrivate() {
+        var pack = List.of(new Stack("andesite", 12), new Stack("diorite", 64), new Stack("granite", 23),
+                new Stack("tuff", 59), new Stack("diamond", 9), new Stack("raw_iron", 14), new Stack("cobblestone", 42));
+        for (boolean keep : List.of(true, false)) {
+            var gifts = RoomStock.cargo(pack, keep);
+            assertEquals(List.of(new Gift("andesite", 12), new Gift("diorite", 64),
+                    new Gift("granite", 23), new Gift("tuff", 59)), gifts);
+            for (var gift : gifts) assertTrue(TransferPlan.allowed(gift.item()) && RoomStock.canSpare(gift, pack, keep));
+        }
+    }
     private static final String OAK = "oak_planks";
     private static Shelf bay(int x, int count, int credit, int empty) {
         var at = new Location("minecraft:overworld",x,70,-4);
@@ -40,6 +55,39 @@ class RoomStockTest {
         assertSame(second,RoomStock.destination(overflow,OAK));
         assertNull(RoomStock.consolidate(overflow));
         assertSame(primary,RoomStock.destination(List.of(primary,bay(3,61,61,26)),OAK));
+    }
+
+    @Test void newStorageRequiresWitnessedFullChestsAfterCompaction() {
+        var barrel = bay(0,64,64,0);
+        var entry = new Entry(barrel.entry().at(),"chest",4,1,1,true,Map.of(OAK,64),Map.of(OAK,64),Map.of());
+        var full = new Shelf(null, entry, new Space(0, Map.of()));
+        assertFalse(RoomStock.full(List.of()));
+        assertFalse(RoomStock.full(List.of(barrel)));
+        assertTrue(RoomStock.full(List.of(full, barrel)));
+        assertFalse(RoomStock.full(List.of(full, new Shelf(null,entry,null))));
+        assertFalse(RoomStock.full(List.of(full, new Shelf(null,entry,new Space(1,Map.of())))));
+        assertFalse(RoomStock.full(List.of(new Shelf(null,entry,new Space(0, Map.of(),true)))));
+    }
+
+    @Test void sortOnlyWholeCrewPilesAndKeepPrivateSlotsFixed() {
+        var at = new Location("minecraft:overworld", 0, 70, 3);
+        var items = List.of(new Stack(OAK,51), new Stack("reserved:minecraft:apple",1),
+                new Stack("dirt",12), new Stack(OAK,17), new Stack("cobblestone",16), Stack.EMPTY);
+        var limits = Collections.nCopies(items.size(), 64);
+        var credit = Map.of(OAK,68,"dirt",10,"cobblestone",16);
+        var receipt = new Entry(at,"chest",1,1,1,true,StorageLedger.totals(items),credit,StorageLedger.reserved(items));
+        var slots = new ArrayList<>(items);
+        assertEquals(new SortPlan.Move(3,0,13), SortPlan.household(slots, limits, receipt));
+        slots.set(0,new Stack(OAK,64));
+        slots.set(3,new Stack(OAK,4));
+        assertEquals(new SortPlan.Move(4,0,0), SortPlan.household(slots, limits, receipt));
+        Collections.swap(slots,4,0);
+        assertEquals(new SortPlan.Move(4,3,60), SortPlan.household(slots, limits, receipt));
+        Collections.swap(slots,4,3);
+        assertNull(SortPlan.household(slots, limits, receipt));
+        assertEquals(items.subList(1,3),slots.subList(1,3));
+        slots.set(3,new Stack(OAK,12));
+        assertNull(SortPlan.household(slots, limits, receipt));
     }
 
     @Test void collapseOnlyCrewContributionsAndRequireReinspectionOfUnknownCapacity() {

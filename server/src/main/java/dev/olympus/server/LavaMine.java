@@ -32,7 +32,7 @@ final class LavaMine implements Skill {
     private Skill current;
     private BlockPos mouth, pouring, corner, again, unfit, roundabout, shore;
     private String activity = "getting ready to dig", result;
-    private int ticks, jobs, legs, pours, returns, lost, wait, failures, attempts, turns, climbs, sites, slides, carried, deepest = Integer.MAX_VALUE, arrived, blindUntil, approaches, crafts, footholds;
+    private int ticks, jobs, legs, pours, returns, lost, wait, failures, attempts, turns, climbs, sites, slides, carried, deepest = Integer.MAX_VALUE, arrived, blindUntil, approaches, rises, crafts, footholds;
     private int limit = LIMIT;
     private boolean deep;
     private int stock;
@@ -126,6 +126,18 @@ final class LavaMine implements Skill {
             Skill back = there > 0 ? new WalkBack(tasks.claims(), steps.back(), there + 1) : new Walk(again, 0.4, true);
             again = ++returns > 6 ? null : again;
             return back;
+        }
+        // One block lower the tunnel runs at the height of the lava itself, where it can only pour in. Go back up to dig.
+        if (p.getBlockY() < LEVEL && shore == null && again == null && rises < 16) {
+            var back = steps.back();
+            int up = 0;
+            while (up < back.size() && back.get(up).getY() < LEVEL) up++;
+            if (up > 0 && up < back.size() && up < 160) {
+                rises++;
+                Olympus.LOG.info("event=lava_mine_low agent={} at={} back={}", agent.alias(), p.blockPosition().toShortString(), up);
+                activity = "going back up to tunnel height";
+                return new WalkBack(tasks.claims(), back, up + 1);
+            }
         }
         // Lava seen through a gap or across a cave. Dig up to it before looking for any other.
         if (shore != null) {

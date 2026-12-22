@@ -1,0 +1,32 @@
+# 0032 · Style continuity for automatic house commissions
+
+December 21, 2026 · Integrated locally with the scheduler and two-house scenario.
+
+## How a design becomes a building
+
+Civilization already recruits three workers, starts a first home and considers more housing for population or storage pressure. It defers to explicit work and has limited survey retries. The previous local defaults favor a medieval gallery or a Hearth cottage, then cycle through house profiles. `Townscape` compares surveyed sites with completed entrances and counts paid wall timber. It has no persistent town boundaries. The current unit of planning is one settlement history per world.
+
+A native order names a profile and passes dimensions, wood and orientation to `Blueprint.cottage`. The server compiles and validates the actual cells, including the versioned Studio shells. `StudioHouses.commission` can adapt an eligible new Studio design to observed timber. Observations give no inventory credit. `SiteSurvey` checks spacing, grade, visible clearance and permissions. Optional site review can pick only from the surveyed choices. `BuildLayout` partitions the rotated plan and costs among three workers. `BaseSupplies`, the timber and masonry budgets and the crafting skills use real stock. `HouseWork` and the column crews invoke survival placement. `Place` checks the support, reach, permission, block result and item debit. `BaseProject` checkpoints verified indices through `ProjectJournal`. Only a complete built receipt enters `Settlement`. Furnishing and landscaping have their own work and evidence.
+
+A [local preview](0031-local-house-previews.md) has no construction authority. Owner-selected custom halls and exact schematic imports use their own plans, supply checks, work and archives. The owner can request a house near them or confirm a reviewed design. [District jobs](0019-district-work.md) separately plan outdoor works such as bridges, streets and perimeter sections. This change leaves those routes intact.
+
+## Decision
+
+* In a fresh world, use the existing world UUID to select a starting preference from registered house profiles that support both 7 × 7 and 11 × 7. Keep the smaller starter shelter below six residents. For six through ten use a gallery first, then a compact house after two misses. Larger groups start compact. If identity is unavailable, retain the previous defaults. Founding review may still choose a design from its approved options.
+* Look at the completed history on each new automatic expansion. Ignore starter shelters. When every named home belongs to one recognized family, use that family and the existing wall timber preference. Preserve the surveyed plot vote while limiting it to the commissioned style. Studio west variants alternate within a family. Switch between the compact and gallery footprints, with a 15 × 9 Studio manor available after each third home. Two missed plots favor a compact new commission. A selection never consumes a queue slot or earns a receipt.
+* Keep the existing queue for owner expansions and mixed, unknown or starter-only histories. Avoid guessing a style from a partial name. The native generator supports eight conventional house families and three Studio families. A Roman label or free-text brief cannot establish a buildable native design. Existing custom designs and supported imported geometry remain separate. No save migration, replacement project or new provider is required.
+* A standing torch is a walkable obstruction. A fresh sighting records zero construction clearance at that column and supersedes an earlier clear observation. This costs at most one additional sight ray per newly measured usable column. The crew neither removes the torch nor takes credit for the occupied cell. A changed or hidden obstruction can still stall a project.
+
+## Evidence and next check
+
+Use JDK 25 and the wrapper with isolated test worlds. `TownDesignTest` checks the selection, cost partition, supported cells, rotations, interrupted receipts, old queues and reload behavior. `:server:smokeArchitecture -PhouseStyle=japanese -PfastProbe=true` measures the same column before and after placing a test marker, then builds from empty packs on a prepared plot.
+
+With the scheduler patch, `:server:smokeBayHouse -PgalleryStyle=town` uses a fresh flat world, seed 20261217, a fixed test UUID, normal difficulty, no ambient mobs and a target of 100 ticks per second. Six residents start with 128 oak logs, six torches and 16 cooked beef each. The fixture sets Civilization mode and issues no design, build or expansion order. The first attempt with an incidental torch in the second rear wall halted at 85/181. The settlement kept one completed house. The repeat with a marker at the same location finished the 11 × 7 and 7 × 7 Japanese shells in 7,910 work ticks. It rechecked both houses against all 309 and 181 recorded cells and preserved the marker.
+
+With the focused check enabled, the marker reduced measured clearance from nine to zero and the floor stayed walkable. The next two houses finished in 8,846 work ticks after one workbench retry and one approach retry. The second house had no lighting in either run. These are stocked shell tests.
+
+The shared checkout passed 849 unit tests with one skip. The earlier isolated snapshot with the scheduler connection passed 847 with one skip. Both ran the separate Japanese order with three empty inventories, nearby test trees and a shallow pit. The crew paid for all 182 placements including one footing in 5,600 work ticks. The three-agent shelter checks also passed on flat ground and on generated seed 1. Both completed 32 of 32 placements with a torch before nightfall.
+
+In the first combined run a resident occupied the front work position. A builder shifted into the door lane and failed four retries on the same high wall cell. The second shell halted at 9/181. A builder blocked at the front can now step one tile back along the surveyed approach before trying a side lane. The normal walk, visible support and payment checks still apply. The regression covers all four rotations. With the change, Athena used the setback during the first build. The pair completed in 7,992 work ticks with 490 verified cells and the torch intact. The second shell was unlit.
+
+The next check is a second household using gathered materials on generated terrain, including interruption after a paid wall. Multi-town identity in one world, independent style selection for civic buildings and new native Roman geometry remain open.

@@ -48,6 +48,7 @@ export function plotText({a,b}:Bounds) {
   return 'X '+a.x+' to '+b.x+' · Z '+a.z+' to '+b.z;
 }
 export function modelSize(project:Project) {
+  if (project.schematic) return {width:project.schematic.width,depth:project.schematic.length};
   let width=0,depth=0;
   for(const block of project.blocks) {
     width=Math.max(width,block.x+1);

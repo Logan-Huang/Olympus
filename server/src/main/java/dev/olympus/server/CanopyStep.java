@@ -77,6 +77,10 @@ final class CanopyStep implements Skill {
     /** A wall beside the worker hides the floor and any tree beyond. Open only a two-cell
      * viewing gap, then survey again before committing any movement into it. */
     boolean openSide(EntityPlayerMPFake player, NavigationTerrain terrain) {
+        return openSide(player, terrain, Set.of());
+    }
+
+    boolean openSide(EntityPlayerMPFake player, NavigationTerrain terrain, Set<NavigationRoute.Cell> blocked) {
         if (attempted.size() >= 6 || !ready(player) || player.level() != player.level().getServer().overworld())
             return false;
         var here = player.blockPosition();
@@ -85,11 +89,16 @@ final class CanopyStep implements Skill {
                 || claims.inYard(here) || claims.building(here)) return false;
         for (var dir : Direction.Plane.HORIZONTAL) {
             var next = here.relative(dir);
-            var surface = terrain.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
+            var cell = new NavigationRoute.Cell(next.getX(), next.getZ());
+            if (blocked.contains(cell)) continue;
+            var surface = terrain.at(cell);
             if (surface.reachableFrom(floor, surface.y())) return false;
         }
+        // A three-high gap is enough to stand, but a jumping head can
+        // still catch the underside of a leaf at the start or end of a hop.
+        if (!floor.jumpClear() && overhead(player, 3)) return true;
         for (var dir : Direction.Plane.HORIZONTAL) {
-            if (open(player, dir, 1) || open(player, dir, 0)) return true;
+            if (open(player, dir, 1) || open(player, dir, 0) || open(player, dir, 2) || open(player, dir, 3)) return true;
         }
         return false;
     }
@@ -97,7 +106,7 @@ final class CanopyStep implements Skill {
     boolean finishOpening(EntityPlayerMPFake player, boolean descending) {
         // Cut top down. Removing the bottom first can cause the leaf above
         // to start decaying, changing its state halfway through the swing.
-        if (opening == null || !player.blockPosition().equals(from)) return false;
+        if (opening == null || opening == Direction.UP || !player.blockPosition().equals(from)) return false;
         return open(player, opening, 1) || open(player, opening, 0)
                 || descending && open(player, opening, -1);
     }
@@ -123,17 +132,46 @@ final class CanopyStep implements Skill {
         return claims.tree(p, pos, harvest == null ? this : harvest);
     }
 
+    boolean overhead(EntityPlayerMPFake p, int rise) {
+        return (rise == 2 || rise == 3) && open(p, Direction.UP, rise - 1);
+    }
+
+    // A leaf ceiling can leave several walkable cells, all in the same
+    // dead end. Open only toward the destination after a witnessed loop.
+    boolean leavePocket(EntityPlayerMPFake p, Vec3 bearing) {
+        if (attempted.size() >= 6 || !ready(p) || p.level() != p.level().getServer().overworld()
+                || !Protection.permits(p, p.blockPosition()) || claims.inYard(p.blockPosition())
+                || claims.building(p.blockPosition()) || bearing.horizontalDistance() < 1) return false;
+        if (overhead(p, 2) || overhead(p, 3)) return true;
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            if (bearing.dot(dir.getUnitVec3()) <= 0) continue;
+            if (open(p, dir, 1) || open(p, dir, 0) || open(p, dir, 2) || open(p, dir, 3)) return true;
+        }
+        return false;
+    }
+
+    private static boolean readyHand(EntityPlayerMPFake p, Direction side) {
+        var held = p.getMainHandItem();
+        // A full pack may still punch with the unmodified block used to climb.
+        return held.isEmpty() || (side == Direction.UP || p.getInventory().getFreeSlot() < 0) && held.getComponentsPatch().isEmpty()
+                && (held.is(net.minecraft.world.item.Items.DIRT) || held.is(net.minecraft.world.item.Items.COBBLESTONE)
+                || held.is(net.minecraft.world.item.Items.COBBLED_DEEPSLATE));
+    }
+
     private boolean open(EntityPlayerMPFake player, Direction side, int height) {
         var pos = player.blockPosition().relative(side).above(height);
         if (attempted.size() >= 8 || attempted.contains(pos) || !ready(player)
-                || !Protection.permits(player, pos) || claims.inYard(pos) || claims.building(pos)) return false;
+                || !Protection.permits(player, pos) || !permitted(player, pos)) return false;
         // Aim just inside the near face. A second leaf often hides the centre of the lower one.
         var point = Vec3.atCenterOf(pos);
         if (height >= 0) point = point.subtract(side.getUnitVec3().scale(0.46));
+        if (height <= -2) point = point.add(side.getUnitVec3().scale(.4)).add(0, .45, 0);
         if (!Sight.hits(Sight.ray(player, point, Sight.RANGE, ClipContext.Fluid.ANY), pos)) return false;
         var state = player.level().getBlockState(pos);
         if (!natural(state) || !safe(player, pos, height >= 0) || !claim(player, pos)) return false;
-        if (!player.getMainHandItem().isEmpty() && !Craft.select(player, player.getInventory().getFreeSlot())) {
+        int slot = player.getInventory().getFreeSlot();
+        if (slot < 0) slot = Farm.slot(player, net.minecraft.world.item.Items.COBBLESTONE);
+        if (!readyHand(player, side) && (!Craft.select(player, slot) || !readyHand(player, side))) {
             claims.release(this);
             return false;
         }
@@ -147,7 +185,26 @@ final class CanopyStep implements Skill {
         return true;
     }
 
-    private static boolean natural(BlockState state) {
+    private boolean starter;
+
+    boolean starterStep(EntityPlayerMPFake p, Direction dir, int height) {
+        starter = true;
+        return height >= -3 && height <= 1 && open(p, dir, height);
+    }
+
+    private boolean permitted(EntityPlayerMPFake p, BlockPos pos) {
+        if (claims.building(pos)) return false;
+        if (!claims.inYard(pos)) return true;
+        // Only the next column on a visible natural crown. Never touch
+        // the supporting block, the roof, buildings or planted leaves.
+        var floor = p.blockPosition().below();
+        int rise = pos.getY() - floor.getY();
+        return starter && claims.aboveStarter(pos) && claims.aboveStarter(floor) && rise >= -2 && rise <= 2
+                && floor.distManhattan(pos.atY(floor.getY())) == 1 && Sight.sees(p, floor)
+                && natural(p.level().getBlockState(floor));
+    }
+
+    static boolean natural(BlockState state) {
         return state.is(BlockTags.LEAVES) && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true)
                 && state.getOptionalValue(BlockStateProperties.DISTANCE).orElse(7) <= 6
                 && state.getFluidState().isEmpty();
@@ -185,9 +242,9 @@ final class CanopyStep implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
-        if (!ready(player) || !player.getMainHandItem().isEmpty() || !Protection.permits(player, target)
-                || (opening == null ? player.blockPosition().below().distManhattan(target) != 1
-                : !player.blockPosition().equals(from) || claims.inYard(target) || claims.building(target))
+        if (!ready(player) || !readyHand(player, opening) || !Protection.permits(player, target)
+                || !player.blockPosition().equals(from)
+                || !permitted(player, target)
                 || !claim(player, target)) return Outcome.FAILED;
         var hit = Sight.aim(player, target, aim);
         if (hit == null || player.level().getBlockState(target) != expected || !safe(player, target, opening != null))

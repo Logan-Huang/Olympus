@@ -38,6 +38,18 @@ final class HuntEthicsTest {
         assertEquals(-1, HuntEthics.choose(List.of(wild("horse", 3), wild("horse", 4), wild("horse", 5)), 40));
     }
 
+    @Test void emptyHandedHunterCanCatchASingleWildAdultButStillPrefersASurplus() {
+        var cow = wild("cow", 4);
+        assertEquals(-1, HuntEthics.choose(List.of(cow), 40));
+        assertEquals(0, HuntEthics.choose(List.of(cow), 40, true));
+        assertEquals(-1, HuntEthics.choose(List.of(cow, wild("cow", 10)), 40, true));
+        assertEquals(1, HuntEthics.choose(List.of(cow, wild("sheep", 20), wild("sheep", 21),
+                wild("sheep", 22)), 40, true));
+        assertEquals(-1, HuntEthics.choose(List.of(new Candidate("cow", true, false, false, 2),
+                new Candidate("sheep", false, true, true, 4), new Candidate("pig", true, true, false, 1),
+                wild("chicken", 44)), 40, true));
+    }
+
     @Test void prefersMoreFoodPerKillAndStopsAtTwo() {
         var seen = List.of(wild("chicken", 6), wild("chicken", 7), wild("chicken", 8),
                 wild("cow", 18), wild("cow", 19), wild("cow", 20));

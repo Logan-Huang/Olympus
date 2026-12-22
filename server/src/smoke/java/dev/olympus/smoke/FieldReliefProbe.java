@@ -22,16 +22,20 @@ final class FieldReliefProbe {
     private int ticks;
     private boolean invited, outbound, meal, raw, cooked;
     private Sheep animal, pet;
+    private final boolean crowded = Boolean.getBoolean("olympus.test.crowdedMeal");
 
     boolean tick(MinecraftServer server, Consumer<String> command) {
         if (!invited) {
             invited = true;
             command.accept("spawn Demeter");
             command.accept("spawn Hermes");
+            if (crowded) command.accept("spawn Apollo");
         }
         var donor = server.getPlayerList().getPlayerByName("AI.Atlas");
         var patient = server.getPlayerList().getPlayerByName("AI.Demeter");
         var witness = server.getPlayerList().getPlayerByName("AI.Hermes");
+        var neighbour = server.getPlayerList().getPlayerByName("AI.Apollo");
+        if (crowded && neighbour == null) return false;
         if (donor == null || patient == null || witness == null) return false;
         var level = donor.level();
         var bag = donor.getInventory();
@@ -41,6 +45,10 @@ final class FieldReliefProbe {
                     "Expected no initial supplies");
             donor.snapTo(new Vec3(0.5, -60, 0.5));
             patient.snapTo(new Vec3(-4.5, -60, 0.5));
+            if (crowded) {
+                neighbour.snapTo(new Vec3(-5.5, -60, 0.5));
+                neighbour.connection.resetPosition();
+            }
             witness.snapTo(new Vec3(46.5, -60, 12.5));
             for (var p : java.util.List.of(donor, patient, witness)) p.connection.resetPosition();
             bag.setItem(0, new ItemStack(Items.OAK_LOG, 3));
@@ -73,6 +81,8 @@ final class FieldReliefProbe {
         if (ticks % 150 == 0) LoggerFactory.getLogger("olympus-test").info(
                 "FIELD_RELIEF ticks={} at={} hunger={} health={}", ticks, donor.blockPosition(), patient.getFoodData().getFoodLevel(), patient.getHealth());
         if (patient.getHealth() <= 6) return false;
+        if (crowded) check(neighbour.getInventory().isEmpty() && patient.getX() > -3.75,
+                "Crowded pickup did not move away from the bystander");
         // Twelve planks paid for a bench, sticks, axe and one furnace burn.
         check(outbound && raw && cooked && meal && !animal.isAlive() && bag.countItem(Items.OAK_PLANKS) == 2
                 && patient.getFoodData().getFoodLevel() >= 18 && patient.getInventory().countItem(Items.COOKED_MUTTON) == 0

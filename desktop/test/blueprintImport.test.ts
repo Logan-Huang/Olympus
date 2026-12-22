@@ -47,6 +47,8 @@ test('review feedback waits for the matching project and ignores earlier launch 
   const other = { ...frame, project: { ...project, name: 'B.schem' } };
   assert.equal(previewOutcome(req, other, 64, 1100)?.kind, 'pending');
   assert.equal(previewOutcome(req, other, 64, 18000)?.kind, 'timeout');
+  const building = { ...frame, project: { ...project, status: 'building' } };
+  assert.equal(previewOutcome(req, building, 64, 1100)?.kind, 'pending');
   const events = [{ ...denial, timestamp: 1010 }];
   assert.equal(previewOutcome(req, { ...other, events }, 64, 1200)?.text, denial.detail);
   assert.equal(previewOutcome(req, { ...other, events: [{ ...events[0]!, agent: 'Atlas' }] }, 64, 1200)?.kind, 'pending');

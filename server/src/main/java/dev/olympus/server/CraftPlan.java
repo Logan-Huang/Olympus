@@ -42,9 +42,14 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
             "diamond_boots", "diamond_pickaxe", "diamond_axe", "diamond_sword", "diamond_shovel", "diamond_hoe",
             "golden_helmet", "golden_chestplate", "golden_leggings", "golden_boots", "cobbled_deepslate_stairs", "cobbled_deepslate_slab",
             "bone_meal", "sandstone", "red_sandstone", "sandstone_stairs", "sandstone_slab",
-            "red_sandstone_stairs", "red_sandstone_slab", "blaze_powder", "ender_eye");
+            "red_sandstone_stairs", "red_sandstone_slab", "blaze_powder", "ender_eye",
+            "coal_block", "redstone_block", "lapis_block", "unpack_coal", "unpack_redstone", "unpack_lapis");
 
-    static boolean kitRecipe(String recipe) { return KIT.contains(recipe); }
+    /** Enchanting and brewing stations and ingredients, outside the model vocabulary. */
+    private static final Set<String> ALCHEMY = Set.of("enchanting_table", "brewing_stand", "glass_bottle",
+            "magma_cream", "glistering_melon_slice");
+
+    static boolean kitRecipe(String recipe) { return KIT.contains(recipe) || ALCHEMY.contains(recipe); }
 
     static {
         var planks = new ArrayList<Shape>();
@@ -147,6 +152,13 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
         RECIPES.put("beacon", List.of(new Shape("beacon", 1, "glass", "obsidian", "nether_star",
                 new String[]{"XXX", "XZX", "YYY"})));
         ADVERTISED = List.copyOf(RECIPES.keySet());
+        add("coal_block", 1, "coal", "XXX", "XXX", "XXX");
+        add("redstone_block", 1, "redstone", "XXX", "XXX", "XXX");
+        add("lapis_block", 1, "lapis_lazuli", "XXX", "XXX", "XXX");
+        for (var item : List.of("coal", "redstone", "lapis")) {
+            var loose = item.equals("lapis") ? "lapis_lazuli" : item;
+            RECIPES.put("unpack_" + item, List.of(new Shape(loose, 9, item + "_block", "", new String[]{"X"})));
+        }
         add("bone_meal", 3, "bone", "X");
         add("cobbled_deepslate_slab", 6, "cobbled_deepslate", "XXX");
         add("cobbled_deepslate_stairs", 4, "cobbled_deepslate", "X  ", "XX ", "XXX");
@@ -173,6 +185,13 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
         // Eyes of ender locate a stronghold and fill its portal. Both recipes are shapeless and fit the 2x2 grid.
         add("blaze_powder", 2, "blaze_rod", "X");
         pair("ender_eye", 1, "ender_pearl", "blaze_powder", "XY");
+        // Enchanting and brewing. A stand takes any stone crafting material; magma cream is shapeless.
+        RECIPES.put("enchanting_table", List.of(new Shape("enchanting_table", 1, "book", "diamond", "obsidian",
+                new String[]{" X ", "YZY", "ZZZ"})));
+        pair("brewing_stand", 1, "blaze_rod", "#stone", " X ", "YYY");
+        add("glass_bottle", 3, "glass", "X X", " X ");
+        pair("magma_cream", 1, "slime_ball", "blaze_powder", "XY");
+        pair("glistering_melon_slice", 1, "gold_nugget", "melon_slice", "XXX", "XYX", "XXX");
 
         // Internal subassemblies of requested machines, outside the controller vocabulary.
         for (String family : List.of("planks", "trapdoor", "fence", "slab")) {

@@ -12,10 +12,17 @@ Build a private, cross-platform survival SMP where a human can live alongside te
 
 ## Workflow
 
-Use JDK 25 and the checked-in Gradle wrapper. Use `gradlew.bat` on Windows. From the repository root run `./gradlew clean build` for unit tests and the mod, `./gradlew :server:runServer` for local play and `./gradlew :server:smokeTest` for the isolated server suite. See [testing](docs/TESTING.md) for acceptance, prerequisites and live-client checks. Never run test fixtures on a player's world.
+Use JDK 25 and the checked-in Gradle wrapper from the repository root. Use `gradlew.bat` on Windows. Use `./gradlew build` for Java unit tests and the mod, `./gradlew :server:runServer` for local play and `./gradlew :server:smokeTest` for the isolated integration suite. See [change-driven testing](docs/TESTING.md#choosing-tests) for coverage, prerequisites and acceptance. Never run fixtures on a player's world or share app data or credentials with disposable tests.
 
-Use Node 24.15+ in the 24.x line for the controller and desktop UI. Run each package’s `npm test` separately. Test the native host with `cargo test --locked` in `desktop/src-tauri`. Do not share app data or credentials with disposable tests.
+### Choose tests by change
+
+- Coordinate with active sessions before launching expensive fixtures. Use separate build outputs and disposable worlds. Avoid `clean` during iteration and never clean a shared build while another session is using it.
+- Run focused tests while developing. Before handoff, run the full suite for **each affected package** and check both sides of any changed contract. Skip unrelated packages. For controller and desktop UI use Node 24.15+ in the 24.x line and run `npm test` separately in each affected directory. Both scripts include TypeScript checks. For the native host run `cargo test --locked` in `desktop/src-tauri`.
+- Select server scenarios for the behavior changed. `smokeTest` runs `smokeFirst` and covers the survival and farming checks in `smokeSkills`. Both `smokeRepair` and `smokeCraters` depend on `smokeGeometry`. `smokeSchematicResume` and gallery restart scenarios run their save phases. Avoid launching those prerequisites separately for the same check.
+- For survival, movement or construction changes, retain both `smokeBase` and `smokeWilderness -PwildernessSeed=1`. Reserve extended swarm, endurance, multi-seed and large-building benchmarks for relevant milestones. Preserve distinct flags, edge cases, security checks and historical regressions. Link to an existing command in the testing guide when adding evidence for the same scenario.
+
+### Implementation and handoff
 
 Keep Java components small, typed and server-only. Use strict TypeScript and schema validation when adding orchestration. Pin dependencies, check compatibility as a set and write an ADR for architectural changes. Keep platform-specific paths out of source. Log relevant structured facts without secrets. Test failure paths, identity ownership, permissions, lifecycle and recovery. Use actual server evidence for gameplay claims.
 
-Before handing off, review the diff, rerun affected tests and builds, update progress and handoff, record benchmark conditions and next priority, and distinguish measured behavior from open questions. Keep the documentation in sync. Avoid speculative interfaces, dashboard placeholders and disconnected demos.
+Before handing off, review the diff, verify the affected suites and builds, update progress and handoff, record benchmark conditions and next priority, and distinguish measured behavior from open questions. Keep the documentation in sync. Avoid speculative interfaces, dashboard placeholders and disconnected demos.

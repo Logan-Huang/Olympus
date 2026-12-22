@@ -25,6 +25,7 @@ final class BlockCut implements Skill {
     private final BlockPos pos;
     private final Vec3 point;
     private BlockState seen;
+    private boolean ownCast;
     private Direction side;
     private ItemStack tool;
     private float progress;
@@ -61,6 +62,15 @@ final class BlockCut implements Skill {
                 && !claims.inYard(pos) && !claims.building(pos) && Protection.permits(p, pos);
     }
 
+    /** Only a witnessed, just-converted source. Its floor, water on three sides
+     * and dry bank were visible before pouring. No lookup behind the new block. */
+    static BlockCut cast(ObsidianCast.Receipt receipt) {
+        var cut = under(receipt.pos);
+        cut.seen = Blocks.OBSIDIAN.defaultBlockState();
+        cut.ownCast = true;
+        return cut;
+    }
+
     static boolean ground(BlockState state) {
         return Excavate.soil(state) || state.is(Blocks.DIRT_PATH) || state.is(Blocks.NETHERRACK)
                 || state.is(Blocks.SOUL_SOIL) || state.is(Blocks.STONE) || state.is(Blocks.DEEPSLATE)
@@ -86,13 +96,15 @@ final class BlockCut implements Skill {
                 && p.level().getBiome(pos).is(net.minecraft.tags.BiomeTags.IS_BADLANDS);
     }
 
-    private static int toolFor(EntityPlayerMPFake player, BlockState state) {
+    private static int toolFor(EntityPlayerMPFake player, BlockState state, boolean ownCast) {
         var inventory = player.getInventory();
         int best = -1, spare = -1;
         float speed = 0;
         for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
             var stack = inventory.getItem(i);
             if (stack.isEmpty() || state.requiresCorrectToolForDrops() && !stack.isCorrectToolForDrops(state)) continue;
+            if (ownCast && (!FieldTools.ordinary(stack)
+                    || stack.getMaxDamage() - stack.getDamageValue() <= MiningReserve.ORE_RESERVE)) continue;
             if (stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= 2) continue;
             // As in Excavate: the last of a diamond pickaxe is for obsidian while a lesser one can cut this.
             if (stack.is(net.minecraft.world.item.Items.DIAMOND_PICKAXE) && FieldKit.usesLeft(stack) < FieldKit.PICK_RESERVE
@@ -116,7 +128,7 @@ final class BlockCut implements Skill {
     }
 
     static boolean hasTool(EntityPlayerMPFake player, BlockState state) {
-        return !state.requiresCorrectToolForDrops() || toolFor(player, state) >= 0;
+        return !state.requiresCorrectToolForDrops() || toolFor(player, state, false) >= 0;
     }
 
     @Override
@@ -133,7 +145,7 @@ final class BlockCut implements Skill {
         if (hit == null) return fail("cannot aim at " + pos.toShortString());
         if (current != seen) return fail("block changed");
         if (side == null) {
-            int slot = toolFor(player, seen);
+            int slot = toolFor(player, seen, ownCast);
             if (slot < 0 || !Craft.select(player, slot)) return fail("need the right tool");
             tool = player.getMainHandItem().copy();
             side = hit.getDirection();

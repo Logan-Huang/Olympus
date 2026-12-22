@@ -39,10 +39,53 @@ final class Townscape {
                 e.cells().stream().filter(c -> c.role() == Blueprint.Role.DOOR).findFirst().orElseThrow())).toList();
     }
 
+    /** Ground another crew has begun to build on. It is not a finished home yet, so it says nothing about streets. */
+    interface Taken { boolean at(int x, int z, int width, int depth); }
+    private Taken taken = (x, z, width, depth) -> false;
+    void avoid(Taken sites) { taken = sites; }
+    /** Three blocks between two sites leave room for both crews' ladders and scaffolds. */
+    static boolean crowds(double minX, double minZ, double maxX, double maxZ, int x, int z, int width, int depth) {
+        return x - 3 < maxX && x + width + 3 > minX && z - 3 < maxZ && z + depth + 3 > minZ;
+    }
+    boolean taken(int x, int z, int width, int depth) { return taken.at(x, z, width, depth); }
+
     private FoundingSite meeting;
     void focus(FoundingSite site) { if (homes.isEmpty()) meeting = site; }
     boolean established() { return !homes.isEmpty(); }
     boolean focused() { return meeting != null; }
+
+    /** Test only the offsets that are independent of the chosen grade and door. */
+    boolean nearStreet(int x, int z, int width, int depth) {
+        if (taken(x, z, width, depth)) return false;
+        if (homes.isEmpty()) return true;
+        boolean close = false;
+        for (var home : homes) {
+            int gap = Math.max(Math.max(home.x() - x - width, x - home.x() - home.width()),
+                    Math.max(home.z() - z - depth, z - home.z() - home.depth()));
+            if (gap < 3) return false;
+            if (gap <= 20) close = true;
+        }
+        return close;
+    }
+
+    // Express the surveyor's position in the local coordinates of a hall
+    // facing the nearest existing entrance across a six-block courtyard.
+    BuildLayout.Point courtAnchor(int x, int z, int center) {
+        Plot nearest = null;
+        long distance = Long.MAX_VALUE;
+        for (var home : homes) {
+            long dx = x - home.doorX, dz = z - home.doorZ;
+            long d = dx * dx + dz * dz;
+            if (d < distance) {
+                nearest = home;
+                distance = d;
+            }
+        }
+        if (nearest == null) return null;
+        int dx = x - nearest.doorX, dz = z - nearest.doorZ;
+        return new BuildLayout.Point(center + dx * nearest.dz - dz * nearest.dx,
+                dx * nearest.dx + dz * nearest.dz - 7);
+    }
 
     int score(int x, int y, int z, Blueprint plan, int grading, int supports) {
         var plot = Plot.at(x, y, z, plan.width(), plan.depth(), plan.door());

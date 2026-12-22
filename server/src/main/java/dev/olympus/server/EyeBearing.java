@@ -21,7 +21,7 @@ final class EyeBearing {
     record Ray(double x, double z, double dx, double dz) {
         Ray {
             double length = Math.hypot(dx, dz);
-            if (!(length > 1e-9) || !Double.isFinite(x) || !Double.isFinite(z))
+            if (!(length > 1e-9) || !Double.isFinite(length) || !Double.isFinite(x) || !Double.isFinite(z))
                 throw new IllegalArgumentException("Expected a finite heading");
             dx /= length;
             dz /= length;
@@ -31,6 +31,11 @@ final class EyeBearing {
         float yaw() { return (float) Math.toDegrees(Math.atan2(-dx, dz)); }
 
         double[] at(double distance) { return new double[]{x + dx * distance, z + dz * distance}; }
+
+        double baseline(double px, double pz) { return (pz - z) * dx - (px - x) * dz; }
+
+        // A second throw along the first sight line gives almost no parallax.
+        Ray survey(int side) { return new Ray(x, z, dx - side * 2 * dz, dz + side * 2 * dx); }
 
         /** Degrees between two headings, 0 to 180. */
         double angle(Ray other) {
@@ -114,12 +119,17 @@ final class EyeBearing {
      */
     static double[] intersect(Ray a, Ray b, double minAngle, double limit) {
         double cross = a.dx * b.dz - a.dz * b.dx;
-        if (a.angle(b) < minAngle || Math.abs(cross) < 1e-9) return null;
+        if (Math.abs(cross) < Math.max(1e-9, Math.sin(Math.toRadians(minAngle)))) return null;
         double wx = b.x - a.x, wz = b.z - a.z;
         double t = (wx * b.dz - wz * b.dx) / cross;
         double u = (wx * a.dz - wz * a.dx) / cross;
         if (t < 0 || u < 0 || t > limit || u > limit) return null;
         return new double[]{a.x + a.dx * t, a.z + a.dz * t};
+    }
+
+    static double[] fix(Ray a, Ray b) {
+        if (a == null || b == null || Math.abs(a.baseline(b.x, b.z)) < 12) return null;
+        return intersect(a, b, 0.35, 4096);
     }
 
     /**

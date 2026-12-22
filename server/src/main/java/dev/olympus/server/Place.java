@@ -39,6 +39,9 @@ final class Place implements Skill {
     private boolean timber;
     private boolean pillar;
     private boolean raisedSpan;
+    private boolean mineFlow;
+    private boolean rescue;
+    private boolean powderStep;
     private Direction slope;
     private Direction backing;
     private boolean southEntry;
@@ -58,6 +61,15 @@ final class Place implements Skill {
         return this;
     }
 
+    /** Enchanting and brewing jobs may also set down a table, bookshelves or a brewing stand. */
+    private boolean station;
+    Place station() {
+        if (!item.equals("enchanting_table") && !item.equals("bookshelf") && !item.equals("brewing_stand"))
+            throw new IllegalArgumentException("Expected an enchanting or brewing station");
+        station = true;
+        return this;
+    }
+
     /** Used only after validating a generated house and its access post. */
     Place timber(boolean climb) {
         timber = true;
@@ -65,8 +77,14 @@ final class Place implements Skill {
         return this;
     }
 
-    /** Jump from a stranded, dry support. Never replace a water block or plant. */
-    private boolean rescue;
+    /** Click only the visible top of powder under a clear, dry square. */
+    Place powderStep() {
+        if (!item.equals("cobblestone") && !item.equals("cobbled_deepslate") && !item.equals("dirt"))
+            throw new IllegalArgumentException("Expected an ordinary solid block");
+        powderStep = true;
+        return this;
+    }
+
     private BlockPos leaf;
     /** The first stone out of a tree crown is set against the side of the leaf underfoot. */
     Place offLeaf(BlockPos leaf) {
@@ -78,6 +96,14 @@ final class Place implements Skill {
     Place escapeStep() {
         rescue = true;
         return raiseSpan();
+    }
+
+    /** The sole wet placement. Only the miner's visible upstream flow is eligible. */
+    Place sealMineFlow() {
+        if (!item.equals("cobblestone") && !item.equals("cobbled_deepslate") && !item.equals("dirt"))
+            throw new IllegalArgumentException("Expected an ordinary solid block");
+        mineFlow = true;
+        return this;
     }
 
     Place raiseSpan() {
@@ -136,6 +162,8 @@ final class Place implements Skill {
             structural |= timber && stack.is(Blocks.BARREL.asItem()) && stack.getComponentsPatch().isEmpty();
             structural |= backing != null && stack.is(Blocks.LADDER.asItem()) && stack.getComponentsPatch().isEmpty();
             structural |= workstation && stack.is(Blocks.LECTERN.asItem()) && stack.getComponentsPatch().isEmpty();
+            structural |= station && stack.getComponentsPatch().isEmpty() && (stack.is(Blocks.ENCHANTING_TABLE.asItem())
+                    || stack.is(Blocks.BOOKSHELF.asItem()) || stack.is(Blocks.BREWING_STAND.asItem()));
             if ((permittedItem(stack) || structural)
                     && BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().equals("minecraft:" + item)) {
                 return i;
@@ -256,7 +284,8 @@ final class Place implements Skill {
             if (result == Outcome.FAILED) return fail("cannot reach adjacent work space");
             return Outcome.RUNNING;
         }
-        if ((!player.onGround() && jumpTicks == 0) || player.isUsingItem() || player.isPassenger() || player.isSleeping()
+        if (mineFlow && !MineFlood.upstream(player, target, claims)) return fail("no visible mine current");
+        if ((!player.onGround() && jumpTicks == 0 && !mineFlow) || player.isUsingItem() || player.isPassenger() || player.isSleeping()
                 || player.containerMenu != player.inventoryMenu || player.isOnFire()) return fail("unsafe or busy");
         int slot = slot(player);
         if (slot < 0) return fail("material unavailable");
@@ -282,7 +311,9 @@ final class Place implements Skill {
             if (player.getY() < target.getY() + 1) return Outcome.RUNNING;
         }
         boolean slab = timber && item.endsWith("_slab");
-        var hit = backing == null ? support(player, target, door || block == Blocks.TORCH || pillar || slab || slope != null
+        var hit = powderStep ? PowderStep.support(player, target, claims)
+                : mineFlow ? MineFlood.support(player, target, claims)
+                : backing == null ? support(player, target, door || block == Blocks.TORCH || pillar || slab || slope != null
                 || timber && FramePalette.post(item)) : anchor(player);
         if (hit == null && leaf != null && Protection.permits(player, target) && player.level().getBlockState(target).isAir()
                 && player.level().getBlockState(leaf).is(net.minecraft.tags.BlockTags.LEAVES)

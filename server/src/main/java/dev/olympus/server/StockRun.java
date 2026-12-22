@@ -9,9 +9,17 @@ import java.util.Map;
 /** One optional visit. A failed stock check must not abort construction, and no
  * material is deducted from the bill until the next physical inventory count. */
 final class StockRun implements Skill {
-    record Need(int logs, int boards, Map<String, Integer> materials) {
+    record Need(int logs, int boards, Map<String, Integer> materials, StorageLedger.Location at) {
+        Need(int logs, int boards, Map<String, Integer> materials) {
+            this(logs, boards, materials, null);
+        }
+
         Need(int logs, int boards, String rock, int stone) {
             this(logs, boards, stone > 0 ? Map.of(rock, stone) : Map.of());
+        }
+
+        HomeChest.Gift match(StorageLedger.Entry entry) {
+            return at == null || at.equals(entry.at()) ? match(entry.credited()) : null;
         }
 
         HomeChest.Gift match(Map<String,Integer> credited) {
@@ -31,15 +39,23 @@ final class StockRun implements Skill {
 
     private final Skill trip;
     private final BlockPos pos;
+    private MineStore routes;
     StockRun(Skill trip, BlockPos pos) {
         this.trip = trip;
         this.pos = pos;
+    }
+
+    StockRun rememberApproach(MineStore routes) {
+        this.routes = routes;
+        return this;
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
         var result = trip.tick(p);
         if (result == Outcome.RUNNING) return result;
         if (result == Outcome.FAILED) {
+            if (routes != null && (!p.isWithinBlockInteractionRange(pos, 0) || !Sight.sees(p, pos)))
+                routes.missedApproach(p, pos);
             Olympus.LOG.info("event=stock_recount agent={} chest={} reason={}",
                     p.getScoreboardName(), pos.toShortString(), trip.detail());
             if (!Farm.ready(p) || p.containerMenu != p.inventoryMenu) return Outcome.FAILED;

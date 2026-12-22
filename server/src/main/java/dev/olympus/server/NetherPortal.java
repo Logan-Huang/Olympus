@@ -65,7 +65,9 @@ final class NetherPortal implements Skill {
     private PortalFrame.Cast plan;
     private Cast cast = Cast.WALK;
     private List<PortalFrame.Site> candidates;
-    private int siteCursor;
+    private int siteCursor, unreached;
+    /** Something of the frame has been dug or placed. Before that a site can still be dropped for the next one. */
+    private boolean started;
     private PortalFrame.Site site;
     private int slips, gathering, mined, stones;
     private FacePlace stone;
@@ -107,6 +109,7 @@ final class NetherPortal implements Skill {
     /** Go on with a frame this worker began. Whatever already stands is left as it is. */
     NetherPortal resume(PortalFrame.Site begun) {
         site = begun;
+        started = true;
         phase = Phase.BUILD;
         return this;
     }
@@ -114,7 +117,7 @@ final class NetherPortal implements Skill {
     Need need() { return need; }
 
     /** Where the frame was begun, or null before that. */
-    PortalFrame.Site begun() { return phase == Phase.BUILD ? site : null; }
+    PortalFrame.Site begun() { return phase == Phase.BUILD && started ? site : null; }
 
     boolean whole() { return aim == Aim.PORTAL; }
 
@@ -1021,6 +1024,7 @@ final class NetherPortal implements Skill {
             if (verdict == PortalFrame.Verdict.OK && diggable(p, candidate)) {
                 site = candidate;
                 stepIndex = 0;
+                slips = unreached = 0;
                 phase = Phase.BUILD;
                 var corner = pos(site, 0, 0, 0);
                 Olympus.LOG.info("event=nether_portal stage=site agent={} corner={} along={},{}", p.getScoreboardName(),
@@ -1123,6 +1127,7 @@ final class NetherPortal implements Skill {
             if (walking != null) return walking;
         }
         walker.stop(p);
+        started = true;
         var face = switch (step.face()) {
             case UP -> Direction.UP;
             case ALONG -> horizontal(site.ux(), site.uz());
@@ -1159,6 +1164,11 @@ final class NetherPortal implements Skill {
         var movement = walker.tick(p, Vec3.atBottomCenterOf(feet), 0.2);
         if (movement == Navigator.Result.WALKING || movement == Navigator.Result.ARRIVED) return Outcome.RUNNING;
         walker.stop(p);
+        // In plain view, but across water or a gap. Nothing is lost yet: look at the next place.
+        if (!started && ++unreached > 1) {
+            phase = Phase.SITE;
+            return Outcome.RUNNING;
+        }
         return again(p, "cannot stand in front of the frame");
     }
 

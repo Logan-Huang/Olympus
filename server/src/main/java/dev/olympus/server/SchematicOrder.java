@@ -32,6 +32,11 @@ final class SchematicOrder {
         int band(Target t) { return bandOf(t); }
     }
 
+    /** A speculative lookout is for unseen upper work only. A predicted click has its own route. */
+    static boolean needsLookout(int layer, int heightAboveWorker, int misses, int observedAt, int confirmed) {
+        return layer >= 2 && heightAboveWorker > 0 && misses >= 2 && observedAt != confirmed;
+    }
+
     static int bandOf(Target t) {
         return t.stage >= FLUID ? 127 : t.stage == CLOSING ? 126 : Math.min(125, t.y / BAND);
     }

@@ -75,11 +75,6 @@ public final class Olympus implements DedicatedServerModInitializer {
             // Addressed talk and the existing factual answers ("where is the house?") keep their own routes.
             PlainRequest plain = starter || order != null || supply != null || kit != null || drops != null || powder > 0 || district != null
                     || cancel || status || endSpar ? null : PlainRequest.route(body, chat != null, PlayerChat.factual(body));
-            if (!endSpar && !starter && chat == null && order == null && !cancel && !status && district == null
-                    && supply == null && kit == null && !unmatched && drops == null && plain == null) {
-                unaddressed(sender, text);
-                return;
-            }
             var server = sender.level().getServer();
             server.execute(() -> {
                 if (manager == null || server.getPlayerList().getPlayer(sender.getUUID()) != sender) return;
@@ -94,8 +89,7 @@ public final class Olympus implements DedicatedServerModInitializer {
                     }
                     if (chat != null && chat.alias() != null && !chat.alias().equalsIgnoreCase("crew")
                             && !chat.alias().equalsIgnoreCase("everyone") && roster.find(chat.alias()).isEmpty()) {
-                        if (text.stripLeading().startsWith("@")) sender.sendSystemMessage(Component.literal(roster.unknown(chat.alias())));
-                        triage.unaddressed(name, text);
+                        sender.sendSystemMessage(Component.literal(roster.unknown(chat.alias())));
                         return;
                     }
                     if (chat != null && PlayerChat.finishHome(body) || plain != null && plain.kind() == PlainRequest.Kind.FINISH_HOUSE) {
@@ -147,10 +141,21 @@ public final class Olympus implements DedicatedServerModInitializer {
                         sender.sendSystemMessage(Component.literal(place(sender, chat == null ? null : chat.alias(), plain.subject())));
                         return;
                     }
-                    if (chat==null || unmatched && !PlayerChat.factual(body) && !(owner && chat.alias()!=null)) {
-                        if (chat == null) triage.unaddressed(name, text);
-                        String problem = SupplyKit.problem(body);
-                        sender.sendSystemMessage(Component.literal(problem != null ? problem : PlainRequest.help()));
+                    if (chat == null || unmatched && !PlayerChat.factual(body) && !(owner && chat.alias() != null)) {
+                        String problem = plain != null || unmatched ? SupplyKit.problem(body) : null;
+                        if (problem != null) {
+                            sender.sendSystemMessage(Component.literal(problem));
+                            return;
+                        }
+                        if (!triage.enabled()) {
+                            if (plain != null || unmatched) sender.sendSystemMessage(Component.literal(PlainRequest.help()));
+                            return;
+                        }
+                        // No recognized action. Only speech is allowed for this channel, even for the owner.
+                        triage.begin(name, text, false);
+                        var answer = manager.localChat(sender, text);
+                        triage.dispatched();
+                        if (!answer.isEmpty()) sender.sendSystemMessage(Component.literal(answer));
                         return;
                     }
                     // Recognized jobs have already been admitted above. Do not let an
@@ -189,7 +194,7 @@ public final class Olympus implements DedicatedServerModInitializer {
                 } catch (IllegalArgumentException | IllegalStateException rejected) {
                     sender.sendSystemMessage(Component.literal(rejected.getMessage()));
                 } finally {
-                    triage.end();
+                    triage.finishRoute(name, text);
                 }
             });
         });
@@ -230,18 +235,6 @@ public final class Olympus implements DedicatedServerModInitializer {
         if (place.equals("nether_portal")) return manager.portal(sender);
         String question = PlainRequest.landmarkQuestion(place);
         return question != null ? manager.greet(sender, question) : PlainRequest.unsupported(place);
-    }
-
-    /** Signed chat that no crew path accepts. Only eligible human players reach the local categorizer. */
-    private static void unaddressed(ServerPlayer sender, String text) {
-        var current = manager;
-        if (current == null || !current.triage().enabled()) return;
-        var server = sender.level().getServer();
-        server.execute(() -> {
-            if (manager != null && server.getPlayerList().getPlayer(sender.getUUID()) == sender
-                    && (authorized(sender) || canChat(sender)))
-                manager.triage().unaddressed(sender.getGameProfile().name(), text);
-        });
     }
 
     static boolean canChat(ServerPlayer sender) {
@@ -349,6 +342,11 @@ public final class Olympus implements DedicatedServerModInitializer {
                         .then(literal("near").then(argument("pos", BlockPosArgument.blockPos())
                                 .executes(c -> run(c, () -> manager.buildNear(agent(c), agent(c, "left"), agent(c, "right"),
                                         c.getSource().getPlayer(), BlockPosArgument.getBlockPos(c, "pos"))))))))))
+                .then(literal("construction").then(argument("action", StringArgument.word())
+                        .then(argument("pos", BlockPosArgument.blockPos())
+                        .then(argument("fingerprint", StringArgument.word())
+                        .executes(c -> run(c, () -> manager.construction(StringArgument.getString(c, "action"),
+                                BlockPosArgument.getBlockPos(c, "pos"), StringArgument.getString(c, "fingerprint"))))))))
                 .then(literal("project").executes(c -> run(c, () -> manager.projectStatus()))
                         // Stop the active project for the owner's own design. Receipts stay for "finish the house".
                         .then(literal("replace").executes(c -> run(c, () -> manager.replaceProject()))))
@@ -358,7 +356,7 @@ public final class Olympus implements DedicatedServerModInitializer {
                 .then(literal("maintain").then(agentArgument().then(argument("allowed", BooleanArgument.bool())
                         .executes(c -> run(c, () -> manager.maintain(agent(c), BooleanArgument.getBool(c, "allowed")))))))
                 .then(literal("roof").then(agentArgument().executes(c -> run(c, () -> manager.finishRoof(agent(c))))))
-                .then(literal("gallery").then(agentArgument().then(argument("count", IntegerArgument.integer(1, Blueprint.MAX_ESTATE_BLOCKS - 1))
+                .then(literal("gallery").then(agentArgument().then(argument("count", IntegerArgument.integer(0, Blueprint.MAX_ESTATE_BLOCKS - 1))
                         .executes(c -> run(c, () -> manager.continueGallery(agent(c), IntegerArgument.getInteger(c, "count")))))))
                 .then(literal("repair").then(agentArgument().then(argument("pos", BlockPosArgument.blockPos())
                         .executes(c -> run(c, () -> manager.repair(agent(c), BlockPosArgument.getBlockPos(c, "pos")))))))

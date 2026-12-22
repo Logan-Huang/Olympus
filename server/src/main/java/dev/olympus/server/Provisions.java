@@ -20,6 +20,7 @@ final class Provisions implements Skill {
     private final Claims claims;
     private final boolean urgent;
     private boolean seeds;
+    private boolean lastResort;
     private int initial = -1;
     private int age;
     private ItemEntity fruit;
@@ -56,8 +57,10 @@ final class Provisions implements Skill {
     }
 
     // Raw poultry can give Hunger. It is never a shared ration or a routine snack.
-    static int lastChicken(EntityPlayerMPFake p) {
-        if (p.getFoodData().getFoodLevel() != 0) return -1;
+    static int lastChicken(EntityPlayerMPFake p) { return lastChicken(p, false); }
+
+    static int lastChicken(EntityPlayerMPFake p, boolean overdue) {
+        if (p.getFoodData().getFoodLevel() != 0 && !overdue) return -1;
         for (int i = 0; i < net.minecraft.world.entity.player.Inventory.INVENTORY_SIZE; i++) {
             var stack = p.getInventory().getItem(i);
             if (stack.is(Items.CHICKEN) && stack.getComponentsPatch().isEmpty()) return i;
@@ -76,9 +79,14 @@ final class Provisions implements Skill {
     }
 
     static Provisions rescueDrop(EntityPlayerMPFake p, Claims claims) {
-        var item = nearby(p, 24, false, true);
+        return rescueDrop(p, claims, false);
+    }
+
+    static Provisions rescueDrop(EntityPlayerMPFake p, Claims claims, boolean overdue) {
+        var item = nearby(p, 24, false, true, overdue);
         if (item == null || !claims.salvage.safe(p, item)) return null;
         var run = new Provisions(claims, true);
+        run.lastResort = overdue;
         run.fruit = item;
         return run;
     }
@@ -108,13 +116,18 @@ final class Provisions implements Skill {
     }
 
     private static ItemEntity nearby(EntityPlayerMPFake p, int distance, boolean seeds, boolean urgent) {
+        return nearby(p, distance, seeds, urgent, false);
+    }
+
+    private static ItemEntity nearby(EntityPlayerMPFake p, int distance, boolean seeds, boolean urgent, boolean overdue) {
         var items = new ArrayList<ItemEntity>();
-        boolean starving = urgent && !seeds && p.getFoodData().getFoodLevel() == 0;
+        boolean starving = urgent && !seeds && (p.getFoodData().getFoodLevel() == 0 || overdue);
         p.level().getEntities(ITEMS, p.getBoundingBox().inflate(distance), Entity::isAlive, items, 32);
         return items.stream().filter(item -> useful(item, seeds, urgent, starving) && p.distanceToSqr(item) <= distance * distance
                         && (!urgent || Math.abs(p.getY() - item.getY()) <= 4) && visible(p, item)
                         && MenuActions.hasRoom(p, item.getItem().copyWithCount(1)))
-                .min(Comparator.comparingInt((ItemEntity item) -> item.getItem().is(Items.CHICKEN) ? 2
+                .min(Comparator.comparingInt((ItemEntity item) -> item.getItem().is(Items.ROTTEN_FLESH) ? 3
+                                : item.getItem().is(Items.CHICKEN) ? 2
                                 : rawValue(item.getItem()) > 0 ? 1 : 0)
                         .thenComparingDouble(item -> p.distanceToSqr(item))).orElse(null);
     }
@@ -123,14 +136,15 @@ final class Provisions implements Skill {
         var stack = drop.getItem();
         if (seeds) return stack.is(Items.WHEAT_SEEDS) && stack.getComponentsPatch().isEmpty();
         return Reflexes.edible(stack) || urgent && rawValue(stack) > 0
-                || starving && stack.is(Items.CHICKEN) && stack.getComponentsPatch().isEmpty();
+                || starving && (stack.is(Items.CHICKEN) || stack.is(Items.ROTTEN_FLESH))
+                && stack.getComponentsPatch().isEmpty();
     }
 
     private int stock(EntityPlayerMPFake p) {
         if (seeds) return p.getInventory().countItem(Items.WHEAT_SEEDS);
         int meals = count(p);
         if (urgent) for (var item : p.getInventory().getNonEquipmentItems())
-            if (rawValue(item) > 0 || item.is(Items.CHICKEN)) meals += item.getCount();
+            if (rawValue(item) > 0 || item.is(Items.CHICKEN) || item.is(Items.ROTTEN_FLESH)) meals += item.getCount();
         return meals;
     }
 
@@ -149,7 +163,7 @@ final class Provisions implements Skill {
                 || p.containerMenu != p.inventoryMenu) return Outcome.FAILED;
         if (fruit == null && (age == 1 || harvested)) fruit = nearby(p, urgent ? 8 : 12, seeds, urgent);
         if (fruit != null) {
-            if (!visible(p, fruit) || !useful(fruit, seeds, urgent, p.getFoodData().getFoodLevel() == 0)
+            if (!visible(p, fruit) || !useful(fruit, seeds, urgent, lastResort || p.getFoodData().getFoodLevel() == 0)
                     || claims.salvage.protectedDrop(fruit)
                     || !MenuActions.hasRoom(p, fruit.getItem().copyWithCount(1))) return Outcome.FAILED;
             if (p.getBoundingBox().inflate(1, 0.5, 1).intersects(fruit.getBoundingBox())) {

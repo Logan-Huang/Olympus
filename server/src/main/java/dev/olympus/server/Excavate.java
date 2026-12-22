@@ -10,6 +10,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
@@ -20,9 +21,19 @@ import net.minecraft.world.phys.Vec3;
 final class Excavate implements Skill {
     private final Claims claims;
     private final BlockPos pos;
+    BlockPos target() { return pos; }
+    private boolean blockedByPack;
+    boolean blockedByPack() { return blockedByPack; }
     private final BlockState seen;
     private final Vec3 point;
-    private enum Kind { ORDINARY, DEBRIS, TUNNEL, COLLECTOR, RECLAIM, ESCAPE, PANEL, HAUL, RUNG, BOARD, SPRIG, REED, UNBURY, KILN, GENERATOR, BREACH }
+    private enum Kind { ORDINARY, DEBRIS, NETHER_HARVEST, TUNNEL, COLLECTOR, RECLAIM, ESCAPE, PANEL, HAUL, RUNG, BOARD, SPRIG, REED, UNBURY, KILN, GENERATOR, BREACH, OUTCROP }
+
+    static Excavate outcrop(Claims claims, BlockPos pos, BlockState state, Vec3 aim) {
+        var id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+        if (!(state.is(Blocks.CLAY) || FieldMaterials.source(id) || StudioHarvest.wild(state)))
+            throw new IllegalArgumentException("Unexpected outcrop");
+        return new Excavate(claims, pos, state, aim, Kind.OUTCROP, null);
+    }
     private FieldKilns.Receipt kiln;
 
     static Excavate packKiln(Claims claims, FieldKilns.Receipt receipt, BlockState state) {
@@ -33,6 +44,7 @@ final class Excavate implements Skill {
     }
     private final Kind kind;
     private boolean emergencyStair;
+    private BlockPos cacheFrom;
     private final net.minecraft.world.level.block.entity.BlockEntity ownLectern;
     private boolean clearing;
     private Direction side;
@@ -51,13 +63,31 @@ final class Excavate implements Skill {
     static Excavate freeFeet(EntityPlayerMPFake player, Claims claims) {
         var feet = player.blockPosition();
         if (claims.inYard(feet) || claims.building(feet) || !Protection.permits(player, feet)
-                || !player.onGround() || !Farm.ready(player) || player.getInventory().getFreeSlot() < 0)
+                || !player.onGround() || player.isInLiquid() || player.isOnFire() || player.isPassenger()
+                || !MenuActions.canUseMenu(player) || player.containerMenu != player.inventoryMenu)
             return null;
         var point = Vec3.atBottomCenterOf(feet).add(0, 0.99, 0);
         var hit = Sight.ray(player, point, 2, net.minecraft.world.level.ClipContext.Fluid.ANY);
         if (!Sight.hits(hit, feet) || hit.getDirection() != Direction.UP) return null;
         var state = player.level().getBlockState(feet);
-        return loose(state) ? new Excavate(claims, feet, state, point, Kind.UNBURY, null) : null;
+        return loose(state) || player.isInPowderSnow && state.is(Blocks.POWDER_SNOW)
+                ? new Excavate(claims, feet, state, point, Kind.UNBURY, null) : null;
+    }
+
+    /** Gravel can settle around the eyes too. Only touch the obstructing
+     * sand or gravel itself, under the ordinary downward crosshair. */
+    static Excavate freeHead(EntityPlayerMPFake player, Claims claims) {
+        var eye = player.getEyePosition();
+        var head = BlockPos.containing(eye);
+        if (!player.isInWall() && !player.isInPowderSnow || !player.onGround() || !head.equals(player.blockPosition().above())
+                || claims.inYard(head) || claims.building(head) || !Protection.permits(player, head)) return null;
+        var point = eye.add(0, -0.2, 0);
+        var hit = Sight.buriedHead(player, head);
+        if (!BlockPos.containing(point).equals(head) || hit == null
+                || hit.getDirection() != Direction.UP) return null;
+        var seen = player.level().getBlockState(head);
+        return loose(seen) || player.isInPowderSnow && seen.is(Blocks.POWDER_SNOW)
+                ? new Excavate(claims, head, seen, point, Kind.UNBURY, null) : null;
     }
 
     /** A stranded miner can clear ordinary rock slowly, forfeiting the drop. Never use this for ore. */
@@ -66,29 +96,87 @@ final class Excavate implements Skill {
         return new Excavate(claims, pos, state, point, Kind.ESCAPE, null);
     }
 
+    static boolean snowCap(BlockState state) {
+        return state.is(Blocks.SNOW_BLOCK) || state.is(Blocks.POWDER_SNOW);
+    }
+
     static Excavate rescue(Claims claims, BlockPos pos, BlockState state, Vec3 point, int pick) {
-        if (!stairRock(state) && !soil(state) && !(ore(state) && pick >= 0))
+        boolean guarded = snowCap(state) || state.is(Blocks.DRIPSTONE_BLOCK) && pick >= 0;
+        if (!guarded && !stairRock(state) && !soil(state) && !(ore(state) && pick >= 0))
             throw new IllegalArgumentException("Expected a natural stair");
-        var job = pick < 0 && stairRock(state) ? escape(claims, pos, state, point)
+        // Keep haulReady's unstable-neighbor veto even on an emergency
+        // climb. A solid dripstone block is distinct from a hanging tip.
+        var job = guarded ? haul(claims, pos, state, point)
+                : pick < 0 && stairRock(state) ? escape(claims, pos, state, point)
                 : new Excavate(claims, pos, state, point);
         job.emergencyStair = true;
         return job;
     }
 
+    // A trapped swimmer can open a single dry tread from a stationary
+    // surface cell. No submerged work, floor cuts, ore or bare-hand mining.
+    private BlockPos wetOrigin;
+
+    static Excavate wetStep(Claims claims, BlockPos from, BlockPos pos, BlockState state, Vec3 point) {
+        int rise = pos.getY() - from.getY();
+        int run = pos.atY(from.getY()).distManhattan(from);
+        if (!stairRock(state) || !(run == 0 && rise == 2 || run == 1 && (rise == 1 || rise == 2)))
+            throw new IllegalArgumentException("Expected one uphill step");
+        var job = new Excavate(claims, pos, state, point);
+        job.emergencyStair = true;
+        job.wetOrigin = from.immutable();
+        return job;
+    }
+
     static Excavate haul(Claims claims, BlockPos pos, BlockState state, Vec3 point) {
-        if (!stairRock(state) && !soil(state)) throw new IllegalArgumentException("Expected an uphill tread");
+        if (!stairRock(state) && !soil(state) && !snowCap(state) && !state.is(Blocks.DRIPSTONE_BLOCK))
+            throw new IllegalArgumentException("Expected an uphill tread");
         return new Excavate(claims, pos, state, point, Kind.HAUL, null);
+    }
+
+    static boolean haulSpace(EntityPlayerMPFake p, BlockState state) {
+        var drop = state.is(Blocks.STONE) ? Blocks.COBBLESTONE : state.is(Blocks.DEEPSLATE) ? Blocks.COBBLED_DEEPSLATE
+                : state.is(Blocks.GRASS_BLOCK) ? Blocks.DIRT : state.getBlock();
+        return MenuActions.hasRoom(p, new ItemStack(drop, 4));
+    }
+
+    /** A packed miner can hollow a recess beside the occupied tread.
+     * Loose ordinary rock stays on the ground if the pack has no room. */
+    static Excavate cacheBay(Claims claims, BlockPos from, BlockPos pos, BlockState state, Vec3 aim) {
+        if (!stairRock(state) || pos.atY(from.getY()).distManhattan(from) != 1
+                || pos.getY() < from.getY() || pos.getY() > from.getY() + 1)
+            throw new IllegalArgumentException("Expected adjacent natural rock");
+        var cut = new Excavate(claims, pos, state, aim);
+        cut.cacheFrom = from.immutable();
+        return cut;
     }
 
     /** A full backpack may still have room for this known, ordinary drop. Leave
      * headroom for the preceding tread's pickups and never assume enchanted loot. */
     private boolean haulReady(EntityPlayerMPFake p) {
         int pick = pick(p, Blocks.STONE.defaultBlockState());
-        if (pick < 0 || p.getInventory().getItem(pick).isEnchanted()) return false;
-        if (!stairRock(seen) && !seen.is(Blocks.DIRT) && !seen.is(Blocks.GRASS_BLOCK)) return false;
-        var drop = seen.is(Blocks.STONE) ? Blocks.COBBLESTONE : seen.is(Blocks.DEEPSLATE) ? Blocks.COBBLED_DEEPSLATE
-                : seen.is(Blocks.GRASS_BLOCK) ? Blocks.DIRT : seen.getBlock();
-        if (!MenuActions.hasRoom(p, new ItemStack(drop, 4))) return false;
+        if (pick < 0 || p.getInventory().getItem(pick).isEnchanted()
+                || emergencyStair && !FieldTools.ordinary(p.getInventory().getItem(pick))) return false;
+        boolean snow = snowCap(seen);
+        if (snow && !pos.atY(p.getBlockY()).equals(p.blockPosition())) return false;
+        if (!snow && !stairRock(seen) && !seen.is(Blocks.DIRT) && !seen.is(Blocks.GRASS_BLOCK)
+                && !(kind == Kind.HAUL && seen.is(Blocks.DRIPSTONE_BLOCK))) return false;
+        // At twelve health or below a miner cannot stop to dig a cache bay.
+        // Only a dry uphill rescue through ordinary rock or dirt may leave
+        // a new drop behind. Never empty a slot by discarding gear.
+        boolean urgent = emergencyStair && wetOrigin == null && bypassFrom == null
+                && (p.getHealth() <= 12 || p.getFoodData().getFoodLevel() <= 6);
+        // A full load can cross a band of a new rock after both walks
+        // failed and no cache fit. Leave only the new uphill cut behind.
+        // The same rock stair can cross Y50 mid-haul. Preserve the surface
+        // restriction on soil while finishing a bounded ascent through rock.
+        // A broken breadcrumb trail uses rescue even for a healthy hauler.
+        // Apply the same rule to that dry uphill rock cut below ground.
+        boolean rescueRock = emergencyStair && wetOrigin == null && bypassFrom == null
+                && p.getBlockY() <= 50 && stairRock(seen);
+        boolean loaded = (kind == Kind.HAUL && (p.getBlockY() <= 50 || stairRock(seen)) || rescueRock)
+                && Prospect.stone(p) >= 128 && p.getInventory().getFreeSlot() < 0;
+        if (!snow && !urgent && !loaded && cacheFrom == null && !haulSpace(p, seen)) return false;
         // Veto visible fluids or unstable material. Never inspect a hidden neighbor.
         for (var dir : Direction.values()) {
             var ray = Sight.ray(p, Vec3.atCenterOf(pos.relative(dir)), Sight.RANGE,
@@ -96,7 +184,8 @@ final class Excavate implements Skill {
             if (ray == null) return false;
             if (ray.getType() == HitResult.Type.MISS) continue;
             var state = p.level().getBlockState(ray.getBlockPos());
-            if (!state.getFluidState().isEmpty() || state.getBlock() instanceof net.minecraft.world.level.block.FallingBlock)
+            if (!state.getFluidState().isEmpty() || state.is(Blocks.POINTED_DRIPSTONE)
+                    || state.getBlock() instanceof net.minecraft.world.level.block.FallingBlock)
                 return false;
         }
         return true;
@@ -104,7 +193,8 @@ final class Excavate implements Skill {
 
     static boolean stairRock(BlockState state) {
         return state.is(Blocks.STONE) || state.is(Blocks.ANDESITE) || state.is(Blocks.DIORITE)
-                || state.is(Blocks.GRANITE) || state.is(Blocks.TUFF) || state.is(Blocks.DEEPSLATE);
+                || state.is(Blocks.GRANITE) || state.is(Blocks.TUFF) || state.is(Blocks.DEEPSLATE)
+                || state.is(Blocks.CINNABAR) || state.is(Blocks.SULFUR);
     }
 
     /** A stronghold search may cut the natural rock of its stair and, once found, the stronghold's own masonry. */
@@ -141,6 +231,11 @@ final class Excavate implements Skill {
     static Excavate debris(Claims claims, BlockPos pos, BlockState state) {
         if (!state.is(Blocks.ANCIENT_DEBRIS)) throw new IllegalArgumentException("Expected debris");
         return new Excavate(claims, pos, state, Vec3.atCenterOf(pos), Kind.DEBRIS, null);
+    }
+
+    static Excavate netherHarvest(Claims claims, BlockPos pos, BlockState state, NetherMaterial material) {
+        if (!state.is(material.block)) throw new IllegalArgumentException("Expected " + material.id);
+        return new Excavate(claims, pos, state, Vec3.atCenterOf(pos), Kind.NETHER_HARVEST, null);
     }
 
     /** Only a witnessed earthen surface in a completed room or the current surveyed floor. */
@@ -207,7 +302,7 @@ final class Excavate implements Skill {
 
     private Excavate(Claims claims, BlockPos pos, BlockState state, Vec3 point, Kind kind,
                      net.minecraft.world.level.block.entity.BlockEntity station) {
-        if ((kind == Kind.ORDINARY && !allowed(state)) || !BlockPos.containing(point).equals(pos))
+        if ((kind == Kind.ORDINARY && !allowed(state) && !state.is(net.minecraft.tags.BlockTags.TERRACOTTA)) || !BlockPos.containing(point).equals(pos))
             throw new IllegalArgumentException("Invalid cut");
         this.kind = kind;
         this.ownLectern = station;
@@ -257,30 +352,62 @@ final class Excavate implements Skill {
                 || state.is(Blocks.SMOOTH_BASALT) || state.is(Blocks.DRIPSTONE_BLOCK) || state.is(Blocks.CLAY);
     }
 
+    /** The hills of the badlands are terracotta down to the stone. Anywhere else somebody laid it. */
+    static boolean allowed(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
+        return allowed(state) || state.is(net.minecraft.tags.BlockTags.TERRACOTTA)
+                && p.level().getBiome(pos).is(net.minecraft.tags.BiomeTags.IS_BADLANDS);
+    }
+
     static int pick(EntityPlayerMPFake player, BlockState state) {
         var inv = player.getInventory();
         int slot = -1, spare = -1;
         float best = 0, next = 0;
+        boolean harvest = ore(state) || state.is(Blocks.NETHER_QUARTZ_ORE);
+        int bestFortune = -1;
         for (int i = 0; i < 36; i++) {
             var stack = inv.getItem(i);
-            if (!stack.is(ItemTags.PICKAXES) || !stack.isCorrectToolForDrops(state) || stack.getDamageValue() >= stack.getMaxDamage()) continue;
-            float speed = stack.getDestroySpeed(state);
+            if (!stack.is(ItemTags.PICKAXES) || !stack.isCorrectToolForDrops(state)
+                    || stack.getDamageValue() >= stack.getMaxDamage()) continue;
+            // Raw materials and gems are the actual objectives. Silk Touch
+            // returns the ore itself. Prefer Fortune over a faster plain tool.
+            int fortune = 0;
+            if (harvest && stack.isEnchanted()) {
+                var effects = stack.getEnchantments();
+                for (var effect : effects.keySet()) {
+                    if (effect.is(Enchantments.SILK_TOUCH)) { fortune = -1; break; }
+                    if (effect.is(Enchantments.FORTUNE)) fortune = effects.getLevel(effect);
+                }
+                if (fortune < 0) continue;
+            }
             // Wear a lesser pickaxe out on plain rock before the last of a diamond one. Only that one mines obsidian.
             if (stack.is(net.minecraft.world.item.Items.DIAMOND_PICKAXE) && FieldKit.usesLeft(stack) < FieldKit.PICK_RESERVE
                     && !state.is(net.minecraft.tags.BlockTags.NEEDS_DIAMOND_TOOL)) {
-                if (speed > next) {
+                if (stack.getDestroySpeed(state) > next) {
                     spare = i;
-                    next = speed;
+                    next = stack.getDestroySpeed(state);
                 }
-            } else if (speed > best) {
+                continue;
+            }
+            if (fortune > bestFortune || fortune == bestFortune && stack.getDestroySpeed(state) > best) {
                 slot = i;
-                best = speed;
+                best = stack.getDestroySpeed(state);
+                bestFortune = fortune;
             }
         }
         return slot >= 0 ? slot : spare;
     }
 
+    private boolean tunnelling;
+    Excavate tunnelCut() { tunnelling = true; return this; }
+
     private boolean equip(EntityPlayerMPFake player) {
+        if (kind == Kind.NETHER_HARVEST && (seen.is(Blocks.CRIMSON_FUNGUS) || seen.is(Blocks.CRIMSON_STEM))) {
+            int axe = seen.is(Blocks.CRIMSON_STEM) ? FieldTools.best(player, "axe") : -1;
+            return Craft.select(player, axe < 0 ? player.getInventory().getFreeSlot() : axe);
+        }
+        if (kind == Kind.OUTCROP && StudioHarvest.wild(seen))
+            return Craft.select(player, StudioHarvest.slot(player,
+                    net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(seen.getBlock()).getPath()));
         if (kind == Kind.REED) return Craft.select(player, player.getInventory().getFreeSlot());
         if (kind == Kind.SPRIG) return Craft.select(player, seen.is(net.minecraft.tags.BlockTags.LEAVES)
                 ? GardenStock.shears(player) : player.getInventory().getFreeSlot());
@@ -290,13 +417,34 @@ final class Excavate implements Skill {
                 return Craft.select(player, i);
             return Craft.select(player, player.getInventory().getFreeSlot());
         }
-        if (!soil(seen) && !brush(seen) && !loose(seen) && !seen.is(Blocks.CLAY)) {
+        boolean snowCap = kind == Kind.HAUL && snowCap(seen)
+                || kind == Kind.UNBURY && seen.is(Blocks.POWDER_SNOW);
+        if (!snowCap && !soil(seen) && !brush(seen) && !loose(seen) && !seen.is(Blocks.CLAY)) {
             int slot = pick(player, seen);
+            if (tunnelling && slot >= 0) {
+                var best = player.getInventory().getItem(slot);
+                if (best.is(net.minecraft.world.item.Items.IRON_PICKAXE)
+                        && (!ore(seen) || !best.isEnchanted())
+                        && best.getMaxDamage() - best.getDamageValue() <= MiningReserve.ORE_RESERVE) {
+                    for (int i = 0; i < 36; i++) {
+                        var stone = player.getInventory().getItem(i);
+                        if (stone.is(net.minecraft.world.item.Items.STONE_PICKAXE)
+                                && (!ore(seen) || !stone.isEnchanted())
+                                && stone.isCorrectToolForDrops(seen) && stone.getDamageValue() < stone.getMaxDamage())
+                            return Craft.select(player, i);
+                    }
+                }
+            }
             return slot >= 0 && Craft.select(player, slot);
         }
         var inv = player.getInventory();
-        for (int i = 0; i < 36; i++) if (inv.getItem(i).is(ItemTags.SHOVELS)
-                && (kind != Kind.HAUL || !inv.getItem(i).isEnchanted())) return Craft.select(player, i);
+        // In a full pack or without a shovel, hand-clear the snow without earning snowballs.
+        if (!snowCap || MenuActions.hasRoom(player, new ItemStack(Items.SNOWBALL, 4))) {
+            boolean plain = kind == Kind.HAUL || emergencyStair && inv.getFreeSlot() < 0;
+            for (int i = 0; i < 36; i++) if (inv.getItem(i).is(ItemTags.SHOVELS)
+                    && (!plain || !inv.getItem(i).isEnchanted() && FieldTools.ordinary(inv.getItem(i))))
+                return Craft.select(player, i);
+        }
         for (int i = 0; i < 36; i++) if (!inv.getItem(i).isEmpty() && !inv.getItem(i).isDamageableItem())
             return Craft.select(player, i);
         for (int i = 0; i < 36; i++) if (inv.getItem(i).isEmpty()) return Craft.select(player, i);
@@ -304,13 +452,28 @@ final class Excavate implements Skill {
     }
 
     private boolean appropriate(EntityPlayerMPFake player) {
+        if (kind == Kind.HAUL && snowCap(seen) && !player.getMainHandItem().isDamageableItem()) return true;
         return kind == Kind.ESCAPE ? player.getMainHandItem().isEmpty() : player.hasCorrectToolForDrops(seen);
+    }
+
+    // Only the lower half of a witnessed side exit under a patched ceiling
+    // can authorize a horizontal rescue cut. It expires on leaving that tile.
+    private BlockPos bypassFrom;
+
+    static Excavate sideExit(Claims claims, BlockPos from, BlockPos pos, BlockState state, Vec3 aim, int pick) {
+        if (from.getY() != pos.getY() || from.distManhattan(pos) != 1 || !(stairRock(state) || soil(state)))
+            throw new IllegalArgumentException("Expected adjacent natural exit");
+        var cut = rescue(claims, pos, state, aim, pick);
+        cut.bypassFrom = from.immutable();
+        return cut;
     }
 
     private boolean uphill(EntityPlayerMPFake player) {
         int rise = pos.getY() - player.getBlockY();
         int run = pos.atY(player.getBlockY()).distManhattan(player.blockPosition());
-        return (run == 0 && (rise == 2 || emergencyStair && rise == 3) || run == 1 && rise >= 1 && rise <= 3)
+        boolean stair = run == 0 && (rise == 2 || (emergencyStair || kind == Kind.HAUL) && rise == 3)
+                || run == 1 && rise >= 1 && rise <= 3;
+        return (bypassFrom == null ? stair : bypassFrom.equals(player.blockPosition()))
                 && !claims.inYard(pos) && !claims.building(pos.above())
                 && (emergencyStair || player.getHealth() >= 12 && player.getFoodData().getFoodLevel() >= 10);
     }
@@ -319,12 +482,14 @@ final class Excavate implements Skill {
         if (pickupTicks > 0) {
             // The server delays pickup after breaking a block. Don't start
             // the next climb until the loose drop can enter the inventory.
-            if (!Farm.ready(player) || !player.onGround() || !player.blockPosition().equals(pos)
+            if (player.isInLiquid() || player.isOnFire() || !player.onGround() || !player.blockPosition().equals(pos)
                     || --pickupTicks == 0) return Outcome.SUCCESS;
             return Outcome.RUNNING;
         }
         boolean nether = player.level().dimension() == net.minecraft.world.level.Level.NETHER;
         boolean permitted = switch (kind) {
+            case OUTCROP -> player.level() == player.level().getServer().overworld()
+                    && !claims.inYard(pos) && !claims.nearSettlement(pos) && !claims.building(pos.above());
             case REED -> BookCane.upper(player, claims, pos);
             case SPRIG -> player.level() == player.level().getServer().overworld()
                     && !claims.inYard(pos) && GardenStock.natural(seen);
@@ -335,9 +500,12 @@ final class Excavate implements Skill {
             case RUNG -> player.level() == player.level().getServer().overworld() && claims.inYard(pos)
                     && !Place.occupied(player, pos);
             case UNBURY -> player.level() == player.level().getServer().overworld()
-                    && player.blockPosition().equals(pos) && loose(seen) && !claims.inYard(pos)
+                    && (player.blockPosition().equals(pos) || player.blockPosition().above().equals(pos)
+                    && BlockPos.containing(player.getEyePosition()).equals(pos))
+                    && (loose(seen) || player.isInPowderSnow && seen.is(Blocks.POWDER_SNOW)) && !claims.inYard(pos)
                     && player.getBoundingBox().intersects(new AABB(pos));
-            case ORDINARY, RECLAIM, GENERATOR, BREACH -> player.level() == player.level().getServer().overworld();
+            case ORDINARY -> player.level() == player.level().getServer().overworld() && allowed(player, pos, seen);
+            case RECLAIM, GENERATOR, BREACH -> player.level() == player.level().getServer().overworld();
             case KILN -> player.level() == player.level().getServer().overworld() && !claims.inYard(pos)
                     && MenuActions.hasRoom(player, new ItemStack(Items.FURNACE));
             case PANEL -> player.level() == player.level().getServer().overworld() && claims.inYard(pos)
@@ -345,22 +513,33 @@ final class Excavate implements Skill {
             case ESCAPE -> player.level() == player.level().getServer().overworld() && uphill(player);
             case HAUL -> player.level() == player.level().getServer().overworld() && uphill(player) && haulReady(player);
             case DEBRIS -> nether || player.level() == player.level().getServer().overworld();
+            case NETHER_HARVEST -> nether && (seen.is(Blocks.NETHER_QUARTZ_ORE) || seen.is(Blocks.BLACKSTONE)
+                    || seen.is(Blocks.CRIMSON_STEM) || seen.is(Blocks.CRIMSON_FUNGUS));
             case COLLECTOR -> nether && pos.getY() == player.getBlockY() - 1;
             case TUNNEL -> nether && player.getBlockY() >= 8 && player.getBlockY() <= 23
                     && (pos.getY() == player.getBlockY() || pos.getY() == player.getBlockY() + 1)
                     && pos.atY(player.getBlockY()).distManhattan(player.blockPosition()) == 1;
         };
-        if (++ticks > (kind == Kind.ESCAPE ? 320 : 160) || !player.onGround() || !player.isAlive()
-                || (emergencyStair ? !uphill(player) : player.getHealth() <= 6 || player.getFoodData().getFoodLevel() == 0)
+        if (++ticks > (kind == Kind.ESCAPE ? 320 : 160) || wetOrigin == null && !player.onGround() || !player.isAlive()
+                || (emergencyStair ? !uphill(player) : kind != Kind.UNBURY
+                    && (player.getHealth() <= 6 || player.getFoodData().getFoodLevel() == 0))
                 || !permitted
-                || player.isInLiquid() || player.isOnFire()
+                || cacheFrom != null && (!cacheFrom.equals(player.blockPosition()) || claims.inYard(pos)
+                        || claims.building(pos.above()) || player.getHealth() <= 12
+                        || player.getFoodData().getFoodLevel() <= 11 || !haulReady(player))
+                || (wetOrigin == null ? player.isInLiquid() : !wetOrigin.equals(player.blockPosition())
+                    || !player.isInWater() || player.isUnderWater() || player.isInLava())
+                || player.isOnFire()
                 || player.isPassenger() || !MenuActions.canUseMenu(player) || player.containerMenu != player.inventoryMenu
                 || (!clearing && kind != Kind.PANEL && kind != Kind.BOARD && claims.building(pos))
                 || !Protection.permits(player, pos) || !claims.acquire(player, pos, this))
             return fail("unsafe or reserved cut");
         // Only a safety veto. Never derive a direction or a target from an unseen entity.
         var space = new AABB(pos.above());
-        if (kind != Kind.UNBURY && player.getBoundingBox().intersects(space)
+        // A wild flower can occupy the worker's own cell. It provides no footing to remove.
+        boolean softPlant = kind == Kind.OUTCROP && StudioHarvest.wild(seen)
+                && seen.getCollisionShape(player.level(), pos).isEmpty();
+        if (kind != Kind.UNBURY && !softPlant && player.getBoundingBox().intersects(space)
                 || !player.level().getEntities(player, space, e ->
                 e instanceof net.minecraft.world.entity.LivingEntity && e.isAlive() && !e.isSpectator()).isEmpty())
             return fail("occupied footing");
@@ -370,7 +549,8 @@ final class Excavate implements Skill {
             if (!Protection.permits(player, other) || (!clearing && claims.building(other)) || !claims.acquire(player, other, this))
                 return fail("protected vegetation");
         }
-        var hit = Sight.aim(player, pos, point);
+        var hit = kind == Kind.UNBURY && BlockPos.containing(player.getEyePosition()).equals(pos)
+                ? Sight.buriedHead(player, pos) : Sight.aim(player, pos, point);
         if (hit == null || kind == Kind.UNBURY && hit.getDirection() != Direction.UP)
             return fail("cannot aim at " + pos.toShortString() + inTheWay(player));
         var current = player.level().getBlockState(pos);
@@ -394,10 +574,14 @@ final class Excavate implements Skill {
             return Outcome.RUNNING;
         }
         if (side == null) {
-            if (kind != Kind.HAUL && kind != Kind.KILN && player.getInventory().getFreeSlot() < 0
-                    && !(emergencyStair && haulReady(player))
-                    && !(kind == Kind.ORDINARY && ore(seen) && ExposedOre.canStack(player, seen)))
+            // Clearing the sand or gravel intersecting our body is urgent. A full
+            // pack simply leaves its drop in the world under ordinary pickup rules.
+            if (kind != Kind.HAUL && kind != Kind.KILN && kind != Kind.UNBURY && player.getInventory().getFreeSlot() < 0
+                    && cacheFrom == null && !(emergencyStair && haulReady(player))
+                    && !(kind == Kind.ORDINARY && ore(seen) && ExposedOre.canStack(player, seen))) {
+                blockedByPack = true;
                 return fail("need inventory space");
+            }
             if (!equip(player) || !appropriate(player)) return fail("need appropriate tool");
             tool = player.getMainHandItem().copy();
             side = hit.getDirection();

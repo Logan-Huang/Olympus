@@ -5,6 +5,7 @@ import type { Point } from './mapMath.ts';
 import { location } from './works.ts';
 import { districtCells, ongoing } from './district.ts';
 import { HouseSize, containsPlot, footprint } from './houseSize.ts';
+import { constructionSites } from './mapSites.ts';
 
 type BearingName = SiteOrder['direction'];
 type Building = NonNullable<Snapshot['buildings']>[number];
@@ -55,6 +56,10 @@ export function readAreas(value:string|null):Area[] {
   if (value.length>2_000_000) throw Error('Saved areas are too large to open.');
   return catalog.parse(JSON.parse(value));
 }
+export function openCatalog(id:string|null) {
+  try {return {items:readAreas(id?localStorage.getItem(id):null),failed:false};}
+  catch {return {items:[],failed:true};}
+}
 export function writeAreas(items:Area[]) {
   const text=JSON.stringify(catalog.parse(items));
   if (text.length>2_000_000) throw Error('Remove an unused route before saving more.');
@@ -66,6 +71,7 @@ export function observed(data:Snapshot):Ground {
   const tiles=surfaceIndex(data.surface);
   const sightings=new Map(data.terrain.map(c=>[key(c),c]));
   const zones=data.protectedAreas.filter(a=>a.dimension===data.dimension);
+  const sites=constructionSites(data);
   const occupied=new Set<string>();
   for(const job of data.projects??[]) if(ongoing(job)) for(const cell of districtCells(job)) occupied.add(key(cell));
   for(const c of data.storage??[]) if(c.dimension===data.dimension) occupied.add(key(c));
@@ -82,7 +88,8 @@ export function observed(data:Snapshot):Ground {
     // A nearby underground sighting cannot stand in for the height of a missing surface tile.
     const at=top && seen?.y===top.y ? seen : tiles.size ? top : seen;
     const cell=at && { y:at.y+1, block:at.block.replace(/^minecraft:/,''),
-      blocked:occupied.has(id) || zones.some(a=>a.minX<=p.x && p.x<=a.maxX && a.minZ<=p.z && p.z<=a.maxZ) };
+      blocked:occupied.has(id) || sites.some(site=>site.bounds&&inside(site.bounds,p))
+        || zones.some(a=>a.minX<=p.x && p.x<=a.maxX && a.minZ<=p.z && p.z<=a.maxZ) };
     memo.set(id,cell);
     return cell;
   };

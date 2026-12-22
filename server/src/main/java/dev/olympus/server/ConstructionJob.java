@@ -1,0 +1,49 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+
+/** A live site owns its footprint, worker slots and completion callbacks independently of the preview. */
+abstract class ConstructionJob {
+    // Player commissions keep their crew slots during a supply shortage, death or failed walk.
+    // Automatic shelter surveys use the settlement's separate alternate-site recovery policy.
+    final java.util.Map<Agent, Integer> vacancies = new java.util.LinkedHashMap<>();
+    // A failed walk is local to one resident and one site. A different project can still use them.
+    final Approaches approaches = new Approaches();
+
+    static final class Approaches {
+        private final java.util.Map<Agent, Integer> retryAt = new java.util.HashMap<>();
+
+        void failed(Agent agent, int now) { retryAt.put(agent, now + 600); }
+        boolean ready(Agent agent, int now) { return retryAt.getOrDefault(agent, 0) <= now; }
+    }
+
+    boolean commissioned;
+    /** Someone asked for a Nether portal beside this one, once it is finished and safe to live in. */
+    boolean portal;
+
+    Agent vacancy(int now) {
+        for (var entry : vacancies.entrySet()) if (entry.getValue() <= now) return entry.getKey();
+        return null;
+    }
+
+    boolean accepts(Agent prior, Agent candidate) {
+        return prior.equals(candidate) || !vacancies.containsKey(candidate);
+    }
+
+    abstract boolean active();
+    abstract boolean built();
+    /** The ground around the finished building, for a portal beside it. */
+    abstract PortalCourt court();
+    abstract LiveSnapshot.Project snapshot();
+    abstract String status();
+    abstract Skill member(Agent agent);
+    abstract void finished(Tasks.Completion completion);
+    abstract boolean working(Agent agent);
+    void releaseExtra(Agent agent) { throw new IllegalStateException("Cannot release a core builder"); }
+    abstract void transfer(Agent from, Agent to);
+    abstract BlockPos rally();
+    abstract int width();
+    abstract int depth();
+    abstract Skill volunteer(Agent agent, EntityPlayerMPFake player);
+}

@@ -133,7 +133,11 @@ export function sculpt(id:string, props:Record<string,string>, {box,cross,lamp}:
     box([.325,0,.325],[.675,.31,.675],{id:'flower_pot'});
     box([.285,.275,.285],[.715,.39,.715],{id:'flower_pot'});
     box([.34,.39,.34],[.66,.41,.66],{id:'dirt'});
-    if(id!=='flower_pot') cross(.405,.59,.74,{id:id.slice(7),finish:'flower'});
+    if(id==='potted_cactus') box([.375,.405,.375],[.625,1,.625],{id:'cactus'});
+    else if(id.endsWith('_azalea_bush')) {
+      cross(.405,.36,.66,{id,finish:'flower'});
+      box([.19,.65,.19],[.81,.99,.81],{id});
+    } else if(id!=='flower_pot') cross(.405,.59,.74,{id:id.slice(7),finish:'flower'});
   } else if(id.endsWith('_leaves')||id.endsWith('azalea')) {
     if(id.endsWith('azalea')) box([.41,0,.41],[.59,.53,.59],{id:'oak_log',finish:'bark'});
     box([0,id.endsWith('azalea')?.34:0,0],[1,1,1],{id,finish:'foliage'});
@@ -156,10 +160,10 @@ export function sculpt(id:string, props:Record<string,string>, {box,cross,lamp}:
     for(const x of [0,.8125]) panel(x,0,head?.8125:0,.1875,.1875,.1875,{id:'oak'});
   } else if(!opaque(id)) {
     const grass=/_grass|^grass|fern/.test(id);
-    cross(0,props.half||grass?1:.93,1.1,{id,finish:grass?'grass':props.half==='lower'?'lower':props.half==='upper'?'upper':'flower'});
+    cross(0,props.half||grass?1:.93,1.1,{id,finish:props.half==='lower'?'lower':props.half==='upper'?'upper':grass?'grass':'flower'});
   } else {
     const lit=id==='shroomlight'||id==='glowstone';
     if(lit)lamp(.5,false,.72);
-    box([0,0,0],[1,id==='dirt_path'?.938:1,1],lit?{id:'shroomlight',emission:.92}:undefined);
+    box([0,0,0],[1,id==='dirt_path'?.938:1,1],lit?{id,emission:.92}:undefined);
   }
 }

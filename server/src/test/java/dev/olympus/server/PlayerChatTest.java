@@ -4,6 +4,12 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PlayerChatTest {
+    @Test void projectCrewQuestionsUseTheCurrentServerReport() {
+        assertTrue(PlayerChat.directReply("who is working on the house", true));
+        assertTrue(PlayerChat.houseCrew("Who's building our new house right now?"));
+        assertTrue(PlayerChat.houseCrew("Which agents are assigned to my project?"));
+        assertFalse(PlayerChat.houseCrew("Start building the house"));
+    }
     @Test void nearbyResourcesUseWitnessedBlockIds() {
         assertEquals("iron_ore", PlayerChat.findBlock("Where can I find iron?"));
         assertEquals("spruce_log", PlayerChat.findBlock("Have you seen any spruce logs nearby?"));
@@ -115,6 +121,15 @@ class PlayerChatTest {
         assertEquals(new PlayerChat("Ares", "how are you?", false), PlayerChat.parse("@AI.Ares, how are you?"));
         assertEquals(new PlayerChat("Ares", "wait", false), PlayerChat.parse("@Ares wait"));
     }
+    @Test void socialChatReachesLocalDialogueAndFactsStayAuthoritative() {
+        for (var text : java.util.List.of("hello", "How are you?", "thanks", "what's up?", "bye")) {
+            assertFalse(PlayerChat.directReply(text, true), text);
+            assertTrue(PlayerChat.directReply(text, false), text);
+        }
+        assertTrue(PlayerChat.directReply("Can you see any stone?", true));
+        assertTrue(PlayerChat.directReply("what are you doing?", true));
+    }
+
     @Test void smallTalkHasNoTaskOrCommandSideEffects() {
         for (String line : new String[]{"hello", "hey team!", "Yo", "how are you?", "thanks", "what's up?"}) {
             assertTrue(PlayerChat.factual(line));

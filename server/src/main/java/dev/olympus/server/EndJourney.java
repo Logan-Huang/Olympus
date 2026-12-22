@@ -25,10 +25,13 @@ final class EndJourney extends JobSteps {
 
     static EndgamePlan.Pack pack(EntityPlayerMPFake p, Tasks tasks) {
         var overworld = p.level().dimension() == Level.OVERWORLD;
+        var room = StrongholdView.recall(p).frames;
+        // Eyes already set, by this worker or anyone else, need not be fetched again.
+        int need = room.size() < EndgamePlan.EYES ? EndgamePlan.EYES : (int) room.values().stream().filter(eye -> !eye).count();
         return new EndgamePlan.Pack(Progression.count(p, Items.ENDER_EYE), Progression.count(p, Items.ENDER_PEARL),
                 Progression.count(p, Items.BLAZE_ROD), Progression.count(p, Items.BLAZE_POWDER),
                 overworld && Portals.nearest(tasks.portals, p, PortalBook.Kind.PORTAL, 400, spot -> true) != null,
-                !StrongholdView.recall(p).frames.isEmpty());
+                !room.isEmpty(), need);
     }
 
     /** The existing job for one step of the late game. */
@@ -70,6 +73,7 @@ final class EndJourney extends JobSteps {
             return p.level().dimension() != Level.END;
         }
         // Out of night or fortress: a trip that came home with a few rods or pearls still moved the plan along.
-        return (step == EndgamePlan.Step.RODS || step == EndgamePlan.Step.PEARLS) && ++misses < TRIES;
+        // So does another look at the frames, from wherever the last try ended.
+        return (step == EndgamePlan.Step.RODS || step == EndgamePlan.Step.PEARLS || step == EndgamePlan.Step.ENTER) && ++misses < TRIES;
     }
 }

@@ -124,7 +124,7 @@ class ChatTriageTest {
         triage.dispatched();
         triage.end();
         triage.tick();
-        assertTrue(sent.isEmpty());
+        assertEquals(List.of("handled", "handled"), reasons());
     }
 
     @Test void refusedDispatchesAndFullySkippedGroupsAreDropped() {
@@ -160,7 +160,7 @@ class ChatTriageTest {
         triage.end();
         triage.settle(answered, true, "no_reply");
         triage.tick();
-        assertEquals(1, sent.size());
+        assertEquals(List.of("fallback", "handled"), reasons());
     }
 
     @Test void aGroupIsAnsweredWhenAnyMemberReplies() {
@@ -174,7 +174,7 @@ class ChatTriageTest {
         triage.settle(first, false, "no_reply");
         triage.settle(second, true, "no_reply");
         triage.tick();
-        assertTrue(sent.isEmpty());
+        assertEquals(List.of("handled"), reasons());
 
         triage.begin("Owner", "@everyone anyone up for a raid?", true);
         var one = triage.attach();
@@ -184,7 +184,7 @@ class ChatTriageTest {
         triage.settle(one, false, "no_reply");
         triage.settle(two, false, "cancelled");
         triage.tick();
-        assertEquals(List.of("cancelled"), reasons());
+        assertEquals(List.of("handled", "cancelled"), reasons());
     }
 
     @Test void anOutcomeBeforeTheDispatchClosesIsStillCountedOnce() {

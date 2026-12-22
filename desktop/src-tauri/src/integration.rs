@@ -580,7 +580,7 @@ fn run_and_check(project: TempDir, host: Host, local: bool) {
         println!("Confirmed exactly one verified automatic backup after clean shutdown");
         status.backups[0].clone()
     } else {
-        host.backup(None).unwrap()
+        host.backup().unwrap()
     };
     let summary = serde_json::to_value(backup).unwrap();
     assert_eq!(summary["includesMemory"], true);

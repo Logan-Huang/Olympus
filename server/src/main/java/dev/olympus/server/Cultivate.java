@@ -15,7 +15,7 @@ final class Cultivate implements Skill {
     private final boolean plant;
     private final RiversideGarden.Site reseed;
     private String detail;
-    private boolean tilled;
+    private int tillings;
 
     Cultivate(Claims claims, BlockPos soil, boolean plant) {
         this(claims, soil, plant, null);
@@ -49,17 +49,27 @@ final class Cultivate implements Skill {
         if (!Farm.ready(player) || !player.onGround() || !Protection.permits(player, soil)
                 || !Protection.permits(player, above) || !claims.acquire(player, soil, this)
                 || !claims.acquire(player, above, this)) return fail("plot unavailable");
-        var hit = Sight.aim(player, soil, Vec3.atCenterOf(soil).add(0, plant ? 0.39 : 0.42, 0));
-        if (hit == null || hit.getDirection() != Direction.UP || !level.getBlockState(above).isAir()) {
+        var top = Vec3.atBottomCenterOf(soil).add(0, .93, 0);
+        var hit = Sight.aim(player, soil, top);
+        // A neighboring crop or the path can obscure the middle of a low tile.
+        for (var side : Direction.Plane.HORIZONTAL) {
+            if (hit != null && hit.getDirection() == Direction.UP) break;
+            hit = Sight.aim(player, soil, top.add(side.getUnitVec3().scale(.24)));
+        }
+        if (hit == null || hit.getDirection() != Direction.UP || !level.getBlockState(above).isAir()
+                || Place.occupied(player, above)) {
             return fail("top of soil obstructed");
         }
         var base = level.getBlockState(soil);
-        if (reseed != null && (!base.is(Blocks.FARMLAND) || !reseed.established(player, claims)
-                || claims.inYard(above) || claims.building(above) || claims.building(soil)))
+        if (reseed != null && (!reseed.established(player, claims)
+                || claims.inYard(above) || claims.inYard(soil) || claims.building(above) || claims.building(soil)))
             return fail("garden changed");
         int seeds = Farm.slot(player, Items.WHEAT_SEEDS);
         if (plant && seeds < 0) return fail("need wheat seeds");
-        if (tilled && !base.is(Blocks.FARMLAND)) return fail("soil changed");
+        // A dry plot can revert to dirt in the tick between tilling and sowing.
+        // Pay for one more hoe use on this same, still bare and leased tile.
+        if (tillings > 0 && !base.is(Blocks.FARMLAND)
+                && (tillings >= 2 || !base.is(Blocks.DIRT))) return fail("soil changed");
         if (plant && base.is(Blocks.FARMLAND)) {
             int before = player.getInventory().countItem(Items.WHEAT_SEEDS);
             if (!Craft.select(player, seeds) || !player.mayUseItemAt(above, Direction.UP, player.getMainHandItem())) {
@@ -75,10 +85,10 @@ final class Cultivate implements Skill {
         if (!base.is(Blocks.GRASS_BLOCK) && !base.is(Blocks.DIRT)) return fail("requires grass or dirt");
         if (!Craft.select(player, tool(player, plant, 1))
                 || !player.mayUseItemAt(soil, Direction.UP, player.getMainHandItem())) return fail("need a working tool");
-        UseBlock.click(player, hit);
+        UseBlock.transform(player, hit);
         if (!level.getBlockState(soil).is(plant ? Blocks.FARMLAND : Blocks.DIRT_PATH)) return fail("tool use unconfirmed");
         if (plant) {
-            tilled = true;
+            tillings++;
             detail = "planting wheat";
             return Outcome.RUNNING;
         }

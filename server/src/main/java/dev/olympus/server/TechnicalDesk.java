@@ -22,7 +22,7 @@ import java.util.Map;
 final class TechnicalDesk {
     static final int PREVIEW_BLOCKS = 12_000;
 
-    record Spawner(int x, int y, int z, String mob, String witness, long tick) {}
+    record Spawner(String dimension, int x, int y, int z, String mob, String witness, long tick) {}
     record Mark(String kind, int x, int y, int z) {}
     record Preview(String code, String title, String kind, int width, int height, int depth, List<LiveSnapshot.Block> blocks,
                    Map<String, Integer> materials, List<Mark> marks, List<String> notes, Integer x, Integer y, Integer z,
@@ -54,7 +54,7 @@ final class TechnicalDesk {
             var known = KnownSpawners.of(server);
             KnownSpawners.Sighting sighting;
             if (farm.spawner() == null) {
-                sighting = known.latest(farm.mob().id());
+                sighting = known.latest(server.overworld().dimension().identifier().toString(), farm.mob().id());
                 if (sighting == null) throw new IllegalStateException("Nobody has seen a " + farm.mob().id() + " spawner yet");
             } else {
                 var at = new BlockPos(farm.spawner().x(), farm.spawner().y(), farm.spawner().z());
@@ -151,7 +151,8 @@ final class TechnicalDesk {
         var text = new StringBuilder();
         for (var s : all.subList(0, Math.min(8, all.size()))) {
             if (!text.isEmpty()) text.append("; ");
-            text.append(s.mob()).append(" at ").append(s.pos().toShortString()).append(" seen by ").append(s.witness());
+            text.append(s.mob()).append(" at ").append(s.pos().toShortString()).append(" in ")
+                    .append(s.dimension()).append(" seen by ").append(s.witness());
         }
         return text.toString();
     }
@@ -184,7 +185,7 @@ final class TechnicalDesk {
     View view(MinecraftServer server) {
         var spawners = new ArrayList<Spawner>();
         for (var s : KnownSpawners.of(server).all())
-            spawners.add(new Spawner(s.x(), s.y(), s.z(), s.mob(), s.witness(), s.tick()));
+            spawners.add(new Spawner(s.dimension(), s.x(), s.y(), s.z(), s.mob(), s.witness(), s.tick()));
         var current = active;
         return new View(status, current == null ? null : preview(current), List.copyOf(spawners), KINDS);
     }

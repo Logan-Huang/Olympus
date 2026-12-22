@@ -12,6 +12,7 @@ final class WorkYard implements Skill {
     private final double radius;
     private int attempt;
     private Skill walk;
+    private Skill repair;
     private final BlockPos bench;
     private final boolean crafting;
     private final java.util.Set<BlockPos> tried = new java.util.HashSet<>();
@@ -19,6 +20,7 @@ final class WorkYard implements Skill {
     private Skill detour;
     private int detours;
     private int settle;
+    private boolean checkedRoom;
     private BlockPos entranceOrigin;
     private BuildLayout entrancePlan;
 
@@ -56,6 +58,7 @@ final class WorkYard implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
+        if (repair != null) return repair.tick(player);
         if (detour != null) {
             var result = detour.tick(player);
             if (result == Outcome.RUNNING) return result;
@@ -68,6 +71,18 @@ final class WorkYard implements Skill {
         if (settle > 0) {
             --settle;
             return Outcome.RUNNING;
+        }
+        // Regrouping or a stock visit can leave a worker inside a different
+        // house. Its only exit may face directly away from this workbench.
+        if (walk == null && !checkedRoom && player.onGround()
+                && player.level() == player.level().getServer().overworld()) {
+            checkedRoom = true;
+            detour = tasks.furnishings.leaveRoom(tasks.assignedBuilder(player), player, tasks, tasks.settlement);
+            if (detour != null) {
+                Olympus.LOG.info("event=yard_leave_home agent={} from={}", player.getScoreboardName(),
+                        player.blockPosition().toShortString());
+                return Outcome.RUNNING;
+            }
         }
         if (walk == null && player.onGround() && inside(player.blockPosition())) {
             var plan = entrancePlan;
@@ -90,11 +105,23 @@ final class WorkYard implements Skill {
             var destination = positions.get(attempt);
             walk = ForestReturn.homeward(tasks, player, destination, attempt == 0 ? radius : 0.32);
             if (walk instanceof Walk leg) {
-                if (player.getY() > destination.getY() + 1.25) leg.timberTrip(player.blockPosition(), tasks.claims());
-                leg.skirtBank(player.blockPosition(), banks);
+                // ForestReturn already budgets for the valley between distant
+                // hills. Local bank avoidance would force the entire journey
+                // to stay within one block of the workbench elevation.
+                if (destination.distSqr(player.blockPosition()) < 32 * 32) {
+                    if (player.getY() > destination.getY() + 1.25) leg.timberTrip(player.blockPosition(), tasks.claims());
+                    leg.skirtBank(player.blockPosition(), banks);
+                }
             }
         }
         var result = walk.tick(player);
+        if (result == Outcome.SUCCESS && crafting && player.onGround() && Farm.ready(player)
+                && YardBench.missing(player, bench)) {
+            walk.stop(player);
+            walk = null;
+            repair = new YardBench(tasks, bench);
+            return Outcome.RUNNING;
+        }
         if (result != Outcome.FAILED || !(walk instanceof Walk leg) || !leg.obstructed() || !Farm.ready(player)) return result;
         Olympus.LOG.info("event=yard_blocked agent={} from={} goal={} reason={}",player.getScoreboardName(),
                 player.blockPosition().toShortString(), positions.get(attempt).toShortString(), walk.detail());
@@ -123,22 +150,26 @@ final class WorkYard implements Skill {
     // A fresh walk starts at the safe landing, never at the bank we just fled.
     // Leave an irreversible child action to its own interruption policy.
     @Override public boolean yieldForRetreat(EntityPlayerMPFake player) {
+        if (repair != null) return false;
         if (detour != null && !(detour instanceof YardApproach) && !detour.yieldForRetreat(player)) return false;
         if (walk != null && !walk.yieldForRetreat(player)) return false;
         if (detour != null) detour.stop(player);
         detour = walk = null;
         settle = 0;
+        checkedRoom = false;
         return true;
     }
 
     @Override public String skillName() { return "workyard"; }
 
     @Override public void stop(EntityPlayerMPFake player) {
+        if (repair != null) repair.stop(player);
         if (detour != null) detour.stop(player);
         if (walk != null) walk.stop(player);
     }
 
     @Override public String detail() {
+        if (repair != null) return repair.detail();
         if (detour != null) return detour.detail();
         return walk == null ? "rechecking workbench access" : walk.detail();
     }

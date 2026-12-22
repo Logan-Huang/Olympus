@@ -6,7 +6,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.phys.Vec3;
 
-/** A last way off a solitary spawn shelf. This is never an edge of the normal route graph. */
+/** A last way off a solitary shelf. This is never an edge of the normal route graph. */
 final class ShelfDescent implements Skill {
     private static final java.util.Map<EntityPlayerMPFake, Integer> cooldown = new java.util.WeakHashMap<>();
     private final BlockPos from, landing;
@@ -18,6 +18,29 @@ final class ShelfDescent implements Skill {
         this.from = from;
         this.side = side;
         landing = from.relative(side).below(drop);
+    }
+
+    /** A hungry patient can be stranded on a crown with no one-step exit.
+     * Only step onto visible earth within the player's damage-free distance.
+     * Never use the protected-spawn fallback or peek over an unseen edge. */
+    static ShelfDescent fromCrown(EntityPlayerMPFake p) {
+        if (!p.onGround() || p.isInLiquid() || p.isOnFire() || p.hurtTime > 0 || p.isCrouching()
+                || p.isUsingItem() || p.isSprinting() || p.getY() != p.getBlockY()
+                || p.getDeltaMovement().horizontalDistance() > .13) return null;
+        var start = p.blockPosition().immutable();
+        var terrain = new NavigationTerrain(p, true).surfaceTrip();
+        var here = new NavigationRoute.Cell(start.getX(), start.getZ());
+        var footing = terrain.at(here);
+        if (!footing.level(p.getY()) || !terrain.leaves(here)) return null;
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var adjacent = start.relative(side);
+            var ground = terrain.at(new NavigationRoute.Cell(adjacent.getX(), adjacent.getZ()));
+            if (!ground.dropClear() || !ground.reachableFrom(footing, ground.y())) continue;
+            int drop = (int)(footing.y() - ground.y());
+            if (drop >= 2 && drop <= 3 && ground.level(start.getY() - drop)
+                    && terrain.landing(adjacent.below(drop), side)) return new ShelfDescent(start, side, drop);
+        }
+        return null;
     }
 
     static ShelfDescent find(EntityPlayerMPFake p, Vec3 goal) {
@@ -56,6 +79,9 @@ final class ShelfDescent implements Skill {
         // From the middle of a full block the lip can hide a safe landing.
         // Approach that lip within the support cell, then make a fresh observation.
         for (var side : directions) {
+            // We just checked the landing from our current position. Repeating a
+            // peek at that same lip cannot reveal anything on the next walk.
+            if (atLip(p, start, side)) continue;
             var ledge = Vec3.atCenterOf(start.relative(side)).add(side.getUnitVec3().scale(.45));
             if (!terrain.clear(ledge.x, ledge.y - 2, ledge.z)
                     || !terrain.clear(ledge.x, ledge.y, ledge.z)
@@ -92,6 +118,10 @@ final class ShelfDescent implements Skill {
 
     BlockPos landing() { return landing; }
 
+    private static boolean atLip(EntityPlayerMPFake p, BlockPos start, Direction side) {
+        return p.position().subtract(Vec3.atBottomCenterOf(start)).dot(side.getUnitVec3()) >= .20;
+    }
+
     private static boolean diggable(EntityPlayerMPFake p) {
         for (var dir : Direction.Plane.HORIZONTAL) {
             var beside = p.blockPosition().relative(dir).above();
@@ -123,11 +153,13 @@ final class ShelfDescent implements Skill {
         if (!falling) {
             Survival.inputs(p).stopMovement();
             if (p.hurtTime > 0 || p.isCrouching() || p.isUsingItem() || p.getY() != from.getY()
+                    || from.getY() - landing.getY() <= 3
+                    && from.getY() - landing.getY() > p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
                     || from.getY() - landing.getY() >= 4 && !fit(p, from.getY() - landing.getY())) return Outcome.FAILED;
             if (!Navigator.face(p, target, Heading.WALK_TURN)) return Outcome.RUNNING;
             if (peeking) {
                 if (!p.blockPosition().equals(from)) return Outcome.FAILED;
-                if (delta.dot(side.getUnitVec3()) > .80) {
+                if (!atLip(p, from, side)) {
                     Survival.inputs(p).setForward(.35F);
                     return Outcome.RUNNING;
                 }

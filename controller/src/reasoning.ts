@@ -42,6 +42,8 @@ export const system = [
 ].join('\n');
 
 export interface ReasoningInput {
+  /** Local models get the real speaker turns. No player text belongs in the system message. */
+  chat?: { alias: string; latest: string; prior: readonly { question: string; reply: string }[] };
   task?: 'command' | 'dialogue' | 'situation' | 'architecture';
   site?: Site;
   district?: District;
@@ -267,7 +269,8 @@ export function fitPalette(input: ReasoningInput, contextTokens: number, output:
   if (spare(compact) >= 0) return compact;
   const { panels, tiles, woods } = input.palette;
   const { panel, tile } = input.fixed?.finish ?? {};
-  const words = input.context.toLowerCase();
+  // Keep a named block whether the brief uses its item ID or its display name.
+  const words = input.context.toLowerCase().replace(/[_\s-]+/gu, ' ');
   const named = (item: string) => words.includes(item.replaceAll('_', ' '));
   // A material the owner already fixed is not sent as a menu, so that list costs nothing.
   const offer = (share: number): MaterialChoices => ({

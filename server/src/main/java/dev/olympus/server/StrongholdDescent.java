@@ -26,6 +26,7 @@ import java.util.Set;
  */
 final class StrongholdDescent implements Skill {
     private static final int RUN = 4;
+    private final double targetX, targetZ;
     private final Claims claims;
     private int dx, dz;
     private Skill child;
@@ -33,7 +34,7 @@ final class StrongholdDescent implements Skill {
     private boolean breach, inside, cavity;
     private int treads, turns, seals, looks, ticks, dropTicks, cuts, peeks, centers, caveWalks;
     private Skill centering, cave, retreat;
-    private int drift, drifts, retreatIndex, retreatLeft;
+    private int drift, drifts, retreatIndex, retreatLeft, lastDriftDepth, firstBlockedY;
     private static final int DRIFT = 10;
     private BlockPos caveFrom;
     private EdgePeek.Seen peeked;
@@ -44,9 +45,11 @@ final class StrongholdDescent implements Skill {
     private String found;
     private String seen = "";
 
-    StrongholdDescent(Claims claims, int dx, int dz) {
+    StrongholdDescent(Claims claims, int dx, int dz, double targetX, double targetZ) {
         if (Math.abs(dx) + Math.abs(dz) != 1) throw new IllegalArgumentException("Expected a cardinal heading");
         this.claims = claims;
+        this.targetX = targetX;
+        this.targetZ = targetZ;
         this.dx = dx;
         this.dz = dz;
     }
@@ -112,8 +115,11 @@ final class StrongholdDescent implements Skill {
                     return Outcome.RUNNING;
                 }
                 opened.clear();
+                // The old tail is below the new branch. It is no longer a route back up.
+                trail.subList(retreatIndex + 1, trail.size()).clear();
                 turns = 0;
                 drift = DRIFT;
+                lastDriftDepth = p.getBlockY();
                 Olympus.LOG.info("event=stronghold stage=drift agent={} from={} heading={},{} drifts={}", p.getScoreboardName(),
                         p.blockPosition().toShortString(), dx, dz, drifts);
                 return Outcome.RUNNING;
@@ -170,6 +176,10 @@ final class StrongholdDescent implements Skill {
         var top = ahead.above();
         var low = ahead.below();
         var floor = low.below();
+        // A turn at a flooded landing can point straight back up the stair. Cutting the
+        // "ahead" block there destroys our last dry exit before the drift can begin.
+        if (trail.size() >= 2 && trail.get(trail.size() - 2).below().equals(ahead))
+            return drift > 0 ? driftTurn(p, "keep the previous tread") : turn(p, "keep the previous tread");
         if (drift > 0) return drift(p, here, ahead, top);
         for (var cell : List.of(top, ahead, low, floor))
             if (!Protection.permits(p, cell) || claims.building(cell) || claims.inYard(cell)) return turn(p, "protected ground");
@@ -387,7 +397,9 @@ final class StrongholdDescent implements Skill {
     private Outcome blocked(EntityPlayerMPFake p, String why) {
         var floor = caveWalks < 6 ? caveFloor(p) : null;
         if (floor == null) {
-            if (drifts >= 4 || trail.size() < 4) return fail("blocked on every side: " + why);
+            if (drifts == 0) firstBlockedY = p.getBlockY();
+            if (trail.size() < 4 || !DescentPlan.branch(drifts, firstBlockedY, p.getBlockY()))
+                return fail("blocked on every side: " + why);
             drifts++;
             turns = 0;
             retreatIndex = trail.size() - 2;
@@ -397,6 +409,10 @@ final class StrongholdDescent implements Skill {
             var out = DescentPlan.cardinal(tread.getX() - first.getX() + 0.01 * dx, tread.getZ() - first.getZ() + 0.01 * dz);
             // Each later drift leaves the stair on the next side round.
             for (int i = 1; i < drifts; i++) out = DescentPlan.turn(out[0], out[1]);
+            // After a circuit around the obstruction, head back toward the
+            // intersection of the two actual flights instead of spiralling away.
+            if (drifts > 4 && Math.hypot(targetX - tread.getX(), targetZ - tread.getZ()) >= RUN)
+                out = DescentPlan.cardinal(targetX - tread.getX(), targetZ - tread.getZ());
             dx = out[0];
             dz = out[1];
             detail = "stepping back up the stair to drift away from " + why;
@@ -449,6 +465,16 @@ final class StrongholdDescent implements Skill {
         if (breach && cavity && Excavate.masonry(p.level().getBlockState(p.blockPosition().below()))) return entered(p);
         if (DescentPlan.turnAfter(treads, RUN)) {
             var next = DescentPlan.turn(dx, dz);
+            // Once we are a full spiral below an obstruction, bend back toward
+            // the measured site. Never reverse into the supporting tread.
+            if (drifts > 0 && lastDriftDepth - p.getBlockY() >= RUN * 4) {
+                var here = p.blockPosition();
+                double x = targetX - here.getX(), z = targetZ - here.getZ();
+                if (Math.max(Math.abs(x), Math.abs(z)) > RUN) {
+                    var back = DescentPlan.cardinal(x, z);
+                    if (back[0] != -dx || back[1] != -dz) next = back;
+                }
+            }
             dx = next[0];
             dz = next[1];
         }

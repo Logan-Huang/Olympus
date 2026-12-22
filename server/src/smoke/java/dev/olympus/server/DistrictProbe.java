@@ -10,6 +10,11 @@ import java.util.List;
 public final class DistrictProbe {
     private DistrictProbe() {}
 
+    public static boolean bankRejected() {
+        var report = StockProbe.tasks().report(new Agent("Apollo","Apollo"));
+        return report.startsWith("failed building the bridge") && report.contains("need two visible level banks");
+    }
+
     public static void submit(ServerPlayer actor, BlockPos bank) {
         DistrictChecks.run();
         try {
@@ -27,7 +32,14 @@ public final class DistrictProbe {
                     List.of(),(x,z) -> x < bank.getX()+4 ? bank.getY()-3 : bank.getY());
             var agent = new Agent("Apollo","Apollo");
             if (!agent.id().equals(actor.getUUID())) throw new AssertionError("Expected Apollo");
-            ((DistrictJobs)district.get(manager)).submit(new DistrictReview((ControllerLink)controller.get(manager),
+            var jobs = (DistrictJobs)district.get(manager);
+            // The stop command must use the active task ID, not the stable dashboard ID.
+            jobs.direct(agent,player,"bridge",bank.east(),"east",3);
+            jobs.stop(a -> player);
+            var tasks = StockProbe.tasks();
+            if (tasks.busy(agent) || !tasks.report(agent).startsWith("cancelled "))
+                throw new AssertionError("District stop missed the active task");
+            jobs.submit(new DistrictReview((ControllerLink)controller.get(manager),
                     agent,player,Consultation.CONSOLE,layout,(LiveSnapshot)live.get(manager),List.of(player)));
         } catch (ReflectiveOperationException ex) {
             throw new AssertionError(ex);

@@ -47,7 +47,9 @@ Wait for an online status before opening a profile in **Agents**. **Choose agent
 
 **Biography** shows the agent’s specialty, traits, goals and mood. Recorded experiences add skill outcomes, recent observations and teammate trust. Trust starts at 50% and follows `(successes + 1) / (attempts + 2)` for shared projects. These details and inference counters require a managed server, a ready controller and a matching world ID. Controller data expires after ten seconds and stays separate from imported snapshots.
 
-**Stop all agents** immediately sends the emergency stop. Connected agents remain in survival. **Resume agents** allows new tasks. **Stop server** requests a normal save and shutdown. Create and restore backups in **Settings** only after shutdown. A backup with controller memory includes the database across all worlds. Restoring that backup replaces the whole database after creating a rollback copy. Protect the backup directory.
+**Stop all agents** immediately sends the emergency stop. Connected agents remain in survival. **Resume agents** allows new tasks. **Stop server** requests a normal save and shutdown. Create and restore backups in **Settings** only after shutdown. A backup with controller memory includes the database across all worlds. Restoring that backup replaces the whole database. Both the installation and the snapshot must agree on whether controller memory is present. Protect the backup directory.
+
+The desktop verifies the incoming snapshot before creating a missing world. A complete world gets a verified rollback snapshot. If `level.dat` is missing, the desktop retains any remaining files and paired memory in a separate `server/run/.olympus-previous-*` directory. The restore receipt gives its name. If cleanup leaves temporary files after a successful restore, the receipt lists those too. If a restore is interrupted, preserve `server/run/.olympus-replacement` and the originals it identifies for inspection before launching.
 
 ### Talk privately
 

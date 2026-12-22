@@ -12,6 +12,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
+import net.minecraft.stats.Stats;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
@@ -27,8 +28,6 @@ import net.minecraft.world.entity.monster.illager.Pillager;
 import net.minecraft.world.entity.monster.illager.SpellcasterIllager;
 import net.minecraft.world.entity.monster.zombie.ZombieVillager;
 import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -59,8 +58,8 @@ import java.util.UUID;
  * keep working unless asked for help.
  *
  * <p>Work is bounded: two capped entity queries per scan, one scan every four ticks (eight while
- * fighting), at most six sight rays per scan, a short memory of failed rays and one projectile
- * query per tick while an archer is in view.
+ * fighting), up to six new sight rays plus current opponent and attacker checks. A fresh hit or
+ * nearby threat can advance a scan. IncomingShot has its own six-projectile limit.
  */
 final class Combat {
     /**
@@ -81,6 +80,7 @@ final class Combat {
     private enum Plan { FIGHT, BARE, KITE, ARM, STALK, NONE }
     /** {@code answering} marks a mob taken only because a teammate called for help. */
     private record Pick(Mob mob, boolean provoked, boolean urgent, String reason, boolean answering) {}
+    private record Ignore(int until, boolean hurt) {}
 
     /** Where the worker stood when it first saw a mob, for the leash. */
     private static final class Sighting {
@@ -100,7 +100,6 @@ final class Combat {
     }
 
     private static final EntityTypeTest<Entity, Mob> MOBS = EntityTypeTest.forClass(Mob.class);
-    private static final EntityTypeTest<Entity, Projectile> PROJECTILES = EntityTypeTest.forClass(Projectile.class);
     private static final EntityTypeTest<Entity, LivingEntity> LIVING = EntityTypeTest.forClass(LivingEntity.class);
     private static final int CANDIDATES = 16;
     private static final int NEAR_CANDIDATES = 12;
@@ -113,7 +112,6 @@ final class Combat {
     private static final int RETALIATE = 100;
     private static final int WITNESS = 60;
     private static final int STALL = 200;
-    private static final int UNSEEN = 40;
     private static final int RECOVERY = 200;
     /**
      * Attack-on-sight range. Past a skeleton's 16-block firing range so archers are met first, inside
@@ -133,8 +131,16 @@ final class Combat {
     private final int baseline;
     private int lastStamp;
     private final Map<UUID, Post> board;
-    private final Navigator navigator = new Navigator();
-    private final Map<Integer, Integer> ignored = new HashMap<>();
+    private final Navigator navigator = new Navigator().lavaMargin();
+    private final Navigator stair = new Navigator(true).lavaMargin();
+    private BlockPos rimCheck;
+    private int rimCheckedAt;
+    private boolean besideLava;
+    private Vec3 tread;
+    private ArcherCrossing crossing;
+    private int blockedDamage;
+    private int spans;
+    private final Map<Integer, Ignore> ignored = new HashMap<>();
     private final Map<Integer, Integer> hidden = new HashMap<>();
     private final Map<Integer, Sighting> sightings = new HashMap<>();
     private final int[] seenIds = new int[SEEN];
@@ -167,9 +173,14 @@ final class Combat {
     private Vec3 anchor;
     private int engagedAt;
     private int progressAt;
-    private int visibleAt;
     private int nextScan;
+    private int lastNear = -1;
+    private IncomingShot incoming;
     private int strafeUntil;
+    private int archerRetry;
+    private boolean edging;
+    private int archerHits;
+    private CombatPlan.BowDraw draw;
     private int recoverUntil;
     private int jumpedAt;
     private int rangedBlockedUntil;
@@ -192,6 +203,7 @@ final class Combat {
     private Mode mode = Mode.MELEE;
     private double danger;
     private int crowd;
+    private int loneMob;
     /** Observed middle of the nearby attackers, or null with one or none. */
     private Vec3 crowdCenter;
     /** Up to four close melee attackers from the last scan. Their positions are read again every tick. */
@@ -217,7 +229,17 @@ final class Combat {
      * teammate or a mob already at arm's length cannot wait. A mob seen across a field can.
      */
     boolean pressing(EntityPlayerMPFake p) {
-        return target != null && (urgent || provoked || plan == Plan.KITE || p.distanceTo(target) <= 6);
+        return incoming != null || target != null && (urgent || provoked || plan == Plan.KITE || p.distanceTo(target) <= 6);
+    }
+
+    /** A close enemy just seen by the retreat reflex can have rounded a previously occluding corner. */
+    void nearby(Mob mob, int now) {
+        int id = mob == null ? -1 : mob.getId();
+        if (id != lastNear && mob != null && mob != target) {
+            hidden.remove(id);
+            nextScan = now;
+        }
+        lastNear = id;
     }
 
     /**
@@ -266,6 +288,17 @@ final class Combat {
 
     String detail() { return detail; }
 
+    /** An archer that two whole fights could not get near. Its arrows wear the shield out, so it is left behind. */
+    private int unreached = -1, futile, leaveUntil, helpless;
+    private boolean leave;
+
+    /** Once, when a fight with an archer out of reach has been given up. */
+    boolean takeLeave() {
+        boolean now = leave;
+        leave = false;
+        return now;
+    }
+
     /** A short window after a fight in which a worker with a paused task may eat. */
     boolean recovering(int now) { return now < recoverUntil; }
 
@@ -279,12 +312,13 @@ final class Combat {
     /**
      * Choose, keep or drop a fight. No inputs. True when the agent should take control this tick.
      */
-    boolean plan(EntityPlayerMPFake p, int now, boolean busy) {
+    boolean plan(EntityPlayerMPFake p, int now, boolean busy, Creeper watched, IncomingShot shot) {
         clock = now;
         this.busy = busy;
+        incoming = shot;
         if (target != null) {
             if (target.isDeadOrDying()) finish(p, now);
-            else if (!target.isAlive() || !valid(p, target, now)) {
+            else if (!target.isAlive() || !valid(p, target)) {
                 if (target.isRemoved()) killed = target.getUUID();
                 end(p, now, "lost", 0);
             }
@@ -295,23 +329,25 @@ final class Combat {
         if (now >= nextScan || hurt) {
             nextScan = now + (target == null ? 4 : 8);
             long started = System.nanoTime();
-            var pick = scan(p, now, busy);
+            var pick = scan(p, now, busy, watched);
             decide(p, now, busy, pick);
             publish(p);
             account(now, System.nanoTime() - started);
         } else if (target != null) {
             check(p, now);
         }
-        return target != null || assist != null || dressing != null;
+        return incoming != null && now >= helpless || target != null || assist != null || dressing != null;
     }
 
     /** Carry out the current fight. False once it is over for this tick. */
     boolean act(EntityPlayerMPFake p, int now, Tasks tasks) {
+        releaseEdge(p);
         heldSince = 0;
-        if (dressing != null && target != null && p.distanceTo(target) < 6) {
+        if (dressing != null && (incoming != null || target != null && p.distanceTo(target) < 6)) {
             dressing.stop(p);
             dressing = null;
         }
+        if (incoming != null && intercept(p)) return true;
         if (dressing != null) {
             var outcome = dressing.tick(p);
             if (outcome == Skill.Outcome.RUNNING) {
@@ -323,9 +359,15 @@ final class Combat {
             dressing = null;
             return target != null;
         }
-        if (target == null) return assist != null && help(p, now);
+        if (target == null && assist == null) {
+            // Nothing to block it with and no room to step aside. Leave the controls to whoever looks for cover.
+            helpless = now + 10;
+            return false;
+        }
+        if (target == null) return help(p, now);
         observe(p, now);
         noteShield(p);
+        if (crossCut(p, tasks.claims())) return true;
         boolean ok = switch (plan) {
             case ARM -> arm(p, now, tasks);
             case STALK -> stalk(p, now);
@@ -359,7 +401,7 @@ final class Combat {
         if (target != null) {
             Olympus.LOG.info("event=combat_end agent={} target={} reason=interrupted hits={}", alias, name(target), hits);
             // A creeper is handed to CreeperDefense. Let it finish the exchange before walking up again.
-            if (plan == Plan.STALK) ignored.put(target.getId(), clock + 40);
+            if (plan == Plan.STALK) ignored.put(target.getId(), new Ignore(clock + 40, false));
             target = null;
         }
         stopArming(p);
@@ -376,8 +418,8 @@ final class Combat {
 
     // ---- Selection ----
 
-    private Pick scan(EntityPlayerMPFake p, int now, boolean busy) {
-        ignored.values().removeIf(until -> until <= now);
+    private Pick scan(EntityPlayerMPFake p, int now, boolean busy, Creeper watched) {
+        ignored.values().removeIf(skip -> skip.until() <= now);
         hidden.values().removeIf(until -> until <= now);
         if (sightings.size() > 24) sightings.values().removeIf(seen -> now - seen.last > 600);
         // Two capped queries: close mobs always fill first, so a crowd across the field cannot hide an
@@ -387,7 +429,14 @@ final class Combat {
                 mob -> Hostiles.profile(mob) != null && !hidden.containsKey(mob.getId()), mobs, NEAR_CANDIDATES);
         var close = p.getBoundingBox().inflate(NEAR, 6, NEAR);
         var far = new ArrayList<Mob>(CANDIDATES);
-        p.level().getEntities(MOBS, p.getBoundingBox().inflate(SIGHT, 10, SIGHT), mob -> Hostiles.profile(mob) != null
+        // A skeleton can fire from a ledge above the usual walking search.
+        // With ammunition, check that part of its firing range too. Keep the
+        // same cap on candidates and sight rays.
+        boolean launcher = launcherSlot(p) >= 0;
+        var usual = p.getBoundingBox().inflate(SIGHT, 10, SIGHT);
+        var bounds = launcher ? p.getBoundingBox().inflate(SIGHT, CombatPlan.ARCHER_RANGE, SIGHT) : usual;
+        p.level().getEntities(MOBS, bounds, mob -> Hostiles.profile(mob) != null
+                && (usual.intersects(mob.getBoundingBox()) || RangedCover.archer(mob))
                 && !hidden.containsKey(mob.getId()) && !mob.getBoundingBox().intersects(close), far, CANDIDATES);
         mobs.addAll(far);
         if (target != null && !mobs.contains(target)) mobs.add(target);
@@ -413,10 +462,10 @@ final class Combat {
                     && post.level() == p.level() && post.where().distanceToSqr(p.position()) <= SIGHT * SIGHT)
                 attackers.add(post.target());
         }
-        boolean launcher = launcherSlot(p) >= 0;
         boolean armedNow = bestMelee(p, null) instanceof CombatPlan.Weapon weapon && weapon.damage() >= 4 || launcher;
         danger = 0;
         crowd = 0;
+        loneMob = -1;
         brawlers.clear();
         double sumX = 0, sumZ = 0;
         avoid = false;
@@ -425,6 +474,7 @@ final class Combat {
         seenCount = 0;
         int rays = 0;
         Pick best = null;
+        int bestPriority = Integer.MAX_VALUE;
         double bestScore = Double.MAX_VALUE;
         for (var mob : mobs) {
             var kind = Hostiles.profile(mob);
@@ -447,7 +497,7 @@ final class Combat {
                     hidden.put(mob.getId(), now + HIDDEN + Math.floorMod(mob.getId(), 8));
                     continue;
                 }
-            } else if (!p.hasLineOfSight(mob) && !(mob == target && now - visibleAt <= UNSEEN)) continue;
+            } else if (!p.hasLineOfSight(mob)) continue;
             if (kind.kind() == Kind.AVOID) {
                 avoid |= distance <= 16;
                 continue;
@@ -461,6 +511,7 @@ final class Combat {
             if (distance <= CROWD && Math.abs(mob.getY() - p.getY()) <= 4) {
                 danger += kind.danger() * Math.max(0.35, mob.getHealth() / Math.max(1, mob.getMaxHealth()));
                 crowd++;
+                loneMob = crowd == 1 ? mob.getId() : -1;
                 sumX += mob.getX();
                 sumZ += mob.getZ();
                 if (kind.kind() != Kind.RANGED && brawlers.size() < 4) brawlers.add(mob);
@@ -468,7 +519,11 @@ final class Combat {
             boolean ranged = kind.kind() == Kind.RANGED || kind.kind() == Kind.FLYING;
             if (ranged && distance <= 18) archers = true;
             boolean explosive = kind.kind() == Kind.EXPLOSIVE;
-            if (ignored.containsKey(mob.getId()) && !hitMe) continue;
+            // A retreat may have reached the lava since declining this fight.
+            // Keep the normal timeout for stalled or unreachable opponents.
+            var skip = ignored.get(mob.getId());
+            if (mob == watched || skip != null && !hitMe && !(skip.hurt() && pinnedByLava(p, mob))) continue;
+            if (now < leaveUntil && mob.getId() == unreached && distance > 5) continue;
             // A burning mob in daylight or a mob in lava is left to the sun and the fire.
             if (mob.isInLava() || mob.isOnFire() && !mob.fireImmune() && !hitMe && !ally && distance > 6) continue;
             if (explosive && sighting.approaches > 4) continue;
@@ -485,7 +540,8 @@ final class Combat {
             boolean hunted = HuntIntent.wants(p, mob);
             // A busy worker looks up from its job after a second for a mob that is not yet a threat.
             boolean noticed = now - sighting.since >= NOTICE || sightings.get(mob.getId()) != sighting;
-            if (busy && mob != target && !urgent && !hunted && distance > 6 && !noticed) continue;
+            boolean inBowRange = RangedCover.archer(mob) && distance <= CombatPlan.ARCHER_RANGE;
+            if (busy && mob != target && !urgent && !hunted && !inBowRange && distance > 6 && !noticed) continue;
             boolean answering = false;
             if (mob == target) {
                 handoff = !provoked && hits == 0 && !this.provoked && distance > 5 && yields(p, mob, kind, armedNow, busy, distance);
@@ -494,13 +550,16 @@ final class Combat {
                 if (!assigned(p, mob, kind, armedNow, busy, distance, owners.contains(mob.getId()))) continue;
                 answering = onCall;
             }
-            // Finish the current opponent unless another attacker is clearly closer. Prefer the weakest.
-            // A creeper waits behind anything that is already swinging.
+            // An old target's six-block bonus must not bury a fresh hit, leap or drawn bow.
+            // CreeperDefense controls the near fuse. Never prioritise walking up to a creeper.
+            int priority = explosive ? 4 : CombatPlan.priority(distance,
+                    hitMe && p.tickCount - p.getLastHurtByMobTimestamp() <= 10, inBowRange && drawing(mob));
             double score = distance - (mob == target ? 6 : 0) - (hitMe ? 3 : 0) - (ally ? 3 : 0) - (hunted ? 2 : 0)
                     - 2 * (1 - mob.getHealth() / Math.max(1, mob.getMaxHealth())) + (explosive ? 4 : 0);
-            if (score < bestScore) {
+            if (priority < bestPriority || priority == bestPriority && score < bestScore) {
+                bestPriority = priority;
                 bestScore = score;
-                best = new Pick(mob, provoked, urgent, hitMe ? "retaliate" : ally ? "defend" : hunted ? "hunt" : "hostile",
+                best = new Pick(mob, provoked, urgent || inBowRange, hitMe ? "retaliate" : ally ? "defend" : hunted ? "hunt" : "hostile",
                         answering);
             }
         }
@@ -514,7 +573,7 @@ final class Combat {
                              double distance, boolean owner) {
         long time = p.level().getGameTime();
         double mine = CombatPlan.allocationKey(distance, armedNow, busy);
-        boolean weak = Hostiles.weak(mob);
+        boolean weak = Hostiles.weak(mob) || RangedCover.archer(mob);
         int engaged = 0, better = 0;
         boolean distress = owner;
         for (var post : board.values()) {
@@ -558,7 +617,6 @@ final class Combat {
     private void decide(EntityPlayerMPFake p, int now, boolean busy, Pick pick) {
         if (pick == null) {
             if (target != null && handoff) end(p, now, "handoff", 100);
-            else if (target != null && now - visibleAt > UNSEEN) end(p, now, "lost", 0);
             if (target == null) offerHelp(p, busy);
             return;
         }
@@ -569,7 +627,7 @@ final class Combat {
         String refusal = refusal(p, mob, engaged, provokedNow, how);
         if (refusal != null && engaged && mob != target && how == Plan.NONE) {
             // A mob this worker cannot take, such as a creeper beside a crowd, does not end the current fight.
-            ignored.put(mob.getId(), now + 60);
+            ignored.put(mob.getId(), new Ignore(now + 60, false));
             return;
         }
         if (refusal != null) {
@@ -577,11 +635,12 @@ final class Combat {
             if (!ignored.containsKey(mob.getId())) {
                 Olympus.LOG.info("event=combat_decline agent={} target={} reason={} danger={} capacity={} health={}",
                         alias, name(mob), refusal, round(danger), round(capacity(p)), p.getHealth());
-                ignored.put(mob.getId(), now + 60);
+                ignored.put(mob.getId(), new Ignore(now + 60, refusal.equals("health")));
             }
             return;
         }
-        boolean wanted = how == Plan.KITE || CombatPlan.stance(danger, capacity(p), engaged) == CombatPlan.Stance.CALL
+        boolean wanted = how == Plan.KITE || how == Plan.BARE && RangedCover.archer(mob)
+                || CombatPlan.stance(danger, capacity(p), engaged) == CombatPlan.Stance.CALL
                 || engaged && p.getHealth() < 12;
         if (mob == target) {
             provoked |= pick.provoked();
@@ -590,6 +649,8 @@ final class Combat {
             call(p, wanted, how);
             return;
         }
+        // A new opponent must never inherit a jump or a placement.
+        if (tread != null || crossing != null) stopApproach(p);
         if (engaged) {
             Olympus.LOG.info("event=combat_switch agent={} from={} to={} reason={}", alias, name(target), name(mob),
                     pick.reason());
@@ -623,8 +684,13 @@ final class Combat {
         provoked = pick.provoked();
         urgent = pick.urgent();
         reason = pick.reason();
-        progressAt = visibleAt = now;
+        progressAt = now;
         targetHealth = target.getHealth();
+        draw = new CombatPlan.BowDraw();
+        blockedDamage = p.getStats().getValue(Stats.CUSTOM, Stats.DAMAGE_BLOCKED_BY_SHIELD);
+        spans = 0;
+        archerRetry = 0;
+        archerHits = 0;
         seenAt = null;
         drift = Vec3.ZERO;
         closing = 1;
@@ -668,9 +734,14 @@ final class Combat {
     private Plan method(EntityPlayerMPFake p, Mob mob, boolean provokedNow, int now) {
         if (mob instanceof Creeper creeper) return stalkable(p, creeper) ? Plan.STALK : Plan.NONE;
         if (arming != null) return Plan.ARM;
-        if (armed(p, mob)) return Plan.FIGHT;
+        if (armed(p)) return Plan.FIGHT;
         double distance = p.distanceTo(mob);
-        if (now >= armRetry && distance > 8 && Armory.arms(p) != null) return Plan.ARM;
+        boolean archer = RangedCover.archer(mob);
+        if (now >= armRetry && distance > (archer ? CombatPlan.ARCHER_RANGE : 8) && Armory.arms(p) != null)
+            return Plan.ARM;
+        // A skeleton will shoot from where it stands. Leading it to a teammate just
+        // exposes our back. Close with an empty hand and call the teammate here.
+        if (archer) return fistSlot(p) >= 0 ? Plan.BARE : Plan.NONE;
         if (CombatPlan.bareHanded(Hostiles.weak(mob), crowd, p.getHealth(), p.getFoodData().getFoodLevel(), provokedNow)
                 && fistSlot(p) >= 0) return Plan.BARE;
         if (provokedNow || distance <= 12) {
@@ -692,23 +763,59 @@ final class Combat {
         boolean pursuing = (closing < -0.02 || ranged) && now - progressAt <= 100;
         if (anchor != null && plan != Plan.KITE && !CombatPlan.leashed(anchor.distanceTo(p.position()),
                 anchor.distanceTo(target.position()), anchorRange, provoked, pursuing)) {
-            end(p, now, "leash", 300);
-            return;
+            boolean duel = archerHits > 0 && CombatPlan.duelArcher(crowd, loneMob == target.getId(),
+                    p.distanceTo(target), true, provoked) && CombatPlan.closeDuel(archerHits, now - progressAt,
+                    p.distanceTo(target), Math.max(anchor.distanceTo(p.position()), anchor.distanceTo(target.position())),
+                    CombatPlan.leash(anchorRange, provoked, pursuing));
+            if (!duel) {
+                end(p, now, "leash", 300);
+                return;
+            }
         }
         int limit = plan == Plan.KITE ? 600 : plan == Plan.ARM ? 900 : STALL;
         if (now - progressAt > limit || plan == Plan.KITE && now - engagedAt > 900) end(p, now, "stalled", 600);
+    }
+
+    /** Ordinary retreat from a close pursuer can put a hurt player in
+     * knockback range of the lava. Block and counter on this dry cell. */
+    private boolean pinnedByLava(EntityPlayerMPFake p, Mob mob) {
+        // A charged counter knocks the pursuer back. Avoid a one-tick switch
+        // to retreat on the bank while it steps back into reach.
+        double range = mob == target && hits > 0 ? 5.5 : 4;
+        if (p.getHealth() > 10 || p.getFoodData().getFoodLevel() <= 0 || !p.onGround() || p.isInLiquid()
+                || p.isOnFire() || crowd > 3 || mob.getType() != EntityTypes.ZOMBIE && mob.getType() != EntityTypes.HUSK
+                || p.distanceToSqr(mob) > range * range || !ownsShield(p)) return false;
+        if (!p.blockPosition().equals(rimCheck) || clock - rimCheckedAt >= 8) {
+            rimCheck = p.blockPosition().immutable();
+            rimCheckedAt = clock;
+            besideLava = LavaWatch.visible(p, rimCheck, 1) != null;
+        }
+        return besideLava && p.hasLineOfSight(mob);
     }
 
     private String refusal(EntityPlayerMPFake p, Mob mob, boolean engaged, boolean provokedNow, Plan how) {
         if (avoid) return "avoid";
         // A creeper is never fought with a plain weapon plan. Too hurt, hungry or crowded to walk up is "unready".
         if (how == Plan.NONE) return mob instanceof Creeper ? "unready" : "unarmed";
+        if (how == Plan.FIGHT && pinnedByLava(p, mob)) return null;
+        if ((how == Plan.FIGHT || how == Plan.BARE) && RangedCover.archer(mob)
+                && CombatPlan.duelArcher(crowd, loneMob == mob.getId(), p.distanceTo(mob),
+                mob == target, provokedNow)) {
+            // A landed hit can send a strafing skeleton beyond five blocks. Finish a close duel
+            // through that knockback, even if the leash just caused a target reacquisition.
+            boolean landed = mob.getLastHurtByMob() == p && mob.tickCount - mob.getLastHurtByMobTimestamp() <= 50;
+            if (CombatPlan.exposedToArcher(p.getHealth(), p.distanceTo(mob), ownsShield(p), launcherSlot(p) >= 0, landed))
+                return "health";
+            return null;
+        }
         double health = p.getHealth();
         // Leading a mob to help is itself the retreat, until a worker is too hurt to run.
         if (how == Plan.KITE) return health <= 6 ? "health" : null;
         int food = p.getFoodData().getFoodLevel();
         if (food <= 0 || !provokedNow && !engaged && food <= 6) return "hunger";
-        if (!CombatPlan.healthyEnough(health, Math.max(1, crowd), engaged, provokedNow)) return "health";
+        if (!CombatPlan.healthyEnough(health, Math.max(1, crowd), engaged, provokedNow)
+                && !(how == Plan.FIGHT && mob.getType() == EntityTypes.SILVERFISH
+                && CombatPlan.standAgainstSilverfish(health, p.getArmorValue(), crowd, danger, p.distanceTo(mob)))) return "health";
         if (how != Plan.ARM && CombatPlan.stance(danger, capacity(p), engaged) == CombatPlan.Stance.WITHDRAW)
             return "outnumbered";
         return null;
@@ -797,19 +904,27 @@ final class Combat {
         if (mob.level() != p.level() || !mob.isAlive() || mob.isRemoved() || mob.isInvisibleTo(p) || !mob.isPickable()
                 || p.isAlliedTo(mob) || !p.canAttack(mob) || Hostiles.protectedEntity(mob)
                 || mob instanceof ZombieVillager zombie && zombie.isConverting()
-                || !Protection.permits(p, mob.blockPosition())
+                || !EntityReach.permitted(p, mob)
                 || !p.level().getWorldBorder().isWithinBounds(mob.getBoundingBox())
                 || !NavigationTerrain.loaded(p.level(), p.blockPosition(), mob.blockPosition())) return false;
-        // Mounts: only a stack made entirely of hostiles. Never a chicken, a horse or a minecart.
-        if (mob.isPassenger() && !(mob.getVehicle() instanceof LivingEntity ride && Hostiles.expendable(ride))) return false;
+        // A skeleton horse trap has a hostile rider and a protected
+        // mount. Only permit a direct, non-sweeping hit on that rider.
+        if (mob.isPassenger() && !mountedArcher(mob)
+                && !(mob.getVehicle() instanceof LivingEntity ride && Hostiles.expendable(ride))) return false;
         for (var rider : mob.getPassengers()) if (!(rider instanceof LivingEntity living && Hostiles.expendable(living))) return false;
         return true;
     }
 
-    private boolean valid(EntityPlayerMPFake p, Mob mob, int now) {
+    private static boolean mountedArcher(Mob mob) {
+        return mob.getType() == EntityTypes.SKELETON && RangedCover.archer(mob)
+                && mob.getVehicle() instanceof Mob horse && horse.getType() == EntityTypes.SKELETON_HORSE
+                && !horse.hasCustomName() && !horse.isLeashed() && !horse.isPassenger() && horse.getPassengers().size() == 1;
+    }
+
+    private boolean valid(EntityPlayerMPFake p, Mob mob) {
         if (!observable(p, mob) || p.distanceToSqr(mob) > (SIGHT + 8) * (SIGHT + 8)) return false;
-        if (p.hasLineOfSight(mob)) visibleAt = now;
-        return now - visibleAt <= UNSEEN;
+        // Losing sight also ends live position and velocity sampling.
+        return p.hasLineOfSight(mob);
     }
 
     private static boolean reachable(EntityPlayerMPFake p, Mob mob, Hostiles.Profile kind, boolean launcher, double distance) {
@@ -820,13 +935,20 @@ final class Combat {
         if (mob.isInWater() && !mob.onGround() && !launcher && distance > 3) return false;
         // A shulker sits in a wall. Only an archer answers it from below or across.
         if (mob.getType() == EntityTypes.SHULKER && !launcher) return false;
-        return launcher || Math.abs(dy) <= 3;
+        // On a hillside the route still needs visible, walkable treads at every step.
+        return launcher || Math.abs(dy) <= (RangedCover.archer(mob) ? 8 : 3);
     }
 
     /** Owns a real weapon. A bystander beside the target only delays the swing, it does not disarm. */
-    private boolean armed(EntityPlayerMPFake p, Mob mob) {
+    private static boolean armed(EntityPlayerMPFake p) {
         var weapon = bestMelee(p, null);
         return weapon != null && weapon.damage() >= 4 || launcherSlot(p) >= 0;
+    }
+
+    /** An empty-handed respawn can still counter at close range, but
+     * should not volunteer for another exposed recovery run. */
+    static boolean readyForArrows(EntityPlayerMPFake p) {
+        return ownsShield(p) || armed(p);
     }
 
     private double capacity(EntityPlayerMPFake p) {
@@ -862,10 +984,11 @@ final class Combat {
             return true;
         }
         String made = arming.recipe();
+        String detail = arming.detail();
         arming.stop(p);
         arming = null;
-        Olympus.LOG.info("event=combat_arm agent={} outcome={} recipe={} weapon={} distance={}", alias, outcome, made,
-                Armory.weapon(p), round(p.distanceTo(target)));
+        Olympus.LOG.info("event=combat_arm agent={} outcome={} recipe={} weapon={} distance={} detail={}", alias, outcome, made,
+                Armory.weapon(p), round(p.distanceTo(target)), detail);
         if (outcome != Skill.Outcome.SUCCESS) armRetry = now + 1200;
         Survival.inputs(p).stopMovement();
         return replan(p, now);
@@ -899,6 +1022,15 @@ final class Combat {
             if (plain < 0 && !stack.isDamageableItem()) plain = i;
         }
         return plain;
+    }
+
+    /** A miner already in a close fight can use a spare stone pick until it reaches its reserve. */
+    private int lastResort(EntityPlayerMPFake p) {
+        if (p.distanceToSqr(target) <= CROWD * CROWD) {
+            int pick = Armory.spareStonePick(p);
+            if (pick >= 0) return pick;
+        }
+        return fistSlot(p);
     }
 
     /**
@@ -939,30 +1071,37 @@ final class Combat {
         Survival.inputs(p).stopMovement();
         var center = target.getBoundingBox().getCenter();
         Navigator.face(p, center, 60f);
-        int slot = fistSlot(p);
-        if (slot >= 0 && slot != p.getInventory().getSelectedSlot()) Craft.select(p, slot);
-        if (gap < 2.6 && p.getAttackStrengthScale(0) >= 1 && target.hurtTime == 0 && EntityReach.aim(p, target) != null
+        int slot = lastResort(p);
+        if (slot < 0) return true;
+        if (slot != p.getInventory().getSelectedSlot()) {
+            Craft.select(p, slot);
+            return true;
+        }
+        float before = target.getHealth();
+        if (gap < 2.6 && p.getAttackStrengthScale(0) >= 1 && target.hurtTime == 0
+                && !p.cannotAttackWithItem(p.getMainHandItem(), 0)
+                && p.isWithinAttackRange(p.getMainHandItem(), target.getBoundingBox(), 0) && EntityReach.aim(p, target) != null
                 && MeleeDefense.strike(p, target)) {
             hits++;
             progressAt = now;
-            Olympus.LOG.info("event=combat_hit agent={} target={} damage=1 crit=false sprint=false health={} remaining={} plan=KITE",
-                    alias, name(target), p.getHealth(), target.isAlive() ? round(target.getHealth()) : 0);
+            Olympus.LOG.info("event=combat_hit agent={} target={} damage={} crit=false sprint=false health={} remaining={} plan=KITE",
+                    alias, name(target), round(before - target.getHealth()), p.getHealth(), target.isAlive() ? round(target.getHealth()) : 0);
         }
         return true;
     }
 
-    /**
-     * A creeper is attacked on sight by walking up to it. Inside five blocks CreeperDefense takes the
-     * controls, meets the creeper with one charged hit at full reach and backs away from any fuse.
-     */
+    /** Use ammunition from standoff range before walking up. CreeperDefense owns close approaches. */
     private boolean stalk(EntityPlayerMPFake p, int now) {
         if (!(target instanceof Creeper creeper) || !stalkable(p, creeper) || crowd > 1) {
             end(p, now, "creeper", 100);
             return true;
         }
+        if (canShootCreeper(p, creeper) && now >= rangedBlockedUntil) return shoot(p, now);
+        if (using) standDown(p);
         detail = "closing on a creeper";
         int slot = MeleeDefense.defenseWeapon(p, creeper);
-        if (slot >= 0 && slot != p.getInventory().getSelectedSlot()) Craft.select(p, slot);
+        if (slot < 0 || p.getInventory().getItem(slot).isEmpty()) return false;
+        if (slot != p.getInventory().getSelectedSlot() && !Craft.select(p, slot)) return false;
         if (p.distanceTo(creeper) <= 4.7) {
             navigator.stop(p);
             Survival.inputs(p).stopMovement();
@@ -981,10 +1120,14 @@ final class Combat {
 
     private static boolean stalkable(EntityPlayerMPFake p, Creeper c) {
         int slot = MeleeDefense.defenseWeapon(p, c);
-        return slot >= 0 && !p.getInventory().getItem(slot).isEmpty() && p.getHealth() > 12
-                && p.getFoodData().getFoodLevel() >= 8 && !c.isPowered() && !c.isIgnited() && c.getSwelling(1) <= 0
+        return (slot >= 0 && !p.getInventory().getItem(slot).isEmpty() || canShootCreeper(p, c)) && p.getHealth() > 12
+                && p.getFoodData().getFoodLevel() >= 8 && CreeperDefense.calm(c)
                 && !c.isPersistenceRequired() && !c.isPassenger() && !c.isVehicle() && c.onGround()
                 && Math.abs(c.getY() - p.getY()) <= 1.1 && !c.isInWater();
+    }
+
+    private static boolean canShootCreeper(EntityPlayerMPFake p, Creeper c) {
+        return p.onGround() && p.distanceToSqr(c) >= 100 && launcherSlot(p) >= 0;
     }
 
     // ---- Ending ----
@@ -1005,7 +1148,16 @@ final class Combat {
             Olympus.LOG.info("event=combat_end agent={} target={} reason={} ticks={} hits={} health={}",
                     alias, name(target), why, now - engagedAt, hits, p.getHealth());
         }
-        if (ignore > 0) ignored.put(target.getId(), now + ignore);
+        if (ignore > 0) ignored.put(target.getId(), new Ignore(now + ignore, why.equals("health")));
+        if (why.equals("stalled") && hits == 0 && RangedCover.archer(target)) {
+            futile = unreached == target.getId() ? futile + 1 : 1;
+            unreached = target.getId();
+            if (futile >= 2) {
+                futile = 0;
+                leaveUntil = now + 300;
+                leave = true;
+            }
+        }
         // The post stays until the scan on the next tick replaces it, so teammates never see a gap.
         stopArming(p);
         target = null;
@@ -1025,7 +1177,8 @@ final class Combat {
     // ---- Melee ----
 
     private boolean melee(EntityPlayerMPFake p, int now) {
-        int slot = plan == Plan.BARE ? fistSlot(p) : meleeSlot(p, target);
+        int slot = plan == Plan.BARE ? lastResort(p) : meleeSlot(p, target);
+        if (slot < 0 && mountedArcher(target)) slot = lastResort(p);
         if (slot < 0 && plan == Plan.FIGHT && meleeSlot(p, null) >= 0) {
             // Every owned weapon would sweep a teammate or bystander. Circle for a clear angle.
             detail = "waiting for a clear swing at a " + name(target);
@@ -1042,7 +1195,9 @@ final class Combat {
         }
         var held = p.getMainHandItem();
         double cooldown = 20 / Math.max(0.05, p.getAttributeValue(Attributes.ATTACK_SPEED));
-        int charge = CombatPlan.ticksToCharge(p.getAttackStrengthScale(0), cooldown);
+        // A fist recharges before the red hurt flash ends. Give ground during those
+        // extra ticks instead of standing still waiting for the next punch to count.
+        int charge = Math.max(target.hurtTime, CombatPlan.ticksToCharge(p.getAttackStrengthScale(0), cooldown));
         if (charge == 0 && p.cannotAttackWithItem(held, 0)) charge = 1;
         var center = target.getBoundingBox().getCenter();
         double distance = horizontal(p, target);
@@ -1050,7 +1205,12 @@ final class Combat {
         // CombatPlan works in narrow-mob units: centre distance for a 0.6-wide body.
         double gap = edge + 0.3;
         double dy = target.getY() - p.getY();
-        boolean inStrike = edge <= STRIKE_EDGE && p.isWithinAttackRange(held, target.getBoundingBox(), 0);
+        boolean archer = RangedCover.archer(target);
+        // A stopped approach may be just outside the ordinary swing margin.
+        // Use the full interaction distance, still requiring first contact
+        // through EntityReach and the server's own attack-range check.
+        boolean inStrike = (edge <= STRIKE_EDGE || archer && archerRetry > 0 && p.isWithinEntityInteractionRange(target, 0))
+                && p.isWithinAttackRange(held, target.getBoundingBox(), 0);
         boolean airborne = !p.onGround();
         if (jumped && !airborne && now - jumpedAt > 2) jumped = false;
         boolean falling = airborne && p.getDeltaMovement().y < 0 && p.fallDistance > 0;
@@ -1060,9 +1220,9 @@ final class Combat {
         // A flier above reach is not chased on foot. Wait under it with a guard up.
         if (flying && move == Move.APPROACH && Math.abs(dy) > 1.5) move = Move.HOLD;
 
-        var arrow = projectiles(p);
         boolean shield = shieldReady(p);
-        boolean drawing = drawing(target) && gap > 3;
+        boolean ready = charge == 0 && (!archer || target.hurtTime == 0);
+        boolean drawing = drawing(target) && (archer || gap > 3);
         boolean close = gap < MOB_REACH + 0.6 && profile.kind() != Kind.RANGED;
         // Against several, the next blow may come from beside the target. Raise early: a shield needs five ticks.
         Mob flank = null;
@@ -1078,15 +1238,27 @@ final class Combat {
             }
             close |= flankGap < MOB_REACH + 1.0;
         }
-        boolean block = CombatPlan.block(shield, arrow != null, drawing, close, charge == 0, inStrike);
+        // At melee range an arrow arrives before a newly raised shield can block.
+        boolean imminent = archer && draw.imminent(now, drawing, gap);
+        boolean dodge = imminent && !shield && crowdCenter == null && p.onGround();
+        if (archer) move = CombatPlan.archerMove(gap, inStrike, ready, shield, dodge);
+        boolean block = archer && shield && archerRetry > 0 && tread == null && !inStrike
+                || CombatPlan.block(shield, imminent, drawing,
+                close || archer && inStrike, ready, inStrike);
+        if (shield && pinnedByLava(p, target)) {
+            // Let the shield come up before the first swing when a shooter
+            // covers the pursuer. Re-block between fully charged counters.
+            block = !inStrike || !ready || archers && now - engagedAt < 3 * CombatPlan.SHIELD_DELAY;
+            move = block ? Move.HOLD : Move.STRIKE;
+        }
         Vec3 source = null;
         if (block) {
             if (move == Move.STRIKE || move == Move.JUMP) move = Move.HOLD;
-            if (move == Move.APPROACH && arrow != null) move = Move.HOLD;
-            source = arrow != null ? arrow
+            if (imminent && p.onGround()) move = Move.HOLD;
+            source = imminent ? target.getEyePosition()
                     : flank != null && flankGap < gap ? flank.getEyePosition() : target.getEyePosition();
             if (guard(p, source)) {
-                detail = arrow != null ? "blocking an arrow from a " + name(target) : "guarding against a " + name(target);
+                detail = "guarding against a " + name(target);
             }
         } else if (guarding) {
             stopUse(p);
@@ -1095,7 +1267,14 @@ final class Combat {
         if (!block) detail = "fighting a " + name(target) + (hits > 0 ? " (" + hits + " hits)" : "");
 
         switch (move) {
-            case STRIKE -> strike(p, now, center, falling);
+            case STRIKE -> {
+                int before = hits;
+                strike(p, now, center, falling);
+                if (archer && !shield && hits > before && target.isAlive()) {
+                    if (dodge) step(p, now, false, center);
+                    else if (gap > 1.8) return approach(p, gap, dy, false, false);
+                }
+            }
             case JUMP -> {
                 Navigator.face(p, center, 60f);
                 Survival.inputs(p).stopMovement().start(ActionType.JUMP, Action.once());
@@ -1104,8 +1283,7 @@ final class Combat {
             }
             case WAIT, HOLD -> {
                 if (routed) {
-                    navigator.stop(p);
-                    routed = false;
+                    stopApproach(p);
                 }
                 Survival.inputs(p).stopMovement();
                 Navigator.face(p, source != null ? source : center, 60f);
@@ -1115,21 +1293,21 @@ final class Combat {
             }
             case BACK_OFF -> step(p, now, true, center);
             // Against several, give ground instead of circling so they stay in front of the shield.
-            case STRAFE -> step(p, now, crowdCenter != null, center);
+            case STRAFE -> step(p, now, !archer && crowdCenter != null, center);
         }
         return true;
     }
 
     private void strike(EntityPlayerMPFake p, int now, Vec3 center, boolean falling) {
-        if (routed) {
-            navigator.stop(p);
-            routed = false;
-        }
-        if (!Navigator.face(p, center, 60f) || target.hurtTime > 0) {
+        if (routed) stopApproach(p);
+        // A ledge can cover the skeleton's torso while the head is exposed.
+        // Try that sight line on the next tick with the same first-hit test.
+        boolean eyes = (RangedCover.archer(target) || RangedCover.pillager(target)) && (blockedAims & 1) != 0;
+        if (!Navigator.face(p, eyes ? target.getEyePosition() : center, 60f) || target.hurtTime > 0) {
             if (p.onGround()) Survival.inputs(p).setForward(0).setStrafing(0);
             return;
         }
-        if (EntityReach.aim(p, target) == null) {
+        if (EntityReach.aim(p, target, eyes) == null) {
             // Something else is in the way. Step aside rather than swing at it.
             if (++blockedAims > 6) step(p, now, false, center);
             return;
@@ -1142,6 +1320,7 @@ final class Combat {
         if (!MeleeDefense.strike(p, target)) return;
         float damage = before - (target.isAlive() ? target.getHealth() : 0);
         hits++;
+        if (RangedCover.archer(target)) archerHits++;
         if (crit) crits++;
         dealt += damage;
         progressAt = now;
@@ -1159,11 +1338,17 @@ final class Combat {
             Survival.inputs(p).setStrafing(0).setSprinting(false);
             return true;
         }
-        if (toward.lengthSqr() > 1e-6 && gap < 5.5 && Math.abs(dy) < 0.6 && MeleeDefense.footing(p, toward.normalize())) {
-            if (routed) {
-                navigator.stop(p);
-                routed = false;
-            }
+        boolean archer = RangedCover.archer(target);
+        if ((archer || RangedCover.pillager(target)) && (tread != null || dy >= .9 && gap <= 8)
+                && climbTread(p, toward)) return true;
+        if (archer && clock < archerRetry) {
+            if (blocking) Survival.inputs(p).stopMovement();
+            else if (charged && edgeCloser(p, toward, dy)) return true;
+            else step(p, clock, false, target.getBoundingBox().getCenter());
+            return true;
+        }
+        if (!archer && toward.lengthSqr() > 1e-6 && gap < 5.5 && Math.abs(dy) < 0.6 && MeleeDefense.footing(p, toward.normalize())) {
+            if (routed) stopApproach(p);
             Navigator.face(p, target.getBoundingBox().getCenter(), 45f);
             var input = Survival.inputs(p).setStrafing(0).setForward(1);
             // A charged sprint hit knocks a melee mob back out of its reach. An archer only gains room to shoot.
@@ -1172,23 +1357,120 @@ final class Combat {
             return true;
         }
         routed = true;
-        var result = navigator.tick(p, target.position(), 1.6);
-        if (result == Navigator.Result.WALKING || result == Navigator.Result.ARRIVED) return true;
+        // Aim for a safe adjacent stance. The archer itself occupies the target
+        // square, and the last step on a slope may be one block above or below.
+        var result = archer && (p.getHealth() <= 6 || p.getFoodData().getFoodLevel() <= 0)
+                ? navigator.recover(p, target.position(), 1.6) : navigator.tick(p, target.position(), 1.6);
+        if (result == Navigator.Result.WALKING || result == Navigator.Result.ARRIVED) {
+            if (!navigator.searching()) archerRetry = 0;
+            return true;
+        }
         navigator.stop(p);
         routed = false;
+        // A fresh arrow used to restart an impossible route every tick and reset both
+        // the shield and the visible draw timer. Stay in the fight, using the launcher
+        // first or a short checked sidestep to get another angle. The stall limit stands.
+        if (archer && launcherSlot(p) < 0) {
+            if (archerRetry == 0) Olympus.LOG.info("event=archer_barrier agent={} result={} gap={} height={}",
+                    alias, result, round(gap), round(dy));
+            archerRetry = clock + 10;
+            call(p, true, plan);
+            if (shieldReady(p)) guard(p, target.getEyePosition());
+            else if (charged && edgeCloser(p, toward, dy)) return true;
+            else step(p, clock, false, target.getBoundingBox().getCenter());
+            return true;
+        }
         unreachable = true;
         return launcherSlot(p) >= 0;
     }
 
-    private void step(EntityPlayerMPFake p, int now, boolean back, Vec3 center) {
-        if (routed) {
-            navigator.stop(p);
-            routed = false;
+
+    private boolean crossCut(EntityPlayerMPFake p, Claims claims) {
+        if (crossing == null && !guarding) return false;
+        int blocked = p.getStats().getValue(Stats.CUSTOM, Stats.DAMAGE_BLOCKED_BY_SHIELD);
+        boolean freshBlock = blocked > blockedDamage;
+        blockedDamage = blocked;
+        if (crossing == null && (!freshBlock || archerRetry == 0 || spans >= 2 || !p.isBlocking())) return false;
+        if (RangedCover.archer(target) && crowd == 1 && loneMob == target.getId() && plan == Plan.FIGHT
+                && p.getHealth() > 12 && p.getFoodData().getFoodLevel() > 6 && shieldReady(p)) {
+            if (crossing == null) {
+                crossing = ArcherCrossing.find(p, target, claims);
+                if (crossing == null) return false;
+                spans++;
+                stopUse(p);
+                guarding = false;
+            }
+            if (crossing.tick(p, target)) return true;
         }
+        if (crossing != null) stopApproach(p);
+        return false;
+    }
+
+    /** A three-high tunnel allows one jump from the current tread. A route
+     * aimed several blocks uphill cannot verify all those takeoffs at once.
+     * Climb just the next visible step and recheck from the new stance. */
+    private boolean climbTread(EntityPlayerMPFake p, Vec3 toward) {
+        if (tread == null) {
+            if (!p.onGround() || toward.lengthSqr() < .5 || !p.hasLineOfSight(target)) return false;
+            var next = p.blockPosition().relative(Direction.getApproximateNearest(toward.x, 0, toward.z));
+            var terrain = new NavigationTerrain(p, false, true).lavaMargin();
+            var surface = terrain.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
+            if (!surface.level(p.getY() + 1)) return false;
+            if (routed) navigator.stop(p);
+            tread = new Vec3(next.getX() + .5, surface.y(), next.getZ() + .5);
+            routed = true;
+        }
+        var result = stair.recover(p, tread, .2);
+        if (result == Navigator.Result.WALKING) return true;
+        stopApproach(p);
+        return result == Navigator.Result.ARRIVED;
+    }
+
+    private void stopApproach(EntityPlayerMPFake p) {
+        if (crossing != null) {
+            crossing.stop(p);
+            crossing = null;
+        }
+        navigator.stop(p);
+        if (tread != null) stair.stop(p);
+        tread = null;
+        routed = false;
+    }
+
+    /** When an archer is a fraction beyond reach across a cut, crouch
+     * forward on this one verified block. Never step into the gap. */
+    private boolean edgeCloser(EntityPlayerMPFake p, Vec3 toward, double dy) {
+        if (!p.onGround() || p.isInLiquid() || p.isOnFire() || p.isUsingItem() || p.isPassenger()
+                || Math.abs(dy) > 1.1 || toward.lengthSqr() < 2.8 * 2.8 || toward.lengthSqr() > 3.7 * 3.7
+                || p.getDeltaMovement().horizontalDistance() > .12) return false;
+        var here = p.blockPosition();
+        var offset = p.position().subtract(Vec3.atBottomCenterOf(here));
+        var next = offset.add(toward.normalize().scale(.1));
+        if (Math.abs(next.x) > .44 || Math.abs(next.z) > .44 || !Protection.canWalk(p, here)
+                || !new NavigationTerrain(p).at(new NavigationRoute.Cell(here.getX(), here.getZ())).level(p.getY()))
+            return false;
+        var inputs = Survival.inputs(p).stopMovement().setSprinting(false);
+        if (!Navigator.face(p, target.getEyePosition(), 45f)) return true;
+        inputs.setSneaking(true).setForward(.8f);
+        edging = true;
+        return true;
+    }
+
+    private void releaseEdge(EntityPlayerMPFake p) {
+        if (!edging) return;
+        Survival.inputs(p).stopMovement().setSneaking(false);
+        edging = false;
+    }
+
+    private void step(EntityPlayerMPFake p, int now, boolean back, Vec3 center) {
+        if (routed) stopApproach(p);
         var toward = target.position().subtract(p.position()).horizontal();
         if (toward.lengthSqr() < 1e-6) toward = p.getLookAngle().horizontal();
         toward = toward.normalize();
-        Navigator.face(p, center, 45f);
+        if (!Navigator.face(p, center, 45f) && RangedCover.archer(target)) {
+            Survival.inputs(p).stopMovement();
+            return;
+        }
         var input = Survival.inputs(p).setSprinting(false);
         if (back) {
             // Several attackers: back away from their middle, still facing the target, so they line up.
@@ -1216,7 +1498,8 @@ final class Combat {
             if (!MeleeDefense.footing(p, left.scale(strafe))) strafe = -strafe;
             strafeUntil = now + 18 + (p.getId() + now) % 13;
         }
-        if (p.onGround() && MeleeDefense.footing(p, left.scale(strafe))) input.setForward(0).setStrafing(0.8f * strafe);
+        if (p.onGround() && MeleeDefense.footing(p, left.scale(strafe)))
+            input.setForward(0).setStrafing((RangedCover.archer(target) ? 1 : 0.8f) * strafe);
         else input.stopMovement();
         p.setYHeadRot(p.getYRot());
     }
@@ -1239,7 +1522,7 @@ final class Combat {
         return hand.is(Items.SHIELD) && FieldTools.usable(hand) && !p.getCooldowns().isOnCooldown(hand);
     }
 
-    private static boolean ownsShield(EntityPlayerMPFake p) {
+    static boolean ownsShield(EntityPlayerMPFake p) {
         var hand = p.getOffhandItem();
         if (hand.is(Items.SHIELD)) return FieldTools.usable(hand) && !p.getCooldowns().isOnCooldown(hand);
         if (!hand.isEmpty()) return false;
@@ -1260,24 +1543,45 @@ final class Combat {
         disabledNoted = disabled;
     }
 
-    /** The observed position of a hostile projectile about to pass through the body, or null. */
-    private Vec3 projectiles(EntityPlayerMPFake p) {
-        if (!archers && profile.kind() != Kind.RANGED && profile.kind() != Kind.FLYING) return null;
-        var flying = new ArrayList<Projectile>(6);
-        p.level().getEntities(PROJECTILES, p.getBoundingBox().inflate(16, 10, 16),
-                shot -> shot.isAlive() && !(shot.getOwner() instanceof Player), flying, 6);
-        var body = p.getBoundingBox().getCenter();
-        for (var shot : flying) {
-            var v = shot.getDeltaMovement();
-            var path = CombatPlan.closest(shot.getX(), shot.getY(), shot.getZ(), v.x, v.y, v.z, shot.getGravity(),
-                    body.x, body.y, body.z, 16);
-            if (CombatPlan.incoming(path, v.length())) {
-                // A visible shot from the opponent counts as an attack even when the shield stops it.
-                if (shot.getOwner() == target) provoked = true;
-                return shot.position();
-            }
+    /** Guard before drawing, switching weapons or advancing. Keep the actual arc in front of the shield. */
+    private boolean intercept(EntityPlayerMPFake p) {
+        boolean shield = !incoming.splash() && ownsShield(p);
+        // An unshielded duelist already sidesteps the observed draw and can strike while moving.
+        // Keep updating that draw through release instead of resetting the timing on a flying arrow.
+        if (!shield && !incoming.splash() && target != null && RangedCover.archer(target)
+                && mode == Mode.MELEE && (plan == Plan.FIGHT || plan == Plan.BARE)) return false;
+        if (!shield && !incoming.splash() && target != null && p.distanceToSqr(target) <= 9
+                && p.getAttackStrengthScale(0) >= 1) return false;
+        if (arming != null) {
+            stopArming(p);
+            armRetry = clock + 200;
         }
-        return null;
+        if (using && p.isUsingItem() && p.getUsedItemHand() == InteractionHand.MAIN_HAND) cancelDraw(p);
+        if (routed || crossing != null) stopApproach(p);
+        Survival.inputs(p).stopMovement().setSprinting(false);
+        if (shield && CombatPlan.lateToRaise(incoming.path().ticks(), p.isUsingItem() && p.getUseItem().is(Items.SHIELD))
+                && dodgeShot(p)) return true;
+        if (shield && shieldReady(p) && guard(p, incoming.source())) {
+            detail = "guarding against an incoming shot";
+            return true;
+        }
+        // Splash effects are not stopped by a shield. A dodge must have safe braking room.
+        if (guarding) {
+            stopUse(p);
+            guarding = false;
+        }
+        return dodgeShot(p);
+    }
+
+    private boolean dodgeShot(EntityPlayerMPFake p) {
+        if (!p.onGround()) return false;
+        var toward = incoming.source().subtract(p.position()).horizontal().normalize();
+        var left = new Vec3(toward.z, 0, -toward.x);
+        if (!MeleeDefense.footing(p, left.scale(strafe))) strafe = -strafe;
+        if (!MeleeDefense.footing(p, left.scale(strafe))) return false;
+        if (Navigator.face(p, incoming.source(), 60f)) Survival.inputs(p).setStrafing(strafe);
+        detail = incoming.splash() ? "dodging a splash potion" : "dodging an incoming shot";
+        return true;
     }
 
     /** A visible draw, charge or cast. Never the mob's AI target. */
@@ -1293,6 +1597,7 @@ final class Combat {
     // ---- Bow and crossbow ----
 
     private Mode choose(EntityPlayerMPFake p, int now) {
+        if (mountedArcher(target)) return Mode.MELEE;
         int slot = launcherSlot(p);
         if (slot < 0 || now < rangedBlockedUntil) return Mode.MELEE;
         var launcher = p.getInventory().getItem(slot).is(Items.CROSSBOW) ? Mode.CROSSBOW : Mode.BOW;
@@ -1302,6 +1607,7 @@ final class Combat {
         boolean flying = profile.kind() == Kind.FLYING;
         double keep = mode == Mode.MELEE ? 6.5 : 4.5;
         if (flying && (Math.abs(dy) > 2.5 || gap > 4)) return launcher;
+        if (RangedCover.archer(target) && (unreachable || Math.abs(dy) > 3 || meleeSlot(p, null) < 0)) return launcher;
         if (gap < keep) return Mode.MELEE;
         if (unreachable || profile.kind() == Kind.RANGED && !ownsShield(p) || gap > 9) return launcher;
         return Mode.MELEE;
@@ -1319,10 +1625,7 @@ final class Combat {
             using = false;
             return true;
         }
-        if (routed) {
-            navigator.stop(p);
-            routed = false;
-        }
+        if (routed) stopApproach(p);
         Survival.inputs(p).stopMovement();
         var held = p.getMainHandItem();
         boolean crossbow = held.is(Items.CROSSBOW);
@@ -1460,6 +1763,7 @@ final class Combat {
 
     /** Vanilla sweeps the target's box inflated by (1, 0.25, 1). Anyone there but another hostile is a veto. */
     private static boolean sweepVeto(EntityPlayerMPFake p, Mob mob) {
+        if (mountedArcher(mob)) return true;
         var near = new ArrayList<LivingEntity>(1);
         p.level().getEntities(LIVING, mob.getBoundingBox().inflate(1, 0.25, 1),
                 other -> other != p && other != mob && other.isAlive() && !other.isSpectator() && !Hostiles.expendable(other)
@@ -1506,6 +1810,7 @@ final class Combat {
     }
 
     private void standDown(EntityPlayerMPFake p) {
+        releaseEdge(p);
         if (using && p.isUsingItem()) {
             var item = p.getUseItem();
             if (item.is(Items.BOW) || item.is(Items.CROSSBOW)) cancelDraw(p);
@@ -1514,8 +1819,7 @@ final class Combat {
         using = false;
         guarding = false;
         mode = Mode.MELEE;
-        navigator.stop(p);
-        routed = false;
+        stopApproach(p);
         Survival.inputs(p).stopMovement().setSprinting(false);
     }
 

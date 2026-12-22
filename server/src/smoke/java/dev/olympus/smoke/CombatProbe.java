@@ -18,9 +18,11 @@ import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
@@ -47,6 +49,7 @@ final class CombatProbe {
     private int ticks;
     private Vec3 start;
     private final List<Mob> mobs = new ArrayList<>();
+    private final InterceptProbe interception = new InterceptProbe();
     private Mob bystander;
     private Mob pet;
     private BlockPos log;
@@ -73,6 +76,17 @@ final class CombatProbe {
         check(atlas != null && atlas.isAlive(), "Atlas died in " + stage + (atlas == null ? "" : " at " + atlas.position()));
         var level = atlas.level();
         ++ticks;
+        String night = System.getProperty("olympus.test.swarmDefense", "");
+        if (night.equals("intercept")) return interception.tick(server, atlas, command);
+        if (night.equals("dive") || night.equals("bareDive")) return dive(server, atlas, command, night.equals("bareDive"));
+        if (night.equals("gap")) return gap(server, atlas, command);
+        if (night.equals("standoff") || night.equals("bridge")) return standoff(server, atlas, command);
+        if (night.equals("smelter")) return smelter(server, atlas, command);
+        if (night.equals("flanked")) return flanked(server, atlas, command);
+        if (Boolean.getBoolean("olympus.test.cornerDefense")) return corner(server, atlas, command);
+        if (Boolean.getBoolean("olympus.test.skeletonDefense")) return skeleton(server, atlas, command);
+        if (Boolean.getBoolean("olympus.test.spawnDefense")) return corner(server, atlas, command);
+        if (Boolean.getBoolean("olympus.test.swarmDefense")) return escape(server, atlas, command);
         if (ticks == 1) {
             if (start == null) {
                 server.tickRateManager().setTickRate(60);
@@ -120,6 +134,528 @@ final class CombatProbe {
         stage = Stage.values()[stage.ordinal() + 1];
         ticks = 0;
         return false;
+    }
+
+    /** Keep both sides of these duels inside the same vanilla protected area. */
+    static Vec3 duelStart(MinecraftServer server, ServerPlayer p) {
+        if (!Boolean.getBoolean("olympus.test.spawnDefense")) return Vec3.atBottomCenterOf(p.blockPosition());
+        var from = p.level().getRespawnData().pos().atY(p.getBlockY()).north(7);
+        check(server.isUnderSpawnProtection(p.level(), from, p)
+                && server.isUnderSpawnProtection(p.level(), from.south(14), p), "Expected vanilla spawn protection");
+        return Vec3.atBottomCenterOf(from);
+    }
+
+    /** A hungry night worker must interrupt a real swoop, even below the
+     * normal fighting threshold. No scripted mob motion or damage. */
+    private boolean dive(MinecraftServer server, ServerPlayer p, Consumer<String> command, boolean bare) {
+        var level = p.level();
+        if (ticks == 1) {
+            server.tickRateManager().setTickRate(100);
+            level.clockManager().setTotalTicks(level.registryAccess().lookupOrThrow(Registries.WORLD_CLOCK)
+                    .getOrThrow(WorldClocks.OVERWORLD), 18000L);
+            command.accept("stop");
+            start = duelStart(server, p);
+            stage = Stage.FIST;
+            reset(level, p);
+            p.getStats().setValue(p, Stats.CUSTOM.get(Stats.TIME_SINCE_REST), 100_000);
+            p.setHealth(3);
+            p.getFoodData().setFoodLevel(16);
+            p.getFoodData().setSaturation(0);
+            p.getInventory().setItem(0, new ItemStack(Items.DIAMOND));
+            if (!bare) p.getInventory().setItem(6, new ItemStack(Items.STONE_SWORD));
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        if (ticks < 15) return false;
+        if (mobs.isEmpty()) {
+            var phantom = EntityTypes.PHANTOM.spawn(level, p.blockPosition().offset(6, 12, 2), EntitySpawnReason.EVENT);
+            check(phantom != null && p.hasLineOfSight(phantom), "No visible phantom");
+            phantom.setTarget(p);
+            mobs.add(phantom);
+        }
+        var phantom = mobs.getFirst();
+        check(ticks < 1800 && p.getHealth() == 3 && p.getInventory().countItem(Items.DIAMOND) == 1,
+                "Missed the dive at " + p.position() + " health " + p.getHealth() + " ticks " + ticks);
+        if (stoppedAt == 0) {
+            var source = phantom.getLastDamageSource(2);
+            if (source == null || source.getDirectEntity() != p) return false;
+            check(bare ? p.getMainHandItem().isEmpty()
+                    : p.getMainHandItem().is(Items.STONE_SWORD) && p.getMainHandItem().getDamageValue() > 0,
+                    "Wrong counter");
+            LOG.info("DIVE counter bare={} ticks={} hp={} remaining={} wear={}", bare, ticks,
+                    p.getHealth(), phantom.getHealth(), p.getMainHandItem().getDamageValue());
+            stoppedAt = ticks;
+        }
+        return ticks >= stoppedAt + 40;
+    }
+
+    /** Reproduce a blocked archer approach above a cut. The other bank
+     * is one block lower and the initial gap is beyond attack reach. */
+    private boolean gap(MinecraftServer server, ServerPlayer p, Consumer<String> command) {
+        var level = p.level();
+        if (ticks == 1) {
+            server.tickRateManager().setTickRate(80);
+            command.accept("stop");
+            start = duelStart(server, p);
+            stage = Stage.FIST;
+            reset(level, p);
+            var origin = BlockPos.containing(start);
+            for (int x = -6; x <= 6; x++) for (int z = 1; z <= 5; z++) {
+                level.setBlockAndUpdate(origin.offset(x,-1,z), Blocks.AIR.defaultBlockState());
+                level.setBlockAndUpdate(origin.offset(x,-2,z), z < 3
+                        ? Blocks.LAVA.defaultBlockState() : Blocks.STONE.defaultBlockState());
+            }
+            p.setHealth(4);
+            p.getFoodData().setFoodLevel(15);
+            p.getFoodData().setSaturation(0);
+            p.getInventory().setItem(0, new ItemStack(Items.STONE_SWORD));
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        if (ticks < 15) return false;
+        if (mobs.isEmpty()) {
+            var skeleton = archer(level, start.add(0,-1,3.52), true);
+            check(p.hasLineOfSight(skeleton) && !p.isWithinEntityInteractionRange(skeleton, 0), "Invalid starting gap");
+            mobs.add(skeleton);
+        }
+        var skeleton = mobs.getFirst();
+        check(ticks < 100 && p.getHealth() == 4 && !p.isInLava() && p.onGround()
+                && p.blockPosition().equals(BlockPos.containing(start)), "Unsafe or stalled crossing " + p.position());
+        var source = skeleton.getLastDamageSource(2);
+        if (source == null || source.getDirectEntity() != p) return false;
+        check(p.getMainHandItem().getDamageValue() > 0 && p.isWithinEntityInteractionRange(skeleton, 0), "No paid swing");
+        LOG.info("GAP counter ticks={} hp={} travel={} remaining={}", ticks, p.getHealth(),
+                p.position().distanceTo(start), skeleton.getHealth());
+        return true;
+    }
+
+    /**
+     * A live archer across a lava cut nobody can pass. The shield holds, but it wears out. First with one, then without:
+     * both times the worker has to leave the archer's range instead of standing there until something gives.
+     * The bridge is one block wide over a drop, so there is no room to step out of an arrow's way: only the way back is open.
+     */
+    private boolean standoff(MinecraftServer server, ServerPlayer p, Consumer<String> command) throws IOException {
+        var level = p.level();
+        if (ticks == 1) {
+            boolean bridge = System.getProperty("olympus.test.swarmDefense", "").equals("bridge"), second = bridge || stage == Stage.SHIELD;
+            if (stage != Stage.SHIELD) {
+                server.tickRateManager().setTickRate(80);
+                start = duelStart(server, p);
+                level.clockManager().setTotalTicks(level.registryAccess().lookupOrThrow(Registries.WORLD_CLOCK)
+                        .getOrThrow(WorldClocks.OVERWORLD), 18000L);
+                stage = bridge ? Stage.SHIELD : Stage.FIST;
+            }
+            command.accept("stop");
+            reset(level, p);
+            p.getInventory().clearContent();
+            var origin = BlockPos.containing(start);
+            if (bridge) for (int z = -9; z <= 3; z++) for (int x = -6; x <= 6; x++) for (int y = -4; y <= -1; y++)
+                if (x != 0) level.setBlockAndUpdate(origin.offset(x, y, z), Blocks.AIR.defaultBlockState());
+            for (int x = -30; x <= 30; x++) for (int z = 4; z <= 9; z++) {
+                level.setBlockAndUpdate(origin.offset(x, -1, z), Blocks.AIR.defaultBlockState());
+                level.setBlockAndUpdate(origin.offset(x, -2, z), Blocks.LAVA.defaultBlockState());
+            }
+            // Arrows fly over a fence. The archer does not walk into the lava behind it, which would burn a wooden one.
+            for (int x = -30; x <= 30; x++) level.setBlockAndUpdate(origin.offset(x, 0, 10), Blocks.NETHER_BRICK_FENCE.defaultBlockState());
+            p.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+            p.setItemSlot(EquipmentSlot.OFFHAND, second ? ItemStack.EMPTY : new ItemStack(Items.SHIELD));
+            p.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+            p.setItemSlot(EquipmentSlot.LEGS, new ItemStack(Items.IRON_LEGGINGS));
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        if (ticks < 15) return false;
+        if (ticks == 15) {
+            lowest = p.getHealth();
+            logOffset = Files.readString(Path.of("logs/latest.log")).length();
+            var skeleton = archer(level, start.add(0, 0, 12.5), false);
+            skeleton.setTarget(p);
+            mobs.add(skeleton);
+            LOG.info("STANDOFF stage={} worn={}", stage, p.getOffhandItem().getDamageValue());
+        }
+        var enemy = mobs.getFirst();
+        lowest = Math.min(lowest, p.getHealth());
+        check(!p.isInLava() && !p.isOnFire(), "Entered lava " + p.position());
+        check(ticks < 1500, "Still held by an archer out of reach at " + p.position() + " health " + p.getHealth());
+        // The archer may lose sight of a worker first, or walk into the cut by itself.
+        boolean gone = !enemy.isAlive() || p.distanceTo(enemy) > 16 && ticks > 60;
+        if (!gone) return false;
+        LOG.info("STANDOFF stage={} left ticks={} distance={} lowest={} worn={} archer={}", stage, ticks - 15, round(p.distanceTo(enemy)),
+                round(lowest), p.getOffhandItem().getDamageValue(), enemy.isAlive());
+        check(enemy.isAlive(), "The archer is gone (" + enemy.getRemovalReason() + ", health " + enemy.getHealth() + ", last hurt by "
+                + (enemy.getLastDamageSource() == null ? "nothing" : enemy.getLastDamageSource().getMsgId()) + ", at " + enemy.position()
+                + "), so nothing was measured");
+        check(lowest >= 8, "Took too many arrows, health " + lowest);
+        if (stage == Stage.SHIELD) return true;
+        stage = Stage.SHIELD;
+        ticks = 0;
+        return false;
+    }
+
+    /** Empty pack, wounded ascent, half wall, high bow shot and a cut. Fixture changes stay on this test world. */
+    private boolean skeleton(MinecraftServer server, ServerPlayer p, Consumer<String> command) throws IOException {
+        if (stage == Stage.PACK) return halfWall(p, command);
+        var level = p.level();
+        if (ticks == 1) {
+            if (start == null) {
+                server.tickRateManager().setTickRate(60);
+                start = duelStart(server, p);
+                level.clockManager().setTotalTicks(level.registryAccess().lookupOrThrow(Registries.WORLD_CLOCK)
+                        .getOrThrow(WorldClocks.OVERWORLD), 18000L);
+                stage = Stage.FIST;
+            }
+            command.accept("stop");
+            reset(level, p);
+            if (stage == Stage.BOW) {
+                level.setBlockAndUpdate(BlockPos.containing(start).south(9).above(12), Blocks.STONE.defaultBlockState());
+            } else if (stage != Stage.FIST) {
+                p.getInventory().clearContent();
+                p.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+                p.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+                p.setHealth(6);
+                p.getFoodData().setFoodLevel(5);
+                p.getFoodData().setSaturation(0);
+                var from = BlockPos.containing(start);
+                for (int x = -24; x <= 24; x++) for (int z = 3; z <= 32; z++) {
+                    for (int y = 0; y < Math.min(4, z / 3); y++)
+                        level.setBlockAndUpdate(from.offset(x, y, z), Blocks.STONE.defaultBlockState());
+                    if (stage == Stage.STOP && z <= 9) {
+                        for (int y = -1; y < 4; y++)
+                            level.setBlockAndUpdate(from.offset(x, y, z), Blocks.AIR.defaultBlockState());
+                        level.setBlockAndUpdate(from.offset(x, -2, z), Blocks.LAVA.defaultBlockState());
+                    }
+                }
+            }
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        if (ticks < 15) return false;
+        if (ticks == 15) {
+            lowest = p.getHealth();
+            blockedBefore = p.getStats().getValue(Stats.CUSTOM, Stats.DAMAGE_BLOCKED_BY_SHIELD);
+            logOffset = Files.readString(Path.of("logs/latest.log")).length();
+            var at = stage == Stage.BOW ? start.add(0, 13, 9) : start.add(0, stage == Stage.FIST ? 0 : 4, 14);
+            var skeleton = spawn(level, EntityTypes.SKELETON, at, stage == Stage.STOP || stage == Stage.BOW, null);
+            skeleton.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.BOW));
+            check(p.hasLineOfSight(skeleton), "Skeleton not visible from arena start");
+            if (stage != Stage.STOP && stage != Stage.BOW) skeleton.setTarget(p);
+            mobs.add(skeleton);
+        }
+        var enemy = mobs.getFirst();
+        lowest = Math.min(lowest, p.getHealth());
+        if (stage == Stage.BOW) {
+            if (!bow(p)) return false;
+            check(p.position().distanceToSqr(start) < 1, "Chased a high ledge with a usable bow");
+            LOG.info("SKELETON_DEFENSE high=13 arrows={} ticks={}", 16 - p.getInventory().countItem(Items.ARROW), ticks - 15);
+            level.setBlockAndUpdate(BlockPos.containing(start).south(9).above(12), Blocks.AIR.defaultBlockState());
+            stage = Stage.STOP;
+            ticks = 0;
+            return false;
+        }
+        // A strafing skeleton can circle behind the start after a punch.
+        if (enemy.getLastHurtByMob() != p) check(p.getZ() > start.z - 2, "Fled before the first hit " + p.position());
+        check(!p.isInLava() && !p.isOnFire(), "Entered lava " + p.position());
+        if (stage == Stage.STOP) {
+            check(p.getZ() < start.z + 2.6 && p.getY() >= start.y && enemy.getHealth() == enemy.getMaxHealth(),
+                    "Unsafe approach across the cut " + p.position());
+            if (ticks < 150) return false;
+            check(p.isBlocking(), "Shield down at impassable ledge");
+            LOG.info("SKELETON_DEFENSE lava=held advance={} blocking=true", round(p.getZ() - start.z));
+            return true;
+        }
+        check(ticks < 650 && (ticks < 300 || enemy.getHealth() < enemy.getMaxHealth()),
+                "Skeleton still at " + enemy.getHealth() + " at " + enemy.position() + " player " + p.position());
+        if (enemy.isAlive()) return false;
+        check(enemy.getLastHurtByMob() == p && p.isAlive(), "No attributed skeleton kill");
+        int blocked = p.getStats().getValue(Stats.CUSTOM, Stats.DAMAGE_BLOCKED_BY_SHIELD) - blockedBefore;
+        if (stage == Stage.SHIELD) check(blocked > 0 && p.getY() >= start.y + 2, "No blocked arrow or climb");
+        var events = since();
+        check(!events.contains("plan=KITE") && !events.contains("response=RETREAT"), "Fled from skeleton");
+        LOG.info("SKELETON_DEFENSE stage={} ticks={} blockedDamage={} lowest={} hits={}", stage, ticks - 15, blocked / 10.0,
+                round(lowest), count(events, "event=combat_hit agent=Atlas target=skeleton"));
+        stage = stage == Stage.FIST ? Stage.SHIELD : Stage.PACK;
+        ticks = 0;
+        return false;
+    }
+
+    /** A low stone wall intersects the center ray to an archer's torso. Only a
+     * visible upper hit is legal. Reproduce the stranded miner's health and hunger. */
+    private boolean halfWall(ServerPlayer p, Consumer<String> command) {
+        var level = p.level();
+        var wall = BlockPos.containing(start).south();
+        if (ticks == 1) {
+            command.accept("stop");
+            reset(level, p);
+            p.setHealth(1);
+            p.getFoodData().setFoodLevel(0);
+            p.getFoodData().setSaturation(0);
+            level.setBlockAndUpdate(wall, Blocks.STONE.defaultBlockState());
+            level.setBlockAndUpdate(wall.above(), Blocks.STONE_SLAB.defaultBlockState());
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        if (ticks < 15) return false;
+        if (ticks == 15) {
+            var enemy = archer(level, start.add(0, 0, 2.3), true);
+            mobs.add(enemy);
+            var ray = level.clip(new ClipContext(p.getEyePosition(), enemy.getBoundingBox().getCenter(),
+                    ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, p));
+            check(p.hasLineOfSight(enemy) && ray.getType() == HitResult.Type.BLOCK
+                    && ray.getBlockPos().equals(wall.above()), "Expected exposed head and occluded torso");
+        }
+        var enemy = mobs.getFirst();
+        check(ticks < 100 && p.position().distanceToSqr(start) < 0.1, "Could not hit the exposed archer from this tread");
+        if (enemy.getHealth() == enemy.getMaxHealth()) return false;
+        check(enemy.getLastHurtByMob() == p && level.getBlockState(wall.above()).is(Blocks.STONE_SLAB),
+                "Missing attributed hit over the intact slab");
+        LOG.info("SKELETON_DEFENSE lowWall=hit health={} ticks={}", p.getHealth(), ticks - 15);
+        level.setBlockAndUpdate(wall.above(), Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(wall, Blocks.AIR.defaultBlockState());
+        stage = Stage.BOW;
+        ticks = 0;
+        return false;
+    }
+
+    /** The two live fuses start on either side of a miner against a
+     * tunnel wall. Running directly away from either one closes on the other. */
+    private boolean flanked(MinecraftServer server, ServerPlayer p, Consumer<String> command) {
+        var level = p.level();
+        if (ticks == 1) {
+            server.tickRateManager().setTickRate(80);
+            command.accept("stop");
+            start = duelStart(server, p);
+            stage = Stage.FIST;
+            reset(level, p);
+            p.setHealth(13);
+            p.getFoodData().setFoodLevel(17);
+            p.getFoodData().setSaturation(0);
+            var legs = new ItemStack(Items.DIAMOND_LEGGINGS);
+            legs.setDamageValue(41);
+            p.setItemSlot(EquipmentSlot.LEGS, legs);
+            p.getInventory().setItem(0, new ItemStack(Items.STONE_SWORD));
+            p.getInventory().setItem(1, new ItemStack(Items.DIAMOND_PICKAXE));
+            var from = p.blockPosition();
+            for (int x = -10; x <= 10; x++) for (int y = 0; y <= 2; y++)
+                level.setBlockAndUpdate(from.offset(x, y, -1), Blocks.STONE.defaultBlockState());
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        if (ticks < 25) return false;
+        if (mobs.isEmpty()) {
+            for (int side : new int[]{-1, 1}) {
+                var c = spawn(level, EntityTypes.CREEPER, start.add(side * 2.45, 0, 0), false, null);
+                check(p.hasLineOfSight(c), "Hidden creeper");
+                c.setTarget(p);
+                mobs.add(c);
+            }
+        }
+        double nearest = Double.POSITIVE_INFINITY;
+        int fuses = 0;
+        for (var mob : mobs) {
+            var c = (net.minecraft.world.entity.monster.Creeper) mob;
+            check(c.isAlive() && c.getHealth() == c.getMaxHealth(), "Creeper exploded or was hit");
+            if (c.getSwelling(1) > 0) fuses++;
+            nearest = Math.min(nearest, p.distanceTo(c));
+        }
+        waited = Math.max(waited, fuses);
+        var worn = p.getItemBySlot(EquipmentSlot.LEGS);
+        check(ticks < 240 && p.getHealth() == 13 && p.getInventory().countItem(Items.DIAMOND_PICKAXE) == 1
+                && worn.is(Items.DIAMOND_LEGGINGS) && worn.getDamageValue() == 41,
+                "Failed to clear both creepers at " + p.position() + " nearest=" + nearest);
+        if (fuses > 0 || nearest < 7) return false;
+        check(waited == 2 && p.getZ() > start.z + 5, "Expected two live fuses and a lateral escape");
+        LOG.info("FLANKED fuses={} ticks={} nearest={} health={} travel={}", waited, ticks - 25,
+                round(nearest), p.getHealth(), round(p.getZ() - start.z));
+        return true;
+    }
+
+    /** A miner with just enough spare rock to replace a starter sword.
+     * Recover the bench, then meet a zombie at low health in a blind cut. */
+    private boolean smelter(MinecraftServer server, ServerPlayer p, Consumer<String> command) {
+        var level = p.level();
+        var pack = p.getInventory();
+        if (ticks == 1) {
+            server.tickRateManager().setTickRate(80);
+            command.accept("stop");
+            start = duelStart(server, p);
+            stage = Stage.FIST;
+            reset(level, p);
+            level.clockManager().setTotalTicks(level.registryAccess().lookupOrThrow(Registries.WORLD_CLOCK)
+                    .getOrThrow(WorldClocks.OVERWORLD), 11000L);
+            pack.setItem(0, new ItemStack(Items.STONE_PICKAXE));
+            pack.setItem(1, new ItemStack(Items.WOODEN_SWORD));
+            pack.setItem(2, new ItemStack(Items.COBBLESTONE, 13));
+            pack.setItem(3, new ItemStack(Items.OAK_PLANKS, 8));
+            pack.setItem(4, new ItemStack(Items.STICK, 3));
+            pack.setItem(5, new ItemStack(Items.CRAFTING_TABLE));
+            command.accept("mode Atlas civilization");
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        check(ticks < 600, "No upgrade and zombie kill");
+        if (stoppedAt == 0) {
+            if (pack.countItem(Items.STONE_SWORD) != 1 || pack.countItem(Items.CRAFTING_TABLE) != 1) return false;
+            command.accept("stop");
+            command.accept("mode Atlas manual");
+            pack.setSelectedSlot(0);
+            p.setHealth(7.5f);
+            p.getFoodData().setFoodLevel(17);
+            p.getFoodData().setSaturation(0);
+            var from = p.blockPosition();
+            for (int z = -1; z <= 6; z++) for (int x = -1; x <= 1; x++) for (int y = -1; y <= 2; y++)
+                if (x != 0 || y == -1 || y == 2 || z == -1 || z == 6)
+                    level.setBlockAndUpdate(from.offset(x, y, z), Blocks.STONE.defaultBlockState());
+            stoppedAt = ticks;
+            start = p.position();
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        check(pack.countItem(Items.COBBLESTONE) == 11 && pack.countItem(Items.OAK_PLANKS) == 8
+                && pack.countItem(Items.STICK) == 2 && pack.countItem(Items.WOODEN_SWORD) == 1
+                && pack.countItem(Items.CRAFTING_TABLE) == 1, "Spent the mine reserve");
+        if (ticks < stoppedAt + 20) return false;
+        if (mobs.isEmpty()) {
+            var zombie = spawn(level, EntityTypes.ZOMBIE, start.add(0,0,4.6), false, null);
+            zombie.setTarget(p);
+            mobs.add(zombie);
+        }
+        var zombie = mobs.getFirst();
+        check(p.getZ() <= start.z + .4, "Pursued the zombie while wounded");
+        if (zombie.isAlive()) return false;
+        var held = p.getMainHandItem();
+        check(zombie.getLastHurtByMob() == p && held.is(Items.STONE_SWORD) && held.getDamageValue() > 0,
+                "No attributed stone sword kill");
+        LOG.info("UPGRADE bench={} kill={} hp={} wear={}", stoppedAt, ticks - stoppedAt - 20,
+                p.getHealth(), held.getDamageValue());
+        return true;
+    }
+
+    /** An injured miner in an open tunnel needs to clear a pursuer from striking range. */
+    private boolean escape(MinecraftServer server, ServerPlayer p, Consumer<String> command) throws IOException {
+        var level = p.level();
+        if (stage == Stage.FIST) {
+            // Orion's observed tool reserves, no sword or spare sticks. Only the stone pick can wear.
+            if (ticks < 20) return false;
+            if (ticks == 20) {
+                var zombie = spawn(level, EntityTypes.ZOMBIE, start.add(0, 0, 5), false);
+                zombie.setTarget(p);
+                mobs.add(zombie);
+            }
+            var zombie = mobs.getFirst();
+            var stone = p.getInventory().getItem(0);
+            var iron = p.getInventory().getItem(1);
+            check(stone.is(Items.STONE_PICKAXE) && stone.getMaxDamage() - stone.getDamageValue() >= 64,
+                    "Spent the stone reserve");
+            check(iron.is(Items.IRON_PICKAXE) && iron.getMaxDamage() - iron.getDamageValue() == 233,
+                    "Spent the ore pick");
+            check(ticks < 500, "Could not clear the zombie with a spare pick");
+            if (zombie.isAlive()) return false;
+            int left = stone.getMaxDamage() - stone.getDamageValue();
+            check(zombie.getLastHurtByMob() == p && left < 105, "Missing attributed pick damage");
+            LOG.info("SWARM_DEFENSE killed=zombie stoneCuts={} ironCuts=233 hp={} ticks={}", left, p.getHealth(), ticks - 20);
+            return true;
+        }
+        if (stage == Stage.ARM) {
+            var pack = p.getInventory();
+            check(ticks < 600, "The free worker never readied a sword at dusk");
+            if (pack.countItem(Items.WOODEN_SWORD) != 1 || pack.countItem(Items.CRAFTING_TABLE) != 1
+                    || !since().contains("status=succeeded detail=making a wooden sword")) return false;
+            check(pack.countItem(Items.OAK_LOG) == 1 && pack.countItem(Items.STICK) == 3,
+                    "The night craft consumed the reserve");
+            LOG.info("SWARM_DEFENSE duskSword=wooden spareLogs=1 spareSticks=3 table=recovered ticks={}", ticks - 96);
+            command.accept("stop");
+            command.accept("mode Atlas manual");
+            stage = Stage.FIST;
+            ticks = 0;
+            reset(level, p);
+            var stone = new ItemStack(Items.STONE_PICKAXE);
+            stone.setDamageValue(stone.getMaxDamage() - 105);
+            pack.setItem(0, stone);
+            var iron = new ItemStack(Items.IRON_PICKAXE);
+            iron.setDamageValue(iron.getMaxDamage() - 233);
+            pack.setItem(1, iron);
+            command.accept("combat Atlas true");
+            command.accept("resume");
+            return false;
+        }
+        if (ticks == 1) {
+            server.tickRateManager().setTickRate(60);
+            start = Vec3.atBottomCenterOf(p.blockPosition());
+            command.accept("stop");
+            reset(level, p);
+            p.getInventory().clearContent();
+            p.getInventory().setItem(p.getInventory().getSelectedSlot(), new ItemStack(Items.STONE_AXE));
+            p.setHealth(7);
+            p.getFoodData().setFoodLevel(5);
+            p.getFoodData().setSaturation(0);
+            var from = p.blockPosition();
+            for (int z = -26; z <= 6; z++) for (int x = -1; x <= 1; x++) for (int y = -1; y <= 2; y++)
+                if (x != 0 || y == -1 || y == 2)
+                    level.setBlockAndUpdate(from.offset(x, y, z), Blocks.STONE.defaultBlockState());
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        // The miner is already holding an axe. Allow a full vanilla swing cooldown before contact.
+        if (ticks < 36) return false;
+        if (ticks == 36) {
+            logOffset = Files.readString(Path.of("logs/latest.log")).length();
+            var enemy = spawn(level, EntityTypes.ZOMBIE, start.add(0, 0, 2.4), false);
+            enemy.setTarget(p);
+            mobs.add(enemy);
+        }
+        var enemy = mobs.getFirst();
+        check(p.getZ() <= start.z + .4, "Pursued the zombie while injured");
+        if (ticks < 96 && enemy.isAlive()) return false;
+        check(enemy.getLastHurtByMob() == p && enemy.getHealth() < enemy.getMaxHealth(),
+                "Never pushed the zombie back, hp=" + p.getHealth() + " at " + p.position());
+        check(p.getZ() < start.z - 2 && p.getHealth() >= 7, "Failed to break contact unharmed");
+        LOG.info("SWARM_DEFENSE hp={} distance={} enemyHealth={} counters={}", p.getHealth(),
+                round(start.z - p.getZ()), enemy.getHealth(), count(since(), "event=escape_counter"));
+        // Second phase. The tunnel and its pursuer are out of play, only three logs in the pack.
+        command.accept("stop");
+        stage = Stage.ARM;
+        start = start.add(12, 0, 0);
+        reset(level, p);
+        level.clockManager().setTotalTicks(level.registryAccess().lookupOrThrow(Registries.WORLD_CLOCK)
+                .getOrThrow(WorldClocks.OVERWORLD), 11000L);
+        command.accept("mode Atlas civilization");
+        command.accept("combat Atlas true");
+        command.accept("resume");
+        return false;
+    }
+
+    /** A starving miner reaches the end of a tunnel with no room to flee. */
+    private boolean corner(MinecraftServer server, ServerPlayer p, Consumer<String> command) {
+        var level = p.level();
+        if (ticks == 1) {
+            server.tickRateManager().setTickRate(60);
+            start = duelStart(server, p);
+            command.accept("stop");
+            reset(level, p);
+            p.getInventory().clearContent();
+            p.getInventory().setItem(0, new ItemStack(Items.WOODEN_AXE));
+            p.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+            p.setHealth(6);
+            p.getFoodData().setFoodLevel(0);
+            p.getFoodData().setSaturation(0);
+            var from = p.blockPosition();
+            for (int z = -1; z <= 5; z++) for (int x = -1; x <= 1; x++) for (int y = -1; y <= 2; y++)
+                if (x != 0 || y == -1 || y == 2 || z == -1 || z == 5)
+                    level.setBlockAndUpdate(from.offset(x, y, z), Blocks.STONE.defaultBlockState());
+            blockedBefore = p.getStats().getValue(Stats.CUSTOM, Stats.DAMAGE_BLOCKED_BY_SHIELD);
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        if (ticks < 20) return false;
+        if (ticks == 20) mobs.add(spawn(level, EntityTypes.ZOMBIE, start.add(0, 0, 3), false));
+        var mob = mobs.getFirst();
+        int blocked = p.getStats().getValue(Stats.CUSTOM, Stats.DAMAGE_BLOCKED_BY_SHIELD) - blockedBefore;
+        check(ticks < 440, "Corner stalemate, enemy HP " + mob.getHealth() + ", blocked " + blocked);
+        if (mob.isAlive()) return false;
+        int kills = p.getStats().getValue(Stats.ENTITY_KILLED, EntityTypes.ZOMBIE);
+        LOG.info("CORNER_DEFENSE hp={} blocked={} kills={} ticks={}", p.getHealth(), blocked, kills, ticks);
+        check(blocked > 0 && kills == 1, "Missing shield block or confirmed kill");
+        return true;
     }
 
     private void reset(ServerLevel level, ServerPlayer p) {
@@ -458,7 +994,9 @@ final class CombatProbe {
     private boolean wounded(ServerPlayer p) throws IOException {
         var creeper = mobs.getFirst();
         farthest = Math.max(farthest, p.position().subtract(start).horizontalDistance());
-        check(!creeper.isRemoved() || creeper.isDeadOrDying(), "Creeper exploded");
+        check(!creeper.isRemoved() || creeper.isDeadOrDying(), "Creeper gone: " + creeper.getRemovalReason() + " tick " + ticks
+                + ", " + round(p.distanceTo(creeper)) + " from Atlas at " + p.blockPosition().toShortString() + " hp " + round(p.getHealth())
+                + ", fuse " + round(((net.minecraft.world.entity.monster.Creeper) creeper).getSwelling(1)) + ", last target " + (creeper.getTarget() == null ? "none" : creeper.getTarget().getScoreboardName()));
         check(farthest <= 48, "Led the creeper " + round(farthest) + " blocks from the start");
         check(ticks < 2400, "Wounded stage unresolved: hp " + round(p.getHealth()) + " food " + p.getFoodData().getFoodLevel()
                 + " bread " + p.getInventory().countItem(Items.BREAD) + " farthest " + round(farthest)
@@ -658,7 +1196,7 @@ final class CombatProbe {
         return n;
     }
 
-    private static Mob archer(ServerLevel level, Vec3 at, boolean still) {
+    static Mob archer(ServerLevel level, Vec3 at, boolean still) {
         var skeleton = spawn(level, EntityTypes.SKELETON, at, still);
         skeleton.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.BOW));
         return skeleton;
@@ -668,7 +1206,7 @@ final class CombatProbe {
         return spawn(level, type, at, still, Items.IRON_HELMET);
     }
 
-    private static <T extends Mob> T spawn(ServerLevel level, EntityType<T> type, Vec3 at, boolean still,
+    static <T extends Mob> T spawn(ServerLevel level, EntityType<T> type, Vec3 at, boolean still,
                                            net.minecraft.world.item.Item helmet) {
         var mob = type.create(level, EntitySpawnReason.EVENT);
         check(mob != null, "Missing fixture " + type);

@@ -17,6 +17,8 @@ final class DistrictJobs {
                 int length, List<String> workers, int completed, int total, String detail) {}
     private static final class Job {
         final UUID id = UUID.randomUUID();
+        // Keep the project stable in the dashboard. Each task reports a separate experience.
+        UUID running;
         final DistrictLayout.Row row;
         final String name;
         Groundworks work;
@@ -129,7 +131,10 @@ final class DistrictJobs {
     private void assign(Job job, Agent agent, EntityPlayerMPFake player, Skill skill) {
         job.worker = agent;
         job.state = "working";
-        tasks.start(agent,player,job.id,skill,result -> {
+        job.running = UUID.randomUUID();
+        tasks.start(agent,player,job.running,skill,result -> {
+            if (!result.id().equals(job.running)) return;
+            job.running = null;
             job.worker = null;
             job.detail = result.detail();
             if (result.status().equals("succeeded") && job.work.progress() == job.plan.steps().size()) {
@@ -190,7 +195,7 @@ final class DistrictJobs {
         review = null;
         for (var job : jobs) if (!job.closed()) {
             job.state = "stopped";
-            if (job.worker != null && tasks.current(job.worker,job.id)) tasks.cancel(job.worker,player.apply(job.worker));
+            if (job.worker != null && tasks.current(job.worker,job.running)) tasks.cancel(job.worker,player.apply(job.worker));
         }
         live.projects(jobs.stream().map(job -> job.view(tasks)).toList());
     }

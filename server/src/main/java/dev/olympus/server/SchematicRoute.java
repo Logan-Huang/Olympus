@@ -23,9 +23,15 @@ final class SchematicRoute {
     interface Ground {
         double stand(Cell feet);
         boolean clear(Cell cell);
+        /** Only an observed, complete, dry rung on a verified backing. */
+        default Facing rung(Cell cell) { return null; }
+        default boolean plannedRung(Cell cell) { return false; }
+        default boolean floor(Cell feet) { return false; }
     }
 
-    record Step(Cell feet, double y) {}
+    record Facing(int x, int z) {}
+    record Ladder(Cell foot, Cell top, Facing facing) {}
+    record Step(Cell feet, double y, Ladder ladder) {}
 
     private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     /** Drops up to this height cost no health. Deeper ones, up to four blocks, cost at most a heart and are a last resort. */
@@ -51,6 +57,7 @@ final class SchematicRoute {
         var open = new PriorityQueue<Node>((a, b) -> Double.compare(a.rank, b.rank));
         var best = new HashMap<Cell, Double>();
         var came = new HashMap<Cell, Cell>();
+        var climbs = new HashMap<Cell, Ladder>();
         var height = new HashMap<Cell, Double>();
         open.add(new Node(from, start, 0, distance(from, to)));
         best.put(from, 0.0);
@@ -61,12 +68,35 @@ final class SchematicRoute {
             if (node.cost > best.getOrDefault(node.feet, Double.MAX_VALUE)) continue;
             if (node.feet.equals(to)) {
                 var out = new ArrayList<Step>();
-                for (var at = node.feet; at != null; at = came.get(at)) out.add(new Step(at, height.get(at)));
+                for (var at = node.feet; at != null; at = came.get(at)) out.add(new Step(at, height.get(at), climbs.get(at)));
                 Collections.reverse(out);
                 return out;
             }
             for (var side : SIDES) {
                 var column = node.feet.offset(side[0], 0, side[1]);
+                // An entire run is one transition between supported floors.
+                // A rung is neither ordinary footing nor a place to stop work.
+                var ladder = ladder(ground, column, min, max);
+                if (ladder != null && (column.y == ladder.top.y || column.y == ladder.foot.y
+                        || side[0] == ladder.facing.x && side[1] == ladder.facing.z)
+                        && ground.stand(node.feet) == node.y) {
+                    boolean up = column.equals(ladder.foot);
+                    var exit = up ? ladder.top : ladder.foot;
+                    for (var out : SIDES) {
+                        boolean wall = out[0] == -ladder.facing.x && out[1] == -ladder.facing.z;
+                        var next = exit.offset(out[0], up && wall ? 1 : 0, out[1]);
+                        if (!inside(next, min, max)) continue;
+                        double y = ground.stand(next);
+                        if (Double.isNaN(y) || y - next.y > 0.5 || node.y - node.feet.y > 0.5) continue;
+                        double cost = node.cost + 2 + Math.abs(y - node.y) * 1.5;
+                        if (cost >= best.getOrDefault(next, Double.MAX_VALUE)) continue;
+                        best.put(next, cost);
+                        came.put(next, node.feet);
+                        climbs.put(next, ladder);
+                        height.put(next, y);
+                        open.add(new Node(next, y, cost, cost + distance(next, to)));
+                    }
+                }
                 for (int dy = 1; dy >= -4; dy--) {
                     var next = column.offset(0, dy, 0);
                     if (!inside(next, min, max)) continue;
@@ -84,6 +114,7 @@ final class SchematicRoute {
                     if (cost < best.getOrDefault(next, Double.MAX_VALUE)) {
                         best.put(next, cost);
                         came.put(next, node.feet);
+                        climbs.remove(next);
                         height.put(next, y);
                         open.add(new Node(next, y, cost, cost + distance(next, to)));
                     }
@@ -92,6 +123,33 @@ final class SchematicRoute {
             }
         }
         return List.of();
+    }
+
+    /** Enter beside the bottom or top rung, or from the lip above its backing. */
+    private static Ladder ladder(Ground ground, Cell column, Cell min, Cell max) {
+        if (!inside(column, min, max)) return null;
+        var facing = ground.rung(column);
+        boolean lip = facing == null;
+        if (lip) {
+            column = column.offset(0, -1, 0);
+            if (!inside(column, min, max) || (facing = ground.rung(column)) == null) return null;
+        }
+        boolean up = !lip && ground.floor(column);
+        if (!up && !ground.clear(column.offset(0, 1, 0))) return null;
+        var end = column;
+        while (true) {
+            var next = end.offset(0, up ? 1 : -1, 0);
+            if (!inside(next, min, max) || !facing.equals(ground.rung(next))) break;
+            end = next;
+        }
+        if (end.equals(column)) return null;
+        var foot = up ? column : end;
+        var top = up ? end : column;
+        // A temporary opening beside the first few rungs is not the finished landing.
+        if (ground.plannedRung(top.offset(0, 1, 0)) || ground.plannedRung(foot.offset(0, -1, 0))
+                || !ground.floor(foot) || !ground.clear(top.offset(0, 1, 0))
+                || !ground.clear(top.offset(0, 2, 0))) return null;
+        return new Ladder(foot, top, facing);
     }
 
     /** Every cell a falling body passes, from head height at the takeoff down to the landing's head cell. */

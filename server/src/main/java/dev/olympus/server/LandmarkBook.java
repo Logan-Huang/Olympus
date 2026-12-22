@@ -19,18 +19,36 @@ final class LandmarkBook implements AutoCloseable {
     static final String OVERWORLD = "minecraft:overworld";
     private static final int PER_KIND = 24;
     private static final int REGION = 128;
-    enum Kind { CAVE, IRON, DIAMOND, COAL, ROCK, BENCH, FURNACE }
+    // Count missed walks from one ledge, even if each walk targeted a
+    // different report. A successful approach clears only this miner's record.
+    record BlockedApproach(Point from, int attempts, long last) {
+        private boolean nearby(Point here, long now) {
+            return now >= last && now - last <= 1800 && from.near(here);
+        }
+        static BlockedApproach miss(BlockedApproach previous, Point here, long now) {
+            return previous != null && previous.nearby(here, now)
+                    ? new BlockedApproach(previous.from, previous.attempts + 1, now)
+                    : new BlockedApproach(here, 1, now);
+        }
+        boolean tryLocal(Point here, long now) { return attempts >= 3 && nearby(here, now); }
+    }
+    enum Kind {
+        CAVE, IRON, DIAMOND, COAL, ROCK, BENCH, FURNACE, STAIR;
+
+        boolean entrance() { return this == CAVE || this == STAIR; }
+    }
     record Report(Kind kind, Point target, Point approach, UUID witness, long seen) {
         Report {
             if (kind == null || target == null || approach == null || witness == null || seen < 0
                     || Math.abs(target.x() - approach.x()) + Math.abs(target.z() - approach.z()) != 1
-                    || Math.abs(target.y() - approach.y()) > 1 || kind == Kind.CAVE && target.y() > approach.y())
+                    || Math.abs(target.y() - approach.y()) > 1 || kind == Kind.CAVE && target.y() > approach.y()
+                    || kind == Kind.STAIR && target.y() != approach.y() - 1)
                 throw new IllegalArgumentException("Bad landmark report");
         }
         boolean fresh(long now) {
             long age = now - seen;
             return age >= 0 && age <= switch (kind) {
-                case CAVE -> 30 * 24000L;
+                case CAVE, STAIR -> 30 * 24000L;
                 case BENCH, FURNACE -> 7 * 24000L;
                 default -> 24000L;
             };
@@ -84,10 +102,13 @@ final class LandmarkBook implements AutoCloseable {
     boolean record(Report report) {
         if (!known(report.witness())) return false;
         var old = entries.get(report.target());
+        // A direct record of cutting this tread is stronger than a later view down the shaft.
+        if (old != null && old.kind() == Kind.STAIR && report.kind() == Kind.CAVE && old.fresh(report.seen()))
+            return false;
         if (old != null && old.kind() == report.kind() && old.fresh(report.seen())
                 && report.seen() - old.seen() < 1200) return false;
         // Several dry treads can describe the same opening. Keep one usable entrance.
-        if (report.kind() == Kind.CAVE && entries.values().stream().anyMatch(e -> e.kind() == Kind.CAVE
+        if (report.kind().entrance() && entries.values().stream().anyMatch(e -> e.kind() == report.kind()
                 && !e.target().equals(report.target()) && e.target().near(report.target()) && e.fresh(report.seen())))
             return false;
         entries.remove(report.target());

@@ -24,6 +24,22 @@ const valid = {
   prompt_eval_count: 47, eval_count: 21, total_duration: 5_000_000,
 };
 
+test('local public dialogue keeps the newest question separate from the previous answer', async t => {
+  const f = await fixture(t, (url, response) => response.end(JSON.stringify(url === '/api/tags' ? { models: [local] }
+    : { ...valid, message: { role: 'assistant', content: JSON.stringify({ action: { type: 'speak', text: 'Hi there!' } }) } })));
+  const engine = new OlympusEngine({ ...options, ollama: f.config });
+  t.after(() => engine.close());
+  const ask = (instruction: string) => engine.playerDialogue({ ...command(), ownerName: 'Sam', instruction,
+    observation: { ...command().observation, allowedActions: ['speak', 'wait'] } });
+  assert.equal((await ask('hello')).source, 'ollama');
+  assert.equal((await ask('Can you hear me?')).source, 'ollama');
+  const turns = f.posts.at(-1)!.messages;
+  assert.deepEqual(turns.slice(-3).map(m => m.role), ['user', 'assistant', 'user']);
+  assert.equal(turns.at(-1)?.content, 'Can you hear me?');
+  assert.equal(turns.at(-3)?.content, 'hello');
+  assert.doesNotMatch(turns[0]!.content, /Can you hear me/);
+});
+
 type Body = {
   model: string; stream: boolean; keep_alive: number; format: { type: string };
   messages: { role: string; content: string }[]; options: { temperature: number; num_ctx: number; num_predict: number };
@@ -228,12 +244,14 @@ test('the default profile sends Studio designs to the local model with the mater
   assert.ok(menus.panels.length > 5 && menus.tiles.length > 5);
   const sighted = Array.from({ length: 200 }, (_, i) => 'sighted_material_' + i);
   const wide = { ...palette, panels: [...palette.panels, ...sighted, 'tuff_bricks', 'calcite'], tiles: [...masonry, ...sighted, 'tuff_bricks'] };
-  await design(envelope('Pale walls of Tuff Bricks'), wide);
-  assert.ok(menus.panels.includes('tuff_bricks') && menus.tiles.includes('tuff_bricks'));
-  assert.ok(menus.panels.length > 5 && menus.panels.length < 60);
+  for (const name of ['Tuff Bricks', 'tuff_bricks', 'tuff-bricks']) {
+    await design(envelope('Pale walls of ' + name), wide);
+    assert.ok(menus.panels.includes('tuff_bricks') && menus.tiles.includes('tuff_bricks'), name);
+    assert.ok(menus.panels.length > 5 && menus.panels.length < 60);
+  }
   await design(envelope('Mine', ' timber oak panel sandstone tile cobblestone'), wide);
   assert.deepEqual(menus, { panels: ['sandstone'], tiles: ['cobblestone'] });
-  assert.equal(f.posts.length, 4);
+  assert.equal(f.posts.length, 6);
 });
 
 test('requests too large for the local context fall back without silencing the model for other players', async t => {

@@ -23,7 +23,7 @@ final class Trek implements Skill {
     private static final int AHEAD = 9, AGAIN = 3;
     private static final int REFUSALS = 24, STEP_TICKS = 100;
     /** This long without getting five blocks away is not travelling: a ledge walked up and down, or a view that never opens. */
-    private static final int LINGER = 400;
+    private static final int LINGER = 400, PENNED = 800;
 
     private final BlockPos goal;
     private final double radius;
@@ -44,7 +44,8 @@ final class Trek implements Skill {
     private Cell bank;
     private Step target;
     private boolean planning, planned, retried, cautious;
-    private int ticks, limit, refused, finals, stepTicks, idle, still, run, trees, lingering;
+    private int ticks, limit, refused, finals, stepTicks, idle, still, run, trees, ledges, lingering, penned;
+    private Vec3 pen;
     private double longest, walked;
     private Vec3 last, camp;
     private String detail = "";
@@ -101,8 +102,10 @@ final class Trek implements Skill {
             var result = descent.tick(p);
             if (result == Outcome.RUNNING) return result;
             String reason = descent.detail();
+            // An edge that turned out to be a step. There are two more tries, and cutting up instead of down.
+            boolean again = descent instanceof LedgeStair;
             forget(p);
-            if (result == Outcome.SUCCESS) return Outcome.RUNNING;
+            if (result == Outcome.SUCCESS || again) return Outcome.RUNNING;
             return fail("no way through from " + p.blockPosition().toShortString() + ": " + reason);
         }
         if (p.onGround() && (!exact && distance <= radius || enough.getAsBoolean())) return arrive(p);
@@ -122,6 +125,14 @@ final class Trek implements Skill {
             camp = p.position();
             lingering = 0;
         } else if (++lingering > LINGER && claims != null && p.onGround()) {
+            forget(p);
+            return boxed(p);
+        }
+        // From edge to edge of a table of rock is a walk as well, but it leads nowhere.
+        if (pen == null || p.position().subtract(pen).horizontalDistance() > 14) {
+            pen = p.position();
+            penned = 0;
+        } else if (++penned > PENNED && claims != null && p.onGround()) {
             forget(p);
             return boxed(p);
         }
@@ -225,12 +236,22 @@ final class Trek implements Skill {
 
     /** No way on from here on foot: up in a crown, on a ledge or at the foot of a drop. Cut a way out, then look again. */
     private Outcome boxed(EntityPlayerMPFake p) {
-        idle = lingering = 0;
+        idle = lingering = penned = 0;
         route.reconsider();
         if (claims != null && trees < 3 && TreeDescent.stranded(p)) {
             trees++;
             descent = new TreeDescent(claims);
             return Outcome.RUNNING;
+        }
+        // Sheer on every side: cut a stair down the edge. The ground below is where the way goes on.
+        if (claims != null && ledges < 3 && (!exact || goal.getY() <= p.getY() + 2)) {
+            var stair = LedgeStair.find(p, claims, Vec3.atBottomCenterOf(goal));
+            if (stair != null) {
+                ledges++;
+                descent = stair;
+                Olympus.LOG.info("event=trek_ledge agent={} at={}", p.getScoreboardName(), p.blockPosition().toShortString());
+                return Outcome.RUNNING;
+            }
         }
         if (claims == null || digs >= 5) return fail("no way through from " + p.blockPosition().toShortString());
         // More steps each time: a view from higher up may show the way.

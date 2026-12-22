@@ -6,17 +6,26 @@ import carpet.patches.EntityPlayerMPFake;
 import dev.olympus.server.NavigationRoute.Cell;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
-/** Short physical escapes when ordinary travel is unsafe. Never mine or place blocks. */
+/** Short physical escapes, including buried heads and shallow mine floods. */
 final class EmergencyExit {
+    private Excavate trappedHead;
+    private BlockPos gravelExit;
+    private int crossing;
+    private final MineFlood flood = new MineFlood();
     private BlockPos current;
     private BlockPos previous;
     private int previousTick;
+    private int dryTick;
     private Vec3 shore;
     private int swimming;
     private int extended = -1;
     private int landingTicks;
+    private int lavaUntil;
     // A visible climbable bank within a dozen blocks, found a few cells per tick while swimming.
     private WaterCrossing.Exits exits;
     private BlockPos bank;
@@ -26,6 +35,8 @@ final class EmergencyExit {
     void remember(EntityPlayerMPFake player, int now) {
         // A swimmer briefly leaves the liquid at the crest of each stroke.
         if (!player.onGround()) return;
+        lavaUntil = 0;
+        flood.reset(player);
         shore = null;
         swimming = 0;
         extended = -1;
@@ -40,6 +51,7 @@ final class EmergencyExit {
                 previousTick = now;
             }
         }
+        if (player.blockPosition().equals(current)) dryTick = now;
     }
 
     /** The front of the bounding box can land while the player's center is still over water. */
@@ -60,10 +72,68 @@ final class EmergencyExit {
         return true;
     }
 
-    void trapped(EntityPlayerMPFake player, int now) {
-        // With the eyes inside a block there is no reliable ray. Crouch, and only step back
-        // if the player just walked off a witnessed, adjacent safe tile.
+    void release(EntityPlayerMPFake player) {
+        flood.reset(player);
+        if (trappedHead != null) trappedHead.stop(player);
+        trappedHead = null;
+        if (gravelExit != null) Survival.inputs(player).stopMovement();
+        gravelExit = null;
+    }
+
+    /** After clearing our eyes we have a few ticks to step out from
+     * under falling gravel. The block at our feet can hide the center
+     * of the next tread, so sight the far edge of its top face. */
+    boolean leaveColumn(EntityPlayerMPFake p, Claims claims) {
+        if (!p.onGround() || p.isInLiquid() || p.isOnFire() || p.isPassenger()) return false;
+        var here = p.blockPosition();
+        if (gravelExit == null) {
+            var cap = here.above(2);
+            var up = Sight.ray(p, Vec3.atCenterOf(cap), 3, ClipContext.Fluid.ANY);
+            if (!Sight.hits(up, cap) || !Excavate.loose(p.level().getBlockState(cap))) return false;
+            for (var side : Direction.Plane.HORIZONTAL) {
+                var to = here.relative(side);
+                if (!ledge(p, claims, to)) continue;
+                gravelExit = to;
+                crossing = 0;
+                break;
+            }
+        }
+        if (gravelExit == null || ++crossing > 9) return false;
+        var delta = Vec3.atBottomCenterOf(gravelExit).subtract(p.position());
+        if (delta.horizontalDistance() < 0.30 || here.getY() != gravelExit.getY()
+                || !here.equals(gravelExit) && !ledge(p, claims, gravelExit)) return false;
+        Survival.inputs(p).stopMovement().setSneaking(false);
+        Navigator.steer(p, delta, true);
+        return true;
+    }
+
+    private static boolean ledge(EntityPlayerMPFake p, Claims claims, BlockPos to) {
+        var here = p.blockPosition();
+        if (here.distManhattan(to) != 1 || claims.building(to) || !Protection.permits(p, to.below())) return false;
+        var side = Vec3.atLowerCornerOf(to.subtract(here));
+        var edge = Vec3.atBottomCenterOf(to).add(side.scale(0.46));
+        var surface = Sight.ray(p, edge.add(0, -0.01, 0), 3, ClipContext.Fluid.ANY);
+        if (!Sight.hits(surface, to.below()) || surface.getDirection() != Direction.UP) return false;
+        var floor = p.level().getBlockState(to.below());
+        if (!Excavate.stairRock(floor) || !floor.getFluidState().isEmpty()
+                || !floor.isCollisionShapeFullBlock(p.level(), to.below())) return false;
+        for (double y : new double[]{0.3, 1.1, 1.83}) {
+            var hit = Sight.ray(p, edge.add(0, y, 0), 3, ClipContext.Fluid.ANY);
+            if (hit == null || hit.getType() != HitResult.Type.MISS) return false;
+        }
+        return !Place.occupied(p, to);
+    }
+
+    /** @return whether it is digging the head free, so nothing else should swing */
+    boolean trapped(EntityPlayerMPFake player, int now, Claims claims) {
         var inputs = Survival.inputs(player).stopMovement();
+        if (trappedHead == null) trappedHead = Excavate.freeHead(player, claims);
+        if (trappedHead == null && player.isInPowderSnow) trappedHead = Excavate.freeFeet(player, claims);
+        if (trappedHead != null) {
+            if (trappedHead.tick(player) != Skill.Outcome.RUNNING) release(player);
+            return true;
+        }
+        // Without a clear hit, only step back to a witnessed, adjacent safe tile.
         var refuge = player.blockPosition().equals(current) ? previous : current;
         if (refuge != null && now - previousTick <= 15 && refuge.getY() == player.getBlockY()
                 && refuge.distManhattan(player.blockPosition()) == 1
@@ -72,7 +142,7 @@ final class EmergencyExit {
             if (delta.horizontalDistance() > 0.2 && delta.horizontalDistance() <= 1.6) {
                 Navigator.steer(player, delta, true);
                 inputs.setSneaking(true);
-                return;
+                return false;
             }
         }
         // Gravel came down in the next cell while the head leaned into it. The middle of the own cell is free.
@@ -81,16 +151,21 @@ final class EmergencyExit {
         if (middle.length() > 0.08 && player.level().getBlockState(eyes).getCollisionShape(player.level(), eyes).isEmpty())
             Navigator.steer(player, middle.normalize(), true);
         inputs.setSneaking(true);
+        return false;
     }
 
-    void escape(EntityPlayerMPFake player, boolean liquid) {
+    void escape(EntityPlayerMPFake player, boolean liquid, Claims mineClaims) {
         var inputs = Survival.inputs(player).stopMovement();
         // Hold jump in liquid. A single press cannot swim upward on successive ticks.
         if (liquid) {
             landingTicks = 0;
             inputs.start(ActionType.JUMP, Action.continuous());
         }
-        if (liquid && !player.isInWater() && fleeLava(player)) return;
+        if (mineClaims == null || !player.isInWater() || player.isUnderWater() || player.isInLava() || player.isOnFire())
+            flood.reset(player);
+        else if (flood.escape(player, mineClaims)) return;
+        if (player.isInLava()) lavaUntil = player.tickCount + 14;
+        if ((liquid && !player.isInWater() || !liquid && lavaUntil > player.tickCount) && fleeLava(player)) return;
         if (player.isUnderWater()) return;
         var terrain = new NavigationTerrain(player);
         if (shore != null) {
@@ -120,31 +195,61 @@ final class EmergencyExit {
         else if (player.isInWater() && !player.isInLava() && !player.isOnFire() && !toBank(player)) swim(player, terrain);
     }
 
-    /**
-     * Eye rays start inside the lava and see nothing, so the shore search finds no exit and the player
-     * would only bob in place. Head straight back to the dry tile last stood on, or the one before it if
-     * lava has flowed over that, holding jump to climb the lip. The glow of an adjacent lava cell is in
-     * plain view, so its fluid is read directly. Lava kills in about 2.5 seconds; never wait for a ray.
-     */
+    /** A shove can carry the player past a dry bank before the feet touch
+     * lava. Use the brief window of air control to steer back to that bank. */
+    boolean overLava(EntityPlayerMPFake p, int now) {
+        if (p.onGround() && lavaUntil <= p.tickCount) return false;
+        if (p.isPassenger() || p.level() != p.level().getServer().overworld()
+                || current == null || now - dryTick > 40
+                || Vec3.atBottomCenterOf(current).distanceToSqr(p.position()) > 9) return false;
+        // Heels can touch down while the body and outward momentum are
+        // still over the lava. Keep crouching until back on the bank.
+        if (lavaUntil > p.tickCount) return !p.onGround()
+                || Vec3.atBottomCenterOf(current).subtract(p.position()).horizontalDistance() > .28;
+        var below = p.position().add(0, -1.5, 0);
+        var ahead = below.add(p.getDeltaMovement().horizontal().scale(2));
+        if (!lava(p, below) && !lava(p, ahead)) return false;
+        lavaUntil = p.tickCount + 25;
+        return true;
+    }
+
+    private static boolean lava(EntityPlayerMPFake p, Vec3 point) {
+        var hit = Sight.ray(p, point, 5, ClipContext.Fluid.ANY);
+        return hit != null && hit.getType() == HitResult.Type.BLOCK
+                && p.level().getBlockState(hit.getBlockPos()).is(Blocks.LAVA);
+    }
+
+    /** When submerged, steer by the last dry footholds. Above the surface,
+     * reject a foothold if we actually see lava flowing over it. */
     private boolean fleeLava(EntityPlayerMPFake p) {
         BlockPos refuge = null;
         for (var cell : new BlockPos[]{current, previous}) {
-            if (cell == null || cell.equals(p.blockPosition()) || Protection.blocked(p.level(), cell)) continue;
+            if (cell == null || Protection.blocked(p.level(), cell)) continue;
             // A miner falls in where it has just cut away its own floor. That tile is no refuge any more.
             if (p.level().getBlockState(cell.below()).getCollisionShape(p.level(), cell.below()).isEmpty()
                     && p.level().getBlockState(cell).getCollisionShape(p.level(), cell).isEmpty()) continue;
             var delta = Vec3.atBottomCenterOf(cell).subtract(p.position());
-            if (delta.horizontalDistance() > 3 || delta.y > 1.2 || delta.y < -1.5
-                    || p.level().getBlockState(cell).is(net.minecraft.world.level.block.Blocks.LAVA)
-                    || p.level().getBlockState(cell.above()).is(net.minecraft.world.level.block.Blocks.LAVA)) continue;
+            if (delta.horizontalDistance() > 3 || delta.y > 1.2 || delta.y < -1.5) continue;
+            if (cell.equals(p.blockPosition()) && p.isInLava()) continue;
+            var ray = Sight.ray(p, Vec3.atBottomCenterOf(cell).add(0, .05, 0), 5, ClipContext.Fluid.ANY);
+            if (ray != null && ray.getType() == HitResult.Type.BLOCK
+                    && (ray.getBlockPos().equals(cell) || ray.getBlockPos().equals(cell.above()))
+                    && p.level().getBlockState(ray.getBlockPos()).is(Blocks.LAVA)) continue;
             refuge = cell;
             break;
         }
         if (refuge == null) return false;
         var inputs = Survival.inputs(p);
-        inputs.start(ActionType.JUMP, Action.continuous());
-        Navigator.steer(p, Vec3.atBottomCenterOf(refuge).subtract(p.position()), true);
-        inputs.setSprinting(p.getFoodData().getFoodLevel() > 6);
+        if (p.isInLava()) inputs.start(ActionType.JUMP, Action.continuous());
+        var delta = Vec3.atBottomCenterOf(refuge).subtract(p.position());
+        // While our heels are still above the original lip, crouching can
+        // catch its edge. Release crouch immediately if we need to swim.
+        boolean brace = !p.isInLava() && !p.isOnFire() && delta.y <= 0
+                && p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(refuge));
+        inputs.setSneaking(brace);
+        if (delta.horizontalDistance() <= .14 && !p.isInLava()) return true;
+        Navigator.steer(p, delta, true);
+        inputs.setSprinting(!brace && p.getFoodData().getFoodLevel() > 6);
         if (lavaLogged != p.tickCount / 20) {
             lavaLogged = p.tickCount / 20;
             Olympus.LOG.info("event=lava_escape agent={} from={} refuge={}", p.getScoreboardName(),

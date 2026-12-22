@@ -10,38 +10,14 @@ import net.minecraft.world.level.block.Blocks;
 
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Set;
+import dev.olympus.server.ArmorPlan.Order;
+import dev.olympus.server.ArmorPlan.Part;
 
 /** Rebuild the next loadout step from actual loose supplies and worn gear, after every action. */
 final class FieldKit {
     private static final List<String> STEPS = List.of("Prepare a workbench and furnace", "Smelt ore",
             "Craft at a table", "Equip and verify");
-    enum Part {
-        CHEST(EquipmentSlot.CHEST, "chestplate", 8), LEGS(EquipmentSlot.LEGS, "leggings", 7),
-        HEAD(EquipmentSlot.HEAD, "helmet", 5), FEET(EquipmentSlot.FEET, "boots", 4);
-        final EquipmentSlot slot;
-        final String suffix;
-        final int cost;
-        Part(EquipmentSlot slot, String suffix, int cost) {
-            this.slot = slot;
-            this.suffix = suffix;
-            this.cost = cost;
-        }
-    }
-
-    record Order(String recipe, String heat, int ore, int sticks) {}
-
     private FieldKit() {}
-
-    static Order armor(Set<Part> open, String tier, int stock, int raw, int reserve) {
-        int budget = stock + raw - reserve;
-        for (var part : Part.values()) {
-            if (!open.contains(part) || part.cost > budget) continue;
-            int ore = Math.max(0, part.cost - stock);
-            return new Order(tier + "_" + part.suffix, ore == 0 ? "" : tier + "_ingot", ore, 0);
-        }
-        return null;
-    }
 
     private static int count(List<CraftPlan.Stack> stock, String item) {
         int n = 0;
@@ -50,7 +26,9 @@ final class FieldKit {
     }
 
     static boolean advancedPick(EntityPlayerMPFake p) {
-        return FieldTools.level(p, "pickaxe") >= FieldTools.tier("iron_pickaxe");
+        // Crafting, mineral requests and the armory must agree when a
+        // pick has only enough durability for a few emergency cuts.
+        return FieldTools.redundant(p, "iron_pickaxe");
     }
 
     static MiningReserve reserve(EntityPlayerMPFake p, MineTrail trail) {
@@ -69,7 +47,14 @@ final class FieldKit {
             else if (stack.is(Items.STICK)) sticks += stack.getCount();
             else if (stack.is(Items.CRAFTING_TABLE)) bench = true;
         }
-        return new MiningReserve(trail.returnCuts(p.getBlockY()), cuts, gemCuts, stoneCuts, timber, sticks, bench);
+        int kits = 0;
+        if (bench && gemCuts > MiningReserve.LAST_GEM_CUTS && p.getInventory().getFreeSlot() >= 0
+                && p.getHealth() > 12 && p.getFoodData().getFoodLevel() > 11) {
+            int rock = p.getInventory().countItem(Items.COBBLESTONE) / 3
+                    + p.getInventory().countItem(Items.COBBLED_DEEPSLATE) / 3;
+            kits = Math.min(rock, sticks / 2);
+        }
+        return new MiningReserve(trail.returnCuts(p.getBlockY(), kits), cuts, gemCuts, stoneCuts, timber, sticks, bench);
     }
 
     /** Uses of a diamond pickaxe kept for obsidian: a portal's ten, a retry or two and the way out. */
@@ -88,55 +73,94 @@ final class FieldKit {
     }
 
     static boolean diamondPick(EntityPlayerMPFake p) {
-        return FieldTools.level(p, "pickaxe") >= FieldTools.tier("diamond_pickaxe");
+        return FieldTools.redundant(p, "diamond_pickaxe");
+    }
+
+    // Don't donate the next pick at the end of a shift. The existing
+    // pick remains in use until the last four cuts, even with a full recipe.
+    static int pickFund(EntityPlayerMPFake p) {
+        for (var tool : p.getInventory().getNonEquipmentItems())
+            if ((tool.is(Items.DIAMOND_PICKAXE) || tool.is(Items.NETHERITE_PICKAXE))
+                    && FieldTools.ordinary(tool)
+                    && tool.getMaxDamage() - tool.getDamageValue() > MiningReserve.ORE_RESERVE) return 0;
+        return 3;
+    }
+
+    /** A shield visit needs the boards for the recipe and a portable
+     * table if one is not packed. Leave unknown or modified stacks alone. */
+    static boolean readyForShield(EntityPlayerMPFake p) {
+        if (!p.getOffhandItem().isEmpty() || p.getInventory().countItem(Items.SHIELD) > 0) return false;
+        int boards = 0;
+        boolean bench = false;
+        for (var stack : p.getInventory().getNonEquipmentItems()) {
+            if (stack.isEmpty() || !stack.getComponentsPatch().isEmpty()) continue;
+            if (stack.is(Items.CRAFTING_TABLE)) bench = true;
+            else if (stack.is(ItemTags.PLANKS)) boards += stack.getCount();
+            else if (stack.is(ItemTags.LOGS) && CraftPlan.logFamily(FieldTools.id(stack)) != null)
+                boards += 4 * stack.getCount();
+        }
+        return boards >= (bench ? 6 : 10);
+    }
+
+    static EnumSet<Part> missing(EntityPlayerMPFake p, boolean diamond) {
+        var slots = EnumSet.noneOf(Part.class);
+        for (var part : Part.values()) {
+            var worn = p.getItemBySlot(EquipmentSlot.valueOf(part.name()));
+            if (worn.isEmpty() || Equipment.below(worn, diamond)) slots.add(part);
+        }
+        return slots;
     }
 
     private static Order request(EntityPlayerMPFake p, List<CraftPlan.Stack> stock, int planks, boolean combat,
-                                 boolean underway) {
+                                 boolean underway, boolean miner) {
         var vacant = EnumSet.noneOf(Part.class);
-        var upgrade = EnumSet.noneOf(Part.class);
         for (var part : Part.values()) {
-            var worn = p.getItemBySlot(part.slot);
+            var worn = p.getItemBySlot(EquipmentSlot.valueOf(part.name()));
             if (worn.isEmpty()) vacant.add(part);
-            if (worn.isEmpty() || Equipment.replaceable(worn)) upgrade.add(part);
         }
         int gems = count(stock, "diamond");
+        var order = ArmorPlan.armor(missing(p, true), "diamond", gems, 0, 0);
+        if (order != null && (!miner || diamondPick(p))) return order;
         if (gems >= 3 && !diamondPick(p)) return new Order("diamond_pickaxe", "", 0, 2);
-        int iron = count(stock, "iron_ingot"), available = iron + count(stock, "raw_iron");
+        if (order != null) return order;
+        int ingots = count(stock, "iron_ingot"), raw = count(stock, "raw_iron");
+        int available = ingots + raw;
+        int reserve = miner && !advancedPick(p) ? 3 : 0;
+        // Keep the first three ingots for the ore pick. A single spare
+        // ingot can stop arrows before we can afford a set of armor.
+        if (combat && available > reserve && (available != 3 || !miner || advancedPick(p)) && p.getOffhandItem().isEmpty()
+                && p.getInventory().countItem(Items.SHIELD) == 0
+                && (planks >= 6 || CraftPlan.prepare("planks", Math.ceilDiv(6 - planks, 4), 2, stock).isPresent()))
+            return new Order("shield", "iron_ingot", ingots == 0 ? 1 : 0, 0);
+        var need = missing(p, false);
+        order = ArmorPlan.armor(need, "iron", ingots, raw, reserve);
+        if (order != null && reserve == 0) return order;
         if (available >= 3 && !advancedPick(p))
-            return new Order("iron_pickaxe", "iron_ingot", Math.max(0, 3 - iron), 2);
-        if (gems >= 3 && !FieldTools.redundant(p, "diamond_axe"))
+            return new Order("iron_pickaxe", "iron_ingot", Math.max(0, 3 - ingots), 2);
+        if (gems >= 3 && !miner && !FieldTools.redundant(p, "diamond_axe") && missing(p, true).isEmpty())
             return new Order("diamond_axe", "", 0, 2);
-        if (available >= 3 && !FieldTools.redundant(p, "iron_axe") && advancedPick(p))
-            return new Order("iron_axe", "iron_ingot", Math.max(0, 3 - iron), 2);
-        if (gems >= 4) {
-            var order = armor(upgrade, "diamond", gems, 0, 0);
-            if (order != null) return order;
-        }
-        if (gems >= 2 && diamondPick(p) && combat && count(stock, "diamond_sword") == 0
+        if (available >= 3 && !FieldTools.redundant(p, "iron_axe") && advancedPick(p) && need.isEmpty())
+            return new Order("iron_axe", "iron_ingot", Math.max(0, 3 - ingots), 2);
+        if (gems >= 2 && !miner && diamondPick(p) && combat && missing(p, true).isEmpty() && count(stock, "diamond_sword") == 0
                 && p.getInventory().countItem(Items.DIAMOND_SWORD) == 0) return new Order("diamond_sword", "", 0, 1);
 
-        // Keep three iron for the pick required to mine diamonds. Use copper rather than sacrifice the pick.
-        int reserve = advancedPick(p) ? 0 : 3;
-        int ingots = count(stock, "iron_ingot"), raw = count(stock, "raw_iron");
-        var order = armor(vacant, "iron", ingots, raw, reserve);
-        if (order != null) return order;
         // Smelting a copper suit costs a furnace stop of over a minute per piece. Like a speedrunner, reach
         // the iron pick first and never stop a mining trip for it; until then the furnace is for iron only.
-        order = advancedPick(p) && !underway
-                ? armor(vacant, "copper", count(stock, "copper_ingot"), count(stock, "raw_copper"), 0) : null;
+        order = advancedPick(p) && !underway && !miner
+                ? ArmorPlan.armor(vacant, "copper", count(stock, "copper_ingot"), count(stock, "raw_copper"), 0) : null;
         if (order != null) return order;
-        order = armor(vacant, "leather", count(stock, "leather"), 0, 0);
+        order = ArmorPlan.armor(vacant, "leather", count(stock, "leather"), 0, 0);
         if (order != null) return order;
-        // One shield per worker: a worn or still-packed shield, damaged or not, is enough.
-        if (combat && p.getOffhandItem().isEmpty() && p.getInventory().countItem(Items.SHIELD) == 0
-                && ingots + raw > reserve && planks >= 8)
-            return new Order("shield", "iron_ingot", ingots == 0 ? 1 : 0, 0);
         return null;
     }
 
     static Civilization.Decision plan(Agent agent, EntityPlayerMPFake p, Tasks tasks, Direction side,
                                       MineTrail trail, boolean combat, int failures) {
+        return plan(agent, p, tasks, side, trail, combat, failures, false);
+    }
+
+    static Civilization.Decision plan(Agent agent, EntityPlayerMPFake p, Tasks tasks, Direction side,
+                                      MineTrail trail, boolean combat, int failures, boolean gearShift) {
         if (failures >= 2) return null;
         if (Equipment.ready(p)) return step("Wear protective gear", 3, new Equipment());
         Skill upgrade = Equipment.upgrade(p);
@@ -146,7 +170,8 @@ final class FieldKit {
         var stock = MenuActions.inventory(p);
         int boards = 0;
         for (var s : stock) if (s.id().endsWith("_planks") && !s.id().contains(":")) boards += s.count();
-        var order = request(p, stock, boards, combat, trail.active());
+        boolean mining = Civilization.miner(agent) || trail.miningOre() || gearShift;
+        var order = request(p, stock, boards, combat, trail.active(), mining);
         if (order == null) return null;
 
         String label = "Make " + order.recipe().replace('_', ' ');
@@ -155,18 +180,25 @@ final class FieldKit {
         int needed = (table ? 0 : 4) + (sticks ? 2 : 0) + (order.recipe().equals("shield") ? 6 : 0);
         if (order.ore() > 0 && count(stock, "coal") + count(stock, "charcoal") == 0)
             needed += Math.ceilDiv(2 * order.ore(), 3);
-        if (trail.active() && Civilization.miner(agent)) {
+        if (trail.active() && mining) {
             var reserve = reserve(p, trail);
             // The furnace may choose planks even with coal in the pack. Budget its worst
             // debit and keep the last table and handles for a replacement pick.
             int spend = (order.recipe().equals("shield") ? 6 : 0) + Math.ceilDiv(2 * order.ore(), 3);
-            if (reserve.stopCutting() || !reserve.canSpend(spend, order.sticks())) return null;
+            // A paid diamond upgrade replenishes the mining reserve itself.
+            // Holding back those handles can force a whole ascent with a full recipe.
+            // A paid suit uses neither handles nor fuel. With a table in the
+            // pack it improves survival even after the last stick was spent.
+            boolean armorOnly = order.recipe().startsWith("diamond_") && order.sticks() == 0
+                    && reserve.bench() && !reserve.stopCutting();
+            if (!armorOnly && !order.recipe().equals("diamond_pickaxe")
+                    && (reserve.stopCutting() || !reserve.canSpend(spend, order.sticks()))) return null;
         }
         if (needed > boards) {
             int batches = Math.ceilDiv(needed - boards, 4);
             if (CraftPlan.prepare("planks", batches, 2, stock).isEmpty()) {
                 // Do not leave a completed diamond trip idle for want of handles or a workbench.
-                if (!order.recipe().startsWith("diamond_")) return null;
+                if (!order.recipe().startsWith("diamond_") && !order.recipe().startsWith("iron_")) return null;
                 var ascent = trail.retrace(tasks, p, false, true);
                 if (ascent != null) return ascent;
                 return step(label, 0, tasks.forage(agent, p, batches, failures));

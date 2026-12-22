@@ -3,8 +3,13 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import dev.olympus.server.CraftPlan.Stack;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.AbstractCraftingMenu;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
@@ -47,9 +52,66 @@ final class SchematicCraft implements Skill {
         return !menu.getResultSlot().hasItem() && menu.getInputGridSlots().stream().noneMatch(s -> s.hasItem());
     }
 
-    private int find(EntityPlayerMPFake p, String id) {
-        for (int i = 0; i < expected.size(); i++) if (expected.get(i).id().equals(id)) return i;
+    private int find(String id) {
+        // Consume a partial stack first. This can free the only slot available for the result.
+        int best = -1;
+        for (int i = 0; i < expected.size(); i++) if (expected.get(i).id().equals(id)
+                && (best < 0 || expected.get(i).count() < expected.get(best).count())) best = i;
+        return best;
+    }
+
+    /** A full pack can still polish an entire stack. Drag the source evenly over the four
+     * crafting slots, then shift-click the result back into the freed inventory space. */
+    private static int wholeStack(SchematicMaterials.Recipe recipe, List<String> inputs, int remaining, List<Stack> expected) {
+        if (recipe.table() || recipe.count() != 4 || inputs.size() != 4 || inputs.getFirst().isEmpty()
+                || inputs.stream().anyMatch(id -> !id.equals(inputs.getFirst()))) return -1;
+        for (int i = 0; i < expected.size(); i++) {
+            var stack = expected.get(i);
+            if (stack.id().equals(inputs.getFirst()) && stack.count() > 4 && stack.count() % 4 == 0
+                    && stack.count() / 4 <= remaining) return i;
+        }
         return -1;
+    }
+
+    static boolean fits(EntityPlayerMPFake p, SchematicMaterials.Recipe recipe, List<String> inputs,
+                        int remaining, List<Stack> expected) {
+        var result = BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(recipe.output()));
+        if (MenuActions.hasRoom(p, new ItemStack(result, recipe.count()))
+                || wholeStack(recipe, inputs, remaining, expected) >= 0) return true;
+        for (var stack : expected)
+            if (stack.count() > 0 && stack.count() <= java.util.Collections.frequency(inputs, stack.id())) return true;
+        return false;
+    }
+
+    private boolean drag(EntityPlayerMPFake p, int from) {
+        var index = menu.findSlot(p.getInventory(), from);
+        if (index.isEmpty()) return false;
+        var source = menu.getSlot(index.getAsInt());
+        var original = expected.get(from);
+        if (!original.equals(MenuActions.read(source.getItem())) || !source.mayPickup(p)) return false;
+        touched = true;
+        MenuActions.click(p, source.index, 0, ContainerInput.PICKUP);
+        if (p.containerMenu != menu || !original.equals(MenuActions.read(menu.getCarried()))) return false;
+        dragInput(p, source.index, AbstractContainerMenu.QUICKCRAFT_HEADER_START);
+        for (var slot : menu.getInputGridSlots()) dragInput(p, slot.index, AbstractContainerMenu.QUICKCRAFT_HEADER_CONTINUE);
+        dragInput(p, source.index, AbstractContainerMenu.QUICKCRAFT_HEADER_END);
+        if (p.containerMenu != menu || !menu.getCarried().isEmpty() || source.hasItem()) return false;
+        var each = new Stack(original.id(), original.count() / 4);
+        for (var slot : menu.getInputGridSlots()) if (!each.equals(MenuActions.read(slot.getItem()))) return false;
+        var result = menu.getResultSlot();
+        if (!new Stack(recipe.output(), 4).equals(MenuActions.read(result.getItem())) || !result.mayPickup(p)
+                || result.getItem().getMaxStackSize() < original.count()) return false;
+        var output = result.getItem().getItem();
+        int before = p.getInventory().countItem(output);
+        MenuActions.click(p, result.index, 0, ContainerInput.QUICK_MOVE);
+        return p.containerMenu == menu && menu.getCarried().isEmpty() && empty(menu)
+                && p.getInventory().countItem(output) == before + original.count();
+    }
+
+    private void dragInput(EntityPlayerMPFake p, int index, int header) {
+        if (p.containerMenu == menu) MenuActions.click(p, index,
+                AbstractContainerMenu.getQuickcraftMask(header, AbstractContainerMenu.QUICKCRAFT_TYPE_CHARITABLE),
+                ContainerInput.QUICK_CRAFT);
     }
 
     private boolean touched;
@@ -63,7 +125,10 @@ final class SchematicCraft implements Skill {
             } else {
                 if (table == null) table = Workshop.visible(p, Blocks.CRAFTING_TABLE);
                 if (table == null) return fail(p, "needs a visible crafting table");
-                if (!claims.acquire(p, table, this)) return fail(p, "crafting table busy");
+                if (!claims.acquire(p, table, this)) {
+                    detail = "waiting for the shared crafting table";
+                    return ticks > 160 ? fail(p, "crafting table busy") : Outcome.RUNNING;
+                }
                 if (p.getEyePosition().distanceTo(Vec3.atCenterOf(table)) > 4.3) {
                     var walk = route.tick(p, Vec3.atBottomCenterOf(table), 1.8);
                     return walk == Navigator.Result.WALKING ? Outcome.RUNNING : fail(p, "cannot reach crafting table");
@@ -78,10 +143,23 @@ final class SchematicCraft implements Skill {
             expected = MenuActions.inventory(p);
         }
         if (p.containerMenu != menu) return fail(p, "menu closed");
+        if (cell == 0 && p.getInventory().getFreeSlot() < 0) {
+            if (!fits(p, recipe, inputs, batches - done, expected)) {
+                if (done == 0) return fail(p, "needs space for output");
+                close(p);
+                return Outcome.SUCCESS;
+            }
+            int from = wholeStack(recipe, inputs, batches - done, expected);
+            if (from >= 0) {
+                if (!drag(p, from)) return fail(p, "stack craft not confirmed");
+                done += expected.get(from).count() / 4;
+                return crafted(p);
+            }
+        }
         int grid = menu.getGridWidth();
         while (cell < inputs.size() && inputs.get(cell).isEmpty()) cell++;
         if (cell < inputs.size()) {
-            int from = find(p, inputs.get(cell));
+            int from = find(inputs.get(cell));
             if (from < 0) return fail(p, "missing " + inputs.get(cell));
             var slot = menu.getInputGridSlots().get(cell(cell, grid));
             touched = true;
@@ -95,10 +173,14 @@ final class SchematicCraft implements Skill {
         if (!MenuActions.read(result.getItem()).equals(want) || !result.mayPickup(p)) return fail(p, "unexpected recipe result");
         if (!MenuActions.take(p, result, want) || !empty(menu)) return fail(p, "output not confirmed");
         done++;
+        return crafted(p);
+    }
+
+    private Outcome crafted(EntityPlayerMPFake p) {
         cell = 0;
         expected = MenuActions.inventory(p);
         detail = "crafted " + recipe.output() + " " + done + "/" + batches;
-        if (done < batches && inputs.stream().filter(s -> !s.isEmpty()).allMatch(s -> find(p, s) >= 0)) return Outcome.RUNNING;
+        if (done < batches && inputs.stream().filter(s -> !s.isEmpty()).allMatch(s -> find(s) >= 0)) return Outcome.RUNNING;
         close(p);
         return Outcome.SUCCESS;
     }

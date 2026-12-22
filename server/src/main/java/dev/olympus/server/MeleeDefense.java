@@ -42,6 +42,9 @@ final class MeleeDefense {
     private UUID lastSeen;
     private Vec3 previous;
     private Mob guard;
+    private Mob closeThreat;
+    private int pursuitUntil = -1;
+    private Mob diver;
     private int guardUntil;
     private Mob challenge;
     private int expires;
@@ -64,13 +67,31 @@ final class MeleeDefense {
     /** Prior observations, never a mob's hidden AI target, determine whether it is advancing. */
     void observe(EntityPlayerMPFake player, Mob mob, boolean alone) {
         this.alone = alone;
+        var prior = closeThreat;
+        closeThreat = null;
+        diver = null;
         if (mob == null || !visibleHostile(player, mob)) {
             lastSeen = null;
             guard = null;
             return;
         }
+        // Keep only the nearest visible melee pursuer for a defensive hit during an escape.
+        // visibleHostile already requires a spider to be aggressive or to have struck this player.
+        if (mob.getType() == EntityTypes.ZOMBIE || mob.getType() == EntityTypes.HUSK
+                || mob.getType() == EntityTypes.DROWNED || spider(mob))
+            closeThreat = mob;
+        if (RangedCover.phantom(mob)) diver = mob;
         var here = player.position();
         var pos = mob.position();
+        // Standing nearby when play resumes isn't a fresh hit. A wounded
+        // player may also push a new hostile back on first contact.
+        // Compare both observations to the same player position so our
+        // own motion can't authorize a swing at a stationary mob.
+        if (prior != closeThreat) pursuitUntil = -1;
+        if (closeThreat != null && (newlyHurt(player) && player.getLastHurtByMob() == mob
+                || prior != mob && player.getHealth() <= 8 && player.getLastHurtByMob() != mob
+                || prior == mob && previous != null && pos.distanceTo(here) + 0.045 < previous.distanceTo(here)))
+            pursuitUntil = player.tickCount + 12;
         boolean first = !mob.getUUID().equals(lastSeen);
         if (RangedCover.pillager(mob)) {
             guard = null;
@@ -120,12 +141,32 @@ final class MeleeDefense {
         guard = null;
     }
 
+    /** Swapping on contact misses a swoop. Ready a weapon while walking
+     * to a roof. The ordinary counter still checks bystanders at impact. */
+    static void prepareForDive(EntityPlayerMPFake p) {
+        if (p.isUsingItem() || p.containerMenu != p.inventoryMenu) return;
+        int slot = weapon(p, false);
+        if (slot < 0 || p.getInventory().getItem(slot).isEmpty()) slot = weapon(p, false, SWORDS);
+        if (slot < 0 || p.getInventory().getItem(slot).isEmpty()) slot = Armory.spareStonePick(p);
+        if (slot < 0) slot = weapon(p, true);
+        if (slot >= 0 && slot != p.getInventory().getSelectedSlot()) Craft.select(p, slot);
+    }
+
     Mob attacker(EntityPlayerMPFake player, boolean enabled) {
         if (advancing) {
             Survival.inputs(player).stopMovement();
             advancing = false;
         }
         int stamp = player.getLastHurtByMobTimestamp();
+        // Do not chase a flier or trade blows on the ground. A wounded
+        // worker can still meet an incoming swoop within ordinary reach.
+        if (enabled && diver != null && !player.isUsingItem() && player.onGround()
+                && player.containerMenu == player.inventoryMenu && player.getAttackStrengthScale(0) >= 1
+                && visibleHostile(player, diver) && diver.hurtTime == 0
+                && player.isWithinAttackRange(player.getMainHandItem(), diver.getBoundingBox(), 0)) {
+            engage(player, diver);
+            return diver;
+        }
         if (!enabled || player.getHealth() <= 8 || player.getFoodData().getFoodLevel() <= 0) {
             challenge = null;
             lastSeen = null;
@@ -165,7 +206,9 @@ final class MeleeDefense {
 
     private static boolean eligible(EntityPlayerMPFake player, Mob mob) {
         // An enderman hunt fights from its own roofed stance and never meets the target's eyes.
-        return player.distanceToSqr(mob) <= 9 && visibleHostile(player, mob) && !EnderHunt.owns(player, mob);
+        return (player.distanceToSqr(mob) <= 9 || RangedCover.phantom(mob)
+                && player.isWithinAttackRange(player.getMainHandItem(), mob.getBoundingBox(), 0))
+                && visibleHostile(player, mob) && !EnderHunt.owns(player, mob);
     }
 
     static boolean spider(Mob mob) {
@@ -186,7 +229,7 @@ final class MeleeDefense {
                 || mob.isPassenger() || mob.isVehicle() || mob.isLeashed() || player.isAlliedTo(mob)
                 || !player.canAttack(mob) || !mob.isPickable()
                 || player.distanceToSqr(mob) > (RangedCover.pillager(mob) ? 36 : 25)
-                || !Protection.permits(player, mob.blockPosition())
+                || !EntityReach.permitted(player, mob)
                 || !player.level().getWorldBorder().isWithinBounds(mob.getBoundingBox())
                 || !NavigationTerrain.loaded(player.level(), player.blockPosition(), mob.blockPosition())
                 || !player.hasLineOfSight(mob)) return false;
@@ -205,13 +248,31 @@ final class MeleeDefense {
                 || (mob.getClass() == WitherSkeleton.class && mob.getType() == EntityTypes.WITHER_SKELETON);
     }
 
+    /** Start charging before the visible pursuer reaches us. Never chase
+     * when too hungry or wounded to start an ordinary fight. */
+    Mob pinnedTarget(EntityPlayerMPFake p) {
+        var mob = closeThreat;
+        if (mob == null || p.tickCount > pursuitUntil || p.containerMenu != p.inventoryMenu
+                || !p.onGround() || !visibleHostile(p, mob)) return null;
+        int slot = counterWeapon(p, mob);
+        if (slot < 0) return null;
+        if (slot != p.getInventory().getSelectedSlot()) {
+            Craft.select(p, slot);
+            return null;
+        }
+        var held = p.getMainHandItem();
+        return mob.hurtTime == 0 && p.getAttackStrengthScale(0) >= 1 && !p.cannotAttackWithItem(held, 0)
+                && p.isWithinAttackRange(held, mob.getBoundingBox(), 0)
+                && EntityReach.aim(p, mob) != null ? mob : null;
+    }
+
     Result counter(EntityPlayerMPFake player, Mob mob) {
         if (steppingBack) {
             Survival.inputs(player).stopMovement();
             steppingBack = false;
         }
         if (player.isUsingItem() || player.containerMenu != player.inventoryMenu) return disengage();
-        int slot = defenseWeapon(player, mob);
+        int slot = counterWeapon(player, mob);
         if (slot < 0) return disengage();
         if (slot != player.getInventory().getSelectedSlot()) {
             if (!Craft.select(player, slot)) return disengage();
@@ -239,7 +300,8 @@ final class MeleeDefense {
             steppingBack = true;
             return Result.WAIT;
         }
-        if (!Navigator.face(player, mob.getBoundingBox().getCenter(), 48f) || challenge != mob)
+        if (!Navigator.face(player, mob.getBoundingBox().getCenter(), RangedCover.phantom(mob) ? 120f : 48f)
+                || challenge != mob)
             return Result.WAIT;
         var held = player.getMainHandItem();
         if (player.getAttackStrengthScale(0) < 1 || player.cannotAttackWithItem(held, 0) || mob.hurtTime > 0)
@@ -284,16 +346,16 @@ final class MeleeDefense {
 
     static boolean footing(EntityPlayerMPFake player, Vec3 heading) {
         if (heading.lengthSqr() < 0.99) return false;
-        var terrain = new NavigationTerrain(player);
-        var side = new Vec3(-heading.z, 0, heading.x);
-        for (double distance : new double[]{0.45, 1.15}) {
-            var center = player.position().add(heading.scale(distance));
-            for (double width : new double[]{-0.32, 0.32}) {
-                var feet = net.minecraft.core.BlockPos.containing(center.add(side.scale(width)));
-                var floor = terrain.at(new NavigationRoute.Cell(feet.getX(), feet.getZ()));
-                if (!floor.usable() || Math.abs(floor.y() - player.getY()) > 0.05 || !Protection.permits(player, feet))
-                    return false;
-            }
+        var terrain = new NavigationTerrain(player).lavaMargin();
+        // A diagonal dodge can clip a ledge between two point samples. Sweep the
+        // full body through the next step and its braking room, just as for walking.
+        var step = heading.scale(1.15);
+        if (!player.level().getWorldBorder().isWithinBounds(player.getBoundingBox().expandTowards(step))) return false;
+        for (var cell : Sweep.cells(player.getX(), player.getZ(), step.x, step.z, 0.32)) {
+            var floor = terrain.at(cell);
+            if (!floor.usable() || Math.abs(floor.y() - player.getY()) > 0.05
+                    || !Protection.canWalk(player, new net.minecraft.core.BlockPos(cell.x(), player.getBlockY(), cell.z())))
+                return false;
         }
         return true;
     }
@@ -316,6 +378,13 @@ final class MeleeDefense {
         var surface = terrain.at(here);
         return surface.usable() && surface.jumpClear() && Math.abs(surface.y() - player.getY()) < 0.05
                 && terrain.clear(player.getX(), player.getY() + 3.1, player.getZ());
+    }
+
+    private static int counterWeapon(EntityPlayerMPFake p, Mob mob) {
+        int slot = defenseWeapon(p, mob);
+        if (RangedCover.pillager(mob) || slot >= 0 && !p.getInventory().getItem(slot).isEmpty()) return slot;
+        int pick = Armory.spareStonePick(p);
+        return pick >= 0 ? pick : slot;
     }
 
     /** Reassess before every counter or emergency hunt, including the attack tick.

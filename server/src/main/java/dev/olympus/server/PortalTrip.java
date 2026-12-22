@@ -24,6 +24,8 @@ final class PortalTrip implements Skill {
     private ServerGamePacketListenerImpl connection;
     private UUID traveler;
     private BlockPos portal;
+    private BlockPos landingGate;
+    private BlockPos preferred;
     private BlockPos front;
     private BlockPos exit;
     private BlockPos landed;
@@ -31,7 +33,7 @@ final class PortalTrip implements Skill {
     private int ticks, rays, entering, crossed, leaving, openings, leaning;
     private boolean turned;
     private Skill opening;
-    private boolean contact;
+    private boolean contact, inside;
     private String detail = "looking for a lit portal";
 
     PortalTrip(Tasks tasks, boolean nether) {
@@ -41,6 +43,18 @@ final class PortalTrip implements Skill {
     }
 
     private boolean escaping;
+    private int pauses;
+
+    /** Only an empty search allows a builder to start a new frame. */
+    boolean missing() { return portal == null && rays >= 72; }
+    BlockPos landingGate() { return landingGate; }
+
+    /** A shallow angle can put both portal cells between the five-degree search rays. */
+    PortalTrip prefer(BlockPos witnessed) {
+        preferred = witnessed;
+        if (target == Level.OVERWORLD) route.lavaMargin();
+        return this;
+    }
 
     /**
      * The blaze job's way home: a hurt or burning agent still walks into its own portal, because waiting
@@ -49,6 +63,12 @@ final class PortalTrip implements Skill {
     PortalTrip escape() {
         escaping = true;
         route.hardy();
+        return this;
+    }
+
+    /** One step of a longer trip: something coming along at the portal is a delay, not the end of days of work. */
+    PortalTrip patient() {
+        pauses = 8;
         return this;
     }
 
@@ -64,6 +84,8 @@ final class PortalTrip implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
+        // The shield may still be up from the walk here. Lower it, do not call the last step off.
+        if (escaping && p.isUsingItem()) p.stopUsingItem();
         boolean ready = escaping ? MenuActions.canUseMenu(p) && p.containerMenu == p.inventoryMenu && !p.isPassenger()
                 && !p.isInLiquid() : Farm.ready(p);
         if (++ticks > 1000 || !ready) return fail("portal trip unsafe or timed out");
@@ -117,27 +139,32 @@ final class PortalTrip implements Skill {
     }
 
     private boolean find(EntityPlayerMPFake p) {
+        if (rays == 0 && preferred != null && preferred.distSqr(p.blockPosition()) <= 16 * 16
+                && Sight.sees(p, preferred) && select(p, preferred)) return true;
         for (int i = 0; i < 6 && rays < 72; i++) {
             float angle = (rays++) * 5;
             Survival.inputs(p).look(angle, 0);
             p.setYHeadRot(angle);
             var hit = Sight.ray(p, p.getEyePosition().add(Vec3.directionFromRotation(0, angle).scale(16)));
             if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
-            var pos = hit.getBlockPos();
-            var state = p.level().getBlockState(pos);
-            if (!state.is(Blocks.NETHER_PORTAL) || !Protection.permits(p, pos)) continue;
-            var normal = state.getValue(NetherPortalBlock.AXIS) == Direction.Axis.X ? Direction.SOUTH : Direction.EAST;
-            if (p.position().subtract(Vec3.atCenterOf(pos)).dot(normal.getUnitVec3()) < 0) normal = normal.getOpposite();
-            var foot = pos.atY(p.getBlockY());
-            if (!active(p, foot)) foot = foot.above();
-            if (!active(p, foot)) continue;
-            var approach = foot.relative(normal).atY(p.getBlockY());
-            if (!Protection.permits(p, approach) || !claims.acquire(p, foot, this)) continue;
-            portal = foot.immutable();
-            front = approach.immutable();
-            return true;
+            if (select(p, hit.getBlockPos())) return true;
         }
         return false;
+    }
+
+    private boolean select(EntityPlayerMPFake p, BlockPos pos) {
+        var state = p.level().getBlockState(pos);
+        if (!state.is(Blocks.NETHER_PORTAL) || !Protection.permits(p, pos)) return false;
+        var normal = state.getValue(NetherPortalBlock.AXIS) == Direction.Axis.X ? Direction.SOUTH : Direction.EAST;
+        if (p.position().subtract(Vec3.atCenterOf(pos)).dot(normal.getUnitVec3()) < 0) normal = normal.getOpposite();
+        var foot = pos.atY(p.getBlockY());
+        if (!active(p, foot)) foot = foot.above();
+        if (!active(p, foot)) return false;
+        var approach = foot.relative(normal).atY(p.getBlockY());
+        if (!Protection.permits(p, approach) || !claims.acquire(p, foot, this)) return false;
+        portal = foot.immutable();
+        front = approach.immutable();
+        return true;
     }
 
     private static boolean active(EntityPlayerMPFake p, BlockPos pos) {
@@ -147,12 +174,12 @@ final class PortalTrip implements Skill {
     private Outcome enter(EntityPlayerMPFake p) {
         if (++entering > 240 || !Protection.permits(p, portal)) return fail("portal transit timed out or revoked");
         if (p.blockPosition().equals(portal) && p.getInBlockState().is(Blocks.NETHER_PORTAL)) {
-            contact = true;
+            contact = inside = true;
             detail = "waiting inside the portal";
             Survival.inputs(p).stopMovement();
             return Outcome.RUNNING;
         }
-        if (contact || entering > 32 || !active(p, portal) || !active(p, portal.above()))
+        if (inside || entering > 32 || !active(p, portal) || !active(p, portal.above()))
             return fail("lost the portal entrance");
         Navigator.steer(p, Vec3.atBottomCenterOf(portal).subtract(p.position()), true);
         return Outcome.RUNNING;
@@ -189,6 +216,7 @@ final class PortalTrip implements Skill {
                 exit = p.blockPosition().immutable();
                 return Outcome.RUNNING;
             }
+            landingGate = p.blockPosition().immutable();
             var normal = state.getValue(NetherPortalBlock.AXIS) == Direction.Axis.X ? Direction.SOUTH : Direction.EAST;
             var view = new NavigationTerrain(p);
             for (var dir : new Direction[]{normal, normal.getOpposite()}) {
@@ -266,6 +294,21 @@ final class PortalTrip implements Skill {
     }
 
     private Outcome fail(String reason) { detail = reason; return Outcome.FAILED; }
+    @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {
+        if (!crossed(p)) {
+            if (pauses <= 0) return false;
+            // Look for the portal again once the danger is over. The step aside may also end on the other side of it,
+            // so the contact stays on record.
+            pauses--;
+            portal = front = null;
+            ticks = rays = entering = 0;
+            inside = false;
+        }
+        stop(p);
+        exit = null;
+        return true;
+    }
+    @Override public boolean canResumeAway() { return true; }
     @Override public String detail() { return detail; }
     @Override public void stop(EntityPlayerMPFake p) {
         if (opening != null) opening.stop(p);

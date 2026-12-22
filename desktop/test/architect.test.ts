@@ -1,9 +1,35 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {designRequest,studioReceipt,surroundings} from '../src/studio/architect.ts';
+import {designRequest,projectCenter,studioDesigners,studioReceipt,surroundings} from '../src/studio/architect.ts';
 import {initialBook} from '../src/studio/brief.ts';
 import {generate} from '../src/studio/generate.ts';
 import {spans} from '../src/studio/survival.ts';
+
+test('Studio uses the launch grant before any resident joins and reports actual blockers',()=>{
+  const agents=['Athena','Atlas','Hermes'].map(slot=>({slot,alias:slot,online:false,state:'offline'}));
+  const session={agents,canSend:true,data:{stopped:false,controller:'ready'},inbox:{ready:true,notes:[]},
+    host:{plan:{model:'gpt-6.3-astra',slots:['Atlas','Hermes']}},memory:null};
+  assert.equal(studioDesigners(session,'Hermes').designer?.alias,'Hermes');
+  const selected=studioDesigners(session,'Athena');
+  assert.equal(selected.reason,'');
+  assert.equal(selected.designer?.slot,'Atlas');
+  assert.deepEqual(selected.assigned.map(a=>a.slot),['Atlas','Hermes']);
+  const reason=(change:Partial<Parameters<typeof studioDesigners>[0]>)=>studioDesigners({...session,...change},'Atlas').reason;
+  assert.match(reason({data:{...session.data,stopped:true}}),/Resume/);
+  assert.match(reason({data:{...session.data,controller:'connecting'}}),/controller/);
+  assert.match(reason({canSend:false}),/connection/);
+  assert.match(reason({inbox:{ready:false,notes:[]}}),/inbox/);
+  assert.match(reason({memory:{providers:{chatgpt_1:{requestsRemaining:0}}}}),/used all/);
+  assert.match(reason({agents:agents.map(a=>({...a,state:'stopped'}))}),/unpaused/);
+  assert.match(reason({host:null}),/grant/);
+  assert.match(reason({host:{plan:{model:'other',slots:['Atlas']}}}),/grant/);
+  assert.match(reason({inbox:{ready:true,notes:[{purpose:'design',alias:'Hermes',sentAt:1,nonce:'abc',text:'design'}]}}),/previous/);
+  const receipt='Studio · hearth · 13 × 20 · spruce · timber · grand · meadow · stone_bricks · mixed · concept '
+    +'castle/courtyard/flat/cone/3/4/slit/ornate/battlements+gatehouse+banners/royal/border/dining+library. Draft only in Design studio.';
+  const size={width:13,depth:20};
+  assert.equal(studioReceipt(receipt,size,true)?.concept?.archetype,'castle');
+  assert.equal(studioReceipt(receipt,size,false),undefined);
+});
 
 test('Studio sends a north up relative height map from observed chunks only',()=>{
   const tile=(x:number,z:number,h:number,kind:number)=>({x,z,
@@ -17,6 +43,9 @@ test('Studio sends a north up relative height map from observed chunks only',()=
   assert.deepEqual(surroundings({tiles:[tile(-1,-1,99,1)],colors:[]},-2,-3).near,[-2,100,-3]);
   assert.equal(surroundings({tiles:[tile(-1,-1,99,12)],colors:[]},-2,-3).near,undefined);
   assert.equal(surroundings(undefined,9000,9000).observed,0);
+  const map={tiles:[tile(-2,0,95,1),tile(0,0,95,1),tile(-1,0,95,12)],colors:[]};
+  assert.deepEqual(projectCenter(map,'-32','9'),[-32,96,9]);
+  for (const x of ['','0.1','0e1','-1','-33']) assert.equal(projectCenter(map,x,'9'),undefined);
   const request=designRequest(15,initialBook.editions[0]!.brief,'Teal roof',grid.rows);
   assert.match(request.message,/^Studio Manor · Teal roof/);
   assert.doesNotMatch(request.message,/\b(99|101|46)\b/);

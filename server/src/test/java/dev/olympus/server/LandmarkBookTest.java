@@ -16,12 +16,41 @@ import static dev.olympus.server.LandmarkBook.OVERWORLD;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LandmarkBookTest {
+    @Test void switchToLocalWorkAfterThreeFruitlessWalksFromOnePerch() {
+        var perch = new Point(68, 124, 2);
+        var side = new Point(68, 124, 5);
+        var next = new Point(69, 124, 6);
+        var failed = LandmarkBook.BlockedApproach.miss(null, perch, 100);
+        failed = LandmarkBook.BlockedApproach.miss(failed, side, 900);
+        assertFalse(failed.tryLocal(perch, 910));
+        failed = LandmarkBook.BlockedApproach.miss(failed, perch, 1400);
+        assertTrue(failed.tryLocal(side, 1500));
+        assertFalse(failed.tryLocal(next, 1500));
+        assertFalse(failed.tryLocal(perch, 3201));
+        assertEquals(1, LandmarkBook.BlockedApproach.miss(failed, next, 1500).attempts());
+    }
+
     private static final UUID SCOUT = new Agent("Atlas", "Atlas").id();
     private static final Point HERE = new Point(0, 64, 0);
     @TempDir Path root;
 
     private static Report sight(Kind kind, int x) {
         return new Report(kind, new Point(x + 1, 64, 0), new Point(x, 64, 0), SCOUT, 100);
+    }
+
+    @Test void sharedMineHasARealDescentAndIsDistinctFromNaturalCaves() {
+        assertThrows(IllegalArgumentException.class, () -> sight(Kind.STAIR, 0));
+        var mine = new Report(Kind.STAIR, new Point(1, 63, 0), HERE, SCOUT, 100);
+        try (var book = new LandmarkBook(root)) {
+            assertTrue(book.record(mine));
+            assertFalse(book.record(new Report(Kind.STAIR, new Point(2, 62, 0), mine.target(), SCOUT, 120)));
+            assertTrue(book.record(sight(Kind.CAVE, 1)));
+        }
+        try (var book = new LandmarkBook(root)) {
+            assertEquals(mine, book.nearest(OVERWORLD, HERE, 24001, Kind.STAIR, r -> true));
+            assertEquals(sight(Kind.CAVE, 1), book.nearest(OVERWORLD, HERE, 24001, Kind.CAVE, r -> true));
+            assertNull(book.nearest(OVERWORLD, HERE, 720101, Kind.STAIR, r -> true));
+        }
     }
 
     @Test void reloadAndChooseTheClosestEligibleSite() {
@@ -48,6 +77,17 @@ class LandmarkBookTest {
         }
         try (var book = new LandmarkBook(root)) {
             assertEquals(b, book.nearest(OVERWORLD, HERE, 120, Kind.CAVE, r -> true));
+        }
+    }
+
+    @Test void aViewDownAnExcavatedStairDoesNotRelabelItAsANaturalCave() {
+        var cut = new Report(Kind.STAIR, new Point(1, 63, 0), HERE, SCOUT, 100);
+        var sight = new Report(Kind.CAVE, cut.target(), HERE, SCOUT, 2500);
+        try (var book = new LandmarkBook(root)) {
+            assertTrue(book.record(cut));
+            assertFalse(book.record(sight));
+            assertEquals(cut, book.nearest(OVERWORLD, HERE, 2500, Kind.STAIR, r -> true));
+            assertNull(book.nearest(OVERWORLD, HERE, 2500, Kind.CAVE, r -> true));
         }
     }
 

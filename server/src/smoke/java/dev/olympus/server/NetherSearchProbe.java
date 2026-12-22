@@ -31,6 +31,11 @@ public final class NetherSearchProbe {
     private static final boolean READY = Boolean.getBoolean("olympus.test.netherReady");
     /** Time of day to begin at, to meet the night early. */
     private static final int CLOCK = Integer.getInteger("olympus.test.netherClock", -1);
+    /** Begin on top of a stone table with sheer sides, twelve blocks up. Getting off it unhurt is the whole test. */
+    private static final boolean MESA = Boolean.getBoolean("olympus.test.netherMesa");
+    /** A finished portal near the start, and a zombie that turns up once the traveler stands in it. */
+    private static final boolean GUEST = Boolean.getBoolean("olympus.test.netherGuest");
+    private static int guests = GUEST ? 1 : 0;
     private static BlockPos START = new BlockPos(24, -60, 24);
     private static final int GROUND = -61;
     private int ticks, deaths = -1, arrived, returning;
@@ -53,7 +58,9 @@ public final class NetherSearchProbe {
                 server.overworld().getGameRules().set(net.minecraft.world.level.gamerules.GameRules.SPAWN_MOBS, true, server);
             } else {
                 build(server.overworld());
-                p.snapTo(Vec3.atBottomCenterOf(START), 0, 0);
+                if (GUEST) gate(server.overworld());
+                if (MESA) for (int y = 1; y <= 12; y++) fill(server.overworld(), 21, 21, 27, 27, y, Blocks.STONE);
+                p.snapTo(Vec3.atBottomCenterOf(MESA ? START.above(12) : START), 0, 0);
                 p.connection.resetPosition();
             }
             if (CLOCK >= 0) server.overworld().clockManager().setTotalTicks(server.overworld().registryAccess()
@@ -65,12 +72,28 @@ public final class NetherSearchProbe {
         }
         lowest = Math.min(lowest, p.getHealth());
         // On unless a player turns it off. The scenario turns it off for every worker first.
-        if (ticks == 20 && WILD) command.accept("combat Atlas true");
+        if (ticks == 20 && (WILD || GUEST)) command.accept("combat Atlas true");
         if (ticks == 30) command.accept("work Atlas nether");
         if (ticks < 40) return false;
+        if (MESA && p.onGround() && p.getY() <= START.getY() + 1 && (Math.abs(p.getX() - 24.5) > 5 || Math.abs(p.getZ() - 24.5) > 5)) {
+            LOG.info("NETHER_SEARCH mesa=left ticks={} at={} lowest={}", ticks - 30, p.blockPosition().toShortString(), lowest);
+            check(lowest >= 16, "Hurt on the way down, health " + lowest);
+            return true;
+        }
+        check(!MESA || ticks < 12_000, "Still on the table at " + p.blockPosition().toShortString() + ": " + tasks.state(ATLAS));
         if (tasks.busy(ATLAS)) {
             var state = tasks.state(ATLAS);
             var activity = state.replaceAll("[0-9]+", "#");
+            if (guests > 0 && state.contains("waiting inside the portal")) {
+                guests--;
+                var zombie = net.minecraft.world.entity.EntityTypes.ZOMBIE.create(server.overworld(), net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                check(zombie != null, "no zombie");
+                zombie.snapTo(p.getX(), p.getY(), p.getZ() - 4, 0, 0);
+                zombie.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
+                server.overworld().addFreshEntity(zombie);
+                zombie.setTarget(p);
+                LOG.info("NETHER_SEARCH guest ticks={} at={}", ticks, p.blockPosition().toShortString());
+            }
             if (!activity.equals(last) && !WILD || ticks % 1000 == 0) LOG.info("NETHER_SEARCH ticks={} dim={} at={} state={} obsidian={} health={} food={} clock={}",
                     ticks, p.level().dimension().identifier().getPath(), p.blockPosition().toShortString(), state,
                     p.getInventory().countItem(Items.OBSIDIAN), p.getHealth(), p.getFoodData().getFoodLevel(), MobDrops.dayTime(server.overworld().getOverworldClockTime()));
@@ -80,6 +103,7 @@ public final class NetherSearchProbe {
         if (arrived == 0) {
             check(p.level().dimension() == Level.NETHER, "not in the Nether: " + tasks.report(ATLAS));
             arrived = ticks;
+            check(guests == 0, "nobody turned up at the portal");
             var built = portal(server.overworld());
             // A generated world may have a ruined or finished portal of its own to use.
             check(built != null || WILD, "no portal within 24 blocks of where the job began");
@@ -105,7 +129,7 @@ public final class NetherSearchProbe {
         inv.add(new ItemStack(Items.OAK_LOG, 6));
         inv.add(new ItemStack(Items.COBBLESTONE, 32));
         inv.add(new ItemStack(Items.BREAD, 24));
-        if (WILD) {
+        if (WILD || GUEST) {
             p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.HEAD, new ItemStack(Items.IRON_HELMET));
             p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
             p.setItemSlot(net.minecraft.world.entity.EquipmentSlot.LEGS, new ItemStack(Items.IRON_LEGGINGS));
@@ -128,6 +152,14 @@ public final class NetherSearchProbe {
         fill(level, -50, 22, -46, 26, 0, Blocks.WATER);
         // Past the 96 blocks of the first look from the start, and in nobody's line of travel to the other two.
         fill(level, 146, 20, 151, 23, 0, Blocks.LAVA);
+    }
+
+    private static void gate(ServerLevel level) {
+        var corner = new BlockPos(START.getX() - 1, GROUND, START.getZ() + 8);
+        for (int x = 0; x <= 3; x++) for (int y = 0; y <= 4; y++) {
+            boolean frame = x == 0 || x == 3 || y == 0 || y == 4;
+            level.setBlock(corner.offset(x, y, 0), (frame ? Blocks.OBSIDIAN : Blocks.NETHER_PORTAL).defaultBlockState(), 18);
+        }
     }
 
     private static void fill(ServerLevel level, int x0, int z0, int x1, int z1, int up, Block block) {

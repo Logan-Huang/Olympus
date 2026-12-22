@@ -41,6 +41,10 @@ final class LiveTerrain {
         return List.copyOf(columns.values());
     }
 
+    Cell seen(int x, int z) {
+        return columns.get(((long)x << 32) | (z & 0xffffffffL));
+    }
+
     void sample(ServerLevel overworld, EntityPlayerMPFake[] players, int budget) {
         if (players.length == 0) return;
         int rays = 0;

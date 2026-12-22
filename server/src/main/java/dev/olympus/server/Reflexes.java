@@ -2,6 +2,7 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
@@ -14,6 +15,7 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.monster.zombie.Drowned;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
@@ -29,12 +31,13 @@ import java.util.Set;
 
 /** Deterministic survival takes exclusive control of inputs before a task can act. */
 final class Reflexes {
-    private enum Response { NONE, SURFACE, ESCAPE_FIRE, SUFFOCATING, CREEPER, FIGHT, DEFEND, RETREAT, COVER, EAT, RECOVER }
+    private enum Response { NONE, SURFACE, ESCAPE_FIRE, SUFFOCATING, CREEPER, FIGHT, DEFEND, RETREAT, COVER, EAT, RECOVER, DRINK }
     private static final EntityTypeTest<Entity, Mob> MOBS = EntityTypeTest.forClass(Mob.class);
     /** A hostile this close can strike before a meal under way ends. */
     private static final double MEAL_GUARD = 5;
     /** Below 18 food no wound heals. A busy worker this hurt stops for a meal instead of carrying the wound around. */
     private static final float WOUNDED = 14;
+    private static final double THROW = 16;
     private final Map<Agent, State> states = new HashMap<>();
     private final Set<Agent> disabled = new HashSet<>();
     /** What each fighter last saw and did, keyed by player. Helpers still need their own sight. */
@@ -59,8 +62,12 @@ final class Reflexes {
     }
 
     void meeting(Agent patient, EntityPlayerMPFake helper) {
+        meeting(patient, helper, null);
+    }
+
+    void meeting(Agent patient, EntityPlayerMPFake helper, RationMeeting plan) {
         var state = states.get(patient);
-        if (state != null) state.search.meeting(helper);
+        if (state != null) state.search.meeting(helper, plan);
     }
 
     String state(Agent agent) {
@@ -78,11 +85,14 @@ final class Reflexes {
 
     void stop(Agent agent, EntityPlayerMPFake player) {
         var state = states.remove(agent);
-        if (state != null) state.release(player);
+        if (state != null) {
+            state.potions.cancel(player);
+            state.release(player);
+        }
         calls.remove(player.getUUID());
     }
 
-    boolean tick(Agent agent, EntityPlayerMPFake player, Tasks tasks, boolean civic, Settlement town) {
+    boolean tick(Agent agent, EntityPlayerMPFake player, Tasks tasks, Initiative initiative, Settlement town) {
         if (player.isPassenger() || player.isSleeping() || Protection.blocked(player.level(), player.blockPosition())) {
             stop(agent, player);
             return false;
@@ -91,7 +101,7 @@ final class Reflexes {
             var previous = states.get(agent);
             if (previous != null && previous.level != player.level()) stop(agent, player);
             return states.computeIfAbsent(agent, ignored -> new State(player, agent.alias(), calls))
-                    .tick(agent, player, tasks, combat(agent), civic, town);
+                    .tick(agent, player, tasks, combat(agent), initiative, town);
         } catch (RuntimeException failure) {
             stop(agent, player);
             tasks.cancel(agent, player);
@@ -114,6 +124,8 @@ final class Reflexes {
         private final Barricade barricade = new Barricade();
         private final Dam dam = new Dam();
         private final Navigator navigator = new Navigator();
+        // Carried potions: fire resistance in flames or lava, instant health low in a fight (ADR 0030).
+        private final Potions.Reflex potions = new Potions.Reflex();
         private Response response = Response.NONE;
         private int now;
         private int started;
@@ -141,13 +153,36 @@ final class Reflexes {
             fighter = new Combat(player, alias, calls);
         }
 
-        boolean tick(Agent agent, EntityPlayerMPFake player, Tasks tasks, boolean combat, boolean civic, Settlement town) {
+        private boolean buriedInPowder;
+        private CaveAscent thaw;
+
+        boolean tick(Agent agent, EntityPlayerMPFake player, Tasks tasks, boolean combat, Initiative initiative, Settlement town) {
+            boolean civic = initiative.mode(agent).equals("civilization");
             now++;
-            if (player.isInWall()) {
+            if (player.isInWall() || player.isInPowderSnow && player.onGround()
+                    && (player.getInBlockState().is(Blocks.POWDER_SNOW)
+                    || player.level().getBlockState(BlockPos.containing(player.getEyePosition())).is(Blocks.POWDER_SNOW))) {
                 takeOver(Response.SUFFOCATING, agent, player, tasks);
-                exit.trapped(player, now);
-                unbury.tick(player, tasks.claims());
+                buriedInPowder = player.isInPowderSnow;
+                if (!exit.trapped(player, now, tasks.claims()) && !buriedInPowder) unbury.tick(player, tasks.claims());
                 return true;
+            }
+            if (response == Response.SUFFOCATING) {
+                if (buriedInPowder) {
+                    buriedInPowder = false;
+                    exit.release(player);
+                    thaw = CaveAscent.thaw(player, tasks);
+                    Olympus.LOG.info("event=powder_clear agent={} climbing={} {}", player.getScoreboardName(), thaw != null, CaveAscent.landingView(player));
+                }
+                if (thaw != null) {
+                    var climbed = thaw.tick(player);
+                    if (climbed == Skill.Outcome.RUNNING) return true;
+                    Olympus.LOG.info("event=powder_exit agent={} outcome={} detail={}", player.getScoreboardName(), climbed, thaw.detail());
+                    thaw.stop(player);
+                    thaw = null;
+                }
+                if (exit.leaveColumn(player, tasks.claims())) return true;
+                exit.release(player);
             }
             // A pilot in flight or a deliberate swimmer with air to spare keeps the controls. Both hand back on landing.
             if (Glide.piloting(player) || Swim.deliberate(player) && !player.isOnFire()) {
@@ -160,6 +195,11 @@ final class Reflexes {
             // Bobbing out of lava for a tick is not the way out of it. Letting go of jump there drops the player back in.
             if (player.isInLava()) lavaUntil = now + 10;
             else if (now < lavaUntil && !player.onGround()) liquid = true;
+            if (!liquid && !player.isOnFire() && exit.overLava(player, now)) {
+                takeOver(Response.SURFACE, agent, player, tasks);
+                exit.escape(player, false, null);
+                return true;
+            }
             // Burning in the Nether away from fire blocks and liquid: stepping aside cannot put it out, and the
             // blaze job keeps its shield raised instead. Liquid and fire blocks still take over at once.
             boolean burningGuarded = !liquid && flame == null && player.isOnFire() && tasks.busy(agent)
@@ -168,13 +208,23 @@ final class Reflexes {
                 takeOver(Response.ESCAPE_FIRE, agent, player, tasks);
                 if (douse.tick(player)) return true;
             }
-            if (dam.wanted(player, tasks.claims()) && !player.isOnFire()) {
+            // For work under way. Someone who only stands in a flooded stair is MineFlood's: one paid seal, then a way out.
+            if (dam.wanted(player, tasks.claims()) && tasks.busy(agent) && !player.isOnFire()) {
                 takeOver(Response.SURFACE, agent, player, tasks);
                 if (dam.tick(player, tasks.claims())) return true;
             }
             if ((liquid || player.isOnFire() || flame != null) && !burningGuarded) {
                 takeOver(liquid ? Response.SURFACE : Response.ESCAPE_FIRE, agent, player, tasks);
-                exit.escape(player, liquid);
+                // Drink while steering out, only when the bottle prevents real harm.
+                potions.fire(player, now);
+                // Any resident can take a mine shift. A login in a flooded
+                // stair restores the swimmer, but not the interrupted job.
+                // MineFlood still requires a sustained trap under natural
+                // rock and checks protected claims before sealing or cutting.
+                var job = tasks.job(agent);
+                boolean mining = civic || Civilization.miner(agent) || job instanceof CaveAscent
+                        || job instanceof LoadedReturn || job instanceof Prospect;
+                exit.escape(player, liquid, mining ? tasks.claims() : null);
                 return true;
             }
 
@@ -195,9 +245,14 @@ final class Reflexes {
             if (guarded && response != Response.NONE && response != Response.EAT) release(player);
             var creeper = combat && !guarded ? creepers.observe(player, now) : null;
             if (creeper != null && fighter.holds(player, creeper)) creeper = null;
+            var shot = combat && !guarded && creeper == null ? IncomingShot.observe(player) : null;
+            if (potions.drinking(player, now)) {
+                if (creeper == null && shot == null) return true;
+                potions.cancel(player);
+            }
             // A meal under way takes a second and a half. It finishes unless something is about to hurt.
             if (response == Response.EAT) {
-                if (finishing(player, creeper, guarded)) return true;
+                if (shot == null && finishing(player, creeper, guarded)) return true;
                 endMeal(agent, player);
             }
             if (creeper != null) {
@@ -218,10 +273,19 @@ final class Reflexes {
             }
             if (now % 6 == 1 || player.hurtTime > 0 && player.hurtTime == player.hurtDuration)
                 cover.observe(player, now);
+            // Changing response releases the hand. Keep an existing cover/retreat guard through impact.
+            if (shot != null && !shot.splash() && using && player.isUsingItem() && player.getUseItem().is(Items.SHIELD)
+                    && guard(player, shot.source())) return true;
+            // Low in a fight with food too slow to help: a carried healing bottle first.
+            if (!guarded && shot == null && potions.wantsHealing(player, now, response == Response.FIGHT || response == Response.DEFEND
+                    || response == Response.RETREAT || response == Response.COVER || response == Response.CREEPER)) {
+                takeOver(Response.DRINK, agent, player, tasks);
+                if (potions.heal(player, now)) return true;
+            }
             if (combat && !guarded) {
                 // Hostiles in sight are fought, busy or idle. Declined fights fall to the older counter, retreat and cover.
                 boolean busy = tasks.busy(agent);
-                boolean fight = fighter.plan(player, now, busy);
+                boolean fight = fighter.plan(player, now, busy, creepers.watching(), shot);
                 var killed = fighter.takeKilled();
                 if (killed != null) {
                     cover.forget(killed);
@@ -265,19 +329,22 @@ final class Reflexes {
                     navigator.stop(player);
                     return true;
                 }
-                retreat(player, route);
+                retreat(player, route, combat);
                 return true;
             }
             if (!guarded && cover.active(now) && !cover.sheltered()) {
                 takeOver(Response.COVER, agent, player, tasks);
+                if (combat && fighter.takeLeave() && !cover.seekingRoof()) cover.leave(player, now);
                 if (!cover.seekingRoof() && barricade.tick(player, cover.source(), tasks.claims(), now, () -> stopUse(player))) {
                     navigator.stop(player);
                     return true;
                 }
-                seekCover(player);
+                seekCover(player, combat);
                 return true;
             }
             boolean critical = player.getHealth() <= 6 || player.getFoodData().getFoodLevel() == 0;
+            if (response == Response.RECOVER && !guarded && !cover.active(now) && search.packAfterBaking(player))
+                return true;
             int level = player.getFoodData().getFoodLevel();
             boolean low = civic && MealPolicy.low(level, player.getHealth());
             if (!low) lowSince = 0;
@@ -287,8 +354,10 @@ final class Reflexes {
                     || guarded && level <= 14 || player.getHealth() <= (level < 18 ? WOUNDED : 8))) {
                 nextMeal = now + 20;
                 // Give a teammate and the local food search time to supply a safe meal.
-                boolean desperate = civic && critical && response == Response.RECOVER && !search.preparing(now)
-                        && now - started >= (level <= 6 ? 20 : 200) && !cover.active(now);
+                boolean desperate = civic && !cover.active(now) && !search.preparing(now)
+                        && (critical && response == Response.RECOVER && now - started >= (level <= 6 ? 20 : 200)
+                        || !critical && !guarded && !tasks.skill(agent).equals("foodtrip")
+                        && MealPolicy.stranded(level, player.getHealth(), now - lowSince));
                 if (eat(agent, player, tasks, desperate, low && !critical
                         && (level <= 6 || now - lowSince >= 240))) return true;
             }
@@ -301,7 +370,8 @@ final class Reflexes {
             if (critical && !guarded) {
                 takeOver(Response.RECOVER, agent, player, tasks);
                 requestsFood = civic && level < 18 && Provisions.count(player) == 0;
-                if (requestsFood) search.tick(player, tasks, town, combat, now, now - started);
+                if (requestsFood) search.tick(player, tasks, town, combat, now, now - started,
+                        () -> initiative.reliefField(agent, player, tasks, player));
                 else search.stop(player);
                 return true;
             }
@@ -355,6 +425,22 @@ final class Reflexes {
             Olympus.LOG.info("event=survival agent={} response={}", agent.alias(), next);
         }
 
+        /**
+         * A drowned with a trident throws it over sixteen blocks, about twice as far as this worker would back off from a
+         * fist. One that is close or has just hit is left right out of its reach.
+         */
+        private Mob thrower(EntityPlayerMPFake player) {
+            if (now % 4 > 1) return null;
+            var seen = new ArrayList<Drowned>();
+            player.level().getEntities(EntityTypeTest.forClass(Drowned.class),
+                    player.getBoundingBox().inflate(THROW, 8, THROW), mob -> mob.isAlive() && mob.getMainHandItem().is(Items.TRIDENT), seen, 4);
+            for (var mob : seen) {
+                boolean hit = player.getLastHurtByMob() == mob && player.tickCount - player.getLastHurtByMobTimestamp() <= 200;
+                if ((hit || player.distanceToSqr(mob) <= 12 * 12) && !mob.isInvisibleTo(player) && player.hasLineOfSight(mob)) return mob;
+            }
+            return null;
+        }
+
         private void observeDanger(EntityPlayerMPFake player, boolean combat, boolean barter) {
             double range = ThreatMemory.alertRange(player.getHealth());
             if (combat && defense.bracing()) range = Math.max(range, 6);
@@ -368,6 +454,7 @@ final class Reflexes {
             Mob ground = null;
             Mob nearest = null;
             for (var mob : candidates) {
+                if (combat && mob == creepers.watching()) continue;
                 double distance = player.distanceToSqr(mob);
                 if (distance > range * range || !mob.isAlive() || mob.isInvisibleTo(player) || player.isAlliedTo(mob)
                         || !NavigationTerrain.loaded(player.level(), player.blockPosition(), mob.blockPosition())
@@ -404,13 +491,22 @@ final class Reflexes {
                     Olympus.LOG.info("event=retreat_watch agent={} threat={}", player.getScoreboardName(), threat);
                 }
             }
-            if (combat) defense.observe(player, nearest, witnessed == 1 && candidates.size() < 12);
+            var thrower = combat && ground == null ? thrower(player) : null;
+            if (thrower != null) {
+                threat = "drowned";
+                danger.observe(now, thrower.getX(), thrower.getZ(), THROW + 6);
+            }
+            if (combat) {
+                fighter.nearby(nearest, now);
+                defense.observe(player, nearest, witnessed == 1 && candidates.size() < 12);
+            }
         }
 
         private boolean guard(EntityPlayerMPFake player, Vec3 source) {
             if (!Equipment.guardHand(player) || player.getCooldowns().isOnCooldown(player.getOffhandItem())) return false;
             navigator.stop(player);
-            if (!Navigator.face(player, source, 60f)) return true;
+            // Start the warm-up while turning, including a cornered worker facing away from a fuse.
+            Navigator.face(player, source, 60f);
             if (!player.isUsingItem()) {
                 use(player, InteractionHand.OFF_HAND);
                 if (using) Olympus.LOG.info("event=shield_raised agent={} response={}", player.getScoreboardName(), response);
@@ -418,9 +514,11 @@ final class Reflexes {
             return using && player.getUseItem().is(Items.SHIELD);
         }
 
-        private void seekCover(EntityPlayerMPFake player) {
-            if (!cover.seekingRoof() && now - started < 16 && guard(player, cover.source())) return;
-            var goal = cover.destination(player, now);
+        private void seekCover(EntityPlayerMPFake player, boolean combat) {
+            if (combat && cover.seekingRoof() && (now == started || now % 10 == 0))
+                MeleeDefense.prepareForDive(player);
+            if (!cover.seekingRoof() && !cover.leaving(now) && now - started < 16 && guard(player, cover.source())) return;
+            var goal = cover.destination(player, now, combat);
             if (goal != null) {
                 stopUse(player);
                 boolean injured = player.getHealth() <= 6 || player.getFoodData().getFoodLevel() == 0;
@@ -461,10 +559,18 @@ final class Reflexes {
             return "retreating from a " + threat;
         }
 
-        private void retreat(EntityPlayerMPFake player, ThreatMemory.Escape route) {
+        private void retreat(EntityPlayerMPFake player, ThreatMemory.Escape route, boolean combat) {
             var goal = new Vec3(route.x(), player.getY(), route.z());
             if (now >= nextRetreat) {
-                stopUse(player);
+                // Below the ordinary fighting floor a worker can still push a pursuer out
+                // of striking range. Don't wait for charge, chase or lower a raised shield.
+                var pursuer = combat && !player.isUsingItem() ? defense.pinnedTarget(player) : null;
+                if (pursuer != null && MeleeDefense.strike(player, pursuer)) {
+                    navigator.stop(player);
+                    if (!pursuer.isAlive()) danger.forget();
+                    Olympus.LOG.info("event=escape_counter agent={} threat={}", player.getScoreboardName(), threat);
+                    return;
+                }
                 // Discard the detour immediately if an observed pursuer has cut it off.
                 if (sidestep != null && Math.hypot(sidestep.x - danger.sourceX(), sidestep.z - danger.sourceZ())
                         < Math.hypot(player.getX() - danger.sourceX(), player.getZ() - danger.sourceZ())) {
@@ -477,7 +583,10 @@ final class Reflexes {
                 }
                 var result = now >= nextCheck && player.onGround() ? Navigator.Result.STUCK
                         : sidestep == null ? navigator.flee(player, goal) : navigator.retreat(player, sidestep);
-                if (result == Navigator.Result.WALKING) return;
+                if (result == Navigator.Result.WALKING) {
+                    stopUse(player);
+                    return;
+                }
                 navigator.stop(player);
                 positionCheck = null;
                 sidestep = null;
@@ -498,6 +607,17 @@ final class Reflexes {
                 }
                 if (turn != null) return;
                 nextRetreat = now + 10;
+            }
+            // An unreachable lane used to reset the shield warm-up every
+            // ten ticks. Hold it until we actually move or have a clear hit.
+            var target = combat ? defense.pinnedTarget(player) : null;
+            if (target != null) {
+                stopUse(player);
+                if (!player.isUsingItem() && MeleeDefense.strike(player, target)) {
+                    Olympus.LOG.info("event=corner_counter agent={} threat={}", player.getScoreboardName(), threat);
+                    if (!target.isAlive()) danger.forget();
+                    return;
+                }
             }
             // If the way out is blocked, face the last observed threat and use an equipped shield.
             if (guard(player, player.position().add(player.position().subtract(goal)).add(0, 1, 0))) return;
@@ -523,7 +643,8 @@ final class Reflexes {
                 if (raw >= 0) return consume(agent, player, tasks, raw);
             }
             if (desperate) {
-                int chicken = Provisions.lastChicken(player);
+                int chicken = Provisions.lastChicken(player, MealPolicy.stranded(
+                        player.getFoodData().getFoodLevel(), player.getHealth(), now - started));
                 if (chicken >= 0) return consume(agent, player, tasks, chicken);
             }
             return lastResort >= 0 && consume(agent, player, tasks, lastResort);
@@ -569,6 +690,10 @@ final class Reflexes {
 
         private void release(EntityPlayerMPFake player, boolean fight) {
             if (response == Response.NONE) return;
+            if (thaw != null) thaw.stop(player);
+            thaw = null;
+            buriedInPowder = false;
+            exit.release(player);
             if (fight) fighter.release(player);
             sidestep = null;
             positionCheck = null;

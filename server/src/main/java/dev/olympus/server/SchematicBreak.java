@@ -34,6 +34,8 @@ final class SchematicBreak implements Skill {
         detail = "clearing " + pos.toShortString();
     }
 
+    BlockPos position() { return pos; }
+
     /** Best tool slot for a state, or a free or harmless slot when no tool is better than a hand. */
     static int tool(EntityPlayerMPFake p, BlockState state) {
         var inv = p.getInventory();
@@ -110,7 +112,9 @@ final class SchematicBreak implements Skill {
     private Outcome finish(EntityPlayerMPFake p) {
         if (!p.level().getBlockState(pos).isAir() && !p.level().getBlockState(pos).canBeReplaced())
             return fail("break rejected at " + pos.toShortString());
-        claims.release(this);
+        // Cleanup forgets this support only when the child returns success. Hold the
+        // cell through pickup so another worker cannot rebuild it in the meantime.
+        // stop() releases the claim on success, interruption and failure.
         collecting = 60;
         return Outcome.RUNNING;
     }
@@ -132,6 +136,8 @@ final class SchematicBreak implements Skill {
     private Outcome done(EntityPlayerMPFake p) {
         if (route != null) route.stop(p);
         route = null;
+        var now = p.level().getBlockState(pos);
+        if (!now.isAir() && !now.canBeReplaced()) return fail("cell occupied again at " + pos.toShortString());
         detail = "cleared " + pos.toShortString();
         return Outcome.SUCCESS;
     }

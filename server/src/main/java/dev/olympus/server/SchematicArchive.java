@@ -22,8 +22,17 @@ final class SchematicArchive implements AutoCloseable {
     private static final int MAX_BYTES = 24 * 1024 * 1024;
 
     record Site(String fingerprint, String name, int x, int y, int z, int width, int height, int length, int targets,
-                String verified, List<List<Integer>> temporary, boolean complete) {
+                String verified, List<List<Integer>> temporary, boolean complete, boolean running) {
+        // Legacy receipts and explicit stops stay paused until an owner issues Start.
+        Site(String fingerprint, String name, int x, int y, int z, int width, int height, int length, int targets,
+             String verified, List<List<Integer>> temporary, boolean complete) {
+            this(fingerprint, name, x, y, z, width, height, length, targets, verified, temporary, complete, false);
+        }
+        Site running(boolean value) {
+            return new Site(fingerprint, name, x, y, z, width, height, length, targets, verified, temporary, complete, value);
+        }
         Site {
+            if (complete && running) throw new IllegalArgumentException("Completed site cannot run");
             temporary = temporary == null ? List.of() : temporary.stream().map(List::copyOf).toList();
             if (fingerprint == null || !fingerprint.matches("[0-9a-f]{16}") || name == null || name.length() > 64
                     || Math.abs((long) x) > 30_000_000 || Math.abs((long) z) > 30_000_000 || Math.abs((long) y) > 2048
@@ -42,15 +51,17 @@ final class SchematicArchive implements AutoCloseable {
         }
     }
 
-    private record Snapshot(int version, List<Site> sites) {
+    private record Snapshot(int version, List<Site> sites, String ownerHouse) {
         Snapshot {
             sites = List.copyOf(sites);
+            if (ownerHouse != null && !ownerHouse.matches("[0-9a-f]{16}"))
+                throw new IllegalArgumentException("Invalid owner house fingerprint");
             if (version != 1 || sites.size() > MAX_SITES) throw new IllegalArgumentException("Invalid schematic archive");
         }
     }
 
     private final LiveSnapshotWriter<Snapshot> writer;
-    private Snapshot snapshot = new Snapshot(1, List.of());
+    private Snapshot snapshot = new Snapshot(1, List.of(), null);
 
     SchematicArchive(Path file) {
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -67,10 +78,33 @@ final class SchematicArchive implements AutoCloseable {
         writer = new LiveSnapshotWriter<>(file);
     }
 
+    List<Site> sites() { return snapshot.sites; }
+
     /** The unfinished receipt for this exact content, if any. */
     Site resume(String fingerprint) {
         for (var site : snapshot.sites) if (site.fingerprint().equals(fingerprint) && !site.complete()) return site;
         return null;
+    }
+
+    Site resume(String fingerprint, int x, int y, int z) {
+        for (var site : snapshot.sites) if (!site.complete() && site.fingerprint().equals(fingerprint)
+                && site.x() == x && site.y() == y && site.z() == z) return site;
+        return null;
+    }
+
+    // Persist only once the builder records a real site. A rejected preview or a lost
+    // request during startup must never suppress founding a settlement on its own.
+    void selectHouse(String fingerprint) {
+        snapshot = new Snapshot(1, snapshot.sites, fingerprint);
+    }
+
+    boolean hasOwnerHouse() {
+        return snapshot.ownerHouse != null && snapshot.sites.stream()
+                .anyMatch(site -> site.fingerprint().equals(snapshot.ownerHouse));
+    }
+
+    Site unfinishedHouse() {
+        return snapshot.ownerHouse == null ? null : resume(snapshot.ownerHouse);
     }
 
     /** The newest unfinished receipt. Sites are kept in the order they were last recorded. */
@@ -84,7 +118,8 @@ final class SchematicArchive implements AutoCloseable {
     /** Refuse a new site over a different recorded build. */
     boolean occupied(String fingerprint, int x, int y, int z, int w, int h, int l) {
         for (var site : snapshot.sites)
-            if (!site.fingerprint().equals(fingerprint) && site.overlaps(x, y, z, w, h, l)) return true;
+            if (site.overlaps(x, y, z, w, h, l) && (!site.fingerprint().equals(fingerprint)
+                    || site.x() != x || site.y() != y || site.z() != z)) return true;
         return false;
     }
 
@@ -108,16 +143,7 @@ final class SchematicArchive implements AutoCloseable {
             if (victim < 0) throw new IllegalStateException("Schematic archive full");
             updated.remove(victim);
         }
-        snapshot = new Snapshot(1, updated);
-        writer.publish(snapshot);
-    }
-
-    /** Drop the receipt of a site where the crew never placed a block, so the design can go somewhere else. */
-    void forget(String fingerprint, int x, int y, int z) {
-        var kept = snapshot.sites.stream().filter(s -> !s.fingerprint().equals(fingerprint) || s.complete()
-                || s.x() != x || s.y() != y || s.z() != z || !s.temporary().isEmpty()).toList();
-        if (kept.size() == snapshot.sites.size()) return;
-        snapshot = new Snapshot(1, kept);
+        snapshot = new Snapshot(1, updated, snapshot.ownerHouse);
         writer.publish(snapshot);
     }
 

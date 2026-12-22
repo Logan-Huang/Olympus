@@ -23,9 +23,19 @@ export const jobs = {
   blaze_rods: ['Fetch seven blaze rods', 'Reach the Nether, building a portal if needed, and look for a fortress. Fights blazes with a shield, sword and bow. Comes home hurt at four hearts. The Nether can kill.'],
   ender_pearls: ['Hunt endermen for pearls', 'Needs combat on, a sword and 11 cobblestone or dirt for a roofed stance. Waits for dark and gets 12 pearls.'],
   eyes_of_ender: ['Craft eyes of ender', 'Grinds carried blaze rods to powder and crafts 12 eyes from carried pearls.'],
-  stronghold: ['Find the stronghold', 'Throws eyes of ender and follows them, digs a stair down where one sinks and explores to the portal room. Eyes can break.'],
+  stronghold: ['Find the stronghold', 'Uses two eye bearings to estimate X and Z, then digs a stair and searches for the portal room. Bring spare eyes and a durable pickaxe.'],
   end_portal: ['Light the End portal', 'Fills every empty frame in a visible portal room with carried eyes. Refuses if the eyes are too few.'],
   enter_end: ['Go to the End', 'Uses a portal room in view, or works through blaze rods, pearls, eyes and the stronghold first. That is a long trip with several fights. The dragon waits on arrival.'],
+  end_crystals: ['Shoot exposed End crystals', 'Use a bow and arrows from the current position in the End. Only clear shots from outside the blast radius. Crystals explode and can damage nearby builds.'],
+  enchanting_table: ['Set up an enchanting table', 'Crafts the table from a book (or paper and leather), two diamonds and four obsidian and places it two blocks ahead with carried bookshelves around it. Needs a clear, level five by five patch for shelves.'],
+  enchant: ['Enchant gear', 'Enchants the best plain sword, pickaxe, armor piece or bow it carries or wears at a visible table. Spends its own lapis and experience levels on the best offer it can afford.'],
+  brew_fire_resistance: ['Brew fire resistance', 'Brews three potions from nether wart and magma cream. Needs glass or bottles, visible water, and a brewing stand or a blaze rod and cobblestone.'],
+  brew_long_fire_resistance: ['Brew long fire resistance', 'Fire resistance with redstone added for eight minutes.'],
+  brew_healing: ['Brew healing', 'Brews three potions from nether wart and a glistering melon slice (a melon slice and eight gold nuggets). Needs glass or bottles, visible water and a stand.'],
+  brew_strong_healing: ['Brew strong healing', 'Healing with glowstone dust added for twice the health.'],
+  brew_strength: ['Brew strength', 'Brews three potions from nether wart and blaze powder. Needs glass or bottles, visible water and a stand.'],
+  brew_long_strength: ['Brew long strength', 'Strength with redstone added for eight minutes.'],
+  brew_strong_strength: ['Brew strong strength', 'Strength with glowstone dust added for a stronger blow.'],
 } as const;
 
 export type Job = keyof typeof jobs;
@@ -58,7 +68,23 @@ const requests: readonly [Job, RegExp][] = [
   ['stronghold', /^(?:find|locate|look for|search for) (?:me |us )?(?:the |a |an )?(?:stronghold|end portal)$/u],
   ['end_portal', /^(?:light|fill|activate|open|power) (?:the |an |a )?end portal$/u],
   ['enter_end', /^(?:(?:travel|head|jump) )?(?:in)?to the end$|^enter the end$/u],
+  ['end_crystals', /^(?:shoot|destroy|break|take out) (?:the |any |some )?(?:visible |exposed )?(?:end|ender|dragon) crystals?$/u],
+  ['enchanting_table', /^(?:make|craft|build|set up|place) (?:me |us )?(?:an |a |the )?(?:enchanting|enchantment) table(?: for (?:me|us))?$/u],
+  ['enchant', /^enchant(?: (?:something|your (?:best )?(?:gear|equipment|kit)))?$/u],
+  ['brew_long_fire_resistance', new RegExp(`^${brew('(?:long|extended)', 'fire resistance')}$`, 'u')],
+  ['brew_fire_resistance', new RegExp(`^${brew('', 'fire resistance')}$`, 'u')],
+  ['brew_strong_healing', new RegExp(`^${brew('strong', 'healing')}$|^${brew('', 'healing (?:ii|2)')}$`, 'u')],
+  ['brew_healing', new RegExp(`^${brew('', 'healing')}$`, 'u')],
+  ['brew_long_strength', new RegExp(`^${brew('(?:long|extended)', 'strength')}$`, 'u')],
+  ['brew_strong_strength', new RegExp(`^${brew('strong', 'strength')}$|^${brew('', 'strength (?:ii|2)')}$`, 'u')],
+  ['brew_strength', new RegExp(`^${brew('', 'strength')}$`, 'u')],
 ];
+
+/** "brew a long fire resistance potion" and "make a potion of long fire resistance", as on the server. */
+function brew(modifier: string, effect: string) {
+  const level = modifier ? `${modifier} ` : '';
+  return `(?:brew|make) (?:me |us )?(?:an? |one |some |the |three )?(?:${level}(?:potions? of )?|(?:potions? of )?${level})${effect}(?: potions?)?(?: for (?:me|us))?`;
+}
 
 /** User-entered shortcuts only open typed review dialogs. Replies never pass through here. */
 export function jobRequest(message:string) {

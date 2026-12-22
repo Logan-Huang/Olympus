@@ -64,6 +64,40 @@ final class BayHouseProbe {
     private boolean submitted;
     private boolean draftSent;
     private boolean draftSeen;
+    private boolean offlineSent;
+
+    private boolean offlineStudio(Consumer<String> command) throws IOException {
+        check(++studioTicks <= 900, "Studio draft timed out before anyone joined");
+        if (studioTicks % 4 != 0 || !Files.exists(Path.of("olympus-live.json"))) return false;
+        var live = JsonParser.parseString(Files.readString(Path.of("olympus-live.json"))).getAsJsonObject();
+        if (!live.get("controller").getAsString().equals("ready")) return false;
+        check(!live.has("project"), "Studio draft changed Projects");
+        if (!offlineSent) {
+            String body = "Studio draft Custom 13x20 · Build a gorgeous house"
+                    + " · Current settings hearth right clock grand rose timber spruce panel stone_bricks tile mixed · Concept";
+            String payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            String world = live.get("worldId").getAsString();
+            command.accept("inbox Atlas 12345678-1234-4234-8234-123456789aba " + world + " talk " + payload);
+            command.accept("inbox Atlas 12345678-1234-4234-8234-123456789abb " + world + " design " + payload);
+            offlineSent = true;
+            return false;
+        }
+        var file = Path.of("olympus-inbox.json");
+        if (!Files.exists(file)) return false;
+        var replies = JsonParser.parseString(Files.readString(file)).getAsJsonObject().getAsJsonArray("replies");
+        if (replies.size() < 2) return false;
+        check(replies.get(0).getAsJsonObject().get("status").getAsString().equals("failed"), "Offline chat accepted");
+        var reply = replies.get(1).getAsJsonObject();
+        if (reply.get("status").getAsString().equals("pending")) return false;
+        check(reply.get("source").getAsString().equals("chatgpt") && reply.get("text").getAsString().equals(
+                "Studio · hearth · 13 × 20 · spruce · timber · grand · meadow · stone_bricks · mixed · concept "
+                + "castle/courtyard/flat/cone/3/4/slit/ornate/battlements+gatehouse+banners/royal/border/dining+library. Draft only in Design studio."),
+                "Unexpected offline Studio response " + reply);
+        LoggerFactory.getLogger("olympus-test").info("STUDIO_DRAFT online=0 concept=castle chat=refused");
+        studioTicks = 0;
+        return true;
+    }
 
     private boolean studioReady(Consumer<String> command) throws IOException {
         check(++studioTicks <= 900, "Studio design timed out");
@@ -81,8 +115,8 @@ final class BayHouseProbe {
         var file = Path.of("olympus-inbox.json");
         if (!Files.exists(file)) return false;
         var replies = JsonParser.parseString(Files.readString(file)).getAsJsonObject().getAsJsonArray("replies");
-        if (replies.isEmpty()) return false;
-        var reply = replies.get(0).getAsJsonObject();
+        if (replies.size() < 3) return false;
+        var reply = replies.get(2).getAsJsonObject();
         if (reply.get("status").getAsString().equals("pending")) return false;
         check(reply.get("source").getAsString().equals("chatgpt") && reply.get("text").getAsString().equals(
             "Studio · tide · 11 × 7 · spruce · clock · grand · rose · stone_bricks · mixed. Review the survival preview in Projects."), "Unexpected Studio reply " + reply);
@@ -130,6 +164,8 @@ final class BayHouseProbe {
     private final StudioStoneProbe mixed = sandstone || Boolean.getBoolean("olympus.test.galleryMasonry")
             ? new StudioStoneProbe() : null;
     private final String style = System.getProperty("olympus.test.galleryStyle", "medieval");
+    private final dev.olympus.server.TownDesignProbe town = style.equals("town")
+            ? new dev.olympus.server.TownDesignProbe() : null;
     private final boolean studio = style.matches("(hearth|tide|briar)(west)?");
     // The second Studio species now pays its own courses, leaving less primary timber to source.
     // Keep this wing short of birch so a real handoff is still required after the checkpoint.
@@ -145,6 +181,7 @@ final class BayHouseProbe {
     private int ticks;
 
     boolean tick(MinecraftServer server, Consumer<String> command) throws IOException {
+        if (town != null) return town.tick(server, command);
         var level = server.overworld();
         var players = server.getPlayerList();
         if (studioRoom != null) return studioRoom.tick(players.getPlayerByName("AI.Atlas"));
@@ -188,6 +225,7 @@ final class BayHouseProbe {
             LoggerFactory.getLogger("olympus-test").info("FIRST_TOOLS ticks={} axe=1 pick=1 bench=1", toolCheck);
             return true;
         }
+        if (studioRequest && joined == 0 && !offlineStudio(command)) return false;
         if (joined < crew.size()) {
             if (players.getPlayerCount() != joined) return false;
             level.getGameRules().set(GameRules.RESPAWN_RADIUS, 0, server);
@@ -502,8 +540,8 @@ final class BayHouseProbe {
             } else if (!draftSeen) {
                 var replies = JsonParser.parseString(Files.readString(Path.of("olympus-inbox.json")))
                         .getAsJsonObject().getAsJsonArray("replies");
-                if (replies.size() == 2) {
-                    var reply = replies.get(1).getAsJsonObject();
+                if (replies.size() == 4) {
+                    var reply = replies.get(3).getAsJsonObject();
                     if (!reply.get("status").getAsString().equals("pending")) {
                         check(reply.get("text").getAsString().equals(
                                 "Studio · briarwest · 15 × 9 · birch · timber · twin · meadow. Draft only in Design studio."),

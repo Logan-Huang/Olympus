@@ -16,10 +16,10 @@ final class NetherSafety {
 
     /**
      * Generic reflex movement (fight, defend, retreat, cover and recovery search) is not lava-safe. In the Nether
-     * the blaze job fights and retreats along its own checked trail instead. Meals still apply.
+     * the blaze hunter and quartz collector return along their own checked trails. Meals still apply.
      */
     static boolean guarded(String skill, ServerPlayer player) {
-        return player.level().dimension() == Level.NETHER && skill.equals("blaze_rods");
+        return player.level().dimension() == Level.NETHER && (skill.equals("blaze_rods") || skill.equals("quartz"));
     }
 
     static boolean gold(ServerPlayer player) { return PiglinAi.isWearingSafeArmor(player); }

@@ -12,25 +12,28 @@ final class EndgamePlan {
 
     private EndgamePlan() {}
 
-    /** @param portal a lit portal is known in the Overworld; @param room the portal room has been seen */
-    record Pack(int eyes, int pearls, int rods, int powder, boolean portal, boolean room) {
+    /** @param portal a lit portal is known in the Overworld; @param room the portal room has been seen; @param need frames without an eye, twelve until all are seen */
+    record Pack(int eyes, int pearls, int rods, int powder, boolean portal, boolean room, int need) {
+        Pack(int eyes, int pearls, int rods, int powder, boolean portal, boolean room) {
+            this(eyes, pearls, rods, powder, portal, room, EYES);
+        }
         int powders() { return powder + 2 * rods; }
         /** Eyes this pack could hold after grinding rods and using every pearl. */
         int possible() { return eyes + Math.min(pearls, powders()); }
     }
 
     static Step next(Pack pack) {
-        if (pack.eyes() >= EYES) return pack.room() ? Step.ENTER : Step.STRONGHOLD;
-        if (pack.possible() >= EYES) return Step.EYES;
-        if (pack.eyes() + pack.powders() < EYES) return pack.portal() ? Step.RODS : Step.PORTAL;
+        if (pack.eyes() >= pack.need()) return pack.room() ? Step.ENTER : Step.STRONGHOLD;
+        if (pack.possible() >= pack.need()) return Step.EYES;
+        if (pack.eyes() + pack.powders() < pack.need()) return pack.portal() ? Step.RODS : Step.PORTAL;
         return Step.PEARLS;
     }
 
     static int rods(Pack pack) {
-        return Math.clamp(Math.ceilDiv(EYES + SPARE - pack.eyes() - pack.powders(), 2), 1, NetherRules.MAX_RODS);
+        return Math.clamp(Math.ceilDiv(pack.need() + SPARE - pack.eyes() - pack.powders(), 2), 1, NetherRules.MAX_RODS);
     }
 
-    static int pearls(Pack pack) { return Math.clamp(EYES + SPARE - pack.eyes() - pack.pearls(), 1, 16); }
+    static int pearls(Pack pack) { return Math.clamp(pack.need() + SPARE - pack.eyes() - pack.pearls(), 1, 16); }
 
     static int craft(Pack pack) { return Math.min(16, Math.min(pack.pearls(), pack.powders())); }
 

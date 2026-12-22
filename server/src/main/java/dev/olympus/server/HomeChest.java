@@ -77,6 +77,10 @@ final class HomeChest {
         return new Visit(tasks, null, false, null, false);
     }
 
+    Visit sort(Tasks tasks, Agent agent) {
+        return new Visit(tasks, null, false, agent, false);
+    }
+
     Visit withdraw(Tasks tasks, Gift gift, Agent agent) {
         return new Visit(tasks, gift, false, agent, false);
     }
@@ -98,16 +102,19 @@ final class HomeChest {
             this.gift = gift;
             this.deposit = deposit;
             this.carrying = carrying;
-            this.interaction = new AtBlock(tasks.claims(), piece.at(), gift == null
-                    ? deposit ? new StockCheck(tasks.storage(), piece.at()).stowTools() : new StockCheck(tasks.storage(), piece.at())
-                    : new Transfer(gift.item(), gift.count(), deposit, piece.at(), tasks.storage()).shared());
+            Skill action;
+            if (gift != null) action = new Transfer(gift.item(), gift.count(), deposit, piece.at(), tasks.storage()).shared();
+            else if (deposit) action = new StockCheck(tasks.storage(), piece.at()).stowTools();
+            else if (agent != null) action = SortItems.household(piece.at(), tasks.storage());
+            else action = new StockCheck(tasks.storage(), piece.at());
+            this.interaction = new AtBlock(tasks.claims(), piece.at(), action);
         }
 
         boolean confirmed() { return confirmed; }
         boolean depositing() { return deposit; }
         boolean checking() { return gift == null; }
         Interior.Piece piece() { return piece; }
-        String purpose() { return gift == null ? (deposit ? "Store spare tools at " : "Check ") + piece.at().toShortString()
+        String purpose() { return gift == null ? (deposit ? "Store spare tools at " : agent != null ? "Sort " : "Check ") + piece.at().toShortString()
                 : gift.count() + " " + gift.item().replace('_', ' '); }
 
         @Override public Outcome tick(EntityPlayerMPFake p) {

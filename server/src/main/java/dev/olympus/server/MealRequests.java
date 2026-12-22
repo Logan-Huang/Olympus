@@ -1,6 +1,7 @@
 package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.tags.ItemTags;
@@ -15,9 +16,13 @@ import java.util.Map;
 /** One request per resident. A failed route frees the request for another neighbour. */
 final class MealRequests {
     private final Map<Agent, Integer> ownTrip = new HashMap<>();
+    private final Map<Agent, Integer> kitchenAfter = new HashMap<>();
+    private final Map<Agent, Integer> pantryAfter = new HashMap<>();
     private final Map<Agent, Integer> askAgain = new HashMap<>();
+    private final Map<Agent, Integer> packedNotice = new HashMap<>();
     private final Map<Agent, Integer> opened = new HashMap<>();
-    private final Map<Agent, Integer> missed = new HashMap<>();
+    private record Pair(Agent donor, Agent patient) {}
+    private final Map<Pair, MealPolicy.Miss> missed = new HashMap<>();
     private final Map<Agent, Integer> retry = new HashMap<>();
     private int nextQuestion;
     private int nextCheck;
@@ -30,14 +35,23 @@ final class MealRequests {
 
     boolean ready(Agent a, int tick, boolean hungry) {
         if (!hungry) {
-            opened.remove(a);
+            if (opened.remove(a) != null) missed.keySet().removeIf(pair -> pair.patient().equals(a));
             return false;
         }
         opened.putIfAbsent(a, tick);
         return tick >= retry.getOrDefault(a, 0);
     }
 
-    boolean canBring(Agent donor, int tick) { return tick >= missed.getOrDefault(donor, 0); }
+    // A donor trapped on the opposite rim should not keep freezing the
+    // same patient in place. A different neighbour can still help at once.
+    boolean canBring(Agent donor, Agent patient, int tick) {
+        var miss = missed.get(new Pair(donor, patient));
+        return miss == null || miss.ready(tick);
+    }
+
+    boolean overdue(Agent patient, int tick) {
+        return tick - opened.getOrDefault(patient, tick) >= 200;
+    }
 
     void start(Agent patient) { retry.put(patient, Integer.MAX_VALUE); }
 
@@ -46,7 +60,11 @@ final class MealRequests {
             ownTrip.remove(patient);
             retry.remove(patient);
         } else retry.put(patient, tick + (success ? 60 : 20));
-        if (!success && helper != patient) missed.put(helper, tick + 200);
+        if (!helper.equals(patient)) {
+            var pair = new Pair(helper, patient);
+            if (success) missed.remove(pair);
+            else missed.compute(pair, (key, last) -> MealPolicy.Miss.after(last, tick));
+        }
     }
 
     /** Older drop reports and death sites never qualify as a meal by themselves. */
@@ -60,13 +78,34 @@ final class MealRequests {
         var bag = p.getInventory();
         var drop = Provisions.rescueDrop(p, tasks.claims());
         if (drop != null) return drop;
-        if (bag.getFreeSlot() >= 0 && bag.countItem(Items.WHEAT) >= 3 && (bag.countItem(Items.CRAFTING_TABLE) > 0
-                || Workshop.visible(p, Blocks.CRAFTING_TABLE) != null
-                || CraftPlan.prepare("crafting_table", 1, 2, MenuActions.inventory(p)).isPresent()))
-            return Workshop.craft(tasks, p, p.getDirection(), "bread", 1);
+        var bread = bake(tasks, p);
+        if (bread != null) return bread;
+        if (tick >= pantryAfter.getOrDefault(a, 0)) {
+            var saved = Pantry.collect(a, p, tasks, 1, false);
+            if (saved != null) {
+                pantryAfter.put(a, tick + 600);
+                return saved;
+            }
+        }
         var cooking = cooking(tasks, p);
         if (cooking != null) return cooking;
+        if (Hunt.rawMeat(p) > 0 && tick >= kitchenAfter.getOrDefault(a, 0)
+                && (bag.countItem(Items.COAL) > 0 || bag.countItem(Items.CHARCOAL) > 0
+                || bag.getNonEquipmentItems().stream().anyMatch(s -> s.is(ItemTags.PLANKS) && s.has(DataComponents.COOKING_FUEL)))) {
+            kitchenAfter.put(a, tick + 400);
+            var known = tasks.claims().vision.locate(p, "furnace", tasks.claims());
+            var stove = tasks.furnishings.stove(tasks, p, p.blockPosition(), known);
+            var meal = tasks.furnishings.cookAtHome(a, p, tasks, stove);
+            if (meal != null) return meal;
+        }
         if (MealRun.portions(p) > 0) return null;
+        // A packed resident cannot start a hunt or a food trip. Clear
+        // slots before choosing either, even with no house project open.
+        if (bag.getFreeSlot() < 0 && p.getFoodData().getFoodLevel() <= 6 && p.getBlockY() >= 48
+                && !CaveAscent.underBank(p)) {
+            var store = tasks.mineStore.construction(a, p, tasks);
+            if (store != null) return store;
+        }
         var berries = bag.getFreeSlot() < 0 ? null : Provisions.berries(p, tasks.claims());
         if (berries != null) return berries;
         if (hunt) {
@@ -103,7 +142,20 @@ final class MealRequests {
         boolean day = Math.floorMod(p.level().getOverworldClockTime(), 24000L) < 12000L;
         if (!HuntEthics.permit(day, p.getFoodData().getFoodLevel(), p.getHealth(), FoodTrip.armed(p), combat)) return null;
         var base = FoodTrip.base(p, town, home);
-        return new FoodTrip(tasks, town, base, GroveMemory.bearing(a.slot(), 0), Math.floorMod(a.slot().hashCode(), 2) == 0);
+        // An underground miner keeps their ascent route. A food spiral is
+        // a surface search and would steer them back down the mine.
+        if (p.getBlockY() < 0) {
+            // Low flat worlds also have open ground. Require both the
+            // resident's saved surface home and an unobstructed view upward.
+            if (Civilization.miner(a) || home == null || !home.dimension().equals(p.level().dimension().identifier().toString())
+                    || Math.abs(base.getY() - p.getBlockY()) > 4) return null;
+            var sky = Sight.ray(p, p.getEyePosition().add(0, 80, 0), 80, net.minecraft.world.level.ClipContext.Fluid.ANY);
+            if (sky == null || sky.getType() != net.minecraft.world.phys.HitResult.Type.MISS) return null;
+        }
+        if (CaveAscent.minePassage(p)
+                || p.getBlockY() + 12 < base.getY() && (CaveAscent.underBank(p)
+                || Civilization.miner(a) && p.getBlockY() + 40 < base.getY())) return null;
+        return new FoodTrip(a, tasks, town, base, GroveMemory.bearing(a.slot(), 0), Math.floorMod(a.slot().hashCode(), 2) == 0);
     }
 
     void tripStarted(Agent a) { onTrip.add(a); }
@@ -114,6 +166,15 @@ final class MealRequests {
         tripAfter.put(a, tick + (success ? 1200 : 3600));
     }
 
+    static Skill bake(Tasks tasks, EntityPlayerMPFake p) {
+        var bag = p.getInventory();
+        if (bag.getFreeSlot() >= 0 && bag.countItem(Items.WHEAT) >= 3 && (bag.countItem(Items.CRAFTING_TABLE) > 0
+                || Workshop.visible(p, Blocks.CRAFTING_TABLE) != null
+                || CraftPlan.prepare("crafting_table", 1, 2, MenuActions.inventory(p)).isPresent()))
+            return Workshop.craft(tasks, p, p.getDirection(), "bread", 1);
+        return null;
+    }
+
     static Skill cooking(Tasks tasks, EntityPlayerMPFake p) {
         return cooking(tasks, p, 1);
     }
@@ -122,6 +183,10 @@ final class MealRequests {
 
     /** Cook one immediate meal or a small pantry batch, bounded by real ingredients and fuel. */
     static Skill cooking(Tasks tasks, EntityPlayerMPFake p, int limit) {
+        return cooking(tasks, p, limit, null);
+    }
+
+    static Skill cooking(Tasks tasks, EntityPlayerMPFake p, int limit, BlockPos preferred) {
         if (p.isShiftKeyDown() || !p.onGround()) return null;
         var bag = p.getInventory();
         int fuel = 0;
@@ -138,17 +203,33 @@ final class MealRequests {
         }
         if (chosen == null || fuel < SmeltPlan.COOK_TICKS) return null;
         int times = Math.min(Math.min(limit, chosen.getCount()), fuel / SmeltPlan.COOK_TICKS);
-        var oven = Workshop.visible(p, Blocks.FURNACE);
-        return oven != null && Sight.aim(p, oven, net.minecraft.world.phys.Vec3.atCenterOf(oven)) != null
-                ? tasks.smelt("cooked_" + MEATS.get(priority), times, oven) : null;
+        var oven = preferred == null ? Workshop.visible(p, Blocks.FURNACE) : preferred;
+        // At the reserved kitchen stove, let AtBlock wait for a passing
+        // resident to clear the crosshair before the first use packet.
+        if (oven == null || !Protection.permits(p, oven) || !p.isWithinBlockInteractionRange(oven, 0)
+                || !Sight.sees(p, oven) || !p.level().getBlockState(oven).is(Blocks.FURNACE)) return null;
+        if (preferred == null && Sight.aim(p, oven, net.minecraft.world.phys.Vec3.atCenterOf(oven)) == null)
+            return null;
+        return tasks.smelt("cooked_" + MEATS.get(priority), times, oven);
     }
 
     /** Never announce an offer until somebody has taken the job. A nearby human
      * can instead toss a ration directly, without granting inventory access. */
     void ask(Agent a, EntityPlayerMPFake p, Agent volunteer, LiveSnapshot live, int tick) {
-        if (tick < askAgain.getOrDefault(a, 0) || tick < nextQuestion || p.getInventory().getFreeSlot() < 0)
-            return;
         boolean open = volunteer == null;
+        if (p.getInventory().getFreeSlot() < 0) {
+            // Never solicit a throw we cannot receive. Expose the shortage
+            // locally without consuming another resident's question slot.
+            if (open && tick >= packedNotice.getOrDefault(a, 0)
+                    && MealPolicy.critical(p.getFoodData().getFoodLevel(), p.getHealth())
+                    && tick - opened.getOrDefault(a, tick) >= 400 && MealRun.portions(p) == 0) {
+                packedNotice.put(a, tick + 2400);
+                live.event(a, "I need food and space in my pack for a ration.", "deferred");
+                Olympus.LOG.info("event=meal_request agent={} helper=packed", a.alias());
+            }
+            return;
+        }
+        if (tick < askAgain.getOrDefault(a, 0) || tick < nextQuestion) return;
         if (open && (tick - opened.getOrDefault(a, tick) < 200 || !p.onGround() || p.isUsingItem()
                 || p.getDeltaMovement().horizontalDistance() > 0.04 || MealRun.portions(p) > 0)) return;
         var text = open ? "I'm out of food. Could someone toss me a bite to eat?"

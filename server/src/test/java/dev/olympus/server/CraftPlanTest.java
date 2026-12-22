@@ -13,6 +13,22 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class CraftPlanTest {
     @ParameterizedTest
+    @CsvSource({"coal,coal", "redstone,redstone", "lapis,lapis_lazuli"})
+    void reversibleMineralBlocksUseNineOrdinaryItems(String block, String loose) {
+        var pieces = List.of(new Stack(loose, 8), new Stack(loose, 1));
+        String recipe = block + "_block";
+        assertTrue(CraftPlan.prepare(recipe, 1, 2, pieces).isEmpty());
+        assertTrue(CraftPlan.prepare(recipe, 2, 3, pieces).isEmpty());
+        var compact = CraftPlan.prepare(recipe, 1, 3, pieces).orElseThrow().getFirst();
+        assertEquals(recipe, compact.output());
+        assertEquals(9, compact.transfers().size());
+        var unpack = CraftPlan.prepare("unpack_" + block, 1, 2, List.of(new Stack(recipe, 1))).orElseThrow().getFirst();
+        assertEquals(loose, unpack.output());
+        assertEquals(9, unpack.amount());
+        assertFalse(CraftPlan.recipes().contains(recipe));
+    }
+
+    @ParameterizedTest
     @CsvSource({
             "oak_log,oak_planks,4", "stripped_dark_oak_wood,dark_oak_planks,4",
             "stripped_pale_oak_log,pale_oak_planks,4", "poplar_wood,poplar_planks,4",

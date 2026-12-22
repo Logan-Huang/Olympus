@@ -18,6 +18,21 @@ final class WaypointsTest {
     private static final Surface FLAT = new Surface(64, true);
     private static final Cell HOME = new Cell(0, 0);
 
+    @Test void aLongHaulCanSkirtTwoDistinctBanksButNeverCircleOneIndefinitely() {
+        assertNull(Waypoints.hillside(90, 0, false), "a survey or recovery keeps its short range");
+        assertNull(Waypoints.hillside(112, 0, true));
+        assertTrue(Waypoints.hillside(90, 0, true).side() < 0);
+        assertNull(Waypoints.hillside(78, 90, true), "no second attempt on the same ridge");
+        assertNull(Waypoints.hillside(26, 90, true));
+        var near = Waypoints.hillside(24, 90, true);
+        assertTrue(near.side() > 0 && near.forward() > 0);
+        assertEquals(0, near.rise(), "a near detour follows the contour");
+        assertNull(Waypoints.hillside(18, 24, true), "no third detour");
+        assertNull(Waypoints.hillside(15, 90, true), "already near home");
+        assertNotNull(Waypoints.hillside(22, 0, false), "ordinary valley crossing");
+        assertNull(Waypoints.hillside(22, 35, false));
+    }
+
     @Test void retraceOnlySafePreviouslyOccupiedTreadsAndDoNotReverseIntoTheTrap() {
         var east = new Cell(1,0);
         var west = new Cell(-1,0);

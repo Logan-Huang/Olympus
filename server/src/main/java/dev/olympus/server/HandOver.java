@@ -3,19 +3,24 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.stats.Stats;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import static net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.*;
 
-/** Hand off one plain stack at a time. Observe the recipient's vanilla pickup
+/** Hand off a plain stack or an exact spare diamond armor piece. Observe the recipient's vanilla pickup
  * counter for this item only. Never read or write the player's inventory. */
 final class HandOver implements Skill {
     private final ServerPlayer recipient;
     private final String id;
     private final int count;
+    private final ItemStack armor;
     private final Navigator path=new Navigator();
     private int elapsed, sent, picked, atThrow, baseline;
     private Item item;
@@ -25,7 +30,32 @@ final class HandOver implements Skill {
         this.recipient=recipient;
         this.id=id;
         this.count=count;
+        armor = ItemStack.EMPTY;
     }
+
+    /** Only the crew armor exchange may offer a worn item. The ordinary
+     * supply request path still accepts plain stacks exclusively. */
+    HandOver(EntityPlayerMPFake wearer, ItemStack piece) {
+        if (!diamondArmor(piece)) throw new IllegalArgumentException("Not a spare diamond armor piece");
+        recipient = wearer;
+        armor = piece.copy();
+        id = BuiltInRegistries.ITEM.getKey(piece.getItem()).getPath();
+        count = 1;
+    }
+
+    static boolean diamondArmor(ItemStack stack) {
+        return stack.getCount() == 1 && (stack.is(Items.DIAMOND_HELMET) || stack.is(Items.DIAMOND_CHESTPLATE)
+                || stack.is(Items.DIAMOND_LEGGINGS) || stack.is(Items.DIAMOND_BOOTS))
+                && (stack.getComponentsPatch().isEmpty() || stack.isDamaged()
+                    && stack.getComponentsPatch().forget(type -> type == DataComponents.DAMAGE).isEmpty())
+                && FieldTools.usable(stack);
+    }
+
+    private boolean matches(ItemStack stack) {
+        return armor.isEmpty() ? MenuActions.read(stack).id().equals(id) : ItemStack.matches(armor, stack);
+    }
+
+    boolean thrown() { return sent > 0; }
     int confirmed() { return picked; }
     private Outcome fail(String why) { reason=why; return Outcome.FAILED; }
 
@@ -54,16 +84,17 @@ final class HandOver implements Skill {
                 || !Protection.permits(p,p.blockPosition()) || !Protection.permits(p,recipient.blockPosition())
                 || !Sight.clearToss(p,target) || !p.level().getEntities(p, recipient.getBoundingBox().inflate(1.8),
                 e->e!=recipient && (e instanceof ServerPlayer && !e.isSpectator()
-                        || e instanceof ItemEntity drop && MenuActions.read(drop.getItem()).id().equals(id))).isEmpty())
+                        || e instanceof ItemEntity drop && (armor.isEmpty() ? matches(drop.getItem())
+                        : drop.getItem().is(armor.getItem())))).isEmpty())
             return Outcome.RUNNING;
         var inv=p.getInventory();
         int slot=-1, empty=-1, remaining=count-sent;
         for (int i=0;i<36;i++) {
-            var stack=MenuActions.read(inv.getItem(i));
-            if (stack.count()==0) empty=i;
-            if (!stack.id().equals(id)) continue;
-            if (slot<0 || stack.count()<=remaining) slot=i;
-            if (stack.count()==remaining) break;
+            var stack=inv.getItem(i);
+            if (stack.isEmpty()) empty=i;
+            if (!matches(stack)) continue;
+            if (slot<0 || stack.getCount()<=remaining) slot=i;
+            if (stack.getCount()==remaining) break;
         }
         // Split partial requests through ordinary inventory clicks, four units per tick.
         if(splitFrom<0 && slot>=0 && inv.getItem(slot).getCount()>remaining && remaining>1 && empty>=0) {
@@ -84,7 +115,7 @@ final class HandOver implements Skill {
         }
         if(slot<0 || !Craft.select(p,slot)) return fail("stock changed");
         var held=p.getMainHandItem();
-        if(!MenuActions.read(held).id().equals(id)) return fail("hand changed");
+        if(!matches(held)) return fail("hand changed");
         item=held.getItem();
         int before=inv.countItem(item);
         int n=held.getCount()<=count-sent?held.getCount():1;

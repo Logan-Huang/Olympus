@@ -50,21 +50,37 @@ final class LandmarkSight {
         return new Report(kind, point(target), point(approach), player.getUUID(), player.level().getGameTime());
     }
 
-    // A rocky landing, overhead arch, open exterior and visible continuation distinguish
-    // a mouth from a shelf, a shadow on a wall or a shaft without an exit step.
+    // A sight line down the centre of a hand-cut stair also ends at deep rock.
+    // Look for space beside the descent, below the height of the original bank.
+    private boolean widens(BlockPos from, Direction direction) {
+        for (int distance : new int[]{2, 4}) {
+            var lower = from.relative(direction, distance).below();
+            if (clear(lower.relative(direction.getClockWise())) || clear(lower.relative(direction.getCounterClockWise())))
+                return true;
+        }
+        return false;
+    }
+
+    // A roofed cave needs a visible continuation. An open ravine instead needs a
+    // deep first-hit rock face beyond a walkable lip, never a blind step off a cliff.
     Report mouth(BlockPos outside, Direction direction) {
         var from = standing(outside);
         if (from == null || !clear(from.above(4))) return null;
         var feet = standing(from.relative(direction));
-        if (feet == null || feet.getY() < -53 || feet.getY() > from.getY() || feet.getY() < from.getY() - 1)
+        if (feet == null || feet.getY() < Prospect.DIAMOND_LEVEL || feet.getY() > from.getY() || feet.getY() < from.getY() - 1)
             return null;
         var support = feet.below();
-        var hit = Sight.ray(player, Vec3.atBottomCenterOf(feet).add(0, -0.01, 0), Sight.RANGE, ClipContext.Fluid.ANY);
-        if (!Sight.hits(hit, support) || hit.getDirection() != Direction.UP
-                || !CaveRoute.natural(player.level().getBlockState(support))) return null;
+        var hit = Sight.soil(player, Vec3.atBottomCenterOf(feet).add(0, -0.01, 0));
+        if (!Sight.hits(hit, support) || hit.getDirection() != Direction.UP) return null;
+        var block = player.level().getBlockState(support);
+        if (!CaveRoute.natural(block) && !Excavate.soil(block)) return null;
+        if (CaveRoute.ravine(player, claims, feet, direction))
+            return widens(from, direction) ? report(Kind.CAVE, feet, from) : null;
+        if (!CaveRoute.natural(block)) return null;
         var landing = standing(feet.relative(direction));
         if (landing == null || landing.getY() > feet.getY() || feet.getY() - landing.getY() > 1
                 || !clear(feet.relative(direction, 2).above())) return null;
+        if (landing.getY() < from.getY() && !widens(from, direction)) return null;
         var roof = Sight.ray(player, Vec3.atCenterOf(feet.relative(direction, 2).above(5)),
                 Sight.RANGE, ClipContext.Fluid.ANY);
         if (roof == null || roof.getType() != HitResult.Type.BLOCK || roof.getBlockPos().getY() < feet.getY() + 2
@@ -121,6 +137,13 @@ final class LandmarkSight {
         if (report.kind() == Kind.CAVE) {
             var fresh = mouth(approach, heading(report));
             return fresh != null && fresh.target().equals(report.target());
+        }
+        if (report.kind() == Kind.STAIR) {
+            if (!target.equals(standing(target)) || !clear(target.above(2))) return false;
+            var hit = Sight.soil(player, Vec3.atBottomCenterOf(target).add(0, -0.01, 0));
+            if (!Sight.hits(hit, target.below()) || hit.getDirection() != Direction.UP) return false;
+            var floor = player.level().getBlockState(target.below());
+            return CaveRoute.natural(floor) || Excavate.soil(floor);
         }
         var hit = Sight.ray(player, Prospect.nearFace(target, heading(report)), Sight.RANGE, ClipContext.Fluid.ANY);
         return Sight.hits(hit, target) && kind(player.level().getBlockState(target)) == report.kind();

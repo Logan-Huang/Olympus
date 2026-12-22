@@ -10,6 +10,14 @@ import static org.junit.jupiter.api.Assertions.*;
 class HopGuardTest {
     private final UUID worker = UUID.randomUUID();
 
+    @Test void collectingASaplingDoesNotRetryTheSameFailedJump() {
+        var guard = new HopGuard();
+        assertEquals(LAST, guard.takeoff(worker, 26.3, 65.5, 6714, true, 1));
+        assertEquals(BLOCKED, guard.takeoff(worker, 26.4, 65.55, 6727, true, 1));
+        assertEquals(LAST, guard.takeoff(worker, 27.3, 65.55, 6740, true, 1));
+        assertEquals(JUMP, guard.takeoff(worker, 27.3, 65.5, 6753, true));
+    }
+
     @Test void repeatedTakeoffsFromOneSpotAreReportedStuck() {
         var guard = new HopGuard();
         assertEquals(JUMP, guard.takeoff(worker, 0.5, 0.5, 100, true));

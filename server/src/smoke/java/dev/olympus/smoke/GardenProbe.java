@@ -27,7 +27,13 @@ final class GardenProbe {
 
     boolean tick(MinecraftServer server, Consumer<String> command, int phase) {
         boolean forage = phase == 49 && Boolean.getBoolean("olympus.test.forageGarden");
-        boolean bone = !forage && phase == 49 && Boolean.getBoolean("olympus.test.boneGarden");
+        boolean rough = phase == 49 && Boolean.getBoolean("olympus.test.roughGarden");
+        boolean shared = phase == 49 && Boolean.getBoolean("olympus.test.sharedGarden");
+        boolean standIn = shared && Boolean.getBoolean("olympus.test.standInGarden");
+        boolean rain = !forage && phase == 49 && (rough || shared || Boolean.getBoolean("olympus.test.rainGarden"));
+        var helper = server.getPlayerList().getPlayerByName("AI.Atlas");
+        if (shared && (helper == null || ticks == 0 && !helper.onGround())) return false;
+        boolean bone = !forage && phase == 49 && (rain || Boolean.getBoolean("olympus.test.boneGarden"));
         boolean woodland = phase == 49 && Boolean.getBoolean("olympus.test.woodlandGarden");
         boolean dry = phase == 37;
         boolean hold = dry || phase == 49 && !bone;
@@ -39,7 +45,26 @@ final class GardenProbe {
             check(inv.isEmpty(), "Unexpected starting stock");
             server.tickRateManager().setTickRate(75);
             start = p.blockPosition();
-            if (!dry) level.setBlockAndUpdate(start.north(3).below(), Blocks.WATER.defaultBlockState());
+            if (shared) {
+                helper.snapTo(net.minecraft.world.phys.Vec3.atBottomCenterOf(start.east(6)));
+                helper.connection.resetPosition();
+                helper.getInventory().setItem(5,new ItemStack(Items.BONE,5));
+                if (standIn) {
+                    helper.getInventory().setItem(6, new ItemStack(Items.CRAFTING_TABLE));
+                    helper.getInventory().setItem(7, new ItemStack(Items.WHEAT_SEEDS));
+                }
+            }
+            if (rough) {
+                for (int x = -10; x <= 10; x++) for (int z = -10; z <= 10; z++) {
+                    var foot = start.offset(x,0,z);
+                    if (Math.abs(x-6) > 1 || Math.abs(z) > 1)
+                        level.setBlockAndUpdate(foot.below(), Blocks.STONE.defaultBlockState());
+                    else if (x != 6) level.setBlockAndUpdate(foot, Blocks.SHORT_GRASS.defaultBlockState());
+                }
+                level.setBlockAndUpdate(start.east(6).north(2).below(),Blocks.GRASS_BLOCK.defaultBlockState());
+                level.setBlockAndUpdate(start.east(6).north(2),Blocks.POPPY.defaultBlockState());
+            }
+            if (!dry && !rain) level.setBlockAndUpdate(start.north(3).below(), Blocks.WATER.defaultBlockState());
             if (forage) {
                 inv.setItem(0, new ItemStack(Items.BIRCH_LOG, 2));
                 level.setBlockAndUpdate(start.east(9).south(3), Blocks.SHORT_GRASS.defaultBlockState());
@@ -54,8 +79,8 @@ final class GardenProbe {
                     inv.setItem(1, new ItemStack(Items.WOODEN_HOE));
                     inv.setItem(2, new ItemStack(Items.WOODEN_SHOVEL));
                     inv.setItem(3, new ItemStack(Items.CRAFTING_TABLE));
-                    inv.setItem(4, new ItemStack(Items.OAK_SLAB, 6));
-                    if (bone) inv.setItem(5, new ItemStack(Items.BONE, 6));
+                    if (!rain) inv.setItem(4, new ItemStack(Items.OAK_SLAB, 6));
+                    if (bone) inv.setItem(5, new ItemStack(Items.BONE, shared ? 1 : 6));
                 }
                 if (woodland) {
                     for (var tile : BlockPos.betweenClosed(start.offset(-7, -1, -7), start.offset(7, -1, 7)))
@@ -106,14 +131,18 @@ final class GardenProbe {
             for (var pos : BlockPos.betweenClosed(start.offset(-9, 0, -9), start.offset(9, 0, 9)))
                 if (level.getBlockState(pos).is(Blocks.WHEAT)) planted.add(pos.immutable());
             if (planted.size() == 6) {
-                check(inv.countItem(Items.WHEAT_SEEDS) == 1, "Expected one seed in reserve");
-                check(level.getBlockState(start.north(3).below()).is(Blocks.WATER), "Lost irrigation");
+                check(rough ? inv.countItem(Items.WHEAT_SEEDS) >= 1 : inv.countItem(Items.WHEAT_SEEDS) == 1,
+                        "Expected one seed in reserve");
+                if (rough) check(planted.stream().allMatch(pos -> Math.abs(pos.getX()-start.getX()-6) == 1
+                        && Math.abs(pos.getZ()-start.getZ()) <= 1), "Planted outside the visible patch");
+                check(level.getBlockState(start.north(3).below()).is(Blocks.WATER) != rain, "Wrong irrigation");
                 boolean matched = false;
                 for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
-                    var center = start.north(3).relative(dir, 3);
+                    var center = rain ? BlockPos.containing(p.getX(),Math.round(p.getY()),p.getZ()) : start.north(3).relative(dir, 3);
                     if (!level.getBlockState(center.below()).is(Blocks.DIRT_PATH)) continue;
                     boolean correct = true;
                     for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++) {
+                        if (rain && (Math.abs(x)==2 || Math.abs(z)==2)) continue;
                         var foot = center.relative(dir, z).relative(dir.getClockWise(), x);
                         if (Math.abs(x) == 2) {
                             if (z % 2 == 0) correct &= level.getBlockState(foot).is(Blocks.OAK_SLAB);
@@ -124,27 +153,40 @@ final class GardenProbe {
                     matched |= correct;
                 }
                 check(matched, "Missing beds, paths or matching slab trim");
+                if (rain) check(inv.countItem(Items.OAK_SLAB) == 0, "Expected an inland garden without edging");
                 if (!bone) {
                     var wheat = (CropBlock) Blocks.WHEAT;
                     for (var pos : planted) level.setBlockAndUpdate(pos, wheat.getStateForAge(wheat.getMaxAge()));
                 }
                 grown = true;
+                if (standIn) {
+                    command.accept("mode Demeter manual");
+                    p.snapTo(net.minecraft.world.phys.Vec3.atBottomCenterOf(start.west(10)));
+                    p.connection.resetPosition();
+                }
+                if (shared) command.accept("mode Atlas civilization");
             }
         }
-        int meal = inv.countItem(Items.BONE_MEAL);
-        if (p.containerMenu == p.inventoryMenu && p.inventoryMenu.getCarried().isEmpty() && meal < prevMeal)
+        int meal = inv.countItem(Items.BONE_MEAL) + (shared ? helper.getInventory().countItem(Items.BONE_MEAL) : 0);
+        if (p.containerMenu == p.inventoryMenu && p.inventoryMenu.getCarried().isEmpty()
+                && (!shared || helper.containerMenu == helper.inventoryMenu && helper.inventoryMenu.getCarried().isEmpty())
+                && meal < prevMeal)
             dressed += prevMeal - meal;
         prevMeal = meal;
-        harvested |= inv.countItem(Items.WHEAT) >= 3;
-        check(ticks < 4800, "No bread, planted=" + planted.size() + " wheat=" + inv.countItem(Items.WHEAT));
-        if (inv.countItem(Items.BREAD) == 0 || inv.countItem(Items.CRAFTING_TABLE) == 0) return false;
-        check(inv.countItem(Items.CRAFTING_TABLE) == 1, "Duplicate workbench");
+        var baker = standIn ? helper.getInventory() : inv;
+        harvested |= baker.countItem(Items.WHEAT) >= 3;
+        check(ticks < 4800, "No bread, planted=" + planted.size() + " wheat=" + baker.countItem(Items.WHEAT));
+        if (baker.countItem(Items.BREAD) == 0 || baker.countItem(Items.CRAFTING_TABLE) == 0) return false;
+        check(baker.countItem(Items.CRAFTING_TABLE) == 1, "Duplicate workbench");
+        if (rough) check(level.getBlockState(start.east(6).north(2)).is(Blocks.POPPY), "Cut outside the plot");
         check(grown && harvested && inv.countItem(Items.WOODEN_HOE) == 1, "Missing prerequisites");
         check(planted.stream().allMatch(pos -> level.getBlockState(pos).is(Blocks.WHEAT)), "Missing replant");
         if (++breadTicks < 10) return false;
-        if (bone) check(dressed > 0 && dressed + meal == 3 * (6 - inv.countItem(Items.BONE)), "Bone meal accounting");
+        int left = inv.countItem(Items.BONE) + (shared ? helper.getInventory().countItem(Items.BONE) : 0);
+        if (shared) check(helper.getInventory().countItem(Items.BONE) < 5 && dressed > 3, "No help from Atlas");
+        if (bone) check(dressed > 0 && dressed + meal == 3 * (6 - left), "Bone meal accounting");
         org.slf4j.LoggerFactory.getLogger("olympus-test").info(
-                "GARDEN rows=2 wheat=6 paths=9 slabs=6 reserve=1 bread=1 bone_meal={} ticks={}", dressed, ticks);
+                "GARDEN rows=2 wheat=6 paths={} slabs={} reserve=1 bread=1 bone_meal={} ticks={} standIn={}", rain?3:9,rain?0:6,dressed,ticks,standIn);
         return true;
     }
 }

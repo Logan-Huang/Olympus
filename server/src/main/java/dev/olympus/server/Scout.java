@@ -16,7 +16,9 @@ final class Scout {
     private final boolean timber;
     private final java.util.Map<NavigationRoute.Cell, NavigationRoute.Surface> survey;
     private SoilExit exit;
+    private net.minecraft.core.BlockPos previousShelf;
     private ShoreHop shore;
+    private CornerDescent corner;
     private net.minecraft.core.BlockPos checkedBank;
     private int banks;
     private boolean shortStep;
@@ -33,6 +35,8 @@ final class Scout {
     private final java.util.LinkedHashMap<NavigationRoute.Cell, Integer> rejected = new java.util.LinkedHashMap<>();
     private int nextMapCheck, mapTrips, stalled, lastMapWalk;
     private double closest;
+    private Vec3 contour;
+    private int sideSteps;
 
     boolean travelling() { return navigator != null; }
 
@@ -97,6 +101,8 @@ final class Scout {
                 mapTrips++;
                 closest = Double.POSITIVE_INFINITY;
                 stalled = 0;
+                contour = null;
+                sideSteps = 0;
                 Olympus.LOG.info("event=charted_grove agent={} x={} z={} leaves={} logs={}",
                         p.getScoreboardName(), mapped.x(), mapped.z(), mapped.leaves(), mapped.logs());
             }
@@ -112,7 +118,21 @@ final class Scout {
         if (distance + 1 < closest) {
             closest = distance;
             stalled = 0;
-        } else if (walks != lastMapWalk && ++stalled >= 5) {
+            contour = null;
+        } else if (walks != lastMapWalk) {
+            // A bluff can take several *sideways* walks to round. Keep the
+            // first successful side instead of turning back toward the same
+            // blocked approach. Grant extra walks only for real displacement.
+            var moved = p.position().subtract(walkStart).horizontal();
+            if (contour == null) {
+                var across = new Vec3(-delta.z, 0, delta.x).normalize();
+                double side = across.dot(moved);
+                if (Math.abs(side) > 2) contour = side < 0 ? across.scale(-1) : across;
+            }
+            if (contour != null && moved.dot(contour) > 2 && sideSteps < 4) sideSteps++;
+            else stalled++;
+        }
+        if (stalled >= 5) {
             // Count completed attempts, not probes or brief pauses for a look.
             claims.stalledGrove(p, mapped);
             Olympus.LOG.info("event=grove_stalled agent={} x={} z={} attempts={}",
@@ -150,6 +170,15 @@ final class Scout {
     }
 
     Skill.Outcome tick(EntityPlayerMPFake player, Survey survey) {
+        if (corner != null) {
+            var result = corner.tick(player);
+            if (result != Skill.Outcome.RUNNING) {
+                corner.stop(player);
+                corner = null;
+                Olympus.LOG.info("event=corner_descent agent={} result={} at={}", player.getScoreboardName(), result, player.blockPosition());
+            }
+            return result;
+        }
         if (shore != null) {
             var result = shore.tick(player);
             if (result != Skill.Outcome.RUNNING) {
@@ -164,6 +193,7 @@ final class Scout {
             if (result != Skill.Outcome.RUNNING) {
                 Olympus.LOG.info("event=soil_exit agent={} result={} detail={}", player.getScoreboardName(), result, exit.detail());
                 exit.stop(player);
+                if (result == Skill.Outcome.SUCCESS) previousShelf = exit.start();
                 exit = null;
             }
             return result;
@@ -213,7 +243,9 @@ final class Scout {
             if (!timber && !canopy && leaves == null) leaves = survey.horizonTree();
             boolean ranging = timber && (bearing != null || radius >= GroveChart.RANGE) && radius >= 16
                     && Math.floorMod(player.level().getOverworldClockTime(), 24000L) < 11000;
-            if (timber && !canopy) {
+            // A miner below a surface grove has no evidence its trees are gone.
+            underRock = timber && !canopy && !survey.directTrunk(leaves) && CaveAscent.rockAbove(player);
+            if (timber && !canopy && !underRock) {
                 claims.surveyedForWood(player);
                 if (leaves != null && !survey.directTrunk(leaves) && claims.skipFoliage(player, leaves)) leaves = null;
             }
@@ -229,9 +261,9 @@ final class Scout {
             direction = leaves == null ? heading : Vec3.atCenterOf(leaves).subtract(player.position()).horizontal().normalize();
             double timberDistance = timber && leaves != null && survey.directTrunk(leaves)
                     ? Vec3.atCenterOf(leaves).subtract(player.position()).horizontalDistance() : 0;
+            if (timberDistance > 0) contour = null;
             // A grove on the surface can be straight ahead on the map and dozens of
             // blocks above a shaft. Find the way out before following that bearing.
-            underRock = timber && !canopy && !survey.directTrunk(leaves) && CaveAscent.rockAbove(player);
             // Climbing away from a grove is not evidence that the tree is gone.
             if (!underRock && !canopy && timber && (ranging || supply || bearing != null && radius > 16)
                     && !survey.directTrunk(leaves)) {
@@ -274,6 +306,8 @@ final class Scout {
                 preference *= 3;
                 preference += Math.min(2, drop) * 0.4;
             }
+            if (mapped != null && contour != null && !canopy && !underRock)
+                preference += contour.dot(offset) * 1.25;
             if (this.survey != null) {
                 if (!canopy && terrain.leaves(cell)) continue;
                 preference = Clearing.score(cell, surface, this.survey) + preference * 0.15;
@@ -327,11 +361,19 @@ final class Scout {
                         shortStep = true;
                     }
                 }
-                if (timber && !canopy && !underRock && choice == null && banks < 2 && (exit = SoilExit.find(player, claims, terrain)) != null) {
-                    probes = 0;
-                    banks++;
-                    return Skill.Outcome.RUNNING;
-                }
+            }
+            // Seeing a landing beyond the edge does not make it reachable. After
+            // a failed walk, check for a single safe dirt tread even when another
+            // distant landing is visible. SoilExit still checks nearby exits.
+            if (timber && !canopy && !underRock && (choice == null || walks > 0 && walkStart.distanceToSqr(player.position()) < 1)
+                    && banks < 2 && (exit = SoilExit.find(player, claims, terrain, previousShelf)) != null) {
+                probes = 0;
+                banks++;
+                return Skill.Outcome.RUNNING;
+            }
+            if (choice == null && timber && !canopy && !underRock && (corner = CornerDescent.find(player, terrain)) != null) {
+                probes = 0;
+                return Skill.Outcome.RUNNING;
             }
             if (choice == null) return Skill.Outcome.FAILED;
             startWalk(player);
@@ -340,6 +382,7 @@ final class Scout {
     }
 
     void stop(EntityPlayerMPFake player) {
+        if (corner != null) corner.stop(player);
         if (shore != null) shore.stop(player);
         if (exit != null) exit.stop(player);
         if (navigator != null) navigator.stop(player);

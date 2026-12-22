@@ -23,6 +23,7 @@ final class LeafShake implements Skill {
     /** Leaves one opening may break: enough to push two cells into a low crown and look. */
     private static final int LIMIT = 5;
     private final Claims claims;
+    private final int limit;
     private BlockPos target;
     private BlockState expected;
     private Vec3 aim;
@@ -35,16 +36,23 @@ final class LeafShake implements Skill {
     private final java.util.Set<BlockPos> refused = new java.util.HashSet<>();
 
     LeafShake(Claims claims) {
-        this.claims = claims;
+        this(claims, LIMIT);
     }
+
+    private LeafShake(Claims claims, int limit) {
+        this.claims = claims;
+        this.limit = limit;
+    }
+
+    static LeafShake forForks(Claims claims) { return new LeafShake(claims, 16); }
 
     boolean active() { return target != null; }
     int shakes() { return shakes; }
-    boolean spent() { return shakes >= LIMIT; }
+    boolean spent() { return shakes >= limit; }
 
     /** The visible item rests on a natural leaf above step height, and a face of that leaf is in reach. */
     boolean begin(EntityPlayerMPFake p, ItemEntity drop) {
-        if (target != null || shakes >= LIMIT || !drop.isAlive() || !drop.onGround() || !p.onGround()
+        if (target != null || spent() || !drop.isAlive() || !drop.onGround() || !p.onGround()
                 || p.isInLiquid() || p.containerMenu != p.inventoryMenu || drop.getY() < p.getY() + 1.2
                 || !Recovery.visible(p, drop)) return false;
         return open(p, BlockPos.containing(drop.getX(), drop.getY() - 0.05, drop.getZ()));
@@ -52,16 +60,28 @@ final class LeafShake implements Skill {
 
     /** Open one witnessed natural leaf above our feet, such as the one hiding the top of a trunk. */
     boolean clear(EntityPlayerMPFake p, BlockPos leaf) {
-        if (target != null || shakes >= LIMIT || !p.onGround() || p.isInLiquid()
+        return clear(p, leaf, null);
+    }
+
+    boolean clear(EntityPlayerMPFake p, BlockPos leaf, Vec3 sightline) {
+        if (target != null || spent() || !p.onGround() || p.isInLiquid()
                 || p.containerMenu != p.inventoryMenu || leaf.getY() < p.getBlockY()) return false;
-        return open(p, leaf);
+        return open(p, leaf, sightline);
     }
 
     private boolean open(EntityPlayerMPFake p, BlockPos leaf) {
+        return open(p, leaf, null);
+    }
+
+    private boolean open(EntityPlayerMPFake p, BlockPos leaf, Vec3 sightline) {
         if (refused.contains(leaf) || !Protection.permits(p, leaf) || claims.inYard(leaf) || claims.building(leaf)
                 || !p.isWithinBlockInteractionRange(leaf, 0)) return false;
         // Judge only a block we can see: a face of it must be the first thing our ray hits.
         var point = face(p, leaf);
+        // A fork may be visible through a narrow diagonal slot. Preserve a
+        // witnessed ray through that slot when it only grazes the leaf.
+        if (point == null && sightline != null && Sight.hits(Sight.ray(p, sightline, Sight.RANGE), leaf))
+            point = sightline;
         if (point == null) return false;
         var state = p.level().getBlockState(leaf);
         if (!natural(state) || !claims.acquire(p, leaf, this)) return false;

@@ -3,6 +3,9 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.HashSet;
@@ -71,9 +74,58 @@ final class PickupRoute {
         return leaf != null && shake.clear(p, leaf);
     }
 
+    /** A portable station can bounce off its original shelf. Track only a fresh,
+     * visible drop. Without a sighting we can approach the opening we just made. */
+    Navigator.Result station(EntityPlayerMPFake p, Navigator navigator, Claims claims, BlockPos at, Item item, int age) {
+        var center = Vec3.atBottomCenterOf(at);
+        if (!MenuActions.hasRoom(p, new ItemStack(item)) || !Protection.canWalk(p, at)
+                || !claims.salvage.safePath(p, center)) return Navigator.Result.UNSAFE;
+        if (age <= 8) {
+            navigator.stop(p);
+            return Navigator.Result.WALKING;
+        }
+        var drops = new java.util.ArrayList<ItemEntity>();
+        p.level().getEntities(net.minecraft.world.level.entity.EntityTypeTest.forClass(ItemEntity.class),
+                new AABB(at).inflate(3), d -> d.isAlive() && Recovery.visible(p,d) && d.getAge() <= age+16
+                        && d.getItem().is(item) && Salvage.unclaimed(d) && !claims.salvage.protectedDrop(d), drops, 8);
+        var drop = drops.stream().min(java.util.Comparator.comparingDouble(d -> d.distanceToSqr(center))).orElse(null);
+        if (drop != null && drop.onGround()) {
+            if (!claims.salvage.safe(p,drop)) return Navigator.Result.UNSAFE;
+            return approach(p,navigator,drop,age+18);
+        }
+        if (stepDown(p,navigator,center)) return Navigator.Result.WALKING;
+        return navigator.tick(p,center,.18);
+    }
+
+    /** A worker standing at the lip of a terrace can already be above the
+     * pickup cell. Keep the forward step through the transition instead of
+     * recentering uphill. Only a single dry, visible, unobstructed step. */
+    private boolean stepDown(EntityPlayerMPFake p, Navigator navigator, Vec3 goal) {
+        var delta=goal.subtract(p.position());
+        if (!p.onGround() || delta.y > -.5 || delta.y < -1.01 || delta.horizontalDistanceSqr() > 1.6*1.6
+                || !Farm.ready(p) || !Protection.canWalk(p,BlockPos.containing(goal))) return false;
+        var terrain=new NavigationTerrain(p);
+        var landing=new NavigationRoute.Cell((int)Math.floor(goal.x),(int)Math.floor(goal.z));
+        var surface=terrain.at(landing);
+        if (!surface.usable() || Math.abs(surface.y()-goal.y) > .01) return false;
+        var box=p.getBoundingBox();
+        var sweep=box.expandTowards(delta.horizontal());
+        if (!p.level().getWorldBorder().isWithinBounds(sweep) || !p.level().noCollision(p,sweep)) return false;
+        for (var cell:Sweep.cells(p.getX(),p.getZ(),delta.x,delta.z,(box.maxX-box.minX)/2))
+            if (!cell.equals(landing) && !terrain.at(cell).level(p.getY())) return false;
+        navigator.stop(p);
+        Navigator.steer(p,delta,true);
+        return true;
+    }
+
     /** Drops slide into corners or under a surviving log. Aim for the nearest
      * visible stance whose pickup volume includes this exact item. */
     Navigator.Result approach(EntityPlayerMPFake p, Navigator navigator, ItemEntity drop, int age) {
+        navigator.singleHop();
+        // Commit to the chosen pickup tile through the jump. Switching to the
+        // item's centre in midair can cancel the forward input for that step.
+        if (!p.onGround() && landing != null && drop.getUUID().equals(pursuing))
+            return navigator.tick(p, landing, .18);
         if (shake != null) {
             int tick = p.level().getServer().getTickCount();
             if (opening()) {
@@ -98,6 +150,22 @@ final class PickupRoute {
             }
         }
         if (age > 18 && drop.onGround() && p.onGround() && p.distanceToSqr(drop) <= 8 * 8) {
+            // In a two-high tunnel a gem on a shelf can be within pickup range
+            // from the centre of this very tread. Its own tile has no headroom.
+            // A normal walk stops 0.18 blocks short, too far at the back of a shelf.
+            var middle = new Vec3(p.getBlockX() + .5, p.getY(), p.getBlockZ() + .5);
+            var inward = middle.subtract(p.position());
+            if (inward.horizontalDistanceSqr() > .02 * .02
+                    && !p.getBoundingBox().inflate(1, .5, 1).intersects(drop.getBoundingBox())
+                    && p.getBoundingBox().move(inward).inflate(1, .5, 1).intersects(drop.getBoundingBox())) {
+                var floor = new NavigationTerrain(p).at(new NavigationRoute.Cell(p.getBlockX(), p.getBlockZ()));
+                if (floor.usable() && Math.abs(floor.y() - p.getY()) < .01
+                        && p.level().noCollision(p, p.getBoundingBox().expandTowards(inward))) {
+                    navigator.stop(p);
+                    Navigator.steer(p, inward, p.getDeltaMovement().horizontalDistance() < .04);
+                    return Navigator.Result.WALKING;
+                }
+            }
             int tick = p.level().getServer().getTickCount();
             if (!drop.getUUID().equals(pursuing) || !drop.blockPosition().equals(resting)) {
                 pursuing = drop.getUUID();
@@ -129,6 +197,7 @@ final class PickupRoute {
                     closest = remaining;
                     improveBy = tick + 24;
                 }
+                if (tick < improveBy && stepDown(p,navigator,landing)) return Navigator.Result.WALKING;
                 var result = navigator.tick(p, landing, .18);
                 if (result == Navigator.Result.WALKING && tick < improveBy
                         || result == Navigator.Result.ARRIVED && p.getBoundingBox().inflate(1, .5, 1)

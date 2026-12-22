@@ -23,7 +23,7 @@ import java.util.function.Consumer;
  * else in reach, and has to drop.
  */
 public final class DouseProbe {
-    private int ticks, out = -1, settle, free = -1, flood, sand, side, foot, shore, wall, crowd, perch, drop;
+    private int ticks, out = -1, settle, free = -1, flood, sand, side, foot, shore, wall, crowd, perch, drop, tall;
     private net.minecraft.world.entity.monster.skeleton.Skeleton archer;
     private net.minecraft.world.entity.Mob bystander;
     private boolean wet;
@@ -37,6 +37,8 @@ public final class DouseProbe {
         if (p == null || ticks == 0 && !p.onGround()) return false;
         var level = p.level();
         if (++ticks == 1) {
+            // Slimes of the flat world would join in.
+            level.getGameRules().set(net.minecraft.world.level.gamerules.GameRules.SPAWN_MOBS, false, server);
             start = p.blockPosition();
             for (int x = -6; x <= 6; x++) for (int z = -6; z <= 6; z++) for (int y = -1; y <= 3; y++)
                 level.setBlockAndUpdate(start.offset(x, y, z), (y < 0 ? Blocks.STONE : Blocks.AIR).defaultBlockState());
@@ -53,6 +55,7 @@ public final class DouseProbe {
         if (out < 0 && !p.isOnFire()) out = ticks;
         require(out >= 0 || ticks < 60, "Still burning after two seconds");
         if (ticks < 140) return false;
+        if (tall > 0) return trunk(level, p);
         if (drop > 0) return dropped(level, p);
         if (perch > 0) return perched(level, p);
         if (crowd > 0) return crowded(level, p);
@@ -308,6 +311,35 @@ public final class DouseProbe {
                 p.blockPosition().subtract(start), p.getHealth());
         require(result == Skill.Outcome.SUCCESS && p.getBlockY() == start.getY(), "Still up there: " + descent.detail());
         require(p.getHealth() >= 14, "Fell too far, health " + p.getHealth());
+        return trunk(level, p);
+    }
+
+    /** A giant spruce with a wide crown at 24 blocks: a side branch near the edge, the trunk three steps in. */
+    private boolean trunk(net.minecraft.server.level.ServerLevel level, net.minecraft.server.level.ServerPlayer p) {
+        int crown = 24;
+        if (tall++ == 0) {
+            for (int x = -7; x <= 7; x++) for (int z = -5; z <= 5; z++) for (int y = 0; y <= 30; y++)
+                level.setBlockAndUpdate(start.offset(x, y, z), Blocks.AIR.defaultBlockState());
+            for (int y = 0; y <= crown + 4; y++) for (int x = 0; x <= 1; x++) for (int z = 0; z <= 1; z++)
+                level.setBlockAndUpdate(start.offset(x, y, z), Blocks.SPRUCE_LOG.defaultBlockState());
+            for (int x = -3; x <= 4; x++) for (int z = -3; z <= 4; z++) if (level.getBlockState(start.offset(x, crown, z)).isAir())
+                level.setBlockAndUpdate(start.offset(x, crown, z), Blocks.SPRUCE_LEAVES.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.DISTANCE, 1));
+            // Two logs of a branch with nothing under them.
+            for (int y = 1; y <= 2; y++) level.setBlockAndUpdate(start.offset(4, crown + y, 0), Blocks.SPRUCE_LOG.defaultBlockState());
+            p.setHealth(20);
+            p.snapTo(Vec3.atBottomCenterOf(start.offset(3, crown + 1, 0)), 0, 0);
+            p.connection.resetPosition();
+            descent = new TreeDescent(new Claims(new ProjectJournal(java.nio.file.Path.of("perch", "project.json"))));
+            return false;
+        }
+        if (tall < 10) return false;
+        var result = descent.tick((carpet.patches.EntityPlayerMPFake) p);
+        if (result == Skill.Outcome.RUNNING && tall < 4000) return false;
+        LoggerFactory.getLogger("olympus-test").info("TRUNK result={} ticks={} at={} health={}", result, tall,
+                p.blockPosition().subtract(start), p.getHealth());
+        require(result == Skill.Outcome.SUCCESS && p.getBlockY() <= start.getY() + 1, "Still up there: " + descent.detail());
+        require(p.getHealth() >= 17, "Fell, health " + p.getHealth());
         return true;
     }
 

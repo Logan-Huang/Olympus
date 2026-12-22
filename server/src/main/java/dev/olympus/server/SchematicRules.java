@@ -82,6 +82,13 @@ final class SchematicRules {
     static boolean emptied(String id) { return EMPTY.containsKey(id); }
     static boolean multiface(String id) { return MULTIFACE.contains(id); }
 
+    /** Vanilla, same-species axe conversions only. The bark-on block is never a finished target. */
+    static String unstripped(String id) {
+        if (!id.startsWith("stripped_")) return null;
+        var input = id.substring("stripped_".length());
+        return input.startsWith("stripped_") || CraftPlan.logFamily(input) == null ? null : input;
+    }
+
     static boolean woodenOpening(String id) {
         return (id.endsWith("_door") || id.endsWith("_trapdoor") || id.endsWith("_fence_gate"))
                 && !id.startsWith("iron_") && !id.contains("copper");
@@ -165,8 +172,7 @@ final class SchematicRules {
      */
     static SchematicRules.Progress progress(State target, State actual) {
         String placed = placedAs(target.id());
-        if (!actual.id().equals(target.id()) && !actual.id().equals(placed)
-                && !(target.id().equals("grass_block") && actual.id().equals("dirt"))) return SchematicRules.Progress.NONE;
+        if (!actual.id().equals(target.id()) && !actual.id().equals(placed)) return SchematicRules.Progress.NONE;
         boolean partial = false;
         boolean faces = multiface(target.id());
         for (var e : target.properties().entrySet()) {

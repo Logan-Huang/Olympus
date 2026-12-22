@@ -5,6 +5,7 @@ import dev.olympus.server.NavigationRoute.Cell;
 import dev.olympus.server.NavigationRoute.Surface;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.block.Blocks;
 
 import java.util.LinkedHashMap;
 
@@ -51,7 +52,9 @@ final class SiteNotes {
             var top = BlockPos.containing(cell.x(), floor.y() - 0.01, cell.z());
             var block = p.level().getBlockState(top);
             if (block.is(BlockTags.LEAVES) || !Protection.permits(p, top)) floor = Surface.UNKNOWN;
-            else if (floor.jumpClear()) {
+            // A standing torch is walkable, but would block a wall or footing. Keep the approach
+            // walkable and replace any old clearance report with zero on a fresh sighting.
+            else if (floor.jumpClear() && !visibleTorch(p, top.above())) {
                 soil = Excavate.soil(block);
                 clearance = 3;
                 int limit = surveyTop > 5 ? Math.min(Blueprint.MAX_ESTATE_TOP + 3, Math.max(10, surveyTop + 3)) : 7;
@@ -64,5 +67,9 @@ final class SiteNotes {
         var sample = new Observation(floor, soil, clearance, tick);
         record(cell, sample);
         return sample;
+    }
+
+    private static boolean visibleTorch(EntityPlayerMPFake player, BlockPos feet) {
+        return Sight.sees(player, feet) && player.level().getBlockState(feet).is(Blocks.TORCH);
     }
 }

@@ -83,7 +83,7 @@ export function finishScene(project:Project, shell:StudioBlock[], turnCount:numb
     if(x<0 || x>=width || z<0 || z>=depth || y>11)return null;
     if(y < -2) continue; // entirely below the Studio ground plane
     const state=orient(p.state,inverse);
-    blocks.push({...p,x,y,z,state:state.includes('_door[')
+    blocks.push({...p,x,y,z,state:state.includes('_door[')&&!state.includes('hinge=')
       ? state.slice(0,-1)+',hinge='+(match[2]?'right':'left')+']' : state});
   }
   const brief:StudioBrief={theme:match[1]!.toLowerCase() as StudioBrief['theme'],

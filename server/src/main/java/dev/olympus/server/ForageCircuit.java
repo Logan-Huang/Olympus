@@ -10,9 +10,13 @@ final class ForageCircuit {
     private Cell origin;
 
     boolean exploring(Cell here, int now, boolean nearHome) {
-        if (origin != null && now >= until) {
+        // Before the first house is finished there is no door to start a
+        // circuit from. Expire the searched bearings on the same schedule
+        // so an exhausted hillside never rules out all nearby paths forever.
+        if (now >= until) {
             origin = null;
             searched.clear();
+            until = now + 1200;
         }
         if (origin == null && nearHome) {
             origin = here;

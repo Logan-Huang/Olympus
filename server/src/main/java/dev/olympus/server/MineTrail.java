@@ -14,11 +14,47 @@ final class MineTrail {
     private static final List<Direction> CARDINAL = List.of(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST);
     private final List<BlockPos> path = new ArrayList<>();
     private boolean returning;
+    private boolean oreTrip;
     private BlockPos tunnelSide;
     private boolean restock;
     private int gemsAtDeparture = -1;
+    private int uncutSteps;
+
+    void explored(int y) {
+        uncutSteps = y <= -46 ? Math.min(64, uncutSteps + 1) : 0;
+    }
+    void mined() { uncutSteps = 0; }
+    boolean seekWall() { return uncutSteps >= 12; }
+    boolean exhausted() { return uncutSteps >= 64; }
     private record Exit(BlockPos origin, Direction facing) {}
     private final LinkedHashSet<Exit> deadEnds = new LinkedHashSet<>();
+    // A deeper stair is a wrong turn while searching for iron at Y 16,
+    // not a failed passage. Forget this preference once the pick is ready.
+    private final LinkedHashSet<Exit> ironTurns = new LinkedHashSet<>();
+
+    void ironTurn(BlockPos origin, Direction facing) {
+        ironTurns.add(new Exit(origin.immutable(), facing));
+        while (ironTurns.size() > 16) ironTurns.removeFirst();
+    }
+
+    void deepShift() { ironTurns.clear(); }
+    // Local to this expedition. An exposed lake below the staircase is a
+    // reason to keep a level branch for a while, not forbid all deep mining.
+    private final LinkedHashSet<BlockPos> hazards = new LinkedHashSet<>();
+
+    void hazard(BlockPos seen) {
+        if (seen.getY() > -46) return;
+        hazards.add(seen.immutable());
+        while (hazards.size() > 24) hazards.removeFirst();
+    }
+
+    int branchLevel(BlockPos here) {
+        int level = Prospect.DIAMOND_LEVEL;
+        for (var seen : hazards)
+            if (seen.atY(here.getY()).distSqr(here) <= 24 * 24)
+                level = Math.max(level, Math.min(-46, seen.getY() + 3));
+        return level;
+    }
 
     /** Remember failed approaches rather than spending the next shift walking back into the same gap. */
     void blocked(BlockPos origin, Direction facing) {
@@ -29,7 +65,7 @@ final class MineTrail {
     Direction branch(BlockPos origin, Direction preferred) {
         for (var dir : new Direction[]{preferred, preferred.getClockWise(), preferred.getCounterClockWise(),
                 preferred.getOpposite()}) {
-            if (deadEnds.contains(new Exit(origin, dir))) continue;
+            if (avoidReturn(origin, dir)) continue;
             var next = origin.relative(dir);
             if (!path.contains(next) && !path.contains(next.above()) && !path.contains(next.below())) return dir;
         }
@@ -42,12 +78,34 @@ final class MineTrail {
     }
     boolean newGems(int gems) { return gemsAtDeparture >= 0 && gems > gemsAtDeparture; }
 
+    /** A short find can go straight to storage. Take a batch from a deep branch before climbing
+     * hundreds of treads, unless food, health, free slots or remaining pick life demand a return. */
+    boolean shouldBank(EntityPlayerMPFake p) {
+        int gems = p.getInventory().countItem(Items.DIAMOND);
+        if (!newGems(gems)) return false;
+        var reserve = FieldKit.reserve(p, this);
+        return returning || gems >= reserve.bankAt(FieldKit.diamondPick(p), p.getHealth(), p.getFoodData().getFoodLevel())
+                || path.size() < 32 || nearLimit()
+                // A heavy pack can first try the mine-side chest. Civilization
+                // still orders the ascent if that does not free enough slots.
+                || p.getHealth() <= 12 || p.getFoodData().getFoodLevel() <= 11
+                || !reserve.canWorkBranch() && !(reserve.needsRockPick() && Prospect.stone(p) >= 3);
+    }
+
+    // Counted orders can require more than one vein. Do not trigger the
+    // automatic trip home until the full amount is in hand.
+    void partialLoad(int gems) {
+        if (!returning && newGems(gems)) gemsAtDeparture = gems;
+    }
+
     boolean avoidReturn(BlockPos feet, Direction facing) {
-        return deadEnds.contains(new Exit(feet, facing));
+        var exit = new Exit(feet, facing);
+        return deadEnds.contains(exit) || ironTurns.contains(exit);
     }
 
     void retry(BlockPos feet, Direction facing) {
         deadEnds.remove(new Exit(feet, facing));
+        ironTurns.remove(new Exit(feet, facing));
     }
 
     void rejectBranch(int limit) {
@@ -87,7 +145,8 @@ final class MineTrail {
         lastSpan = notes.bridge() == null ? null : position(notes.bridge());
     }
 
-    boolean canSpan() { return spans < 8; }
+    int remainingSpans() { return 8 - spans; }
+    boolean canSpan() { return remainingSpans() > 0; }
     void crossed(BlockPos landing) {
         spans++;
         lastSpan = landing.immutable();
@@ -100,10 +159,10 @@ final class MineTrail {
     // A supply run or emergency retreat can end several blocks back along the same
     // tunnel. A distant landing reconnects only if it exactly matches a witnessed step.
     private void reconnect(BlockPos here) {
-        if (path.isEmpty() || path.getLast().distSqr(here) <= 9) return;
+        if (path.isEmpty() || path.getLast().equals(here)) return;
         int previous = path.lastIndexOf(here);
-        if (previous < 0) reset();
-        else path.subList(previous + 1, path.size()).clear();
+        if (previous >= 0) path.subList(previous + 1, path.size()).clear();
+        else if (path.getLast().distSqr(here) > 9) reset();
     }
 
     void record(BlockPos pos) {
@@ -112,19 +171,75 @@ final class MineTrail {
         int previous = path.lastIndexOf(pos);
         if (previous >= 0) path.subList(previous + 1, path.size()).clear();
         else {
-            if (path.size() >= 512) path.removeFirst();
+            if (path.size() >= FieldNotes.TRAIL_LIMIT) path.removeFirst();
             path.add(pos.immutable());
         }
     }
 
     boolean active() { return !path.isEmpty(); }
+    void miningOre(boolean ore) { oreTrip = ore; }
+    boolean miningOre() { return active() && oreTrip; }
+    List<BlockPos> witnessedSteps() { return List.copyOf(path); }
+    BlockPos deepLanding(BlockPos here) {
+        for (var at : path) if (at.getY() <= -46) return at;
+        return here;
+    }
+
+    // A failed first cut leaves a single stance, not an underground expedition.
+    // Keep its rejected headings, but permit a new entrance search on the surface.
+    void leaveStart(BlockPos here) {
+        if (path.size() == 1 && path.getFirst().equals(here) && !returning) {
+            path.clear();
+            oreTrip = false;
+            gemsAtDeparture = -1;
+        }
+    }
     int length() { return path.size(); }
+    boolean nearLimit() { return length() >= FieldNotes.TRAIL_LIMIT - 80; }
+
+    /** The last observed step, never a guessed tunnel direction. */
+    Direction heading(BlockPos here) {
+        if (path.size() < 2 || !here.equals(path.getLast())) return null;
+        var previous = path.get(path.size() - 2);
+        for (var side : CARDINAL)
+            if (previous.relative(side).atY(here.getY()).equals(here)) return side;
+        return null;
+    }
+    boolean reachesRavine() { return ravineLip != null && active() && path.contains(ravineLip); }
+    private BlockPos ravineLip;
+    void enterRavine(BlockPos lip) { ravineLip = lip.immutable(); }
     boolean returning() { return returning; }
     boolean restock() { return restock; }
+
+    /** The recorded entrance can itself still be underground. A depleted
+     * trail has no earlier waypoint to retry after a failed local search. */
+    boolean blockedReturn(int attempts, String failure) {
+        // Backtracking a spent branch also uses Ascent, but doesn't set returning.
+        // Once a real walk and its retry both failed, don't send the miner back
+        // toward the same absent landing, capped jump, or obstructed corridor.
+        if (active() && failure.startsWith("returning from the mine")) {
+            if (failure.endsWith(" flooded turn")) return true;
+            if (attempts < 2) return false;
+            return failure.endsWith(" UNSAFE") || failure.endsWith(" UNREACHABLE")
+                    || failure.endsWith(" STUCK") || failure.contains(" steps stair to ")
+                    || failure.endsWith(" displaced from the stair") || failure.endsWith(" missed the tread");
+        }
+        if (!failure.startsWith("following the stairs home")) return false;
+        return returning && attempts >= 3 || restock && !active() && attempts > 0
+                && failure.contains("no visible way out");
+    }
+
     BlockPos tunnelSide() { return restock ? tunnelSide : null; }
 
     int returnCuts(int currentY) {
-        return MiningReserve.returnCuts(path.isEmpty() ? currentY : path.getFirst().getY(), length(), spans);
+        return returnCuts(currentY, 0);
+    }
+
+    int returnCuts(int currentY, int kits) {
+        // A long branch follows a tunnel the miner already cleared. Budget
+        // repairs for the descent and bridges without pricing every flat
+        // section as another staircase. Keep the full path for the walk.
+        return MiningReserve.returnCuts(path.isEmpty() ? currentY : path.getFirst().getY(), Math.min(length(), 216), spans, kits);
     }
 
     // Packing a table can leave the miner one step back along the tunnel. Resume from
@@ -138,45 +253,75 @@ final class MineTrail {
     // The solid block below each remembered position is part of the route home.
     boolean tread(BlockPos block) { return path.contains(block.above()); }
 
-    /** The witnessed step before the miner's current one, for a short retreat from revealed lava. */
     /**
      * Where to back off to from seen lava: the first earlier tread, walking back at most 12, that is at
      * least {@code clearance} blocks from it. Lava keeps spreading after it is seen, so one tread is not
      * enough. Without such a tread, the farthest earlier tread that is further from the lava than here.
      */
-    BlockPos retreat(BlockPos here, BlockPos lava, int clearance) {
+    Skill retreat(Tasks tasks, BlockPos here, BlockPos lava, int clearance) {
         int at = path.lastIndexOf(here);
         var away = new double[path.size()];
         for (int i = 0; i < away.length; i++) away[i] = path.get(i).distSqr(lava);
         int pick = LavaClearance.retreat(away, at < 0 ? path.size() : at, here.distSqr(lava), clearance);
-        return pick < 0 ? null : path.get(pick);
+        if (pick < 0) return null;
+        int steps = path.size() - pick;
+        rejectBranch(steps);
+        // A direct walk to a point two or more treads above us cannot see
+        // through the ceiling of a stair. Climb each known tread in order.
+        if (path.get(pick).getY() != here.getY()) return new Ascent(tasks, steps);
+        return new Walk(path.get(pick), 0.4);
     }
 
     Skill backtrack(Tasks tasks, EntityPlayerMPFake p) {
+        // A successful level lava retreat uses one Walk and can finish
+        // several treads behind the face. Match the actual recorded landing
+        // before treating the gap as a lost stair and digging up into the pool.
+        if (!returning && path.size() > 1 && path.contains(p.blockPosition()))
+            reconnect(p.blockPosition());
         if (returning || path.size() < 2 || path.getLast().distSqr(p.blockPosition()) > 9) return null;
-        // Mark the spent segment so the next branch starts away from the failed face.
-        int limit = Math.min(6, path.size());
+        // Six steps can leave us above the same ravine. After multiple
+        // rejected faces in that pocket, return to new ground in one walk.
+        int nearby = 0;
+        for (var end : deadEnds) if (end.origin().distSqr(p.blockPosition()) <= 100 && ++nearby >= 6) break;
+        int limit = Math.min(nearby >= 6 ? 18 : 6, path.size());
         rejectBranch(limit);
         return new Ascent(tasks, limit);
     }
 
     void reset() {
+        uncutSteps = 0;
         path.clear();
+        oreTrip = false;
+        ravineLip = null;
         restock = false;
         tunnelSide = null;
         gemsAtDeparture = -1;
         deadEnds.clear();
+        ironTurns.clear();
+        hazards.clear();
         spans = 0;
         lastSpan = null;
         returning = false;
     }
 
     private void arrived() {
+        oreTrip = false;
+        if (returning) hazards.clear();
+        ravineLip = null;
         restock = returning;
+        uncutSteps = 0;
         returning = false;
         gemsAtDeparture = -1;
         spans = 0;
         lastSpan = null;
+    }
+
+    // Resolve a spent one-cell trail before the scheduler selects a surface
+    // return. Reopening a prospect at that same cell used to report success
+    // forever with one or two slots available and never climb out.
+    Civilization.Decision bankLoad(Tasks tasks, EntityPlayerMPFake p) {
+        if (!returning && !(active() && Prospect.packHeavy(p))) return null;
+        return retrace(tasks, p, newGems(p.getInventory().countItem(Items.DIAMOND)), true);
     }
 
     Civilization.Decision retrace(Tasks tasks, EntityPlayerMPFake p, boolean diamond, boolean resupply) {
@@ -184,8 +329,11 @@ final class MineTrail {
         if (path.isEmpty()) return null;
         if (!returning && !diamond && !resupply) return null;
         if (!returning && diamond && path.size() >= 2) {
-            var mouth = path.getFirst();
-            var first = path.get(1).atY(mouth.getY());
+            // Preserve the shared entrance and the entire descent. Retire only the spent branch.
+            int turn = path.size() - 2;
+            while (turn > 0 && turn > path.size() - 12 && path.get(turn - 1).getY() == path.get(turn).getY()) turn--;
+            var mouth = path.get(turn);
+            var first = path.get(turn + 1).atY(mouth.getY());
             for (var direction : Direction.Plane.HORIZONTAL)
                 if (mouth.relative(direction).equals(first)) blocked(mouth, direction);
         }
@@ -199,7 +347,38 @@ final class MineTrail {
         var goal = new Civilization.Goal(diamond ? "Bring the diamond back to the mine entrance" : "Return for supplies",
                 List.of("Retrace the tunnel", "Reach the mine entrance"), path.size() > 2 ? 0 : 1,
                 "Y " + p.getBlockY() + " · " + path.size() + " waypoints left", "");
-        return new Civilization.Decision(goal, new Ascent(tasks, 12));
+        var repair = repairLip(p, tasks, path.getLast());
+        return new Civilization.Decision(goal, repair != null ? repair : new Ascent(tasks, 12));
+    }
+
+    /** A broken landing can put the miner directly below the final jump to
+     * a saved step. Make room above the feet first, then pay for a support.
+     * A repair never consumes a waypoint. Recheck it on the next decision. */
+    private Skill repairLip(EntityPlayerMPFake p, Tasks tasks, BlockPos next) {
+        var here = p.blockPosition();
+        if (next.getY() != here.getY() + 2 || next.atY(here.getY()).distManhattan(here) != 1
+                || !p.onGround() || !Farm.ready(p) || LedgeExit.material(p) == null) return null;
+        var claims = tasks.claims();
+        var lip = next.below();
+        for (var cell : List.of(here, here.below(), lip, next))
+            if (!Protection.permits(p, cell) || claims.inYard(cell) || claims.building(cell)) return null;
+        if (!Sight.sees(p, lip)) return null;
+        var wall = p.level().getBlockState(lip);
+        if (!Excavate.stairRock(wall) && !Excavate.soil(wall)) return null;
+        var repair = LedgeExit.repair(p, tasks);
+        if (repair != null) return repair;
+        if (!CaveAscent.minePassage(p)) return null;
+        var aim = p.getEyePosition().add(0, 2.25, 0);
+        var hit = Sight.ray(p, aim, 4, net.minecraft.world.level.ClipContext.Fluid.ANY);
+        if (hit == null || hit.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK
+                || hit.getDirection() != Direction.DOWN) return null;
+        var cap = hit.getBlockPos();
+        if (!(cap.equals(here.above(2)) || cap.equals(here.above(3))) || !Protection.permits(p, cap)
+                || claims.inYard(cap) || claims.building(cap) || tread(cap)) return null;
+        var rock = p.level().getBlockState(cap);
+        int pick = Excavate.pick(p, rock);
+        if (!Excavate.stairRock(rock) || pick < 0) return null;
+        return Excavate.rescue(claims, cap, rock, net.minecraft.world.phys.Vec3.atBottomCenterOf(cap).add(0, 0.02, 0), pick);
     }
 
     private final class Ascent extends JobSteps {
@@ -209,6 +388,7 @@ final class MineTrail {
         private int stride = 1;
         private boolean singleStep;
         private boolean bypass;
+        private boolean lowered;
         private BlockPos repaired;
         private BlockPos intermediate;
         private BlockPos walking;
@@ -243,6 +423,24 @@ final class MineTrail {
             if (path.isEmpty() || steps >= limit) return null;
             var last = path.get(path.size() - (bypass ? 2 : 1));
             if (last.distSqr(p.blockPosition()) > 9) return fail("lost the trail");
+            // A lava stream spreading across a bend is not a clear route,
+            // even if the first tread remains dry. Stop before walking right
+            // up to it. Check only directly visible, recorded positions.
+            int lookahead = Math.min(3, Math.min(limit - steps, path.size()));
+            for (int n = 1; n <= lookahead; n++) {
+                var tread = path.get(path.size() - n);
+                if (LavaWatch.visible(p, tread, 0) == null) continue;
+                hazard(tread);
+                return fail("flooded turn");
+            }
+            // Another miner may have cut the floor out of a level branch.
+            // At the lower elevation follow a witnessed dry floor under
+            // the old tread, keeping the saved point until actual arrival.
+            if (!bypass && lowerFloor(p, last)) {
+                lowered = true;
+                walking = last.below();
+                return new Walk(walking, 0.41, true);
+            }
             // The capped jump check applies only to a one-block rise. A setback can
             // leave two stairs to the next saved point. Do not pop it on the first jump.
             var middle = point(p.blockPosition()).middleStair(point(last));
@@ -250,7 +448,7 @@ final class MineTrail {
             // A missing tread at a turn leaves the next recorded landing two
             // above and one diagonal away. Use a witnessed side step only.
             // Do not fill an inferred corner or pop either waypoint yet.
-            if (bypass && intermediate == null) intermediate = corner(p, last);
+            if (intermediate == null) intermediate = corner(p, last);
             if (intermediate != null) last = intermediate;
             if (!bypass && !last.equals(repaired)) {
                 var fix = repair(p, last);
@@ -271,6 +469,16 @@ final class MineTrail {
             stride = !bypass && intermediate == null && !singleStep ? corridor(p, last) : 1;
             walking = stride > 1 ? path.get(path.size() - stride) : last;
             return stride > 1 ? new Walk(walking, 0.5) : new Walk(last, 0.41, true);
+        }
+
+        private boolean lowerFloor(EntityPlayerMPFake p, BlockPos saved) {
+            if (!returning || path.size() < 2 || !p.onGround() || saved.getY() != p.getBlockY() + 1
+                    || saved.below().distManhattan(p.blockPosition()) != 1) return false;
+            var next = path.get(path.size() - 2);
+            if (next.getY() != saved.getY() || next.distManhattan(saved) != 1
+                    || !Protection.permits(p, saved.below()) || !Protection.permits(p, saved.below(2))) return false;
+            var view = new NavigationTerrain(p, false, true).lavaMargin();
+            return view.at(new NavigationRoute.Cell(saved.getX(), saved.getZ())).level(p.getY());
         }
 
         private int corridor(EntityPlayerMPFake p, BlockPos first) {
@@ -334,6 +542,7 @@ final class MineTrail {
         @Override boolean reposition(EntityPlayerMPFake p, Walk failed) {
             var target = walking;
             walking = null;
+            lowered = false;
             if (stride > 1) {
                 // A changed corridor is no longer a run. Resume at a recorded
                 // footfall and inspect each tread individually from there.
@@ -402,10 +611,16 @@ final class MineTrail {
                 intermediate = null;
                 return;
             }
-            if (path.size() < stride || !p.blockPosition().equals(path.get(path.size() - (bypass ? 2 : stride)))) {
+            if (path.size() < stride || lowered && !p.onGround()) {
                 fail("missed the tread");
                 return;
             }
+            var saved = path.get(path.size() - (bypass ? 2 : stride));
+            if (!p.blockPosition().equals(lowered ? saved.below() : saved)) {
+                fail("missed the tread");
+                return;
+            }
+            lowered = false;
             if (bypass) path.removeLast();
             bypass = false;
             path.subList(path.size() - stride, path.size()).clear();

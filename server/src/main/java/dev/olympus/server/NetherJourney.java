@@ -6,7 +6,6 @@ import dev.olympus.server.PortalKit.Errand;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -43,7 +42,8 @@ final class NetherJourney extends JobSteps {
     private Vista.Sighting target;
     private PortalFrame.Site frame;
     private boolean given, drink, look, direct, close, home, built, there, salvage;
-    private int steps, kits, stop, searching, sites, troubles, repeats, carried, gaze, resumes, moves, climbs, trapped, mines, flints, climbouts, risen;
+    private int steps, kits, stop, searching, sites, troubles, repeats, carried, gaze, resumes, moves, climbs, trapped, mines, flints, climbouts, risen, rises;
+    private BlockPos rose;
     /** The last thing done may have ended underground. */
     private boolean below = true;
     private String activity = "getting ready for the Nether";
@@ -133,7 +133,7 @@ final class NetherJourney extends JobSteps {
             look = false;
             // Piglins leave anyone in a piece of gold alone. Worn only if it is already in the pack.
             if (NetherSafety.carriesGold(p)) NetherSafety.wearGold(p);
-            return run("looking for a portal", 0, new PortalTrip(tasks, true));
+            return run("looking for a portal", 0, new PortalTrip(tasks, true).patient());
         }
         if (salvage) {
             salvage = false;
@@ -193,8 +193,12 @@ final class NetherJourney extends JobSteps {
 
     private Skill construct(EntityPlayerMPFake p) {
         // A second mine may have started inside the first one, and its way home ends there.
+        // Four tries from one place are enough. Somewhere else the rock is different.
+        if (rose != null && rose.distSqr(p.blockPosition()) > 24 * 24 && rises < 16) risen = 0;
         if (risen < 4 && ClimbOut.buried(p, base)) {
             risen++;
+            rises++;
+            rose = p.blockPosition().immutable();
             return run("climbing out to open ground", 1, new ClimbOut(tasks, base).toGrass());
         }
         if (court != null) {
@@ -408,8 +412,9 @@ final class NetherJourney extends JobSteps {
             home = false;
             return ++sites < stands.size();
         }
-        if (++sites > 6) return false;
-        var place = TrekPlan.stop(new TrekPlan.Spot(base.getX(), base.getZ()), sites - 1, 12, 0);
+        // Close by first, then farther out: in the mountains there may be no level spot near home, and ten obsidian took days.
+        if (++sites > 14) return false;
+        var place = TrekPlan.stop(new TrekPlan.Spot(base.getX(), base.getZ()), sites <= 6 ? sites - 1 : sites - 7, sites <= 6 ? 12 : 28, 0);
         home = true;
         shift = BlockPos.containing(place.x(), p.getY(), place.z());
         return true;

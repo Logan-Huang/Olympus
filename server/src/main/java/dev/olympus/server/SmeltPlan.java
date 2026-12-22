@@ -7,7 +7,7 @@ import java.util.Optional;
 /** Plan only for the ordinary furnace. The menu still has to consume each ingredient and produce each result. */
 record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
     private record Recipe(String name, Material input, Material result) {}
-    private static final List<Recipe> OPTIONS = List.of(
+    private static final List<Recipe> OPTIONS = java.util.stream.Stream.concat(java.util.stream.Stream.of(
             new Recipe("charcoal", Material.LOG, Material.CHARCOAL),
             new Recipe("iron_ingot", Material.RAW_IRON, Material.IRON_INGOT),
             new Recipe("gold_ingot", Material.RAW_GOLD, Material.GOLD_INGOT),
@@ -21,7 +21,11 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
             new Recipe("cooked_porkchop", Material.PORKCHOP, Material.COOKED_PORKCHOP),
             new Recipe("cooked_chicken", Material.CHICKEN, Material.COOKED_CHICKEN),
             new Recipe("cooked_rabbit", Material.RABBIT, Material.COOKED_RABBIT),
-            new Recipe("glass", Material.SAND, Material.GLASS));
+            new Recipe("glass", Material.SAND, Material.GLASS),
+            new Recipe("brick", Material.CLAY_BALL, Material.BRICK),
+            new Recipe("smooth_quartz", Material.QUARTZ_BLOCK, Material.SMOOTH_QUARTZ),
+            new Recipe("terracotta", Material.CLAY, Material.TERRACOTTA)),
+            FieldMaterials.GLAZED.stream().sorted().map(id -> new Recipe(id, Material.COLORED, Material.GLAZED))).toList();
     static final List<String> RECIPES = OPTIONS.stream().map(Recipe::name).toList();
     static final int COOK_TICKS = 200;
     private static final int COAL_TICKS = 1600;
@@ -31,6 +35,7 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
         LOG, RAW_IRON, IRON_INGOT, RAW_COPPER, COPPER_INGOT, COBBLESTONE, STONE, SAND, GLASS,
         COD, COOKED_COD, SALMON, COOKED_SALMON, BEEF, COOKED_BEEF, MUTTON, COOKED_MUTTON, PORKCHOP, COOKED_PORKCHOP,
         CHICKEN, COOKED_CHICKEN, RABBIT, COOKED_RABBIT,
+        CLAY, CLAY_BALL, BRICK, TERRACOTTA, COLORED, GLAZED, QUARTZ_BLOCK, SMOOTH_QUARTZ,
         RAW_GOLD, GOLD_INGOT, ANCIENT_DEBRIS, NETHERITE_SCRAP, COAL, CHARCOAL, PLANK, OTHER
     }
     record Stock(Material material, int count) {}

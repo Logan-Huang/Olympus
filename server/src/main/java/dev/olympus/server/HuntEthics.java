@@ -52,19 +52,33 @@ final class HuntEthics {
 
     /** Index of the animal to hunt, or −1. Distances beyond the leash are never chosen. */
     static int choose(List<Candidate> seen, double leash) {
+        return choose(seen, leash, false);
+    }
+
+    /** Prefer a herd with surplus adults. When actually hungry and empty-handed,
+     * allow one isolated wild adult as a fallback. Keep visible pairs together. */
+    static int choose(List<Candidate> seen, double leash, boolean needMeal) {
         var counts = herds(seen);
-        int best = -1;
-        double score = Double.POSITIVE_INFINITY;
+        int best = -1, lone = -1;
+        double score = Double.POSITIVE_INFINITY, loneScore = Double.POSITIVE_INFINITY;
         for (int i = 0; i < seen.size(); i++) {
             var c = seen.get(i);
-            if (!usable(c, leash) || spare(counts.getOrDefault(c.species(), 0))) continue;
+            if (!usable(c, leash)) continue;
             double cost = c.distance() - value(c.species()) * 8;
+            int count = counts.getOrDefault(c.species(), 0);
+            if (spare(count)) {
+                if (needMeal && count == 1 && cost < loneScore) {
+                    loneScore = cost;
+                    lone = i;
+                }
+                continue;
+            }
             if (cost < score) {
                 score = cost;
                 best = i;
             }
         }
-        return best;
+        return best < 0 ? lone : best;
     }
 
     /** A species passed over only because it is down to a breeding pair, or null. */

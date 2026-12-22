@@ -19,6 +19,8 @@ final class DeepReturnProbe {
     private static final BlockPos GAP = START.west(6).above(5);
     private static final boolean BROKEN = Boolean.getBoolean("olympus.test.brokenStair");
     private static final boolean UPPER = Boolean.getBoolean("olympus.test.upperStair");
+    private static final boolean GEM = Boolean.getBoolean("olympus.test.gemReturn");
+    private static final String NAME = GEM ? "Hades" : "Apollo";
     private static final BlockPos LANDING = new BlockPos(21, 76, 17);
     private int ticks, peak, settled;
     private boolean invited, turn;
@@ -39,9 +41,9 @@ final class DeepReturnProbe {
     boolean tick(MinecraftServer server, Consumer<String> command) {
         if (!invited) {
             invited = true;
-            command.accept("spawn Apollo");
+            command.accept("spawn " + NAME);
         }
-        var player = server.getPlayerList().getPlayerByName("AI.Apollo");
+        var player = server.getPlayerList().getPlayerByName("AI." + NAME);
         if (player == null) return false;
         var bag = player.getInventory();
         if (++ticks == 1) {
@@ -57,18 +59,24 @@ final class DeepReturnProbe {
             bag.setItem(2, new ItemStack(Items.BIRCH_PLANKS, 4));
             bag.setItem(3, new ItemStack(Items.OAK_PLANKS, 53));
             bag.setItem(4, new ItemStack(Items.DIRT, 33));
-            bag.setItem(5, new ItemStack(Items.WOODEN_PICKAXE));
+            bag.setItem(5, new ItemStack(GEM ? Items.IRON_PICKAXE : Items.WOODEN_PICKAXE));
+            if (GEM) {
+                bag.setItem(6, new ItemStack(Items.DIAMOND));
+                for (int i = 7; i < 12; i++) bag.setItem(i, new ItemStack(Items.COBBLESTONE,64));
+                for (int i = 12; i < 32; i++) bag.setItem(i, new ItemStack(Items.COBBLED_DEEPSLATE,64));
+            }
         }
-        if (ticks == 20) command.accept("mode Apollo civilization");
-        if (ticks % 200 == 0) command.accept("inspect Apollo");
+        if (ticks == 20) command.accept("mode " + NAME + " civilization");
+        if (ticks % 200 == 0) command.accept("inspect " + NAME);
         if (ticks > 2600 || !player.isAlive() || player.getHealth() < 10.5f
                 || bag.countItem(Items.OAK_LOG) != 4 || bag.countItem(Items.BIRCH_LOG) != 6
                 || bag.countItem(Items.OAK_PLANKS) != 53 || bag.countItem(Items.BIRCH_PLANKS) != 4
                 || bag.countItem(Items.DIRT) != 33 - (BROKEN && server.overworld().getBlockState(GAP).is(Blocks.DIRT) ? 1 : 0)
                         - (UPPER && server.overworld().getBlockState(LANDING.south()).is(Blocks.DIRT) ? 1 : 0)
-                || !bag.getItem(5).is(Items.WOODEN_PICKAXE)
+                || GEM && bag.countItem(Items.DIAMOND) != 1
+                || !bag.getItem(5).is(GEM ? Items.IRON_PICKAXE : Items.WOODEN_PICKAXE)
                 || bag.getItem(5).getDamageValue() != 0)
-            throw new AssertionError("Lost the deep timber route or its stock at " + player.position());
+            throw new AssertionError("Lost the deep return route or its stock at " + player.position());
         if (!player.onGround()) return false;
         if (player.getBlockY() < (peak < 99 ? peak - 1 : HOME.getY() - 1))
             throw new AssertionError("Walked back underground at " + player.position());

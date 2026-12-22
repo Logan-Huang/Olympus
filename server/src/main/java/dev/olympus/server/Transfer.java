@@ -52,7 +52,17 @@ final class Transfer implements Skill {
     private String detail;
 
     Transfer(String item, int count, boolean deposit, BlockPos chest, StorageLedger ledger) {
-        if (!TransferPlan.allowed(item)) throw new IllegalArgumentException("Unsupported transfer item");
+        this(item, count, deposit, chest, ledger, false);
+    }
+
+    static Transfer stow(String item, int count, BlockPos chest, StorageLedger ledger) {
+        return new Transfer(item, count, true, chest, ledger, true);
+    }
+
+    private Transfer(String item, int count, boolean deposit, BlockPos chest, StorageLedger ledger, boolean shared) {
+        if (!(shared && deposit ? TransferPlan.crewCargo(item) : TransferPlan.allowed(item)))
+            throw new IllegalArgumentException("Unsupported transfer item");
+        this.shared = shared;
         if (count < 1 || count > 64) throw new IllegalArgumentException("Transfer count must be 1 to 64");
         this.item = item;
         this.count = count;
@@ -145,7 +155,7 @@ final class Transfer implements Skill {
         int limit = source.stream().filter(slot -> item.equals(read(slot.getItem()).id()))
                 .mapToInt(slot -> slot.getItem().getMaxStackSize()).findFirst().orElse(0);
         var batch = TransferPlan.prepare(item, count, limit,
-                required == null ? expectedSource : required.credited(), expectedTarget);
+                required == null ? expectedSource : required.credited(), expectedTarget, shared && deposit);
         if (batch.isEmpty()) return fail("Insufficient items or space");
         plan = batch.get();
         return outcome;

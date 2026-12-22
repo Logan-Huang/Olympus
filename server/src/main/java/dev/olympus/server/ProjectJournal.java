@@ -61,6 +61,24 @@ final class ProjectJournal implements AutoCloseable {
                     new LiveSnapshot.Block(b.x(), b.y(), b.z(), b.item(), b.role().name().toLowerCase(Locale.ROOT))).toList(), verified, false).styled(decor);
         }
 
+        /** A house with standing blocks whose crew was still on it. Its recorded plan is enough to go on. */
+        boolean interrupted() {
+            if (!state.equals("building") || verified.isEmpty()) return false;
+            try {
+                return siteLayout() != null;
+            } catch (IllegalArgumentException other) {
+                return false;
+            }
+        }
+
+        BuildLayout siteLayout() {
+            var layout = new BuildLayout(Blueprint.receipt(width, depth, cells), false,
+                    lockedWood || StudioMasonry.edition(name));
+            if (!layout.supported() || !layout.local().house())
+                throw new IllegalArgumentException("This project has no house plan to resume.");
+            return layout;
+        }
+
         boolean covers(int worldX, int worldY, int worldZ) {
             return worldX >= x && worldX < x + width && worldZ >= z && worldZ < z + depth
                     // Validated placement order sorts all high roof tiers by increasing elevation.
@@ -95,6 +113,14 @@ final class ProjectJournal implements AutoCloseable {
     }
 
     private final LiveSnapshotWriter<Entry> writer;
+    private record Extras(List<Entry> sites) {
+        Extras {
+            sites = List.copyOf(sites);
+            if (sites.size() > 64) throw new IllegalArgumentException("Too many unfinished sites");
+        }
+    }
+    private final LiveSnapshotWriter<Extras> extraWriter;
+    private Extras extras = new Extras(List.of());
     private final Settlement settlement;
     private final CustomArchive halls;
     CustomArchive halls() { return halls; }
@@ -114,6 +140,17 @@ final class ProjectJournal implements AutoCloseable {
                 throw new IllegalStateException("Invalid olympus-project.json. Preserve the file for recovery.", failure);
             }
         }
+        var extraFile = file.resolveSibling("olympus-construction.json");
+        if (Files.exists(extraFile, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                if (!Files.isRegularFile(extraFile, LinkOption.NOFOLLOW_LINKS) || Files.size(extraFile) > 8 * 1024 * 1024)
+                    throw new IOException("Unexpected construction journal");
+                extras = java.util.Objects.requireNonNull(new GsonBuilder().setStrictness(Strictness.STRICT).create()
+                        .fromJson(Files.readString(extraFile), Extras.class));
+            } catch (IOException | RuntimeException invalid) {
+                throw new IllegalStateException("Invalid olympus-construction.json. Preserve it for recovery.", invalid);
+            }
+        }
         restored = last == null ? null : last.view();
         halls = new CustomArchive(file.resolveSibling("olympus-halls.json"));
         try {
@@ -123,6 +160,34 @@ final class ProjectJournal implements AutoCloseable {
             throw invalid;
         }
         writer = new LiveSnapshotWriter<>(file);
+        extraWriter = new LiveSnapshotWriter<>(extraFile);
+    }
+
+    // Secondary crews must not overwrite the settlement's current recovery checkpoint.
+    void parallel(Entry entry) {
+        var sites = new java.util.ArrayList<>(extras.sites);
+        sites.removeIf(e -> e.x() == entry.x() && e.y() == entry.y() && e.z() == entry.z());
+        if (!entry.state().equals("built")) sites.add(entry);
+        extras = new Extras(sites);
+        settlement.record(entry);
+        extraWriter.publish(extras);
+    }
+
+    /** A house beside the settlement's own that was going up when the server stopped. The owner's stop leaves "halted". */
+    Entry interruptedBeside() {
+        for (var e : extras.sites) if (e.interrupted()) return e;
+        return null;
+    }
+
+    /** The settlement's own house is finished, so the crew's checkpoint moves to this one. */
+    void adopt(Entry entry) {
+        if (last != null && !last.state().equals("built")) throw new IllegalStateException("The settlement's own house is unfinished");
+        var sites = new java.util.ArrayList<>(extras.sites);
+        if (!sites.remove(entry)) throw new IllegalArgumentException("No such saved site");
+        extras = new Extras(sites);
+        extraWriter.publish(extras);
+        record(entry);
+        restored = entry.view();
     }
 
     void record(Entry entry) {
@@ -146,6 +211,7 @@ final class ProjectJournal implements AutoCloseable {
 
     boolean reservedExceptCustom(int x, int y, int z) {
         if (last != null && last.covers(x, y, z)) return true;
+        for (var e : extras.sites) if (e.covers(x, y, z)) return true;
         for (var e : settlement.completed()) if (e.covers(x, y, z)) return true;
         return false;
     }
@@ -158,6 +224,7 @@ final class ProjectJournal implements AutoCloseable {
 
     Entry forRepair(int x, int y, int z) {
         if (last != null && last.covers(x, y, z)) return last;
+        for (var e : extras.sites) if (e.covers(x, y, z)) return e;
         return settlement.completed().stream().filter(e -> e.covers(x, y, z)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("No recorded structure at this location"));
     }
@@ -168,6 +235,7 @@ final class ProjectJournal implements AutoCloseable {
     @Override public void close() {
         halls.close();
         settlement.close();
+        extraWriter.finish(extras);
         if (last == null) writer.discard();
         else writer.finish(last);
     }

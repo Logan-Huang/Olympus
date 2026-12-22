@@ -102,6 +102,15 @@ test('offset entries and the centre slope keep the local builder orientation on 
   }
 });
 
+test('Studio exports leave pane and fence sides open toward flower beds',()=>{
+  for (const name of ['glass_pane', 'iron_bars', 'spruce_fence', 'stone_brick_wall']) {
+    for (const plant of ['allium','azure_bluet','blue_orchid','lily_of_the_valley','dandelion','pink_petals','wildflowers','short_grass','flower_pot','potted_allium']) {
+      assert.equal(connects(name,'north',plant),false, name+' toward '+plant);
+    }
+    assert.equal(connects(name,'north','stone_bricks'), true);
+  }
+});
+
 test('fence arms stop at half-slabs, glass panes and the low edge of a stair',()=>{
   assert.equal(connects('spruce_fence','north','stone_brick_slab[type=bottom]'),false);
   assert.equal(connects('spruce_fence','north','stone_brick_slab[type=double]'),true);

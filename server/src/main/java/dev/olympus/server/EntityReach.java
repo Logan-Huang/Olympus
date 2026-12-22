@@ -2,6 +2,8 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
@@ -13,12 +15,28 @@ import java.util.ArrayList;
 final class EntityReach {
     private EntityReach() {}
 
+    /** Vanilla spawn protection applies to blocks. The ordinary attack packet still
+     * governs fighting a hostile there. Keep every custom exclusion and leave other
+     * interactions, including hunting and sparring, on their existing permissions. */
+    static boolean permitted(EntityPlayerMPFake player, Entity target) {
+        var at = target.blockPosition();
+        if (Protection.permits(player, at)) return true;
+        return target instanceof Mob mob && mob instanceof Enemy && Hostiles.expendable(mob)
+                && player.canAttack(mob) && !player.isAlliedTo(mob)
+                && Protection.canWalk(player, at)
+                && player.level().getServer().isUnderSpawnProtection(player.level(), at, player);
+    }
+
     static Vec3 aim(EntityPlayerMPFake player, Entity target) {
+        return aim(player, target, false);
+    }
+
+    static Vec3 aim(EntityPlayerMPFake player, Entity target, boolean eyes) {
         if (target.level() != player.level() || !target.isAlive() || !target.isPickable()
                 || target.isInvisibleTo(player) || !player.isWithinEntityInteractionRange(target, 0)
                 || !NavigationTerrain.loaded(player.level(), player.blockPosition(), target.blockPosition())
-                || !Protection.permits(player, target.blockPosition()) || !player.hasLineOfSight(target)) return null;
-        Survival.inputs(player).lookAt(target.getBoundingBox().getCenter());
+                || !permitted(player, target) || !player.hasLineOfSight(target)) return null;
+        Survival.inputs(player).lookAt(eyes ? target.getEyePosition() : target.getBoundingBox().getCenter());
         player.setYHeadRot(player.getYRot());
         var eye = player.getEyePosition();
         var end = eye.add(player.getViewVector(1).scale(Math.min(3, player.entityInteractionRange())));

@@ -29,6 +29,15 @@ final class ThreatMemoryTest {
         assertNull(memory.escape(4, 0, 4, 6));
     }
 
+    @Test void aThrowerIsLeftFartherBehindThanAFist() {
+        var memory = new ThreatMemory();
+        memory.observe(1, 0, 0, 22);
+        assertEquals(new ThreatMemory.Escape(0, 22), memory.escape(2, 0, 12, 20));
+        assertNull(memory.escape(3, 0, 21.5, 20));
+        memory.observe(4, 0, 0);
+        assertNull(memory.escape(5, 0, 12, 20));
+    }
+
     @Test void newObservationChangesTheRouteAndOverlapHasAFiniteFallback() {
         var memory = new ThreatMemory();
         memory.observe(1, 0, 0);

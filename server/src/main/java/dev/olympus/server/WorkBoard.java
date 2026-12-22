@@ -55,6 +55,7 @@ final class WorkBoard {
             case END_GATEWAY -> new GatewayUse();
             case END_CITY -> new EndCity();
             case END_EXIT -> new EndExit();
+            case END_CRYSTALS -> new DragonCrystals(tasks.claims());
             case NETHER_PORTAL -> new NetherJourney(tasks, agent, false);
             case BLAZE_RODS -> new BlazeRods(tasks, count == 0 ? NetherRules.DEFAULT_RODS : count, agent);
             case ENDER_PEARLS -> new EnderHunt(tasks.claims(), count > 0 ? count : EnderHunt.DEFAULT);
@@ -62,6 +63,10 @@ final class WorkBoard {
             case STRONGHOLD -> new StrongholdSearch(tasks.claims());
             case END_PORTAL -> new PortalLight(tasks.claims(), StrongholdView.recall(p), false);
             case ENTER_END -> new EndJourney(tasks, agent);
+            case ENCHANTING_TABLE -> new EnchantingSetup(tasks);
+            case ENCHANT -> new EnchantJob(tasks);
+            case BREW_FIRE_RESISTANCE, BREW_LONG_FIRE_RESISTANCE, BREW_HEALING, BREW_STRONG_HEALING, BREW_STRENGTH,
+                 BREW_LONG_STRENGTH, BREW_STRONG_STRENGTH -> Brewery.of(tasks, order);
         };
     }
 
@@ -84,6 +89,8 @@ final class WorkBoard {
             case FISH, TAME, TAME_WOLF, TAME_CAT, TAME_PARROT -> Husbandry.score(order, p);
             case END_GATEWAY, END_CITY, END_EXIT -> p.level().dimension() == net.minecraft.world.level.Level.END
                     ? (int) p.getHealth() + EndCut.blocks(p) / 4 : 0;
+            case END_CRYSTALS -> p.level().dimension() == net.minecraft.world.level.Level.END
+                    && DragonCrystals.bow(p) >= 0 ? (int) p.getHealth() + 40 : 0;
             case NETHER_PORTAL -> Math.min(10, p.getInventory().countItem(net.minecraft.world.item.Items.OBSIDIAN)) * 6
                     + (FieldKit.diamondPick(p) ? 20 : 0) + (p.getInventory().countItem(net.minecraft.world.item.Items.WATER_BUCKET) > 0 ? 10 : 0);
             case BLAZE_RODS -> (int) p.getHealth() + (p.getInventory().countItem(net.minecraft.world.item.Items.SHIELD) > 0 ? 20 : 0)
@@ -94,6 +101,10 @@ final class WorkBoard {
                     2 * Progression.count(p, net.minecraft.world.item.Items.BLAZE_ROD) + Progression.count(p, net.minecraft.world.item.Items.BLAZE_POWDER));
             case STRONGHOLD, END_PORTAL, ENTER_END -> p.level().dimension() == net.minecraft.world.level.Level.OVERWORLD
                     ? 8 * Progression.count(p, net.minecraft.world.item.Items.ENDER_EYE) + (int) p.getHealth() : 0;
+            case ENCHANTING_TABLE -> EnchantingSetup.score(p);
+            case ENCHANT -> EnchantJob.score(p);
+            case BREW_FIRE_RESISTANCE, BREW_LONG_FIRE_RESISTANCE, BREW_HEALING, BREW_STRONG_HEALING, BREW_STRENGTH,
+                 BREW_LONG_STRENGTH, BREW_STRONG_STRENGTH -> Brewery.score(p, order);
         };
     }
 }

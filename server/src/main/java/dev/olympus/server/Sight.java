@@ -40,6 +40,12 @@ final class Sight {
         return hit != null && hit.getType() == HitResult.Type.MISS;
     }
 
+    /** A short tuft may hide the crosshair point but the ground is still
+     * visible through it. An actual click must always use the normal outline. */
+    static BlockHitResult soil(ServerPlayer player, Vec3 to) {
+        return ray(player, to, RANGE, ClipContext.Fluid.ANY, ClipContext.Block.COLLIDER);
+    }
+
     /**
      * Leaves are cutout blocks that never occlude: a player sees a trunk through a crown. This ray, for
      * spotting only, passes through leaf blocks and stops at the first other surface. Breaking or placing
@@ -115,12 +121,30 @@ final class Sight {
     static BlockHitResult aim(EntityPlayerMPFake player, BlockPos target, Vec3 point, ClipContext.Fluid fluids) {
         if (!Protection.permits(player, target) || !player.isWithinBlockInteractionRange(target, 0)
                 || !hits(ray(player, point, RANGE, fluids), target)) return null;
+        return crosshair(player, target, point, fluids, false);
+    }
+
+    /** Only the block physically around the eyes can be hit from inside.
+     * The general sight and interaction checks continue to reject inside hits. */
+    static BlockHitResult buriedHead(EntityPlayerMPFake player, BlockPos target) {
+        var eye = player.getEyePosition();
+        if (!target.equals(BlockPos.containing(eye))
+                || !player.isInWall() && !(player.isInPowderSnow
+                    && player.level().getBlockState(target).is(net.minecraft.world.level.block.Blocks.POWDER_SNOW))
+                || !target.equals(player.blockPosition().above()) || !Protection.permits(player, target)
+                || !player.isWithinBlockInteractionRange(target, 0)) return null;
+        return crosshair(player, target, eye.add(0, -1, 0), ClipContext.Fluid.ANY, true);
+    }
+
+    private static BlockHitResult crosshair(EntityPlayerMPFake player, BlockPos target, Vec3 point,
+                                           ClipContext.Fluid fluids, boolean inside) {
         Survival.inputs(player).lookAt(point);
         player.setYHeadRot(player.getYRot());
         var eye = player.getEyePosition();
         var end = eye.add(player.getViewVector(1).scale(Math.min(4.5, player.blockInteractionRange())));
         var hit = ray(player, end, RANGE, fluids);
-        if (!hits(hit, target)) return null;
+        if (hit == null || hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(target)
+                || hit.isInside() != inside) return null;
         var box = new AABB(eye, hit.getLocation()).inflate(0.5);
         for (var other : player.level().getEntities(player, box, Entity::isPickable)) {
             var bounds = other.getBoundingBox().inflate(other.getPickRadius());

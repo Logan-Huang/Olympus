@@ -12,6 +12,22 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class FieldNotesTest {
+    @Test void oldFieldsStillRequireWaterAndTerracesKeepTheirLayout(@TempDir Path root) throws Exception {
+        var plants = java.util.stream.IntStream.range(0,6)
+                .mapToObj(i -> new FieldNotes.Point(i<3 ? -1 : 1,104,i%3-1)).toList();
+        var notes = new FieldNotes(1,List.of(),List.of(),0,false,0,null,0,plants);
+        var file = root.resolve("field.json");
+        var id = new Agent("Demeter","Demeter").id();
+        var writer = new LiveSnapshotWriter<Map<UUID,FieldNotes>>(file);
+        writer.finish(Map.of(id, notes.withRainBed()));
+        assertEquals(notes.withRainBed(), FieldNotes.read(file).get(id));
+        Files.writeString(file,Files.readString(file).replaceFirst(",\\s*\"rainFed\"\\s*:\\s*true",""));
+        assertEquals(notes, FieldNotes.read(file).get(id));
+        assertThrows(IllegalArgumentException.class,() -> new FieldNotes(1,List.of(),List.of(),0,false,0,
+                null,0,plants.subList(0,5)).withRainBed());
+        assertEquals(9,GardenLayout.RAIN_BED.size());
+        assertTrue(GardenLayout.RAIN_BED.containsAll(GardenLayout.ROWS));
+    }
     private static final FieldNotes.Point A = new FieldNotes.Point(12, 30, -66);
     private static final FieldNotes.Point B = new FieldNotes.Point(12, 29, -65);
     private static final FieldNotes.Point C = new FieldNotes.Point(12, 29, -4);
@@ -63,7 +79,17 @@ final class FieldNotesTest {
         assertThrows(IllegalArgumentException.class, () ->
                 new FieldNotes(1, List.of(A), List.of(), 0, true, 0, null, 0, List.of(A, B, C, A)));
         assertThrows(IllegalArgumentException.class, () ->
-                new FieldNotes(1, java.util.Collections.nCopies(513, A), List.of(), 0, true, 0, null, 0, List.of()));
+                new FieldNotes(1, java.util.Collections.nCopies(FieldNotes.TRAIL_LIMIT + 1, A), List.of(), 0, true, 0, null, 0, List.of()));
+    }
+
+    @Test void aLongBranchRetainsTheEntranceAfterReload(@TempDir Path root) {
+        var steps = java.util.stream.IntStream.range(0, FieldNotes.TRAIL_LIMIT)
+                .mapToObj(i -> new FieldNotes.Point(170 - i, -58, 120)).toList();
+        var notes = new FieldNotes(1, steps, List.of(), 0, true, 0, null, 0, List.of());
+        var id = new Agent("Orion", "Orion").id();
+        var file = root.resolve("field.json");
+        new LiveSnapshotWriter<Map<UUID, FieldNotes>>(file).finish(Map.of(id, notes));
+        assertEquals(steps, FieldNotes.read(file).get(id).pathFrom(steps.getLast()));
     }
 
     @Test void rejectsForeignIdentityAndLeavesRecordsAlone(@TempDir Path root) throws Exception {

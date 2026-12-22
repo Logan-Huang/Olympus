@@ -5,14 +5,15 @@ import { activeProject, BlueprintFile, dateTime, HouseSchema, humanize, ModeSche
   Expansion, ShelterSchema, studioStyles, Styles, Woods, worldScope } from './data';
 import { Mark, Modal } from './ui';
 import { SiteWork } from './SiteWork';
-import { districtBuilders } from './district';
 import { isJob, jobs, type Job } from './jobRequest';
 import { LodgeMark } from './LodgeMark';
 import { houseContinuation, houseProgress } from './houseContinuation';
 import { HouseSizeEditor } from './HouseSizeEditor';
-import { fieldsFor, parseSize, plotText, previewBounds, sizeName, sizeText, studioSize } from './houseSize';
+import { fieldsFor, footprint, modelSize, parseSize, plotText, sizeName, sizeText, studioSize } from './houseSize';
+import { projectCenter } from './studio/architect';
+import { activeSite } from './construction';
 
-export type Request = Exclude<Control, { type: 'profile' | 'inbox' | 'work' }> | { type: 'assignment'; agent: string; logs?: number; job?: Job };
+export type Request = Exclude<Control, { type: 'profile' | 'inbox' | 'work' | 'construction' }> | { type: 'assignment'; agent: string; logs?: number; job?: Job };
 export type Ask = (action: Request) => void;
 type StandardRequest = Exclude<Request, { type: 'works' }>;
 const labels: Record<StandardRequest['type'], string> = {
@@ -62,10 +63,16 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
   const buildingPreview=request.type==='build'||request.type==='hallCrew';
   const [approved] = useState(() => buildingPreview ? previewSignature(m.data?.project) : null);
   const [area] = useState(()=>buildingPreview?m.studioArea:undefined);
-  const near=area?.near;
-  const [useArea,focusArea]=useState(!!near);
-  const canScout=buildingPreview&&(!!m.data?.project?.custom||!!m.data?.project?.schematic||m.data?.project?.blocks.some(b=>b.role.toLowerCase()==='post'));
-  const builders=districtBuilders(m.data,m.data?.agents??[]).filter(a=>a.state==='idle'||canScout);
+  const [useArea,focusArea]=useState(!!area);
+  const [center,setCenter]=useState({x:String(area?.near[0]??''),z:String(area?.near[2]??'')});
+  const changed=area && (center.x!==String(area.near[0]) || center.z!==String(area.near[2]));
+  const near=area&&!changed ? area.near : request.type==='hallCrew'&&useArea
+    ? projectCenter(m.data?.surface,center.x,center.z) : undefined;
+  const builders=(m.data?.agents??[]).filter(a=>a.online && a.state!=='stopped');
+  const sites=m.data?.construction?.filter(activeSite)??[];
+  const reserved=sites.reduce((n,site)=>n+Math.min(3,site.workers.length),0);
+  const shortage=Math.max(0,reserved+Math.max(3,team.length)-builders.length);
+  const siteFor=(alias:string)=>sites.find(site=>site.workers.includes(alias))?.name;
   const online = m.agents.filter(a => a.online);
   const crewIds = JSON.stringify(online.map(a => a.id));
   const [recipients] = useState(crewIds);
@@ -79,8 +86,10 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
   const changingMode = request.type === 'mode' || (request.type === 'group' && task === 'mode');
   const disrupts = !(changingMode && mode === 'civilization') && (request.type === 'group'
     ? ['mode','home','follow'].includes(task)
-    : !!plan?.workers.includes(agent) && ['assignment','mode','equip','remove','stop','home'].includes(request.type));
-  const interruption = disrupts && activeProject(plan) ? JSON.stringify([plan?.name,plan?.workers,plan?.status, task, mode]) : '';
+    : (!!plan?.workers.includes(agent)||!!siteFor(agent)) && ['assignment','mode','equip','remove','stop','home'].includes(request.type));
+  const affected=sites.filter(site=>request.type==='group'||site.workers.includes(agent));
+  const interruption = disrupts && (activeProject(plan)||affected?.length)
+    ? JSON.stringify([plan?.name,plan?.workers,plan?.status,affected?.map(s=>[s.name,s.workers]),task,mode]) : '';
   const [acceptedRisk, acknowledge] = useState('');
   const targets = [...(m.data?.humans ?? []), ...(m.data?.agents.filter(a => a.online && a.alias !== agent).map(a => 'AI.' + a.alias) ?? [])];
   const saved = request.type === 'restore' ? m.host?.backups.find(b => b.id === request.id) : null;
@@ -90,7 +99,7 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
     replaceProject: 'Stop ' + (plan?.name ?? 'the active project') + ' now. Its placed blocks and receipts stay, and "finish the house" in chat sends a crew back later. Your design is checked for survival next.',
     continueGallery: !plan || changedHouse ? 'The project changed. Open Projects and review the current house again.'
       : houseProgress(plan) + '. ' + (continuation?.action
-      ? 'Builders will return to the recorded entrance with their own supplies. ' + continuation.detail
+      ? (plan.completed ? 'Builders will return to the recorded entrance with their own supplies. ' : '') + continuation.detail
       : continuation?.detail ?? 'The project changed. Check Projects for its current status.'),
     stopAll: 'Cancel all running tasks and pending joins immediately. Players remain in survival and can still take damage.',
     resume: 'Allow agents to work again. Cancelled tasks stay cancelled.',
@@ -100,7 +109,7 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
     backup: 'Save the stopped world and the controller memory database, when present. That database contains private memories for all worlds.',
     restore: 'Replace the stopped world with the backup' + (saved ? ' from ' + dateTime(saved.createdAt) : '') + '. ' +
       (saved?.includesMemory ? 'This also replaces the entire controller database, including memories for ALL worlds. ' : 'This copy has no controller database. ') +
-      'A rollback copy is created before replacement.',
+      'A complete world gets a verified rollback copy. If level.dat is missing, any remaining data is kept separately for recovery.',
     spawn: 'Connect ' + agent + ' as a survival player using its saved profile.',
     join: 'Pick a crew. Each agent keeps its own inventory and identity. You can change model assignments in AI providers while the server is stopped.',
     finishRoof: agent + ' will use the original plan and carried materials for the remaining roof blocks. The builder can craft and install three ladders on a front corner for permanent roof access.',
@@ -111,9 +120,9 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
     combat: request.type === 'combat' && request.allowed ? 'Allow ' + agent + ' to defend itself in melee combat.' : 'Disable melee defense for ' + agent + '.',
     assignment: isJob(task) ? agent + ' needs to be free and on safe ground. Track progress and any missing supplies under Agents.'
       : 'A new task replaces the current task for ' + agent + '. The server checks materials, visibility and reach.',
-    base: 'Choose three different idle agents on solid ground in the Overworld, within 24 blocks of the leader.',
-    hallCrew: 'Choose one or more builders within 96 blocks of the site. Other residents can add matching blocks as they pass.',
-    build: 'Choose three available workers on solid Overworld ground. For houses, independent wood scouts can break off their search. Everyone must be within 96 blocks of the meeting point. Other builds use 24 blocks.',
+    base: 'Choose three residents. They leave their tasks and meet the leader in the Overworld.',
+    hallCrew: 'Choose at least three builders. They leave their current tasks and travel to the site. If you move a builder from another crew, a replacement must be available.',
+    build: 'Choose three builders. This takes priority over their current tasks. Survival emergencies come first.',
     design: 'Create a shelter preview with two-block walls, one door and an interior torch. This replaces the current preview.',
     preview: 'Check the selected blueprint on the local server. This replaces the current preview. You can review the geometry and materials before confirming construction.',
     mode: mode === 'civilization'
@@ -170,8 +179,8 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
     } else if (request.type === 'house') {
       const plan = HouseSchema.safeParse({ style: field('style'), width: Number(field('width')), depth: Number(field('depth')),
         wood: field('wood'), turns: Number(field('turns')) });
-      if (!plan.success || (studio&&!chosenSize) || activeProject(m.data?.project)) {
-        fail('Check the house settings and finish the current project before making a preview.'); return;
+      if (!plan.success || (studio&&!chosenSize)) {
+        fail('Check the house settings before making a preview.'); return;
       }
       action = { type: 'house', ...plan.data };
     } else if (request.type === 'assignment') {
@@ -192,19 +201,18 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
       const result = ShelterSchema.safeParse({ width: Number(field('width')), depth: Number(field('depth')),
         wood: field('wood'), turns: Number(field('turns')) });
       if (!result.success) { fail('Use sides from 3 to 16 with at least two interior floor cells. A 3 × 3 design is too small.'); return; }
-      if (activeProject(m.data?.project)) { fail('Wait for the active project to finish.'); return; }
       action = { type: 'design', ...result.data };
     } else if (request.type === 'preview') {
       const selected = BlueprintFile.safeParse(field('file'));
       if (!selected.success || !m.host?.blueprintFiles.includes(selected.data)) { fail('Choose an available blueprint file.'); return; }
-      if (activeProject(m.data?.project)) { fail('Wait for the active project to finish.'); return; }
       action = { type: 'preview', file: selected.data };
     } else if (request.type === 'hallCrew') {
+      if (useArea&&!near) {fail('Choose a known dry center on the map.');return;}
       if (!approved || !(plan?.custom || plan?.schematic) || previewSignature(plan)!==approved || useArea && area!==m.studioArea) {
         fail('The plan or site changed. Review the preview again.'); return;
       }
-      if (!team.length || team.some(name=>!builders.some(a=>a.alias===name))) {
-        fail('Choose at least one available worker. Remove anyone who has started another task.'); return;
+      if (team.length<3 || !team.every(name=>builders.some(a=>a.alias===name))) {
+        fail('Choose at least three online builders. Resume stopped agents first.'); return;
       }
       action={type:'hallCrew',agents:team,...(useArea && near ? {near} : {})};
     } else if (request.type === 'base' || request.type === 'build') {
@@ -362,38 +370,49 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
           <div><dt>Preview</dt><dd>{m.data.project.name}</dd></div>
           <div><dt>Placements</dt><dd>{m.data.project.total}</dd></div>
         </dl>}
-        {area&&<label className="row"><input type="checkbox" checked={useArea} onChange={e=>focusArea(e.target.checked)}/>
-          <span>{m.data?.project?.schematic ? 'Center the schematic on '+area.near.join(', ')+'. The crew walks there first.'
-            : m.data?.project?.custom
-            ? 'Build at '+(area.district??'the Studio plot')+' · '+plotText(previewBounds(area))+' · North entrance.'
-            : 'Survey within 16 blocks of the Studio area at '+area.near.join(', ')+'. The crew walks there first.'}</span></label>}
         {request.type==='hallCrew' ? <>
-          <div className="row spread crew-controls"><h3>{team.length} selected</h3>
+          <label className="row"><input type="checkbox" checked={useArea} onChange={e=>focusArea(e.target.checked)}/>
+            Build at a map location{area?.district&&!changed?' · '+area.district:''}</label>
+          {useArea&&<>
+            <div className="form-pair">{(['x','z'] as const).map(axis=>
+              <label key={axis}>Center {axis.toUpperCase()}<input required value={center[axis]}
+                onChange={e=>setCenter({...center,[axis]:e.target.value})}/></label>)}</div>
+            <small className="form-help" aria-live="polite">{plan&&near?
+              plotText(footprint({x:near[0],z:near[2]},modelSize(plan)))+' · Floor Y '+near[1]+'. The crew walks there first.'
+              :'Enter whole numbers at a known dry spot on the map.'}</small>
+          </>}
+        </> : area&&<label className="row"><input type="checkbox" checked={useArea} onChange={e=>focusArea(e.target.checked)}/>
+          <span>Survey within 16 blocks of the Studio area at {area.near.join(', ')}. The crew walks there first.</span></label>}
+        {request.type==='hallCrew' ? <>
+          <div className="row spread crew-controls"><h3>{team.length} selected · 3 minimum</h3>
             <button type="button" onClick={()=>chooseTeam(team.length ? [] : builders.map(a=>a.alias))}>
-              {team.length ? 'Clear' : 'Select available'}</button></div>
+              {team.length ? 'Clear' : 'Select all'}</button></div>
+          {!!shortage && <small role="alert">Need {shortage} more online to keep three builders at each site.
+            {team.length>3?' Select a smaller crew or bring more agents online.':' Bring more agents online.'}</small>}
           <div className="crew-grid">{m.agents.filter(a=>team.includes(a.alias)||builders.some(b=>b.alias===a.alias)).map(a=>
             <label className="row" key={a.slot}>
               <input type="checkbox" checked={team.includes(a.alias)} onChange={()=>chooseTeam(team.includes(a.alias)
                 ? team.filter(name=>name!==a.alias) : [...team,a.alias])}/>
-              <Mark slot={a.slot}/><div>{a.alias}<small>{!builders.some(b=>b.alias===a.alias)?'Unavailable':a.state==='idle'?'Ready':'Can regroup'}</small></div>
+              <Mark slot={a.slot}/><div>{a.alias}<small>{!builders.some(b=>b.alias===a.alias)?'Unavailable':siteFor(a.alias)??(a.state==='idle'?'Ready':humanize(a.state??'busy'))}</small></div>
             </label>)}</div>
           <small className="form-help">{!useArea&&team.length>0&&`Center at ${team[0]}’s position. `}The crew gathers or crafts missing materials and keeps the exact design.</small>
         </> : (['leader', 'left', 'right'] as const).map((role, index) => <label key={role}>{['Leader', 'First helper', 'Second helper'][index]}
           <select name={role} required defaultValue={request[role]}>
-            {builders.map(a => <option key={a.alias}>{a.alias}</option>)}
+            {builders.map(a => <option key={a.alias} value={a.alias}>{a.alias}{siteFor(a.alias) ? " · "+siteFor(a.alias) : ""}</option>)}
           </select></label>)}
       </>}
       {restore && <label className="row"><input type="checkbox" required checked={consent} onChange={event => confirm(event.currentTarget.checked)} />
         I understand which data will be replaced.</label>}
       {interruption && <label className="row alert">
         <input type="checkbox" required checked={acceptedRisk === interruption} onChange={event => acknowledge(event.currentTarget.checked ? interruption : '')}/>
-        <span>This can interrupt {plan?.name} during {plan?.status} and leave a partial build. Proceed anyway.</span>
+        <span>This can interrupt {affected?.length ? affected.map(site=>site.name).join(', ') : plan?.name} and leave a partial build. Proceed anyway.</span>
       </label>}
       {error && <div className="alert" role="alert"><AlertTriangle size={15} />{error}</div>}
       <div className="actions"><button type="button" disabled={m.busy} onClick={close}>Cancel</button>
         <button className={remove ? 'destructive' : 'primary'} disabled={m.busy || (restore && (!consent || !saved))
           || request.type === 'continueGallery' && (!continuation?.action || changedHouse)
           || !!interruption && interruption !== acceptedRisk
+          || request.type==='hallCrew' && (team.length<3 || shortage>0 || useArea&&!near)
           || (request.type === 'join' && !team.length)} type="submit">
           {m.busy ? 'Working…' : labels[request.type]}<ArrowRight size={14} /></button></div>
     </form>

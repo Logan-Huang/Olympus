@@ -33,12 +33,16 @@ import java.util.function.Consumer;
  * -10, 90, 40 where a live Hearth house halted three times on 2026-12-19. Test-only setup: the
  * spawn point, a heightmap read for that point, and supplied kits. Everything else is the shipped path.
  * 240 Hearth house, three workers. 243 the same from the second live site. 241 the owner's newest Studio export via "build a house near me".
- * 244 a Hearth house ordered with a Nether portal, which one resident must then build beside it unasked.
+ * 248 a Hearth house ordered with a Nether portal, which one resident must then build beside it unasked.
  * 242 a Hearth house stopped part way ("Replace") and resumed from its receipts ("finish the house").
+ * 244 simulate a restart while supplying the graded house, then explicitly approve the recorded empty site.
  */
 public final class HouseProbe {
     private static final org.slf4j.Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final int PHASE = Integer.getInteger("olympus.test.phase", 0);
+    private static final boolean ACROSS = "across".equals(System.getProperty("olympus.test.terraceSurvey"));
+    private static final boolean TERRACE = ACROSS || Boolean.getBoolean("olympus.test.terraceSurvey");
+    private static final boolean SCOUT_LOSS = TERRACE && Boolean.getBoolean("olympus.test.scoutLoss");
     // The owner stood at -10, 94, 27 (screenshot 3). Live sites 1 and 2 were at -5, 92, 17 and -6, 92, 28.
     static final int STAND_X = -10, STAND_Z = 27, SITE_X = -6, SITE_Z = 22;
     private static final String DESIGN = "Studio-Hillside-Cottage.schem";
@@ -55,23 +59,30 @@ public final class HouseProbe {
     private SchematicBuild build;
     private BaseProject house;
     private boolean ordered, stopped, resumed;
+    private final LayeredGradeProbe bank = PHASE == 243 && Boolean.getBoolean("olympus.test.bankReplay")
+            ? new LayeredGradeProbe() : null;
+    private Agent shortWorker;
+    private boolean milled;
     private int receipts;
     private int relief = -1;
 
     public static int limit() { return 240_000; }
 
     public boolean tick(MinecraftServer server, Consumer<String> command) {
+        if (bank != null) return bank.tick(server, command);
         var world = server.overworld();
         var list = server.getPlayerList();
         if (joined < crew.size()) {
             if (list.getPlayerCount() != joined) return false;
             if (joined == 0) {
                 world.getGameRules().set(GameRules.RESPAWN_RADIUS, 0, server);
-                stand = surface(world, STAND_X, STAND_Z);
+                stand = TERRACE ? surface(world, 3, -9) : surface(world, STAND_X, STAND_Z);
                 LOG.info("HOUSE_FIXTURE phase={} stand={} site={}", PHASE, stand.toShortString(),
                         surface(world, SITE_X, SITE_Z).toShortString());
             }
-            var pos = surface(world, stand.getX() - 4 + 2 * joined, stand.getZ() - 3);
+            var pos = ACROSS ? surface(world, -19 + 2 * joined, -33 - joined)
+                    : TERRACE ? surface(world, -1 + 4 * joined, -10 - joined)
+                    : surface(world, stand.getX() - 4 + 2 * joined, stand.getZ() - 3);
             world.setRespawnData(LevelData.RespawnData.of(world.dimension(), pos, 0, 0));
             command.accept("spawn " + crew.get(joined++).alias());
             return false;
@@ -82,6 +93,94 @@ public final class HouseProbe {
             console = command;
             setup(server, command);
             return false;
+        }
+        if (TERRACE && ticks <= 200) {
+            if (ticks == 200) {
+                if (SCOUT_LOSS) for (var agent : crew) command.accept("mode " + agent.alias() + " civilization");
+                district();
+            }
+            return false;
+        }
+        if (SCOUT_LOSS) {
+            if (ticks == 240) {
+                var scout = list.getPlayerByName("AI.Hermes");
+                check(house.active() && scout != null && scout.hurtServer(world, scout.damageSources().genericKill(), 1000),
+                        "Scout did not die during the survey");
+            }
+            check(ticks < 340, "No automatic regroup after losing a surveyor");
+            if (ticks <= 240 || field("waitingForPlot") != house) return false;
+            check(house.lostScout() && house.rejectedSurvey() && !house.active()
+                    && (int)field("nextSurvey") > server.getTickCount(), "Scout loss counted as a manual stop");
+            LOG.info("SCOUT_REGROUP_PASS ticks={} status={}", ticks, house.status());
+            return true;
+        }
+        if (PHASE == 244 && !resumed) {
+            ProjectJournal journal = field("journal");
+            var entry = journal.latest();
+            if (!stopped && entry != null) {
+                check(entry.verified().isEmpty() && entry.state().equals("building"), "Missed the empty receipt");
+                if (Boolean.getBoolean("olympus.test.supplyDanger")) {
+                    // Simulate the manager's automatic shift and interrupt it
+                    // with the real survival hook instead of a player stop.
+                    for (var member : crew) command.accept("mode " + member.alias() + " civilization");
+                    try {
+                        var flag = AgentManager.class.getDeclaredField("houseSurvey");
+                        flag.setAccessible(true);
+                        flag.setBoolean(manager, true);
+                    } catch (ReflectiveOperationException error) {
+                        throw new AssertionError(error);
+                    }
+                    Tasks tasks = field("tasks");
+                    var worker = crew.getLast();
+                    tasks.interruptedByDanger(worker, (carpet.patches.EntityPlayerMPFake) list.getPlayer(worker.id()));
+                    check(field("interruptedGallery") == entry, "Saved supplies did not regroup");
+                    stopped = true;
+                    stopAt = ticks;
+                    return false;
+                }
+                manager.replaceProject();
+                // Discard only the in-memory project in this isolated test, as on a new server boot.
+                try {
+                    var field = AgentManager.class.getDeclaredField("project");
+                    field.setAccessible(true);
+                    field.set(manager, null);
+                } catch (ReflectiveOperationException error) {
+                    throw new AssertionError(error);
+                }
+                for (var member : crew) command.accept("mode " + member.alias() + " civilization");
+                command.accept("gallery " + entry.workers().getFirst() + " 0");
+                stopped = true;
+                stopAt = ticks;
+                return false;
+            }
+            if (stopped) {
+                check(ticks - stopAt < 600, "No supply crew rejoined");
+                BaseProject next = field("project");
+                if (next == null) return false;
+                var snapshot = next.snapshot();
+                check(next != house && next.active() && snapshot.x() == entry.x() && snapshot.y() == entry.y()
+                        && snapshot.z() == entry.z() && snapshot.blocks().equals(house.snapshot().blocks()),
+                        "Resumed with a different site or materials");
+                resumed = true;
+            }
+        }
+        if (PHASE == 244 && resumed && Boolean.getBoolean("olympus.test.roofShortage")) {
+            Tasks tasks = field("tasks");
+            for (var worker : crew) {
+                String state = tasks.state(worker);
+                if (!state.startsWith("raising ridge ")) continue;
+                var player = list.getPlayer(worker.id());
+                var boards = net.minecraft.world.item.Items.OAK_PLANKS;
+                var stock = player.getInventory();
+                if (shortWorker == null && state.contains("walking") && stock.countItem(boards) > 0) {
+                    int removed = stock.countItem(boards);
+                    for (int slot = 0; slot < 36; ++slot)
+                        if (stock.getItem(slot).is(boards)) stock.removeItem(slot, 64);
+                    shortWorker = worker;
+                    LOG.info("ROOF_SHORTAGE worker={} removed={} state={}", worker.alias(), removed, state);
+                }
+                if (worker == shortWorker && stock.countItem(boards) > 0) milled = true;
+            }
         }
         return PHASE == 241 ? studio(world, list) : house(world, list);
     }
@@ -126,13 +225,52 @@ public final class HouseProbe {
         }
         for (var agent : crew) studioKit(list.getPlayer(agent.id()));
         list.getPlayer(crew.getFirst().id()).getInventory().add(new ItemStack(net.minecraft.world.item.Items.TORCH, 3));
+        if (TERRACE) return;
         LOG.info("HOUSE_PLAN {}", manager.house("hearth", 7, 7, "oak", -1));
         // Phase 243 starts from the second live site, where grading failed on 2026-12-19.
         var site = PHASE == 243 ? surface(server.overworld(), -6, 28) : surface(server.overworld(), SITE_X, SITE_Z);
         LOG.info("HOUSE_START {}", manager.buildNear(crew.get(0), crew.get(1), crew.get(2), null, site));
         house = field("project");
         // What "build a house with a nether portal" sets once its crew has started.
-        if (PHASE == 244) StockProbe.tasks().portals.wish(true);
+        if (PHASE == 248) try {
+            var ask = AgentManager.class.getDeclaredMethod("askPortal", boolean.class);
+            ask.setAccessible(true);
+            ask.invoke(manager, true);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Simulate prior receipts for spacing only. Survey the generated land in person. */
+    private void district() {
+        ProjectJournal journal = field("journal");
+        var town = journal.settlement();
+        for (String style : List.of("hearth", "tide")) {
+            var blocks = Blueprint.cottage(style, 7, 7, "oak", 0).blocks();
+            boolean first = style.equals("hearth");
+            town.record(new ProjectJournal.Entry(1, first ? "Hearth house" : "Tide house", "built",
+                    first ? 1 : -13, first ? 104 : 103, first ? -24 : -33, 7, 7,
+                    crew.stream().map(Agent::alias).toList(), blocks,
+                    java.util.stream.IntStream.range(0, blocks.size()).boxed().toList()));
+        }
+        town.expand(1);
+        var selection = StudioHouses.commission(town.next(1), List.of("oak"));
+        check(selection.name().equals("Briarwest house") && selection.plan().width() == 11, "Unexpected town design");
+        town.assigned();
+        try {
+            var start = AgentManager.class.getDeclaredMethod("startProject", Agent.class, Agent.class,
+                    Agent.class, ServerPlayer.class, BlueprintLibrary.Selection.class);
+            start.setAccessible(true);
+            LOG.info("TERRACE_START {}", start.invoke(manager,crew.get(0),crew.get(1),crew.get(2),null,selection));
+            if (SCOUT_LOSS) {
+                var flag = AgentManager.class.getDeclaredField("houseSurvey");
+                flag.setAccessible(true);
+                flag.setBoolean(manager, true);
+            }
+        } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+        house = field("project");
+        house.allowSettlementStyle();
+        house.lookForTerrace();
     }
 
     /** The kit BayHouseProbe gives a Studio cottage crew, in oak. Test only. */
@@ -191,6 +329,13 @@ public final class HouseProbe {
             return false;
         }
         check(!status.contains("halted") || PHASE == 242 && stopped && !resumed, "House halted: " + status);
+        if (TERRACE && placed >= 1 && !Boolean.getBoolean("olympus.test.terraceBuild")) {
+            var site = house.snapshot();
+            check(site.site() != null && site.site().width() * site.site().depth() == 77
+                    && !site.placedIndices().isEmpty(), "Wrong surveyed house");
+            LOG.info("TERRACE_PASS origin={},{},{} status={} ticks={}",site.x(),site.y(),site.z(),status,ticks);
+            return true;
+        }
         if (!house.built()) return false;
         ProjectJournal journal = field("journal");
         var entry = journal.latest();
@@ -198,6 +343,9 @@ public final class HouseProbe {
                 "Built house without a complete receipt");
         verifyHouse(world, entry);
         if (PHASE == 242) check(logText().contains("event=site_return origin="), "No site return");
+        if (PHASE == 244) check(resumed && logText().contains("event=supply_rejoined"), "No supply recovery");
+        if (PHASE == 244 && Boolean.getBoolean("olympus.test.roofShortage"))
+            check(milled, "No replacement boards were made on the roof");
         String log = logText();
         int at = log.lastIndexOf("event=site origin=");
         String site = at < 0 ? "none" : log.substring(at, log.indexOf('\n', at)).strip();
@@ -206,7 +354,7 @@ public final class HouseProbe {
         var terrain = java.util.regex.Pattern.compile("cuts=(\\d+) fills=(\\d+) supports=(\\d+)").matcher(site);
         check(PHASE == 242 || terrain.find() && Integer.parseInt(terrain.group(1)) + Integer.parseInt(terrain.group(2))
                 + Integer.parseInt(terrain.group(3)) > 0, "The hillside fixture chose level ground: " + site);
-        if (PHASE == 244) {
+        if (PHASE == 248) {
             planPortal(world, list, entry);
             return false;
         }
@@ -216,7 +364,7 @@ public final class HouseProbe {
         return true;
     }
 
-    // ---- 244: the portal beside the finished house ----
+    // ---- 248: the portal beside the finished house ----
 
     private PortalCourt court;
     private Consumer<String> console;
@@ -261,7 +409,7 @@ public final class HouseProbe {
         check(gap > PortalCourt.GAP && gap <= PortalCourt.REACH, "Portal " + gap + " blocks from the house");
         ProjectJournal journal = field("journal");
         verifyHouse(world, journal.latest());
-        LOG.info("HOUSE_PASS phase=244 portal={} gap={} ticks={} report={}", cells.getFirst().toShortString(), gap, ticks - planned, tasks.report(atlas));
+        LOG.info("HOUSE_PASS phase=248 portal={} gap={} ticks={} report={}", cells.getFirst().toShortString(), gap, ticks - planned, tasks.report(atlas));
         return true;
     }
 

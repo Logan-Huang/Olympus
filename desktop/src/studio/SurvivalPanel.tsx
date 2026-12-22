@@ -1,34 +1,34 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, MapPinned, Sparkles } from 'lucide-react';
-import { activeProject, worldScope } from '../data';
+import { worldScope } from '../data';
 import type { Monitor } from '../monitor';
-import { gardens, skylines, facades, type Book, type Edition } from './brief';
-import { designRequest, studioReceipt, surroundings } from './architect';
+import type { Book, Edition } from './brief';
+import { designRequest, type studioDesigners, studioReceipt, surroundings } from './architect';
 import { accent, styleOf, timber } from './survival';
 import { containsPlot, dimensions, fieldsFor, footprint, parseSize, plotText, sizeName, sizeText, studioSize,
   suggestedSize, type StudioSize, type HouseAnchor } from '../houseSize';
 import { HouseSizeEditor } from '../HouseSizeEditor';
 
 type Props = {
+  designers:ReturnType<typeof studioDesigners>;
   m:Monitor; book:Book; span:StudioSize|undefined; select:(span:StudioSize|undefined)=>void;
-  apply:(edition:Edition)=>void; projects:()=>void; choose:(slot:string)=>void;
+  apply:(edition:Edition)=>void; preview:()=>Promise<void>; canPreview:boolean; sending:boolean; choose:(slot:string)=>void;
   origin?:{x:number;z:number}|undefined; lock:(value:boolean)=>void;
   anchor?:HouseAnchor|undefined;
   center:{x:string;z:string}|undefined; setCenter:(value:Props['center'])=>void;
 };
 type Request={world:string;nonce:string;edition:Edition;scale:StudioSize;alias:string;draftOnly:boolean;near:[number,number,number]|undefined};
 const name=(style:string)=>style.charAt(0).toUpperCase()+style.slice(1)+' house';
-export function SurvivalPanel({m, book,span,select,apply,projects,choose,origin,lock,anchor,center,setCenter}:Props) {
+export function SurvivalPanel({m, designers,book,span,select,apply,preview,canPreview,sending,choose,origin,lock,anchor,center,setCenter}:Props) {
   const edition=book.editions[book.index]!, brief=edition.brief;
-  const scale=span??anchor?.size??suggestedSize, project=m.data?.project, held=activeProject(project);
+  const scale=span??anchor?.size??suggestedSize;
   const custom=typeof span==='object';
   const size=useMemo(()=>dimensions(scale),[scale]);
   const [shape,resize]=useState(()=>fieldsFor(scale));
   useEffect(()=>resize(fieldsFor(scale)),[scale]);
   const valid=!!parseSize(shape);
   const world=worldScope(m.data);
-  const assigned=m.agents.filter(a=>a.online && m.host?.plan?.slots.includes(a.slot));
-  const agent=assigned.find(a=>a.slot===book.slot)??assigned[0];
+  const {assigned,designer:agent,reason}=designers;
   const [error,report]=useState('');
   const [request,track]=useState<Request>();
   const [posting,send]=useState(false);
@@ -36,24 +36,16 @@ export function SurvivalPanel({m, book,span,select,apply,projects,choose,origin,
   const finish=brief.finish??{panel:'mixed',tile:'mixed'};
   const change=(key:'panel'|'tile',value:string)=>apply({...edition,source:'Material selection',
     brief:{...brief,finish:{...finish,[key]:value}}});
-  function material(key:'panel'|'tile') {
-    const id=finish[key];
-    if(id==='mixed') return 0;
-    const slot=surface?.materials?.indexOf(id)??-1;
-    if(slot<0||!surface?.choices?.[key==='panel'?'panels':'tiles'].includes(id))
-      throw Error('Select materials available in this world.');
-    return slot+1;
-  }
   const grid=useMemo(()=>center&&surroundings(surface,center.x.trim()?+center.x:NaN,center.z.trim()?+center.z:NaN,
     custom?size:undefined),[center,surface,custom,size]);
   const plot=center&&[center.x,center.z].every(v=>/^-?\d+$/.test(v))?footprint({x:+center.x,z:+center.z},size):undefined;
   const outside=!!(anchor&&plot&&!containsPlot(anchor.area,plot));
   const invalid=!!(span&&!valid||custom&&center&&(!grid?.near||outside||!plot));
   useEffect(()=>()=>lock(false),[lock]);
-  const draft=designRequest(scale,brief,book.text,grid?.rows,held,edition.wood??timber(brief));
+  const draft=designRequest(scale,brief,book.text,grid?.rows,false,edition.wood??timber(brief));
   const note=request&&m.inbox.notes.find(n=>n.nonce===request.nonce);
   const connected=m.canSend&&!m.data?.stopped;
-  const ready=connected&&!held;
+  const ready=connected;
   useEffect(()=>{
     if(!request) return;
     const reply=note?.reply;
@@ -77,24 +69,12 @@ export function SurvivalPanel({m, book,span,select,apply,projects,choose,origin,
     track(undefined);lock(false);
   },[note,request,world,apply,brief,edition,lock,m.suggestArea,anchor?.name]);
 
-  async function preview() {
-    if(!ready || posting || request || !span || invalid) return;
-    send(true);report('');
-    try {
-      await m.perform({type:'house',style:styleOf(brief),wood:edition.wood??timber(brief),...size,turns:custom?0:-1,
-        finish:[material('panel'),material('tile')],decor:facades.indexOf(brief.facade??'clock')*9+
-          skylines.indexOf(brief.skyline??'grand')*3+gardens.indexOf(brief.garden)});
-      m.suggestArea(grid?.near?{world,name:name(styleOf(brief)),size,near:grid.near,district:anchor?.name}:undefined);
-      projects();
-    } catch(e) { report(e instanceof Error?e.message:'Could not send the plan.'); }
-    finally { send(false); }
-  }
   async function propose() {
-    if(!connected || !agent || posting || request || invalid) return;
+    if(reason || !agent || posting || request || invalid) return;
     send(true);report('');
     try {
       const nonce=await m.inbox.post(agent.slot,agent.alias,'design',draft.message);
-      track({world,nonce,edition,scale,alias:agent.alias,draftOnly:held,near:grid?.near});lock(true);
+      track({world,nonce,edition,scale,alias:agent.alias,draftOnly:false,near:grid?.near});lock(true);
     } catch(e){ report(e instanceof Error?e.message:'Could not send this design.'); }
     finally { send(false); }
   }
@@ -135,16 +115,15 @@ export function SurvivalPanel({m, book,span,select,apply,projects,choose,origin,
             <small>{custom?'The floor starts above clear ground at center height. The crew checks this exact footprint and stops at obstacles without cutting into them.':'The crew may shift or rotate the house during the survey.'}</small>}
         </div>
       </>}
-    {span&&<button className="primary" disabled={!ready||posting||!!request||invalid} onClick={()=>void preview()}>Preview in Projects<ArrowRight size={14}/></button>}
-    {span&&(agent?<><div className="row spread"><label htmlFor="designer">GPT-6.3 Astra</label>
+    {span&&<button className="primary" disabled={!canPreview||posting||!!request||invalid} onClick={()=>void preview()}>{sending?'Sending design…':'Preview in Projects'}<ArrowRight size={14}/></button>}
+    {span&&agent&&<><div className="row spread"><label htmlFor="designer">GPT-6.3 Astra</label>
       <select id="designer" value={agent.slot} onChange={e=>choose(e.currentTarget.value)}>
-        {assigned.map(a=><option key={a.id} value={a.slot}>{a.alias}</option>)}</select></div>
-      <button className="studio-generate" disabled={!connected||posting||invalid||!m.inbox.ready||m.data?.controller!=='ready'||draft.remaining<0||grid?.observed===0}
-        onClick={()=>void propose()}><Sparkles size={15}/>{request?'Designing…':(held?'Draft ':'Design ')+sizeName(scale)+' with Astra'}</button>
+        {assigned.map(a=><option key={a.slot} value={a.slot}>{a.alias}</option>)}</select></div>
+      <button className="studio-generate" disabled={!!reason||posting||!!request||invalid||draft.remaining<0||grid?.observed===0}
+        onClick={()=>void propose()}><Sparkles size={15}/>{request?'Designing…':'Design '+sizeName(scale)+' with Astra'}</button>
       {draft.remaining<0&&<small role="alert">Shorten the brief by {-draft.remaining} characters.</small>}
-    </>:<small>Launch with Astra and bring a designer online for site-aware planning.</small>)}
-    {span&&(held?<small>Drafts stay in Studio while the crew builds. Send a preview to Projects when they're done.</small>
-      :ready&&<small>Replaces the Projects preview. Building needs a separate order.</small>)}
+    </>}
+    {span&&ready&&<small>Review the roof and furnishings before assigning a crew. Other builds keep running.</small>}
     {error&&<small role="alert">{error}</small>}
   </div>;
 }

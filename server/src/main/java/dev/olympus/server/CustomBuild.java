@@ -11,7 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 
 /** Builders and passing residents share one Studio queue. Only confirmed clicks retire cells. */
-final class CustomBuild {
+final class CustomBuild extends ConstructionJob {
     private final CustomHouse plan;
     private final BlockPos origin;
     private final List<String> workers;
@@ -35,7 +35,7 @@ final class CustomBuild {
         this.plan=plan;
         this.tasks=tasks;
         origin=plan.origin(center);
-        workers=crew.stream().map(Agent::alias).toList();
+        workers=new ArrayList<>(crew.stream().map(Agent::alias).toList());
         height=new int[plan.width()][plan.depth()];
         indoor=new int[plan.width()][plan.depth()];
         remaining=new HashMap<>(plan.cost());
@@ -50,6 +50,28 @@ final class CustomBuild {
             paid.addAll(saved);
             for(int i=0;i<plan.order().size();i++) if(confirmed.get(plan.order().get(i))) open.clear(i);
         }
+    }
+
+    @Override int width() { return plan.width(); }
+    @Override int depth() { return plan.depth(); }
+    @Override BlockPos rally() { return origin.offset((width()-1)/2,0,(depth()-1)/2); }
+    @Override boolean working(Agent agent) {
+        return active() && workers.contains(agent.alias()) && !relieved.contains(agent.alias());
+    }
+    @Override void releaseExtra(Agent agent) {
+        workers.remove(agent.alias());
+        members.removeIf(member -> member.agent.equals(agent));
+    }
+    @Override void transfer(Agent from, Agent to) {
+        workers.set(workers.indexOf(from.alias()), to.alias());
+        vacancies.remove(from);
+        relieved.remove(from.alias());
+        relieved.remove(to.alias());
+        members.removeIf(member -> member.agent.equals(from));
+    }
+
+    @Override boolean accepts(Agent prior, Agent candidate) {
+        return prior.equals(candidate) || !workers.contains(candidate.alias());
     }
 
     boolean active() { return finished<workers.size(); }
@@ -71,7 +93,7 @@ final class CustomBuild {
         return plan.snapshot(state(),roster,origin,paid,installed);
     }
 
-    /** Claim one funded cell in the current course. A missed approach simply releases the cell. */
+    /** Claim a small funded run in the current course. A missed approach releases the cell. */
     Skill volunteer(Agent agent,EntityPlayerMPFake p) {
         if (!active() || open.isEmpty() || failure!=null || workers.contains(agent.alias()) && !relieved.contains(agent.alias())
                 || helpers.contains(agent))
@@ -92,6 +114,17 @@ final class CustomBuild {
     }
 
     void finished(Tasks.Completion result) {
+        if (!workers.contains(result.agent().alias())) return;
+        if (commissioned && !result.status().equals("succeeded")) {
+            relieved.add(result.agent().alias());
+            members.removeIf(m -> m.agent.equals(result.agent()));
+            vacancies.put(result.agent(), 0);
+            for (var member : members) member.deferred.clear();
+            tried.clear();
+            blockedAt.clear();
+            tasks.claims().halls().record(plan, origin, paid);
+            return;
+        }
         if (!result.status().equals("succeeded") && failure==null) {
             if (finished+1<workers.size() && result.status().equals("cancelled")
                     && (result.detail().startsWith("safety interruption during ") || relieved.contains(result.agent().alias()))) {
@@ -102,7 +135,7 @@ final class CustomBuild {
             } else failure=result.agent().alias()+" "+result.detail();
         }
         if (++finished==workers.size()) {
-            tasks.claims().releaseYard();
+            tasks.claims().releaseYard(this);
             tasks.claims().halls().record(plan,origin,paid);
         }
     }
@@ -145,7 +178,7 @@ final class CustomBuild {
         private boolean fetching, reposition;
         private boolean leaving;
         private boolean yielded;
-        private int exitAttempts;
+        private int exitAttempts, contributions;
         private final boolean helper;
         Builder(Agent agent,boolean helper) { this.agent=agent; this.helper=helper; }
 
@@ -159,6 +192,7 @@ final class CustomBuild {
             if (child!=null) child.stop(p);
             if (index>=0) busy.clear(index);
         }
+        @Override public boolean canResumeAway() { return child == null || child.canResumeAway(); }
         @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {
             return child==null || child.yieldForRetreat(p);
         }
@@ -167,6 +201,8 @@ final class CustomBuild {
             int first=open.nextSetBit(0), checked=0;
             var stock=new java.util.HashSet<String>();
             for (var s:MenuActions.inventory(p)) if (s.count()>0) stock.add(s.id());
+            boolean mill = helper && contributions == 0 && p.getInventory().getFreeSlot() >= 0
+                    && stock.contains(StudioTimber.log(plan.wood()));
             int probes=0;
             double best=Double.POSITIVE_INFINITY;
             for(int i=first;i>=0 && checked++<48;i=open.nextSetBit(i+1)) {
@@ -181,7 +217,8 @@ final class CustomBuild {
                 double score=p.blockPosition().distSqr(at(b));
                 boolean held=stock.contains(b.item());
                 // Leave the ladder, door, and single climber's approach to the assigned roofers.
-                if(helper && (!held || score>24*24 || b.y()>=5 || b.role().equals("door") || b.item().equals("ladder")
+                if(helper && (!held && !(mill && b.item().equals(plan.wood()+"_planks"))
+                        || score>48*48 || b.y()>=5 || b.role().equals("door") || b.item().equals("ladder")
                         || p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(at(b))))) continue;
                 // Work around our own feet before moving to a different stance.
                 if (workers.size()-finished>1 && b.y()<4 && p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(at(b)))) score+=400;
@@ -310,6 +347,11 @@ final class CustomBuild {
                     index=-1;
                     if(helper) {
                         Olympus.LOG.info("event=studio_contribution agent={} confirmed={} total={}",agent.alias(),paid.size(),plan.cells().size());
+                        if (++contributions < 4 && !open.isEmpty()) {
+                            approach=attempts=settle=0;
+                            select(p);
+                            if (index >= 0) return Outcome.RUNNING;
+                        }
                         // A volunteer may become idle immediately after a contribution.
                         // Clear the footprint before releasing their movement inputs.
                         if (p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(origin.getX(),origin.getY(),origin.getZ(),
@@ -358,7 +400,12 @@ final class CustomBuild {
             var target=at(b);
             fetching=MenuActions.inventory(p).stream().noneMatch(s->s.id().equals(b.item()));
             if(fetching) {
-                if(helper) return Outcome.FAILED;
+                if(helper) {
+                    if (!b.item().equals(plan.wood()+"_planks") || attempts++ > 0
+                            || p.getInventory().getFreeSlot() < 0) return Outcome.FAILED;
+                    child=tasks.craft(new FrameKit.Batch("planks", b.item(), 1, java.util.Map.of()));
+                    return Outcome.RUNNING;
+                }
                 child=CustomSupply.fetch(tasks,agent,p,b.item(),Math.min(32,remaining.get(b.item())),attempts++);
                 if(child==null) { reason="needs "+b.item()+" at "+target.toShortString(); return handOff(); }
                 return Outcome.RUNNING;

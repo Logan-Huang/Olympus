@@ -23,29 +23,32 @@ import java.util.UUID;
 
 /**
  * Find a stronghold the vanilla way: throw an eye of ender, watch where it flies, pick it up if it drops, walk
- * along that bearing and throw again. When an eye sinks instead of climbing, dig a stair down over the point
- * where it sank until the stronghold opens, then explore it by sight to the portal room. The trail of treads
+ * across its bearing and triangulate with a second throw. A sinking eye can mark a nearby site directly.
+ * Dig a stair under the measured site, then explore by sight to the portal room. The trail of treads
  * and travel points is kept for the way back.
  */
 final class StrongholdSearch implements Skill {
     private static final Map<UUID, List<BlockPos>> TRAILS = new HashMap<>();
-    private static final double LEG = 48, RETHROW = 180;
+    private static final double LEG = 48;
 
     private enum Stage { CHECK, THROW, WATCH, PICKUP, TRAVEL, SITE, DIG, EXPLORE }
 
     private final Claims claims;
-    private final StrongholdView view = new StrongholdView();
+    private StrongholdView view = new StrongholdView();
     private final List<BlockPos> trail = new ArrayList<>();
     private Stage stage = Stage.CHECK;
     private Skill child;
     private EyeOfEnder eye;
     private EyeBearing.Track track;
-    private EyeBearing.Ray bearing, previous, first, hint;
+    private EyeBearing.Ray bearing, first, hint, course;
     private int treads;
     private boolean inside;
-    private double[] estimate, site;
+    private double[] site;
+    private int surveySide = 1;
     private ItemEntity drop;
     private Vec3 legStart, sinceThrow;
+    private Vec3 obscured;
+    private final java.util.Set<BlockPos> outlooks = new java.util.HashSet<>();
     private BlockPos legTarget;
     private int ticks, stageTicks, thrown, broken, recovered, failures, detour, eyesBefore, stalls, stuckThrows, clearWalks, holdTries, climbs;
     private double bestAlong;
@@ -99,7 +102,7 @@ final class StrongholdSearch implements Skill {
             case TRAVEL -> travel(p);
             case SITE -> site(p);
             case DIG -> {
-                descent = new StrongholdDescent(claims, 1, 0);
+                descent = new StrongholdDescent(claims, 1, 0, site[0], site[1]);
                 child = descent;
                 yield Outcome.RUNNING;
             }
@@ -123,6 +126,13 @@ final class StrongholdSearch implements Skill {
 
     private Outcome check(EntityPlayerMPFake p) {
         if (!p.onGround()) return Outcome.RUNNING;
+        var recent = StrongholdView.recall(p);
+        if (recent.masonry > 0 && recent.floors.stream().anyMatch(cell -> cell.distSqr(p.blockPosition()) <= 36)) {
+            view = recent;
+            inside = true;
+            stage(Stage.EXPLORE, "resuming the search inside the stronghold");
+            return Outcome.RUNNING;
+        }
         int eyes = Progression.count(p, Items.ENDER_EYE);
         if (eyes < 1) return fail(p, "need eyes of ender to find a stronghold");
         if (Excavate.pick(p, Blocks.STONE.defaultBlockState()) < 0) return fail(p, "need a pickaxe to dig down to it");
@@ -131,11 +141,54 @@ final class StrongholdSearch implements Skill {
         return Outcome.RUNNING;
     }
 
+    // A sideways baseline changes the expected heading. Check the opening ahead
+    // and to both sides before spending the next Eye at the foot of a bank.
+    private boolean obstructed(EntityPlayerMPFake p) {
+        if (obscured != null && p.position().subtract(obscured).horizontalDistance() < 3) return true;
+        if (first == null || site != null) return false;
+        for (int offset : new int[]{0, -25, 25}) {
+            var ahead = Vec3.directionFromRotation(0, first.yaw() + offset);
+            for (var ray : new Vec3[]{ahead.scale(1.7).add(0, -0.35, 0), ahead.scale(4).add(0, 1.6, 0)}) {
+                var hit = Sight.ray(p, p.getEyePosition().add(ray), 5);
+                if (hit == null || hit.getType() != HitResult.Type.MISS) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean changeOutlook(EntityPlayerMPFake p) {
+        var terrain = NavigationTerrain.site(p);
+        var here = p.blockPosition();
+        outlooks.add(here);
+        BlockPos best = null;
+        double score = Double.NEGATIVE_INFINITY;
+        for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) {
+            if (dx * dx + dz * dz < 4 || dx * dx + dz * dz > 10) continue;
+            var cell = new NavigationRoute.Cell(here.getX() + dx, here.getZ() + dz);
+            var floor = terrain.at(cell);
+            if (!floor.usable() || !floor.jumpClear() || floor.y() < here.getY() - 1 || floor.y() > here.getY() + 2) continue;
+            var pos = BlockPos.containing(cell.x(), floor.y(), cell.z());
+            if (outlooks.contains(pos) || !Protection.permits(p, pos) || claims.inYard(pos)) continue;
+            if (first != null && Math.abs(first.baseline(pos.getX() + 0.5, pos.getZ() + 0.5)) < 14) continue;
+            double value = (floor.y() - here.getY()) * 10 + Math.hypot(dx, dz);
+            if (obscured != null && Vec3.atBottomCenterOf(pos).subtract(obscured).horizontalDistance() < 3) value -= 20;
+            if (value > score) { best = pos; score = value; }
+        }
+        if (best == null) return false;
+        outlooks.add(best);
+        detail = "finding a clearer view for the next eye";
+        child = new Walk(best, 0.42).timberTrip(here, claims);
+        return true;
+    }
+
     private Outcome throwEye(EntityPlayerMPFake p) {
         var input = Survival.inputs(p);
         input.stopMovement();
         if (!p.onGround() || p.getDeltaMovement().horizontalDistance() > 0.01) return Outcome.RUNNING;
         if (p.getBlockY() < 8) return fail(p, "too deep to read an eye; throw from the surface");
+        if (outlooks.size() < 5 && obstructed(p) && changeOutlook(p)) return Outcome.RUNNING;
+        if (obscured != null && p.position().subtract(obscured).horizontalDistance() < 3)
+            return fail(p, "no clear view for another eye");
         int slot = -1;
         for (int i = 0; i < 36; i++)
             if (p.getInventory().getItem(i).is(Items.ENDER_EYE) && p.getInventory().getItem(i).getComponentsPatch().isEmpty()) {
@@ -177,6 +230,8 @@ final class StrongholdSearch implements Skill {
         holdTries = 0;
         track = new EyeBearing.Track(spawn.x, spawn.y, spawn.z);
         sinceThrow = p.position();
+        obscured = null;
+        outlooks.clear();
         bestAlong = 0;
         stalls = 0;
         Olympus.LOG.info("event=stronghold stage=throw agent={} at={} throw={} eyes={}", p.getScoreboardName(),
@@ -210,16 +265,24 @@ final class StrongholdSearch implements Skill {
         if (flight == EyeBearing.Flight.UNKNOWN && track.ray() != null) hint = track.ray();
         if (flight == EyeBearing.Flight.NEAR) {
             site = track.target();
-        } else if (flight == EyeBearing.Flight.FAR && track.ray() != null) {
-            previous = bearing;
+        } else if (track.ray() != null && (flight == EyeBearing.Flight.FAR
+                || track.samples() >= 5 && track.lastY() > sinceThrow.y + 1.15)) {
+            // Even if leaves obscure the end of the rise, the visible segment gives the heading.
             bearing = track.ray();
             if (first == null) first = bearing;
-            if (previous != null && Math.hypot(previous.x() - bearing.x(), previous.z() - bearing.z()) > 64) {
-                var meet = EyeBearing.intersect(previous, bearing, 3, 4000);
-                if (meet != null) estimate = meet;
+            else {
+                site = EyeBearing.fix(first, bearing);
+                if (site == null) surveySide = -surveySide;
+                else Olympus.LOG.info("event=stronghold stage=fix agent={} baseline={} angle={} x={} z={} throws={}",
+                        p.getScoreboardName(), Math.round(first.baseline(bearing.x(), bearing.z())),
+                        first.angle(bearing), site[0], site[1], thrown);
             }
-        } else if (++failures > 3) {
-            return fail(p, "could not see where the eyes flew");
+        } else {
+            if (++failures > 3) return fail(p, "could not see where the eyes flew");
+            // Preserve the first bearing for triangulation, but never treat a
+            // lost second flight as a reason to throw again at this same spot.
+            obscured = sinceThrow;
+            bearing = null;
         }
         if (drop != null) {
             stage(Stage.PICKUP, "picking up the eye");
@@ -229,8 +292,8 @@ final class StrongholdSearch implements Skill {
     }
 
     private Outcome next(EntityPlayerMPFake p) {
-        if (site != null) {
-            stage(Stage.SITE, "walking to where the eye sank");
+        if (site != null && Math.hypot(site[0]-p.getX(), site[1]-p.getZ()) < 9) {
+            stage(Stage.SITE, "walking to the measured stronghold site");
             Olympus.LOG.info("event=stronghold stage=near agent={} site={},{} throws={} broken={} travelled={}", p.getScoreboardName(),
                     Math.round(site[0]), Math.round(site[1]), thrown, broken, Math.round(travelled));
             return Outcome.RUNNING;
@@ -240,14 +303,20 @@ final class StrongholdSearch implements Skill {
             // a quarter each time without a hint, and throw again from there.
             stage(Stage.THROW, "throwing again from clearer ground");
             if (clearWalks < 3 && p.onGround()) {
-                double heading = hint != null ? Math.atan2(hint.dz(), hint.dx()) : Math.toRadians(90 * clearWalks);
+                var direction = hint != null ? hint : first;
+                double heading = direction != null ? Math.atan2(direction.dz(), direction.dx()) : Math.toRadians(90 * clearWalks);
                 clearWalks++;
-                child = new Walk(BlockPos.containing(p.getX() + Math.cos(heading) * 10, p.getY(), p.getZ() + Math.sin(heading) * 10), 3);
+                child = new Walk(BlockPos.containing(p.getX() + Math.cos(heading) * 10, p.getY(), p.getZ() + Math.sin(heading) * 10), 3)
+                        .timberTrip(p.blockPosition(), claims);
             }
             return Outcome.RUNNING;
         }
         legStart = p.position();
-        stage(Stage.TRAVEL, "following the eye " + Math.round(EyeBearing.leg(estimate, p.getX(), p.getZ(), 32, RETHROW)) + " blocks");
+        course = site == null ? first.survey(surveySide)
+                : new EyeBearing.Ray(p.getX(), p.getZ(), site[0] - p.getX(), site[1] - p.getZ());
+        bestAlong = 0;
+        detour = 0;
+        stage(Stage.TRAVEL, site == null ? "moving sideways for a second bearing" : "walking to the triangulated stronghold");
         return Outcome.RUNNING;
     }
 
@@ -273,22 +342,23 @@ final class StrongholdSearch implements Skill {
     }
 
     private Outcome travel(EntityPlayerMPFake p) {
-        double leg = EyeBearing.leg(estimate, sinceThrow.x, sinceThrow.z, 32, RETHROW);
-        double gone = Math.hypot(p.getX() - sinceThrow.x, p.getZ() - sinceThrow.z);
-        // A walk counts as done within six blocks of its target, so the last few blocks of a leg are never walked.
-        if (gone >= leg - 6) {
-            stage(Stage.THROW, "throwing another eye");
+        double separation = Math.abs(first.baseline(p.getX(), p.getZ()));
+        double remaining = site == null ? LEG : Math.hypot(site[0] - p.getX(), site[1] - p.getZ());
+        if (site != null && remaining < 9) return next(p);
+        if (site == null && (separation >= 29 || separation >= 16 && stalls >= 2)) {
+            if (thrown >= 6) return fail(p, "not enough independent eye sightings");
+            stage(Stage.THROW, "measuring a second bearing");
             return Outcome.RUNNING;
         }
         // Each leg is a short walk along the bearing at the current height. A refused leg swings aside.
         double swing = detour == 0 ? 0 : (detour % 2 == 1 ? 1 : -1) * Math.toRadians(30 * ((detour + 1) / 2));
-        double heading = Math.atan2(bearing.dz(), bearing.dx()) + swing;
-        double run = Math.max(12, Math.min(LEG, leg - gone + 4));
+        double heading = (site == null ? Math.atan2(course.dz(), course.dx())
+                : Math.atan2(site[1] - p.getZ(), site[0] - p.getX())) + swing;
+        double run = Math.min(site == null ? 37 : LEG, remaining);
         legTarget = BlockPos.containing(p.getX() + Math.cos(heading) * run, p.getY(), p.getZ() + Math.sin(heading) * run);
         legStart = p.position();
-        child = new Walk(legTarget, 3);
-        detail = "following the eye: " + Math.round(Math.hypot(p.getX() - sinceThrow.x, p.getZ() - sinceThrow.z)) + "/"
-                + Math.round(leg) + " blocks this leg";
+        child = new Walk(legTarget, 3).timberTrip(p.blockPosition(), claims);
+        detail = site == null ? "measuring a second bearing" : Math.round(remaining) + " blocks to the stronghold";
         return Outcome.RUNNING;
     }
 
@@ -329,7 +399,7 @@ final class StrongholdSearch implements Skill {
             return Outcome.RUNNING;
         }
         if (stageTicks > 1200) return fail(p, "cannot reach the point where the eye sank");
-        child = new Walk(BlockPos.containing(site[0], p.getY(), site[1]), 1.5);
+        child = new Walk(BlockPos.containing(site[0], p.getY(), site[1]), 1.5).timberTrip(p.blockPosition(), claims);
         return Outcome.RUNNING;
     }
 
@@ -337,7 +407,8 @@ final class StrongholdSearch implements Skill {
         switch (stage) {
             case TRAVEL -> {
                 // Progress is distance gained along the bearing, so wandering back and forth does not count.
-                double along = (p.getX() - sinceThrow.x) * bearing.dx() + (p.getZ() - sinceThrow.z) * bearing.dz();
+                double along = site == null ? (p.getX() - sinceThrow.x) * course.dx() + (p.getZ() - sinceThrow.z) * course.dz()
+                        : Math.hypot(site[0] - sinceThrow.x, site[1] - sinceThrow.z) - Math.hypot(site[0] - p.getX(), site[1] - p.getZ());
                 if (done instanceof HillClimb climb) {
                     Olympus.LOG.info("event=stronghold stage=climb agent={} at={} rises={} outcome={} reason=\"{}\"", p.getScoreboardName(),
                             p.blockPosition().toShortString(), climb.rises(), result, done.detail());
@@ -361,7 +432,30 @@ final class StrongholdSearch implements Skill {
                 detour = (detour + 1) % 7;
                 stalls++;
                 // A bank straight ahead that the walker refuses: cut steps up it, along the bearing.
-                var heading = DescentPlan.cardinal(bearing.dx(), bearing.dz());
+                var heading = site == null ? DescentPlan.cardinal(course.dx(), course.dz())
+                        : DescentPlan.cardinal(site[0] - p.getX(), site[1] - p.getZ());
+                if (stalls >= 2 && stalls <= 7 && p.onGround() && !p.isInLiquid()) {
+                    var next = p.blockPosition().offset(heading[0], 0, heading[1]);
+                    var leaves = new CanopyStep(claims);
+                    for (int up : new int[]{1, 0, 2}) {
+                        if (leaves.uncover(p, next.above(up), null)) {
+                            child = leaves;
+                            detail = "opening a gap in natural leaves";
+                            return Outcome.RUNNING;
+                        }
+                    }
+                    if (!(done instanceof Nudge)) {
+                        var surface = new NavigationTerrain(p, true).surfaceTrip();
+                        var here = surface.at(new NavigationRoute.Cell(p.getBlockX(), p.getBlockZ()));
+                        var ahead = surface.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
+                        if (here.level(p.getY()) && ahead.reachableFrom(here, ahead.y())
+                                && ahead.y() >= here.y() && ahead.y() <= here.y() + 1) {
+                            child = new Nudge(next.atY((int) Math.floor(ahead.y())));
+                            detail = "stepping out of a tight spot toward the site";
+                            return Outcome.RUNNING;
+                        }
+                    }
+                }
                 if (stalls >= 2 && climbs < 6 && !(done instanceof HillClimb) && p.onGround() && !p.isInLiquid()
                         && HillClimb.bankAhead(p, heading[0], heading[1])) {
                     climbs++;
@@ -371,9 +465,11 @@ final class StrongholdSearch implements Skill {
                 }
                 if (stalls > 8) {
                     // Every swing up to 90 degrees either side was tried: read a fresh bearing from here, at most twice.
-                    if (++stuckThrows > 2) return fail(p, "no way through toward the stronghold from "
+                    if (site != null || ++stuckThrows > 2) return fail(p, "no way through toward the stronghold from "
                             + p.blockPosition().toShortString() + ": " + done.detail());
-                    stage(Stage.THROW, "throwing another eye to find a way around");
+                    surveySide = -surveySide;
+                    stalls = 0;
+                    return next(p);
                 }
                 return Outcome.RUNNING;
             }
@@ -425,7 +521,10 @@ final class StrongholdSearch implements Skill {
         return outcome;
     }
 
-    @Override public String detail() { return detail; }
+    @Override public String detail() {
+        if (site == null || detail.startsWith("found the End portal room")) return detail;
+        return "Stronghold near X " + Math.round(site[0]) + ", Z " + Math.round(site[1]) + " · " + detail;
+    }
 
     @Override public int step() {
         return switch (stage) {

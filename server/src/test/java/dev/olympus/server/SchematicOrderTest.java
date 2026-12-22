@@ -11,6 +11,16 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SchematicOrderTest {
+    @Test void lookoutRequiresUpperWorkAndAChangedSite() {
+        assertFalse(SchematicOrder.needsLookout(0, 0, 50, -1, 199));
+        assertFalse(SchematicOrder.needsLookout(1, 1, 50, -1, 199));
+        assertFalse(SchematicOrder.needsLookout(4, -1, 3, -1, 0));
+        assertFalse(SchematicOrder.needsLookout(4, 3, 1, -1, 0));
+        assertTrue(SchematicOrder.needsLookout(4, 3, 2, -1, 0));
+        assertFalse(SchematicOrder.needsLookout(4, 3, 3, 0, 0));
+        assertTrue(SchematicOrder.needsLookout(4, 3, 4, 0, 1));
+    }
+
     private static final class Grid {
         final int w, h, l;
         final int[] at;

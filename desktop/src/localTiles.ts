@@ -8,18 +8,35 @@ const aliases:Record<string,string> = {
   deepslate_brick:'deepslate_bricks',deepslate_tile:'deepslate_tiles',nether_brick:'nether_bricks',
   polished_blackstone_brick:'polished_blackstone_bricks',red_nether_brick:'red_nether_bricks',
   prismarine_brick:'prismarine_bricks',quartz:'quartz_block_side',tuff_brick:'tuff_bricks',
-  crafting_table:'crafting_table_front',furnace:'furnace_front',barrel:'barrel_side',bookshelf:'bookshelf',
+  crafting_table:'crafting_table_front',barrel:'barrel_side',bookshelf:'bookshelf',
   smooth_stone:'smooth_stone',grass_block:'grass_block_side',dirt_path:'dirt_path_top',glass_pane:'glass',
+  smooth_quartz:'quartz_block_bottom',purpur:'purpur_block',smooth_sandstone:'sandstone_top',
+  smooth_red_sandstone:'red_sandstone_top',moss_carpet:'moss_block',heavy_weighted:'iron_block',light_weighted:'gold_block',
 };
 export function tileKey(item:string,finish='face') {
   const id=item.replace(/^minecraft:/,'').replace(/^waxed_/,'');
   if (!/^[a-z0-9_]{1,64}$/.test(id)) return '';
   if (finish==='inventory' && tiles.has('item/'+id)) return 'item/'+id;
-  if (['brass','iron','ember','fire','flame','vine','grass','flower','upper','lower','foliage','ground'].includes(finish)) return '';
+  if (finish==='upper'||finish==='lower') return id+(finish==='upper'?'_top':'_bottom');
+  if (finish==='grass' && id==='tall_grass') return 'tall_grass_bottom';
   if (id.endsWith('_door')) return id+(finish==='upperDoor'?'_top':'_bottom');
-  if ((id==='crafting_table' || id==='furnace' || id==='barrel')
-      && (finish==='top' || finish==='side')) return id+'_'+finish;
-  if (id==='grass_block' && finish==='soil') return 'dirt';
+  if (id==='furnace'||id==='smoker'||id==='blast_furnace') {
+    if (finish==='top'||finish==='side'||(id==='smoker'&&finish==='bottom')) return id+'_'+finish;
+    return id+(finish==='lit'?'_front_on':'_front');
+  }
+  if ((id==='crafting_table'||id==='barrel') && (finish==='top'||finish==='side')) return id+'_'+finish;
+  if (id==='cactus') return 'cactus_'+(finish==='top'||finish==='bottom'?finish:'side');
+  if (id==='potted_azalea_bush'||id==='potted_flowering_azalea_bush')
+    return id+(finish==='top'?'_top':finish==='flower'?'_plant':'_side');
+  if (id==='grass_block' && finish==='ground') return 'grass_block_top';
+  if (id==='grass_block' && finish==='bottom') return 'dirt';
+  if (id==='dirt_path') return finish==='side'?'dirt_path_side':finish==='bottom'?'dirt':'dirt_path_top';
+  if (id==='bookshelf' && finish==='top') return 'oak_planks';
+  if (id==='barrel' && finish==='bottom') return 'barrel_bottom';
+  if (id==='azalea'||id==='flowering_azalea') return id+(finish==='top'?'_top':'_side');
+  if (id.endsWith('_carpet') && id!=='moss_carpet') return id.slice(0,-7)+'_wool';
+  if (/^(?:red_)?sandstone$|^quartz_block$/.test(id) && (finish==='top'||finish==='bottom')) return id+'_'+finish;
+  if (id==='quartz_block') return 'quartz_block_side';
   if (id.endsWith('_pane')) return id.slice(0,-5);
   const base=id.replace(shapes,'').replace(/_wood$/,'_log').replace(/_hyphae$/,'_stem');
   if (finish==='end' && /(_log|_stem|bamboo_block)$/.test(base)) return base+'_top';
@@ -42,10 +59,16 @@ export function localTile(item:string,finish='face') { return tiles.get(tileKey(
 export function studioTile(item:string,finish:string) {
   const src=localTile(item,finish);
   if (!src) return;
+  // Client grass, vines and many leaves are grayscale masks. Studio has no
+  // biome data, so tint those masks locally and preserve the original alpha.
+  const tint=item==='spruce_leaves'?[97,153,97]:item==='birch_leaves'?[128,167,85]:
+    /^(?:oak_leaves|dark_oak_leaves|acacia_leaves|jungle_leaves|mangrove_leaves|vine|lily_pad)$/.test(item)?[101,168,61]:
+    finish==='ground'||finish==='grass'||item==='fern'||item==='tall_grass'?[140,190,80]:undefined;
   const out=new Uint8ClampedArray(32*32*4);
   for(let i=0;i<32*32;i++) {
     const from=((i>>6)*16+((i%32)>>1))*4;
     out.set(src.subarray(from,from+4),i*4);
+    if (tint) for (let c=0;c<3;c++) out[i*4+c]=src[from+c]!*tint[c]!/255;
   }
   return out;
 }

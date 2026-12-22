@@ -26,6 +26,7 @@ final class FrontDetail {
     private static final class Frame {
         final List<Mount> mounts;
         final Set<Mount> done = new HashSet<>();
+        long revision = -1;
         int retry;
         Frame(List<Mount> mounts) { this.mounts = mounts; }
     }
@@ -94,8 +95,16 @@ final class FrontDetail {
             if (!mounts.isEmpty()) frames.add(new Frame(mounts));
         }
         for (var frame : frames) {
-            if (now<frame.retry || frame.done.size()==frame.mounts.size()
+            if (now<frame.retry
                     || p.blockPosition().distSqr(frame.mounts.getFirst().stance())>20*20) continue;
+            var receipts=FinishReceipt.archive(p.level());
+            if (frame.revision!=receipts.revision()) {
+                frame.done.clear();
+                for (var mount : frame.mounts)
+                    if (receipts.paid(mount.at,"trim",mount.material)) frame.done.add(mount);
+                frame.revision=receipts.revision();
+            }
+            if (frame.done.size()==frame.mounts.size()) continue;
             var pack=MenuActions.inventory(p);
             if (frame.mounts.stream().filter(m->!frame.done.contains(m)).map(Mount::material).distinct()
                     .noneMatch(j->slot(p,j)>=0 || PorchBeds.trimRecipe(j,pack)!=null)) continue;
@@ -108,6 +117,8 @@ final class FrontDetail {
     }
 
     private final class Shift extends JobSteps {
+        final PorchApproach approach = new PorchApproach();
+        @Override boolean reposition(EntityPlayerMPFake p, Walk failed) { return approach.retry(failed); }
         final Frame frame;
         final Tasks tasks;
         int index, crafted;
@@ -128,8 +139,18 @@ final class FrontDetail {
                     index++;
                     continue;
                 }
-                if (p.position().distanceToSqr(Vec3.atBottomCenterOf(mount.stance))>.42*.42)
-                    return new Walk(mount.stance,.34).surfaceTrip(p.blockPosition());
+                var ray=Sight.ray(p,point(mount));
+                if (!p.isWithinBlockInteractionRange(mount.anchor,0) || !p.isWithinBlockInteractionRange(mount.at,0)
+                        || p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(mount.at))
+                        || !Sight.hits(ray,mount.anchor) || ray.getDirection()!=mount.face) {
+                    // A visible obstruction at the fitting itself must stay in place.
+                    if (!Sight.hits(ray,mount.at)) {
+                        var walk=approach.walk(p,tasks.claims(),mount.at,mount.stance);
+                        if (walk!=null) return walk;
+                    }
+                    index++;
+                    continue;
+                }
                 return new Attach(tasks.claims(),mount);
             }
             return null;
@@ -148,6 +169,11 @@ final class FrontDetail {
         }
     }
 
+    private static Vec3 point(Mount mount) {
+        return Vec3.atCenterOf(mount.anchor).add(mount.face.getUnitVec3().scale(.48))
+                .add(0,mount.part.job()==Job.HOOD?.27:0,0);
+    }
+
     private static final class Attach implements Skill {
         private final Claims claims;
         private final Mount mount;
@@ -164,8 +190,7 @@ final class FrontDetail {
                     || !p.isWithinBlockInteractionRange(anchor,0) || p.isShiftKeyDown()
                     || Place.occupied(p,at) || !claims.acquire(p,at,this) || !claims.acquire(p,anchor,this))
                 return Outcome.SUCCESS;
-            var point=Vec3.atCenterOf(anchor).add(face.getUnitVec3().scale(.48)).add(0,job==Job.HOOD?.27:0,0);
-            var hit=Sight.aim(p,anchor,point);
+            var hit=Sight.aim(p,anchor,point(mount));
             if (hit==null || hit.getDirection()!=face) return Outcome.SUCCESS;
             var wall=p.level().getBlockState(anchor);
             if (!BuiltInRegistries.BLOCK.getKey(wall.getBlock()).getPath().equals(mount.backing)

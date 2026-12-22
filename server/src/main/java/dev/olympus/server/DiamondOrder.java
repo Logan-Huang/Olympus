@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
  * Mine a requested number of diamonds from whatever kit the worker carries, on ordinary terrain.
  * The plan is recomputed from the inventory before every step, exactly like the miners' own goal:
  * timber and a wooden pick, a staircase to stone, stone pick, raw iron and a furnace, an iron pick,
- * then the stairs down to Y -53 and a level strip mine that takes every diamond in view. A failed step
+ * then the stairs down to Y -58 where dry and a level branch taking diamonds in view. A failed step
  * is retried from a new heading instead of ending the order. On success the worker climbs its own stairs.
  */
 final class DiamondOrder implements Skill {
@@ -80,8 +80,11 @@ final class DiamondOrder implements Skill {
             if (!p.onGround()) return Outcome.RUNNING;
             if (++steps > 1500) return failed("order took too many steps");
             current = plan(p, have - initial >= wanted);
-            if (current == null) return returning || have - initial >= wanted ? Outcome.SUCCESS
-                    : failed("no safe next step toward diamond level");
+            if (current == null) {
+                if (have - initial >= wanted) return Outcome.SUCCESS;
+                return failed(Prospect.packHeavy(p) ? "pack full, no accessible shared chest"
+                        : "no safe next step toward diamond level");
+            }
         }
         var outcome = current.tick(p);
         if (outcome == Outcome.RUNNING) return outcome;
@@ -93,13 +96,14 @@ final class DiamondOrder implements Skill {
             return Outcome.RUNNING;
         }
         // On the way home a lost stair is not a reason to fail an order that already has its diamonds.
-        if (returning) return Outcome.SUCCESS;
+        if (returning && p.getInventory().countItem(Items.DIAMOND) - initial >= wanted) return Outcome.SUCCESS;
         failures++;
         Olympus.LOG.info("event=diamond_step_failed agent={} attempt={} y={} reason={}", agent.alias(),
                 attempts + 1, p.getBlockY(), child.detail());
         if (++attempts >= ATTEMPTS) return failed("gave up after " + ATTEMPTS + " failed steps · " + child.detail());
         if (failures % 2 == 0) turns++;
         wait = Math.min(40, 5 * failures);
+        if (child instanceof AtBlock) wait = 100;
         return Outcome.RUNNING;
     }
 
@@ -118,6 +122,17 @@ final class DiamondOrder implements Skill {
             var home = trail.retrace(tasks, p, true, false);
             currentGoal = "Climb the stairs home";
             return home == null ? null : home.action();
+        }
+        returning = false;
+        if (got > 0) trail.partialLoad(initial + got);
+        // Prospect deliberately ends with two slots left. Once back at
+        // the entrance, unload through the normal audited storage job
+        // instead of repeatedly starting an already-finished survey.
+        if (!trail.active() && Prospect.packHeavy(p)) {
+            if (failures >= 3) return null;
+            var deposit = tasks.furnishings.store(agent, p, tasks, tasks.settlement);
+            currentGoal = "Unload mining supplies";
+            return deposit == null ? tasks.mineStore.unload(agent, p, tasks, trail) : deposit.action();
         }
         var decision = Civilization.diamonds(agent, p, tasks, failures, turns, trail, null);
         if (decision != null && decision.action() != null) {

@@ -37,6 +37,11 @@ final class Equipment implements Skill {
     private int done;
     private Outcome outcome = Outcome.RUNNING;
     private String detail = "checking armor and shield";
+    private final boolean freshOnly;
+
+    Equipment() { this(false); }
+    private Equipment(boolean freshOnly) { this.freshOnly = freshOnly; }
+    static Equipment manual() { return new Equipment(true); }
 
     @Override public String detail() { return detail; }
 
@@ -47,7 +52,7 @@ final class Equipment implements Skill {
                 || !player.onGround() || player.isOnFire() || menu.getResultSlot().hasItem()
                 || menu.getInputGridSlots().stream().anyMatch(Slot::hasItem)) return fail("inventory busy");
         if (moves == null) {
-            moves = choose(player);
+            moves = choose(player, freshOnly);
             if (moves.isEmpty()) return fail("no plain equipment for empty slots");
             expected = new ArrayList<>(menu.slots.size());
             for (Slot slot : menu.slots) expected.add(slot.getItem().copy());
@@ -77,7 +82,7 @@ final class Equipment implements Skill {
         return outcome;
     }
 
-    static boolean ready(EntityPlayerMPFake player) { return !choose(player).isEmpty(); }
+    static boolean ready(EntityPlayerMPFake player) { return !choose(player, false).isEmpty(); }
 
     /** A single offhand swap can happen between blows. Never displace a totem or interrupt a menu. */
     static boolean guardHand(EntityPlayerMPFake player) {
@@ -96,7 +101,7 @@ final class Equipment implements Skill {
         return false;
     }
 
-    private static List<Move> choose(EntityPlayerMPFake player) {
+    private static List<Move> choose(EntityPlayerMPFake player, boolean freshOnly) {
         var menu = player.inventoryMenu;
         var inventory = player.getInventory();
         var targets = new EnumMap<EquipmentSlot, Slot>(EquipmentSlot.class);
@@ -108,7 +113,7 @@ final class Equipment implements Skill {
         var best = new EnumMap<EquipmentSlot, Move>(EquipmentSlot.class);
         for (int index = 0; index < Inventory.INVENTORY_SIZE; index++) {
             var stack = inventory.getItem(index);
-            if (stack.getCount() != 1 || stack.isDamaged() || MenuActions.read(stack).id().startsWith("reserved:")) continue;
+            if (stack.getCount() != 1 || !wearable(stack) || freshOnly && stack.isDamaged()) continue;
             var part = stack.is(Items.SHIELD) ? EquipmentSlot.OFFHAND : player.getEquipmentSlotForItem(stack);
             var target = targets.get(part);
             if (target == null || !target.mayPlace(stack)) continue;
@@ -116,7 +121,7 @@ final class Equipment implements Skill {
             double armor = attributes.compute(Attributes.ARMOR, 0, part);
             if (part == EquipmentSlot.OFFHAND ? !stack.is(Items.SHIELD) : armor <= 0) continue;
             var rating = new Rating(armor, attributes.compute(Attributes.ARMOR_TOUGHNESS, 0, part),
-                    attributes.compute(Attributes.KNOCKBACK_RESISTANCE, 0, part), stack.getMaxDamage());
+                    attributes.compute(Attributes.KNOCKBACK_RESISTANCE, 0, part), stack.getMaxDamage() - stack.getDamageValue());
             var previous = best.get(part);
             if (previous != null && rating.compareTo(previous.rating()) <= 0) continue;
             var source = menu.findSlot(inventory, index);
@@ -130,12 +135,24 @@ final class Equipment implements Skill {
         var inventory = actor.getInventory();
         for (int index = 0; index < Inventory.INVENTORY_SIZE; index++) {
             var candidate = inventory.getItem(index);
-            if (!MenuActions.read(candidate).id().startsWith("diamond_")) continue;
+            if (!wearable(candidate)) continue;
+            String name = FieldTools.id(candidate);
+            if (!name.startsWith("diamond_") && !name.startsWith("iron_")) continue;
             var part = actor.getEquipmentSlotForItem(candidate);
-            if (!ORDER.contains(part) || part == EquipmentSlot.OFFHAND || !replaceable(actor.getItemBySlot(part))) continue;
+            if (!ORDER.contains(part) || part == EquipmentSlot.OFFHAND
+                    || !below(actor.getItemBySlot(part), name.startsWith("diamond_"))) continue;
             return new Upgrade(index, part, candidate.copy(), actor.getItemBySlot(part).copy());
         }
         return null;
+    }
+
+    private static boolean wearable(ItemStack stack) {
+        return !stack.isEmpty() && (stack.getComponentsPatch().isEmpty()
+                || stack.isDamaged() && stack.getComponentsPatch().size() == 1 && FieldTools.usable(stack));
+    }
+
+    static boolean below(ItemStack stack, boolean diamond) {
+        return replaceable(stack) && (diamond || !FieldTools.id(stack).startsWith("iron_"));
     }
 
     static boolean replaceable(ItemStack stack) {
@@ -166,7 +183,7 @@ final class Equipment implements Skill {
             return Outcome.FAILED;
         }
 
-        @Override public String detail() { return "upgrading " + part.getName() + " to diamond"; }
+        @Override public String detail() { return "equipping " + FieldTools.id(better).replace('_', ' '); }
         @Override public void stop(EntityPlayerMPFake player) {}
     }
 

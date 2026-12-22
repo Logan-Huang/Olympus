@@ -55,12 +55,17 @@ final class HerdMemory {
      * and spots already visited on this trip. Larger herds are preferred: they can spare an animal.
      */
     Sighting lead(int fromX, int fromZ, int homeX, int homeZ, int limit, long now, Set<String> wanted,
-                  List<int[]> visited) {
+                  List<int[]> visited, boolean needMeal) {
         Sighting best = null;
         double score = Double.POSITIVE_INFINITY;
         for (var s : sightings) {
             long age = now - s.seen();
+            // Do not send a hunter across the valley for a reported breeding
+            // pair, or a lone animal they wouldn't take. Require a fresh look
+            // on arrival even when the report did show a surplus.
+            if (HuntEthics.spare(s.count()) && !(needMeal && s.count() == 1)) continue;
             if (age < 0 || age > FRESH || !wanted.contains(s.species()) || s.distance(homeX, homeZ) > limit
+                    || s.distance(fromX, fromZ) > limit
                     || recentlyChecked(s, now)) continue;
             boolean seen = false;
             for (var v : visited) if (Math.hypot(v[0] - s.x(), v[1] - s.z()) < MERGE) seen = true;
