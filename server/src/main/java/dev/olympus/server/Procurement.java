@@ -30,6 +30,9 @@ final class Procurement {
         static final Site NONE = new Site(false, false, 0);
     }
 
+    /** One wanted item and the amount to hold at the end. */
+    record Want(String item, int count) {}
+
     private static final Map<String, String> SMELTED = Map.of(
             "stone", "cobblestone", "charcoal", ItemNames.LOGS, "iron_ingot", "raw_iron",
             "gold_ingot", "raw_gold", "copper_ingot", "raw_copper", "glass", "sand");
@@ -102,6 +105,50 @@ final class Procurement {
         return List.copyOf(sim.steps);
     }
 
+    /**
+     * Ordered steps until every wanted item is carried together. One trip gathers for the whole list: all of an ore is
+     * mined on the first visit, so a set of armor is one descent and not four.
+     */
+    static List<Step> plan(List<Want> wants, List<Stack> inventory, Site site) {
+        if (wants.size() == 1) return plan(wants.getFirst().item(), wants.getFirst().count(), inventory, site);
+        try {
+            var draft = new Sim(inventory, site);
+            draft.all(wants);
+            var sim = new Sim(inventory, site);
+            for (var step : draft.steps) if (step.kind() == Kind.MINE) sim.bulk.merge(step.item(), step.count(), Integer::sum);
+            for (var ore : List.copyOf(sim.bulk.keySet())) if (sim.pickTier() >= ORES.get(ore)) sim.mine(ore, 0);
+            sim.all(wants);
+            return List.copyOf(sim.steps);
+        } catch (Blocked blocked) {
+            return List.of(new Step(Kind.FAIL, wants.getFirst().item(), 1, blocked.getMessage()));
+        }
+    }
+
+    static boolean met(List<Want> wants, List<Stack> inventory) {
+        return wants.stream().allMatch(want -> count(inventory, want.item()) >= want.count());
+    }
+
+    /** How many of the wanted items are carried, never counting more than was asked. */
+    static int held(List<Want> wants, List<Stack> inventory) {
+        return wants.stream().mapToInt(want -> Math.min(want.count(), count(inventory, want.item()))).sum();
+    }
+
+    /** Ore still to be mined, the slow and dangerous part of any order. */
+    static int ore(List<Step> steps) {
+        return steps.stream().filter(s -> s.kind() == Kind.MINE).mapToInt(Step::count).sum();
+    }
+
+    /** The wants that can still be finished together once {@code failed} has been given up, in their given order. */
+    static List<Want> without(List<Want> wants, List<Stack> inventory, Site site, Step failed) {
+        var kept = new ArrayList<Want>();
+        for (var want : wants) {
+            kept.add(want);
+            if (plan(kept, inventory, site).stream().anyMatch(s -> s.kind() == Kind.FAIL
+                    || s.kind() == failed.kind() && s.item().equals(failed.item()))) kept.removeLast();
+        }
+        return List.copyOf(kept);
+    }
+
     /** A planning dead end. Never thrown out of this class. */
     private static final class Blocked extends RuntimeException {
         Blocked(String reason) { super(reason, null, false, false); }
@@ -139,6 +186,8 @@ final class Procurement {
     private static final class Sim {
         final Map<String, Integer> stock = new LinkedHashMap<>();
         final List<Step> steps = new ArrayList<>();
+        /** Whole-list ore totals, taken in full by the first visit. */
+        final Map<String, Integer> bulk = new LinkedHashMap<>();
         final Site site;
         boolean furnacePlaced;
 
@@ -182,6 +231,22 @@ final class Procurement {
         void step(Step step) {
             steps.add(step);
             if (steps.size() > MAX_STEPS) throw new Blocked("that is too much work for one order");
+        }
+
+        /** A later item may use up an earlier one, such as the sticks inside a torch, so check the whole list again. */
+        void all(List<Want> wants) {
+            for (int round = 0; round < 8; round++) {
+                for (var want : wants) ensure(want.item(), want.count(), 0);
+                if (wants.stream().allMatch(want -> count(want.item()) >= want.count())) return;
+            }
+            throw new Blocked("couldn't line up everything on that list");
+        }
+
+        void mine(String ore, int missing) {
+            Integer total = bulk.remove(ore);
+            int n = total == null ? missing : Math.max(missing, total);
+            step(new Step(Kind.MINE, ore, n));
+            add(ore, n);
         }
 
         void ensure(String want, int n, int depth) {
@@ -228,8 +293,7 @@ final class Procurement {
             var ore = ORES.get(want);
             if (ore != null) {
                 if (ore > 0) needPick(ore, depth);
-                step(new Step(Kind.MINE, want, missing));
-                add(want, missing);
+                mine(want, missing);
                 return;
             }
             var input = SMELTED.get(want);

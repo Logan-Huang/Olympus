@@ -43,6 +43,102 @@ New Studio plots leave unplanted yard cells open, break up straight verges and c
 
 Default aliases run from bot1 to bot25. Permanent slot keys and UUIDs preserve the first 15 identities. A disposable server admitted 25 distinct empty profiles. A separate managed launch verified memory for 25 slots, three joins, a private design during follow, priority changes, emergency stop and backup. Sustained 25-worker throughput is still unmeasured. New installs allow 30 total players. Existing server limits and custom aliases persist.
 
+## December 22 · Merged with 9bcc7a8: ordered houses get built
+
+The work below (chat, Nether, portals beside houses, houses in ordinary play) is merged with main at 9bcc7a8. Main's crews with vacancies replace this branch's own crew takeover, so `HouseDuty` and `SetAside` are gone. Everything was measured in throwaway worlds in a Linux cloud container (4 cores, JDK 25), one run per case unless stated. No model, no player's world and no live client was involved.
+
+**An ordered house, before and after.** Ten residents with empty packs at the natural spawn, nothing supplied, "build a house near me" as the only order (`smokeOrdinaryOrder`). 20 ticks are one second of play.
+
+| World | 9bcc7a8 unchanged | Merged |
+|---|---|---|
+| Seed 7028296076307901882, at the spawn | 0/181 after 48,000 ticks | 181/181 at 9,165 |
+| The same seed, in the valley at 66, −24 | 0/181 after 48,000 ticks | 181/181 at 11,602, moved 107 blocks to −25, 91, 45 |
+| Seed 8675309 | 0/309 after 48,000 ticks | 181/181 at 10,039 |
+| Seed 1 | not run | 181/181 at 7,860 |
+
+On 9bcc7a8 two crews chose the same ground, and two builders failed with "Another construction project occupies this footprint". In the valley every builder in turn failed on the same walk. [ADR 0035](DECISIONS/0035-houses-that-keep-going.md) has what changed.
+
+**A house nobody orders** (`smokeOrdinaryHouse`): 315/315 at 16,077 ticks on seed 7028… (9bcc7a8 also finishes this one: 310/310 at 15,892) and 303/303 at 12,838 on seed 8675309. **After a restart** (`smokeOrdinaryReturn`) the crew took the half-built house up again by itself, 159/315 before and 315/315 after.
+
+**Not fixed here.** Oakbrook House 2 in the live world is a Studio design of 1,580 blocks. The stall main reports at 1,104 of 1,580 was not reproduced or looked at. No run here used that design or the owner's save.
+
+**Also passed on the merged code:** 954 server unit tests; houses on a hill, interrupted, graded and resupplied (240, 242–244); the house portal (248, portal five blocks from the wall); schematic resume (96) and two sites at once (93, `parallel`); quartz trips `cast`, `gate`, `slate` and `kit`; base (4), three-agent shelter (1, 2), seed 1 shelter (12); portal trips on four grounds (57); the built portal, also pushed off course and with deep lava (180); flat Nether trip (182); escapes with the new trunk case (183, 3,420 ticks); lava face, cover, retreat, combat; meals; swimming; floods. `smokeEnterEnd` passed 3 of 3 (it was 3 of 5) and `smokeBlazeRods` 2 of 3. The one that failed had lost its last step home because the shield was still up; the two passes came after that fix.
+
+**Two scenarios fail on 9bcc7a8 as well.** `smokeSchematic -PquartzTrip=shores` ends with "Repeated the Nether survey", because the first trip brought back three of four blackstone. `smokeLoadedReturn -PshaftReturn=orionFlood` passed 1 of 4 on 9bcc7a8 and 3 of 6 on the merged code, on a loaded machine.
+
+**The whole Nether trip on the merged code** (`smokeNetherSearch -PnetherWild=true`): one agent at a natural spawn with an iron pickaxe, 3 diamonds, 4 iron ingots, wood, stone, bread, iron armor, shield and sword. It has to make the portal, enter the Nether and come home within 120,000 ticks, which is 100 minutes of play.
+
+| Worlds | There and back | What stopped the rest |
+|---|---|---|
+| Eight never used before: 105 to 112 | 4 of 8 (105, 106, 107, 108) | 109 killed by a creeper after 70 seconds. 110 found no usable lava and wore out its pickaxe. 111 had 5 obsidian when time ran out. 112 stuck on a clump of leaves high in a tree. |
+| Nine used before: 11, 22, 33, 44, 55, 66, 77, 88, 99 | 5 of 9 (11, 44, 55, 88, 99) | 22 stood in its lit portal when a mob cancelled the job. 33 carried ten obsidian through caves and found no way up. 66 had ten and 77 one when time ran out. |
+
+So **9 of 17, about half**. This is one run per world, and luck with lava and mobs decides much of it. The causes in 22 and 33 were fixed after this round.
+
+A short last round after those two fixes: 33 came home in its rerun, and 22 died (see below). Four more worlds never used before gave 2 of 4: 114 and 116 made it, 113 had no way off a snowy patch ringed by ice, which agents do not walk on, and 115 had ten obsidian when time ran out. Over all twelve fresh worlds that is **6 of 12**.
+
+The time limit belongs to the test. In a game the agent goes on until three searches for lava have come back short or its diamond pickaxe is nearly gone, and then says so in chat.
+
+World 22 was killed at Y 41 by a skeleton it could not reach. An arrow in the air was enough to take the controls away from the search for cover, and with no shield and no room to step aside nothing else was done with them. The two answers swapped about every tick, 323 times, and the agent stood still. Now an arrow it cannot answer leaves the controls with the cover search. `smokeCombat -PswarmDefense=bridge` repeats it on a one-block bridge: 3 of 3 with the change, lowest health 10.5 to 12.4, and 1 of 3 without it, lowest 6.6 to 8.0. World 22 succeeded in an earlier round but in none of these three runs: on the final code the agent took another way, got stuck on a mountain top at Y 138 and gave up.
+
+`smokeCombat` itself is not steady, on main either: 3 of 17 runs failed on `9bcc7a8` and 8 of 35 on this code. Most failures are a third fighter joining one mob, or a worker's chopping job failing, and both also happen on main. In 2 of the 35 the creeper following a wounded worker was gone before the worker had dealt with it, which did not happen in the 17 runs on main. That is too few to tell chance from a change; the check now says why the creeper is gone.
+
+Three faults were found on the way. The miner sometimes dug one block too low, level with the lava, and passed lava it could not use. It refused the terracotta that badlands are made of. And a portal site across water was tried again and again instead of dropped. An archer nobody can reach is now left behind before the shield breaks (4 of 4 in `smokeCombat -PswarmDefense=standoff`).
+
+**Last round on the final code**, each once and all passed: `smokeTest`, `smokeBase` (1,695), `smokeWilderness` seed 1 (1,693), `smokeCombat` (4,074; see above) with `standoff`, `smokeNetherSearch` flat (48,243), `netherMesa` (1,232) and `netherGuest` (432), `smokeLavaFace` (916), `smokePortal` (285), `smokeNetherPortal` (2,859), `smokeHousePortal` (3,714), `smokeEnterEnd` (1,349), `smokeBlazeRods` (4,821), the ordered house in the valley (181/181, 13,941) and `smokeStudioNear` (258/258, 5,198). Unit tests: 954 server, 104 controller, 189 desktop.
+
+Rounds before this one are not comparable. Their test worlds had a protected layer near the spawn, at Y -55 and for a while at Y -20, that kept the miner away from the lava below it. That includes the 4 of 6 further down.
+
+## December 22 · Chat, the Nether from ordinary play, and portals beside houses
+
+Developed and measured on 7653045, before the merge with 9bcc7a8, in a Linux cloud container (4 cores, JDK 25, Node 24.24.0). The owner accepted Minecraft's EULA for that container, so this now ran in disposable worlds. No model, no player's world and no live client was involved.
+
+- Chat. "give me diamond armor", other sets and short lists ("16 torches and a bed") become one order with one reply per item. When no model answers, agents reply from their own state instead of the fixed "I can't answer that right now" line. This part has unit tests only.
+- The Nether. `nether`, `nether_portal`, `blaze_rods` and `enter_end` now fetch what they lack: the kit, water and gravel on foot, and obsidian from the lava in deep caves. Portals the crew has seen are remembered per world. A follower uses the player's portal. An idle agent in the Nether walks home after a minute.
+- Portals beside houses. "build a house with a nether portal" and "add a nether portal to the house" work in chat. The crew can also choose one with its own next house. The house is finished first.
+- The crew's own late game. One fit agent at a time builds the first portal, then fetches rods and pearls and crafts eyes. The stronghold and the End still wait for a player.
+- Everybody eats at 14 health instead of 8 while busy, walls off a tunnel with two stones when something comes that is too much to fight, and gets out of fire, floods, sand and lava edges in more cases.
+
+**The whole trip, in natural worlds** (`smokeNetherSearch -PnetherWild=true`): one agent at a natural spawn, normal difficulty, nights and mobs on, with an iron pickaxe, 3 diamonds, 4 iron ingots, logs, cobble, bread, iron armor, shield and sword. It has to make the portal, enter the Nether and come home. Seeds 42, 7, 314159, 1, 2026 and 8675309, one run each per round:
+
+| Round | Made it there and back | What stopped the rest |
+|---|---|---|
+| 1 | 1 of 6 | Two deaths underground, two found no way up out of a hollow, one could not get back through the portal |
+| 2 | 1 of 6 | Two killed on the way, two had no room to set a crafting table underground, one wore out the diamond pickaxe |
+| 3 | 3 of 6 | No way out of a slot underground, no room for the table, search given up after many interruptions |
+| 4 | 3 of 6 | Burned beside lava, worn pickaxe, a slot in sandstone |
+| 5 | 1 of 3 | Shot in the tunnel, killed at night with an old wound |
+| 6 | 3 of 4 | Went home with nine of ten obsidian |
+| 7 | 4 of 6 | Two with ten obsidian wandered underground, because a second mine had started inside the first. One of them was stopped by hand. |
+| 8 | 1 of 2 | Only the two that failed in round 7. One found too little lava in 119,000 ticks. |
+
+Rounds 5 and 6 were stopped early for newer code, so they count only finished runs. Most of these failures got a fix before the next round, so these six seeds are no fresh sample. Six other seeds are the fairer measure:
+
+| Fresh seed | Result |
+|---|---|
+| 11 | There and back, 72,130 ticks |
+| 44 | There and back, 24,661 ticks |
+| 55 | There and back, 36,120 ticks |
+| 66 | There and back, 96,535 ticks |
+| 22 | Failed. Ten obsidian, then stuck against a terracotta hillside. Second try, with that fixed: stuck in a hollow on a mountain at the start. |
+| 33 | Failed. Found no lava and wore out the pickaxe. Second try: killed by a warden after tunneling into the deep dark. |
+
+So **4 of 6 fresh seeds worked at the first try**, and the two that failed also failed a second time. Trips that worked took 24,000 to 97,000 ticks: one to four Minecraft days, or 20 to 80 minutes at normal speed. This is one run per seed, and luck with lava and mobs decides much of it.
+
+**Fixtures before the merge with 9bcc7a8**, one run each unless stated: house suites 240 (3,676 ticks), 241 (5,591), 242 (4,803), 243 (3,741), the house portal (then 244, now 248; 4,294) and an ordered house in ordinary play, 246 (18,508); three-agent shelter (1, 2), base (4), seed 1 shelter (12), portal trips (57, four landings), the built portal (180, also pushed off course and with deep lava), flat Nether trip (182), escapes (183), lava face (227), `smokeCover` and `smokeRetreat` passed. `smokeBlazeRods` passed 4 of 5 (the fifth came home with 2 of 7 rods and a worn shield). `smokeEnterEnd` passed **3 of 5**: twice silverfish pushed the agent into the lava under the portal room and it burned. `smokeCombat` lost to a creeper once in this round's runs. `smokeHillGrade` failed once because a finished builder stood in front of the crafting table; that is fixed. Its three other runs passed. `smokeStudioNear` needs a machine with nothing else running, because the vanilla watchdog stops it after 60 seconds behind.
+
+Server unit tests: 813, 0 failed. Controller 102 of 102 and desktop 161 of 161, unchanged since. Decisions are in [ADR 0034](DECISIONS/0034-nether-from-ordinary-play.md).
+
+## December 21 · Controller: Studio designs on local models and conflicting reports
+
+Controller only, developed from 7653045 in a Linux cloud container. No gameplay Java, world, real model or live server was involved.
+
+- Studio requests that left the panel or tile open needed 4,400–4,730 bytes with the starter materials in three measured samples, over the 4,096 of the `eco` and default `balanced` profiles. They returned the local design without reaching the model. A sample with both materials fixed already fit. `fitPalette` now shortens the guidance and then the menus. The same samples fit in 3,815–4,065 bytes, and 215 panels with 209 tiles fit both 4,096 and 8,192.
+- A local `budget` refusal no longer counts as a model failure. Before, three oversized designs put ordinary chat on the same model into the 30-second cooldown.
+- A repeated experience or outcome ID with different facts keeps the first report, logs `event=report_conflict` without its content and leaves the link open. Before, it closed the link and cancelled every pending request. Unknown proposals, malformed frames and all other errors still close it.
+
+Node 24.24.0: controller 95 of 95 (five new tests, 90 before), desktop 161 of 161. Tests used simulated Ollama servers, in-memory databases and temporary folders. How well a real local model designs from the shorter guidance is unmeasured.
+
 ## December 21 · Astra before anyone joins
 
 Studio filtered out every offline designer even when the launch granted Astra to all 15 slots. The live session had a ready controller, zero residents online and all 100 requests left. The server also rejected the private design request without a player. Studio now offers assigned slots before anyone joins and reports connection, pause, pending request and allowance issues separately. The controller verifies the console owner, model assignment and Studio brief. See [the design decision](DECISIONS/0024-studio-concepts.md).

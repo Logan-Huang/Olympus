@@ -208,7 +208,8 @@ export class OllamaProvider implements ReasoningProvider {
     const result = Chat.safeParse(await localJson(port, '/api/chat', bounded, {
       model, stream: false, format, keep_alive: keepAliveSeconds, think: false,
       messages,
-      options: { temperature: 0, num_ctx: contextTokens, num_predict: output },
+      // Conversation should not repeat itself word for word. Every decision and design stays deterministic.
+      options: { temperature: input.task === 'dialogue' ? 0.6 : 0, num_ctx: contextTokens, num_predict: output },
     }));
     this.usage.lastElapsedMs = performance.now() - started;
     if (!result.success) throw new InferenceError('invalid_response');

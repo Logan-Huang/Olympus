@@ -288,6 +288,17 @@ final class Combat {
 
     String detail() { return detail; }
 
+    /** An archer that two whole fights could not get near. Its arrows wear the shield out, so it is left behind. */
+    private int unreached = -1, futile, leaveUntil, helpless;
+    private boolean leave;
+
+    /** Once, when a fight with an archer out of reach has been given up. */
+    boolean takeLeave() {
+        boolean now = leave;
+        leave = false;
+        return now;
+    }
+
     /** A short window after a fight in which a worker with a paused task may eat. */
     boolean recovering(int now) { return now < recoverUntil; }
 
@@ -325,7 +336,7 @@ final class Combat {
         } else if (target != null) {
             check(p, now);
         }
-        return incoming != null || target != null || assist != null || dressing != null;
+        return incoming != null && now >= helpless || target != null || assist != null || dressing != null;
     }
 
     /** Carry out the current fight. False once it is over for this tick. */
@@ -348,7 +359,12 @@ final class Combat {
             dressing = null;
             return target != null;
         }
-        if (target == null) return assist != null && help(p, now);
+        if (target == null && assist == null) {
+            // Nothing to block it with and no room to step aside. Leave the controls to whoever looks for cover.
+            helpless = now + 10;
+            return false;
+        }
+        if (target == null) return help(p, now);
         observe(p, now);
         noteShield(p);
         if (crossCut(p, tasks.claims())) return true;
@@ -507,6 +523,7 @@ final class Combat {
             // Keep the normal timeout for stalled or unreachable opponents.
             var skip = ignored.get(mob.getId());
             if (mob == watched || skip != null && !hitMe && !(skip.hurt() && pinnedByLava(p, mob))) continue;
+            if (now < leaveUntil && mob.getId() == unreached && distance > 5) continue;
             // A burning mob in daylight or a mob in lava is left to the sun and the fire.
             if (mob.isInLava() || mob.isOnFire() && !mob.fireImmune() && !hitMe && !ally && distance > 6) continue;
             if (explosive && sighting.approaches > 4) continue;
@@ -1132,6 +1149,15 @@ final class Combat {
                     alias, name(target), why, now - engagedAt, hits, p.getHealth());
         }
         if (ignore > 0) ignored.put(target.getId(), new Ignore(now + ignore, why.equals("health")));
+        if (why.equals("stalled") && hits == 0 && RangedCover.archer(target)) {
+            futile = unreached == target.getId() ? futile + 1 : 1;
+            unreached = target.getId();
+            if (futile >= 2) {
+                futile = 0;
+                leaveUntil = now + 300;
+                leave = true;
+            }
+        }
         // The post stays until the scan on the next tick replaces it, so teammates never see a gap.
         stopArming(p);
         target = null;
@@ -1496,7 +1522,7 @@ final class Combat {
         return hand.is(Items.SHIELD) && FieldTools.usable(hand) && !p.getCooldowns().isOnCooldown(hand);
     }
 
-    private static boolean ownsShield(EntityPlayerMPFake p) {
+    static boolean ownsShield(EntityPlayerMPFake p) {
         var hand = p.getOffhandItem();
         if (hand.is(Items.SHIELD)) return FieldTools.usable(hand) && !p.getCooldowns().isOnCooldown(hand);
         if (!hand.isEmpty()) return false;

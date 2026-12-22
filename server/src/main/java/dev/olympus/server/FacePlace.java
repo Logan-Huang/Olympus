@@ -25,6 +25,7 @@ final class FacePlace implements Skill {
     private final BlockPos target;
     private final BlockPos support;
     private final Direction face;
+    private boolean wet;
     private int ticks;
     private String detail;
 
@@ -48,6 +49,33 @@ final class FacePlace implements Skill {
         return -1;
     }
 
+    /** Fill an open cell against whatever side of it can be seen from here. Null when none can. */
+    static FacePlace against(EntityPlayerMPFake player, BlockPos target) {
+        return player.level().getBlockState(target).isAir() ? fill(player, target) : null;
+    }
+
+    /** The same, into water. The stone takes its place. */
+    static FacePlace into(EntityPlayerMPFake player, BlockPos target) {
+        if (!player.level().getBlockState(target).is(net.minecraft.world.level.block.Blocks.WATER)) return null;
+        var filler = fill(player, target);
+        if (filler != null) filler.wet = true;
+        return filler;
+    }
+
+    private static FacePlace fill(EntityPlayerMPFake player, BlockPos target) {
+        var level = player.level();
+        if (slot(player, FILLER) < 0
+                || player.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(target))) return null;
+        for (var side : Direction.values()) {
+            var support = target.relative(side);
+            var face = side.getOpposite();
+            var state = level.getBlockState(support);
+            if (!state.canBeReplaced() && state.isFaceSturdy(level, support, face) && aimFace(player, support, face) != null)
+                return new FacePlace(FILLER, target, support, face);
+        }
+        return null;
+    }
+
     static int count(EntityPlayerMPFake player, List<Item> materials) {
         int total = 0;
         var inventory = player.getInventory();
@@ -64,7 +92,8 @@ final class FacePlace implements Skill {
         var level = player.level();
         if (!Protection.permits(player, target) || !Protection.permits(player, support)) return fail("protected");
         var current = level.getBlockState(target);
-        if (!current.isAir() && !(current.canBeReplaced() && current.getFluidState().isEmpty()))
+        if (!current.isAir() && !(current.canBeReplaced() && (current.getFluidState().isEmpty()
+                || wet && current.is(net.minecraft.world.level.block.Blocks.WATER))))
             return fail("cell occupied at " + target.toShortString());
         var base = level.getBlockState(support);
         if (base.canBeReplaced() || !base.isFaceSturdy(level, support, face)) return fail("no support at " + support.toShortString());

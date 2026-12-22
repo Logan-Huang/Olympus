@@ -75,6 +75,12 @@ final class CustomBuild extends ConstructionJob {
     }
 
     boolean active() { return finished<workers.size(); }
+    boolean built() { return !active() && open.isEmpty(); }
+    /** Every custom plan has its front door in the middle of the north side. */
+    PortalCourt court() {
+        return new PortalCourt(origin.getX(),origin.getY(),origin.getZ(),plan.width(),plan.depth(),
+                origin.getX()+plan.width()/2,origin.getZ());
+    }
     private String state() { return active()?"build":open.isEmpty()?"built":"stopped"; }
     String status() {
         return plan.name()+" "+plan.width()+"x"+plan.depth()+" | "+state()+" | "+paid.size()+"/"+plan.cells().size()

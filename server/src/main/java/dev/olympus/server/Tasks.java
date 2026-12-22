@@ -17,8 +17,11 @@ final class Tasks {
     private final LiveSnapshot live;
     LiveTerrain.Cell seen(int x, int z) { return live.seen(x,z); }
     private final ControllerLink controller;
-    Tasks(LiveSnapshot live, ControllerLink controller, ProjectJournal journal, StorageLedger storage, Landmarks landmarks) {
+    /** Portals and lava pools the crew has seen in this world. */
+    final PortalBook portals;
+    Tasks(LiveSnapshot live, ControllerLink controller, ProjectJournal journal, StorageLedger storage, Landmarks landmarks, PortalBook portals) {
         this.landmarks = landmarks;
+        this.portals = portals;
         this.claims = new Claims(journal, live.groves());
         this.storage = storage;
         this.settlement = journal.settlement();
@@ -187,18 +190,49 @@ final class Tasks {
     }
 
     Skill follow(EntityPlayerMPFake player, net.minecraft.server.level.ServerPlayer target) {
-        var follow = new Follow(player, target);
+        var first = new Follow(player, target);
         return new Skill() {
-            private String detail = "following " + follow.name();
+            private Follow follow = first;
+            private String detail = "following " + first.name();
             private boolean nearby;
+            // Where they were last seen, and the walk through the portal they took.
+            private BlockPos last = target.blockPosition();
+            private Skill portal;
+            private int crossings, waited;
             @Override public String skillName() { return "follow"; }
             @Override public boolean loitering() { return nearby; }
 
             @Override public Outcome tick(EntityPlayerMPFake walker) {
                 if (walker.level().getServer().getPlayerList().getPlayer(target.getUUID()) != target)
                     return fail("player left");
+                if (portal != null) {
+                    var result = portal.tick(walker);
+                    if (result == Outcome.RUNNING) return result;
+                    String reason = portal.detail();
+                    portal.stop(walker);
+                    portal = null;
+                    if (result == Outcome.FAILED) return fail("lost target at the portal, " + reason);
+                    follow = null;
+                    waited = 0;
+                }
+                if (follow == null) {
+                    // Through. They may have stepped away from the other side while the portal charged.
+                    if (Follow.visible(walker, target)) {
+                        follow = new Follow(walker, target);
+                        detail = "following " + first.name();
+                    } else if (++waited > 100) return fail("lost target after the portal");
+                    else return Outcome.RUNNING;
+                }
+                if (target.level() == walker.level()) last = target.blockPosition();
                 var step = follow.tick(walker);
                 nearby = step == Follow.Result.NEARBY;
+                if (step == Follow.Result.LOST && crossings < 8 && Follow.changedWorld(walker, target)
+                        && last.distSqr(walker.blockPosition()) <= 14 * 14 && Farm.ready(walker)) {
+                    crossings++;
+                    detail = "following " + first.name() + " through the portal";
+                    portal = new PortalTrip(Tasks.this, target.level().dimension() == Level.NETHER);
+                    return Outcome.RUNNING;
+                }
                 return switch (step) {
                     case NEARBY, WALKING -> Outcome.RUNNING;
                     case LOST -> fail("lost target");
@@ -213,7 +247,13 @@ final class Tasks {
                 return Outcome.FAILED;
             }
 
-            @Override public void stop(EntityPlayerMPFake walker) { Survival.inputs(walker).stopAll(); }
+            @Override public boolean crossed(EntityPlayerMPFake walker) { return portal != null && portal.crossed(walker); }
+
+            @Override public void stop(EntityPlayerMPFake walker) {
+                if (portal != null) portal.stop(walker);
+                portal = null;
+                Survival.inputs(walker).stopAll();
+            }
             @Override public String detail() { return detail; }
         };
     }
@@ -227,6 +267,12 @@ final class Tasks {
     }
 
     int activeCount() { return jobs.size(); }
+
+    /** The agent out building a Nether portal, or null. */
+    Agent portalBuilder() {
+        return jobs.entrySet().stream().filter(e -> e.getValue().skill() instanceof NetherJourney trip && !trip.crossing())
+                .map(Map.Entry::getKey).findFirst().orElse(null);
+    }
 
     boolean surveyingTimber(Agent agent, UUID independent) {
         if (!current(agent, independent) || interrupted.containsKey(agent)) return false;
@@ -275,13 +321,8 @@ final class Tasks {
     boolean expectedArrival(Agent agent, EntityPlayerMPFake player) {
         var job = jobs.get(agent);
         return job != null && job.dimension() != player.level().dimension()
-                && (job.skill() instanceof PortalTrip portal && portal.arrived(player)
-                || job.skill() instanceof EndExit exit && exit.arrived(player)
-                // The blaze job crosses through its own portal trips.
-                || job.skill() instanceof BlazeRods rods && rods.arrived(player)
-                || SchematicBuild.arrived(job.skill(), player)
-                // Stepping into a lit End portal is the enter_end job's own arrival.
-                || job.skill() instanceof PortalLight light && light.arrived(player));
+                // Portal trips, End portals and the longer jobs that contain them report their own contact.
+                && job.skill().crossed(player);
     }
 
     // Survival reflexes run before the first ordinary tick on a landing.
@@ -307,6 +348,11 @@ final class Tasks {
             if (point != null) {
                 int away = player.level().getServer().getTickCount() - point.since;
                 if (++point.ticks > 800) {
+                    if (point.back != null) point.back.stop(player);
+                    if (job.skill().displaced(player)) {
+                        interrupted.remove(agent);
+                        return;
+                    }
                     finish(agent, player, "failed", "couldn't safely return to " + job.skill().detail());
                     return;
                 }
@@ -327,6 +373,12 @@ final class Tasks {
                     if (outcome == Skill.Outcome.RUNNING) return;
                     point.back.stop(player);
                     if (outcome == Skill.Outcome.FAILED) {
+                        if (job.skill().displaced(player)) {
+                            interrupted.remove(agent);
+                            Olympus.LOG.info("event=task_displaced agent={} id={} at={} task={}", agent.alias(), job.id(),
+                                    player.blockPosition().toShortString(), job.skill().detail());
+                            return;
+                        }
                         finish(agent, player, "failed", "unsafe return route to " + job.skill().detail());
                         return;
                     }

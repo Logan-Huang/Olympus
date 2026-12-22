@@ -38,7 +38,8 @@ final class WorkBoard {
         if (count != 0 && order != WorkOrder.BLAZE_RODS && order != WorkOrder.ENDER_PEARLS && order != WorkOrder.EYES_OF_ENDER)
             throw new IllegalArgumentException("That job takes no count");
         return switch (order) {
-            case NETHER, OVERWORLD -> new PortalTrip(tasks, order == WorkOrder.NETHER);
+            case NETHER -> new NetherJourney(tasks, agent, true);
+            case OVERWORLD -> new NetherReturn(tasks);
             case REDSTONE, MOB_FARM, GOLD_FARM -> Engineering.create(tasks, Engineering.Plan.valueOf(order.name()));
             case BARTER, NETHERITE, MENDING, TRADING_HALL, BEACON -> Progression.plan(order.id(), tasks, p);
             case BED -> new BedOrder(tasks, p);
@@ -55,12 +56,13 @@ final class WorkBoard {
             case END_CITY -> new EndCity();
             case END_EXIT -> new EndExit();
             case END_CRYSTALS -> new DragonCrystals(tasks.claims());
-            case NETHER_PORTAL -> new NetherPortal(tasks, p);
-            case BLAZE_RODS -> new BlazeRods(tasks, count == 0 ? NetherRules.DEFAULT_RODS : count);
+            case NETHER_PORTAL -> new NetherJourney(tasks, agent, false);
+            case BLAZE_RODS -> new BlazeRods(tasks, count == 0 ? NetherRules.DEFAULT_RODS : count, agent);
             case ENDER_PEARLS -> new EnderHunt(tasks.claims(), count > 0 ? count : EnderHunt.DEFAULT);
             case EYES_OF_ENDER -> new EnderEyes(tasks, count > 0 ? count : EnderEyes.DEFAULT);
             case STRONGHOLD -> new StrongholdSearch(tasks.claims());
-            case END_PORTAL, ENTER_END -> new PortalLight(tasks.claims(), StrongholdView.recall(p), order == WorkOrder.ENTER_END);
+            case END_PORTAL -> new PortalLight(tasks.claims(), StrongholdView.recall(p), false);
+            case ENTER_END -> new EndJourney(tasks, agent);
             case ENCHANTING_TABLE -> new EnchantingSetup(tasks);
             case ENCHANT -> new EnchantJob(tasks);
             case BREW_FIRE_RESISTANCE, BREW_LONG_FIRE_RESISTANCE, BREW_HEALING, BREW_STRONG_HEALING, BREW_STRENGTH,
@@ -70,7 +72,10 @@ final class WorkBoard {
 
     int score(WorkOrder order, EntityPlayerMPFake p) {
         return switch (order) {
-            case NETHER, OVERWORLD -> (int) p.getHealth() + p.getFoodData().getFoodLevel();
+            // Anyone can use a portal. If one has to be built, start with whoever already has the hard parts.
+            case NETHER -> (int) p.getHealth() + p.getFoodData().getFoodLevel() + (FieldKit.diamondPick(p) ? 30 : 0)
+                    + 3 * Math.min(10, p.getInventory().countItem(net.minecraft.world.item.Items.OBSIDIAN));
+            case OVERWORLD -> (int) p.getHealth() + p.getFoodData().getFoodLevel();
             case REDSTONE, MOB_FARM, GOLD_FARM -> Engineering.score(p, Engineering.Plan.valueOf(order.name()));
             case BARTER, NETHERITE, MENDING, TRADING_HALL, BEACON -> Progression.score(order.id(), p);
             case BED -> BedOrder.score(MenuActions.inventory(p));

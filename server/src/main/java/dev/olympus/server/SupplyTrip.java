@@ -2,7 +2,6 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 
 /** One assignee's share of a request, with independent receipts for every stack. */
@@ -13,9 +12,13 @@ final class SupplyTrip extends JobSteps {
     private final SupplyRequest request;
     private final DeliveryChest chest;
     private final int quantity;
+    /** What is still to hand over, by wanted item. One entry unless the order is a list. */
+    private final java.util.Map<String,Integer> left=new java.util.LinkedHashMap<>();
+    private final String label;
     private final MineTrail trail=new MineTrail();
     private int steps, delivered, approaches;
     private HandOver hand;
+    private String handing;
     private Transfer deposit;
     private boolean assembled;
     // Obtain-then-deliver: nobody carried enough, so this worker makes, chops, smelts or mines it first.
@@ -23,6 +26,7 @@ final class SupplyTrip extends JobSteps {
     private final boolean obtain;
     private Procure procure;
     private boolean obtained;
+    private String shortfall="";
 
     SupplyTrip(Tasks tasks, Agent agent, ServerPlayer sender, SupplyRequest request, DeliveryChest chest, int count) {
         this(tasks,agent,sender,request,chest,count,false,null);
@@ -34,7 +38,22 @@ final class SupplyTrip extends JobSteps {
         this.request=request; this.chest=chest; quantity=count;
         this.obtain=obtain && request.kind()==SupplyRequest.Kind.GIVE && chest==null;
         this.jobs=jobs;
+        left.put(request.item(),count);
+        label=ItemNames.label(request.item(),count);
     }
+
+    /** Everything on a list, obtained in one trip and then handed over piece by piece. */
+    SupplyTrip(Tasks tasks, Agent agent, ServerPlayer sender, java.util.List<SupplyRequest> parts, String label, Procure.Jobs jobs) {
+        this.tasks=tasks; this.agent=agent; this.sender=sender; this.jobs=jobs; this.label=label;
+        request=parts.getFirst();
+        chest=null;
+        obtain=true;
+        for (var part:parts) left.merge(part.item(),part.count(),Integer::sum);
+        quantity=left.values().stream().mapToInt(i->i).sum();
+    }
+
+    /** The part of a list that had to be given up and why, or an empty string. */
+    String shortfall() { return shortfall; }
 
     /** Carried plain stock. Generic requests ("wood", "planks", "food") count every member of the group. */
     static int stock(EntityPlayerMPFake p, String id) {
@@ -78,14 +97,27 @@ final class SupplyTrip extends JobSteps {
     }
 
     @Override String name() {
-        return (obtain?"getting "+ItemNames.label(request.item(),quantity)+" for "+sender.getGameProfile().name()
+        return (obtain?"getting "+label+" for "+sender.getGameProfile().name()
                 :request.label())+" "+confirmed()+"/"+quantity;
     }
     int confirmed() { return delivered+(hand!=null?hand.confirmed():deposit!=null?deposit.verified():0); }
 
     @Override void completed(EntityPlayerMPFake p, Skill child) {
-        if (child==procure) obtained=true;
+        if (child==procure) {
+            obtained=true;
+            if (procure.shortfall()!=null) {
+                var kept=new java.util.HashSet<String>();
+                for (var want:procure.wants()) kept.add(want.item());
+                shortfall="Missing "+SupplyKit.join(left.entrySet().stream().filter(e->!kept.contains(e.getKey()))
+                        .map(e->ItemNames.label(e.getKey(),e.getValue())).toList())+": "+procure.shortfall();
+                left.keySet().retainAll(kept);
+            }
+        }
         if (deposit!=null || hand!=null) {
+            if (hand!=null) {
+                int given=hand.confirmed();
+                left.computeIfPresent(handing,(id,n)->n>given?n-given:null);
+            }
             delivered=confirmed();
             hand=null;
             deposit=null;
@@ -93,14 +125,15 @@ final class SupplyTrip extends JobSteps {
     }
 
     @Override Skill next(EntityPlayerMPFake p) {
-        if (delivered>=quantity) return null;
+        if (delivered>=quantity || left.isEmpty()) return null;
         if (++steps>(obtain?2048:512) || !sender.isAlive() || sender.isRemoved() || sender.level()!=p.level())
             return fail("requester unavailable or travel budget reached");
         boolean tool=request.kind()==SupplyRequest.Kind.TOOL;
         if (obtain && !obtained) {
             // Procure succeeds only once the pack holds the full amount. Its failure ends this trip with the reason.
-            if (stock(p,request.item())>=quantity-delivered) obtained=true;
-            else return procure=new Procure(tasks,agent,request.item(),quantity-delivered,trail,jobs);
+            var wants=left.entrySet().stream().map(e->new Procurement.Want(e.getKey(),e.getValue())).toList();
+            if (Procurement.met(wants,MenuActions.inventory(p))) obtained=true;
+            else return procure=new Procure(tasks,agent,wants,trail,jobs);
         }
         if (tool && stock(p,request.item())==0) {
             if(assembled || FieldTools.redundant(p,request.item())) return fail("already carrying an equivalent or better tool");
@@ -123,9 +156,10 @@ final class SupplyTrip extends JobSteps {
         }
         int n=Math.min(64,quantity-delivered);
         if (chest==null) {
-            String id=concrete(p,request.item());
-            if (id==null) return fail("no "+request.label()+" left to hand over");
-            return hand=new HandOver(sender,id,Math.min(n,stock(p,id)));
+            handing=left.keySet().iterator().next();
+            String id=concrete(p,handing);
+            if (id==null) return fail("no "+ItemNames.label(handing,2)+" left to hand over");
+            return hand=new HandOver(sender,id,Math.min(Math.min(n,left.get(handing)),stock(p,id)));
         }
         deposit=Transfer.delivery(request.item(),n,chest,tasks.storage());
         return new AtBlock(tasks.claims(),chest.at(),deposit);

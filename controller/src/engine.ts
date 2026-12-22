@@ -14,6 +14,7 @@ import type { ReadCredential } from './api.js';
 import { OllamaOptionsSchema } from './ollama.js';
 import type { ReasoningInput } from './reasoning.js';
 import { ModelsSchema, ProviderRouter, RoutingSchema, type Decision, type Task } from './router.js';
+import { smallTalk, tidySpeech } from './chat.js';
 import { directAction, permitted } from './policy.js';
 import { InferenceError, InferenceQueue, QueueOptionsSchema } from './queue.js';
 import { Store, sha256 } from './store.js';
@@ -70,6 +71,7 @@ export class OlympusEngine {
   private readonly shutdown = new AbortController();
   private readonly triage: ChatTriage | undefined;
   private readonly dialogue = new Map<string, { at: number; turns: { question: string; reply: string }[] }>();
+  private readonly lines = new Map<string, number>();
   private closed = false;
 
   constructor(options: EngineOptions, credential?: ReadCredential, private readonly plan?: ChatPlan) {
@@ -172,6 +174,18 @@ export class OlympusEngine {
     const clean = reply.normalize('NFKC').replaceAll('/', ' ').replaceAll(String.fromCharCode(92), ' ').trim();
     const action = ActionSchema.safeParse({ type: 'speak', text: clean.slice(0, 160).trim() });
     return action.success ? action.data : { type: 'wait' };
+  }
+
+  /** Words only, built from the message and this player's own facts. The varied wording follows the conversation. */
+  private chatLine(instruction: string, state: ValidatedObservation, conversation: string): Action | undefined {
+    const turns = this.lines.get(conversation) ?? 0;
+    this.lines.delete(conversation);
+    this.lines.set(conversation, turns + 1);
+    const first = this.lines.keys().next().value;
+    if (first && this.lines.size > 64) this.lines.delete(first);
+    const line = tidySpeech(smallTalk(instruction, { state, profile: this.options.agents[state.agentId], turns }));
+    const action = ActionSchema.safeParse({ type: 'speak', text: line });
+    return action.success ? action.data : undefined;
   }
 
   /** The authenticated game server checks signed sender, allowlist and rate limit. */
@@ -286,8 +300,13 @@ export class OlympusEngine {
     try {
       let action: Action = { type: 'wait' };
       let source: Proposal['source'] = 'fallback';
-      const unavailable: Action = { type: 'speak', text: "I can't answer that right now. Try asking what I'm doing or what I'm carrying." };
-      if (playerChat && permitted(unavailable, state, task)) action = unavailable;
+      const prior = this.dialogue.get(conversation);
+      const history = task === 'dialogue' && prior && started - prior.at < 900_000 ? prior.turns : undefined;
+      // Memory stays with the owner. A visitor asking about it gets ordinary conversation.
+      const known = task === 'dialogue' && !(playerChat && /^what do you remember/iu.test(objective.instruction.trim()))
+        && player ? this.answer(objective.instruction, player) : undefined;
+      const spoken = task === 'dialogue' && player ? known ?? this.chatLine(objective.instruction, player, conversation) : undefined;
+      if (spoken && permitted(spoken, state, task)) action = spoken;
       if (direct && permitted(direct, state, task)) {
         action = direct;
         source = 'deterministic';
@@ -301,12 +320,10 @@ export class OlympusEngine {
           worldId, agentId, query: objective.instruction, limit: brief ? 2 : 6,
         });
         const { profile, mood } = this.biography(worldId, agentId);
-        const prior = this.dialogue.get(conversation);
-        const history = task === 'dialogue' && prior && started - prior.at < 900_000 ? prior.turns : undefined;
         const facts = brief ? { instruction: objective.instruction, alias, team: task === 'dialogue' ? team : undefined }
           : { ...objective, alias, health, food, inventory, visiblePlayers, recipes, placements, allowedActions };
-        const context = JSON.stringify(task === 'dialogue' ? { profile, mood, health, food, team,
-          inventory: Object.fromEntries(Object.entries(inventory).slice(0, 8)) }
+        const context = JSON.stringify(task === 'dialogue' ? { profile, mood, health, food, team, scene: player?.scene,
+          inventory: Object.fromEntries(Object.entries(inventory).slice(0, 16)) }
           : task === 'architecture' ? { ...facts, specialty: profile?.specialty } : { ...facts, profile, mood });
         const site = objective.site;
         const district = objective.district;
@@ -321,10 +338,11 @@ export class OlympusEngine {
         const fingerprint = sha256(JSON.stringify([worldId, agentId, owner, task, request]));
         // A slow or unavailable model cannot turn speech into gameplay. Fallback only
         // reads the authenticated brief and local facts, never the model's output.
-        const fallback = !player ? undefined : playerChat ? unavailable : task === 'dialogue' ? this.answer(objective.instruction, player)
+        const fallback = !player ? undefined : task === 'dialogue' ? spoken
           : objective.technical ? objective.technical.local
           : this.options.requireAstra || this.plan?.designOnly ? undefined : design?.local;
-        const budget = fallback ? task === 'dialogue' ? 8000 : 16000 : undefined;
+        // A sleeping model needs time to load. Wait for it when the local line would only be small talk.
+        const budget = fallback ? known ? 8000 : task === 'dialogue' ? 20_000 : 16_000 : undefined;
         try {
           const candidate = await this.queue.submit(fingerprint, priority, token => {
             queued = Math.round(performance.now() - started);
@@ -399,6 +417,7 @@ export class OlympusEngine {
     this.closed = true;
     this.shutdown.abort();
     this.dialogue.clear();
+    this.lines.clear();
     this.triage?.close();
     this.queue.close();
     this.store.close();

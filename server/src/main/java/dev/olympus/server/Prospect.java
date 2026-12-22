@@ -12,7 +12,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** Cut a walkable staircase one tread at a time. No coordinates for veins, no mining below our feet. */
 final class Prospect extends JobSteps {
-    enum Goal { STONE, IRON, DIAMOND }
+    enum Goal { STONE, IRON, DIAMOND, LAVA }
     static final int DIAMOND_LEVEL = -58;
     private static final java.util.List<BlockPos> VEIN = veinOffsets();
     private static final java.util.List<BlockPos> DEEP_SAMPLE = sampleOffsets();
@@ -61,7 +61,7 @@ final class Prospect extends JobSteps {
 
     private int value(EntityPlayerMPFake p, Item product, boolean returning) {
         if (product == Items.DIAMOND) return 7;
-        if (returning) return 0;
+        if (returning || goal == Goal.LAVA) return 0;
         int carried = p.getInventory().countItem(product);
         if (product == requested && product != Items.RAW_IRON) return carried < 64 ? 6 : 0;
         if (product == Items.RAW_IRON) {
@@ -114,6 +114,7 @@ final class Prospect extends JobSteps {
     private BlockPos stairhead;
     // The face we just exposed and the dry hole we can still patch.
     private BlockPos fleeing;
+    private java.util.function.Predicate<EntityPlayerMPFake> found = p -> false;
     private BlockPos breach;
     private BlockPos source;
     private Place patch;
@@ -137,6 +138,17 @@ final class Prospect extends JobSteps {
         this.forward = forward;
     }
 
+    /** Stop digging, content, as soon as this holds. */
+    Prospect seeking(java.util.function.Predicate<EntityPlayerMPFake> found) {
+        this.found = found;
+        return this;
+    }
+
+    /** Lava under the level of the floor cannot run up into the tunnel, and is what a lava miner is after. */
+    private int lowestLava() { return goal == Goal.LAVA ? depth : Integer.MIN_VALUE; }
+
+    private BlockPos visibleLava(EntityPlayerMPFake p, BlockPos center) { return LavaWatch.visible(p, center, 2, lowestLava()); }
+
     @Override String name() {
         return (passage == null ? "prospecting " + forward.getName() : "following a visible cave " + passage.getName()) + (firstDiamonds < 0 ? "" : " at Y " + depth) + " · " + cuts + " mined, " + strides + " steps";
     }
@@ -145,7 +157,7 @@ final class Prospect extends JobSteps {
         if (++age > 2400) { fail("expedition timeout"); return Outcome.FAILED; }
         if (settling > 0) {
             // A cut can open a lava pocket. Lava spreads one block per 30 ticks, so react before the settle wait ends.
-            if (age % 3 == 0 && p.onGround() && LavaWatch.visible(p, p.blockPosition(), 2) != null) settling = 0;
+            if (age % 3 == 0 && p.onGround() && visibleLava(p, p.blockPosition()) != null) settling = 0;
             else {
                 settling--;
                 return Outcome.RUNNING;
@@ -172,7 +184,7 @@ final class Prospect extends JobSteps {
             trail.mined();
             // The third cut into a wall can expose lava outside the
             // walking scan. Check the new opening before stepping past it.
-            source = LavaWatch.exposed(p, dug.target());
+            source = LavaWatch.exposed(p, dug.target(), lowestLava());
             if (source != null) {
                 breach = dug.target();
                 trail.hazard(source);
@@ -222,6 +234,10 @@ final class Prospect extends JobSteps {
         }
         if (fleeing != null) return fail(threat + " beside the face at " + fleeing.toShortString());
         if (!p.onGround() || p.isInLiquid() || p.getHealth() <= 6) return fail("need footing and health");
+        if (found.test(p)) {
+            trail.record(p.blockPosition());
+            return null;
+        }
         // Only close the dry hole this job just dug, using an actual
         // support and paid stone. Even a sealed branch is abandoned.
         if (breach != null) {
@@ -237,7 +253,7 @@ final class Prospect extends JobSteps {
         }
         // Remember the source after closing the hole. Retreat along
         // witnessed treads and mark this heading as a dead end.
-        var lava = source != null ? source : LavaWatch.visible(p, p.blockPosition(), 2);
+        var lava = source != null ? source : visibleLava(p, p.blockPosition());
         if (lava != null) {
             fleeing = lava;
             trail.hazard(lava);
@@ -253,7 +269,7 @@ final class Prospect extends JobSteps {
         trail.miningOre(goal != Goal.STONE);
         // The player can feel a shrieker's Darkness through a tunnel roof.
         // Back off on an actual warning. A whole biome can span the mine.
-        if (depth < 0 && trail.length() >= 12 && goal == Goal.DIAMOND
+        if (depth < 0 && trail.length() >= 12 && (goal == Goal.DIAMOND || goal == Goal.LAVA)
                 && p.hasEffect(net.minecraft.world.effect.MobEffects.DARKNESS)) {
             var at = p.blockPosition();
             var back = trail.retreat(tasks, at, at, 12);
@@ -277,7 +293,7 @@ final class Prospect extends JobSteps {
         if (!upgraded && stone(p) >= 3 && stone(p) > firstStone) return null;
         if (Excavate.pick(p, Blocks.STONE.defaultBlockState()) < 0) return fail("pickaxe worn out");
         var here = p.blockPosition();
-        int targetLevel = iron ? trail.branchLevel(here) : 16;
+        int targetLevel = goal == Goal.LAVA ? LavaMine.LEVEL : iron ? trail.branchLevel(here) : 16;
         var offset = p.position().subtract(Vec3.atBottomCenterOf(here));
         if (Math.max(Math.abs(offset.x), Math.abs(offset.z)) > 0.19) {
             collecting = true;
@@ -394,11 +410,12 @@ final class Prospect extends JobSteps {
             var follow = exposeBorder(p, here);
             if (follow != null) { borderCuts++; return follow; }
         }
-        if (strides >= 8 || returning || packHeavy(p) || !iron && inv.countItem(Items.RAW_IRON) > firstIron
+        // Rubble is no reason to climb home without the obsidian. It only has to leave room for one more stack.
+        if (strides >= 8 || returning || goal != Goal.LAVA && packHeavy(p) || !iron && inv.countItem(Items.RAW_IRON) > firstIron
                 && inv.countItem(Items.RAW_IRON) >= 3) return null;
         attempted = null;
         Direction bank = null;
-        if (goal != Goal.STONE && upgraded && !trail.nearBridge(here)) {
+        if (goal != Goal.STONE && upgraded && !blind && !trail.nearBridge(here)) {
             var route = CaveRoute.next(p, trail, claims, passage == null ? forward : passage,
                     product -> value(p, product, false));
             // A stone pick can follow a short covered shelf into a chamber,
@@ -464,7 +481,7 @@ final class Prospect extends JobSteps {
         }
         boolean descend = !(bank == null && detour && !exposed && strides < 3) && !trail.nearBridge(here)
                 && depth > targetLevel;
-        if (descend && depth <= -53 && (wet(p, ahead) || LavaWatch.visible(p, ahead.below(), 2) != null)) descend = false;
+        if (descend && depth <= -53 && (wet(p, ahead) || visibleLava(p, ahead.below()) != null)) descend = false;
         for (int y = 1; y >= (descend ? -1 : 0); y--) {
             var pos = ahead.above(y);
             if (y == -1 && water(p, pos)) return riseOverWater(p, here, ahead);
@@ -496,7 +513,7 @@ final class Prospect extends JobSteps {
                     && (ExposedOre.product(state) == Items.RAW_COPPER || ExposedOre.product(state) == Items.RAW_GOLD)
                     && FieldKit.reserve(p, trail).gemCuts() <= MiningReserve.ORE_RESERVE)
                 return fail("turning around a seam to save the pick for diamonds");
-            if (!Excavate.allowed(state) || !Excavate.brush(state) && !Excavate.soil(state) && !Excavate.loose(state) && Excavate.pick(p, state) < 0)
+            if (!Excavate.allowed(p, pos, state) || !Excavate.brush(state) && !Excavate.soil(state) && !Excavate.loose(state) && !state.is(Blocks.CLAY) && Excavate.pick(p, state) < 0)
                 return fail("cannot mine " + net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath());
             cuttingHeadroom = y == 1;
             return new Excavate(claims, pos, state, point).tunnelCut();
@@ -522,7 +539,7 @@ final class Prospect extends JobSteps {
             // (Benchmark: a diamond order at Y 41 failed 20 times on "no dry bridge approach" at such a ledge.)
             if (goal != Goal.STONE && !exposed && depth < 48 && floor.usable() && floor.y() == Math.rint(floor.y())
                     && floor.y() < landing.getY() && depth - floor.y() >= 2 && depth - floor.y() <= 3
-                    && floor.y() >= (iron ? targetLevel : targetLevel - 3)) {
+                    && floor.y() >= (iron || goal == Goal.LAVA ? targetLevel : targetLevel - 3)) {
                 var drop = new BlockPos(ahead.getX(), (int) floor.y(), ahead.getZ());
                 var origin = new NavigationTerrain(p).at(new NavigationRoute.Cell(here.getX(), here.getZ()));
                 if (floor.reachableFrom(origin, floor.y()) && CaveRoute.natural(p.level().getBlockState(drop.below()))
@@ -550,7 +567,7 @@ final class Prospect extends JobSteps {
             if (here.equals(repairedFrom)) return fail("previous repair has no safe landing");
             if (floor == NavigationRoute.Surface.DANGER && !overWater) {
                 trail.hazard(ahead.below());
-                return fail("hazard below next tread");
+                return fail("hazard below next tread: " + terrainHazard(p, ahead, landing));
             }
             if (claims.building(step) || claims.inYard(step) || !Protection.permits(p, step))
                 return fail("protected landing");
@@ -576,10 +593,24 @@ final class Prospect extends JobSteps {
             repairedFrom = here;
             return new BridgeReach(claims, span, forward, repair);
         }
+        // Loose ground over a cave holds only until the next cut beside it. Take it out and lay a stone instead.
+        var tread = landing.below();
+        var ground = p.level().getBlockState(tread);
+        if (!exposed && ground.getBlock() instanceof net.minecraft.world.level.block.FallingBlock && Excavate.loose(ground)
+                && stone(p) > 0 && !trail.tread(tread) && !claims.building(tread) && !claims.inYard(tread)
+                && Protection.permits(p, tread))
+            return new Excavate(claims, tread, ground, Vec3.atBottomCenterOf(landing).subtract(0, 0.01, 0));
         if (exposed && descend && cuts > 0 && (trail.length() == 1 || trail.reachesRavine() && trail.length() <= 12))
             stairhead = here.immutable();
         return new Walk(landing, 0.4);
     }
+
+    /** Dig straight on and take no notice of caves, for a miner who has been going round in one. */
+    Prospect blind(boolean on) {
+        blind = on;
+        return this;
+    }
+    private boolean blind;
 
     // A vein often bends behind one ordinary block. Sample exposed rock
     // next to an actual diamond cut, then inspect the newly visible faces.
@@ -723,6 +754,17 @@ final class Prospect extends JobSteps {
             if (Sight.hits(hit, pos) && p.level().getBlockState(pos).is(Blocks.WATER)) return true;
         }
         return false;
+    }
+
+    /** What a refused tread shows, for the log. */
+    private static String terrainHazard(EntityPlayerMPFake p, BlockPos ahead, BlockPos landing) {
+        var text = new StringBuilder();
+        for (var pos : new BlockPos[]{ahead, landing, landing.below()}) {
+            if (!text.isEmpty()) text.append(", ");
+            text.append(Sight.sees(p, pos) || p.level().getBlockState(pos).isAir()
+                    ? net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(p.level().getBlockState(pos).getBlock()).getPath() : "unseen");
+        }
+        return text.toString();
     }
 
     private static boolean water(EntityPlayerMPFake p, BlockPos pos) {

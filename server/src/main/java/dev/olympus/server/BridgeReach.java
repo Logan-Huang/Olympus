@@ -21,6 +21,12 @@ final class BridgeReach implements Skill {
         this.place = new Place(claims, boards, target);
     }
 
+    /** The footing is the last leaf of a tree crown. */
+    BridgeReach offLeaf() {
+        place.offLeaf(anchor);
+        return this;
+    }
+
     @Override public Outcome tick(EntityPlayerMPFake player) {
         if (!Farm.ready(player) || !player.onGround() || !Protection.permits(player, target)
                 || !Protection.permits(player, anchor) || ++ticks > 36) return fail("unsafe footbridge approach");
@@ -29,7 +35,10 @@ final class BridgeReach implements Skill {
         double progress = delta.dot(direction);
         if (Math.abs(delta.y) > 0.02 || progress < -0.26 || progress > 0.81
                 || Math.abs(delta.dot(along.getClockWise().getUnitVec3())) > 0.29
-                || !Sight.hits(Sight.ray(player, Vec3.atCenterOf(anchor)), anchor)) return fail("lost footing");
+                || !Sight.hits(Sight.ray(player, Vec3.atCenterOf(anchor)), anchor)
+                // Standing in a portal, only the near edge of the sill is in view.
+                && !Sight.hits(Sight.ray(player, Vec3.atCenterOf(anchor).add(direction.scale(0.45)).add(0, 0.499, 0)), anchor))
+            return fail("lost footing");
         var input = Survival.inputs(player);
         input.setSneaking(true);
         if (progress < 0.60 || ticks == 1) {

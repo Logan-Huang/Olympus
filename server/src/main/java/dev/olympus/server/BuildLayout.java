@@ -149,11 +149,14 @@ final class BuildLayout {
         return local.blocks().stream().filter(b -> b.y() > 2 && assigned(b, worker, List.of())).toList();
     }
 
-    Map<String, Integer> cost(int worker) {
+    Map<String, Integer> cost(int worker) { return cost(worker, b -> true); }
+
+    /** What a worker still has to bring when some of the cells have been placed already. */
+    Map<String, Integer> cost(int worker, java.util.function.Predicate<Blueprint.Block> owed) {
         var columns = columns(worker);
         var cost = new TreeMap<String, Integer>();
         for (var b : local.blocks()) {
-            if (assigned(b, worker, columns)) cost.merge(b.item(), 1, Integer::sum);
+            if (assigned(b, worker, columns) && owed.test(b)) cost.merge(b.item(), 1, Integer::sum);
         }
         return Map.copyOf(cost);
     }

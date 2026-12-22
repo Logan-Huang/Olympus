@@ -11,15 +11,25 @@ The crew checks ordinary stacks on hand. “All” includes eligible carriers in
 
 Choose **Build in survival** in Studio at any time. Projects opens with the blueprint library on top. If the crew is busy, choose **Replace ‹project›** and confirm once; its placed blocks and receipts stay. The design's survival check then runs, and you choose builders. In chat, say **build a house near me** or **make house**. If you have exported a Studio design, the newest one is built on the levelest ground the crew has mapped within about 12 blocks in front of you, by up to five free residents. Otherwise three residents build a cottage, rotating Tide, Briar and Hearth. **Build a starter base** still starts the three-agent shelter. Say **finish the house** to send a crew back to a stopped design or a halted house; only blocks without a receipt are laid.
 
+A Studio design usually uses blocks the crew cannot make, such as mud bricks, lanterns or stripped wood. The crew names them in chat when it starts. Put them in a chest beside the site or hand them to a builder, or the design stops with gaps. For a house the crew makes entirely by itself, say **build a simple house near me**. You can say it while you fly; the ground below you counts.
+
+You do not have to say **finish the house** after a setback. When a builder dies or gets stuck, another resident takes the place, and the crew returns to an unfinished house after a server restart. If there is no room where you asked, or nobody finds a way there, the house moves to level ground the crew can reach, sometimes a hundred blocks away. The crew tells you the new place in chat, and **house status** in chat or Projects says where the house stands. **Replace** in Projects or **stop** ends the attempts. Builders must be in Civilization mode, and at least three must be alive.
+
 In Studio, **Interior** picks the room palette (rustic, cottage, coastal, royal or modern colour) and **Floors** picks the floor pattern. Words in your brief such as “modern” or “colourful” choose them too. Every room is furnished: sofas, dining tables, a bar, book walls, planters, beds and lights. A design without a reachable bed, or with a blocked door, is not shown; Studio names the problem instead.
 
 ## The Nether
 
-With a diamond pick, a water bucket, an iron ingot, and lava and gravel in sight, **@Atlas build a nether portal** makes obsidian, crafts flint and steel, and builds and lights a portal. **@Hades get 3 blaze rods** (default 7) crosses a lit portal, finds a fortress by sight, fights blazes with shield, bow and sword, and walks home with the rods. Both jobs have only been tested in built test arenas so far.
+**Build a nether portal** sends one agent to do the whole job: get a diamond pick, a bucket and iron, find water and gravel on foot, dig down to cave lava at Y -54 unless a lava pool is in view, make ten obsidian, climb home, and build and light the portal where you asked. It takes one to four Minecraft days (20 to 80 minutes), most of it digging. **Go to the nether** uses a portal the crew knows, or makes one, and walks through. **Follow me** follows you through a portal. **Return to the overworld** brings an agent home.
+
+**Build a house with a nether portal** builds the house first, then the portal beside it. **Add a nether portal to the house** does it for a finished house within 96 blocks. The crew can also decide to add one to its own next house once somebody has a diamond pick. **Find a nether portal** tells you where the nearest known one is.
+
+**@Hades get 3 blaze rods** (default 7) reaches the Nether, finds a fortress by sight, fights blazes with shield, bow and sword, and walks home with the rods. In Civilization mode, one well-equipped agent at a time also works toward rods, pearls and eyes of ender unasked.
+
+The fights and the portal beside a house were tested in built test arenas. Going to the Nether from an ordinary spawn was tried in generated test worlds: with a good iron kit, about half got there and back within 100 minutes of play (6 of 12 in worlds the code had never been tried on). The others ran out of time, found no usable lava, got stuck in rough ground, or were killed on the way. An agent that gives up says in chat what stopped it, and you can ask again.
 
 ## The End
 
-**@Hades hunt endermen for pearls** (combat on, 11 cobblestone or dirt, default 12 pearls), **craft eyes of ender**, **find the stronghold**, **light the end portal** and **go to the end** run the path one step at a time. The stronghold search follows thrown eyes and digs a stair down where one sinks. Groundwater above a stronghold can still flood that stair, and the dragon is not fought.
+**@Hades hunt endermen for pearls** (combat on, 11 cobblestone or dirt, default 12 pearls), **craft eyes of ender**, **find the stronghold**, **light the end portal** and **go to the end** run the path one step at a time. **Go to the end** also does whichever earlier steps are still missing. The stronghold search follows thrown eyes and digs a stair down where one sinks. Groundwater above a stronghold can still flood that stair, and the dragon is not fought.
 
 ## Build to the size of a saved area
 

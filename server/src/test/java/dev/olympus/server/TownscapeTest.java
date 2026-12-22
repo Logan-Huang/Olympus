@@ -54,4 +54,17 @@ final class TownscapeTest {
             assertTrue(plan.plan().automatic());
         }
     }
+
+    @Test void aSurveyKeepsOffGroundAnotherCrewHasReserved() {
+        var town = new Townscape(List.of());
+        assertTrue(town.nearStreet(4, 4, 7, 7));
+        town.avoid((x, z, width, depth) -> Townscape.crowds(0, 0, 7, 7, x, z, width, depth));
+        assertFalse(town.nearStreet(4, 4, 7, 7));
+        // The path between the walls counts too.
+        assertFalse(town.nearStreet(9, 0, 7, 7));
+        assertTrue(town.nearStreet(10, 0, 7, 7));
+        assertFalse(town.nearStreet(-9, 0, 7, 7));
+        assertTrue(town.nearStreet(-10, 0, 7, 7));
+        assertTrue(town.nearStreet(0, 10, 7, 7));
+    }
 }

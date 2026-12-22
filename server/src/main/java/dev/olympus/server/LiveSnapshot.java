@@ -49,6 +49,10 @@ final class LiveSnapshot implements AutoCloseable {
             this(name,status,workers,completed,total,x,y,z,materials,blocks,placedIndices,terrainRotation,
                     site,crewMaterials,finishes,targets,decor,null,null,null);
         }
+        Project withStatus(String now) {
+            return new Project(name,now,workers,completed,total,x,y,z,materials,blocks,placedIndices,terrainRotation,
+                    site,crewMaterials,finishes,targets,decor,custom,room,paidSide,schematic);
+        }
         Project withRoom(Room progress) {
             return new Project(name,status,workers,completed,total,x,y,z,materials,blocks,placedIndices,terrainRotation,
                     site,crewMaterials,finishes,targets,decor,custom,progress,paidSide,schematic);

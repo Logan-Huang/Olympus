@@ -37,6 +37,10 @@ final class RangedCover {
     private int fallbackUntil;
     private int retry;
     private int scanStarted;
+    /** A shield stops arrows only until it breaks. An archer nobody can reach is left behind before that. */
+    private static final int STANDOFF = 240, LEAVE = 160;
+    private BlockPos stood;
+    private int stoodSince, leavingUntil, balked;
     private record Watch(int started, int seen) {}
     private final java.util.LinkedHashMap<UUID, Watch> ledges = new java.util.LinkedHashMap<>();
 
@@ -163,14 +167,22 @@ final class RangedCover {
         fallbackUntil = 0;
         index = 0;
         retry = 0;
+        leavingUntil = 0;
+        stood = null;
     }
 
     void blocked() {
         goal = null;
         sheltered = false;
+        // No way to walk off from here either. Back behind the shield.
+        if (leavingUntil > 0 && ++balked > 3) leavingUntil = 0;
     }
 
     void arrived(int now) {
+        if (leaving(now)) {
+            goal = null;
+            return;
+        }
         if (fallbackUntil > 0) {
             if (sky) {
                 // Dodging a dive is not evidence of shelter. Rescan from here.
@@ -189,8 +201,17 @@ final class RangedCover {
         // across open ground when no cover exists, particularly with a shield already up.
         // A shield alone cannot resolve a vertical stalemate. Inspect the
         // nearby wall positions while guarding, without a blind retreat.
+        boolean shielded = Combat.ownsShield(player);
+        if (combat && skeleton && standoff(player, now, shielded)) {
+            fallbackUntil = 0;
+            if (goal == null) {
+                var away = CoverGeometry.evade(player.getX(), player.getZ(), source.x, source.z, retry++ % 2 == 0);
+                goal = new Vec3(away.x(), player.getY(), away.z());
+            }
+            return goal;
+        }
         if (combat && skeleton && (player.isBlocking() && Math.abs(source.y - player.getEyeY()) <= 3
-                || fallbackUntil > 0)) return null;
+                || fallbackUntil > 0 && shielded)) return null;
         if (fallbackUntil > 0 && now >= fallbackUntil) {
             fallbackUntil = 0;
             goal = null;
@@ -208,13 +229,40 @@ final class RangedCover {
             var pos = stance(player, terrain, anchor.offset(offset.x(), 0, offset.z()));
             if (pos != null) return goal = Vec3.atBottomCenterOf(pos);
         }
-        if (index < CoverGeometry.OFFSETS.size() || combat && skeleton) return null;
+        // Without a shield, standing still in the open is the one thing that is sure to go wrong.
+        if (index < CoverGeometry.OFFSETS.size() || combat && skeleton && shielded) return null;
         // Give an equipped shield time to block a shot before stepping across the firing line.
         if (!sky && player.isBlocking() && now - scanStarted < 35) return null;
         var step = CoverGeometry.evade(player.getX(), player.getZ(), source.x, source.z, retry++ % 2 == 0);
         fallbackUntil = now + 24;
         return goal = new Vec3(step.x(), player.getY(), step.z());
     }
+
+    /** The same archer has kept this worker in one place for long enough. Walk away from it, out of its range. */
+    private boolean standoff(EntityPlayerMPFake p, int now, boolean shielded) {
+        if (leaving(now)) return true;
+        if (stood == null || stood.distSqr(p.blockPosition()) > 9 || now < stoodSince) {
+            stood = p.blockPosition().immutable();
+            stoodSince = now;
+            return false;
+        }
+        if (!shielded || now - stoodSince < STANDOFF) return false;
+        leave(p, now);
+        return true;
+    }
+
+    /** Give up this place, for good reason: walk away from the archer until it is out of range. */
+    void leave(EntityPlayerMPFake p, int now) {
+        leavingUntil = now + LEAVE;
+        balked = 0;
+        stood = null;
+        goal = null;
+        anchor = null;
+        sheltered = false;
+        Olympus.LOG.info("event=archer_left agent={} at={}", p.getScoreboardName(), p.blockPosition().toShortString());
+    }
+
+    boolean leaving(int now) { return now < leavingUntil; }
 
     private BlockPos stance(EntityPlayerMPFake p, NavigationTerrain terrain, BlockPos pos) {
         if (!Protection.permits(p, pos)) return null;

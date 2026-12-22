@@ -188,7 +188,9 @@ test('task routes prioritize local models and fall back after timeouts, dialogue
   });
   t.after(() => engine.close());
   assert.deepEqual((await engine.interpretCommand(command())).action, action);
-  assert.deepEqual((await engine.generateDialogue(command())).action, { type: 'wait' });
+  const talk = await engine.generateDialogue(command());
+  assert.equal(talk.source, 'fallback');
+  assert.equal(talk.action.type, 'speak');
   assert.deepEqual((await engine.evaluateSituation({
     requestId: randomUUID(), trigger: 'opportunity', observation: command().observation,
   })).action, action);

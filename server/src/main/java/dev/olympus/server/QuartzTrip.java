@@ -2,7 +2,6 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
@@ -20,7 +19,7 @@ final class QuartzTrip implements Skill {
     private final int start, wanted;
     private final NetherWalk walk = new NetherWalk();
     private final HashSet<BlockPos> banks = new HashSet<>();
-    private final HashSet<NetherPortal.Shortage> commissioned = new HashSet<>();
+    private final HashSet<SupplyPortal.Shortage> commissioned = new HashSet<>();
     private BlockPos workshop;
     private final BlockPos departure;
     private int missing;
@@ -47,7 +46,7 @@ final class QuartzTrip implements Skill {
 
     private int count(EntityPlayerMPFake p) { return p.getInventory().countItem(material.drop); }
 
-    boolean arrived(ServerPlayer p) { return child instanceof PortalTrip trip && trip.arrived(p); }
+    @Override public boolean crossed(EntityPlayerMPFake p) { return child != null && child.crossed(p); }
 
     void recall() { recalled = true; }
 
@@ -79,7 +78,7 @@ final class QuartzTrip implements Skill {
                 child = supplies(p);
                 if (child == null) {
                     phase = Phase.BUILD;
-                    child = new NetherPortal(tasks, p).returningTo(departure);
+                    child = new SupplyPortal(tasks, p).returningTo(departure);
                 }
             }
             case BUILD, REKIT, REJOIN -> throw new IllegalStateException("Missing frame job");
@@ -152,7 +151,7 @@ final class QuartzTrip implements Skill {
     private Outcome finished(EntityPlayerMPFake p, Skill done, Outcome result) {
         if (phase == Phase.PREPARE) return Outcome.RUNNING;
         if (result == Outcome.FAILED) {
-            if (phase == Phase.BUILD && done instanceof NetherPortal portal && portal.shortage() != null
+            if (phase == Phase.BUILD && done instanceof SupplyPortal portal && portal.shortage() != null
                     && commissioned.add(portal.shortage()) && Farm.ready(p)) {
                 // Commission each missing component only once. Revisit the actual surveyed location
                 // and perform a fresh scan after the mine trip in case the source has changed.
@@ -177,7 +176,7 @@ final class QuartzTrip implements Skill {
             child = new Walk(workshop, 1.5).timberReturn(p.blockPosition(), tasks.claims());
         } else if (phase == Phase.REKIT || phase == Phase.REJOIN) {
             phase = Phase.BUILD;
-            child = new NetherPortal(tasks, p).returningTo(departure);
+            child = new SupplyPortal(tasks, p).returningTo(departure);
         } else if (phase == Phase.BUILD) {
             built = true;
             phase = Phase.OUT;

@@ -61,6 +61,16 @@ final class ProjectJournal implements AutoCloseable {
                     new LiveSnapshot.Block(b.x(), b.y(), b.z(), b.item(), b.role().name().toLowerCase(Locale.ROOT))).toList(), verified, false).styled(decor);
         }
 
+        /** A house with standing blocks whose crew was still on it. Its recorded plan is enough to go on. */
+        boolean interrupted() {
+            if (!state.equals("building") || verified.isEmpty()) return false;
+            try {
+                return siteLayout() != null;
+            } catch (IllegalArgumentException other) {
+                return false;
+            }
+        }
+
         BuildLayout siteLayout() {
             var layout = new BuildLayout(Blueprint.receipt(width, depth, cells), false,
                     lockedWood || StudioMasonry.edition(name));
@@ -74,6 +84,23 @@ final class ProjectJournal implements AutoCloseable {
                     // Validated placement order sorts all high roof tiers by increasing elevation.
                     && worldY >= y - 1 && worldY <= y + Math.max(cells.getLast().y(),
                     ForestLodge.dimensions(width, depth) ? 7 : BayHouse.dimensions(width, depth) ? 6 : 5);
+        }
+
+        /** On the ground floor inside the outer walls. */
+        boolean indoors(int worldX, int worldY, int worldZ) {
+            return worldY >= y && worldY <= y + 1 && worldX > x && worldX < x + width - 1 && worldZ > z && worldZ < z + depth - 1;
+        }
+
+        /** The foot of the door, once it has a receipt. */
+        Blueprint.Block entrance() {
+            for (int i : verified) if (cells.get(i).role() == Blueprint.Role.DOOR && cells.get(i).y() == 0) return cells.get(i);
+            return null;
+        }
+
+        /** One step in through the door, x then z. */
+        int[] inward(Blueprint.Block door) {
+            return door.z() == 0 ? new int[]{0, 1} : door.x() == width - 1 ? new int[]{-1, 0}
+                    : door.z() == depth - 1 ? new int[]{0, -1} : new int[]{1, 0};
         }
 
         Blueprint.Block receipt(int worldX, int worldY, int worldZ) {
@@ -146,6 +173,23 @@ final class ProjectJournal implements AutoCloseable {
         extraWriter.publish(extras);
     }
 
+    /** A house beside the settlement's own that was going up when the server stopped. The owner's stop leaves "halted". */
+    Entry interruptedBeside() {
+        for (var e : extras.sites) if (e.interrupted()) return e;
+        return null;
+    }
+
+    /** The settlement's own house is finished, so the crew's checkpoint moves to this one. */
+    void adopt(Entry entry) {
+        if (last != null && !last.state().equals("built")) throw new IllegalStateException("The settlement's own house is unfinished");
+        var sites = new java.util.ArrayList<>(extras.sites);
+        if (!sites.remove(entry)) throw new IllegalArgumentException("No such saved site");
+        extras = new Extras(sites);
+        extraWriter.publish(extras);
+        record(entry);
+        restored = entry.view();
+    }
+
     void record(Entry entry) {
         last = entry;
         writer.publish(entry);
@@ -170,6 +214,12 @@ final class ProjectJournal implements AutoCloseable {
         for (var e : extras.sites) if (e.covers(x, y, z)) return true;
         for (var e : settlement.completed()) if (e.covers(x, y, z)) return true;
         return false;
+    }
+
+    /** Within the house that is still going up and no finished building. Wild plants there are in the builders' way. */
+    boolean underConstruction(int x, int y, int z) {
+        return last != null && !last.state().equals("built") && last.covers(x, y, z) && !halls.reserved(x, y, z)
+                && settlement.completed().stream().noneMatch(e -> e.covers(x, y, z));
     }
 
     Entry forRepair(int x, int y, int z) {

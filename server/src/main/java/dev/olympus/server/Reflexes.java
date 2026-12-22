@@ -15,6 +15,7 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.monster.zombie.Drowned;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
@@ -34,6 +35,9 @@ final class Reflexes {
     private static final EntityTypeTest<Entity, Mob> MOBS = EntityTypeTest.forClass(Mob.class);
     /** A hostile this close can strike before a meal under way ends. */
     private static final double MEAL_GUARD = 5;
+    /** Below 18 food no wound heals. A busy worker this hurt stops for a meal instead of carrying the wound around. */
+    private static final float WOUNDED = 14;
+    private static final double THROW = 16;
     private final Map<Agent, State> states = new HashMap<>();
     private final Set<Agent> disabled = new HashSet<>();
     /** What each fighter last saw and did, keyed by player. Helpers still need their own sight. */
@@ -115,6 +119,10 @@ final class Reflexes {
         private final RetreatPlan retreatPlan = new RetreatPlan();
         private final RangedCover cover = new RangedCover();
         private final EmergencyExit exit = new EmergencyExit();
+        private final Unbury unbury = new Unbury();
+        private final Douse douse = new Douse();
+        private final Barricade barricade = new Barricade();
+        private final Dam dam = new Dam();
         private final Navigator navigator = new Navigator();
         // Carried potions: fire resistance in flames or lava, instant health low in a fight (ADR 0030).
         private final Potions.Reflex potions = new Potions.Reflex();
@@ -125,6 +133,7 @@ final class Reflexes {
         private final RecoverySearch search = new RecoverySearch();
         private boolean requestsFood;
         private int nextMeal;
+        private int lavaUntil;
         private int lowSince;
         private int nextRetreat;
         private int nextReport;
@@ -155,7 +164,7 @@ final class Reflexes {
                     || player.level().getBlockState(BlockPos.containing(player.getEyePosition())).is(Blocks.POWDER_SNOW))) {
                 takeOver(Response.SUFFOCATING, agent, player, tasks);
                 buriedInPowder = player.isInPowderSnow;
-                exit.trapped(player, now, tasks.claims());
+                if (!exit.trapped(player, now, tasks.claims()) && !buriedInPowder) unbury.tick(player, tasks.claims());
                 return true;
             }
             if (response == Response.SUFFOCATING) {
@@ -183,6 +192,9 @@ final class Reflexes {
             if (player.getInBlockState().is(BlockTags.FIRE)) flame = new AABB(player.blockPosition());
             if (flame != null && !player.getBoundingBox().intersects(flame)) flame = null;
             boolean liquid = player.isInWater() || player.isInLava();
+            // Bobbing out of lava for a tick is not the way out of it. Letting go of jump there drops the player back in.
+            if (player.isInLava()) lavaUntil = now + 10;
+            else if (now < lavaUntil && !player.onGround()) liquid = true;
             if (!liquid && !player.isOnFire() && exit.overLava(player, now)) {
                 takeOver(Response.SURFACE, agent, player, tasks);
                 exit.escape(player, false, null);
@@ -192,6 +204,15 @@ final class Reflexes {
             // blaze job keeps its shield raised instead. Liquid and fire blocks still take over at once.
             boolean burningGuarded = !liquid && flame == null && player.isOnFire() && tasks.busy(agent)
                     && NetherSafety.guarded(tasks.skill(agent), player) && !NetherSafety.touchingFire(player);
+            if (!burningGuarded && douse.wanted(player, tasks.claims())) {
+                takeOver(Response.ESCAPE_FIRE, agent, player, tasks);
+                if (douse.tick(player)) return true;
+            }
+            // For work under way. Someone who only stands in a flooded stair is MineFlood's: one paid seal, then a way out.
+            if (dam.wanted(player, tasks.claims()) && tasks.busy(agent) && !player.isOnFire()) {
+                takeOver(Response.SURFACE, agent, player, tasks);
+                if (dam.tick(player, tasks.claims())) return true;
+            }
             if ((liquid || player.isOnFire() || flame != null) && !burningGuarded) {
                 takeOver(liquid ? Response.SURFACE : Response.ESCAPE_FIRE, agent, player, tasks);
                 // Drink while steering out, only when the bottle prevents real harm.
@@ -206,6 +227,14 @@ final class Reflexes {
                 exit.escape(player, liquid, mining ? tasks.claims() : null);
                 return true;
             }
+
+            if (unbury.legs(player, tasks.claims())) {
+                takeOver(Response.SUFFOCATING, agent, player, tasks);
+                Survival.inputs(player).stopMovement();
+                unbury.tick(player, tasks.claims());
+                return true;
+            }
+
             if (response == Response.SURFACE && exit.landing(player)) return true;
             exit.remember(player, now);
             // The End jobs fight shulkers, hold through levitation and retreat along their own checked cells.
@@ -296,11 +325,20 @@ final class Reflexes {
             var route = guarded ? null : danger.escape(now, player.getX(), player.getZ(), player.getHealth());
             if (route != null) {
                 takeOver(Response.RETREAT, agent, player, tasks);
+                if (barricade.tick(player, new Vec3(danger.sourceX(), player.getY(), danger.sourceZ()), tasks.claims(), now, () -> stopUse(player))) {
+                    navigator.stop(player);
+                    return true;
+                }
                 retreat(player, route, combat);
                 return true;
             }
             if (!guarded && cover.active(now) && !cover.sheltered()) {
                 takeOver(Response.COVER, agent, player, tasks);
+                if (combat && fighter.takeLeave() && !cover.seekingRoof()) cover.leave(player, now);
+                if (!cover.seekingRoof() && barricade.tick(player, cover.source(), tasks.claims(), now, () -> stopUse(player))) {
+                    navigator.stop(player);
+                    return true;
+                }
                 seekCover(player, combat);
                 return true;
             }
@@ -313,7 +351,7 @@ final class Reflexes {
             else if (lowSince == 0) lowSince = now;
             if (now >= nextMeal && (level <= 16 || (level < 18 && player.getHealth() < player.getMaxHealth()))
                     && (!tasks.busy(agent) || critical || level <= 6 || low || cover.active(now) || fighter.recovering(now)
-                    || guarded && level <= 14 || player.getHealth() <= 8)) {
+                    || guarded && level <= 14 || player.getHealth() <= (level < 18 ? WOUNDED : 8))) {
                 nextMeal = now + 20;
                 // Give a teammate and the local food search time to supply a safe meal.
                 boolean desperate = civic && !cover.active(now) && !search.preparing(now)
@@ -387,6 +425,22 @@ final class Reflexes {
             Olympus.LOG.info("event=survival agent={} response={}", agent.alias(), next);
         }
 
+        /**
+         * A drowned with a trident throws it over sixteen blocks, about twice as far as this worker would back off from a
+         * fist. One that is close or has just hit is left right out of its reach.
+         */
+        private Mob thrower(EntityPlayerMPFake player) {
+            if (now % 4 > 1) return null;
+            var seen = new ArrayList<Drowned>();
+            player.level().getEntities(EntityTypeTest.forClass(Drowned.class),
+                    player.getBoundingBox().inflate(THROW, 8, THROW), mob -> mob.isAlive() && mob.getMainHandItem().is(Items.TRIDENT), seen, 4);
+            for (var mob : seen) {
+                boolean hit = player.getLastHurtByMob() == mob && player.tickCount - player.getLastHurtByMobTimestamp() <= 200;
+                if ((hit || player.distanceToSqr(mob) <= 12 * 12) && !mob.isInvisibleTo(player) && player.hasLineOfSight(mob)) return mob;
+            }
+            return null;
+        }
+
         private void observeDanger(EntityPlayerMPFake player, boolean combat, boolean barter) {
             double range = ThreatMemory.alertRange(player.getHealth());
             if (combat && defense.bracing()) range = Math.max(range, 6);
@@ -437,6 +491,11 @@ final class Reflexes {
                     Olympus.LOG.info("event=retreat_watch agent={} threat={}", player.getScoreboardName(), threat);
                 }
             }
+            var thrower = combat && ground == null ? thrower(player) : null;
+            if (thrower != null) {
+                threat = "drowned";
+                danger.observe(now, thrower.getX(), thrower.getZ(), THROW + 6);
+            }
             if (combat) {
                 fighter.nearby(nearest, now);
                 defense.observe(player, nearest, witnessed == 1 && candidates.size() < 12);
@@ -458,7 +517,7 @@ final class Reflexes {
         private void seekCover(EntityPlayerMPFake player, boolean combat) {
             if (combat && cover.seekingRoof() && (now == started || now % 10 == 0))
                 MeleeDefense.prepareForDive(player);
-            if (!cover.seekingRoof() && now - started < 16 && guard(player, cover.source())) return;
+            if (!cover.seekingRoof() && !cover.leaving(now) && now - started < 16 && guard(player, cover.source())) return;
             var goal = cover.destination(player, now, combat);
             if (goal != null) {
                 stopUse(player);

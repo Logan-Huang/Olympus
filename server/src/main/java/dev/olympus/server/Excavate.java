@@ -218,6 +218,16 @@ final class Excavate implements Skill {
                 || state.is(Blocks.INFESTED_STONE) || state.is(Blocks.INFESTED_DEEPSLATE) || state.is(Blocks.INFESTED_COBBLESTONE);
     }
 
+    private String inTheWay(EntityPlayerMPFake p) {
+        var hit = Sight.ray(p, point, Sight.RANGE);
+        if (hit != null && hit.getType() == HitResult.Type.BLOCK && !hit.getBlockPos().equals(pos))
+            return " past " + p.level().getBlockState(hit.getBlockPos()).getBlock().getDescriptionId() + " at " + hit.getBlockPos().toShortString();
+        if (hit == null || hit.getType() == HitResult.Type.MISS) return " with nothing there";
+        for (var other : p.level().getEntities(p, new AABB(p.getEyePosition(), point).inflate(0.5), net.minecraft.world.entity.Entity::isPickable))
+            return " past a " + other.getType().toShortString();
+        return "";
+    }
+
     static Excavate debris(Claims claims, BlockPos pos, BlockState state) {
         if (!state.is(Blocks.ANCIENT_DEBRIS)) throw new IllegalArgumentException("Expected debris");
         return new Excavate(claims, pos, state, Vec3.atCenterOf(pos), Kind.DEBRIS, null);
@@ -292,7 +302,7 @@ final class Excavate implements Skill {
 
     private Excavate(Claims claims, BlockPos pos, BlockState state, Vec3 point, Kind kind,
                      net.minecraft.world.level.block.entity.BlockEntity station) {
-        if ((kind == Kind.ORDINARY && !allowed(state)) || !BlockPos.containing(point).equals(pos))
+        if ((kind == Kind.ORDINARY && !allowed(state) && !state.is(net.minecraft.tags.BlockTags.TERRACOTTA)) || !BlockPos.containing(point).equals(pos))
             throw new IllegalArgumentException("Invalid cut");
         this.kind = kind;
         this.ownLectern = station;
@@ -337,14 +347,21 @@ final class Excavate implements Skill {
     }
 
     static boolean allowed(BlockState state) {
-        return brush(state) || soil(state) || loose(state) || ore(state) || stairRock(state) || state.is(Blocks.DRIPSTONE_BLOCK)
-                || state.is(Blocks.SANDSTONE) || state.is(Blocks.RED_SANDSTONE);
+        return brush(state) || soil(state) || loose(state) || ore(state) || stairRock(state)
+                || state.is(Blocks.SANDSTONE) || state.is(Blocks.RED_SANDSTONE) || state.is(Blocks.CALCITE)
+                || state.is(Blocks.SMOOTH_BASALT) || state.is(Blocks.DRIPSTONE_BLOCK) || state.is(Blocks.CLAY);
+    }
+
+    /** The hills of the badlands are terracotta down to the stone. Anywhere else somebody laid it. */
+    static boolean allowed(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
+        return allowed(state) || state.is(net.minecraft.tags.BlockTags.TERRACOTTA)
+                && p.level().getBiome(pos).is(net.minecraft.tags.BiomeTags.IS_BADLANDS);
     }
 
     static int pick(EntityPlayerMPFake player, BlockState state) {
         var inv = player.getInventory();
-        int slot = -1;
-        float best = 0;
+        int slot = -1, spare = -1;
+        float best = 0, next = 0;
         boolean harvest = ore(state) || state.is(Blocks.NETHER_QUARTZ_ORE);
         int bestFortune = -1;
         for (int i = 0; i < 36; i++) {
@@ -362,13 +379,22 @@ final class Excavate implements Skill {
                 }
                 if (fortune < 0) continue;
             }
+            // Wear a lesser pickaxe out on plain rock before the last of a diamond one. Only that one mines obsidian.
+            if (stack.is(net.minecraft.world.item.Items.DIAMOND_PICKAXE) && FieldKit.usesLeft(stack) < FieldKit.PICK_RESERVE
+                    && !state.is(net.minecraft.tags.BlockTags.NEEDS_DIAMOND_TOOL)) {
+                if (stack.getDestroySpeed(state) > next) {
+                    spare = i;
+                    next = stack.getDestroySpeed(state);
+                }
+                continue;
+            }
             if (fortune > bestFortune || fortune == bestFortune && stack.getDestroySpeed(state) > best) {
                 slot = i;
                 best = stack.getDestroySpeed(state);
                 bestFortune = fortune;
             }
         }
-        return slot;
+        return slot >= 0 ? slot : spare;
     }
 
     private boolean tunnelling;
@@ -393,7 +419,7 @@ final class Excavate implements Skill {
         }
         boolean snowCap = kind == Kind.HAUL && snowCap(seen)
                 || kind == Kind.UNBURY && seen.is(Blocks.POWDER_SNOW);
-        if (!snowCap && !soil(seen) && !brush(seen) && !loose(seen) && !(kind == Kind.OUTCROP && seen.is(Blocks.CLAY))) {
+        if (!snowCap && !soil(seen) && !brush(seen) && !loose(seen) && !seen.is(Blocks.CLAY)) {
             int slot = pick(player, seen);
             if (tunnelling && slot >= 0) {
                 var best = player.getInventory().getItem(slot);
@@ -478,7 +504,8 @@ final class Excavate implements Skill {
                     && BlockPos.containing(player.getEyePosition()).equals(pos))
                     && (loose(seen) || player.isInPowderSnow && seen.is(Blocks.POWDER_SNOW)) && !claims.inYard(pos)
                     && player.getBoundingBox().intersects(new AABB(pos));
-            case ORDINARY, RECLAIM, GENERATOR, BREACH -> player.level() == player.level().getServer().overworld();
+            case ORDINARY -> player.level() == player.level().getServer().overworld() && allowed(player, pos, seen);
+            case RECLAIM, GENERATOR, BREACH -> player.level() == player.level().getServer().overworld();
             case KILN -> player.level() == player.level().getServer().overworld() && !claims.inYard(pos)
                     && MenuActions.hasRoom(player, new ItemStack(Items.FURNACE));
             case PANEL -> player.level() == player.level().getServer().overworld() && claims.inYard(pos)
@@ -525,7 +552,7 @@ final class Excavate implements Skill {
         var hit = kind == Kind.UNBURY && BlockPos.containing(player.getEyePosition()).equals(pos)
                 ? Sight.buriedHead(player, pos) : Sight.aim(player, pos, point);
         if (hit == null || kind == Kind.UNBURY && hit.getDirection() != Direction.UP)
-            return fail("cannot aim at " + pos.toShortString());
+            return fail("cannot aim at " + pos.toShortString() + inTheWay(player));
         var current = player.level().getBlockState(pos);
         if (kind == Kind.KILN && !kiln.valid(player)) return fail("field furnace changed or in use");
         // Vanilla lights redstone ore on the first swing. This change preserves the same block,

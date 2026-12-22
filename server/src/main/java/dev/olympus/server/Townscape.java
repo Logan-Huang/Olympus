@@ -39,6 +39,16 @@ final class Townscape {
                 e.cells().stream().filter(c -> c.role() == Blueprint.Role.DOOR).findFirst().orElseThrow())).toList();
     }
 
+    /** Ground another crew has begun to build on. It is not a finished home yet, so it says nothing about streets. */
+    interface Taken { boolean at(int x, int z, int width, int depth); }
+    private Taken taken = (x, z, width, depth) -> false;
+    void avoid(Taken sites) { taken = sites; }
+    /** Three blocks between two sites leave room for both crews' ladders and scaffolds. */
+    static boolean crowds(double minX, double minZ, double maxX, double maxZ, int x, int z, int width, int depth) {
+        return x - 3 < maxX && x + width + 3 > minX && z - 3 < maxZ && z + depth + 3 > minZ;
+    }
+    boolean taken(int x, int z, int width, int depth) { return taken.at(x, z, width, depth); }
+
     private FoundingSite meeting;
     void focus(FoundingSite site) { if (homes.isEmpty()) meeting = site; }
     boolean established() { return !homes.isEmpty(); }
@@ -46,6 +56,7 @@ final class Townscape {
 
     /** Test only the offsets that are independent of the chosen grade and door. */
     boolean nearStreet(int x, int z, int width, int depth) {
+        if (taken(x, z, width, depth)) return false;
         if (homes.isEmpty()) return true;
         boolean close = false;
         for (var home : homes) {

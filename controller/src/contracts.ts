@@ -44,12 +44,15 @@ export const Design = z.strictObject({
   depth: z.int().min(5).max(64), turns: z.literal([-1, 0, 1, 2, 3]),
   roof: z.enum(['cobblestone', 'cobbled_deepslate']).optional(),
   plot: z.int().min(0).max(3).optional(),
+  // Only a vote on a surveyed plot: put a Nether portal beside the finished house.
+  portal: z.boolean().optional(),
   studio: StudioDecor.optional(),
   finish: z.strictObject({panel:Item, tile:Item}).optional(),
   concept: ConceptCode.optional(),
   district: z.array(groupId).min(1).max(12).refine(order => new Set(order).size === order.length).optional(),
 }).refine(d => {
   const studio = StudioStyle.safeParse(d.style).success;
+  if (d.portal !== undefined && d.plot === undefined) return false;
   if (d.district) return studio && d.width === 7 && d.depth === 7 && d.turns === -1
     && d.plot === undefined && !d.roof && !d.studio && !d.finish && !d.concept;
   if (d.concept && !d.studio) return false;
@@ -91,6 +94,11 @@ export const ObservationSchema = z.strictObject({
     .max(slots.length).refine(entries => new Set(entries.map(row => row.alias.toLowerCase())).size === entries.length).optional(),
   health: z.number().min(0).max(20),
   food: z.int().min(0).max(20),
+  // What the player itself can tell a friend. Optional, so an older server keeps working.
+  scene: z.strictObject({
+    dimension: z.enum(['overworld', 'nether', 'end']), night: z.boolean(),
+    wearing: z.array(Item).max(6), doing: z.string().min(1).max(120).refine(plainText).optional(),
+  }).optional(),
   inventory: z.record(Item, z.int().min(0).max(4096))
     .refine(items => Object.keys(items).length <= 64).default({}),
   visiblePlayers: z.array(Player).max(64).default([]),
@@ -125,6 +133,8 @@ export const Site = z.strictObject({
   stage: z.enum(['early', 'middle', 'late']), earth: stock, boards: stock, stone: stock,
   district: z.boolean(), plots: z.array(plot).min(1).max(4),
   surroundings: z.array(z.string().length(13).regex(/^[0-9a-zWLT?]{13}$/u)).length(13).optional(),
+  // Present only when the crew could also put a Nether portal beside this house.
+  portal: z.literal(true).optional(),
 }).refine(s => s.styles.every(style => Design.safeParse({ type: 'design', width: s.width, depth: s.depth,
   wood: s.wood, turns: s.turns, style }).success) && s.plots.every(p =>
   p.rows.length === s.depth + 3 && p.rows.every((row, i) => row.length === s.width

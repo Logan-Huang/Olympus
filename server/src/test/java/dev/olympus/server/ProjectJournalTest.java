@@ -37,6 +37,33 @@ final class ProjectJournalTest {
         }
     }
 
+    @Test void housesInterruptedByAShutdownAreTakenUpInTurn(@TempDir Path dir) {
+        var file = dir.resolve("olympus-project.json");
+        var plan = StudioHouses.commission(Settlement.foundingHome(15, 0), List.of("spruce")).plan();
+        java.util.function.BiFunction<String, List<Integer>, ProjectJournal.Entry> house = (state, receipts) ->
+                new ProjectJournal.Entry(1, "Hearth house", state, 40, 70, 0, 7, 7, CREW, plan.blocks(), receipts, null, true);
+        assertTrue(house.apply("building", List.of(0)).interrupted());
+        // The owner stopped it, nothing stands yet, or it is no house.
+        assertFalse(house.apply("halted", List.of(0)).interrupted());
+        assertFalse(house.apply("building", List.of()).interrupted());
+        assertFalse(entry("building", List.of(0)).interrupted());
+        var beside = house.apply("building", List.of(0, 1));
+        try (var journal = new ProjectJournal(file)) {
+            journal.record(entry("building", List.of(0)));
+            journal.parallel(beside);
+            assertThrows(IllegalStateException.class, () -> journal.adopt(beside));
+            journal.record(entry("built", IntStream.range(0, 32).boxed().toList()));
+        }
+        try (var journal = new ProjectJournal(file)) {
+            assertEquals(beside, journal.interruptedBeside());
+            journal.adopt(beside);
+            assertEquals(beside, journal.latest());
+            assertNull(journal.interruptedBeside());
+            // The finished home is still on record.
+            assertTrue(journal.reserved(4, 65, -8));
+        }
+    }
+
     @Test void interruptedSupplyRetainsTheOriginalTimberAndOrientation(@TempDir Path dir) {
         var file = dir.resolve("olympus-project.json");
         var plan = StudioHouses.commission(Settlement.foundingHome(15, 0), List.of("spruce")).plan().rotate(1);
@@ -122,6 +149,10 @@ final class ProjectJournalTest {
             journal.record(new ProjectJournal.Entry(1, "Starter base", "building", 60, 68, 50, 3, 4,
                     CREW, PLAN.blocks(), List.of(1)));
             assertEquals(built, journal.forRepair(4, 65, -8));
+            // Builders may clear wild plants from the house they work on, never from a finished one.
+            assertTrue(journal.underConstruction(61, 68, 51));
+            assertFalse(journal.underConstruction(4, 65, -8));
+            assertFalse(journal.underConstruction(7, 65, -8));
         }
         try (var journal = new ProjectJournal(file)) {
             assertEquals(0, journal.settlement().pending());

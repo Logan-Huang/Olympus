@@ -34,7 +34,7 @@ final class Place implements Skill {
     private BlockPos alternative;
     private Walk walk;
     private boolean moved;
-    private boolean trimmed;
+    private boolean trimmed, opened;
     private int waiting;
     private boolean timber;
     private boolean pillar;
@@ -85,7 +85,14 @@ final class Place implements Skill {
         return this;
     }
 
-    /** Jump from a stranded, dry support. Never replace a water block or plant. */
+    private BlockPos leaf;
+    /** The first stone out of a tree crown is set against the side of the leaf underfoot. */
+    Place offLeaf(BlockPos leaf) {
+        if (!leaf.closerThan(target, 1.1)) throw new IllegalArgumentException("Expected the leaf beside the target");
+        this.leaf = leaf.immutable();
+        return this;
+    }
+
     Place escapeStep() {
         rescue = true;
         return raiseSpan();
@@ -172,10 +179,10 @@ final class Place implements Skill {
     }
 
     /** Tall grass around the work lane can put the builder's eyes inside its outline.
-     * Trim it from outside before stepping in. Never accept an inside hit or bypass a recorded structure. */
+     * Trim it from outside before stepping in. Never accept an inside hit or touch a finished structure. */
     static Excavate openStance(EntityPlayerMPFake p, Claims claims, BlockPos feet) {
         var top = feet.above();
-        if (!claims.inYard(feet) || claims.building(feet) || claims.building(top)
+        if (!claims.workSite(feet) || !claims.workSite(top)
                 || !Protection.permits(p, feet) || !Protection.permits(p, top) || !Protection.permits(p, feet.below())
                 || !p.isWithinBlockInteractionRange(top, 0) || p.blockPosition().equals(feet)) return null;
         var aim = Vec3.atCenterOf(top);
@@ -185,7 +192,7 @@ final class Place implements Skill {
                 || tuft.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
                 != net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER
                 || occupied(p, feet) || occupied(p, top) || Sight.aim(p, top, aim) == null) return null;
-        return new Excavate(claims, top, tuft, aim);
+        return new Excavate(claims, top, tuft, aim).forPlacement();
     }
 
     static BlockHitResult support(EntityPlayerMPFake player, BlockPos target, boolean floorOnly) {
@@ -308,6 +315,13 @@ final class Place implements Skill {
                 : mineFlow ? MineFlood.support(player, target, claims)
                 : backing == null ? support(player, target, door || block == Blocks.TORCH || pillar || slab || slope != null
                 || timber && FramePalette.post(item)) : anchor(player);
+        if (hit == null && leaf != null && Protection.permits(player, target) && player.level().getBlockState(target).isAir()
+                && player.level().getBlockState(leaf).is(net.minecraft.tags.BlockTags.LEAVES)
+                && player.isWithinBlockInteractionRange(target, 0)) {
+            var toward = net.minecraft.core.Direction.getNearest(leaf.getX() - target.getX(), leaf.getY() - target.getY(),
+                    leaf.getZ() - target.getZ(), Direction.DOWN);
+            hit = face(player, leaf, Vec3.atCenterOf(target).add(toward.getUnitVec3().scale(0.501)), toward);
+        }
         if (hit != null && !pillar && jumpTicks == 0) {
             // A settled player can overlap the next post even from the correct
             // adjacent cell. Re-center before spending anything or cutting cover.
@@ -378,6 +392,18 @@ final class Place implements Skill {
         if (hit == null && alternative != null && !moved && player.getBlockY() == alternative.getY()
                 && Protection.permits(player, target) && Protection.permits(player, alternative)
                 && player.isWithinBlockInteractionRange(target, 0) && !player.blockPosition().equals(alternative)) {
+            // Nobody sees out of tall grass. Cut it from here before stepping into it.
+            var tuft = opened ? null : openStance(player, claims, alternative);
+            opened = true;
+            if (tuft != null) {
+                try {
+                    if (tuft.tick(player) == Outcome.FAILED) Olympus.LOG.info("event=stance_grass agent={} at={} detail=\"{}\"",
+                            player.getScoreboardName(), alternative.toShortString(), tuft.detail());
+                } finally {
+                    tuft.stop(player);
+                }
+                return Outcome.RUNNING;
+            }
             moved = true;
             walk = new Walk(alternative, 0.17);
             detail = "moving closer to place " + item;

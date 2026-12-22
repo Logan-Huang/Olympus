@@ -54,7 +54,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private Vec3 lastPosition;
     private double initialDistance;
     private int ticks;
-    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE, WAYPOINT, WILDERNESS, HANDOFF, REPAIR, EQUIPMENT, ENDURANCE, ARCHITECTURE, WORKS, LODGE, PEERS, MINING, COLONY, PROVISIONS, GARDEN, TOOLS, LEDGE, SHORE, GULLY, WORK, REALSTART, LAVAFACE }
+    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE, WAYPOINT, WILDERNESS, HANDOFF, REPAIR, EQUIPMENT, ENDURANCE, ARCHITECTURE, WORKS, LODGE, PEERS, MINING, COLONY, PROVISIONS, GARDEN, TOOLS, LEDGE, SHORE, GULLY, WORK, REALSTART, LAVAFACE, DOUSE }
     private Stage step = Stage.SETUP;
     private InteractionProbe probe;
     private NavigationProbe navigation;
@@ -92,6 +92,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final dev.olympus.server.EndProbe endCity = new dev.olympus.server.EndProbe();
     // Nether portal and blaze rod jobs, phases 180 and 181 (182 to 184 are reserved for them).
     private final dev.olympus.server.NetherPortalProbe netherPortal = new dev.olympus.server.NetherPortalProbe();
+    private final dev.olympus.server.NetherSearchProbe netherSearch = new dev.olympus.server.NetherSearchProbe();
     private final dev.olympus.server.BlazeRodsProbe blazeRods = new dev.olympus.server.BlazeRodsProbe();
     private final dev.olympus.server.EndGatewayProbe endGateway = new dev.olympus.server.EndGatewayProbe();
     private final dev.olympus.server.EnderPearlProbe enderPearls = new dev.olympus.server.EnderPearlProbe();
@@ -133,6 +134,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final SupplyProbe supply = new SupplyProbe();
     private final ForestryProbe forestry = new ForestryProbe();
     private final ExpeditionProbe expedition = new ExpeditionProbe();
+    private final dev.olympus.server.OrdinaryHouseProbe ordinaryHouse = new dev.olympus.server.OrdinaryHouseProbe();
     private final ImportHouseProbe importedHouse = new ImportHouseProbe();
     private final dev.olympus.server.NavBenchProbe navBench = new dev.olympus.server.NavBenchProbe();
     private final dev.olympus.server.FoodTripProbe foodTrip = new dev.olympus.server.FoodTripProbe();
@@ -147,6 +149,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final dev.olympus.server.FlightProbe flight = new dev.olympus.server.FlightProbe(phase);
     private final dev.olympus.server.RequestProbe requests = new dev.olympus.server.RequestProbe(phase);
     private final dev.olympus.server.RealStartProbe realStart = new dev.olympus.server.RealStartProbe();
+    private final dev.olympus.server.DouseProbe douse = new dev.olympus.server.DouseProbe();
     private final dev.olympus.server.LavaFaceProbe lavaFace = new dev.olympus.server.LavaFaceProbe();
     private final dev.olympus.server.TimberFieldProbe timberField = new dev.olympus.server.TimberFieldProbe();
     private int pickupSeen;
@@ -157,7 +160,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
 
     @Override
     public void onInitializeServer() {
-        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 244) || phase == 180 || phase == 181 || phase == 220 || (phase >= 190 && phase <= 194) || phase == 200 || (phase >= 210 && phase <= 214), "Missing test phase");
+        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 248) || (phase >= 180 && phase <= 183) || phase == 220 || (phase >= 190 && phase <= 194) || phase == 200 || (phase >= 210 && phase <= 214), "Missing test phase");
         if (phase == 78)
             net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(entrance::prepare);
         if (phase == 79)
@@ -166,7 +169,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             if (finished) return;
             server = current;
             try {
-                check(++ticks < (phase == 220 ? dev.olympus.server.TimberFieldProbe.limit() : phase >= 225 && phase <= 229 ? Integer.getInteger("olympus.test.realTicks", 12000) + 6000 : phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase >= 240 && phase <= 244 ? dev.olympus.server.HouseProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 190 && phase <= 194 ? 150000 : phase >= 210 && phase <= 214 ? 30000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? MiningProbe.limit() : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : phase == 32 ? provisions.limit() : 3200), "Timeout at step " + step);
+                check(++ticks < (phase == 182 ? dev.olympus.server.NetherSearchProbe.limit() : phase >= 245 && phase <= 247 ? dev.olympus.server.OrdinaryHouseProbe.limit() : phase == 220 ? dev.olympus.server.TimberFieldProbe.limit() : phase >= 225 && phase <= 229 ? Integer.getInteger("olympus.test.realTicks", 12000) + 6000 : phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase >= 240 && phase <= 248 ? dev.olympus.server.HouseProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 190 && phase <= 194 ? 150000 : phase >= 210 && phase <= 214 ? 30000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? MiningProbe.limit() : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : phase == 32 ? provisions.limit() : 3200), "Timeout at step " + step);
                 advance();
             } catch (Exception | AssertionError failure) {
                 LOG.error("SMOKE FAILED phase={} step={}", phase, step, failure);
@@ -182,7 +185,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
         switch (step) {
             case WORK -> {
                 var worker = phase == 55 || phase == 56 || phase == 63 || phase >= 170 && phase <= 179 || phase >= 190 && phase <= 194 ? list.getPlayerByName("AI.Hades") : atlas;
-                if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && !(phase >= 240 && phase <= 244) && (worker == null || !worker.onGround() && !workStarted)) return;
+                if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && !(phase >= 240 && phase <= 244) && phase != 248 && (worker == null || !worker.onGround() && !workStarted)) return;
                 workStarted = true;
                 boolean done = switch (phase) {
                     case 44 -> delivery.tick(server, this::command);
@@ -222,7 +225,8 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     case 87 -> foodRequest.tick(server, this::command);
                     case 90 -> customHouse.tick(server, this::command);
                     case 93, 94, 95, 96 -> schematic.tick(server, this::command);
-                    case 240, 241, 242, 243, 244 -> hillHouse.tick(server, this::command);
+                    case 240, 241, 242, 243, 244, 248 -> hillHouse.tick(server, this::command);
+                    case 245, 246, 247 -> ordinaryHouse.tick(server, this::command);
                     case 91 -> materials.tick(atlas);
                     case 92 -> navBench.tick(server, this::command);
                     case 110 -> foodTrip.tick((carpet.patches.EntityPlayerMPFake) atlas, this::command);
@@ -236,6 +240,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     case 170, 171 -> endCity.tick(server, this::command, phase);
                     case 172 -> endGateway.tick(server, this::command);
                     case 180 -> netherPortal.tick(server, this::command);
+                    case 182 -> netherSearch.tick(server, this::command);
                     case 181 -> blazeRods.tick(server, this::command);
                     case 190 -> enderPearls.tick(server, this::command);
                     case 191 -> strongholdSearch.tick(server, this::command);
@@ -261,6 +266,11 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     return;
                 }
                 // Benchmarks 225-229: the requested crew joins empty at the natural spawn of a generated world.
+                if (phase == 183) {
+                    command("spawn Hades");
+                    step = Stage.DOUSE;
+                    return;
+                }
                 if (phase == 227) {
                     command("spawn Hades");
                     step = Stage.LAVAFACE;
@@ -275,6 +285,12 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     command("spawn Atlas");
                     for (var name : OTHERS) command("spawn " + name);
                     step = Stage.ENDURANCE;
+                    return;
+                }
+                if (phase >= 245 && phase <= 247) {
+                    // Production join defaults, empty packs and the natural spawn (OrdinaryHouseProbe).
+                    for (var name : dev.olympus.server.OrdinaryHouseProbe.crew()) command("spawn " + name);
+                    step = Stage.WORK;
                     return;
                 }
                 if (phase == 220) {
@@ -292,7 +308,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 command("list");
                 command("status");
                 if (phase == 44 || phase >= 50) {
-                    if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && !(phase >= 240 && phase <= 244)) command(phase == 55 || phase == 56 || phase == 63 || phase >= 170 && phase <= 179 || phase >= 190 && phase <= 194 ? "spawn Hades" : "spawn Atlas");
+                    if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && !(phase >= 240 && phase <= 244) && phase != 248) command(phase == 55 || phase == 56 || phase == 63 || phase >= 170 && phase <= 179 || phase >= 190 && phase <= 194 ? "spawn Hades" : "spawn Atlas");
                     step = Stage.WORK;
                     return;
                 }
@@ -836,6 +852,9 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             case REALSTART -> {
                 if (realStart.tick(server, this::command)) pass();
             }
+            case DOUSE -> {
+                if (douse.tick(server, this::command)) pass();
+            }
             case LAVAFACE -> {
                 if (lavaFace.tick(server, this::command)) pass();
             }
@@ -900,7 +919,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
         run(input, true, LevelBasedPermissionSet.ADMIN);
         // Action fixtures issue precise orders and must start from rest. The colony
         // probe deliberately uses the production join defaults with no overrides.
-        if (phase != 27 && !(phase >= 225 && phase <= 229) && phase != 220 && input.startsWith("spawn ")) {
+        if (phase != 27 && !(phase >= 225 && phase <= 229) && phase != 220 && !(phase >= 245 && phase <= 247) && input.startsWith("spawn ")) {
             String alias = input.substring("spawn ".length());
             run("mode " + alias + " manual", true, LevelBasedPermissionSet.ADMIN);
             run("combat " + alias + " false", true, LevelBasedPermissionSet.ADMIN);

@@ -3,6 +3,7 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -54,6 +55,21 @@ final class FieldKit {
             kits = Math.min(rock, sticks / 2);
         }
         return new MiningReserve(trail.returnCuts(p.getBlockY(), kits), cuts, gemCuts, stoneCuts, timber, sticks, bench);
+    }
+
+    /** Uses of a diamond pickaxe kept for obsidian: a portal's ten, a retry or two and the way out. */
+    static final int PICK_RESERVE = 400;
+
+    static int usesLeft(ItemStack stack) { return stack.getMaxDamage() - stack.getDamageValue(); }
+
+    /** The best diamond pickaxe carried still has this many uses. */
+    static boolean diamondPick(EntityPlayerMPFake p, int uses) {
+        for (int i = 0; i < 36; i++) {
+            var stack = p.getInventory().getItem(i);
+            if (stack.is(ItemTags.PICKAXES) && stack.isCorrectToolForDrops(net.minecraft.world.level.block.Blocks.OBSIDIAN.defaultBlockState())
+                    && usesLeft(stack) >= uses) return true;
+        }
+        return false;
     }
 
     static boolean diamondPick(EntityPlayerMPFake p) {

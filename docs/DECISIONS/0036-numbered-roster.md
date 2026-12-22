@@ -1,4 +1,4 @@
-# 0034 · Numbered crew and persistent identities
+# 0036 · Numbered crew and persistent identities
 
 December 22, 2026 · Implemented locally
 

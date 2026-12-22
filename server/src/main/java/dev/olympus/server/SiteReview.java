@@ -13,9 +13,14 @@ import java.util.UUID;
 final class SiteReview {
     record Plot(int east, int up, int south, List<String> rows, int overlap, int blocks, int effort) {}
     record Brief(int width, int depth, int turns, String wood, List<String> styles, String stage,
-                 int earth, int boards, int stone, boolean district, List<Plot> plots, List<String> surroundings) {
+                 int earth, int boards, int stone, boolean district, List<Plot> plots, List<String> surroundings, Boolean portal) {
+        Brief(int width, int depth, int turns, String wood, List<String> styles, String stage,
+              int earth, int boards, int stone, boolean district, List<Plot> plots, List<String> surroundings) {
+            this(width, depth, turns, wood, styles, stage, earth, boards, stone, district, plots, surroundings, null);
+        }
         boolean accepts(Protocol.Design vote) {
             return vote.plot() != null && vote.plot() >= 0 && vote.plot() < plots.size() && vote.roof() == null
+                    && (vote.portal() == null || portal != null)
                     && width == vote.width() && depth == vote.depth() && turns == vote.turns()
                     && wood.equals(vote.wood()) && styles.contains(vote.style());
         }
@@ -49,6 +54,10 @@ final class SiteReview {
     private final Brief brief;
     private final long started = System.nanoTime();
     final int worker;
+    private Boolean portal;
+
+    /** The crew's answer to an offered portal, or null when nobody voted. */
+    Boolean portal() { return portal; }
 
     private SiteReview(ControllerLink link, Agent agent, EntityPlayerMPFake player, int worker, Brief brief,
                        StudioPalette.Choices palette) {
@@ -64,7 +73,7 @@ final class SiteReview {
     }
 
     static SiteReview begin(ControllerLink link, Agent agent, EntityPlayerMPFake player, int worker,
-                            SiteSurvey survey, String name, boolean autonomous, LiveSnapshot live) {
+                            SiteSurvey survey, String name, boolean autonomous, LiveSnapshot live, boolean portal) {
         if (link == null || !link.ready()) return null;
         var d = survey.decision();
         String style = name.split(" ")[0].toLowerCase(Locale.ROOT);
@@ -92,7 +101,7 @@ final class SiteReview {
         var brief = new Brief(d.width(), d.depth(), turns, wood, List.copyOf(styles),
                 diamond ? "late" : iron || stone >= 32 ? "middle" : "early", earth, boards, stone,
                 d.district(), survey.plots(), live.surroundings(survey.origin().getX() + plan.width() / 2,
-                        survey.origin().getZ() + plan.depth() / 2));
+                        survey.origin().getZ() + plan.depth() / 2), portal ? true : null);
         try {
             return new SiteReview(link, agent, player, worker, brief,
                     autonomous && StudioHouses.STYLES.contains(style)
@@ -118,7 +127,9 @@ final class SiteReview {
             var style = vote.style();
             boolean change = !style.equals(brief.styles().getFirst());
             if (survey.choose(vote.plot(), change || vote.finish() != null ? style : null, brief.wood(), vote.finish())) {
-                ticket.finish(new Tasks.Completion(id, agent, "succeeded", "Selected surveyed plot " + vote.plot()));
+                portal = vote.portal();
+                ticket.finish(new Tasks.Completion(id, agent, "succeeded", "Selected surveyed plot " + vote.plot()
+                        + (Boolean.TRUE.equals(portal) ? " with a Nether portal beside the house" : "")));
                 Olympus.LOG.info("event=site_review source=chatgpt plot={} options={} style={} stage={}",
                         vote.plot(), brief.plots().size(), style, brief.stage());
                 return change ? Character.toUpperCase(style.charAt(0)) + style.substring(1) + " house" : name;

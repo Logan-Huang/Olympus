@@ -15,6 +15,40 @@ JDK 25 offline build and smoke compilation passed with 873 Java tests passed and
 
 Next measure sustained 25-player tick cost and long approaches on a large furnished build. Check escape from a full-height narrow pocket and real combat while placing high trim. Verify the new terrain outline against varied generated slopes. Studio portal frames need lighting and rare project items can still require supplies.
 
+## December 22 · Merge with 9bcc7a8: integration notes
+
+This branch now contains main at 9bcc7a8. The remote branch was published at `d11a805`. These notes describe the branch before local integration. Results are in [progress](PROGRESS.md), decisions in [ADR 0034](DECISIONS/0034-nether-from-ordinary-play.md) and [ADR 0035](DECISIONS/0035-houses-that-keep-going.md).
+
+- Update the server and the controller together. No new save format: old journals and schematic receipts load as they are. `PortalBook` adds one file to the world folder.
+- `AgentManager` is main's version with additions. Look here first after concurrent edits: `relocate`, `levelGround`, `returnToGallery` (takes ordinary houses up again), `standDown`, `siteFinished`, `portalNext`, `planningResumes`.
+- `Claims.contested` and `Townscape.avoid` keep a survey off ground another site has reserved. A new kind of site must reserve its yard in `Claims` to be respected.
+- `Dam` acts only for an agent with a job under way. `MineFlood` keeps everyone who only stands in a flooded stair.
+- `HouseProbe` finds `AgentManager.resumeSite(Entry)`, `orderHouse(UUID, BlockPos, Direction)` and `askPortal(boolean)` by reflection. Keep those signatures.
+
+Next:
+1. Oakbrook House 2 in the live world: start the merged build, check the roster, and let the running order continue. Do not order a second one. Then look at the stall at 1,104 of 1,580 with the same export.
+2. `quartzTrip=shores` (three of four blackstone, then a second trip) and the unreliable `orionFlood` fail on 9bcc7a8 too.
+3. An order without its first block is kept in memory only. After a restart the owner has to repeat it.
+4. Nether trips: about half succeed. Finding lava by tunnelling takes most of the time, so walking caves at Y -54 is worth trying next. `TreeDescent` still has no way down from a lone clump of leaves more than nine blocks up.
+5. Wood is the bottleneck of a first home, and builders without armor die at night on supply trips.
+6. A Studio design cannot be finished without its listed materials. Studio could offer only what the crew can make, or say so before **Build in survival**.
+
+## December 22 · Chat, Nether and house portals: integration notes
+
+Measured rates are in [progress](PROGRESS.md). Reproduce one trip with `./gradlew :server:smokeNetherSearch -PnetherWild=true -PwildernessSeed=42` (10–25 minutes) and follow it with `grep NETHER_SEARCH`.
+
+- Shared code that changed for everybody, to check against concurrent work: `Reflexes` (fire, floods, sand on the legs, `Barricade`, meals at 14 health), `EmergencyExit`, `Swim`, `Excavate.pick` (keeps the last 400 uses of a diamond pickaxe for obsidian while a lesser one is carried), `Excavate.allowed` and `BlockCut.ground` (sandstone, calcite, smooth basalt, dripstone, clay, terracotta in badlands), `Workbench` and `SchematicCraft` (`StepAround`), `Place`, `BridgeReach`, `NavigationTerrain` (soul sand, bushes underfoot), `Prospect`, `TreeDescent`.
+- Next, from the fresh seeds: a miner should turn away when it sees sculk (seed 33 died to a warden at Y -54), and `StepCut` gives up in a narrow hollow on a mountain (seed 22, 1, 127, 13). Archers in the open still kill a lone traveler, because a declined fight only raises the shield. Jobs other than `blaze_rods` are not lava-safe in the Nether. The dragon is not fought. `smokeStronghold` was not looked at here.
+- Entry points: `NetherJourney` (there), `NetherReturn` (back), `EndJourney` (End), `Endgame` (unasked). Pure and unit tested: `PortalKit`, `TrekPlan`, `PortalCourt`, `EndgamePlan`, `PortalBook`.
+- `Skill.crossed` replaces the class checks in `Tasks.expectedArrival`. A job whose own portal contact moved the player returns true.
+- House portals: `ConstructionJob.portal` belongs to one site. `AgentManager.siteFinished` and `assignBuilder` call `portalNext` when that site is built. `PortalBook.wish` keeps the choice over a restart, `plan` holds the finished house until its portal stands.
+- `AgentManager.orderHouse` has a longer form with `simple` and `portal`. The three-argument form stays for `HouseProbe`.
+- `Protocol.Design` and `SiteReview.Brief` have a new optional `portal`. Merge the server and controller together.
+- `NetherPortal` is the version for ordinary play. Main's `NetherPortal` for quartz trips lives on as `SupplyPortal`, used only by `QuartzTrip`. They could become one.
+- Not covered: lava-safe reflexes for jobs other than `blaze_rods` in the Nether, two agents wanting one pool, and a portal for a Studio design whose surroundings are never level.
+
+## December 21 · Live world and local notes
+
 **23:43 Eastern · Astra.** The dashboard shortcut will pick up the newer staged executable on its next launch. The matching controller and server are built. The existing processes still use the earlier code. After a normal dashboard and managed server relaunch with an Astra grant, **Generate house** works with an assigned slot before any resident joins. The [Studio test](TESTING.md) used a simulated provider. A live account request remains untested. This change does not resume construction or join residents.
 
 **23:21 Eastern · Oakbrook unfinished.** The last save had 584/1,580 verified targets and a running order. The server and controller restarted at 23:19. The last snapshot showed no agents joined yet. Verify the roster before assuming work resumed. Keep the existing save, residents and original order. Do not start a duplicate.
@@ -164,7 +198,7 @@ What changed and where:
 Open questions and next priorities:
 1. Try the live phrases on the owner's world after this restart: “get me diamonds”, “give me 32 oak planks”, “build a house near me” (newest Studio export, Emberridge Cottage), “finish the house”. The chat path to a chosen worker has parser unit tests only.
 2. The `diamonds` job reached Y −40 but no diamond: deep cave gaps (“no dry bridge approach”), dungeons and sculk stop it.
-3. The grading and floor retries in house builds have not run in a smoke. Every owner-seed site chose foundation piers. Studio designs on slopes with more than 4 blocks of relief are unverified, and the owner-order flag is not persisted.
+3. Floor retries in house builds have not run in a smoke. (December 22: grading retries have, in the ordinary-house runs, and their loop is fixed.) Studio designs on slopes with more than 4 blocks of relief are unverified, and the owner-order flag is not persisted.
 4. Nether jobs are untested in a generated Nether. Shield wear caps large rod counts.
 5. Wood: large branching oaks on hilltops still leave branch logs, and sapling pickups cause most remaining jumps in place. Wood per minute fell from the tree worktree's 5.51 to 4.74 because the tops are finished now. Only 4–10 of 15 agents make a wooden pick within 12,000 ticks.
 6. `smokeForestry` (phase 62) is flaky on 0434b73 as well (2 of 3). Its failures vary: bench packing races a second crafter, and spruce drops roll down a bank.

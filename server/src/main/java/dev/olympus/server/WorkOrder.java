@@ -23,8 +23,8 @@ enum WorkOrder {
     REDSTONE("Build an automatic smelter", "Survey and count stock", "Wire the output gauge", "Install furnace and hoppers"),
     MOB_FARM("Build a mob farm", "Survey and count stock", "Install the collector", "Build trap and lure"),
     GOLD_FARM("Build a gold farm", "Survey and count stock", "Install the collector", "Build trap and lure"),
-    NETHER("Enter the Nether", "Find a visible lit portal", "Walk through the portal", "Check arrival"),
-    OVERWORLD("Return to the Overworld", "Find a visible lit portal", "Walk through the portal", "Check arrival"),
+    NETHER("Go to the Nether", "Find a lit portal or pack for a new one", "Get obsidian and build it", "Walk through the portal"),
+    OVERWORLD("Return to the Overworld", "Find the portal", "Walk through the portal", "Check arrival"),
     BARTER("Barter with a piglin", "Wear gold armor", "Offer a gold ingot", "Collect the barter"),
     NETHERITE("Get a netherite ingot", "Mine ancient debris", "Prepare gold and smelt", "Craft the ingot"),
     MENDING("Buy a Mending book", "Find or recruit a librarian", "Inspect offers", "Buy the book"),
@@ -35,8 +35,8 @@ enum WorkOrder {
     END_CITY("Raid an End city for an elytra", "Cut End stone to bridge with", "Find the ship by sight",
             "Bridge across the void", "Breach the hold and fight", "Take the elytra and loot", "Walk back to the gateway"),
     END_EXIT("Leave the End", "Find the exit portal", "Walk to the fountain", "Step in and respawn at home"),
-    NETHER_PORTAL("Build a Nether portal", "Get obsidian from seen obsidian or lava", "Make flint and steel",
-            "Build the frame on level ground", "Light the portal"),
+    NETHER_PORTAL("Build a Nether portal", "Pack a diamond pick, a bucket and iron",
+            "Find lava, water and flint, then build the frame", "Light the portal"),
     BLAZE_RODS("Fetch blaze rods", "Wear gold and ready the shield", "Walk through the portal",
             "Find a fortress by sight", "Fight blazes for rods", "Walk the trail home"),
     ENDER_PEARLS("Hunt endermen for pearls", "Roof a stance and wait for dark", "Provoke and fight from cover",
@@ -45,8 +45,8 @@ enum WorkOrder {
     STRONGHOLD("Find the stronghold", "Measure two eye bearings", "Walk to their intersection", "Dig a safe stair",
             "Explore to the portal room"),
     END_PORTAL("Light the End portal", "Count the frames with eyes", "Fill every empty frame", "Check that it is lit"),
-    ENTER_END("Go to the End", "Count the frames with eyes", "Fill every empty frame", "Check that it is lit",
-            "Step into the portal"),
+    ENTER_END("Go to the End", "Gather blaze rods and pearls", "Craft eyes of ender", "Find the stronghold",
+            "Light the portal and step in"),
     END_CRYSTALS("Shoot exposed End crystals", "Check sight lines and blast clearance", "Draw the bow",
             "Watch for the crystal to break"),
     // Enchanting and brewing (ADR 0030). Each potion is its own job so that no argument travels with the id.
@@ -88,6 +88,16 @@ enum WorkOrder {
     private static final Pattern WATER_REQUEST = Pattern.compile(
             "(?:get|fetch|bring|make|craft|collect) (?:me |us )?(?:a |one |the )?(?:water bucket|bucket of water)"
                     + "((?: and)? (?:(?:put|place|store|leave|drop|deposit) (?:it )?)?(?:in|into|inside) (?:a |the |our )?chest)?");
+
+    private static final Pattern NETHER_REQUEST = Pattern.compile(
+            "(?:let'?s (?:all )?(?:go |head |travel )?)?(?:(?:travel|head|come|run|get|move|jump|walk|hop|come with me) )?(?:in)?to the nether"
+                    + "(?: with (?:me|us)| together| now)?"
+                    + "|(?:take|bring|lead|guide|get) (?:me|us) (?:in)?to the nether"
+                    + "|(?:enter|explore|visit) the nether(?: with (?:me|us))?"
+                    + "|(?:go |walk |step |come )?(?:through|into|in|use) the (?:nether )?portal(?: with (?:me|us))?");
+    private static final Pattern NETHER_EXIT = Pattern.compile(
+            "(?:come |get |head )?(?:back|home) (?:from|out of) the nether|(?:leave|exit) the nether|(?:come|get) out of the nether"
+                    + "|(?:come |head |return )?(?:back )?(?:home )?to the overworld|return (?:home )?from the nether");
 
     private static final Pattern RODS = Pattern.compile(
             "(?:get|fetch|bring|collect|gather|farm|hunt) (?:me |us )?(?:some |the )?(?:([1-9][0-9]?) )?blaze rods?");
@@ -153,7 +163,10 @@ enum WorkOrder {
         String s = normalize(line);
         if (s == null) return null;
         if (rods(line) != null) return BLAZE_RODS;
-        if (s.matches("(?:build|make|light|craft) (?:me |us )?(?:a |an |the )?(?:nether )?portal(?: to the nether)?"))
+        if (NETHER_EXIT.matcher(s).matches()) return OVERWORLD;
+        if (NETHER_REQUEST.matcher(s).matches()) return NETHER;
+        if (s.matches("(?:build|make|light|craft|set up|put up|construct) (?:me |us )?(?:a |an |the |another |our )?(?:new )?(?:nether )?portal"
+                + "(?: to the nether)?(?: for (?:me|us))?(?: (?:here|over here|right here|nearby|near (?:me|us|here|the house|home|base|the base)))?"))
             return NETHER_PORTAL;
         if (PEARLS.matcher(s).matches()) return ENDER_PEARLS;
         if (EYES.matcher(s).matches()) return EYES_OF_ENDER;
@@ -187,8 +200,7 @@ enum WorkOrder {
                 || s.matches("(?:raid|loot) (?:an? |the )?end (?:city|ship)")) return END_CITY;
         if (s.matches("(?:build|make|set up) (?:a |an )?(?:automatic |auto[- ]?|automated )smelter")) return REDSTONE;
         return switch (s) {
-            case "enter the nether", "to the nether", "travel to the nether" -> NETHER;
-            case "return through the portal", "return to the overworld", "back to the overworld" -> OVERWORLD;
+            case "return through the portal" -> OVERWORLD;
             case "fish", "fishing", "catch fish", "catch a fish", "catch some fish" -> FISH;
             case "sort items", "sort your items", "sort your inventory", "organize your inventory", "sort inventory" -> SORT;
             case "sort the chest", "sort the delivery chest", "sort chest", "sort the items in the chest" -> SORT_CHEST;

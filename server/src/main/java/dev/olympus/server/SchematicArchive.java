@@ -113,6 +113,8 @@ final class SchematicArchive implements AutoCloseable {
         return null;
     }
 
+    List<Site> finished() { return snapshot.sites.stream().filter(Site::complete).toList(); }
+
     /** Refuse a new site over a different recorded build. */
     boolean occupied(String fingerprint, int x, int y, int z, int w, int h, int l) {
         for (var site : snapshot.sites)

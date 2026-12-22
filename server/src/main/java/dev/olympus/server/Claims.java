@@ -201,6 +201,14 @@ final class Claims {
         yards.put(owner,next);
     }
     void releaseYard(ConstructionJob owner) { yards.remove(owner); }
+    /** Another crew already holds this ground or the path round its walls. */
+    boolean contested(ConstructionJob owner, int x, int z, int width, int depth) {
+        for (var e : yards.entrySet()) {
+            var taken = e.getValue().bounds;
+            if (e.getKey() != owner && Townscape.crowds(taken.minX, taken.minZ, taken.maxX, taken.maxZ, x, z, width, depth)) return true;
+        }
+        return false;
+    }
     BlockPos meetingPoint() {
         if (yards.isEmpty()) return null;
         var yard = yards.values().iterator().next().margin;
@@ -255,6 +263,11 @@ final class Claims {
 
     boolean building(BlockPos pos) {
         return buildings.reserved(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    /** In the open yard, or inside the unfinished house this yard belongs to. */
+    boolean workSite(BlockPos pos) {
+        return inYard(pos) && (!building(pos) || buildings.underConstruction(pos.getX(), pos.getY(), pos.getZ()));
     }
 
     CustomArchive halls() { return buildings.halls(); }

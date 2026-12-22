@@ -94,6 +94,8 @@ final class SchematicBuild extends ConstructionJob {
     private final ArrayDeque<BlockPos> obstructions = new ArrayDeque<>();
     private final ArrayDeque<BlockPos> fills = new ArrayDeque<>();
     private final Set<BlockPos> footing = new HashSet<>();
+    private static final int FILL_TRIES = 4;
+    private final Map<BlockPos, Integer> fillTries = new HashMap<>();
     private final Set<BlockPos> claimedFix = new HashSet<>();
     /** Temporary blocks whose removal failed. Each waits before the crew tries again. Never forgotten. */
     private final Map<BlockPos, Integer> fixWait = new HashMap<>();
@@ -351,6 +353,30 @@ final class SchematicBuild extends ConstructionJob {
             Olympus.LOG.info("event=schematic_finished name={} placed={} total={} prefilled={} clicks={} ticks={} state={}",
                     plan.name, done.cardinality(), n, prefilled, placements, ticks(), state());
         }
+    }
+
+    BlockPos corner() { return origin; }
+    String title() { return StudioDesigns.title(plan.name); }
+
+    /** The ground around the build. Its front door is the lowest door closest to an outer edge. */
+    PortalCourt court() {
+        var door = plan.targets.stream().filter(t -> t.item() != null && t.item().endsWith("_door"))
+                .min(Comparator.comparingInt(Target::y).thenComparingInt(t -> Math.min(
+                        Math.min(t.x(), plan.width() - 1 - t.x()), Math.min(t.z(), plan.length() - 1 - t.z())))).orElse(null);
+        return new PortalCourt(origin.getX(), origin.getY(), origin.getZ(), plan.width(), plan.length(),
+                door == null ? null : origin.getX() + door.x(), door == null ? null : origin.getZ() + door.z());
+    }
+
+    /** Progress in a player's words. */
+    String houseReport() {
+        String tally = title() + " has " + done.cardinality() + " of " + n + " blocks at " + rally().toShortString() + ". ";
+        if (!active()) return tally + "Work stopped" + (blocker == null ? "." : ": " + blocker + ".");
+        var hands = new HashSet<>(workers);
+        hands.removeAll(relieved);
+        for (var m : members) if (m.volunteer && !m.ended) hands.add(m.agent.alias());
+        return tally + (hands.isEmpty() ? "New builders are on their way."
+                : hands.size() + (hands.size() == 1 ? " builder is" : " builders are") + " on it.")
+                + (blocker == null ? "" : " Right now: " + blocker + ".");
     }
 
     int ticks() { return level == null || startTick < 0 ? 0 : level.getServer().getTickCount() - startTick; }
@@ -1169,10 +1195,6 @@ final class SchematicBuild extends ConstructionJob {
 
     // ---- Worker ----
 
-    static boolean arrived(Skill skill, net.minecraft.server.level.ServerPlayer p) {
-        return skill instanceof Worker worker && worker.child instanceof QuartzTrip trip && trip.arrived(p);
-    }
-
     /** Four visible walls at eye height. Do not jump under a ceiling or in fluid. */
     static boolean enclosedStep(EntityPlayerMPFake p) {
         var here = p.blockPosition();
@@ -1234,7 +1256,7 @@ final class SchematicBuild extends ConstructionJob {
         /** Footing where this worker keeps deferring work, for example stranded on a wall top. */
         private BlockPos stuckAt;
         private int stuckDefers, peeks, retryYardAt;
-        private int approaches, contributions;
+        private int approaches, contributions, descents;
         private int boards;
         /** The pillar being climbed is a lookout over unseen work. Pause on top so the view rays sweep it. */
         private boolean looking;
@@ -1435,6 +1457,8 @@ final class SchematicBuild extends ConstructionJob {
         }
 
         @Override public boolean canResumeAway() { return true; }
+
+        @Override public boolean crossed(EntityPlayerMPFake p) { return child != null && child.crossed(p); }
 
         private void stopRepair(EntityPlayerMPFake p) {
             if (repair == null) return;
@@ -1648,6 +1672,13 @@ final class SchematicBuild extends ConstructionJob {
                         reason = "looking down over the edge";
                         return Outcome.RUNNING;
                     }
+                }
+                // A builder called while up on a tree climbs down first. No route leads out of a crown.
+                if (pillarTop == null && descents < 2 && away(p.blockPosition()) > 10 && TreeDescent.stranded(p)) {
+                    descents++;
+                    child = new TreeDescent(tasks.claims());
+                    reason = "climbing down from a tree";
+                    return Outcome.RUNNING;
                 }
                 // A crew ordered from a distance, "build a house near me" from up a hill for example, first walks
                 // to the site. Its ground is planned only from what the crew has seen, within 16 blocks.
@@ -1932,7 +1963,14 @@ final class SchematicBuild extends ConstructionJob {
                 if (job.kind() == Kind.REMOVE) postponeRemoval(job.pos(), ticks);
                 else if (members.size() > 1) avoid.put(job.pos(), level.getServer().getTickCount() + 1200);
                 if (job.kind() == Kind.CLEAR) obstructions.addLast(job.pos());
-                if (job.kind() == Kind.FILL) fills.addLast(job.pos());
+                if (job.kind() == Kind.FILL) {
+                    // One hole nobody can close must not hold up the house. The floor above spans it.
+                    if (fillTries.merge(job.pos(), 1, Integer::sum) < FILL_TRIES) fills.addLast(job.pos());
+                    else {
+                        footing.remove(job.pos());
+                        Olympus.LOG.info("event=schematic_fill_skipped at={} reason=\"{}\"", job.pos().toShortString(), why);
+                    }
+                }
                 blocker = why;
             }
             // A stalled site repeats the same deferral. Log changes and every fiftieth repeat.
@@ -2235,14 +2273,46 @@ final class SchematicBuild extends ConstructionJob {
         /** Nobody can bring this item now. Park the targets made of it, or only this job for its pillar. */
         private Outcome lacking(EntityPlayerMPFake p, String item) {
             if (job.kind() == Kind.PLACE && item.equals(plan.targets.get(job.target()).item())) {
-                parkItem(item, 1200);
+                // Let go of this cell first. A busy cell is not parked, and it would be picked again on the next tick.
                 release(job);
+                parkItem(item, 1200);
                 job = null;
             } else defer(p, 1200, "waiting to retry sourcing " + item);
             return Outcome.RUNNING;
         }
 
+        /** The nearest footing around the site where the crew may cut, dig and place, or null. */
+        private BlockPos permitted(EntityPlayerMPFake p) {
+            BlockPos best = null;
+            double score = Double.MAX_VALUE;
+            for (int x = -4; x <= plan.width() + 3; x++) for (int z = -4; z <= plan.length() + 3; z++) {
+                if (x >= -2 && z >= -2 && x <= plan.width() + 1 && z <= plan.length() + 1) continue;
+                for (int dy = 3; dy >= -3; dy--) {
+                    var cell = origin.offset(x, dy, z);
+                    double s = cell.distSqr(p.blockPosition());
+                    if (s >= score || !Protection.permits(p, cell) || !reachable(cell) || !standable(p, cell)) continue;
+                    best = cell;
+                    score = s;
+                }
+            }
+            return best;
+        }
+
         private Outcome fetch(EntityPlayerMPFake p, String item) {
+            // Nothing can be gathered or crafted inside the protected spawn. That says nothing about the material,
+            // so step outside instead of writing it off for the whole crew.
+            if (!Protection.permits(p, p.blockPosition()) && pillarTop == null && p.onGround()) {
+                var outside = ++exits > 3 ? null : permitted(p);
+                if (outside == null) {
+                    shunned.put(item, level.getServer().getTickCount() + 600);
+                    defer(p, 60, "cannot work from the protected area at " + p.blockPosition().toShortString());
+                    return Outcome.RUNNING;
+                }
+                heading = outside;
+                child = new Walk(outside, 0.6).surfaceTrip(p.blockPosition());
+                reason = "leaving the protected area to fetch " + item;
+                return Outcome.RUNNING;
+            }
             if (supplies > 30) {
                 shunned.put(item, level.getServer().getTickCount() + 400);
                 return lacking(p, item);

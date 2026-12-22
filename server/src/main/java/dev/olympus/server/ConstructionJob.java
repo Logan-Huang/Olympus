@@ -19,6 +19,8 @@ abstract class ConstructionJob {
     }
 
     boolean commissioned;
+    /** Someone asked for a Nether portal beside this one, once it is finished and safe to live in. */
+    boolean portal;
 
     Agent vacancy(int now) {
         for (var entry : vacancies.entrySet()) if (entry.getValue() <= now) return entry.getKey();
@@ -30,6 +32,9 @@ abstract class ConstructionJob {
     }
 
     abstract boolean active();
+    abstract boolean built();
+    /** The ground around the finished building, for a portal beside it. */
+    abstract PortalCourt court();
     abstract LiveSnapshot.Project snapshot();
     abstract String status();
     abstract Skill member(Agent agent);

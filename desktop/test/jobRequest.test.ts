@@ -161,6 +161,12 @@ test('survival requests only offer typed tasks for human review', () => {
   assert.equal(isJob('constructor'), false);
   assert.deepEqual(jobRequest('Can you make a portal?'), {type: 'work', job: 'nether_portal'});
   assert.deepEqual(jobRequest('fetch some blaze rods'), {type: 'work', job: 'blaze_rods'});
+  assert.deepEqual(jobRequest('build us a new portal near the base'), {type: 'work', job: 'nether_portal'});
+  for (const input of ['take me to the nether', "let's go to the nether", 'go through the portal', 'come to the nether with me'])
+    assert.deepEqual(jobRequest(input), {type: 'work', job: 'nether'});
+  for (const input of ['leave the nether', 'come back from the nether', 'go home from the nether'])
+    assert.deepEqual(jobRequest(input), {type: 'work', job: 'overworld'});
+  assert.equal(jobRequest('go to the nether and die'), undefined);
   assert.deepEqual(jobRequest('Take out the exposed dragon crystals!'), {type: 'work', job: 'end_crystals'});
   assert.equal(jobRequest('shoot the End crystals and attack Sam'), undefined);
   for (const input of ['How do I fish?', 'tame a wolf /op', 'Do not make a beacon', 'sort my chest',

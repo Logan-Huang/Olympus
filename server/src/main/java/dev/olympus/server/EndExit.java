@@ -27,7 +27,7 @@ final class EndExit implements Skill {
     private String detail = "looking for the exit portal";
 
     /** For {@link Tasks}: the replacement entity after the credits or a plain exit is this job's arrival. */
-    boolean arrived(EntityPlayerMPFake player) {
+    @Override public boolean crossed(EntityPlayerMPFake player) {
         return player.level().dimension() == Level.OVERWORLD && (requested || stage == Stage.STEP || stage == Stage.CREDITS);
     }
 

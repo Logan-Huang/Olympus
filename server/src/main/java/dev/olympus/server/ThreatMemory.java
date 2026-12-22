@@ -9,6 +9,7 @@ final class ThreatMemory {
     private double sourceX;
     private double sourceZ;
     private int observed;
+    private double keep;
     private boolean known;
 
     record Escape(double x, double z) {}
@@ -28,7 +29,11 @@ final class ThreatMemory {
     /** The observed danger was killed. Do not retreat from where it fell. */
     void forget() { known = false; }
 
-    void observe(int tick, double x, double z) {
+    void observe(int tick, double x, double z) { observe(tick, x, z, 0); }
+
+    /** A danger that reaches further than a fist, to be left at least this far behind. */
+    void observe(int tick, double x, double z, double keep) {
+        this.keep = keep;
         observed = tick;
         sourceX = x;
         sourceZ = z;
@@ -43,7 +48,7 @@ final class ThreatMemory {
         double dx = x - sourceX;
         double dz = z - sourceZ;
         double distance = Math.hypot(dx, dz);
-        double target = alertRange(health) + 2;
+        double target = Math.max(alertRange(health) + 2, keep);
         if (distance >= target - 0.6) {
             known = false;
             return null;

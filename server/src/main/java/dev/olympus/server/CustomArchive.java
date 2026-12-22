@@ -150,6 +150,10 @@ final class CustomArchive implements AutoCloseable {
         return false;
     }
 
+    List<Site> finished() {
+        return snapshot.entries.stream().filter(e -> e.paid.size() == e.site.count()).map(Entry::site).toList();
+    }
+
     boolean reserved(int x, int y, int z) {
         if (!recent.isEmpty() && recent.containsKey(new BlockPos(x,y,z))) return true;
         for (var entry : snapshot.entries) if (entry.site.covers(x, y, z)) return true;

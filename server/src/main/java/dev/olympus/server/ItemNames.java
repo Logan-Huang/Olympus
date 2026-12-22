@@ -232,6 +232,8 @@ final class ItemNames {
             var id = NAMES.get(single);
             if (id != null) return new Match(id, null, true);
         }
+        // A set is not a misspelled item: "iron tools" once brought iron boots and "iron gear" iron ingots.
+        if (COLLECTIVE.contains(text.substring(text.lastIndexOf(' ') + 1))) return null;
         // A single close spelling. Short words must match exactly, so "axe" is never read as "ax" + noise.
         String best = null;
         int bestDistance = Integer.MAX_VALUE;
@@ -251,6 +253,9 @@ final class ItemNames {
         var id = NAMES.get(best);
         return new Match(id, text, best.endsWith("s") || text.endsWith("s") && !text.endsWith("ss") || isMass(id));
     }
+
+    private static final Set<String> COLLECTIVE = Set.of("tool", "tools", "gear", "armor", "armour", "kit", "set", "sets",
+            "stuff", "equipment", "weapon", "weapons");
 
     private static boolean isMass(String id) {
         return id != null && (id.equals(LOGS) || id.equals(PLANKS) || id.equals(FOOD) || id.equals("cobblestone")

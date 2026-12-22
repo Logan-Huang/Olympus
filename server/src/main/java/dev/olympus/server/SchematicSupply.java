@@ -228,14 +228,20 @@ final class SchematicSupply {
             var cut = new Excavate(tasks.claims(), at, level.getBlockState(at), top(at));
             if (tasks.claims().acquire(p, at, cut)) return new FieldCut(tasks.claims(), cut, p, Items.DIRT);
         }
-        if (from == null) return null;
-        // Nothing to dig from here. Walk out past the site edge, away from its middle.
+        // Nothing to dig from here. Walk out past the site edge.
+        return from == null ? null : away(p, from, to, 5);
+    }
+
+    /** A walk to visible footing more than {@code margin} blocks outside the site, away from its middle. Null when none shows. */
+    static Skill away(EntityPlayerMPFake p, BlockPos from, BlockPos to, int margin) {
+        var feet = p.blockPosition();
+        var level = p.level();
         double cx = (from.getX() + to.getX()) / 2.0, cz = (from.getZ() + to.getZ()) / 2.0;
         var sides = new ArrayList<>(Direction.Plane.HORIZONTAL.stream().toList());
         sides.sort(java.util.Comparator.comparingDouble(d -> -(d.getStepX() * (feet.getX() - cx) + d.getStepZ() * (feet.getZ() - cz))));
         for (var side : sides) for (int r = 2; r <= 24; r++) for (int dy : new int[]{0, -1, 1}) {
             var spot = feet.relative(side, r).above(dy);
-            if (near(spot, from, to, 5)) continue;
+            if (near(spot, from, to, margin)) continue;
             var below = spot.below();
             if (!level.getBlockState(spot).getCollisionShape(level, spot).isEmpty()
                     || !level.getBlockState(spot.above()).getCollisionShape(level, spot.above()).isEmpty()
@@ -254,7 +260,7 @@ final class SchematicSupply {
 
     private static boolean seesTop(EntityPlayerMPFake p, BlockPos pos) { return Sight.hits(Sight.ray(p, top(pos)), pos); }
 
-    private static boolean near(BlockPos at, BlockPos from, BlockPos to, int margin) {
+    static boolean near(BlockPos at, BlockPos from, BlockPos to, int margin) {
         return from != null && at.getX() >= from.getX() - margin && at.getX() <= to.getX() + margin
                 && at.getZ() >= from.getZ() - margin && at.getZ() <= to.getZ() + margin;
     }
@@ -305,7 +311,9 @@ final class SchematicSupply {
                 var level = p.level();
                 if (!seesTop(p, spot.below()) || !level.getBlockState(spot).isAir() || !level.getBlockState(spot.above()).isAir()
                         || !level.getBlockState(spot.below()).isFaceSturdy(level, spot.below(), Direction.UP)
-                        || claims.building(spot) || !Protection.permits(p, spot) || Place.occupied(p, spot)) continue;
+                        || claims.building(spot) || !Protection.permits(p, spot) || Place.occupied(p, spot)
+                        // A worker near the edge of its cell reaches into the next one. The server refuses that click.
+                        || p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(spot))) continue;
                 if (Place.support(p, spot, true) != null) return spot;
             }
         }

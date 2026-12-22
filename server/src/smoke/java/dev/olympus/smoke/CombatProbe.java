@@ -80,6 +80,7 @@ final class CombatProbe {
         if (night.equals("intercept")) return interception.tick(server, atlas, command);
         if (night.equals("dive") || night.equals("bareDive")) return dive(server, atlas, command, night.equals("bareDive"));
         if (night.equals("gap")) return gap(server, atlas, command);
+        if (night.equals("standoff") || night.equals("bridge")) return standoff(server, atlas, command);
         if (night.equals("smelter")) return smelter(server, atlas, command);
         if (night.equals("flanked")) return flanked(server, atlas, command);
         if (Boolean.getBoolean("olympus.test.cornerDefense")) return corner(server, atlas, command);
@@ -226,6 +227,69 @@ final class CombatProbe {
         LOG.info("GAP counter ticks={} hp={} travel={} remaining={}", ticks, p.getHealth(),
                 p.position().distanceTo(start), skeleton.getHealth());
         return true;
+    }
+
+    /**
+     * A live archer across a lava cut nobody can pass. The shield holds, but it wears out. First with one, then without:
+     * both times the worker has to leave the archer's range instead of standing there until something gives.
+     * The bridge is one block wide over a drop, so there is no room to step out of an arrow's way: only the way back is open.
+     */
+    private boolean standoff(MinecraftServer server, ServerPlayer p, Consumer<String> command) throws IOException {
+        var level = p.level();
+        if (ticks == 1) {
+            boolean bridge = System.getProperty("olympus.test.swarmDefense", "").equals("bridge"), second = bridge || stage == Stage.SHIELD;
+            if (stage != Stage.SHIELD) {
+                server.tickRateManager().setTickRate(80);
+                start = duelStart(server, p);
+                level.clockManager().setTotalTicks(level.registryAccess().lookupOrThrow(Registries.WORLD_CLOCK)
+                        .getOrThrow(WorldClocks.OVERWORLD), 18000L);
+                stage = bridge ? Stage.SHIELD : Stage.FIST;
+            }
+            command.accept("stop");
+            reset(level, p);
+            p.getInventory().clearContent();
+            var origin = BlockPos.containing(start);
+            if (bridge) for (int z = -9; z <= 3; z++) for (int x = -6; x <= 6; x++) for (int y = -4; y <= -1; y++)
+                if (x != 0) level.setBlockAndUpdate(origin.offset(x, y, z), Blocks.AIR.defaultBlockState());
+            for (int x = -30; x <= 30; x++) for (int z = 4; z <= 9; z++) {
+                level.setBlockAndUpdate(origin.offset(x, -1, z), Blocks.AIR.defaultBlockState());
+                level.setBlockAndUpdate(origin.offset(x, -2, z), Blocks.LAVA.defaultBlockState());
+            }
+            // Arrows fly over a fence. The archer does not walk into the lava behind it, which would burn a wooden one.
+            for (int x = -30; x <= 30; x++) level.setBlockAndUpdate(origin.offset(x, 0, 10), Blocks.NETHER_BRICK_FENCE.defaultBlockState());
+            p.getInventory().setItem(0, new ItemStack(Items.IRON_SWORD));
+            p.setItemSlot(EquipmentSlot.OFFHAND, second ? ItemStack.EMPTY : new ItemStack(Items.SHIELD));
+            p.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+            p.setItemSlot(EquipmentSlot.LEGS, new ItemStack(Items.IRON_LEGGINGS));
+            command.accept("combat Atlas true");
+            command.accept("resume");
+        }
+        if (ticks < 15) return false;
+        if (ticks == 15) {
+            lowest = p.getHealth();
+            logOffset = Files.readString(Path.of("logs/latest.log")).length();
+            var skeleton = archer(level, start.add(0, 0, 12.5), false);
+            skeleton.setTarget(p);
+            mobs.add(skeleton);
+            LOG.info("STANDOFF stage={} worn={}", stage, p.getOffhandItem().getDamageValue());
+        }
+        var enemy = mobs.getFirst();
+        lowest = Math.min(lowest, p.getHealth());
+        check(!p.isInLava() && !p.isOnFire(), "Entered lava " + p.position());
+        check(ticks < 1500, "Still held by an archer out of reach at " + p.position() + " health " + p.getHealth());
+        // The archer may lose sight of a worker first, or walk into the cut by itself.
+        boolean gone = !enemy.isAlive() || p.distanceTo(enemy) > 16 && ticks > 60;
+        if (!gone) return false;
+        LOG.info("STANDOFF stage={} left ticks={} distance={} lowest={} worn={} archer={}", stage, ticks - 15, round(p.distanceTo(enemy)),
+                round(lowest), p.getOffhandItem().getDamageValue(), enemy.isAlive());
+        check(enemy.isAlive(), "The archer is gone (" + enemy.getRemovalReason() + ", health " + enemy.getHealth() + ", last hurt by "
+                + (enemy.getLastDamageSource() == null ? "nothing" : enemy.getLastDamageSource().getMsgId()) + ", at " + enemy.position()
+                + "), so nothing was measured");
+        check(lowest >= 8, "Took too many arrows, health " + lowest);
+        if (stage == Stage.SHIELD) return true;
+        stage = Stage.SHIELD;
+        ticks = 0;
+        return false;
     }
 
     /** Empty pack, wounded ascent, half wall, high bow shot and a cut. Fixture changes stay on this test world. */
@@ -930,7 +994,9 @@ final class CombatProbe {
     private boolean wounded(ServerPlayer p) throws IOException {
         var creeper = mobs.getFirst();
         farthest = Math.max(farthest, p.position().subtract(start).horizontalDistance());
-        check(!creeper.isRemoved() || creeper.isDeadOrDying(), "Creeper exploded");
+        check(!creeper.isRemoved() || creeper.isDeadOrDying(), "Creeper gone: " + creeper.getRemovalReason() + " tick " + ticks
+                + ", " + round(p.distanceTo(creeper)) + " from Atlas at " + p.blockPosition().toShortString() + " hp " + round(p.getHealth())
+                + ", fuse " + round(((net.minecraft.world.entity.monster.Creeper) creeper).getSwelling(1)) + ", last target " + (creeper.getTarget() == null ? "none" : creeper.getTarget().getScoreboardName()));
         check(farthest <= 48, "Led the creeper " + round(farthest) + " blocks from the start");
         check(ticks < 2400, "Wounded stage unresolved: hp " + round(p.getHealth()) + " food " + p.getFoodData().getFoodLevel()
                 + " bread " + p.getInventory().countItem(Items.BREAD) + " farthest " + round(farthest)

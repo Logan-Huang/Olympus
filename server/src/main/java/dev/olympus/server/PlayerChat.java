@@ -200,14 +200,15 @@ record PlayerChat(String alias, String body, boolean greeting) {
         }
         if (factual(line)) return new PlayerChat(null, line, false);
         if (escort(line) || rally(line) || gunpowder(line) > 0 || MobDrops.parse(line) != null) return new PlayerChat(null, line, false);
-        if (!line.startsWith("@") && line.length() <= 160 && WorkOrder.parse(line) == null && SupplyRequest.parse(line)==null) {
+        if (!line.startsWith("@") && line.length() <= 160 && WorkOrder.parse(line) == null && SupplyRequest.parse(line)==null
+                && SupplyKit.parse(line)==null) {
             var direct = ADDRESS.matcher("@" + line);
             if (direct.matches() && direct.group(2) != null
                     && (escort(direct.group(2)) || gunpowder(direct.group(2)) > 0 || MobDrops.parse(direct.group(2)) != null
                     || rally(direct.group(2)) || location(direct.group(2))
                     || bed(direct.group(2)) || home(direct.group(2)) || trees(direct.group(2)) || cave(direct.group(2))
                     || findBlock(direct.group(2)) != null || StockQuestion.parse(direct.group(2)) != null
-                    || SupplyRequest.parse(direct.group(2))!=null || WorkOrder.parse(direct.group(2)) == WorkOrder.BED))
+                    || SupplyRequest.parse(direct.group(2))!=null || SupplyKit.parse(direct.group(2))!=null || WorkOrder.parse(direct.group(2)) == WorkOrder.BED))
                 return new PlayerChat(direct.group(1), direct.group(2).strip(), false);
         }
         var match = ADDRESS.matcher(line);

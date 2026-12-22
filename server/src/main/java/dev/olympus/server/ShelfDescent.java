@@ -11,7 +11,7 @@ final class ShelfDescent implements Skill {
     private static final java.util.Map<EntityPlayerMPFake, Integer> cooldown = new java.util.WeakHashMap<>();
     private final BlockPos from, landing;
     private final Direction side;
-    private boolean falling, peeking;
+    private boolean falling, peeking, crown;
     private int ticks;
 
     private ShelfDescent(BlockPos from, Direction side, int drop) {
@@ -93,6 +93,31 @@ final class ShelfDescent implements Skill {
         return null;
     }
 
+    /**
+     * Off the edge of a tree crown, onto solid ground four or five blocks down. Only for a healthy resident with no
+     * lower tread in reach. The landing is seen from the lip before the step, as {@link #find} does for a shelf.
+     */
+    static ShelfDescent offCrown(EntityPlayerMPFake p, java.util.Set<BlockPos> tried) {
+        if (!TreeDescent.stranded(p) || !Farm.ready(p) || p.isCrouching() || p.isUsingItem() || p.hurtTime > 0) return null;
+        var start = p.blockPosition().immutable();
+        var terrain = new NavigationTerrain(p, true).surfaceTrip();
+        for (int drop = 4; drop <= 5; drop++) for (var side : Direction.Plane.HORIZONTAL) {
+            var step = new ShelfDescent(start, side, drop);
+            if (tried.contains(step.landing) || !fit(p, drop)) continue;
+            step.crown = true;
+            if (terrain.landing(step.landing, side)) return step;
+            // From the middle of the leaf its own edge can hide the ground. Look from the lip, then decide.
+            var ledge = Vec3.atCenterOf(start.relative(side)).add(side.getUnitVec3().scale(.45));
+            if (!terrain.clear(ledge.x, ledge.y - 2, ledge.z) || !terrain.clear(ledge.x, ledge.y - 1, ledge.z)
+                    || !terrain.clear(ledge.x, ledge.y, ledge.z) || !terrain.clear(ledge.x, ledge.y + 1, ledge.z)) continue;
+            step.peeking = true;
+            return step;
+        }
+        return null;
+    }
+
+    BlockPos landing() { return landing; }
+
     private static boolean atLip(EntityPlayerMPFake p, BlockPos start, Direction side) {
         return p.position().subtract(Vec3.atBottomCenterOf(start)).dot(side.getUnitVec3()) >= .20;
     }
@@ -106,10 +131,12 @@ final class ShelfDescent implements Skill {
         return false;
     }
 
-    private static boolean fit(EntityPlayerMPFake p) {
-        double damage = Math.ceil(Math.max(0, 4 - p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE))
+    private static boolean fit(EntityPlayerMPFake p) { return fit(p, 4); }
+
+    static boolean fit(EntityPlayerMPFake p, int drop) {
+        double damage = Math.ceil(Math.max(0, drop - p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE))
                 * p.getAttributeValue(Attributes.FALL_DAMAGE_MULTIPLIER));
-        return damage <= 1 && p.getHealth() >= 18 && p.getFoodData().getFoodLevel() >= 12;
+        return damage <= drop - 3 && p.getHealth() >= 18 && p.getFoodData().getFoodLevel() >= 12;
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
@@ -128,7 +155,7 @@ final class ShelfDescent implements Skill {
             if (p.hurtTime > 0 || p.isCrouching() || p.isUsingItem() || p.getY() != from.getY()
                     || from.getY() - landing.getY() <= 3
                     && from.getY() - landing.getY() > p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
-                    || from.getY() - landing.getY() == 4 && !fit(p)) return Outcome.FAILED;
+                    || from.getY() - landing.getY() >= 4 && !fit(p, from.getY() - landing.getY())) return Outcome.FAILED;
             if (!Navigator.face(p, target, Heading.WALK_TURN)) return Outcome.RUNNING;
             if (peeking) {
                 if (!p.blockPosition().equals(from)) return Outcome.FAILED;
@@ -140,7 +167,7 @@ final class ShelfDescent implements Skill {
                 peeking = false;
             }
             if (!new NavigationTerrain(p, true).landing(landing, side)) return Outcome.FAILED;
-            cooldown.put(p, p.level().getServer().getTickCount() + 1200);
+            if (!crown) cooldown.put(p, p.level().getServer().getTickCount() + 1200);
         }
         // Walk off, never jump. Release before momentum carries us past the landing.
         double forward = delta.dot(side.getUnitVec3());

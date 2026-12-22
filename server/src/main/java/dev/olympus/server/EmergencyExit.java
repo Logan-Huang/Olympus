@@ -124,13 +124,14 @@ final class EmergencyExit {
         return !Place.occupied(p, to);
     }
 
-    void trapped(EntityPlayerMPFake player, int now, Claims claims) {
+    /** @return whether it is digging the head free, so nothing else should swing */
+    boolean trapped(EntityPlayerMPFake player, int now, Claims claims) {
         var inputs = Survival.inputs(player).stopMovement();
         if (trappedHead == null) trappedHead = Excavate.freeHead(player, claims);
         if (trappedHead == null && player.isInPowderSnow) trappedHead = Excavate.freeFeet(player, claims);
         if (trappedHead != null) {
             if (trappedHead.tick(player) != Skill.Outcome.RUNNING) release(player);
-            return;
+            return true;
         }
         // Without a clear hit, only step back to a witnessed, adjacent safe tile.
         var refuge = player.blockPosition().equals(current) ? previous : current;
@@ -140,9 +141,17 @@ final class EmergencyExit {
             var delta = Vec3.atBottomCenterOf(refuge).subtract(player.position());
             if (delta.horizontalDistance() > 0.2 && delta.horizontalDistance() <= 1.6) {
                 Navigator.steer(player, delta, true);
+                inputs.setSneaking(true);
+                return false;
             }
         }
+        // Gravel came down in the next cell while the head leaned into it. The middle of the own cell is free.
+        var eyes = BlockPos.containing(player.getEyePosition());
+        var middle = Vec3.atBottomCenterOf(player.blockPosition()).subtract(player.position()).horizontal();
+        if (middle.length() > 0.08 && player.level().getBlockState(eyes).getCollisionShape(player.level(), eyes).isEmpty())
+            Navigator.steer(player, middle.normalize(), true);
         inputs.setSneaking(true);
+        return false;
     }
 
     void escape(EntityPlayerMPFake player, boolean liquid, Claims mineClaims) {
@@ -156,7 +165,7 @@ final class EmergencyExit {
             flood.reset(player);
         else if (flood.escape(player, mineClaims)) return;
         if (player.isInLava()) lavaUntil = player.tickCount + 14;
-        if ((player.isInLava() || !liquid && lavaUntil > player.tickCount) && fleeLava(player)) return;
+        if ((liquid && !player.isInWater() || !liquid && lavaUntil > player.tickCount) && fleeLava(player)) return;
         if (player.isUnderWater()) return;
         var terrain = new NavigationTerrain(player);
         if (shore != null) {
@@ -216,6 +225,9 @@ final class EmergencyExit {
         BlockPos refuge = null;
         for (var cell : new BlockPos[]{current, previous}) {
             if (cell == null || Protection.blocked(p.level(), cell)) continue;
+            // A miner falls in where it has just cut away its own floor. That tile is no refuge any more.
+            if (p.level().getBlockState(cell.below()).getCollisionShape(p.level(), cell.below()).isEmpty()
+                    && p.level().getBlockState(cell).getCollisionShape(p.level(), cell).isEmpty()) continue;
             var delta = Vec3.atBottomCenterOf(cell).subtract(p.position());
             if (delta.horizontalDistance() > 3 || delta.y > 1.2 || delta.y < -1.5) continue;
             if (cell.equals(p.blockPosition()) && p.isInLava()) continue;

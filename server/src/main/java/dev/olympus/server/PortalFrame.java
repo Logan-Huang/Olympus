@@ -138,6 +138,8 @@ final class PortalFrame {
     }
 
     /** A rim cell beside a lava source, where poured water runs over the pool, and a dry stance beside the rim. */
+    /** One scaffold block, the body on it and the jump that put it there. */
+    static final int HEADROOM = 4;
     record Cast(int rx, int ry, int rz, int sx, int sy, int sz, int covered) {}
 
     /**
@@ -145,6 +147,19 @@ final class PortalFrame {
      * within five. The stance is never beside any seen lava, so the builder pours from a dry scaffold.
      */
     static Cast cast(Known known, List<int[]> lava, int ground, int fromX, int fromZ) {
+        return cast(known, lava, ground, fromX, fromZ, HEADROOM);
+    }
+
+    /** @param head open cells asked for over the stance. Under a low roof the builder trims the rest itself. */
+    static Cast cast(Known known, List<int[]> lava, int ground, int fromX, int fromZ, int head) {
+        return cast(known, lava, ground, fromX, fromZ, head, (x, z) -> true);
+    }
+
+    /** More lava in reach than this is no reason to walk further. */
+    private static final int PLENTY = 24;
+
+    /** @param open false for a spot already found to be out of reach */
+    static Cast cast(Known known, List<int[]> lava, int ground, int fromX, int fromZ, int head, Standing open) {
         Cast best = null;
         double bestDistance = Double.MAX_VALUE;
         for (var source : lava) {
@@ -155,11 +170,13 @@ final class PortalFrame {
                         || known.at(rx, ground + 2, rz) != Seen.AIR) continue;
                 int covered = 0;
                 for (var other : lava) if (other[1] == ground && Math.abs(other[0] - rx) + Math.abs(other[2] - rz) <= 5) covered++;
-                for (var s : FOUR) {
+                for (var s : POURING) {
                     int sx = rx + s[0], sz = rz + s[1];
-                    if (sx == source[0] && sz == source[2] || !dryStance(known, lava, sx, ground, sz)) continue;
+                    if (sx == source[0] && sz == source[2] || !between(known, rx, ground, rz, s)
+                            || !open.at(sx, sz) || !dryStance(known, lava, sx, ground, sz, head)) continue;
                     double distance = Math.hypot(sx - fromX, sz - fromZ);
-                    if (best == null || covered > best.covered() || covered == best.covered() && distance < bestDistance) {
+                    int pays = Math.min(covered, PLENTY), sofar = best == null ? -1 : Math.min(best.covered(), PLENTY);
+                    if (pays > sofar || pays == sofar && distance < bestDistance) {
                         best = new Cast(rx, ground, rz, sx, ground, sz, covered);
                         bestDistance = distance;
                     }
@@ -169,12 +186,142 @@ final class PortalFrame {
         return best;
     }
 
+    interface Standing { boolean at(int x, int z); }
+
+    /** A block of a cooled sheet to open, the block to work from and climb out on, and the blocks to take from inside. */
+    record Pit(int x, int z, int ledgeX, int ledgeZ, List<int[]> take, int sure) {}
+
+    /**
+     * The hole that gives the most. Its four sides must hold, or lava would run in, and so must the far side of every block
+     * taken from it. A side under rock cannot be seen: such a block counts for half, and the miner watches for lava there.
+     */
+    static Pit pit(Known known, List<int[]> sheet, Standing cooled, int ground, int rimX, int rimZ, Standing open) {
+        Pit best = null;
+        double most = 0;
+        for (var cell : sheet) {
+            int x = cell[0], z = cell[1];
+            if (!open.at(x, z) || known.at(x, ground + 1, z) != Seen.AIR || known.at(x, ground + 2, z) != Seen.AIR) continue;
+            boolean holds = true;
+            for (var s : FOUR) holds &= cooled.at(x + s[0], z + s[1]) || known.at(x + s[0], ground, z + s[1]) instanceof Seen side
+                    && (side == Seen.SOLID || side == Seen.UNKNOWN);
+            if (!holds) continue;
+            for (var s : FOUR) {
+                int ex = x + s[0], ez = z + s[1], wx = x - s[0], wz = z - s[1];
+                if (!firm(known, cooled, ex, ground, ez) || !firm(known, cooled, wx, ground, wz)
+                        || known.at(ex, ground + 1, ez) != Seen.AIR || known.at(ex, ground + 2, ez) != Seen.AIR) continue;
+                boolean dry = true;
+                for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
+                    dry &= known.at(ex + dx, ground, ez + dz) != Seen.FLUID;
+                if (!dry) continue;
+                var take = new ArrayList<int[]>();
+                double worth = 0;
+                int sure = 0;
+                // Sides first. The corners come into view behind them.
+                for (int corner = 0; corner <= 1; corner++) for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+                    if (Math.abs(dx) + Math.abs(dz) != corner + 1 || dx * s[0] + dz * s[1] > 0) continue;
+                    int bx = x + dx, bz = z + dz;
+                    boolean hidden = !cooled.at(bx, bz);
+                    if (hidden && known.at(bx, ground, bz) != Seen.UNKNOWN) continue;
+                    boolean runs = false, blind = hidden;
+                    for (var f : FOUR) {
+                        if (cooled.at(bx + f[0], bz + f[1])) continue;
+                        var beyond = known.at(bx + f[0], ground, bz + f[1]);
+                        runs |= beyond == Seen.FLUID;
+                        blind |= beyond == Seen.UNKNOWN;
+                    }
+                    if (runs) continue;
+                    take.add(new int[]{bx, bz});
+                    worth += hidden ? 0.2 : blind ? 0.5 : 1;
+                    if (!hidden) sure++;
+                }
+                // The far end first, and out on the near side: what is taken must not be the way back.
+                worth += 0.05 * Math.hypot(x - rimX, z - rimZ);
+                if (Math.hypot(ex - rimX, ez - rimZ) > Math.hypot(x - rimX, z - rimZ)) worth -= 1.5;
+                if (sure >= 2 && worth > most) {
+                    most = worth;
+                    best = new Pit(x, z, ex, ez, List.copyOf(take), sure);
+                }
+            }
+        }
+        return best;
+    }
+
+    private static boolean firm(Known known, Standing cooled, int x, int y, int z) {
+        return cooled.at(x, z) || known.at(x, y, z) == Seen.SOLID;
+    }
+
+    /**
+     * Where to stand to mine a block of a cooled lava sheet: the cell next to it nearest to the rim, and nearer to the
+     * rim than the block. Taking the farthest block first, nothing is ever cut from the way back.
+     */
+    static int[] inside(int rimX, int rimZ, int x, int z, Standing safe) {
+        int[] best = null;
+        double nearest = Math.hypot(x - rimX, z - rimZ) - 0.01;
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            double off = Math.hypot(x + dx - rimX, z + dz - rimZ);
+            if (dx == 0 && dz == 0 || off >= nearest || !safe.at(x + dx, z + dz)) continue;
+            nearest = off;
+            best = new int[]{x + dx, z + dz};
+        }
+        return best;
+    }
+
+    /** An open hole in the way across a cooled sheet, and the cell to fill it from. */
+    record Span(int fromX, int fromZ, int x, int z) {}
+
+    /**
+     * The first hole to fill so that obsidian left on the far side can be walked to. Floors in view cost one, a hole four.
+     * No hole is filled with lava beside it at the same level. Null when nothing is left, or no way there needs a stone.
+     */
+    static Span causeway(Known known, Standing floor, Standing wanted, Standing open, int x, int z, int ground) {
+        record Way(int x, int z, int cost, Span first) {}
+        var queue = new java.util.PriorityQueue<Way>(java.util.Comparator.comparingInt(Way::cost).thenComparingInt(Way::x).thenComparingInt(Way::z));
+        var done = new java.util.HashSet<Long>();
+        queue.add(new Way(x, z, 0, null));
+        while (!queue.isEmpty()) {
+            var at = queue.remove();
+            if (!done.add((long) at.x() << 32 ^ at.z() & 0xffffffffL)) continue;
+            if (at.first() != null && wanted.at(at.x(), at.z())) return at.first();
+            for (var s : FOUR) {
+                int nx = at.x() + s[0], nz = at.z() + s[1];
+                if (Math.abs(nx - x) > 9 || Math.abs(nz - z) > 9) continue;
+                if (floor.at(nx, nz)) {
+                    queue.add(new Way(nx, nz, at.cost() + 1, at.first()));
+                    continue;
+                }
+                if (!open.at(nx, nz)) continue;
+                boolean dry = true;
+                for (int y = 0; y <= 2; y++) dry &= known.at(nx, ground + y, nz) == Seen.AIR;
+                for (var f : FOUR) dry &= known.at(nx + f[0], ground, nz + f[1]) != Seen.FLUID;
+                if (dry) queue.add(new Way(nx, nz, at.cost() + 4, at.first() != null ? at.first() : new Span(at.x(), at.z(), nx, nz)));
+            }
+        }
+        return null;
+    }
+
     private static final int[][] FOUR = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    /** Where to stand from the rim. A shore may be only one block wide, so two blocks back will do. */
+    private static final int[][] POURING = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1},
+            {2, 0}, {-2, 0}, {0, 2}, {0, -2}};
+
+    /** Nothing seen between the raised eyes and the top of the rim. */
+    private static boolean between(Known known, int rx, int ground, int rz, int[] s) {
+        if (Math.abs(s[0]) + Math.abs(s[1]) < 2) return true;
+        for (int v = 1; v <= 2; v++) {
+            if (s[0] != 0 && known.at(rx + Integer.signum(s[0]), ground + v, rz) != Seen.AIR) return false;
+            if (s[1] != 0 && known.at(rx, ground + v, rz + Integer.signum(s[1])) != Seen.AIR) return false;
+        }
+        return true;
+    }
 
     /** Seen solid footing, a seen column for one scaffold block, the body and a jump, and no seen lava beside it. */
     static boolean dryStance(Known known, List<int[]> lava, int x, int ground, int z) {
+        return dryStance(known, lava, x, ground, z, HEADROOM);
+    }
+
+    private static boolean dryStance(Known known, List<int[]> lava, int x, int ground, int z, int head) {
         if (known.at(x, ground, z) != Seen.SOLID) return false;
-        for (int v = 1; v <= 4; v++) if (known.at(x, ground + v, z) != Seen.AIR) return false;
+        for (int v = 1; v <= head; v++) if (known.at(x, ground + v, z) != Seen.AIR) return false;
         for (var other : lava) {
             if (Math.abs(other[0] - x) <= 1 && Math.abs(other[2] - z) <= 1 && other[1] >= ground - 1 && other[1] <= ground + 2)
                 return false;

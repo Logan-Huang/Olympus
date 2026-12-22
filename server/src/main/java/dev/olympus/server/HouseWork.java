@@ -107,6 +107,12 @@ final class HouseWork extends JobSteps {
         cells.removeIf(frame::paid);
     }
 
+    /** Every tile of this side is laid. Only the way down is left. */
+    boolean laid() { return roof && index == cells.size(); }
+
+    /** Climb down past the ladder that led up here. */
+    void leaveBy(BlockPos exit) { recoveryExit = exit; }
+
     private static boolean eave(BuildLayout layout, Blueprint.Block b) {
         return layout.local().raised() && b.y() == 3 && (b.x() == 0 || b.x() == layout.local().width() - 1)
                 && b.item().endsWith("_slab");

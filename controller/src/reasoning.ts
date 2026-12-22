@@ -5,6 +5,7 @@ import { conceptCode, StudioConcept } from './concept.js';
 import type { District } from './contracts.js';
 import { districtPrompt, districtVote } from './district.js';
 import { InferenceError } from './queue.js';
+import { tidySpeech } from './chat.js';
 import { encodeTechnical, technicalFormat, technicalSystem, type TechnicalFixed } from './technical.js';
 
 export const format = z.toJSONSchema(GameplayPlan, { target: 'draft-7' });
@@ -67,7 +68,14 @@ export interface ReasoningInput {
 export function prompt(input: ReasoningInput) {
   if (input.task === 'dialogue') return {
     format: dialogue, output: 96,
-    system: 'You are playing Minecraft with a friend. Reply to their latest message in casual, first-person chat under 140 characters. Use the last few turns for context. Greet them back, joke or ask a natural follow-up when appropriate. Sound like your profile traits and vary your wording; never repeat a reply from the history. Keep work reports for work questions. Never quote status labels, narrate someone else’s job, invent supplies, promise an action or claim you did something. Use observations as facts. No commands, slashes or private data. Output JSON {"action":{"type":"speak","text":"..."}}.',
+    system: [
+      'You are one crew member playing survival Minecraft with friends. Reply to the latest message in casual, first-person chat under 140 characters.',
+      'Answer what they actually said. Use the observations as facts: alias is your name, inventory is what you carry, scene is where you are, what you wear and what you are doing. Use the last few turns for context.',
+      'Greet people back, joke or ask a natural follow-up when it fits. Sound like your profile traits, vary your wording and never repeat a reply from the history.',
+      'Talking never starts work. When they want an item, a build or a trip, tell them the words that do, such as "give me iron armor", "build a house near me", "follow me" or "go to the nether".',
+      'If you do not know, say so in your own words. Never quote status labels, narrate someone else\u2019s job, invent supplies, promise an action or claim you did something. No commands, slashes or private data.',
+      'Output JSON {"action":{"type":"speak","text":"..."}}.',
+    ].join('\n'),
   };
   if (input.task === 'architecture') {
     if (input.district) return districtPrompt(input.district);
@@ -120,7 +128,7 @@ export function prompt(input: ReasoningInput) {
       const vote = z.strictObject({ action: z.strictObject({
         type: z.literal('design'), style: z.literal(s.styles), wood: z.literal(s.wood),
         width: z.literal(s.width), depth: z.literal(s.depth), turns: z.literal(s.turns),
-        plot: z.int().min(0).max(s.plots.length - 1), ...finish,
+        plot: z.int().min(0).max(s.plots.length - 1), ...finish, ...(s.portal && { portal: z.boolean() }),
       }) });
       const format = z.toJSONSchema(vote, { target: 'draft-7' });
       return { format, output: input.palette ? 180 : 112, system: [
@@ -131,6 +139,7 @@ export function prompt(input: ReasoningInput) {
         'Read . as level, ? as unmeasured outside the work, digits as blocks of soil to cut from a high bank, F as a one-block dirt fill, T as one paid timber footing. Compare every row, including access to storage through the central aisle.',
         'Prefer a level, open threshold, a continuous sill on the low side and an inset back against a bank. Preserve natural terraces. Avoid digging out the front garden or wrapping the house in fill. Reuse cut soil under the room. Resolve close choices by lower effort, especially early.',
         'Coordinate nearby rooflines. Studio hearth uses timber, tide a pointed Verdigris Hall crest, briar paired Wisteria Court dormers. A west suffix mirrors the larger bay to the left. Set it against the high bank. Nordic and rustic face opposite ways. Stage and stock describe the surveyor only.',
+        ...(s.portal ? ['Portal is offered: this crew has no known Nether portal and can mine obsidian. Vote portal true to have one built beside the finished house, clear of the door and its path. Vote false when the plot has little level ground around it.'] : []),
         JSON.stringify(format),
       ].join('\n') };
     }
@@ -171,7 +180,7 @@ export function parsePlan(input: ReasoningInput, value: unknown): Action {
     return build;
   }
   const schema = input.task === 'dialogue' ? DialoguePlan : input.task === 'architecture' ? ArchitecturePlan : GameplayPlan;
-  const plan = schema.safeParse(input.concept ? encodeConcept(value) : value);
+  const plan = schema.safeParse(input.concept ? encodeConcept(value) : input.task === 'dialogue' ? readSpeech(value) : value);
   if (!plan.success) throw new InferenceError('invalid_response');
   const a = plan.data.action;
   if (a.type === 'design' && a.district) throw new InferenceError('invalid_response');
@@ -181,6 +190,7 @@ export function parsePlan(input: ReasoningInput, value: unknown): Action {
       || (a.finish.tile !== 'mixed' && !input.palette.tiles.includes(a.finish.tile)))) {
     throw new InferenceError('invalid_response');
   }
+  if (a.type === 'design' && a.portal !== undefined && !s?.portal) throw new InferenceError('invalid_response');
   if (s && (a.type !== 'design' || a.plot === undefined || a.plot >= s.plots.length
       || a.width !== s.width || a.depth !== s.depth || a.wood !== s.wood || a.turns !== s.turns || !s.styles.includes(a.style))) {
     throw new InferenceError('invalid_response');
@@ -190,6 +200,14 @@ export function parsePlan(input: ReasoningInput, value: unknown): Action {
   }
   if (a.type === 'design' && (!!a.concept !== !!input.concept || a.concept && !input.studio)) throw new InferenceError('invalid_response');
   return plan.data.action;
+}
+
+/** Small local models often run long or add a slash. Repair the words, then apply the same strict schema. */
+function readSpeech(value: unknown) {
+  const reply = z.strictObject({ action: z.strictObject({ type: z.literal('speak'), text: z.string().max(2000) }) }).safeParse(value);
+  if (!reply.success) return value;
+  const text = tidySpeech(reply.data.action.text);
+  return text === undefined ? value : { action: { type: 'speak', text } };
 }
 
 // The model answers with a typed concept object. The wire carries only its canonical code.

@@ -62,6 +62,15 @@ final class Walk implements Skill {
     private Swim swim;
     private int swims, swimCheck = -100;
     private int relayed;
+    // Ground the crew walked before, once the direct way stops getting closer.
+    private TrailWalk trail;
+    private int trails;
+
+    /** A leg of a known path. It never starts another one. */
+    Walk withoutTrail() {
+        trails = 2;
+        return this;
+    }
 
     /** Legs entered without a settled stop because they were planned on the way. */
     int relayed() { return relayed; }
@@ -214,6 +223,17 @@ final class Walk implements Skill {
             Olympus.LOG.info("event=walk_swim agent={} result={} detail={}", player.getScoreboardName(), outcome, swim.detail());
             swim = null;
             if (player.isInWater()) return fail("swim stopped in the water");
+            checkpoint = null;
+            journey = new Journey();
+            return Outcome.RUNNING;
+        }
+        if (trail != null) {
+            var outcome = trail.tick(player);
+            if (outcome == Outcome.RUNNING) return outcome;
+            trail.stop(player);
+            Olympus.LOG.info("event=walk_trail agent={} at={} result={} detail=\"{}\"", player.getScoreboardName(),
+                    player.blockPosition().toShortString(), outcome, trail.detail());
+            trail = null;
             checkpoint = null;
             journey = new Journey();
             return Outcome.RUNNING;
@@ -526,6 +546,7 @@ final class Walk implements Skill {
                         since.clear();
                         since.add(here);
                     } else if (++stale > 16) return obstruction("no progress toward destination");
+                    else if (stale >= LegRelay.POCKET && knownPath(player)) return Outcome.RUNNING;
                     else if (stale >= LegRelay.POCKET && pocketable()) {
                         // Three looks without a gain: the walked patch is a pocket. Plan wider from it,
                         // and stop choosing ends inside it. Only cells this walker stood on mark it.
@@ -595,6 +616,7 @@ final class Walk implements Skill {
                         }
                     }
                     if (path.isEmpty()) {
+                        if (knownPath(player)) return Outcome.RUNNING;
                         Olympus.LOG.info("event=route_blocked agent={} from={} goal={} floor={} crown={} failed={}",
                                 player.getScoreboardName(), player.blockPosition().toShortString(),
                                 BlockPos.containing(goal).toShortString(), floorLimit, terrain.leaves(here), failed.size());
@@ -737,6 +759,21 @@ final class Walk implements Skill {
             return length > 6 && gain < length * 0.5;
         }
 
+        /** Turn to a path the crew has walked. Twice at most: the second starts from wherever the first one ended. */
+        private boolean knownPath(EntityPlayerMPFake player) {
+            if (trails >= 2 || recovery || mineStairs || mineApproach || clearing != null && clearing.active()) return false;
+            var known = TrailWalk.toward(player, goal, radius);
+            if (known == null) return false;
+            trails++;
+            trail = known;
+            navigator.stop(player);
+            path.clear();
+            search = null;
+            target = null;
+            forgetAhead();
+            return true;
+        }
+
         private boolean pocketable() {
             return (!recovery || surfaceReturn) && !mineStairs && !mineApproach
                     && (clearing == null || homeward) && banks.isEmpty();
@@ -817,6 +854,8 @@ final class Walk implements Skill {
         swim = null;
         if (shelf != null) shelf.stop(player);
         shelf = null;
+        if (trail != null) trail.stop(player);
+        trail = null;
         if (clearing != null && clearing.active()) clearing.stop(player);
         navigator.stop(player);
         journey = null;
@@ -825,6 +864,7 @@ final class Walk implements Skill {
         if (skirt != null) return "walking around the hillside " + skirt.detail();
         if (flight != null) return flight.detail();
         if (swim != null) return swim.detail();
+        if (trail != null) return trail.detail();
         return shelf == null ? detail : shelf.detail();
     }
 }
