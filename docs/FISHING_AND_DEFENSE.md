@@ -98,13 +98,17 @@ These responses do not remove the need for beds, food, equipment or a safe retre
 
 ## Ready for the night
 
-A Civilization player with defense enabled makes a wooden axe from the first three logs, then cuts the rest of the timber with it. A miner with only a wooden sword or axe adds a stone sword at the first bench in the mine, out of surplus stone.
+A Civilization player with defense enabled makes a wooden axe from the first three logs, then cuts the rest of the timber with it. A builder whose axe wears out makes another at the next count of supplies. A miner with only a wooden sword or axe adds a stone sword at the first bench in the mine, out of surplus stone.
 
-A miner who has an iron pick and a shield brings iron to the builders before forging armor. It counts the builders within 128 blocks who have neither a shield nor an ingot, smelts one ingot for each of up to five, climbs out and throws them over by the ordinary hand-over. It leaves the mine until clock 14,000 and hands over until 17,000. One courier travels at a time. A builder on a house site makes the shield from six of its boards at the next count of its supplies and puts it in the off hand.
+A miner who has an iron pick and a shield brings iron to the builders before forging armor. It counts the builders within 128 blocks who have neither a shield nor an ingot, smelts one ingot for each of up to five, climbs out and throws them over by the ordinary hand-over. It leaves the mine until clock 14,000 and hands over until 17,000. One courier travels at a time. A builder on the move stops for at most 90 ticks to take the ingot, and the courier waits up to 400 ticks for one who is up in a tree or busy with a cut. A builder on a house site makes the shield from six of its boards at the next count of its supplies and puts it in the off hand. One who only waits for the rest of the crew uses boards and logs the house does not need.
 
 A builder or miner who meets a huntable animal within 28 blocks by day takes it while the pack holds fewer than two meals, under the same rules for pets, pens and breeding pairs. A miner with raw meat cooks it at the furnace it already uses. A miner below 10 health and 18 hunger with nothing to eat climbs out by day.
 
-A player at 10 health or less, below 18 hunger and with nothing to eat cannot heal. By day it goes for food after 15 seconds. After dark it digs three blocks down in natural ground, closes the lid and climbs out at dawn, unless a finished house stands within 32 blocks. After 30 seconds at 12 health or less it also eats rotten flesh.
+A player at 10 health or less, below 18 hunger and with nothing to eat cannot heal. By day it goes for food after 15 seconds. After dark it digs three blocks down in natural ground, closes the lid and climbs out at dawn, unless a finished house stands within 32 blocks. After 30 seconds at 16 health or less, below 18 hunger and without better food, it eats rotten flesh. A meal trip already under way goes on when the traveller is hurt.
+
+A builder who only waits for the others brings a ration to someone hurt within 48 blocks, if the donor has at least 16 health and 18 hunger. A builder who has been away for 2,400 ticks with a wound and nothing to eat gives up the place on the crew. The next free resident takes it over.
+
+A player who has started to run from a melee mob keeps running while it gains ground. It turns to fight only if it is stopped or still gets hit after a second.
 
 After a death a player without a shield and a weapon does not walk more than 24 blocks through the dark for wood, stone or food. It goes at once for iron and better gear. A dead miner remembers the steps from the entrance and follows them back to the drops. If a step is missing, the trip ends.
 
