@@ -77,7 +77,12 @@ final class Treetops {
 
         boolean trunk(BlockPos pos) { return pole.getX() == pos.getX() && pole.getZ() == pos.getZ(); }
 
-        BlockPos pole() { return pole; }
+        /** A tree restored from its records still has the paid steps, and they show where the lift stood. */
+        BlockPos pole() {
+            var step = steps.peekFirst();
+            if (step != null && !trunk(step)) pole = step;
+            return pole;
+        }
 
         /** The lift has left the trunk for another spot under or beside a remaining log. */
         boolean moved() { return !pole.equals(root); }

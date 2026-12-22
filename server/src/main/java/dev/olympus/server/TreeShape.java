@@ -77,6 +77,9 @@ final class TreeShape {
     void recall(Collection<Cell> earlierCuts, Collection<Cell> earlierSightings) {
         for (var cell : earlierCuts) cut(cell);
         for (var cell : earlierSightings) if (!cut.contains(cell) && standing.add(cell)) beside(cell);
+        // The columns of a giant trunk show at its foot. Two rounds, because the far corner needs one between.
+        for (int round = 0; round < 2; round++) for (var known : List.of(cut, standing))
+            for (var cell : known) if (cell.y <= root.y + 1) fourth(cell);
     }
 
     void cut(Cell cell) {

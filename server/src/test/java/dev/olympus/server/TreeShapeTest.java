@@ -282,6 +282,17 @@ final class TreeShapeTest {
         assertEquals(world.wood(), shape.standing());
     }
 
+    @Test void restoredGiantTrunkKeepsItsFarCorner() {
+        // Three columns are down already. Only the records say that they were part of this trunk.
+        var world = new Drawing().column(1, 1, 0, 6);
+        var shape = new TreeShape(ROOT, true, false);
+        var cut = new java.util.ArrayList<Cell>();
+        for (int y = 0; y <= 6; y++) for (var foot : List.of(new Cell(0, y, 0), new Cell(1, y, 0), new Cell(0, y, 1))) cut.add(foot);
+        shape.recall(cut, List.of());
+        assertTrue(shape.look(world, 600));
+        assertEquals(world.wood(), shape.standing());
+    }
+
     @Test void logTakenBySomebodyElseIsForgotten() {
         var world = acacia();
         var shape = cutAt(ROOT, false, world);

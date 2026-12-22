@@ -1367,7 +1367,8 @@ final class Gather implements Skill {
 
     private Outcome retry(EntityPlayerMPFake player, String cause) {
         inaccessible = targeted && stage == Stage.APPROACH && outstanding == 0;
-        if (targeted || lowering || ++attempts > 12) return fail(cause);
+        // Each log of a big crown may cost one try. After the last one the stump comes out and opens another way up.
+        if (targeted || lowering || ++attempts > 12 + (tree == null ? 0 : tree.seen.size())) return fail(cause);
         var root = tree == null ? column : tree.root;
         if (root != null) Olympus.LOG.info("event=timber_skip agent={} root={} log={} feet={} pole={} loose={} behind={} cause={}", player.getScoreboardName(),
                 root.toShortString(), target.subtract(root).toShortString(), player.blockPosition().subtract(root).toShortString(),
