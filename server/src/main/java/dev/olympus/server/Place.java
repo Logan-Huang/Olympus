@@ -34,7 +34,7 @@ final class Place implements Skill {
     private BlockPos alternative;
     private Walk walk;
     private boolean moved;
-    private boolean trimmed;
+    private boolean trimmed, opened;
     private int waiting;
     private boolean timber;
     private boolean pillar;
@@ -346,6 +346,18 @@ final class Place implements Skill {
         if (hit == null && alternative != null && !moved && player.getBlockY() == alternative.getY()
                 && Protection.permits(player, target) && Protection.permits(player, alternative)
                 && player.isWithinBlockInteractionRange(target, 0) && !player.blockPosition().equals(alternative)) {
+            // Nobody sees out of tall grass. Cut it from here before stepping into it.
+            var tuft = opened ? null : openStance(player, claims, alternative);
+            opened = true;
+            if (tuft != null) {
+                try {
+                    if (tuft.tick(player) == Outcome.FAILED) Olympus.LOG.info("event=stance_grass agent={} at={} detail=\"{}\"",
+                            player.getScoreboardName(), alternative.toShortString(), tuft.detail());
+                } finally {
+                    tuft.stop(player);
+                }
+                return Outcome.RUNNING;
+            }
             moved = true;
             walk = new Walk(alternative, 0.17);
             detail = "moving closer to place " + item;

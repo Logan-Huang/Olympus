@@ -1,4 +1,23 @@
-# Session handoff · December 19, 2026
+# Session handoff · December 22, 2026
+
+## December 22 · Houses in ordinary play: integration notes and next priorities
+
+What changed and where (ADR 0031):
+- `HouseDuty` decides when another crew takes over and words the reason. `AgentManager.houseStopped`, `siteWorker` and `returnToHouse` drive it. `SetAside` keeps houses the owner replaced. `want`/`wish` hold an order until its first block stands.
+- `AgentManager.recruit` ranks by distance, failed attempts, height in a tree or underground, and boards carried. `standby` lets three busy residents wait for each other.
+- Getting back to work: `SiteExit` (out of a closed house), `GalleryAccess` (ladder onto standing walls, now also for ordinary houses), `Skill.displaced`, `TreeDescent`, and `Footpaths` with `TrailWalk`, which follow cells the crew stood on this session. `Walk` and `ShelfDescent` call the last two.
+- `GradeOrder` and `Grade.again` for plots with more than one layer to cut. `LightLoad` frees pack slots. `SchematicBuild` skips a foundation cell after four tries and stops after 7,200 ticks without a block.
+- `HouseProbe` finds `AgentManager.resumeSite(Entry)` and `orderHouse(UUID, BlockPos, Direction)` by reflection. Keep those signatures.
+
+Open questions and next priorities:
+1. The owner's own world has not been checked. `logs/latest.log` settles which failure they met: look for `event=planning_suspended`, `project_end`, `house_near` and `site_order`.
+2. A Studio design cannot be finished without the listed materials. Studio could offer only what the crew can make, or say so before **Build in survival**.
+3. Wood is the bottleneck: 5,000–12,500 ticks to the first block. Builders also spend house planks on wooden swords and axes, which costs a crew change.
+4. Night kills builders on supply trips (eight deaths in the slowest run). They have no armor then.
+5. With no home there is no chest, so miners who should unload stone wait idle (`AgentManager.shareStone` returns early while no building is complete).
+6. A resident below a bank with no visible route stays there until the next task.
+7. An order without its first block is kept in memory only. After a restart the owner has to repeat it. Houses with a block are resumed from the journal.
+8. The last grading cell can fail four times in eight seconds while somebody stands on it (“occupied footing”). The next crew finished it, but a longer pause would save the change of crew.
 
 ## December 21 · Chat, Nether and house portals: integration notes
 
@@ -36,7 +55,7 @@ What changed and where:
 Open questions and next priorities:
 1. Try the live phrases on the owner's world after this restart: “get me diamonds”, “give me 32 oak planks”, “build a house near me” (newest Studio export, Emberridge Cottage), “finish the house”. The chat path to a chosen worker has parser unit tests only.
 2. The `diamonds` job reached Y −40 but no diamond: deep cave gaps (“no dry bridge approach”), dungeons and sculk stop it.
-3. The grading and floor retries in house builds have not run in a smoke. Every owner-seed site chose foundation piers. Studio designs on slopes with more than 4 blocks of relief are unverified, and the owner-order flag is not persisted.
+3. Floor retries in house builds have not run in a smoke. (December 22: grading retries have, in the ordinary-house runs, and their loop is fixed.) Studio designs on slopes with more than 4 blocks of relief are unverified, and the owner-order flag is not persisted.
 4. Nether jobs are untested in a generated Nether. Shield wear caps large rod counts.
 5. Wood: large branching oaks on hilltops still leave branch logs, and sapling pickups cause most remaining jumps in place. Wood per minute fell from the tree worktree's 5.51 to 4.74 because the tops are finished now. Only 4–10 of 15 agents make a wooden pick within 12,000 ticks.
 6. `smokeForestry` (phase 62) is flaky on 0434b73 as well (2 of 3). Its failures vary: bench packing races a second crafter, and spruce drops roll down a bank.

@@ -22,7 +22,7 @@ With those fixed, longer runs showed what came next: a house whose walls stood c
 
 **Levelling keeps what is level.** `GradeOrder` is pure. Cells are done one layer at a time from the top, and a postponed cut stays in its layer, because the layer below hides it. A retry continues with the cells that are left (`Grade.again`) and no longer restores the old heights.
 
-**A crew that gets nowhere hands over.** When nobody on a house found wood, finished a kit, levelled a cell or laid a block for 7,200 ticks, the crew stops and another takes over. Before, it held on for up to 55,800. Residents who failed on a house, sit in a tree or are underground are asked last.
+**A crew that gets nowhere hands over.** When nobody on a house found wood, finished a kit, levelled a cell or laid a block for 7,200 ticks, the crew stops and another takes over. Before, it held on for up to 55,800. A Studio crew stops after 7,200 ticks without a placed block, even while it is still looking for materials, and names what is missing. A foundation cell that four tries could not fill is left out, because it used to hold up the whole design. Residents who failed on a house, sit in a tree or are underground are asked last.
 
 **Studio builders dig for plain stone.** When no loose rock is in view, they go below the grass outside the yard for the cobblestone a design needs.
 

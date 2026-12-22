@@ -312,6 +312,8 @@ final class BaseSupplies extends JobSteps {
                 }
                 case PICK -> {
                     stage = hearth && !timber.door() ? Stage.QUARRY : Stage.DOOR;
+                    // Whoever already carries a pickaxe may not craft a second one and needs none.
+                    if (FieldTools.redundant(player, "wooden_pickaxe")) continue;
                     return assemble("wooden_pickaxe", 1);
                 }
                 case DOOR -> {
@@ -467,7 +469,7 @@ final class BaseSupplies extends JobSteps {
             if (step++ == 0) return new WorkYard(tasks, origin, layout, 0.42, true);
             var stock = MenuActions.inventory(player);
             var recipe = loggingRecipe(stock, batches);
-            if (recipe != null && step <= 6) return tasks.craft(recipe, 1);
+            if (recipe != null && step <= 6 && !FieldTools.redundant(player, recipe)) return tasks.craft(recipe, 1);
             Olympus.LOG.info("event=timber_tools agent={} axes={}", player.getScoreboardName(),
                     stock.stream().filter(s -> s.id().endsWith("_axe")).count());
             return null;

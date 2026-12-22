@@ -1,4 +1,27 @@
-# Progress · December 19, 2026
+# Progress · December 22, 2026
+
+## December 22 · Houses get built in ordinary play
+
+The owner reported that no house had been built. The house suites before this handed out the materials and, in `smokeStudioNear`, kept every agent in manual mode, so they never met the failures below. `OrdinaryHouseProbe` (245–247) now plays it as the owner does: ten residents at the natural spawn of a generated world, empty packs, normal difficulty, spawn protection on, nothing supplied, no site chosen. Linux container, 4 cores, two servers at a time, 100 ticks per second requested and 20–82 reached, no model calls. Everything here is based on 7653045. Nothing has run on the owner's save.
+
+Before, on 7653045, no house was finished in 3 of 3 runs. A builder's death stopped the first home at 11 of 310 blocks for good (seed 7028296076307901882, 48,000 ticks). An ordered cottage ended at 0 of 181 after 18 seconds, because one builder found no way to the others (seed 8675309, watched for 10,200 ticks). A Studio order crashed the decision loop (`AgentManager.helpOnSite`, `event=planning_suspended`), and every idle resident stood still from then on (71 of 568, watched for 40,800 ticks).
+
+What changed is in [decision 0031](DECISIONS/0031-houses-outlive-their-crew.md): another crew takes over a house that stopped, also after a restart; the owner reads why in chat, the live feed and Projects; a place nobody can reach is given up for one the crew can; builders get back onto standing walls; and an error only pauses decisions.
+
+Final code, one run each:
+
+| Run | Result |
+|---|---|
+| 245, seed 7028…, one builder called away at 70% | @CUT@ |
+| 245, seed 8675309 | @H86@ |
+| 246, seed 7028…, ordered in the valley at 66, −24 | 181/181, first block at 12,466 ticks, built at 18,080, moved to −24, 91, 38 |
+| 246, seed 8675309 | @O86@ |
+| 245 with a restart at half a house, seed 7028… | @RET@ |
+| 247, Studio design, seed 7028… | **Not finished**: 157/568 after 48,000 ticks. The design needs materials the crew cannot make, and nobody brought them. Decisions stayed on, and chat listed the materials at the start. |
+
+Earlier code of this round failed some of these: the restart run stopped at 259/310 (grass in the ladder's way) and passed after that was fixed. A home takes 5,000–12,500 ticks to its first block and 10,000–45,500 to its last, which is 8–38 minutes at 20 ticks per second. Most of that is finding wood. The slowest run lost eight residents to skeletons and zombies, and wood for the last crews took 11,000 ticks.
+
+Regression on the final code: @REG@
 
 ## December 21 · Chat, the Nether from ordinary play, and portals beside houses
 

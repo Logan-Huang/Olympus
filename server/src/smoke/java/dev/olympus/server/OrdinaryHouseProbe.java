@@ -189,18 +189,30 @@ public final class OrdinaryHouseProbe {
         }
     }
 
+    private final java.util.Set<BlockPos> blasted = new java.util.HashSet<>();
+
     private boolean done(ServerLevel world) {
         ProjectJournal journal = field(manager, "journal");
         var entry = journal.latest();
         if (entry == null || !entry.state().equals("built")) return false;
         check(entry.verified().size() == entry.cells().size(), "Built house without a complete receipt");
+        int gaps = 0;
         for (var b : entry.cells()) {
             var pos = new BlockPos(entry.x() + b.x(), entry.y() + b.y(), entry.z() + b.z());
             var state = world.getBlockState(pos);
             if (!(BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(b.item())) instanceof BlockItem block)) continue;
-            check(state.is(block.getBlock()) || block.getBlock() == Blocks.TORCH && state.is(Blocks.WALL_TORCH),
-                    "Expected " + b.item() + " at " + pos.toShortString() + ", found " + BlockStateParser.serialize(state));
+            if (state.is(block.getBlock()) || block.getBlock() == Blocks.TORCH && state.is(Blocks.WALL_TORCH)) continue;
+            // A creeper can take a wall while the roof is still going up. The crew has to close it again before this passes.
+            if (state.isAir() && BlastDamage.matches(world, pos, b.item())) {
+                if (blasted.add(pos)) LOG.info("ORDINARY blast_gap tick={} item={} at={}", ticks, b.item(), pos.toShortString());
+                gaps++;
+                continue;
+            }
+            check(false, "Expected " + b.item() + " at " + pos.toShortString() + ", found " + BlockStateParser.serialize(state)
+                    + (blasted.contains(pos) ? ", lost to a creeper and never repaired" : ""));
         }
+        if (gaps > 0) return false;
+        if (!blasted.isEmpty()) LOG.info("ORDINARY blast_repaired tick={} gaps={}", ticks, blasted.size());
         LOG.info("ORDINARY verified name={} cells={} at={},{},{}", entry.name(), entry.cells().size(), entry.x(), entry.y(), entry.z());
         return true;
     }

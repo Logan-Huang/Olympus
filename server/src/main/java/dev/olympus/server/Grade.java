@@ -206,6 +206,13 @@ final class Grade extends JobSteps {
             var step = beside(p, feet, terrain);
             return step == null ? retry(p, "no safe step off bank") : step;
         }
+        if (!change.cut() && sidesteps < 2 && NavigationTerrain.cover(p.level().getBlockState(target))
+                && p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(feet))) {
+            // The grass in the hole can't be cut while a shoulder hangs over it.
+            sidesteps++;
+            var step = beside(p, feet, terrain, 0.17);
+            if (step != null) return step;
+        }
         if (!approached && (!surface.usable() || !p.isWithinBlockInteractionRange(target, 0))) {
             approached = true;
             // The lip of a shallow depression hides its floor from across the yard.
@@ -267,6 +274,10 @@ final class Grade extends JobSteps {
     }
 
     private static Walk beside(EntityPlayerMPFake p, BlockPos feet, NavigationTerrain terrain) {
+        return beside(p, feet, terrain, 0.22);
+    }
+
+    private static Walk beside(EntityPlayerMPFake p, BlockPos feet, NavigationTerrain terrain, double radius) {
         BlockPos best = null;
         double distance = Double.POSITIVE_INFINITY;
         for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
@@ -282,6 +293,6 @@ final class Grade extends JobSteps {
                 distance = cost;
             }
         }
-        return best == null ? null : new Walk(best, 0.22);
+        return best == null ? null : new Walk(best, radius);
     }
 }
