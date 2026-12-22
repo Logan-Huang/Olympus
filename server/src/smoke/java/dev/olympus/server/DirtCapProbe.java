@@ -94,7 +94,7 @@ final class DirtCapProbe {
                 var claims = StockProbe.tasks().claims();
                 var cut = refusals == 0 ? Excavate.rescue(claims, cap, dirt, point, Excavate.pick(p, Blocks.STONE.defaultBlockState()))
                         : new Excavate(claims, cap, dirt, point);
-                var status = cut.tick(p);
+                var status = Solo.tick(cut, p);
                 cut.stop(p);
                 if (status != Skill.Outcome.FAILED || !cut.detail().equals("need inventory space")
                         || !p.level().getBlockState(cap).is(Blocks.DIRT)) throw new AssertionError("Unsafe cut " + cut.detail());
@@ -104,7 +104,7 @@ final class DirtCapProbe {
             climb = CaveAscent.rescue(p, StockProbe.tasks(), 1);
             if (climb == null) throw new AssertionError("No exit from the dirt cap");
         }
-        var result = climb.tick(p);
+        var result = Solo.tick(climb, p);
         if (result == Skill.Outcome.FAILED) throw new AssertionError(climb.detail() + " at " + p.position());
         if (p.getBlockY() < START.getY() + 3 || !p.onGround()) return false;
         climb.stop(p);

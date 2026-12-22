@@ -93,7 +93,7 @@ final class RidgeWalkerProbe {
             if (!hurt) job = new LoadedReturn(tasks, HOME);
         }
         if (hurt) search.tick(p, tasks, tasks.settlement, false, ticks, ticks);
-        else if (job.tick(p) != Skill.Outcome.RUNNING) throw new AssertionError("Failed at " + p.position() + " " + job.detail());
+        else if (Solo.tick(job, p) != Skill.Outcome.RUNNING) throw new AssertionError("Failed at " + p.position() + " " + job.detail());
         if (ticks % 200 == 0) Olympus.LOG.info("RIDGE_STEP tick={} at={} {}", ticks, p.position(), hurt ? search.detail() : job.detail());
         if (p.getBlockX() <= start.getX() - 16 && p.onGround() && p.level().canSeeSky(p.blockPosition())) {
             if (!hurt && p.getInventory().countItem(Items.COBBLESTONE) >= 19 * 64)

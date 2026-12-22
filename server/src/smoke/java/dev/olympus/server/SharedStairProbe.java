@@ -49,7 +49,7 @@ final class SharedStairProbe {
         }
         if (ticks < resume) return false;
         if (iron != null) {
-            var result = iron.tick(p);
+            var result = Solo.tick(iron, p);
             if (result == Skill.Outcome.RUNNING) return false;
             iron.stop(p);
             if (result != Skill.Outcome.FAILED || p.getBlockY() != 16 || !iron.detail().contains("deeper stair")
@@ -84,7 +84,7 @@ final class SharedStairProbe {
             walk = routes.descend(p, StockProbe.tasks().claims(), trail, 16);
             if (walk == null) throw new AssertionError("No shared descent");
         }
-        var result = walk.tick(p);
+        var result = Solo.tick(walk, p);
         if (result == Skill.Outcome.RUNNING) return false;
         walk.stop(p);
         if (p.getInventory().getItem(0).getDamageValue() != 0 || p.getHealth() < 20) throw new AssertionError("Damaged");

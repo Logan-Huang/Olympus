@@ -69,7 +69,7 @@ final class HadesBankProbe {
             Olympus.LOG.info("HADES_START at={} {}", p.blockPosition(), CaveAscent.landingView(p));
             job = new LoadedReturn(StockProbe.tasks(), HOME);
         }
-        var result = job.tick(p);
+        var result = Solo.tick(job, p);
         if (ticks % 100 == 0) Olympus.LOG.info("HADES_STEP tick={} at={} {}", ticks, p.position(), job.detail());
         if (result == Skill.Outcome.SUCCESS && p.blockPosition().distSqr(HOME) <= 9 * 9 && p.onGround()) {
             job.stop(p);

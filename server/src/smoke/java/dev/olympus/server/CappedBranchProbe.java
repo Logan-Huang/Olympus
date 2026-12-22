@@ -61,7 +61,7 @@ final class CappedBranchProbe {
             throw new AssertionError("Lost ascent at " + p.position());
         if (work == null) work = trail.backtrack(tasks,p);
         if (work == null) throw new AssertionError("Expected an active branch");
-        var result = work.tick(p);
+        var result = Solo.tick(work, p);
         if (escaping && p.onGround() && p.getBlockY() >= start.getY() + 3) {
             work.stop(p);
             int cuts = p.getStats().getValue(Stats.BLOCK_MINED, Blocks.SULFUR);

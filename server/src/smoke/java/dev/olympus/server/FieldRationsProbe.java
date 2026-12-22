@@ -54,7 +54,7 @@ final class FieldRationsProbe {
             if (choice == null) throw new AssertionError("No local cook");
             job = choice.action();
             level.setBlockAndUpdate(start.north(3), Blocks.FURNACE.defaultBlockState());
-            if (job.tick(p) != Skill.Outcome.RUNNING) throw new AssertionError("Cook failed to start");
+            if (Solo.tick(job, p) != Skill.Outcome.RUNNING) throw new AssertionError("Cook failed to start");
             level.setBlockAndUpdate(start.north(3), Blocks.AIR.defaultBlockState());
             return false;
         }
@@ -63,7 +63,7 @@ final class FieldRationsProbe {
             var box = start.relative(side).relative(side.getClockWise());
             if (level.getBlockState(box).is(Blocks.FURNACE)) diagonal = true;
         }
-        var result = job.tick(p);
+        var result = Solo.tick(job, p);
         if (result == Skill.Outcome.RUNNING) return false;
         job.stop(p);
         if (!diagonal || result != Skill.Outcome.SUCCESS || inv.countItem(Items.FURNACE) != 1

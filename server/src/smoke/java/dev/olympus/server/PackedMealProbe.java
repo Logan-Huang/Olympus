@@ -45,7 +45,7 @@ final class PackedMealProbe {
                 if (!tasks.storage().placed(p, box)) throw new AssertionError("No crew receipt");
                 supply = Transfer.stow("bread", 1, box, tasks.storage());
             }
-            var result = supply.tick(p);
+            var result = Solo.tick(supply, p);
             if (result == Skill.Outcome.RUNNING) return false;
             supply.stop(p);
             if (result == Skill.Outcome.FAILED) throw new AssertionError(supply.detail());

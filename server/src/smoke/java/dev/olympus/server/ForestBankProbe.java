@@ -86,7 +86,7 @@ public final class ForestBankProbe {
             if (!level.getServer().isUnderSpawnProtection(level, SPAWN_SHELF, p))
                 throw new AssertionError("Fixture lacks spawn protection");
             if (job != null) {
-                var status = job.tick(p);
+                var status = Solo.tick(job, p);
                 if (ticks > 300 || status == Skill.Outcome.FAILED || p.getHealth() < startHp)
                     throw new AssertionError("Could not continue from second ledge at " + p.position());
                 if (status == Skill.Outcome.RUNNING) return false;
@@ -104,7 +104,7 @@ public final class ForestBankProbe {
                 job = null;
                 return false;
             }
-            var result = relocate == null ? scout.tick(p, survey) : relocate.tick(p);
+            var result = relocate == null ? scout.tick(p, survey) : Solo.tick(relocate, p);
             if (ticks > 240 || result == Skill.Outcome.FAILED || p.getHealth() < startHp)
                 throw new AssertionError("Protected shelf blocked at " + p.position());
             if (result == Skill.Outcome.RUNNING) return false;
@@ -119,7 +119,7 @@ public final class ForestBankProbe {
         }
         if (job == null) job = loaded ? ForestReturn.homeward(tasks, p, HOME, 1.5)
                 : new Gather(tasks.claims(), 1, null).forCrew().ofWood("oak");
-        var outcome = job.tick(p);
+        var outcome = Solo.tick(job, p);
         if (ticks > 2200 || outcome == Skill.Outcome.FAILED || p.getHealth() != 20) {
             var view = new NavigationTerrain(p, true).surfaceTrip();
             for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {

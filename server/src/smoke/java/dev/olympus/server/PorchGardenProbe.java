@@ -51,7 +51,7 @@ public final class PorchGardenProbe {
                 exit = tasks.furnishings.leaveRoom(atlas,p,tasks,tasks.settlement);
                 check(exit != null, "Did not recognize the missing floor tile at " + p.position());
             }
-            var result = exit.tick(p);
+            var result = Solo.tick(exit, p);
             if (result == Skill.Outcome.RUNNING) return false;
             exit.stop(p);
             check(result == Skill.Outcome.SUCCESS, "Indoor recovery failed " + exit.detail() + " at " + p.position());
@@ -97,7 +97,7 @@ public final class PorchGardenProbe {
             shift = decision.action();
             shifts++;
         }
-        var outcome = shift.tick(p);
+        var outcome = Solo.tick(shift, p);
         if (outcome == Skill.Outcome.RUNNING) return false;
         shift.stop(p);
         check(outcome == Skill.Outcome.SUCCESS,"Failed " + shift.detail() + " at " + p.position());
@@ -219,7 +219,7 @@ public final class PorchGardenProbe {
             exit = new Walk(door.east(6), 0.4);
         }
         check(++ticks < 240, "Stalled in the garden at " + p.position());
-        var result = exit.tick(p);
+        var result = Solo.tick(exit, p);
         if (result == Skill.Outcome.RUNNING) return false;
         exit.stop(p);
         check(result == Skill.Outcome.SUCCESS && p.getBlockX() >= door.getX() + 5, exit.detail() + " at " + p.position());

@@ -66,7 +66,7 @@ final class HadesSnowProbe {
                 throw new AssertionError("Missing generated snow cap");
             job = new LoadedReturn(StockProbe.tasks(), HOME);
         }
-        var result = job.tick(p);
+        var result = Solo.tick(job, p);
         if (ticks % 100 == 0) Olympus.LOG.info("SNOW_STEP tick={} at={} {}", ticks, p.position(), job.detail());
         if (p.getBlockX() <= START.getX() - 12 && p.onGround() && p.level().canSeeSky(p.blockPosition())) {
             job.stop(p);

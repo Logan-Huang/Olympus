@@ -74,7 +74,7 @@ final class FloodedTreadProbe {
                 throw new AssertionError("Missing flooded turn");
             work = backing ? trail.backtrack(tasks,p) : trail.retrace(tasks,p,false,true).action();
         }
-        var outcome = work.tick(p);
+        var outcome = Solo.tick(work, p);
         if (escaping && p.onGround() && p.getBlockY() >= start.getY()+8) {
             work.stop(p);
             Olympus.LOG.info("FLOODED_TREAD tick={} retries={} at={}",ticks,retries,p.position());
