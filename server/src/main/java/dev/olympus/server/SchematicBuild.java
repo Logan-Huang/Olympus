@@ -101,6 +101,9 @@ final class SchematicBuild extends ConstructionJob {
     private static final int FILL_TRIES = 4;
     private final Map<BlockPos, Integer> fillTries = new HashMap<>();
     private final Set<BlockPos> claimedFix = new HashSet<>();
+    /** The rest of the steps up to a door that the crew could not get to. */
+    private final ArrayDeque<BlockPos> entry = new ArrayDeque<>();
+    private int retrySteps;
     /** Logs of the trees on the site. Their wood goes first and the leaves wither after it. */
     private final Set<BlockPos> timber = new HashSet<>();
     /** Limbs of those trees outside the plan, which nothing would clear otherwise, and until when the crew tries. */
@@ -632,10 +635,12 @@ final class SchematicBuild extends ConstructionJob {
      * what the plan needs, and open finished work that the crew then closes again.
      */
     private final class WayOut implements HoleExit.Rules {
+        private final EntityPlayerMPFake body;
         private final Map<String, Integer> held;
         private final boolean anything;
 
         WayOut(EntityPlayerMPFake p, boolean anything) {
+            body = p;
             held = SchematicSupply.held(p);
             this.anything = anything;
         }
@@ -660,7 +665,9 @@ final class SchematicBuild extends ConstructionJob {
         @Override public boolean maySpend(ItemStack stack) {
             String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
             return (SCAFFOLD.contains(id) || stack.is(ItemTags.LOGS) || stack.is(ItemTags.PLANKS))
-                    && (anything || held.getOrDefault(id, 0) > Math.max(0, remaining.getOrDefault(id, 0)));
+                    && (anything || body.getInventory().countItem(stack.getItem())
+                    // What was cut on the way does not belong to the plan.
+                    > Math.min(held.getOrDefault(id, 0), Math.max(0, remaining.getOrDefault(id, 0))));
         }
 
         @Override public void cut(BlockPos pos, BlockState was) { takenOut(pos); }
@@ -1024,7 +1031,13 @@ final class SchematicBuild extends ConstructionJob {
                         && !Protection.blocked(level, pos);
             }
 
-            @Override public boolean known(SchematicRoute.Cell c) { return known(new BlockPos(c.x(), c.y(), c.z())); }
+            /** Behind a door or a gate there may be anything. It is no wall. */
+            @Override public boolean known(SchematicRoute.Cell c) {
+                var pos = new BlockPos(c.x(), c.y(), c.z());
+                if (!known(pos)) return false;
+                var state = level.getBlockState(pos);
+                return !state.is(BlockTags.WOODEN_DOORS) && !state.is(BlockTags.FENCE_GATES);
+            }
 
             @Override public boolean clear(SchematicRoute.Cell c) {
                 var pos = new BlockPos(c.x(), c.y(), c.z());
@@ -1495,6 +1508,50 @@ final class SchematicBuild extends ConstructionJob {
                 return true;
             }
             return false;
+        }
+
+        /** There is work inside and no way in from where the crew stands: a door over a ditch, or too high above a hollow.
+         * A few paid blocks in front of it let everybody in. They go again when the house is finished. */
+        private boolean steps(EntityPlayerMPFake p) {
+            int now = level.getServer().getTickCount();
+            if (now < retrySteps || pillarTop != null || !p.onGround() || !entry.isEmpty()) return false;
+            retrySteps = now + 100;
+            var ground = ground();
+            var outside = SiteSteps.area(ground, cell(p.blockPosition()), p.getY(), false, 600);
+            var seen = new HashSet<>(outside);
+            int looks = 0;
+            for (var feet : stances(p, job.pos())) {
+                if (seen.contains(cell(feet))) continue;
+                if (++looks > 4) return false;
+                var inside = SiteSteps.area(ground, cell(feet), Double.NaN, true, 200);
+                seen.addAll(inside);
+                for (var at : SiteSteps.find(ground, inside, outside, c -> spare(p, new BlockPos(c.x(), c.y(), c.z()))))
+                    entry.add(new BlockPos(at.x(), at.y(), at.z()));
+                if (entry.isEmpty()) continue;
+                Olympus.LOG.info("event=schematic_entry agent={} toward={} blocks={} at={}", agent.alias(), feet.toShortString(),
+                        entry.size(), entry.peek().toShortString());
+                release(job);
+                return nextStep(p);
+            }
+            return false;
+        }
+
+        private boolean nextStep(EntityPlayerMPFake p) {
+            while (!entry.isEmpty() && (claimedFix.contains(entry.peek()) || !passable(entry.peek()))) entry.remove();
+            if (entry.isEmpty()) return false;
+            var cell = entry.remove();
+            String material = scaffoldFor(p, SchematicSupply.held(p), 1);
+            if (material == null) material = "dirt";
+            var block = BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace(material));
+            claimedFix.add(cell);
+            job = new Job(Kind.TEMP, -1, -1, cell, block.defaultBlockState(), material);
+            reason = "making steps up to the door";
+            aim = null;
+            stances = null;
+            columns = null;
+            cursor = columnCursor = attempts = 0;
+            triedHere = false;
+            return true;
         }
 
         private boolean spare(EntityPlayerMPFake p, BlockPos cell) {
@@ -2759,7 +2816,10 @@ final class SchematicBuild extends ConstructionJob {
                 child = new Follow(ascent);
                 return Outcome.RUNNING;
             }
-            if (++attempts > 12) { defer(p, 400, "cannot reach a stance for " + job.pos().toShortString()); return Outcome.RUNNING; }
+            if (++attempts > 12) {
+                if (!steps(p)) defer(p, 400, "cannot reach a stance for " + job.pos().toShortString());
+                return Outcome.RUNNING;
+            }
             heading = stance;
             child = hop(p, stance);
             reason = "walking to " + stance.toShortString();
@@ -3013,6 +3073,7 @@ final class SchematicBuild extends ConstructionJob {
         private Outcome approach(EntityPlayerMPFake p, BlockPos pos, String unused) {
             var climbing = pillarStep(p);
             if (climbing != null) return climbing;
+            boolean shaft = false;
             if (stances == null) { stances = stances(p, pos); cursor = climbs = 0; veil = null; }
             while (cursor < stances.size()) {
                 var feet = stances.get(cursor++);
@@ -3024,13 +3085,24 @@ final class SchematicBuild extends ConstructionJob {
                 if (eye.distanceTo(Vec3.atCenterOf(pos)) > SchematicPlace.REACH) continue;
                 var hit = SchematicPlace.ray(p, eye, Vec3.atCenterOf(pos));
                 if (veiled(hit, pos) || hole(p, feet)) continue;
+                // A step left in a closed shaft is not worth getting shut in again.
+                if (job.kind() == Kind.REMOVE && pits.trap(p, feet, level.getServer().getTickCount())) { shaft = true; continue; }
                 if (++attempts > 12) break;
                 heading = feet;
                 child = hop(p, feet);
                 return Outcome.RUNNING;
             }
             if (attempts <= 12 && pillarTo(p, pos)) return Outcome.RUNNING;
-            if (timber.contains(pos) && veil != null && part(veil)) return Outcome.RUNNING;
+            if (timber.contains(pos) && veil != null && part(veil) || steps(p)) return Outcome.RUNNING;
+            if (shaft && fillTries.merge(pos, 1, Integer::sum) >= FILL_TRIES) {
+                Olympus.LOG.info("event=schematic_step_left agent={} at={}", agent.alias(), pos.toShortString());
+                outstanding.remove(pos);
+                scaffold.remove(pos);
+                helperOf.remove(pos);
+                release(job);
+                job = null;
+                return Outcome.RUNNING;
+            }
             defer(p, 600, "cannot reach " + pos.toShortString());
             return Outcome.RUNNING;
         }
@@ -3189,7 +3261,7 @@ final class SchematicBuild extends ConstructionJob {
                 stances = null;
                 return descend(p);
             }
-            if (job.kind() == Kind.PLACE && helper(p)) return Outcome.RUNNING;
+            if (job.kind() == Kind.PLACE && (steps(p) || helper(p))) return Outcome.RUNNING;
             if (job.kind() == Kind.PLACE && tries[job.target()] % 8 == 0)
                 Olympus.LOG.info("event=schematic_no_click agent={} at={} from={} stances={} columns={}", agent.alias(),
                         job.pos().toShortString(), p.blockPosition().toShortString(), stances == null ? 0 : stances.size(),
@@ -3311,7 +3383,9 @@ final class SchematicBuild extends ConstructionJob {
                             outstanding.add(pos.immutable());
                         }
                         claimedFix.remove(pos);
+                        boolean more = job.kind() == Kind.TEMP && job.temp() < 0;
                         job = null;
+                        if (more) nextStep(p);
                     }
                     case PARTIAL -> {
                         if (target != null) paidHere.set(job.target());
