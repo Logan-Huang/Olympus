@@ -225,9 +225,13 @@ final class Claims {
         return !yards.isEmpty() || job != null && !job.state().equals("built") && job.workers().contains(agent.alias());
     }
     boolean inYard(BlockPos pos) { for (var yard : yards.values()) if (yard.contains(pos)) return true; return false; }
-    /** In a yard where this player does not work. */
-    boolean foreignYard(BlockPos pos, java.util.UUID player) {
-        for (var e : yards.entrySet()) if (e.getValue().contains(pos) && (e.getKey() == null || !e.getKey().digs(player))) return true;
+    /** On the ground plan of a house where this player does not work. The path round it is open to anybody in a hole. */
+    boolean foreignPlot(BlockPos pos, java.util.UUID player) {
+        for (var e : yards.entrySet()) {
+            var plot = e.getValue().bounds;
+            if (e.getValue().contains(pos) && pos.getX() >= plot.minX && pos.getX() <= plot.maxX && pos.getZ() >= plot.minZ && pos.getZ() <= plot.maxZ
+                    && (e.getKey() == null || !e.getKey().digs(player))) return true;
+        }
         return false;
     }
     /** In the yard of another project than this one. */

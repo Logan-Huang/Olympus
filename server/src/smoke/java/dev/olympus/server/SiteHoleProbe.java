@@ -196,13 +196,13 @@ public final class SiteHoleProbe {
     private int yardAge;
     private final List<Agent> yardHands = new ArrayList<>();
 
-    /** Last of all, two ordinary walks out of a hole beside a house: by one who builds there, and by a passer-by, who must
-     * leave the ground alone. */
+    /** Last of all, ordinary walks out of a hole: in a plot by one who builds there and by a passer-by, who must leave the
+     * ground alone, and beside a plot by another passer-by. */
     private boolean yards(MinecraftServer server, ServerLevel level) {
         yardAge++;
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < 3; i++) {
             var corner = new BlockPos(200 + 64 * (plots + i), FLOOR, 0);
-            var bottom = corner.offset(-2, -3, 3);
+            var mouth = corner.offset(i == 2 ? -2 : 2, 0, 3);
             if (yardAge == 1) {
                 yardHands.add(free.removeFirst());
                 put(player(server, yardHands.get(i)), corner.offset(0, 0, -7));
@@ -211,19 +211,20 @@ public final class SiteHoleProbe {
             var agent = yardHands.get(i);
             var p = player(server, agent);
             if (yardAge == 40) {
-                dig(level, corner.offset(-2, 0, 3), 1, 3, 2);
+                dig(level, mouth, 1, 3, 2);
                 p.getInventory().clearContent();
-                put(p, bottom);
+                put(p, mouth.below(3));
                 var yard = new YardHole(i == 0 ? agent : null, corner);
                 tasks.claims().reserveYard(yard, yard.area());
             }
             if (yardAge == 60) tasks.start(agent, p, UUID.randomUUID(), new Walk(corner.offset(-2, 0, -9), 1), result -> {});
         }
         if (yardAge < 460) return false;
-        boolean own = player(server, yardHands.get(0)).getBlockY() >= FLOOR, other = player(server, yardHands.get(1)).getBlockY() >= FLOOR;
+        boolean own = player(server, yardHands.get(0)).getBlockY() >= FLOOR, other = player(server, yardHands.get(1)).getBlockY() >= FLOOR,
+                beside = player(server, yardHands.get(2)).getBlockY() >= FLOOR;
         int cut = holes.dug(new AABB(new BlockPos(200 + 64 * (plots + 1), FLOOR, 0)).inflate(12));
-        LOG.info("SITE_YARD own_out={} other_out={} other_cuts={}", own, other, cut);
-        check(own && cut == 0, "A builder stayed in a hole of its own yard, or somebody dug in another's");
+        LOG.info("SITE_YARD own_out={} beside_out={} other_out={} other_cuts={}", own, beside, other, cut);
+        check(own && beside && cut == 0, "Somebody stayed in a hole of their own plot or beside one, or dug in another's");
         return true;
     }
 
