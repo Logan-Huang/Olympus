@@ -234,12 +234,27 @@ public final class WildHoleProbe {
         if (run.again >= 0 && run.again-- == 0 && !run.running && run.done < 0) order(level, run);
         if (TRACE && tick % 20 == 0) LoggerFactory.getLogger("olympus-test").info("WILD_TRACE {} t={} at={} job={}", run.place.feet.toShortString(), tick,
                 String.format(java.util.Locale.ROOT, "%.2f,%.2f,%.2f", p.getX(), p.getY(), p.getZ()), tasks.report(run.agent));
+        if (TRACE && (tick == 300 || tick % 1200 == 0)) chart(level, p.blockPosition());
         // Getting out is the question here. A long way home from a cave is another one.
         if (p.isAlive() && tick < LIMIT && (run.out < 0 || run.done < 0 && tick < run.out + 600)) return;
         run.over = true;
         run.broken += HoleProbe.mined(p);
         run.placed += HoleProbe.used(p);
         tasks.cancel(run.agent, p);
+    }
+
+    /** What is really there, for whoever reads the log: one line per row, north on top, a square per height. */
+    private static void chart(ServerLevel level, BlockPos feet) {
+        for (int dy = 3; dy >= -4; dy--) for (int dz = -7; dz <= 7; dz++) {
+            var row = new StringBuilder();
+            for (int dx = -7; dx <= 7; dx++) {
+                var pos = feet.offset(dx, dy, dz);
+                var state = level.getBlockState(pos);
+                row.append(dx == 0 && dz == 0 ? '@' : !state.getFluidState().isEmpty() ? '~' : state.getCollisionShape(level, pos).isEmpty() ? '.'
+                        : state.is(net.minecraft.tags.BlockTags.LEAVES) ? 'L' : state.is(net.minecraft.tags.BlockTags.LOGS) ? 'T' : '#');
+            }
+            LoggerFactory.getLogger("olympus-test").info("WILD_CHART {} dy={} {}", feet.toShortString(), dy, row);
+        }
     }
 
     private boolean finish() {

@@ -251,7 +251,11 @@ public final class HoleProbe {
             return false;
         }
         clock++;
-        if (clock == SETTLE) for (var run : runs) put(run.p, Vec3.atBottomCenterOf(run.pit.start));
+        if (clock == SETTLE) {
+            for (var run : runs) put(run.p, Vec3.atBottomCenterOf(run.pit.start));
+            // The wait before this was somewhere else.
+            HoleWatch.clear();
+        }
         if (clock < SETTLE + 10) return false;
         if (clock == SETTLE + 10) {
             for (var run : runs) start(level, run);

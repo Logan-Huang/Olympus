@@ -160,8 +160,10 @@ final class HoleSight implements HolePlan.Ground {
     /** Nobody of the crew has seen what lies behind it. With nothing to stop a leak, rather a longer way through known ground. */
     private int risk(BlockPos pos) {
         if (level != level.getServer().overworld()) return 0;
-        for (var side : Direction.Plane.HORIZONTAL)
-            if (state(pos.relative(side)) == null && claims.sighted(pos.getX() + side.getStepX(), pos.getZ() + side.getStepZ()) == null) return plug() == null ? 60 : 10;
+        for (var side : Direction.values())
+            if (side != Direction.DOWN && state(pos.relative(side)) == null && claims.sighted(pos.getX() + side.getStepX(), pos.getZ() + side.getStepZ()) == null)
+                // What comes from above comes on the own head.
+                return (plug() == null ? 60 : 10) * (side == Direction.UP ? 2 : 1);
         return 0;
     }
 
@@ -236,6 +238,12 @@ final class HoleSight implements HolePlan.Ground {
     private boolean pool(int x, int z, int y) {
         var cell = claims.sighted(x, z);
         return cell != null && (cell.block().equals("lava") || cell.block().equals("water")) && y <= cell.y() && y >= cell.y() - 4;
+    }
+
+    /** Whether water stands against this gap from a side or from above. */
+    boolean leaks(BlockPos gap) {
+        for (var side : Direction.values()) if (side != Direction.DOWN && level.getBlockState(gap.relative(side)).is(Blocks.WATER)) return true;
+        return false;
     }
 
     int rays() { return rays; }

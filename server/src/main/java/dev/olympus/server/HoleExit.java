@@ -78,6 +78,7 @@ final class HoleExit implements Skill {
     private boolean through, open;
     /** The next cell, or the one it is in, has a deep side. */
     private boolean careful, over;
+    private Vec3 before = Vec3.ZERO;
     private String detail = "getting out of a hole";
 
     /** @param toward where the job lies, or null when any side will do */
@@ -298,7 +299,9 @@ final class HoleExit implements Skill {
             }
             boolean level = step.to().getY() == step.from().getY();
             // Down from a narrow ledge onto another: to the very edge first, then over it without a run.
-            over |= moving >= 6 && p.getDeltaMovement().horizontalDistance() < 0.02;
+            // Whoever sneaks against an edge keeps the speed of a walk and does not get on. Go by the place.
+            over |= moving >= 4 && p.position().subtract(before).horizontalDistance() < 0.01;
+            before = p.position();
             boolean edging = careful && p.onGround() && (level || step.act() == Act.DROP && !over && HoleSight.feet(p).getY() == step.from().getY());
             input.stopMovement().setSneaking(edging).setSprinting(false);
             // In the air the body drifts on. Steer against that.
@@ -348,11 +351,12 @@ final class HoleExit implements Skill {
         var was = remembered.get(working);
         if (was != null && !HoleSight.plant(was)) rules.cut(working, was);
         remembered.put(working, p.level().getBlockState(working));
-        if (LavaWatch.exposed(p, working) != null) {
+        boolean lava = LavaWatch.exposed(p, working) != null;
+        if (lava || !p.isInWater() && sight(p).leaks(working)) {
             // It has not run in yet. Stop the gap and go another way.
             String stone = new HoleSight(p, claims, rules, remembered, refused, disliked).plug();
             var gap = working;
-            var next = again(p, gap, "lava behind it");
+            var next = again(p, gap, lava ? "lava behind it" : "water behind it");
             if (stone != null && next == Outcome.RUNNING) work = new Place(claims, stone, gap);
             return next;
         }
