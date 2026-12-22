@@ -580,9 +580,13 @@ final class SchematicBuild extends ConstructionJob {
             if (!sight.known(below)) return;
             var s = level.getBlockState(below);
             if (s.isFaceSturdy(level, below, Direction.UP) || !s.canBeReplaced() && s.getFluidState().isEmpty()) return;
+            if (fillTries.getOrDefault(below, 0) >= tries(below)) continue;
             if (footing.add(below.immutable())) fills.addFirst(below.immutable());
         }
     }
+
+    /** The bottom of a deep hole is out of reach from the edge. A lid on top is enough. */
+    private int tries(BlockPos fill) { return fill.getY() < origin.getY() - 1 ? 1 : FILL_TRIES; }
 
     private void markDone(int t) {
         if (done.get(t)) return;
@@ -1433,7 +1437,7 @@ final class SchematicBuild extends ConstructionJob {
         private BlockPos[] pending;
         private String pendingBlock;
         private boolean fetching, descending, triedHere, ended;
-        private int asideWait, sourcingDue, scouted, strolls, exits, nextStorage, nextHandoff;
+        private int asideWait, sourcingDue, scouted, strolls, noSteps, exits, nextStorage, nextHandoff;
         private String sourcing;
         /** Items this worker found no source for lately. A teammate holding the inputs takes those targets. */
         private final Map<String, Integer> shunned = new HashMap<>();
@@ -1546,6 +1550,8 @@ final class SchematicBuild extends ConstructionJob {
                 release(job);
                 return nextStep(p);
             }
+            if (++noSteps % 5 == 1) Olympus.LOG.info("event=schematic_no_entry agent={} from={} to={} outside={} rooms={} spare={}", agent.alias(),
+                    p.blockPosition().toShortString(), job.pos().toShortString(), outside.size(), looks, spare(p, p.blockPosition()));
             return false;
         }
 
@@ -2287,6 +2293,8 @@ final class SchematicBuild extends ConstructionJob {
                 if (job.kind() == Kind.REMOVE) postponeRemoval(job.pos(), ticks);
                 else if (members.size() > 1 || TreeRest.grown(level.getBlockState(job.pos())))
                     avoid.put(job.pos(), level.getServer().getTickCount() + (job.kind() == Kind.FILL ? 200 : 1200));
+                // Alone, too, there is other work while one block is out of reach.
+                else if (job.kind() == Kind.CLEAR) avoid.put(job.pos(), level.getServer().getTickCount() + 200);
                 if (job.kind() == Kind.CLEAR) {
                     // One limb nobody can get at must not keep the crew. It is not in the way of the plan.
                     if (limbs.getOrDefault(job.pos(), Integer.MAX_VALUE) <= level.getServer().getTickCount()) {
@@ -2298,9 +2306,7 @@ final class SchematicBuild extends ConstructionJob {
                 }
                 if (job.kind() == Kind.FILL) {
                     // One hole nobody can close must not hold up the house. The floor above spans it.
-                    // The bottom of a deep one is out of reach from the edge. A lid on top is enough.
-                    int most = job.pos().getY() < origin.getY() - 1 ? 1 : FILL_TRIES;
-                    if (fillTries.merge(job.pos(), 1, Integer::sum) < most) fills.addLast(job.pos());
+                    if (fillTries.merge(job.pos(), 1, Integer::sum) < tries(job.pos())) fills.addLast(job.pos());
                     else {
                         footing.remove(job.pos());
                         Olympus.LOG.info("event=schematic_fill_skipped at={} reason=\"{}\"", job.pos().toShortString(), why);
