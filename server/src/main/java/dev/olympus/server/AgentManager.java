@@ -283,6 +283,7 @@ final class AgentManager {
         conversations.technical(technical);
         this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()), initiative.landmarks(),
                 new PortalBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
+        tasks.claims().treetops.open(new TreeBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
         Craters.track(server.overworld(), journal, tasks.claims(), founding);
         // Requests: a registered job (for example "diamonds") can obtain an item before the hand-over.
         this.supplies = new CrewSupplies(tasks, (id, agent, p, count) -> {
@@ -552,6 +553,7 @@ final class AgentManager {
         live.close();
         initiative.close();
         tasks.portals.close();
+        tasks.claims().treetops.close();
     }
 
     private java.util.List<Agent> availableBuilders(java.util.List<Agent> idle) {

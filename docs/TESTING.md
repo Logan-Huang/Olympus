@@ -35,6 +35,15 @@ Historical local runs took roughly 10 seconds for Java unit tests, 3 seconds for
 
 Options: `-PhouseCrew` (10), `-PhouseRate` (100 ticks per second), `-PhouseAsk` (tick of the order, 600), `-PhouseAt=x,z` (where the owner stands), `-PhouseSimple=true` (“build a simple house near me”), `-PhouseDesign=small|tiny|default` (exports from the desktop's designer) and `-PhouseInterrupt=70` (call one builder away at that percentage). A run takes 5–20 minutes. The watchdog is off in these tasks, because ten players joining at 100 ticks per second fall behind the clock on a busy machine and it counts that as one long tick.
 
+## December 22 · Trees left standing
+
+| Task | Checks |
+|---|---|
+| `:server:smokeUnfinishedTrees` (262) | Generated acacias on a disposable flat world. Atlas starts each one and is stopped after two logs: logged out, cancelled, a full pack, death with a respawn 100 blocks away, a blow that knocks them off the log pillar, or a wood order that somebody else gets next. Two crowns hang there from the start and nobody remembers them, one of them too high to reach without climbing. Each tree must be gone within `-PtreePatience` (3600) ticks. Three hanging logs with placed leaves, with a plank and inside a reserved yard must stay. The run ends with a server stop in the middle of a tree. |
+| `:server:smokeUnfinishedReturn` (263) | Runs 262 first and boots the same world again without Atlas. Hermes, who never touched that tree, has to finish it from the saved record. |
+
+Options: `-PtreeReport=true` prints the `UNFINISHED_RESULT` lines without failing, for a comparison with older code, and `-PtreeFrom=7` starts at that case (0 to 9). The record is `olympus-trees.json` in the world folder. A world without it loads normally, and a file that cannot be read is left alone.
+
 ## December 21 · Town construction and combat
 
 Use disposable flat worlds on seed 20261217, normal difficulty and JDK 25. These scenarios supply test equipment. See [town design](DECISIONS/0032-town-design.md) and [combat measurements](FISHING_AND_DEFENSE.md#combat-review-and-next-measurements) for the setup and limits.

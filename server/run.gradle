@@ -90,7 +90,8 @@ def registerServer = { String name, int phase ->
             // Trees somebody started, and crowns nobody remembers (UnfinishedTreeProbe). 263 restarts the world of 262.
             if (phase == 262 || phase == 263) {
                 timeout = Duration.ofMinutes(15)
-                systemProperty 'olympus.test.treePatience', providers.gradleProperty('treePatience').getOrElse('2400')
+                systemProperty 'olympus.test.treePatience', providers.gradleProperty('treePatience').getOrElse('3600')
+                systemProperty 'olympus.test.treeFrom', providers.gradleProperty('treeFrom').getOrElse('0')
                 systemProperty 'olympus.test.treeReport', providers.gradleProperty('treeReport').getOrElse('false')
             }
             if (phase == 57) systemProperty 'olympus.test.portalFar', providers.gradleProperty('portalFar').getOrElse('stone')

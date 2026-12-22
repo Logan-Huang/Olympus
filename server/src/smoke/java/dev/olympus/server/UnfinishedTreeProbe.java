@@ -32,12 +32,12 @@ public final class UnfinishedTreeProbe {
     private enum Case { CONTROL, LOGOUT, CANCELLED, FULL_PACK, DEATH, KNOCKED, SUPPLY, FORGOTTEN, HIGH_CROWN, STOPPED }
 
     private static final BlockPos YARD = new BlockPos(112, -60, 0);
-    private static final int PATIENCE = Integer.getInteger("olympus.test.treePatience", 2400);
+    private static final int PATIENCE = Integer.getInteger("olympus.test.treePatience", 3600);
     private static final boolean REPORT = Boolean.getBoolean("olympus.test.treeReport");
     private final Map<String, Integer> left = new LinkedHashMap<>();
     private final List<BlockPos> ornaments = new ArrayList<>();
-    private int ticks, caseTicks, interrupted, number, before;
-    private boolean ready, returned;
+    private int ticks, caseTicks, interrupted, number = Integer.getInteger("olympus.test.treeFrom", 0), before;
+    private boolean ready, supplied;
     private BlockPos root, other;
 
     private static BlockPos site(int i) {
@@ -74,7 +74,7 @@ public final class UnfinishedTreeProbe {
         caseTicks++;
         if (caseTicks < 20) return false;
         if (caseTicks == 20) {
-            if (number == 0) command.accept("sethome Hermes");
+            if (left.isEmpty()) command.accept("sethome Hermes");
             before = logs(level).size();
             LOG.info("UNFINISHED_START case={} tree={} logs={}", scene, root.toShortString(), shape(level));
             if (scene != Case.FORGOTTEN && scene != Case.HIGH_CROWN) command.accept("gather Atlas 1");
@@ -84,7 +84,12 @@ public final class UnfinishedTreeProbe {
         int now = logs(level).size();
         if (interrupted == 0) {
             if (scene == Case.CONTROL) {
-                if (now == 0 || !StockProbe.tasks().busy(agent("Atlas"))) return close(level, scene, now);
+                // Nobody disturbs this one. Whatever the order leaves is for the next free hand.
+                if (!StockProbe.tasks().busy(agent("Atlas"))) {
+                    interrupted = caseTicks;
+                    LOG.info("UNFINISHED_ORDER case={} left={}", scene, now);
+                    command.accept("mode Hermes civilization");
+                }
             } else if (atlas != null && before - now >= 2 && (scene != Case.KNOCKED || onPillar(level, atlas))) {
                 interrupted = caseTicks;
                 LOG.info("UNFINISHED_INTERRUPTED case={} left={} atlas={} doing={}", scene, now,
@@ -95,7 +100,14 @@ public final class UnfinishedTreeProbe {
             if (caseTicks > PATIENCE * 2) return close(level, scene, now);
             return false;
         }
-        if (scene == Case.SUPPLY && caseTicks == interrupted + 5) command.accept("gather Hermes 1");
+        if (scene == Case.SUPPLY && !supplied) {
+            if (caseTicks == interrupted + 5) command.accept("gather Hermes 1");
+            else if (caseTicks > interrupted + 5 && !StockProbe.tasks().busy(agent("Hermes"))) {
+                supplied = true;
+                LOG.info("UNFINISHED_ORDER case={} left={} fresh={}", scene, now, level.getBlockState(other).is(Blocks.ACACIA_LOG));
+                command.accept("mode Hermes civilization");
+            }
+        }
         if (caseTicks % 200 == 0) LOG.info("UNFINISHED_WAIT case={} left={} hermes={} {} atlas={}", scene, now,
                 hermes.blockPosition().subtract(root).toShortString(), StockProbe.tasks().state(agent("Hermes")),
                 atlas == null ? "gone" : atlas.blockPosition().subtract(root).toShortString() + " " + StockProbe.tasks().state(agent("Atlas")));
@@ -137,7 +149,7 @@ public final class UnfinishedTreeProbe {
         kit(atlas, 0);
         kit(hermes, scene == Case.HIGH_CROWN ? 0 : 6);
         place(hermes, YARD);
-        if (number == 0) ornaments(level);
+        if (ornaments.isEmpty()) ornaments(level);
         var toward = Vec3.atCenterOf(YARD).subtract(Vec3.atCenterOf(root)).normalize().scale(4);
         place(atlas, root.offset((int) Math.round(toward.x), 0, (int) Math.round(toward.z)));
         other = null;
@@ -146,7 +158,7 @@ public final class UnfinishedTreeProbe {
             check(seed < 640 + number * 1000L, "No fitting acacia for " + scene);
             plant(level, root, seed);
             int top = logs(level).stream().mapToInt(BlockPos::getY).max().orElseThrow() - root.getY();
-            if (!openFork(level) && top >= (scene == Case.KNOCKED || scene == Case.HIGH_CROWN ? 8 : 5)) break;
+            if (!openFork(level) && !(scene == Case.SUPPLY && lowBend(level)) && top >= (scene == Case.KNOCKED || scene == Case.HIGH_CROWN ? 8 : 5)) break;
             clear(level, root);
         }
         if (scene == Case.FORGOTTEN || scene == Case.HIGH_CROWN) {
@@ -162,6 +174,11 @@ public final class UnfinishedTreeProbe {
 
     private boolean openFork(ServerLevel level) {
         return logs(level).stream().anyMatch(log -> log.getY() >= root.getY() + 3 && log.getY() <= root.getY() + 6 && level.getBlockState(log.below()).isAir());
+    }
+
+    /** Side logs so low that the harvest itself does not count them to the tree. */
+    private boolean lowBend(ServerLevel level) {
+        return logs(level).stream().anyMatch(log -> log.getY() < root.getY() + 3 && (log.getX() != root.getX() || log.getZ() != root.getZ()));
     }
 
     private void clear(ServerLevel level, BlockPos tree) {

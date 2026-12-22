@@ -179,6 +179,25 @@ final class FieldOfView {
         return heads.stream().sorted(java.util.Comparator.comparingDouble(p.blockPosition()::distSqr)).toList();
     }
 
+    /** Natural leaves and logs this worker saw overhead a moment ago, newest first. Directions to look, never terrain reads. */
+    java.util.List<BlockPos> crowns(EntityPlayerMPFake p, int limit) {
+        var view = observers.get(p.getUUID());
+        if (view == null) return java.util.List.of();
+        int now = p.level().getServer().getTickCount();
+        var found = new java.util.ArrayList<BlockPos>();
+        for (var entry : view.byBlock.entrySet()) {
+            if (!entry.getKey().endsWith("_leaves") && !entry.getKey().endsWith("_log")) continue;
+            int budget = limit;
+            for (var pos : entry.getValue().reversed()) {
+                if (budget-- == 0) break;
+                int rise = pos.getY() - p.getBlockY();
+                if (rise >= 2 && rise <= 20 && pos.distSqr(p.blockPosition()) <= 24 * 24
+                        && now - view.cells.get(pos).tick() <= 200) found.add(pos);
+            }
+        }
+        return found;
+    }
+
     /** Small, recent set of candidate columns. No terrain reads, even when the report is stale. */
     java.util.List<BlockPos> reeds(EntityPlayerMPFake p) {
         var view = observers.get(p.getUUID());
