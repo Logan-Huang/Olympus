@@ -204,7 +204,8 @@ final class CreeperDefense {
                 : "moving clear of a creeper";
         var away = p.position().subtract(c.position()).horizontal().normalize();
         if (away.lengthSqr() < .5) away = new Vec3(1, 0, 0);
-        if (ground.halted(p, lastSeen)) {
+        boolean halted = ground.halted(p, lastSeen);
+        if (halted) {
             if (escape != null) navigator.stop(p);
             escape = null;
             var pull = toward == null ? Vec3.ZERO : toward;
@@ -216,8 +217,7 @@ final class CreeperDefense {
         if (escape == null || escape.subtract(p.position()).horizontalDistance() < 2.85 || p.horizontalCollision
                 || EscapeLane.clearance(escape.subtract(p.position()).horizontal().normalize(), away, nearby) < (nearby.size() > 1 ? -.05 : 0))
             escape = EscapeLane.choose(p, claims, away, nearby, toward);
-        var result = navigator.flee(p, escape);
-        if (result == Navigator.Result.WALKING) return false;
+        if (!halted && navigator.flee(p, escape) == Navigator.Result.WALKING) return false;
         if (blockedSince < 0) {
             blockedSince = lastSeen;
             blockedAt = p.position();

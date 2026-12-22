@@ -250,6 +250,8 @@ final class Combat {
     private int laneAt;
     private boolean avoid;
     private boolean archers;
+    /** One that shoots or flies, but not with a bow: nothing shows in time where its shot will go. */
+    private boolean casters;
     private Equipment dressing;
     private UUID killed;
     private Post assist;
@@ -545,7 +547,7 @@ final class Combat {
         brawlers.clear();
         double sumX = 0, sumZ = 0;
         avoid = false;
-        archers = false;
+        archers = casters = false;
         handoff = false;
         seenCount = 0;
         int rays = 0;
@@ -593,7 +595,10 @@ final class Combat {
                 if (kind.kind() != Kind.RANGED) brawlers.add(mob);
             }
             boolean ranged = kind.kind() == Kind.RANGED || kind.kind() == Kind.FLYING;
-            if (ranged && distance <= 18) archers = true;
+            if (ranged && distance <= 18) {
+                archers = true;
+                casters |= !shooter(mob);
+            }
             if (shooter(mob) && bows.size() < ArcherWatch.LIMIT) bows.add(mob);
             boolean explosive = kind.kind() == Kind.EXPLOSIVE;
             // A retreat may have reached the lava since declining this fight.
@@ -944,7 +949,7 @@ final class Combat {
         if (food <= 0 || !provokedNow && !engaged && food <= 6) return "hunger";
         // The next of the same crowd is not a fresh fight. Turning away from it half won only gives the rest a free run.
         boolean pressed = engaged || clock < pressUntil && mob.distanceToSqr(p) <= CROWD * CROWD;
-        boolean healthy = archers || !brawler(mob) ? CombatPlan.healthyEnough(health, Math.max(1, crowd), engaged, provokedNow)
+        boolean healthy = casters || !brawler(mob) ? CombatPlan.healthyEnough(health, Math.max(1, crowd), engaged, provokedNow)
                 : CombatPlan.healthyEnough(health, Math.max(1, crowd), pressed, provokedNow, hardest(p, mob));
         if (!healthy
                 && !(how == Plan.FIGHT && mob.getType() == EntityTypes.SILVERFISH
@@ -952,7 +957,7 @@ final class Combat {
         // Bare hands are slow, not weak: a few zombies kept at arm's length are a matter of time. Count them instead.
         if (how == Plan.BARE && !archers && brawlers.stream().allMatch(Hostiles::weak))
             return crowd > 3 ? "outnumbered" : null;
-        if (how != Plan.ARM && CombatPlan.stance(archers ? danger : danger / FOOTWORK, capacity(p), engaged) == CombatPlan.Stance.WITHDRAW)
+        if (how != Plan.ARM && CombatPlan.stance(casters || !brawler(mob) ? danger : danger / FOOTWORK, capacity(p), engaged) == CombatPlan.Stance.WITHDRAW)
             return "outnumbered";
         return null;
     }
@@ -1102,7 +1107,13 @@ final class Combat {
         double hardest = blow(p, mob);
         for (var other : brawlers) if (other.isAlive() && !(other instanceof Creeper) && p.distanceToSqr(other) <= 25)
             hardest = Math.max(hardest, blow(p, other));
+        if (archers) hardest = Math.max(hardest, arrow(p));
         return hardest;
+    }
+
+    /** What an arrow from a mob costs this worker through its armor. */
+    private static double arrow(EntityPlayerMPFake p) {
+        return CombatPlan.blow(4, p.getArmorValue(), p.getAttributeValue(Attributes.ARMOR_TOUGHNESS));
     }
 
     private static boolean brawler(Mob mob) {
@@ -1112,7 +1123,7 @@ final class Combat {
 
     /** A fight it should not have, with the attacker already near: keep the controls and leave in good order. */
     private boolean leaves(EntityPlayerMPFake p, Mob mob, String refusal) {
-        if (!brawler(mob) || archers || avoid || mode != Mode.MELEE) return false;
+        if (!brawler(mob) || casters || avoid || mode != Mode.MELEE) return false;
         double near = plan == Plan.LEAVE ? LEFT : 8;
         return p.distanceToSqr(mob) <= near * near && (refusal.equals("health") || refusal.equals("outnumbered")
                 || refusal.equals("hunger") || refusal.equals("unarmed"));
@@ -1303,7 +1314,7 @@ final class Combat {
 
     /** Without a shield there is no standing still in front of archers. Fight them or run out of their range. */
     private void leaveArchers(EntityPlayerMPFake p, int now, String why) {
-        if (away(now) || now < awayRetry || ownsShield(p) || !brawlers.isEmpty() || !watch.inRange(p)) return;
+        if (away(now) || now < awayRetry || ownsShield(p) || !alone(p) || !watch.inRange(p)) return;
         // A lone archer still too far off to take on is met when it comes nearer.
         if (!why.equals("unreachable") && watch.count() == 1
                 && ArcherRules.stand(1, p.getHealth(), p.getArmorValue(), false, armed(p), false)) return;
@@ -1316,7 +1327,7 @@ final class Combat {
 
     /** One tick of the run: away from every archer in view and across the line of the next arrow. */
     private boolean runAway(EntityPlayerMPFake p, int now) {
-        if (now - awaySince > 400 || !brawlers.isEmpty() || p.isInLiquid() || p.isOnFire()) {
+        if (now - awaySince > 400 || !alone(p) || p.isInLiquid() || p.isOnFire()) {
             awayUntil = 0;
             return false;
         }
@@ -1486,7 +1497,7 @@ final class Combat {
         boolean imminent = archer && draw.imminent(now, drawing, gap);
         // With nothing to block it, cross the line of the next arrow, whichever archer it comes from.
         boolean shooter = shooter(target);
-        var feet = shooter && !shield && shot != null && brawlers.isEmpty() && p.onGround()
+        var feet = shooter && !shield && shot != null && alone(p) && p.onGround()
                 ? ArcherRules.footwork(gap, shot.loose(), shot.archer() == target, !archer) : ArcherRules.Footwork.RUSH;
         boolean dodge = feet != ArcherRules.Footwork.RUSH;
         if (shooter) move = CombatPlan.archerMove(gap, inStrike, ready, shield, dodge);
@@ -1560,8 +1571,9 @@ final class Combat {
 
     /** Is this a fight to keep at arm's length rather than trade blows in? */
     private boolean brawl(EntityPlayerMPFake p) {
-        if (!brawler(target) || archers) return false;
-        if (plan == Plan.LEAVE || heavy(target)) return true;
+        if (!brawler(target) || casters) return false;
+        // An archer behind it makes even a single one a matter of where to stand.
+        if (plan == Plan.LEAVE || heavy(target) || archers && watch.count() > 0) return true;
         int close = 0;
         for (var mob : brawlers) if (mob != target && mob.isAlive() && p.distanceToSqr(mob) <= CROWD * CROWD) close++;
         return close > 0;
@@ -1624,6 +1636,24 @@ final class Combat {
             if (hits > before) return true;
         }
         if (blast != null) return clear(p, now, blast);
+        double[] toll = null;
+        var pushers = new ArrayList<>(foes);
+        if (shot != null && shot.loose() <= (shieldReady(p) ? ArcherRules.RAISE : ArcherRules.LEAD) && p.onGround()) {
+            if (shieldReady(p) && (nearest > Footwork.MARGIN || sameSide(p, front, shot.archer()))) {
+                if (routed) stopApproach(p);
+                ground.stand(p);
+                guard(p, shot.archer().getEyePosition());
+                return true;
+            }
+            var due = new ArrayList<ArcherRules.Line>(ArcherWatch.LIMIT);
+            for (var mob : watch.due()) {
+                var toward = toward(p, mob);
+                if (toward == null) continue;
+                due.add(new ArcherRules.Line(toward, horizontal(p, mob)));
+                pushers.add(new Footwork.Foe(mob.getX() - p.getX(), mob.getZ() - p.getZ(), horizontal(p, mob), 0, 0));
+            }
+            if (!due.isEmpty()) toll = Footwork.toll(due, arrow(p));
+        }
         var center = front.getBoundingBox().getCenter();
         if (!p.onGround() && !routed) {
             Navigator.face(p, center, 45f);
@@ -1631,7 +1661,7 @@ final class Combat {
         }
         // Red from the last blow, it cannot be hurt again yet. Nobody steps up to a creeper.
         charge = Math.max(charge, front.hurtTime);
-        if (charge == 0 && nearest > Footwork.MARGIN) {
+        if (charge == 0 && nearest > Footwork.MARGIN && toll == null) {
             lower(p);
             if (!fuse) return meet(p, now, front, center, nearest, held);
             if (routed) stopApproach(p);
@@ -1641,7 +1671,9 @@ final class Combat {
         }
         if (routed) stopApproach(p);
         var room = ground.room(p, now);
-        var step = Footwork.choose(foes, room, ground.brink(), Math.clamp(charge + 3, 8, 16), pullX(p, room), pullZ(p, room), ground.heading(),
+        int ahead = Math.clamp(charge + 3, 8, 16);
+        var step = toll != null ? Footwork.choose(foes, room, ground.brink(), ahead, pullX(p, room), pullZ(p, room), ground.heading(), toll, pushers)
+                : Footwork.choose(foes, room, ground.brink(), ahead, pullX(p, room), pullZ(p, room), ground.heading(),
                 fast && charge >= 8 && p.getFoodData().getFoodLevel() > 6);
         // No way to keep clear of the next blow: take it on the shield, and lower that again for the counter.
         if (step.hurt() > 0.3 && charge > 2 && shieldReady(p) && nearest < 1.2) {
@@ -1654,6 +1686,13 @@ final class Combat {
         else Navigator.face(p, center, 60f);
         if (step.stand() || !ground.walk(p, step.heading(), step.run())) ground.stand(p);
         return true;
+    }
+
+    /** Can one shield face both? It covers half of the circle. */
+    private static boolean sameSide(EntityPlayerMPFake p, Mob a, Mob b) {
+        var one = toward(p, a);
+        var two = toward(p, b);
+        return one != null && two != null && one.dot(two) > 0.2;
     }
 
     /** One of them is a creeper about to go off. Run from all of them, or take it on the shield. */
@@ -1818,7 +1857,7 @@ final class Combat {
             var pull = mate == null ? Vec3.ZERO : mate.subtract(p.position()).horizontal().normalize();
             if (routed) stopApproach(p);
             lane = null;
-            if (ground.run(p, now, foes, pull.x, pull.z)) return true;
+            return ground.run(p, now, foes, pull.x, pull.z);
         }
         if (lane == null || now - laneAt > 12 || lane.subtract(p.position()).horizontalDistance() < 2.85 || p.horizontalCollision
                 || EscapeLane.clearance(lane.subtract(p.position()).horizontal().normalize(), away, each) < 0) {
@@ -1847,6 +1886,13 @@ final class Combat {
     }
 
     // ---- Footwork before a bow ----
+
+    /** Is every melee mob in view too far off to mind for the next second? Then an archer has the whole attention. */
+    private boolean alone(EntityPlayerMPFake p) {
+        for (var mob : brawlers) if (mob.isAlive() && !mob.isRemoved() && Math.abs(mob.getY() - p.getY()) <= 3
+                && horizontal(p, mob) < (mob instanceof Creeper ? 7 : Hostiles.reach(mob) + 2 + 8 * Hostiles.pace(mob))) return false;
+        return true;
+    }
 
     /** Is one of the mobs in this fight a creeper that has lit within reach of its blast? */
     private boolean fused(EntityPlayerMPFake p) {
@@ -2322,7 +2368,7 @@ final class Combat {
         if (routed) stopApproach(p);
         var held = p.getMainHandItem();
         boolean crossbow = held.is(Items.CROSSBOW);
-        if (shot != null && shot.loose() <= ArcherRules.LEAD && brawlers.isEmpty() && !ownsShield(p) && p.onGround()) {
+        if (shot != null && shot.loose() <= ArcherRules.LEAD && alone(p) && !ownsShield(p) && p.onGround()) {
             int left = crossbow && CrossbowItem.isCharged(held) ? 0 : (crossbow ? CrossbowItem.getChargeDuration(held, p) : 20)
                     - (using && p.isUsingItem() ? p.getTicksUsingItem() : 0);
             if (left > shot.lands() - ArcherRules.ASIDE) {

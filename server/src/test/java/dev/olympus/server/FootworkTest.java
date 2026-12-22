@@ -91,6 +91,20 @@ class FootworkTest {
         assertFalse(spider.run(), "no need to turn the back on a spider");
     }
 
+    @Test void anArrowDueCostsLeastAcrossItsLine() {
+        var toll = Footwork.toll(List.of(new ArcherRules.Line(new ArcherRules.Heading(0, 1), 9)), 4);
+        assertEquals(4, toll[Footwork.HEADINGS], 1e-9, "standing still");
+        assertEquals(4, toll[0], 1e-9, "straight at the archer");
+        assertTrue(toll[Footwork.HEADINGS / 4] < 1, "straight across");
+    }
+
+    @Test void aFighterBetweenAZombieAndAnArrowStepsOutOfBoth() {
+        var toll = Footwork.toll(List.of(new ArcherRules.Line(new ArcherRules.Heading(0, 1), 9)), 4);
+        var step = Footwork.choose(List.of(zombie(1.5, 1.5)), open(), solid(), 10, 0, 0, -1, toll, List.of());
+        assertTrue(Footwork.x(step.heading()) < -0.5, "away from the zombie, across the line");
+        assertEquals(0, step.hurt(), 1e-9);
+    }
+
     @Test void aRunnerPicksTheOpenSide() {
         // A bank straight behind, open ground to the left.
         var room = open();
