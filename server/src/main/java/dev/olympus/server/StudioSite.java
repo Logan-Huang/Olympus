@@ -94,37 +94,54 @@ final class StudioSite {
         Origin best = null;
         double bestScore = Double.MAX_VALUE;
         int half = size / 2;
-        int[] heights = new int[size * size];
         var map = sheet(chart, x - reach - half, z - reach - half, 2 * reach + size, 2 * reach + size);
-        for (int dx = -reach; dx <= reach; dx += 2) for (int dz = -reach; dz <= reach; dz += 2) {
-            if (dx * dx + dz * dz > reach * reach) continue;
-            int cx = x + dx, cz = z + dz;
-            if (tried.stream().anyMatch(t -> Math.hypot(t.x() - cx, t.z() - cz) < 10)
-                    || overlaps(buildings, cx - half, cz - half, size, size)) continue;
-            int known = 0, min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
-            boolean wet = false;
-            for (int i = 0; i < size * size && !wet && (known == 0 || max - min <= MAX_RELIEF); i++) {
-                int feet = map.feet(cx - half + i % size, cz - half + i / size);
-                wet = feet == DistrictLayout.WATER || feet == DistrictLayout.HAZARD;
-                if (wet || feet == DistrictLayout.UNKNOWN) continue;
-                heights[known++] = feet;
-                min = Math.min(min, feet);
-                max = Math.max(max, feet);
-            }
-            if (wet || known * 10 < size * size * 7 || max - min > MAX_RELIEF) continue;
-            java.util.Arrays.sort(heights, 0, known);
-            int middle = heights[known / 2], moved = 0;
-            if (away(middle, y)) continue;
-            for (int i = 0; i < known; i++) moved += Math.abs(heights[i] - middle);
-            double score = (max - min) * 4.0 + moved / (double) known * 6 + Math.sqrt(dx * dx + dz * dz) * 0.3
-                    + (size * size - known) * 0.2;
-            if (score < bestScore && allowed.at(cx - half, cz - half) && allowed.at(cx + half, cz - half)
-                    && allowed.at(cx - half, cz + half) && allowed.at(cx + half, cz + half)) {
-                bestScore = score;
-                best = new Origin(cx, middle, cz);
+        // From the point outwards. Distance alone rules out every further ring once it outweighs the best square.
+        for (int ring = 0; ring <= reach && ring * AWAY < bestScore; ring += 2) {
+            for (int dx = -ring; dx <= ring; dx += 2) for (int dz = -ring; dz <= ring; dz += Math.abs(dx) == ring ? 2 : 2 * ring) {
+                double far = Math.sqrt(dx * dx + dz * dz) * AWAY;
+                if (dx * dx + dz * dz > reach * reach || far >= bestScore) continue;
+                int cx = x + dx, cz = z + dz;
+                if (tried.stream().anyMatch(t -> Math.hypot(t.x() - cx, t.z() - cz) < 10)
+                        || overlaps(buildings, cx - half, cz - half, size, size)) continue;
+                var ground = Ground.of(map, cx - half, cz - half, size);
+                if (ground == null || away(ground.middle, y)) continue;
+                double score = ground.relief * 4.0 + ground.moved / (double) ground.known * 6 + far
+                        + (size * size - ground.known) * 0.2;
+                if (score < bestScore && allowed.at(cx - half, cz - half) && allowed.at(cx + half, cz - half)
+                        && allowed.at(cx - half, cz + half) && allowed.at(cx + half, cz + half)) {
+                    bestScore = score;
+                    best = new Origin(cx, ground.middle, cz);
+                }
             }
         }
         return best;
+    }
+
+    /** What a block of distance costs against level ground. */
+    private static final double AWAY = 0.3;
+
+    /** A dry square, mostly mapped and nearly level: its median height, and how much earth lies above and below that. */
+    private record Ground(int known, int relief, int middle, int moved) {
+        static Ground of(DistrictLayout.Chart map, int x0, int z0, int size) {
+            int known = 0, base = 0, min = 0, max = 0;
+            // No accepted square spans more than MAX_RELIEF, so all its heights lie this close to the first one.
+            int[] count = new int[2 * MAX_RELIEF + 1];
+            for (int i = 0; i < size * size; i++) {
+                int feet = map.feet(x0 + i % size, z0 + i / size);
+                if (feet == DistrictLayout.WATER || feet == DistrictLayout.HAZARD) return null;
+                if (feet == DistrictLayout.UNKNOWN) continue;
+                if (known++ == 0) base = min = max = feet;
+                min = Math.min(min, feet);
+                max = Math.max(max, feet);
+                if (max - min > MAX_RELIEF) return null;
+                count[feet - base + MAX_RELIEF]++;
+            }
+            if (known * 10 < size * size * 7) return null;
+            int middle = 0, moved = 0;
+            for (int below = count[0]; below <= known / 2; below += count[middle]) middle++;
+            for (int h = 0; h < count.length; h++) moved += count[h] * Math.abs(h - middle);
+            return new Ground(known, max - min, middle + base - MAX_RELIEF, moved);
+        }
     }
 
     /**
