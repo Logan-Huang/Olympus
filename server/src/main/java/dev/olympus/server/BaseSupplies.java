@@ -348,6 +348,11 @@ final class BaseSupplies extends JobSteps {
                     stage = Stage.COUNT;
                 }
                 case PLANKS -> {
+                    // Iron that arrived while the last logs were cut is worth another count.
+                    if (layout.house() && !layout.exact() && shields < 3 && ShieldKit.plan(tasks, player) != null) {
+                        stage = Stage.COUNT;
+                        continue;
+                    }
                     stage = Stage.MILL;
                     // The last loose log or a falling sapling can change inventory during a craft.
                     if (leader && layout.house()) return new WorkYard(tasks, origin, layout, 0.6);

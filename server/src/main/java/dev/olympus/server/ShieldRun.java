@@ -67,7 +67,7 @@ final class ShieldRun implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (++ticks > 4000 || !p.isAlive() || p.containerMenu != p.inventoryMenu) return end("ran out of time");
+        if (++ticks > 2400 || !p.isAlive() || p.containerMenu != p.inventoryMenu) return end("ran out of time");
         if (toss != null) {
             var result = toss.tick(p);
             if (result == Outcome.RUNNING) return result;
