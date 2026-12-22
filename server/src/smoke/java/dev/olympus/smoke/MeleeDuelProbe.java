@@ -92,7 +92,7 @@ final class MeleeDuelProbe {
 
     private final long seed = Long.getLong("olympus.test.duelSeed", 1L);
     private final int rounds = Integer.getInteger("olympus.test.duelRounds", 3);
-    private final int rate = Integer.getInteger("olympus.test.duelRate", 200);
+    private final int rate = Integer.getInteger("olympus.test.duelRate", 100);
     private final boolean trace = Boolean.getBoolean("olympus.test.duelTrace");
     private final Map<Integer, ArrayDeque<Fight>> waiting = new java.util.TreeMap<>();
     private final Map<String, Tally> tallies = new LinkedHashMap<>();

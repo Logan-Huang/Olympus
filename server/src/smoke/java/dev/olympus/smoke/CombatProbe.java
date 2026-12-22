@@ -848,7 +848,7 @@ final class CombatProbe {
     private boolean creeper(ServerPlayer p) {
         var creeper = mobs.getFirst();
         check(ticks < 1200, "Creeper unresolved");
-        check(!creeper.isRemoved() || creeper.isDeadOrDying(), "Creeper exploded");
+        intact(creeper, p);
         if (!creeper.isDeadOrDying()) return false;
         check(creeper.getLastHurtByMob() == p && p.getHealth() == p.getMaxHealth(), "Creeper blast or missing kill");
         report.append(" creeper=killed ticks=").append(ticks - 15).append(" hp=").append(round(p.getHealth()));
@@ -994,9 +994,7 @@ final class CombatProbe {
     private boolean wounded(ServerPlayer p) throws IOException {
         var creeper = mobs.getFirst();
         farthest = Math.max(farthest, p.position().subtract(start).horizontalDistance());
-        check(!creeper.isRemoved() || creeper.isDeadOrDying(), "Creeper gone: " + creeper.getRemovalReason() + " tick " + ticks
-                + ", " + round(p.distanceTo(creeper)) + " from Atlas at " + p.blockPosition().toShortString() + " hp " + round(p.getHealth())
-                + ", fuse " + round(((net.minecraft.world.entity.monster.Creeper) creeper).getSwelling(1)) + ", last target " + (creeper.getTarget() == null ? "none" : creeper.getTarget().getScoreboardName()));
+        intact(creeper, p);
         check(farthest <= 48, "Led the creeper " + round(farthest) + " blocks from the start");
         check(ticks < 2400, "Wounded stage unresolved: hp " + round(p.getHealth()) + " food " + p.getFoodData().getFoodLevel()
                 + " bread " + p.getInventory().countItem(Items.BREAD) + " farthest " + round(farthest)
@@ -1103,13 +1101,13 @@ final class CombatProbe {
             check(zombie.isAlive() && zombie.getHealth() == zombie.getMaxHealth(), "A sealed zombie was attacked");
         for (var pos : shell) check(level.getBlockState(pos).is(Blocks.STONE), "The sealed box was opened at " + pos);
         var creeper = mobs.getLast();
-        check(!creeper.isRemoved() || creeper.isDeadOrDying(), "The creeper exploded at night");
+        intact(creeper, server.getPlayerList().getPlayerByName("AI.Atlas"));
         if (alive > 0) return false;
         if (cleared == 0) cleared = ticks;
         var events = since();
         // Both chopping jobs must survive the fights and finish on their own.
-        boolean atlasDone = events.contains("event=task_end agent=Atlas") && finished(events, "Atlas");
-        boolean athenaDone = events.contains("event=task_end agent=Athena") && finished(events, "Athena");
+        boolean atlasDone = events.contains("event=task_end agent=Atlas") && finished(server, events, "Atlas");
+        boolean athenaDone = events.contains("event=task_end agent=Athena") && finished(server, events, "Athena");
         if (!atlasDone || !athenaDone) {
             check(ticks - cleared < 1500, "Jobs did not resume after the night fights");
             return false;
@@ -1154,11 +1152,40 @@ final class CombatProbe {
         return BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()).getPath() + "#" + mob.getId();
     }
 
-    private static boolean finished(String events, String alias) {
+    /**
+     * A creeper that went off dies with health left. One that vanished without dying despawned, which vanilla only
+     * does out of everyone's reach. The two need different answers, so the message tells them apart.
+     */
+    private void intact(Mob creeper, ServerPlayer p) {
+        if (!creeper.isRemoved()) return;
+        String where = " tick " + ticks + ", " + round(p.distanceTo(creeper)) + " from " + p.getScoreboardName() + " at "
+                + p.blockPosition().toShortString() + " hp " + round(p.getHealth());
+        check(creeper.isDeadOrDying(), "Creeper despawned: " + creeper.getRemovalReason() + where);
+        check(creeper.getHealth() <= 0, "Creeper exploded:" + where);
+    }
+
+    /** Where every log of the two trees is now: standing, on the ground or in somebody's pack. */
+    private String logs(MinecraftServer server) {
+        var line = new StringBuilder();
+        for (var name : NIGHT_CREW) {
+            var player = server.getPlayerList().getPlayerByName(name);
+            if (player != null) line.append(' ').append(name).append('@').append(player.blockPosition().toShortString()).append('=')
+                    .append(player.getInventory().countItem(Items.OAK_LOG));
+        }
+        var level = server.overworld();
+        for (var base : List.of(log, second)) for (int y = 0; y < 3; y++)
+            if (level.getBlockState(base.above(y)).is(Blocks.OAK_LOG)) line.append(" standing@").append(base.above(y).toShortString());
+        for (var item : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
+                new net.minecraft.world.phys.AABB(BlockPos.containing(start)).inflate(64), found -> found.getItem().is(Items.OAK_LOG)))
+            line.append(" dropped@").append(item.blockPosition().toShortString()).append('x').append(item.getItem().getCount());
+        return line.toString();
+    }
+
+    private boolean finished(MinecraftServer server, String events, String alias) {
         var end = Pattern.compile("event=task_end agent=" + alias + " id=\\S+ status=(\\w+)").matcher(events);
         String last = null;
         while (end.find()) last = end.group(1);
-        check(last == null || last.equals("succeeded"), alias + "'s chopping job ended " + last);
+        check(last == null || last.equals("succeeded"), alias + "'s chopping job ended " + last + ", logs:" + logs(server));
         return "succeeded".equals(last);
     }
 

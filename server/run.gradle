@@ -108,7 +108,7 @@ def registerServer = { String name, int phase ->
                 // Close fights against live mobs, many independent ones per case (MeleeDuelProbe).
                 timeout = Duration.ofMinutes(40)
                 ['duelFoes':'solo,creepers', 'duelKits':'', 'duelHealth':'', 'duelGround':'', 'duelRounds':'3', 'duelSeed':'1',
-                 'duelRate':'200', 'duelTrace':'false'].each { key, value ->
+                 'duelRate':'100', 'duelTrace':'false'].each { key, value ->
                     systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
                 }
             }
