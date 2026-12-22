@@ -220,6 +220,11 @@ final class SchematicSupply {
             if (!above.isAir() && !above.canBeReplaced() || !above.getFluidState().isEmpty()) continue;
             if (!Protection.permits(p, at) || tasks.claims().building(at) || tasks.claims().inYard(at)
                     || !p.isWithinBlockInteractionRange(at, 0) || Place.occupied(p, at.above())) continue;
+            // Nobody falls into a pit this leaves behind.
+            if (!ShallowCut.leavesAWayOut(new SchematicRoute.Cell(at.getX(), at.getY(), at.getZ()), cell -> {
+                var pos = new BlockPos(cell.x(), cell.y(), cell.z());
+                return level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+            }, cell -> seesTop(p, new BlockPos(cell.x(), cell.y(), cell.z())))) continue;
             choices.add(at);
         }
         choices.sort(java.util.Comparator.comparingDouble(at -> eye.distanceToSqr(top(at))));

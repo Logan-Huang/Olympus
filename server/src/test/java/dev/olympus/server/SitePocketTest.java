@@ -1,0 +1,93 @@
+package dev.olympus.server;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.HashSet;
+import java.util.Set;
+
+import dev.olympus.server.SchematicRoute.Cell;
+import org.junit.jupiter.api.Test;
+
+class SitePocketTest {
+    /** Soil below zero, air above, with holes and blocks by position. */
+    private static final class Plot implements SchematicRoute.Ground {
+        final Set<Cell> holes = new HashSet<>(), blocks = new HashSet<>(), unseen = new HashSet<>();
+
+        void hole(int x, int z, int deep) { for (int y = 1; y <= deep; y++) holes.add(new Cell(x, -y, z)); }
+
+        private boolean solid(Cell c) { return blocks.contains(c) || c.y() < 0 && !holes.contains(c); }
+        @Override public boolean known(Cell c) { return !unseen.contains(c); }
+        @Override public boolean clear(Cell c) { return known(c) && !solid(c); }
+        @Override public double stand(Cell c) {
+            var below = c.offset(0, -1, 0);
+            return clear(c) && clear(c.offset(0, 1, 0)) && known(below) && solid(below) ? c.y() : Double.NaN;
+        }
+    }
+
+    private static boolean closes(Plot plot, Cell feet, Cell block) {
+        return SitePocket.closes(plot, SitePocket.room(plot, feet, feet.y()), feet, feet.y(), block);
+    }
+
+    private static SitePocket.Room room(Plot plot, int x, int y, int z) { return SitePocket.room(plot, new Cell(x, y, z), y); }
+
+    @Test
+    void openGroundLeadsOutAndADeepHoleDoesNot() {
+        var plot = new Plot();
+        assertTrue(room(plot, 0, 0, 0).open());
+        plot.hole(0, 0, 1);
+        assertTrue(room(plot, 0, -1, 0).open(), "One block is a step");
+        plot.hole(0, 0, 2);
+        plot.hole(1, 0, 2);
+        var pocket = room(plot, 0, -2, 0);
+        assertFalse(pocket.open());
+        assertEquals(Set.of(new Cell(0, -2, 0), new Cell(1, -2, 0)), pocket.cells());
+        // A step in one of the two cells leads out.
+        plot.blocks.add(new Cell(1, -2, 0));
+        assertTrue(room(plot, 0, -2, 0).open());
+    }
+
+    @Test
+    void unseenCellsAndDeepFallsAreNoWalls() {
+        var plot = new Plot();
+        plot.hole(0, 0, 2);
+        plot.unseen.add(new Cell(1, -1, 0));
+        assertTrue(room(plot, 0, -2, 0).open());
+        var tower = new Plot();
+        for (int y = 0; y < 6; y++) tower.blocks.add(new Cell(0, y, 0));
+        assertTrue(room(tower, 0, 6, 0).open(), "A pillar is no pocket");
+    }
+
+    @Test
+    void theLastFillBesideABodyClosesItsWayOut() {
+        // A strip two blocks low, filled up around somebody from the yard.
+        var plot = new Plot();
+        for (int x = -3; x <= 3; x++) plot.hole(x, 0, 2);
+        plot.hole(4, 0, 1);
+        var feet = new Cell(0, -2, 0);
+        assertTrue(SitePocket.room(plot, feet, -2).open());
+        plot.blocks.add(new Cell(-1, -2, 0));
+        plot.blocks.add(new Cell(-1, -1, 0));
+        assertFalse(closes(plot, feet, new Cell(1, -2, 0)), "One block is still a step");
+        plot.blocks.add(new Cell(1, -2, 0));
+        var last = new Cell(1, -1, 0);
+        assertTrue(closes(plot, feet, last));
+        var out = SitePocket.out(plot, SitePocket.room(plot, feet, -2), feet, -2, last);
+        assertEquals(new Cell(2, -2, 0), out, "Over the step and away from it");
+        assertFalse(closes(plot, feet, new Cell(3, -2, 5)), "Far work goes on");
+    }
+
+    @Test
+    void nobodyCapsAPocketWithSomebodyInIt() {
+        var plot = new Plot();
+        plot.hole(0, 0, 2);
+        var feet = new Cell(0, -2, 0);
+        assertTrue(closes(plot, feet, new Cell(0, 0, 0)));
+        plot.hole(1, 0, 2);
+        assertFalse(closes(plot, feet, new Cell(1, -2, 0)), "A teammate may put in a step");
+        plot.hole(0, 0, 3);
+        plot.hole(1, 0, 3);
+        assertFalse(closes(plot, new Cell(0, -3, 0), new Cell(1, -3, 0)), "Or raise the floor one block at a time");
+    }
+}

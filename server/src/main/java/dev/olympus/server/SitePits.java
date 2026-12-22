@@ -1,0 +1,101 @@
+package dev.olympus.server;
+
+import dev.olympus.server.SchematicRoute.Cell;
+import dev.olympus.server.SchematicRoute.Ground;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.AABB;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+/**
+ * The pockets of one building site: who stands in one, whom a block would shut in, and which holes the crew stays out
+ * of. A hole that caught one builder is known to all of them. Works from what the crew has seen, a few rooms a tick.
+ */
+final class SitePits {
+    /** A minute. The ground on a site changes, so a hole is looked at again. */
+    private static final int REMEMBER = 1200;
+    private static final int FRESH = 10;
+    private static final double NEAR = 12, HEIGHT = 5;
+
+    private record Look(BlockPos feet, int tick, SitePocket.Room room) {}
+
+    private final Supplier<Ground> ground;
+    private final Map<UUID, Look> looks = new HashMap<>();
+    private final Map<BlockPos, Integer> marks = new HashMap<>();
+
+    SitePits(Supplier<Ground> ground) { this.ground = ground; }
+
+    private static Cell cell(BlockPos pos) { return new Cell(pos.getX(), pos.getY(), pos.getZ()); }
+    private static BlockPos pos(Cell cell) { return new BlockPos(cell.x(), cell.y(), cell.z()); }
+
+    /** The ground this player can walk to. At most half a second old while the player stands still. */
+    SitePocket.Room room(Player p, int now, boolean exact) {
+        var feet = p.blockPosition();
+        var last = looks.get(p.getUUID());
+        if (last != null && last.feet.equals(feet) && now - last.tick < (exact ? 1 : FRESH)) return last.room;
+        var room = SitePocket.room(ground.get(), cell(feet), p.onGround() ? p.getY() : Double.NaN);
+        looks.put(p.getUUID(), new Look(feet, now, room));
+        return room;
+    }
+
+    boolean confined(Player p, int now) { return !room(p, now, false).open(); }
+
+    /** Somebody a full block here would shut in, or null. Counts everybody on the site, also people who only visit. */
+    Player shutsIn(Player builder, BlockPos block, int now, Predicate<Player> except) {
+        var box = new AABB(block).inflate(NEAR, HEIGHT, NEAR);
+        for (var other : builder.level().players()) {
+            if (other.isSpectator() || !other.isAlive() || !box.contains(other.position()) || except.test(other)) continue;
+            var room = room(other, now, true);
+            if (SitePocket.closes(ground.get(), room, cell(other.blockPosition()), other.getY(), cell(block))) return other;
+        }
+        return null;
+    }
+
+    /** Whether somebody working from this footing shuts themselves in with this block. */
+    boolean shutsIn(BlockPos stance, BlockPos block) {
+        if (stance.distManhattan(block) > 6) return false;
+        var view = ground.get();
+        var at = cell(stance);
+        var room = SitePocket.room(view, at, Double.NaN);
+        return SitePocket.closes(view, room, at, Double.isNaN(view.stand(at)) ? stance.getY() : view.stand(at), cell(block));
+    }
+
+    /** Where a player steps before this block goes in, or null. */
+    BlockPos out(Player p, BlockPos block, int now) {
+        var out = SitePocket.out(ground.get(), room(p, now, true), cell(p.blockPosition()), p.getY(), cell(block));
+        return out == null ? null : pos(out);
+    }
+
+    /** Nobody goes down into these places for a while. */
+    void mark(SitePocket.Room room, int now) {
+        if (marks.size() > 4096) marks.values().removeIf(until -> until <= now);
+        for (var at : room.cells()) marks.put(pos(at), now + REMEMBER);
+    }
+
+    /** A known hole, unless this player is in the same one. */
+    boolean avoid(Player p, BlockPos feet, int now) {
+        var until = marks.get(feet);
+        if (until == null) return false;
+        if (until > now) return !p.blockPosition().equals(feet) && !room(p, now, false).cells().contains(cell(feet));
+        marks.remove(feet);
+        // It may have been filled or bridged since.
+        var room = SitePocket.room(ground.get(), cell(feet), Double.NaN);
+        if (room.open()) return false;
+        mark(room, now);
+        return avoid(p, feet, now);
+    }
+
+    /** Look at a footing nobody has tried yet, and remember it if there is no way back up. */
+    boolean trap(Player p, BlockPos feet, int now) {
+        if (p.blockPosition().equals(feet) || room(p, now, false).cells().contains(cell(feet))) return false;
+        var room = SitePocket.room(ground.get(), cell(feet), Double.NaN);
+        if (room.open()) return false;
+        mark(room, now);
+        return true;
+    }
+}
