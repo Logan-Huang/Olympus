@@ -241,7 +241,8 @@ final class Excavate implements Skill {
     /** Only a witnessed earthen surface in a completed room or the current surveyed floor. */
     static Excavate floor(Claims claims, Interior layout, Interior.Piece tile, BlockState state, StudioFloor project) {
         var pos = tile.at();
-        if (tile.kind() != Interior.Kind.FLOOR || !layout.pieces().contains(tile)
+        // A project may lay a tile from another side than its room was planned with.
+        if (tile.kind() != Interior.Kind.FLOOR || project == null && !layout.pieces().contains(tile)
                 || pos.getY() != layout.door().getY() - 1
                 || (project == null ? !claims.building(pos) || claims.inYard(pos) : !project.owns(tile))
                 || !(state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT)))
