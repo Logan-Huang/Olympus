@@ -31,8 +31,10 @@ final class HouseDuty {
             attempts = 0;
         }
         boolean danger = died || danger(detail);
-        if (!danger) attempts++;
-        due = tick + (danger ? DANGER : delay());
+        // Somebody in a pit says nothing about the site either, and the next crew does without them.
+        boolean stuck = !danger && unreachable(detail);
+        if (!danger && !stuck) attempts++;
+        due = tick + (danger ? DANGER : stuck ? FIRST : delay());
         reason = explain(who, status, detail, died);
     }
 
@@ -97,6 +99,12 @@ final class HouseDuty {
 
     /** Whether three residents are called together for the first home, instead of waiting until they meet by chance. */
     static boolean callCrew(int failedCrews, int ticksWithoutCrew) { return failedCrews >= 2 || ticksWithoutCrew >= MEET; }
+
+    /**
+     * Whoever found no way to a building site and has hardly moved since is walled in. Asking them again only stops
+     * the next crew too.
+     */
+    static boolean stillStuck(double distanceSqr, int ticksSince) { return distanceSqr <= 9 && ticksSince < LONGEST; }
 
     /** Which materials only the owner can bring, in a line for chat. */
     static String shopping(java.util.Map<String, Integer> items) {

@@ -27,6 +27,19 @@ class HouseDutyTest {
         assertTrue(HouseDuty.callCrew(0, HouseDuty.MEET));
     }
 
+    @Test void aWalledInBuilderDoesNotMakeTheHouseWaitLonger() {
+        var duty = new HouseDuty();
+        for (int i = 0; i < 8; i++) duty.stopped("Apollo", "failed", LOST, false, 0, 1000);
+        assertTrue(duty.due(1000 + HouseDuty.FIRST));
+        assertEquals(0, duty.attempts());
+    }
+
+    @Test void aWalledInBuilderIsNotAskedAgainUntilTheyMoved() {
+        assertTrue(HouseDuty.stillStuck(0, 200));
+        assertFalse(HouseDuty.stillStuck(16, 200));
+        assertFalse(HouseDuty.stillStuck(0, HouseDuty.LONGEST));
+    }
+
     @Test void onlyAMissingWayMovesTheHouse() {
         assertTrue(HouseDuty.unreachable(LOST));
         assertTrue(HouseDuty.unreachable("crew could not reach the meeting point"));
@@ -38,7 +51,7 @@ class HouseDutyTest {
         var duty = new HouseDuty();
         int tick = 0, before = 0;
         for (int i = 0; i < 40; i++) {
-            duty.stopped("Atlas", "failed", LOST, false, 0, tick);
+            duty.stopped("Atlas", "failed", "no safe site", false, 0, tick);
             int wait = 0;
             while (!duty.due(tick + wait)) wait += 100;
             assertTrue(wait >= before && wait <= HouseDuty.LONGEST, "wait " + wait);
@@ -51,9 +64,9 @@ class HouseDutyTest {
 
     @Test void aNewBlockRestoresPatience() {
         var duty = new HouseDuty();
-        for (int i = 0; i < 5; i++) duty.stopped("Atlas", "failed", LOST, false, 7, 0);
+        for (int i = 0; i < 5; i++) duty.stopped("Atlas", "failed", "grading deadline", false, 7, 0);
         assertFalse(duty.due(HouseDuty.FIRST));
-        duty.stopped("Atlas", "failed", LOST, false, 8, 0);
+        duty.stopped("Atlas", "failed", "grading deadline", false, 8, 0);
         assertTrue(duty.due(HouseDuty.FIRST));
         assertEquals(1, duty.attempts());
     }

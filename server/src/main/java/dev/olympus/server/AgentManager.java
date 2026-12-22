@@ -109,11 +109,17 @@ final class AgentManager {
     /** Where the last crew was sent, while the next one should go there too, and how often one of them missed it. */
     private BlockPos chosen;
     private int strays;
+    /** Where the next crew is to look, worked out for this many failed places, until this tick. */
+    private BlockPos spot;
+    private int spotDue, spotTried;
     /** Places the crew already tried in vain for this house. */
     private final java.util.List<StudioSite.Origin> tried = new java.util.ArrayList<>();
     /** The current build is the crew's own return to an older house, so a new order from the owner comes first. */
     private boolean ownReturn;
     private Agent lost;
+    /** Where a builder stood who found no way to the site, and when. */
+    private record DeadEnd(BlockPos at, int tick) {}
+    private final Map<Agent, DeadEnd> deadEnds = new java.util.HashMap<>();
     private final Map<Agent, Integer> nextDescent = new java.util.HashMap<>();
     /** Since when nobody has worked on a first home, or -1. */
     private int homeless = -1;
@@ -745,7 +751,7 @@ final class AgentManager {
                     && !(requested && entry.workers().contains(agent.alias()))) continue;
             var p = online(agent);
             boolean available = p.isAlive() && p.level() == server.overworld() && p.onGround() && !p.isInLiquid()
-                    && !p.isOnFire() && !Protection.blocked(p.level(), p.blockPosition())
+                    && !p.isOnFire() && !Protection.blocked(p.level(), p.blockPosition()) && !walledIn(agent, p)
                     && !initiative.onExpedition(agent) && !conversations.pending(agent) && reflexes.state(agent).isEmpty()
                     && (!tasks.busy(agent) || tasks.surveyingTimber(agent, independentForage.get(agent)))
                     && p.containerMenu == p.inventoryMenu && MenuActions.canUseMenu(p) && !CaveAscent.underBank(p);
@@ -1446,6 +1452,7 @@ final class AgentManager {
             if (paused.contains(agent) || conversations.pending(agent) || !reflexes.state(agent).isEmpty()
                     || initiative.onExpedition(agent) || projectMember(agent)) continue;
             var p = online(agent);
+            if (walledIn(agent, p)) continue;
             if (p.level() != server.overworld() || !p.onGround() || p.isInLiquid() || p.getHealth() <= 6
                     || p.blockPosition().distSqr(center) > reach * reach || Protection.blocked(p.level(), p.blockPosition())) continue;
             if (tasks.busy(agent) && !tasks.surveyingTimber(agent, independentForage.get(agent))) {
@@ -1475,6 +1482,15 @@ final class AgentManager {
         var crew = java.util.List.copyOf(ranked.subList(0, Math.min(max, ranked.size())));
         for (var agent : crew) if (tasks.busy(agent)) tasks.cancel(agent, online(agent));
         return crew;
+    }
+
+    /** Found no way to a site from about here. Such a builder is not asked again before getting out. */
+    private boolean walledIn(Agent agent, ServerPlayer p) {
+        var end = deadEnds.get(agent);
+        if (end == null) return false;
+        if (HouseDuty.stillStuck(p.blockPosition().distSqr(end.at()), server.getTickCount() - end.tick())) return true;
+        deadEnds.remove(agent);
+        return false;
     }
 
     private static java.nio.file.Path blueprints() { return net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir(); }
@@ -1579,7 +1595,7 @@ final class AgentManager {
         duty.drop();
         wanted = new Wanted(plan, site, owner);
         cutOff = strays = 0;
-        chosen = null;
+        chosen = spot = null;
         tried.clear();
     }
 
@@ -1642,6 +1658,9 @@ final class AgentManager {
         boolean died = result.agent().equals(lost);
         // Whoever is walled in or cut off gets no nearer by being asked again. Prefer people from farther away.
         if (result.status().equals("failed")) approachFailures.merge(result.agent(), HouseDuty.lost(result.detail()) ? 3 : 1, Integer::sum);
+        var stuck = died || !result.status().equals("failed") || !HouseDuty.unreachable(result.detail()) ? null
+                : onlineOrNull(result.agent());
+        if (stuck != null) deadEnds.put(result.agent(), new DeadEnd(stuck.blockPosition(), tick));
         var entry = journal.latest();
         boolean recorded = entry != null && house.recorded(entry);
         if (recorded) wanted = null;
@@ -1711,7 +1730,13 @@ final class AgentManager {
                 var place = order.site().point();
                 // Nobody asked for a first home at one place, so it goes where the ground and the builders are.
                 boolean fresh = chosen == null, anywhere = order.owner() == null && founding == null;
-                var at = fresh ? nextPlace(place, 13, anywhere) : chosen;
+                if (fresh && (spot == null || tick >= spotDue || spotTried != tried.size() + cutOff)) {
+                    // The search reads thousands of columns. While the crew gathers, one answer serves for half a minute.
+                    spot = nextPlace(place, 13, anywhere);
+                    spotDue = tick + 600;
+                    spotTried = tried.size() + cutOff;
+                }
+                var at = fresh ? spot : chosen;
                 var crew = recruit(at, 3, 3, true);
                 // Somebody found no way there already, and the others have wandered off. Do not wait for them to come back.
                 if (crew.size() < 3 && cutOff >= 1 && active.keySet().stream().filter(a -> !paused.contains(a)
@@ -1849,7 +1874,8 @@ final class AgentManager {
 
     /** Level ground near where three builders are close together, or a builder's own place. Null when all are away. */
     private BlockPos nearBuilders(BlockPos asked, int size) {
-        var builders = active.keySet().stream().filter(a -> !paused.contains(a) && initiative.mode(a).equals("civilization"))
+        var builders = active.keySet().stream().filter(a -> !paused.contains(a) && initiative.mode(a).equals("civilization")
+                        && !walledIn(a, online(a)))
                 .map(this::online).filter(p -> p != null && p.onGround() && p.level() == server.overworld() && !TreeDescent.stranded(p)
                         && !Protection.blocked(p.level(), p.blockPosition())
                         // A miner's height says nothing about the ground above.
