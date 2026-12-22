@@ -1,5 +1,38 @@
 # Progress · December 22, 2026
 
+## December 22 · Whole trees
+
+Three parallel changes, merged locally on top of `c00f44d`. Workers now cut a tree to its last log even when their order is full, remember trees they had to leave, and go back to finish them. Site clearing and climbing down follow the same rules. [ADR 0037](DECISIONS/0037-whole-trees.md) has the decision. Everything below ran in disposable worlds.
+
+The measure is the share of touched trees that still had logs standing at the end of the run.
+
+| Scenario | Before (`68c3f61`) | After |
+| --- | --- | --- |
+| Savanna, wood orders only, seeds 100 and 791 | 20–28% | 0 of 20 and 0 of 34 |
+| Savanna, ordinary life with homes, seed 791 | 2 of 54 and 10 of 38 | 9 of 62, 1 of 43 and 0 of 42 |
+| Savanna, ordinary life with homes, seed 100 | 30%, 48% and 18 of 39 | 2 of 22, 8 of 39 and 5 of 40 |
+| Savanna, one ordinary house, seed 791 | 16% | 1 of 37, house 181/181 at tick 11,774 |
+| Generated trees one at a time, 12 kinds | | 95 of 96 complete at the first visit |
+
+The last number in the seed 100 and 791 rows is from the final code. Of the five left at seed 100, one was begun by a worker and is on the list, one is the post of a village house that rightly stands, and three lost logs without a worker nearby, probably to fire. In the second seed 100 run seven of the eight were posts of village houses under a wild crown, partly cut. The old code cut those as well. Workers now recognize them:
+
+| `smokeTreeFelling`, 16 trees per kind beside village houses | House logs taken before | After |
+| --- | --- | --- |
+| Acacia, seed 1 / seed 2 | 12 / not measured | 1 / 1, from a flower bed |
+| Spruce, seed 2 | 24 with the first version of the rule | 0 |
+| Oak and birch | 0 (oak) | 0 |
+
+Beside loose posts and beams (`-PtreeTrap=carpentry`) 28 of 40 acacias came down whole and 19 of 223 trap logs were taken, the same as before the rule. A bare post without a roof under a crown still looks like a tree.
+
+Other checks on the merged code: 1,021 server unit tests, `smokeTest` (413 and 1,734 ticks), `smokeBase` (1,678), `smokeWilderness` seed 1 (1,585), `smokeOrdinaryOrder` (181/181 at tick 12,438, after dusk), `smokeSchematic` plain, near, rim, wall, trees, pillar, recovery and landing, `smokeSchematicGather`, `smokeSchematicResume`, `smokeDouse`, `smokeOneSeed`, `smokeForestry` with stairs and horizon, and `smokeMining` passed.
+
+Not solved:
+
+- Mangroves are mostly left standing. Some giant pines, giant jungle trees and red poplars keep a few logs.
+- A new Studio site can still call a worker away from a tree. It goes on the list and depends on somebody being idle in daylight.
+- The Studio cottage at seed 791 stops near 2% before and after this change (51 and 55 of 2,227), with builders shut in a pit on the site.
+- A crew of 25, and trees inside spawn protection, were not tried.
+
 ## December 22 · Replacement builders and grass blocking posts
 
 The owner approved the merged release through `04c2d61` and a single fresh world without a backup. Main was pushed and the server, controller and desktop were updated together. All 25 numbered residents joined. No earlier order was recreated. Later read-only checks found the new Japanese house at 29/181. A post failed with no accessible support where the observed surface showed tall grass. Replacement workers then repeatedly hit a null supply kit in `BaseProject.Worker.buildShift`. These observations are from the merged release.

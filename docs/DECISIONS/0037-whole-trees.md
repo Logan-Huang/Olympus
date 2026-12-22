@@ -20,6 +20,8 @@ A worker stopped cutting when its order was full, when its pack was full, when s
 
 Logs in a building, in another site's reserved yard or on protected ground are never cut for this. Limbs over a reserved yard wait until the yard is released. A trunk that touches woodwork is cut only where the shape is certain, so fewer trees come down whole beside a house.
 
+The houses of a natural village stand on bare log posts, and a wild crown may hang over them. Leaves nearby are therefore no proof of a tree. A log counts as somebody's post when the worker sees boards, stairs, slabs, glass, panes, walls, beds, doors, fences or banners beside it, when a visible block of stone or clay rests on top of it, when a log lies across the top in a wood whose trees grow every log upright, or when eaves block the view of its top. Clay beside a trunk proves nothing, because wooded badlands are made of it. A single log lying in a flower bed still looks like a stump.
+
 ## Consequences
 
 - One new file in the world folder. Older worlds need no conversion, and an older build ignores the file.
