@@ -143,10 +143,10 @@ final class Place implements Skill {
     }
 
     /** Tall grass around the work lane can put the builder's eyes inside its outline.
-     * Trim it from outside before stepping in. Never accept an inside hit or bypass a recorded structure. */
+     * Trim it from outside before stepping in. Never accept an inside hit or touch a finished structure. */
     static Excavate openStance(EntityPlayerMPFake p, Claims claims, BlockPos feet) {
         var top = feet.above();
-        if (!claims.inYard(feet) || claims.building(feet) || claims.building(top)
+        if (!claims.workSite(feet) || !claims.workSite(top)
                 || !Protection.permits(p, feet) || !Protection.permits(p, top) || !Protection.permits(p, feet.below())
                 || !p.isWithinBlockInteractionRange(top, 0) || p.blockPosition().equals(feet)) return null;
         var aim = Vec3.atCenterOf(top);
@@ -156,7 +156,7 @@ final class Place implements Skill {
                 || tuft.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
                 != net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER
                 || occupied(p, feet) || occupied(p, top) || Sight.aim(p, top, aim) == null) return null;
-        return new Excavate(claims, top, tuft, aim);
+        return new Excavate(claims, top, tuft, aim).forPlacement();
     }
 
     static BlockHitResult support(EntityPlayerMPFake player, BlockPos target, boolean floorOnly) {

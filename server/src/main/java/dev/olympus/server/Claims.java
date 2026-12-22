@@ -210,6 +210,11 @@ final class Claims {
         return buildings.reserved(pos.getX(), pos.getY(), pos.getZ());
     }
 
+    /** In the open yard, or inside the unfinished house this yard belongs to. */
+    boolean workSite(BlockPos pos) {
+        return inYard(pos) && (!building(pos) || buildings.underConstruction(pos.getX(), pos.getY(), pos.getZ()));
+    }
+
     CustomArchive halls() { return buildings.halls(); }
 
     boolean buildingExceptCustom(BlockPos pos) {

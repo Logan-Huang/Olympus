@@ -150,6 +150,12 @@ final class ProjectJournal implements AutoCloseable {
         return false;
     }
 
+    /** Within the house that is still going up and no finished building. Wild plants there are in the builders' way. */
+    boolean underConstruction(int x, int y, int z) {
+        return last != null && !last.state().equals("built") && last.covers(x, y, z) && !halls.reserved(x, y, z)
+                && settlement.completed().stream().noneMatch(e -> e.covers(x, y, z));
+    }
+
     Entry forRepair(int x, int y, int z) {
         if (last != null && last.covers(x, y, z)) return last;
         return settlement.completed().stream().filter(e -> e.covers(x, y, z)).findFirst()
