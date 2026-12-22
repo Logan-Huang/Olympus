@@ -47,7 +47,7 @@ final class HolePlan {
     private static final int STROLL = 150;
     /** Dislike for a place that could not be got to. */
     static final int REFUSED = 500;
-    private static final int STATES = 6000, FALL = 3, WALK = 5, CLIMB = 9, DROP = 6, PILLAR = 14, DOOR = 16, GATHER = 16, HIDDEN = 5, WADE = 12, EDGE = 8;
+    private static final int STATES = 1500, FALL = 3, WALK = 5, CLIMB = 9, DROP = 6, PILLAR = 14, DOOR = 16, GATHER = 16, HIDDEN = 5, WADE = 12, EDGE = 8;
 
     interface Ground {
         Kind kind(At pos);
@@ -77,7 +77,9 @@ final class HolePlan {
      * @param brink a side falls away further than anybody would drop
      */
     record Pocket(Set<At> cells, boolean room, boolean doubt, boolean brink) {
-        boolean hole() { return !room; }
+        /** With this much ground in view and more of it hidden, as on a stair or behind trees, there is a way on. */
+        private static final int SOME = 12;
+        boolean hole() { return !room && !(doubt && cells.size() >= SOME); }
         boolean column(int x, int z) {
             for (var cell : cells) if (cell.x() == x && cell.z() == z) return true;
             return false;
@@ -226,12 +228,12 @@ final class HolePlan {
     /** The cheapest way from here to open ground outside the pocket. Without one in reach, the cheapest way up. Null for neither. */
     Plan find(At start, Pocket pocket) {
         var plan = search(start, pocket);
-        if (plan != null && plan.open()) return plan;
+        if (plan != null) return plan;
         // Nothing to step on and no room for more, or something overhead that stays: down first, and through below it.
         delve = true;
-        var under = search(start, pocket);
+        plan = search(start, pocket);
         delve = false;
-        return under != null && under.open() ? under : plan;
+        return plan;
     }
 
     private boolean delve;
@@ -239,11 +241,12 @@ final class HolePlan {
     int states() { return states; }
 
     private Plan search(At start, Pocket pocket) {
-        var best = new HashMap<State, Integer>();
+        // By the blocks in hand. More of them for no more ticks is always as good.
+        var best = new HashMap<At, int[]>();
         var links = new HashMap<State, Link>();
         var queue = new PriorityQueue<Reached>(Comparator.comparingInt(Reached::cost));
         var first = new State(start, supply);
-        best.put(first, 0);
+        better(best, first, 0);
         queue.add(new Reached(first, 0));
         State climbed = null, goal = null;
         int climbedCost = 0, goalCost = Integer.MAX_VALUE, taken = 0;
@@ -251,7 +254,7 @@ final class HolePlan {
             var reached = queue.remove();
             states++;
             var state = reached.state();
-            if (reached.cost() > best.get(state)) continue;
+            if (reached.cost() > best.get(state.feet())[state.stock()]) continue;
             if (reached.cost() >= goalCost) break;
             var feet = state.feet();
             if (links.containsKey(state) && out(links.get(state).step(), pocket)) {
@@ -262,7 +265,8 @@ final class HolePlan {
                 }
                 continue;
             }
-            if (feet.y() > start.y() && (climbed == null || feet.y() > climbed.feet().y()) && feet.y() - start.y() <= 3) {
+            // Where the feet can walk to anyway is no gain.
+            if (feet.y() > start.y() && (climbed == null || feet.y() > climbed.feet().y()) && feet.y() - start.y() <= 3 && !pocket.cells().contains(feet)) {
                 climbed = state;
                 climbedCost = reached.cost();
             }
@@ -270,9 +274,7 @@ final class HolePlan {
                     || feet.y() - start.y() > RISE || start.y() - feet.y() > 3) continue;
             for (var link : moves(state)) {
                 int cost = reached.cost() + link.cost();
-                var old = best.get(link.state());
-                if (old != null && old <= cost) continue;
-                best.put(link.state(), cost);
+                if (!better(best, link.state(), cost)) continue;
                 links.put(link.state(), new Link(state, link.step()));
                 queue.add(new Reached(link.state(), cost));
             }
@@ -282,6 +284,17 @@ final class HolePlan {
         var steps = new ArrayList<Step>();
         for (var at = end; links.containsKey(at) && !at.equals(first); at = links.get(at).before()) steps.addFirst(links.get(at).step());
         return new Plan(List.copyOf(steps), goal != null ? goalCost : climbedCost, goal != null);
+    }
+
+    private static boolean better(Map<At, int[]> best, State state, int cost) {
+        var costs = best.computeIfAbsent(state.feet(), at -> {
+            var none = new int[STOCK + 1];
+            java.util.Arrays.fill(none, Integer.MAX_VALUE);
+            return none;
+        });
+        for (int more = state.stock(); more <= STOCK; more++) if (costs[more] <= cost) return false;
+        costs[state.stock()] = cost;
+        return true;
     }
 
     /** Up to ten ticks more on the side away from the job. */

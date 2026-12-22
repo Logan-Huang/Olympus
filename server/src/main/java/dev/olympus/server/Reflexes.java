@@ -214,7 +214,7 @@ final class Reflexes {
                 if (dam.tick(player, tasks.claims())) return true;
             }
             // Three seconds in the same puddle at the bottom of a hole: climb out of the hole.
-            if (liquid && response == Response.SURFACE && tasks.pinned(player, 60)) return false;
+            if (liquid && tasks.pinned(player, 60)) return false;
             if ((liquid || player.isOnFire() || flame != null) && !burningGuarded) {
                 takeOver(liquid ? Response.SURFACE : Response.ESCAPE_FIRE, agent, player, tasks);
                 // Drink while steering out, only when the bottle prevents real harm.
@@ -326,7 +326,7 @@ final class Reflexes {
             }
             var route = guarded ? null : danger.escape(now, player.getX(), player.getZ(), player.getHealth());
             // Nowhere to run at the bottom of a hole: climb out of it.
-            if (route != null && response == Response.RETREAT && tasks.pinned(player, 60)) {
+            if (route != null && tasks.pinned(player, 60)) {
                 stopUse(player);
                 return false;
             }
