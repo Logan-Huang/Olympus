@@ -106,6 +106,26 @@ final class SitePocket {
         return before.open() || block.x() == feet.x() && block.z() == feet.z() && block.y() > feet.y() + 1;
     }
 
+    /** The same ground with this block taken away. */
+    static Ground without(Ground ground, Cell block) {
+        return new Ground() {
+            @Override public boolean known(Cell cell) { return cell.equals(block) || ground.known(cell); }
+            @Override public boolean clear(Cell cell) { return cell.equals(block) || ground.clear(cell); }
+            @Override public SchematicRoute.Facing rung(Cell cell) { return cell.equals(block) ? null : ground.rung(cell); }
+            @Override public boolean floor(Cell feet) { return !feet.offset(0, -1, 0).equals(block) && ground.floor(feet); }
+            @Override public double stand(Cell feet) {
+                if (feet.offset(0, -1, 0).equals(block)) return Double.NaN;
+                if (!feet.equals(block) && !feet.offset(0, 1, 0).equals(block)) return ground.stand(feet);
+                return clear(feet) && clear(feet.offset(0, 1, 0)) && wall(ground, feet.offset(0, -1, 0)) ? feet.y() : Double.NaN;
+            }
+        };
+    }
+
+    /** Whether taking this block away takes the last way out from a body: it was the step up to the door. */
+    static boolean strands(Ground ground, Room before, Cell feet, double standing, Cell block) {
+        return before.open() && !room(without(ground, block), feet, standing).open();
+    }
+
     /** The nearest place that stays open once this block is in, or null. For a body that has to step out first. */
     static Cell out(Ground ground, Room before, Cell feet, double standing, Cell block) {
         var later = with(ground, block);

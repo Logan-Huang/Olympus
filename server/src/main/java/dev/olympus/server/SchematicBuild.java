@@ -1431,7 +1431,7 @@ final class SchematicBuild extends ConstructionJob {
         private int climbFailures, retryClimb, partWay;
         /** A block that waits until this worker has stepped out, and how long it waits. */
         private BlockPos wayOut;
-        private int wayOutUntil, nextSpared;
+        private int wayOutUntil, nextSpared, outBy;
         private int returns, walkFailures;
         private EntityPlayerMPFake body;
         private BlockPos[] pending;
@@ -1559,7 +1559,14 @@ final class SchematicBuild extends ConstructionJob {
             while (!entry.isEmpty() && (claimedFix.contains(entry.peek()) || !passable(entry.peek()))) entry.remove();
             if (entry.isEmpty()) return false;
             var cell = entry.remove();
-            String material = scaffoldFor(p, SchematicSupply.held(p), 1);
+            var held = SchematicSupply.held(p);
+            String material = scaffoldFor(p, held, 1);
+            if (material == null && pits.confined(p, level.getServer().getTickCount())) {
+                // Shut in, and no earth in here. A board does, too. It goes back into the pack at the end.
+                material = held.keySet().stream().filter(id -> id.endsWith("_planks"))
+                        .max(Comparator.comparingInt(id -> held.get(id) - remaining.getOrDefault(id, 0))).orElse(null);
+                if (material != null) timberSteps.add(cell);
+            }
             if (material == null) material = "dirt";
             var block = BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace(material));
             claimedFix.add(cell);
@@ -1992,6 +1999,10 @@ final class SchematicBuild extends ConstructionJob {
                         return Outcome.RUNNING;
                     }
                     reason = blocker == null ? "waiting for the next course" : blocker;
+                    if (now < outBy && pillarTop == null && p.onGround()) {
+                        outBy = exits = 0;
+                        if (leave(p, null)) return Outcome.RUNNING;
+                    }
                     // Nobody waits at the bottom of a hole, where the next course would close over them.
                     if (pillarTop == null && p.onGround() && (child = climbOut(p, null)) != null) return Outcome.RUNNING;
                     // Waiting inside unbuilt work or on a temporary block keeps teammates from finishing it.
@@ -2503,6 +2514,15 @@ final class SchematicBuild extends ConstructionJob {
                     return Outcome.RUNNING;
                 }
                 if (p.onGround() && lacksTool(p, pos)) return equip(p, pos);
+                if (job.kind() == Kind.REMOVE && pos.getY() < origin.getY() + 2) {
+                    // The step in front of the door goes when everybody is out.
+                    var held = pits.strands(p, pos, level.getServer().getTickCount());
+                    if (held != null) {
+                        for (var m : members) if (m.body == held) m.outBy = level.getServer().getTickCount() + 200;
+                        defer(p, 100, "waiting for " + held.getScoreboardName() + " to come out");
+                        return Outcome.RUNNING;
+                    }
+                }
                 if (p.onGround() && !p.blockPosition().equals(failedCutFrom)
                         && p.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) <= SchematicPlace.REACH
                         && p.isWithinBlockInteractionRange(pos, 0) && Sight.sees(p, pos)

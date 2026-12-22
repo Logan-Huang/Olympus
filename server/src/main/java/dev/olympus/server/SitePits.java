@@ -56,6 +56,16 @@ final class SitePits {
         return null;
     }
 
+    /** Somebody who has no way out any more once this block is gone, or null. */
+    Player strands(Player worker, BlockPos block, int now) {
+        var box = new AABB(block).inflate(NEAR, HEIGHT, NEAR);
+        for (var other : worker.level().players()) {
+            if (other == worker || other.isSpectator() || !other.isAlive() || !box.contains(other.position())) continue;
+            if (SitePocket.strands(ground.get(), room(other, now, true), cell(other.blockPosition()), other.getY(), cell(block))) return other;
+        }
+        return null;
+    }
+
     /** Whether somebody working from this footing shuts themselves in with this block. */
     boolean shutsIn(BlockPos stance, BlockPos block) {
         if (stance.distManhattan(block) > 6) return false;

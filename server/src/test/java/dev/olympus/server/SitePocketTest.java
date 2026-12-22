@@ -90,4 +90,20 @@ class SitePocketTest {
         plot.hole(1, 0, 3);
         assertFalse(closes(plot, new Cell(0, -3, 0), new Cell(1, -3, 0)), "Or raise the floor one block at a time");
     }
+
+    @Test
+    void theOnlyStepStaysWhileSomebodyNeedsIt() {
+        var plot = new Plot();
+        plot.hole(0, 0, 2);
+        plot.hole(1, 0, 2);
+        var step = new Cell(1, -2, 0);
+        plot.blocks.add(step);
+        var feet = new Cell(0, -2, 0);
+        assertTrue(SitePocket.strands(plot, SitePocket.room(plot, feet, -2), feet, -2, step));
+        // With a second way up it can go, and nobody outside minds.
+        plot.hole(0, 1, 1);
+        assertFalse(SitePocket.strands(plot, SitePocket.room(plot, feet, -2), feet, -2, step));
+        var outside = new Cell(3, 0, 0);
+        assertFalse(SitePocket.strands(plot, SitePocket.room(plot, outside, 0), outside, 0, step));
+    }
 }
