@@ -49,11 +49,29 @@ Developed from 7653045 in a Linux cloud container (4 cores, JDK 25, Node 24.24.0
 
 | Round | Made it there and back | What stopped the rest |
 |---|---|---|
-@ROUNDS@
+| 1 | 1 of 6 | Two deaths underground, two found no way up out of a hollow, one could not get back through the portal |
+| 2 | 1 of 6 | Two killed on the way, two had no room to set a crafting table underground, one wore out the diamond pickaxe |
+| 3 | 3 of 6 | No way out of a slot underground, no room for the table, search given up after many interruptions |
+| 4 | 3 of 6 | Burned beside lava, worn pickaxe, a slot in sandstone |
+| 5 | 1 of 3 | Shot in the tunnel, killed at night with an old wound |
+| 6 | 3 of 4 | Went home with nine of ten obsidian |
+| 7 | 4 of 6 | Two with ten obsidian wandered underground, because a second mine had started inside the first. One of them was stopped by hand. |
+| 8 | 1 of 2 | Only the two that failed in round 7. One found too little lava in 119,000 ticks. |
 
-Every failure in an earlier round was fixed before the next one, so these six seeds are no fresh sample: expect somewhat less on others. @TIMES@
+Rounds 5 and 6 were stopped early for newer code, so they count only finished runs. Most of these failures got a fix before the next round, so these six seeds are no fresh sample. Six other seeds are the fairer measure:
 
-**Fixtures on the final code**: @FIX@
+| Fresh seed | Result |
+|---|---|
+| 11 | There and back, 72,130 ticks |
+| 44 | There and back, 24,661 ticks |
+| 55 | There and back, 36,120 ticks |
+| 66 | There and back, 96,535 ticks |
+| 22 | Failed. Ten obsidian, then stuck against a terracotta hillside. Second try, with that fixed: stuck in a hollow on a mountain at the start. |
+| 33 | Failed. Found no lava and wore out the pickaxe. Second try: killed by a warden after tunneling into the deep dark. |
+
+So **4 of 6 fresh seeds worked at the first try**, and the two that failed also failed a second time. Trips that worked took 24,000 to 97,000 ticks: one to four Minecraft days, or 20 to 80 minutes at normal speed. This is one run per seed, and luck with lava and mobs decides much of it.
+
+**Fixtures before the merge with 9bcc7a8**, one run each unless stated: house suites 240 (3,676 ticks), 241 (5,591), 242 (4,803), 243 (3,741), 244 (4,294) and an ordered house in ordinary play, 246 (18,508); three-agent shelter (1, 2), base (4), seed 1 shelter (12), portal trips (57, four landings), the built portal (180, also pushed off course and with deep lava), flat Nether trip (182), escapes (183), lava face (227), `smokeCover` and `smokeRetreat` passed. `smokeBlazeRods` passed 4 of 5 (the fifth came home with 2 of 7 rods and a worn shield). `smokeEnterEnd` passed **3 of 5**: twice silverfish pushed the agent into the lava under the portal room and it burned. `smokeCombat` lost to a creeper once in this round's runs. `smokeHillGrade` failed once because a finished builder stood in front of the crafting table; that is fixed. Its three other runs passed. `smokeStudioNear` needs a machine with nothing else running, because the vanilla watchdog stops it after 60 seconds behind.
 
 Server unit tests: 813, 0 failed. Controller 102 of 102 and desktop 161 of 161, unchanged since. Decisions are in [ADR 0030](DECISIONS/0030-nether-from-ordinary-play.md).
 

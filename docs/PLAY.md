@@ -19,13 +19,13 @@ In Studio, **Interior** picks the room palette (rustic, cottage, coastal, royal 
 
 ## The Nether
 
-**Build a nether portal** sends one agent to do the whole job: get a diamond pick, a bucket and iron, find water and gravel on foot, dig down to cave lava at Y -54 unless a lava pool is in view, make ten obsidian, climb home, and build and light the portal where you asked. It takes one to three Minecraft days, most of it digging. **Go to the nether** uses a portal the crew knows, or makes one, and walks through. **Follow me** follows you through a portal. **Return to the overworld** brings an agent home.
+**Build a nether portal** sends one agent to do the whole job: get a diamond pick, a bucket and iron, find water and gravel on foot, dig down to cave lava at Y -54 unless a lava pool is in view, make ten obsidian, climb home, and build and light the portal where you asked. It takes one to four Minecraft days (20 to 80 minutes), most of it digging. **Go to the nether** uses a portal the crew knows, or makes one, and walks through. **Follow me** follows you through a portal. **Return to the overworld** brings an agent home.
 
 **Build a house with a nether portal** builds the house first, then the portal beside it. **Add a nether portal to the house** does it for a finished house within 96 blocks. The crew can also decide to add one to its own next house once somebody has a diamond pick. **Find a nether portal** tells you where the nearest known one is.
 
 **@Hades get 3 blaze rods** (default 7) reaches the Nether, finds a fortress by sight, fights blazes with shield, bow and sword, and walks home with the rods. In Civilization mode, one well-equipped agent at a time also works toward rods, pearls and eyes of ender unasked.
 
-The fights and the portal beside a house were tested in built test arenas. Going to the Nether from an ordinary spawn was tried in generated test worlds: @RATE@ An agent that gives up says in chat what stopped it, and you can ask again.
+The fights and the portal beside a house were tested in built test arenas. Going to the Nether from an ordinary spawn was tried in generated test worlds: with a good iron kit, 4 of 6 agents in worlds the code had not been tuned on got there and back. The other two got stuck or ran out of pickaxe, and one of them was killed by a warden on a second try. An agent that gives up says in chat what stopped it, and you can ask again.
 
 ## The End
 

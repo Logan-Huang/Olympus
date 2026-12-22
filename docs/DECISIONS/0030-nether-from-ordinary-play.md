@@ -39,11 +39,13 @@ The wish is stored with the portals, so a restart keeps it. After three failed t
 - Wounded and below 18 food, where nothing heals: stop work for a meal at 14 health, not at 8.
 - Up on a treetop or a giant mushroom: stones laid across to a floor in view, or a drop of at most nine blocks at nearly full health (`TreeDescent`).
 - Arriving in soul sand, in solid rock or over a drop: lean to the edge of the portal, cut or bridge one block, and step fully clear (`PortalTrip`).
+- Ten obsidian, but still in a cave below home: climb to the grass first, then look for a place (`ClimbOut.buried`).
+- Somebody parked in front of the crafting table: walk to another side of it (`StepAround`). This stopped a house in a test, and every job that crafts at a table uses it.
 - The diamond pickaxe is nearly worn: make stone ones for plain rock from the cobble and logs in the pack (`LavaMine.plainPick`).
 
 ## Consequences
 
-- A trip takes one to three Minecraft days, most of it digging. It can still fail, and an agent can die on it (measured rates are in [progress](../PROGRESS.md)). The reply names what went wrong or was not found.
+- A trip takes one to four Minecraft days, most of it digging. It can still fail, and an agent can die on it (measured rates are in [progress](../PROGRESS.md)). The reply names what went wrong or was not found.
 - The last 400 uses of a diamond pickaxe are kept for obsidian. Other stone is dug with a lesser pickaxe while the pack has one.
 - `Reflexes` and `EmergencyExit` changed for everybody. An agent in lava no longer switches between two escapes every tick, which had kept it bobbing until it died, and one buried by sand or gravel digs itself free. The meal at 14 health and the two stones across a tunnel also apply to everybody.
 - Jobs other than `blaze_rods` still use the general reflexes in the Nether, which are not lava-safe. An idle agent there goes home after a minute unless a player is near.
