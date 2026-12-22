@@ -195,6 +195,20 @@ final class Place implements Skill {
         return new Excavate(claims, top, tuft, aim).forPlacement();
     }
 
+    /** A vertical post needs the top face. Only trim double grass actually hiding that click. */
+    private Excavate openPost(EntityPlayerMPFake player) {
+        if (!claims.workSite(target) || !Protection.permits(player, target)
+                || !player.isWithinBlockInteractionRange(target, 0)) return null;
+        var ray = Sight.ray(player, Vec3.atBottomCenterOf(target).add(0, -0.001, 0));
+        if (ray == null || ray.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK || ray.isInside()) return null;
+        var pos = ray.getBlockPos();
+        var state = player.level().getBlockState(pos);
+        if (!state.is(Blocks.TALL_GRASS)) return null;
+        boolean upper = state.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
+                == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER;
+        return openStance(player, claims, upper ? pos.below() : pos);
+    }
+
     static BlockHitResult support(EntityPlayerMPFake player, BlockPos target, boolean floorOnly) {
         if (!Protection.permits(player, target) || !player.isWithinBlockInteractionRange(target, 0)) return null;
         // A tuft can occupy just one quadrant. Aim at its visible outline or the exposed ground beneath it.
@@ -345,6 +359,10 @@ final class Place implements Skill {
                 return Outcome.RUNNING;
             }
         }
+        if (hit == null && timber && !pillar && !trimmed && jumpTicks == 0 && FramePalette.post(item)) {
+            var grass = openPost(player);
+            if (grass != null) return trim(player, grass);
+        }
         // Leaf litter can cover just a corner. The crosshair may reach the floor,
         // but the litter can still prevent placement. Aim at its visible outline.
         if (hit != null && !trimmed && jumpTicks == 0 && !pillar && claims.inYard(target)
@@ -362,18 +380,7 @@ final class Place implements Skill {
             var state = player.level().getBlockState(target);
             var inside = hit.getLocation().subtract(hit.getDirection().getUnitVec3().scale(0.001));
             if (BlockPos.containing(inside).equals(target) && Sight.hits(Sight.ray(player, inside), target)) {
-                trimmed = true;
-                // An earlier approach may already own this cell. The synchronous cut
-                // takes its own claim and releases it before the next placement tick.
-                claims.release(this);
-                var clear = new Excavate(claims, target, state, inside).forPlacement();
-                try {
-                    if (clear.tick(player) != Outcome.SUCCESS) return fail(clear.detail());
-                } finally {
-                    clear.stop(player);
-                }
-                if (!claims.acquire(player, target, this)) return fail("target claimed");
-                return Outcome.RUNNING;
+                return trim(player, new Excavate(claims, target, state, inside).forPlacement());
             }
         }
         if (!claims.acquire(player, target, this)) return fail("target claimed");
@@ -463,6 +470,20 @@ final class Place implements Skill {
         if (portableKiln) claims.kilns.placed(player, target);
         detail = "placed " + item + " at " + target.toShortString();
         return Outcome.SUCCESS;
+    }
+
+    private Outcome trim(EntityPlayerMPFake player, Excavate clear) {
+        trimmed = true;
+        // An earlier approach may already own this cell. The synchronous cut
+        // takes its own claim and releases it before the next placement tick.
+        claims.release(this);
+        try {
+            if (clear.tick(player) != Outcome.SUCCESS) return fail(clear.detail());
+        } finally {
+            clear.stop(player);
+        }
+        if (!claims.acquire(player, target, this)) return fail("target claimed");
+        return Outcome.RUNNING;
     }
 
     private BlockHitResult anchor(EntityPlayerMPFake player) {

@@ -1,5 +1,20 @@
 # Progress · December 22, 2026
 
+## December 22 · Replacement builders and grass blocking posts
+
+The owner approved the merged release through `04c2d61` and a single fresh world without a backup. Main was pushed and the server, controller and desktop were updated together. All 25 numbered residents joined. No earlier order was recreated. Later read-only checks found the new Japanese house at 29/181. A post failed with no accessible support where the observed surface showed tall grass. Replacement workers then repeatedly hit a null supply kit in `BaseProject.Worker.buildShift`. These observations are from the merged release.
+
+The follow-up retires a departing builder's kit, retains the slot's assignments and checks existing receipts before outfitting a replacement. A project carpenter blocked by double grass can now cut the visible tuft hiding a vertical post's support and aim again. Both halves must be inside the work site and pass the normal protection and claim checks.
+
+Disposable measurements on JDK 25, with no external model, are recorded below. The two interruption runs used ten empty-handed residents on seed 7028296076307901882 at a requested 100 ticks/s. See [ordinary play](TESTING.md#december-22--houses-in-ordinary-play) for the flags.
+
+| Scenario | Observation |
+| --- | --- |
+| Call one builder away at 45% | Poseidon returned at 82/181. All 181 verified by tick 9,553. |
+| Require another resident at 45% | Demeter replaced Apollo, gathered timber, fought a skeleton and replenished a missing log at 166. All 181 verified by tick 19,765, after dusk without lighting. |
+| Double grass and litter | The initial four-position double-grass control timed out at 82/359. With the fix the crew finished 359/359. The old litter check expected ground-level logs where Tide now uses a stone course. Both final probes check those four stone bases and their vertical logs plus four ground-level posts. Both passed at 359/359 and preserved unrelated cover. |
+| Shelter checks during the handoff fix | Three residents built 33 blocks from empty inventories in 1,638 work ticks. Normal-speed seed 1 finished lit before nightfall in 2,400 work ticks. |
+
 ## December 22 · Ordinary houses, Nether travel and chat merged with crew movement
 
 Local merge `3a96a18` joins `870e22b` and `d11a805`. The merge keeps the lower-tread visibility check and soul sand handling. Schematic workers retain ground repairs and wall escape, and forward dimension changes to the quartz trip. `SupplyPortal` serves quartz deliveries. Ordinary journeys use `NetherPortal`. The numbered roster decision moved to [ADR 0036](DECISIONS/0036-numbered-roster.md).

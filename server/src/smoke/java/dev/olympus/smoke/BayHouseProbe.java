@@ -134,9 +134,12 @@ final class BayHouseProbe {
     private final boolean share = Boolean.getBoolean("olympus.test.galleryShare") && !earlyWing;
     private final boolean grass = Boolean.getBoolean("olympus.test.galleryGrass");
     private final boolean litter = Boolean.getBoolean("olympus.test.galleryLitter");
+    private final boolean tallPosts = Boolean.getBoolean("olympus.test.galleryTallPosts");
     private boolean crowded;
-    private static final List<BlockPos> LITTER_POSTS = List.of(PORCH.south(5).west(5), PORCH.south(5).east(5),
-            PORCH.south(7).west(5), PORCH.south(7).east(5));
+    // Four outer posts on masonry and four posts starting on the ground.
+    private static final List<BlockPos> COVERED_POSTS = List.of(PORCH.south(5).west(5), PORCH.south(5).east(5),
+            PORCH.south(7).west(5), PORCH.south(7).east(5), PORCH.south(7).west(), PORCH.south(7).east(),
+            PORCH.south().west(), PORCH.south().east());
     private final boolean wings = Boolean.getBoolean("olympus.test.galleryWings");
     private int landed;
     private final boolean eastFirst = earlyWing && wings;
@@ -342,12 +345,17 @@ final class BayHouseProbe {
                     .contains(style), "Invalid gallery style");
             check(!yardDip || meadow, "Use -PmeadowDip=true with -Pmeadow=true");
             check(!meadow || terrace, "Use -Pmeadow=true with -PgalleryTerrace=true");
+            if (tallPosts) {
+                check(style.equals("tide") && !manor && !seven && !litter, "Tall posts require the Tide gallery");
+                for (var post : COVERED_POSTS) plant(level, post, true);
+                plant(level, PORCH.south(8), true);
+            }
             if (litter) {
                 check(style.equals("tide") && !manor && !seven, "Litter probe requires the Tide gallery");
                 int i = 0;
-                for (var post : LITTER_POSTS) {
+                for (var post : COVERED_POSTS) {
                     var tuft = Blocks.LEAF_LITTER.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING,
-                            List.of(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST).get(i++));
+                            List.of(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST).get(i++ % 4));
                     level.setBlockAndUpdate(post, tuft);
                     check(level.getBlockState(post).equals(tuft), "Expected a single patch of leaf litter");
                 }
@@ -665,15 +673,28 @@ final class BayHouseProbe {
                     recipient, sharedLogs, restart || !boot.isEmpty());
         }
         var origin = new BlockPos(project.get("x").getAsInt(), project.get("y").getAsInt(), project.get("z").getAsInt());
-        if (litter) {
-            check(crowded, "Did not exercise a crowded stance");
-            for (var post : LITTER_POSTS) {
-                check(level.getBlockState(post).is(Blocks.BIRCH_LOG), "Missing paid litter post at " + post);
+        if (tallPosts || litter) {
+            for (var post : COVERED_POSTS) {
+                boolean raised = Math.abs(post.getX() - PORCH.getX()) == 5;
+                if (raised) check(level.getBlockState(post).is(Blocks.COBBLESTONE), "Missing stone base at " + post);
+                for (int h = raised ? 1 : 0; h <= 2; h++) {
+                    var state = level.getBlockState(post.above(h));
+                    check(state.is(Blocks.BIRCH_LOG) && state.getValue(BlockStateProperties.AXIS) == Direction.Axis.Y,
+                            "Missing upright post over ground cover at " + post.above(h));
+                }
                 check(level.getBlockState(post.below()).is(Blocks.GRASS_BLOCK)
                         || level.getBlockState(post.below()).is(Blocks.DIRT), "Disturbed ground below " + post);
             }
+        }
+        if (tallPosts) {
+            check(level.getBlockState(PORCH.south(8)).is(Blocks.TALL_GRASS)
+                    && level.getBlockState(PORCH.south(8).above()).is(Blocks.TALL_GRASS), "Cleared unrelated tall grass");
+            LoggerFactory.getLogger("olympus-test").info("TALL_POSTS verified raised=4 ground=4 spareGrass=true");
+        }
+        if (litter) {
+            check(crowded, "Did not exercise a crowded stance");
             check(level.getBlockState(PORCH.south(8)).is(Blocks.LEAF_LITTER), "Cleared outside the plan");
-            LoggerFactory.getLogger("olympus-test").info("GALLERY_LITTER paid=4 outside=intact");
+            LoggerFactory.getLogger("olympus-test").info("GALLERY_LITTER paid=8 outside=intact");
         }
         if (terrace) {
             var site = project.getAsJsonObject("site");

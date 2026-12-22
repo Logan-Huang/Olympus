@@ -46,6 +46,11 @@ public final class OrdinaryHouseProbe {
     private final int askAt = Integer.getInteger("olympus.test.houseAsk", 600);
     /** Percent of the house after which one builder is called away once, as a night fight does. Zero leaves the crew alone. */
     private final int interruptAt = Integer.getInteger("olympus.test.houseInterrupt", 0);
+    private final boolean relief = Boolean.getBoolean("olympus.test.houseRelief");
+    private BaseProject interruptedSite;
+    private Agent departed;
+    private int departedSlot;
+    private boolean replaced;
     private static final String BOOT = System.getProperty("olympus.test.houseBoot", "");
     private final int every = Integer.getInteger("olympus.test.houseLog", 600);
     private final Map<String, Integer> deaths = new HashMap<>();
@@ -112,8 +117,22 @@ public final class OrdinaryHouseProbe {
             var build = project;
             var builder = project.builders().stream().filter(build::working).findFirst().orElse(project.builders().getFirst());
             LOG.info("ORDINARY interrupt tick={} agent={} status={}", ticks, builder.alias(), status);
+            if (relief) {
+                // Exercise a different backpack, even when the original builder is nearest.
+                interruptedSite = project;
+                departed = builder;
+                departedSlot = project.builders().indexOf(builder);
+                project.approaches.failed(builder, server.getTickCount());
+            }
             tasks.cancel(builder, (carpet.patches.EntityPlayerMPFake) list.getPlayer(builder.id()));
             interrupted = true;
+        }
+        if (relief && interrupted && !replaced && project == interruptedSite) {
+            var next = project.builders().get(departedSlot);
+            if (!next.equals(departed) && project.working(next)) {
+                replaced = true;
+                LOG.info("ORDINARY relief tick={} previous={} replacement={}", ticks, departed.alias(), next.alias());
+            }
         }
         if (ticks % every == 0) report(server);
         if (BOOT.equals("save") && project != null && project.active() && placed * 2 >= project.total()) {
@@ -124,6 +143,7 @@ public final class OrdinaryHouseProbe {
             report(server);
             check(!BOOT.equals("save"), "The house was finished before the restart");
             check(interruptAt == 0 || interrupted && projects > 1, "The house was never interrupted");
+            check(!relief || replaced && interruptedSite.built(), "A different worker must take over and finish the same house");
             LOG.info("ORDINARY_PASS phase={} seed={} crew={} projects={} site={} firstBlock={} built={} status={}", PHASE,
                     world.getSeed(), crew, projects, siteTick, firstBlock, ticks, status);
             return true;
@@ -219,10 +239,14 @@ public final class OrdinaryHouseProbe {
 
     /** Every live message the owner's dashboard would show. */
     private void events() {
-        java.util.ArrayDeque<?> history = field(field(manager, "live"), "history");
+        java.util.ArrayDeque<LiveSnapshot.Event> history = field(field(manager, "live"), "history");
         boolean fresh = lastEvent == null || !history.contains(lastEvent);
         for (var event : history) {
-            if (fresh) LOG.info("ORDINARY event tick={} {}", ticks, event);
+            if (fresh) {
+                LOG.info("ORDINARY event tick={} {}", ticks, event);
+                check(!event.detail().equals("unexpected interaction error"),
+                        "A task threw during ordinary construction for " + event.agent() + " at tick " + ticks);
+            }
             if (event == lastEvent) fresh = true;
         }
         if (!history.isEmpty()) lastEvent = history.getLast();

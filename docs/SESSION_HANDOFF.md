@@ -1,5 +1,9 @@
 # Session handoff · December 22, 2026
 
+**09:35 Eastern · The approved rollout and reset are complete.** Main reached `04c2d61`. The new world had bot1 through bot25 online and a ready controller. Keep this world and its residents. The one-time reset discarded the old order. Do not issue another order or reset the seed again.
+
+The new Japanese house stalled at 29/181. A post could not reach support through double grass, then replacement builders repeatedly read a missing kit. See [progress](PROGRESS.md) for the separate server fixes and disposable reproductions. Check for a rise above 29 on the existing site, renewed `task_error` events and repeated post retries after any approved update. The owner requested approval before another push to main or live restart.
+
 **08:54 Eastern · Integrated locally.** The [merged checks](PROGRESS.md) passed on `3a96a18` with parents `870e22b` and `d11a805`. Both older portal patches are superseded. Keep the ordinary and supply portal implementations separate. The offline skill benchmark remains separate too.
 
 After verification the owner approved pushing main and chose a fresh random world with bot1 through bot25, discarding the old save and order without a backup. This supersedes the preservation instructions below for this reset only. Keep Oakbrook House 2 out of the new world. To investigate the 1,104/1,580 stall use the same export in isolation and inspect the unreachable click and long clay return.

@@ -399,8 +399,11 @@ final class BaseProject extends ConstructionJob {
     @Override void transfer(Agent from, Agent to) {
         vacancies.remove(from);
         int index = crew.indexOf(from);
+        // A direct crew swap can precede cancellation of the old task.
+        if (members[index] != null) members[index].releaseKit();
         crew.set(index, to);
         reports.replace(index, to);
+        if (vacancies.isEmpty()) report = null;
     }
 
     @Override boolean accepts(Agent prior, Agent candidate) {
@@ -580,6 +583,7 @@ final class BaseProject extends ConstructionJob {
                 if (exhaustedSurveys >= crew.size()) noRoom = true;
                 else if (meeting != null) strays.add(result.agent());
             }
+            if (worker != null) worker.releaseKit();
             vacancies.put(result.agent(), server.getTickCount() + 80);
             report = "reassigning " + result.agent().alias() + " after " + result.detail();
             checkpoint();
@@ -730,10 +734,24 @@ final class BaseProject extends ConstructionJob {
             return rebuilt && player.onGround() && currentColumn >= columns.size() - 1 && !aloft(player) && ladders(side) > 0;
         }
 
+        // A kit belongs to the departing player. Don't count it toward the
+        // shared start while the replacement is still on the way.
+        private void releaseKit() {
+            if (!ready || relievedBy >= 0 || retained(index) || paidEntrance != null && index == 0 && coverage < 0) return;
+            if (phase == Phase.SUPPLY) supplied--;
+            ready = false;
+            if (index == firstRoofer) firstRoofer = 0;
+        }
+
+        private boolean provisioning() {
+            // Refill just the vacant slot. Other builders can keep laying blocks.
+            return phase == Phase.SUPPLY || phase == Phase.BUILD && !ready && returning == null && relievedBy < 0;
+        }
+
         /** Begin the current building step again from the ground, once the way back to it is lost. */
         @Override public boolean displaced(EntityPlayerMPFake player) {
             if (!active() || frame != null || returning != null || !layout.house() || !player.onGround()) return false;
-            if (phase == Phase.SUPPLY && !ready && supplies != null && early == null)
+            if (provisioning() && !ready && supplies != null && early == null)
                 return setback(player, "lost the way back to work", () -> {
                     supplies.stop(player);
                     supplies = null;
@@ -760,14 +778,22 @@ final class BaseProject extends ConstructionJob {
 
         Worker(int index) {
             this.index = index;
-            this.columns = new ArrayList<>(layout.columns(index));
-            rebuilt = resumedSite;
+            var previous = members[index];
+            this.columns = new ArrayList<>(previous == null ? layout.columns(index) : previous.columns);
+            rebuilt = resumedSite || previous != null && !placed.isEmpty();
+            if (previous != null) {
+                coverage = previous.coverage;
+                extraPlanks = previous.extraPlanks;
+                relievedBy = previous.relievedBy;
+                if (relievedBy >= 0) ready = true;
+                if (coverage >= 0 && previous.early != null) early = layout;
+            }
             if (returning != null) arrival = returning.arrive(tasks, index);
             if (retained(index)) {
                 ready = true;
                 currentColumn = columns.size();
             }
-            if (paidEntrance != null && index == 0) {
+            if (paidEntrance != null && index == 0 && coverage < 0) {
                 ready = true;
                 early = layout;
                 currentColumn = columns.size();
@@ -1013,7 +1039,7 @@ final class BaseProject extends ConstructionJob {
                 }
                 return Outcome.RUNNING;
             }
-            if (phase == Phase.SUPPLY) {
+            if (provisioning()) {
                 if (preparationTrip != null) {
                     // Don't leave a paid drop behind to start the normal inventory count.
                     if (preparationTrip instanceof Gather gather && !gather.availableForCrew()) {
@@ -1139,7 +1165,7 @@ final class BaseProject extends ConstructionJob {
                     }
                     return Outcome.RUNNING;
                 }
-                if (frame != null && index != 0 && !reassigned && members[0].arrival == null
+                if (phase == Phase.SUPPLY && frame != null && index != 0 && !reassigned && members[0].arrival == null
                         && reports.yardFree() && player.onGround() && player.getHealth() > 6 && !player.isInLiquid()
                         && ticks >= nextFrame && (supplies == null || supplies.canFrame())) {
                     nextFrame = ticks + 40;
@@ -1171,7 +1197,7 @@ final class BaseProject extends ConstructionJob {
                             ? new BaseSupplies(tasks, origin, layout, coverage, reports, 0, -1, requestedRoof)
                             : new BaseSupplies(tasks, origin, layout, index, reports, extraPlanks, coverage, requestedRoof);
                     supplies.frame(frame);
-                    if (resumedSite && frame == null) supplies.remaining(b -> built(b) == null, ladders(index));
+                    if (rebuilt && frame == null) supplies.remaining(b -> built(b) == null, ladders(coverage < 0 ? index : coverage));
                     if (studio) supplies.masonry(masonry);
                     if (index == 0 && floor != null && !floor.done()) supplies.floor(floor.size());
                 }
@@ -1185,7 +1211,7 @@ final class BaseProject extends ConstructionJob {
                         supplyTicks = 0;
                         return Outcome.RUNNING;
                     }
-                    if (supplies.seekingWood() && (result == Outcome.FAILED || supplyTicks > 1350 && emptyWood(player))
+                    if (phase == Phase.SUPPLY && supplies.seekingWood() && (result == Outcome.FAILED || supplyTicks > 1350 && emptyWood(player))
                             && reassign(player)) return Outcome.RUNNING;
                     if (result == Outcome.FAILED && supplies.seekingWood() && layout.house()
                             && !layout.local().tower() && index > 0 && !reassigned
@@ -1206,10 +1232,16 @@ final class BaseProject extends ConstructionJob {
                 if (layout.exact()) {
                     var stock = new java.util.HashMap<String, Integer>();
                     MenuActions.inventory(player).forEach(stack -> stock.merge(stack.id(), stack.count(), Integer::sum));
-                    for (var need : layout.cost(index, b -> !resumedSite || built(b) == null).entrySet()) {
+                    for (var need : layout.cost(index, b -> !rebuilt || built(b) == null).entrySet()) {
                         int missing = need.getValue() - stock.getOrDefault(need.getKey(), 0);
                         if (missing > 0) return fail("exact plan needs " + missing + " more " + need.getKey());
                     }
+                }
+                if (phase == Phase.BUILD) {
+                    ready = true;
+                    suppliedAt = ticks;
+                    Olympus.LOG.info("event=replacement_kit agent={} side={} receipts={}", crew.get(index).alias(), index, placed.size());
+                    return Outcome.RUNNING;
                 }
                 if (index == 0 && coverage < 0) {
                     doorWood = supplies.wood();
@@ -1559,7 +1591,7 @@ final class BaseProject extends ConstructionJob {
             if (shortTrip != null && !shortTrip.yieldForRetreat(player)) return false;
             if (preparationTrip != null && !preparationTrip.yieldForRetreat(player)) return false;
             if (phase == Phase.GRADE && grader == index && grade != null && !grade.yieldForRetreat(player)) return false;
-            if (phase == Phase.SUPPLY && !ready && supplies != null) {
+            if (provisioning() && !ready && supplies != null) {
                 if (supplies.harvesting()) {
                     supplies.stop(player);
                     supplies = null;
@@ -1681,7 +1713,7 @@ final class BaseProject extends ConstructionJob {
                 return "entrance finished · waiting on supplies." + shortages();
             if (ready) return currentColumn == columns.size() ? "my section is finished" : "waiting for team";
             if (supplies != null) return supplies.detail();
-            if (phase == Phase.SUPPLY) return "checking supplies";
+            if (provisioning()) return "checking supplies";
             if (layout.local().galleries() && phase == Phase.SURVEY)
                 return review == null ? "surveying " + name + " · " + survey.activity() + (exhausted ? " · waiting for crew" : "")
                         : "reviewing surveyed ground for " + name;

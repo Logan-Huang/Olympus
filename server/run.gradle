@@ -107,6 +107,7 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.houseSimple', providers.gradleProperty('houseSimple').getOrElse('false')
                 systemProperty 'olympus.test.houseDesign', providers.gradleProperty('houseDesign').getOrElse('small')
                 systemProperty 'olympus.test.houseInterrupt', providers.gradleProperty('houseInterrupt').getOrElse('0')
+                systemProperty 'olympus.test.houseRelief', providers.gradleProperty('houseRelief').getOrElse('false')
                 systemProperty 'olympus.test.houseLog', providers.gradleProperty('houseLog').getOrElse('600')
             }
             if (phase == 2) systemProperty 'olympus.test.distantRecovery', providers.gradleProperty('distantRecovery').getOrElse('false')
@@ -290,6 +291,7 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.cottageDelay', providers.gradleProperty('cottageDelay').getOrElse('')
                 systemProperty 'olympus.test.galleryGable', providers.gradleProperty('galleryGable').getOrElse('false')
                 systemProperty 'olympus.test.galleryLitter', providers.gradleProperty('galleryLitter').getOrElse('false')
+                systemProperty 'olympus.test.galleryTallPosts', providers.gradleProperty('galleryTallPosts').getOrElse('false')
                 systemProperty 'olympus.test.galleryParallel', providers.gradleProperty('galleryParallel').getOrElse('false')
                 systemProperty 'olympus.test.meadowDip', providers.gradleProperty('meadowDip').getOrElse('false')
                 systemProperty 'olympus.test.siteVote', providers.gradleProperty('siteVote').getOrElse('false')
