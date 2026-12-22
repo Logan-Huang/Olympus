@@ -35,6 +35,7 @@ public final class SalvageProbe {
     private final SlopeDropsProbe steps = hillside && kilns != null ? new SlopeDropsProbe() : null;
     private ItemEntity toolDrop;
     private int blindTicks;
+    private final MineDropsProbe mine = System.getProperty("olympus.test.gearRecovery", "").equals("mine") ? new MineDropsProbe() : null;
     private final CampedDropsProbe camp = switch (System.getProperty("olympus.test.gearRecovery", "")) {
         case "camp" -> new CampedDropsProbe(false);
         case "horse" -> new CampedDropsProbe(true);
@@ -44,6 +45,7 @@ public final class SalvageProbe {
     public boolean tick(MinecraftServer server, Consumer<String> command) {
         var atlas = server.getPlayerList().getPlayerByName("AI.Atlas");
         if (atlas == null) return false;
+        if (mine != null) return mine.tick((carpet.patches.EntityPlayerMPFake) atlas, command);
         if (camp != null) return camp.tick((carpet.patches.EntityPlayerMPFake) atlas, command);
         if (Boolean.getBoolean("olympus.test.gearRecovery")) return gearRecovery(atlas, command);
         if (steps != null) return steps.tick((carpet.patches.EntityPlayerMPFake)atlas, StockProbe.tasks());
