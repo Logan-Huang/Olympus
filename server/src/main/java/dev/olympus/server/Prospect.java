@@ -286,7 +286,7 @@ final class Prospect extends JobSteps {
                 break;
             }
             if (trail.tread(pos)) return fail("keeping the return stairs intact");
-            if (!Excavate.allowed(state) || !Excavate.brush(state) && !Excavate.soil(state) && !Excavate.loose(state) && Excavate.pick(p, state) < 0)
+            if (!Excavate.allowed(state) || !Excavate.brush(state) && !Excavate.soil(state) && !Excavate.loose(state) && !state.is(Blocks.CLAY) && Excavate.pick(p, state) < 0)
                 return fail("cannot mine " + net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath());
             return new Excavate(claims, pos, state, point);
         }
@@ -324,7 +324,7 @@ final class Prospect extends JobSteps {
             // gap can be spanned without turning away from the far bank.
             boolean overWater = water(p, ahead.below(2));
             if (here.equals(repairedFrom)) return fail("previous repair has no safe landing");
-            if (floor == NavigationRoute.Surface.DANGER && !overWater) return fail("hazard below next tread");
+            if (floor == NavigationRoute.Surface.DANGER && !overWater) return fail("hazard below next tread: " + terrainHazard(p, ahead, landing));
             if (claims.building(step) || claims.inYard(step) || !Protection.permits(p, step))
                 return fail("protected landing");
             if (repair == null) return fail("need cobblestone for a landing");
@@ -383,6 +383,17 @@ final class Prospect extends JobSteps {
             if (Sight.hits(hit, pos)) return true;
         }
         return false;
+    }
+
+    /** What a refused tread shows, for the log. */
+    private static String terrainHazard(EntityPlayerMPFake p, BlockPos ahead, BlockPos landing) {
+        var text = new StringBuilder();
+        for (var pos : new BlockPos[]{ahead, landing, landing.below()}) {
+            if (!text.isEmpty()) text.append(", ");
+            text.append(Sight.sees(p, pos) || p.level().getBlockState(pos).isAir()
+                    ? net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(p.level().getBlockState(pos).getBlock()).getPath() : "unseen");
+        }
+        return text.toString();
     }
 
     private static boolean water(EntityPlayerMPFake p, BlockPos pos) {

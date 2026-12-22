@@ -35,6 +35,7 @@ final class LavaMine implements Skill {
     private int ticks, jobs, legs, pours, returns, lost, wait, failures, attempts, turns, climbs, sites, slides, carried, deepest = Integer.MAX_VALUE, arrived, blindUntil, approaches, crafts, footholds;
     private int limit = LIMIT;
     private boolean deep;
+    private int stock;
     private boolean returning, leaving;
 
     LavaMine(Tasks tasks, Agent agent) {
@@ -54,6 +55,10 @@ final class LavaMine implements Skill {
             deep = true;
             limit = Math.max(limit, ticks + LIMIT * 2 / 3);
         }
+        int found = p.getInventory().countItem(Items.OBSIDIAN);
+        // Each find buys more time. Nobody goes home with nine of ten to start over from the grass.
+        if (found > stock) limit = Math.max(limit, ticks + LIMIT * 2 / 3);
+        stock = found;
         if (p.getBlockY() <= deepest - 8) {
             deepest = p.getBlockY();
             attempts = 0;

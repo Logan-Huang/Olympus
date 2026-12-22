@@ -253,7 +253,8 @@ final class Excavate implements Skill {
 
     static boolean allowed(BlockState state) {
         return brush(state) || soil(state) || loose(state) || ore(state) || stairRock(state)
-                || state.is(Blocks.SANDSTONE) || state.is(Blocks.RED_SANDSTONE);
+                || state.is(Blocks.SANDSTONE) || state.is(Blocks.RED_SANDSTONE) || state.is(Blocks.CALCITE)
+                || state.is(Blocks.SMOOTH_BASALT) || state.is(Blocks.DRIPSTONE_BLOCK) || state.is(Blocks.CLAY);
     }
 
     static int pick(EntityPlayerMPFake player, BlockState state) {
@@ -289,7 +290,7 @@ final class Excavate implements Skill {
                 return Craft.select(player, i);
             return Craft.select(player, player.getInventory().getFreeSlot());
         }
-        if (!soil(seen) && !brush(seen) && !loose(seen)) {
+        if (!soil(seen) && !brush(seen) && !loose(seen) && !seen.is(Blocks.CLAY)) {
             int slot = pick(player, seen);
             return slot >= 0 && Craft.select(player, slot);
         }

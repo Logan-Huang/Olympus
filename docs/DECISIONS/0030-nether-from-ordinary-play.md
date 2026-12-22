@@ -31,11 +31,21 @@ The wish is stored with the portals, so a restart keeps it. After three failed t
 
 **Nothing that is someone's work is mined.** Obsidian within 5 blocks of a known portal is its frame and stays. From a distance, only obsidian with water or lava visibly beside it counts as a source.
 
+**Trouble on the way has a way out.** Runs in generated worlds showed what stopped or killed a traveler, and each cause got one plain answer that a player would know:
+- On fire with a water bucket in the pack: pour it at the feet, take it back (`Douse`). Beside lava the agent crouches in place until its own water has drained.
+- Water running into the mine: a stone where it comes from (`Dam`), but never against the agent's own bucket. No way up under such a stone: five blocks of tunnel to a dry side first (`SideCut`).
+- Buried by sand or gravel, head or legs: dig free (`Unbury`). Most of the body over lava: back onto the stone (`Foothold`).
+- Something coming along a narrow tunnel that is too much to fight: two stones across it (`Barricade`).
+- Wounded and below 18 food, where nothing heals: stop work for a meal at 14 health, not at 8.
+- Up on a treetop or a giant mushroom: stones laid across to a floor in view, or a drop of at most nine blocks at nearly full health (`TreeDescent`).
+- Arriving in soul sand, in solid rock or over a drop: lean to the edge of the portal, cut or bridge one block, and step fully clear (`PortalTrip`).
+- The diamond pickaxe is nearly worn: make stone ones for plain rock from the cobble and logs in the pack (`LavaMine.plainPick`).
+
 ## Consequences
 
-- A trip takes one to two Minecraft days, most of it digging. It can still fail. The reply names what went wrong or was not found.
+- A trip takes one to three Minecraft days, most of it digging. It can still fail, and an agent can die on it (measured rates are in [progress](../PROGRESS.md)). The reply names what went wrong or was not found.
 - The last 400 uses of a diamond pickaxe are kept for obsidian. Other stone is dug with a lesser pickaxe while the pack has one.
-- `Reflexes` and `EmergencyExit` changed for everybody. An agent in lava no longer switches between two escapes every tick, which had kept it bobbing until it died, and one buried by sand or gravel digs its head free.
+- `Reflexes` and `EmergencyExit` changed for everybody. An agent in lava no longer switches between two escapes every tick, which had kept it bobbing until it died, and one buried by sand or gravel digs itself free. The meal at 14 health and the two stones across a tunnel also apply to everybody.
 - Jobs other than `blaze_rods` still use the general reflexes in the Nether, which are not lava-safe. An idle agent there goes home after a minute unless a player is near.
 - A Studio design records no front door in its receipt. "Add a portal to the house" for such a build avoids the walls but not a door path. Ordered together, the door is known.
 - A house order that is replaced by another house loses its portal wish. "Add a nether portal to the house" sets it again.
