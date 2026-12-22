@@ -1896,7 +1896,7 @@ final class AgentManager {
             }
             ranked.add(agent);
         }
-        ranked.sort(java.util.Comparator.comparingInt((Agent a) -> tasks.felling(a) ? 2 : tasks.busy(a) ? 1 : 0)
+        ranked.sort(java.util.Comparator.comparingInt((Agent a) -> tasks.busy(a) ? 1 : 0)
                 .thenComparingDouble(a -> online(a).blockPosition().distSqr(center)));
         var crew = java.util.List.copyOf(ranked.subList(0, Math.min(max, ranked.size())));
         if (supplyShift && crew.size() < max) return java.util.List.of();
