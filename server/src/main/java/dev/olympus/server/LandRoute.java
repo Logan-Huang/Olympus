@@ -5,10 +5,12 @@ import dev.olympus.server.NavigationRoute.Step;
 import dev.olympus.server.NavigationRoute.Surface;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
@@ -32,6 +34,8 @@ final class LandRoute {
     /** A stop this near the start is worth little: it spends a look without showing much new. */
     private static final double STRIDE = 7;
     private static final double SWIM = 2.5, WET = 10, HAZARD = 6;
+    /** Coming back to a place it left shows little new. Each time costs more, so nobody paces between two views. */
+    private static final double AGAIN = 8, SAME = 4;
 
     enum Kind { FLOOR, WATER, BARRIER, HAZARD, UNSEEN }
 
@@ -83,6 +87,7 @@ final class LandRoute {
     private final double goalX, goalZ, radius;
     private final Map<Key, Look> known = new HashMap<>();
     private final Set<Key> unseen = new HashSet<>();
+    private final List<Place> places = new ArrayList<>();
     private final Map<Key, Double> cheapest = new HashMap<>();
     private PriorityQueue<Node> open = queue();
     private Node start, best;
@@ -105,6 +110,7 @@ final class LandRoute {
     /** Plan again from here. What was seen is kept; what could not be seen from the last place is looked at again. */
     void begin(Cell cell, Surface floor) {
         if (known.size() > REMEMBERED) known.clear();
+        enter(cell);
         unseen.clear();
         cheapest.clear();
         open = queue();
@@ -156,7 +162,7 @@ final class LandRoute {
                     break;
                 }
                 double near = node.cell.distance(start.cell.x() + 0.5, start.cell.z() + 0.5);
-                double value = node.estimate() + 1 + Math.max(0, STRIDE - near);
+                double value = node.estimate() + 1 + Math.max(0, STRIDE - near) + AGAIN * before(node.cell);
                 if (value < score) {
                     score = value;
                     best = node;
@@ -169,6 +175,37 @@ final class LandRoute {
             }
         }
         return done;
+    }
+
+    /** Somewhere a plan was made from, and how often the walker came there. */
+    private static final class Place {
+        final Cell cell;
+        int visits = 1, plans = 1;
+        boolean here = true;
+        Place(Cell cell) { this.cell = cell; }
+        boolean covers(Cell other) { return cell.distance(other.x() + 0.5, other.z() + 0.5) < SAME; }
+    }
+
+    private void enter(Cell cell) {
+        boolean known = false;
+        for (var place : places) {
+            boolean here = place.covers(cell);
+            if (here && !place.here) {
+                place.visits++;
+                place.plans = 0;
+            }
+            if (here) place.plans++;
+            place.here = here;
+            known |= here;
+        }
+        if (!known && places.size() < 200) places.add(new Place(cell));
+    }
+
+    /** How often the walker has left this place already, or gone on planning without getting away from it. */
+    private int before(Cell cell) {
+        int times = 0;
+        for (var place : places) if (place.covers(cell)) times += place.visits - (place.here ? 1 : 0) + Math.max(0, place.plans - 8) / 2;
+        return times;
     }
 
     private boolean spread(Node node, Look[] around, Eyes eyes, double extra) {

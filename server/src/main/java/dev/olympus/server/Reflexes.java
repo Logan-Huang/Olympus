@@ -108,6 +108,8 @@ final class Reflexes {
         private final RangedCover cover = new RangedCover();
         private final EmergencyExit exit = new EmergencyExit();
         private final Unbury unbury = new Unbury();
+        private final Douse douse = new Douse();
+        private final Dam dam = new Dam();
         private final Navigator navigator = new Navigator();
         private Response response = Response.NONE;
         private int now;
@@ -159,6 +161,14 @@ final class Reflexes {
             // blaze job keeps its shield raised instead. Liquid and fire blocks still take over at once.
             boolean burningGuarded = !liquid && flame == null && player.isOnFire() && tasks.busy(agent)
                     && NetherSafety.guarded(tasks.skill(agent), player) && !NetherSafety.touchingFire(player);
+            if (!burningGuarded && douse.wanted(player, tasks.claims())) {
+                takeOver(Response.ESCAPE_FIRE, agent, player, tasks);
+                if (douse.tick(player)) return true;
+            }
+            if (dam.wanted(player, tasks.claims()) && !player.isOnFire()) {
+                takeOver(Response.SURFACE, agent, player, tasks);
+                if (dam.tick(player, tasks.claims())) return true;
+            }
             if ((liquid || player.isOnFire() || flame != null) && !burningGuarded) {
                 takeOver(liquid ? Response.SURFACE : Response.ESCAPE_FIRE, agent, player, tasks);
                 exit.escape(player, liquid);

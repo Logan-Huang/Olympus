@@ -206,6 +206,43 @@ final class NetherLogicTest {
     }
 
     @Test
+    void theFarEndIsEmptiedFirstAndTheMinerClimbsOutTowardHome() {
+        var sheet = new java.util.HashSet<List<Integer>>();
+        var grid = new Grid().flat(-3, 0, -3, 3, 0);
+        for (int x = 1; x <= 12; x++) for (int z = -3; z <= 3; z++) {
+            boolean cooled = x <= 11 && Math.abs(z) <= 2;
+            if (cooled) sheet.add(List.of(x, z));
+            grid.put(x, 0, z, cooled ? Seen.SOLID : Seen.FLUID).put(x, 1, z, Seen.AIR).put(x, 2, z, Seen.AIR);
+        }
+        var pit = pit(grid, sheet, (x, z) -> true);
+        assertNotNull(pit);
+        assertTrue(pit.x() >= 8, "the near end is the way back: " + pit);
+        assertTrue(Math.hypot(pit.ledgeX(), pit.ledgeZ()) < Math.hypot(pit.x(), pit.z()), "out on the near side: " + pit);
+    }
+
+    @Test
+    void stonesAreLaidOverToObsidianBehindAHoleButNeverBesideLava() {
+        // Rim at x 0, three open holes, then obsidian. Lava has come back into the row at z 1.
+        var grid = new Grid().flat(-3, 0, -3, 3, 0);
+        for (int x = 1; x <= 3; x++) for (int z = -2; z <= 1; z++)
+            grid.put(x, 0, z, z == 1 ? Seen.FLUID : Seen.AIR).put(x, 1, z, Seen.AIR).put(x, 2, z, Seen.AIR);
+        var filled = new java.util.HashSet<List<Integer>>();
+        PortalFrame.Standing floor = (x, z) -> x <= 0 && x >= -3 && Math.abs(z) <= 3 || x == 4 && Math.abs(z) <= 1 || filled.contains(List.of(x, z));
+        PortalFrame.Standing left = (x, z) -> x == 4 && Math.abs(z) <= 1;
+        int stones = 0;
+        for (PortalFrame.Span span; (span = PortalFrame.causeway(grid, floor, left, (x, z) -> !filled.contains(List.of(x, z)), 0, 0, 0)) != null; stones++) {
+            assertEquals(1, Math.abs(span.x() - span.fromX()) + Math.abs(span.z() - span.fromZ()));
+            assertTrue(floor.at(span.fromX(), span.fromZ()), "each stone is laid from firm footing: " + span);
+            assertTrue(span.z() <= -1, "not beside the lava: " + span);
+            filled.add(List.of(span.x(), span.z()));
+            grid.put(span.x(), 0, span.z(), Seen.SOLID);
+            assertTrue(stones < 5, "no more stones than the gap is wide");
+        }
+        assertEquals(3, stones);
+        assertNull(PortalFrame.causeway(grid, floor, (x, z) -> false, (x, z) -> true, 0, 0, 0), "nothing left to fetch");
+    }
+
+    @Test
     void noHoleIsOpenedBesideLavaOrWithoutRoomToClimbOut() {
         var narrow = new java.util.HashSet<List<Integer>>(List.of(List.of(1, 0), List.of(2, 0), List.of(3, 0)));
         var grid = new Grid().flat(-3, 0, -3, 3, 0);

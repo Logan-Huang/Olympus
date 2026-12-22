@@ -15,7 +15,7 @@ import java.util.Set;
  * one log at a time. Each cut lowers the feet by one block, so there is no long fall. Newcomers often arrive in a crown,
  * four or more blocks up, where no bench can stand and no ordinary step leads down.
  */
-final class TreeDescent implements Skill {
+final class TrunkDescent implements Skill {
     private static final int REACH = 4, LIMIT = 1600;
     private final Claims claims;
     private final Navigator navigator = new Navigator();
@@ -25,7 +25,7 @@ final class TreeDescent implements Skill {
     private int ticks, stepTicks, looks, blind;
     private String detail = "climbing down from a tree";
 
-    TreeDescent(Claims claims) { this.claims = claims; }
+    TrunkDescent(Claims claims) { this.claims = claims; }
 
     /** Standing on wild leaves or on top of a wild trunk. */
     static boolean needed(EntityPlayerMPFake p, Claims claims) {

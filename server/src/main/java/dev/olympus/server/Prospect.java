@@ -228,7 +228,7 @@ final class Prospect extends JobSteps {
         // Rubble is no reason to climb home without the obsidian. It only has to leave room for one more stack.
         if (returning || goal != Goal.LAVA && packHeavy(p)) return null;
         attempted = null;
-        if (goal != Goal.STONE && upgraded && !trail.nearBridge(here)) {
+        if (goal != Goal.STONE && upgraded && !blind && !trail.nearBridge(here)) {
             var route = CaveRoute.next(p, trail, claims, passage == null ? forward : passage, goal == Goal.IRON);
             if (route != null && (route.ore() || trail.length() < 90)) {
                 attempted = passage = route.heading();
@@ -336,7 +336,8 @@ final class Prospect extends JobSteps {
             // The bridge skill verifies the anchor at every step and checks the target again at click time.
             var span = ahead.below();
             var view = new NavigationTerrain(p);
-            if (depth >= 48 || !trail.canSpan() || !Protection.permits(p, span) || claims.building(span)
+            // A miner after lava walks home over its own steps, so a shallow cave is bridged like a deep one.
+            if (depth >= 48 && (goal != Goal.LAVA || exposed) || !trail.canSpan() || !Protection.permits(p, span) || claims.building(span)
                     || claims.inYard(span) || claims.building(here.below()) || claims.inYard(here.below())
                     || !view.clear(ahead.getX() + 0.5, depth - 0.15, ahead.getZ() + 0.5)
                     || !p.level().getBlockState(span).isAir()
@@ -347,6 +348,13 @@ final class Prospect extends JobSteps {
         }
         return new Walk(landing, 0.4);
     }
+
+    /** Dig straight on and take no notice of caves, for a miner who has been going round in one. */
+    Prospect blind(boolean on) {
+        blind = on;
+        return this;
+    }
+    private boolean blind;
 
     static Vec3 nearFace(BlockPos target, Direction heading) {
         return Vec3.atCenterOf(target).add(-0.48 * heading.getStepX(), 0, -0.48 * heading.getStepZ());

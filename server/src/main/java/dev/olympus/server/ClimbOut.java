@@ -2,6 +2,7 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -27,7 +28,11 @@ final class ClimbOut extends JobSteps {
 
     private static boolean sky(EntityPlayerMPFake p) {
         var hit = Sight.ray(p, p.getEyePosition().add(0, 120, 0), 120);
-        return hit != null && hit.getType() == HitResult.Type.MISS;
+        if (hit == null) return false;
+        if (hit.getType() == HitResult.Type.MISS) return true;
+        // A crown overhead is no cave roof.
+        var state = p.level().getBlockState(hit.getBlockPos());
+        return state.is(BlockTags.LEAVES) || state.is(BlockTags.LOGS);
     }
 
     @Override String name() { return "climbing out"; }

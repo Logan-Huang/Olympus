@@ -97,6 +97,12 @@ final class Swim implements Skill {
                         player.getScoreboardName(), mode, player.blockPosition().toShortString(), ticks, lowestAir, reached);
                 return Outcome.SUCCESS;
             }
+            // One cell of water between two banks can be stepped over at the corner. That is a crossing too.
+            if (mode == Mode.CROSS && exit != null && player.onGround() && player.blockPosition().equals(exit)) {
+                inputs.stopMovement();
+                detail = "stepped across at " + exit.toShortString();
+                return Outcome.SUCCESS;
+            }
             // Walk into the water toward the exit or the dive.
             var aim = target != null ? Vec3.atCenterOf(target) : exit != null ? Vec3.atBottomCenterOf(exit) : null;
             if (aim == null || !player.onGround() && ticks > 40 || ticks > 80) return fail("couldn't get into the water");

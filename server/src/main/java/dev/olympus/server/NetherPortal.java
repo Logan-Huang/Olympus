@@ -51,9 +51,9 @@ final class NetherPortal implements Skill {
     private final SeenCells eyes;
     private Phase phase = Phase.SCAN;
     private Skill child;
-    private final Navigator walker = new Navigator().detour().lavaMargin();
+    private final Navigator walker = new Navigator().detour().lavaMargin().poised();
     /** For the step or two back from the edge of a pool, where no way keeps a whole cell clear of it. */
-    private final Navigator edge = new Navigator().detour();
+    private final Navigator edge = new Navigator(true).detour().poised();
     private boolean edging;
     private int ticks, idle, cursor, tries, waited, stepIndex, collectTicks, failures;
     private BlockPos home, pillar, cutting;
@@ -67,11 +67,16 @@ final class NetherPortal implements Skill {
     private List<PortalFrame.Site> candidates;
     private int siteCursor;
     private PortalFrame.Site site;
-    private int slips, gathering, mined;
+    private int slips, gathering, mined, stones;
+    private FacePlace stone;
     /** Where mining the cooled lava ends: the solid rim. */
     private BlockPos anchor;
     private Row row;
     private final Set<BlockPos> pits = new HashSet<>();
+    /** Holes no stone would go into, the one being filled, and how many have been. */
+    private final Set<BlockPos> unfilled = new HashSet<>();
+    private PortalFrame.Span span;
+    private int spans;
     /** Already back at the rim since the last block. */
     private boolean rimmed;
     private final Set<BlockPos> unreachable = new HashSet<>();
@@ -175,6 +180,13 @@ final class NetherPortal implements Skill {
         }
         if (phase == Phase.HARVEST || phase == Phase.FLINT) {
             // A missed cut or placement is retried from a fresh look, a bounded number of times.
+            if (done instanceof BridgeReach) {
+                if (result == Outcome.FAILED) unfilled.add(new BlockPos(span.x(), anchor.getY() - 1, span.z()));
+                Olympus.LOG.info("event=nether_portal stage=span agent={} at={}, {} result={}", p.getScoreboardName(), span.x(), span.z(), done.detail());
+                span = null;
+                rimmed = false;
+                return Outcome.RUNNING;
+            }
             if (done instanceof ObsidianPit) {
                 if (result == Outcome.FAILED) Olympus.LOG.info("event=nether_portal stage=pit agent={} failed={}", p.getScoreboardName(), done.detail());
                 return Outcome.RUNNING;
@@ -593,7 +605,7 @@ final class NetherPortal implements Skill {
     private Outcome fetch(EntityPlayerMPFake p, List<Item> wanted) {
         if (fetching == null) {
             var drops = p.level().getEntitiesOfClass(ItemEntity.class, p.getBoundingBox().inflate(8, 3, 8),
-                    item -> item.isAlive() && wanted.stream().anyMatch(item.getItem()::is) && !refused.contains(item.blockPosition())
+                    item -> item.isAlive() && !item.isInWater() && wanted.stream().anyMatch(item.getItem()::is) && !refused.contains(item.blockPosition())
                             && visible(p, item.position().add(0, 0.12, 0)));
             if (drops.isEmpty()) return null;
             drops.sort(Comparator.comparingDouble(item -> item.distanceToSqr(p)));
@@ -723,6 +735,11 @@ final class NetherPortal implements Skill {
     private Outcome overLava(EntityPlayerMPFake p) {
         if (anchor == null) anchor = p.blockPosition().immutable();
         // Down in a hole after a drop, or looking along the sheet from a bad place: go back to the rim and look again.
+        if (stone != null) {
+            if (stone.tick(p) == Outcome.RUNNING) return Outcome.RUNNING;
+            stone = null;
+            rimmed = false;
+        }
         if (row == null && !rimmed && (p.getY() < anchor.getY() - 0.4 || idle >= 20)) {
             detail = "stepping back to the rim";
             var at = Vec3.atBottomCenterOf(anchor);
@@ -733,7 +750,13 @@ final class NetherPortal implements Skill {
             edge.stop(p);
             rimmed = true;
             idle = 0;
+            // In a hole with open lava on every side. A stone in the next cell is a step up to the rim.
+            if (p.onGround() && p.getY() < anchor.getY() - 0.4 && p.position().distanceTo(at) > 0.8 && stones < 6 && (stone = step(p)) != null) {
+                stones++;
+                return Outcome.RUNNING;
+            }
         }
+        if (span != null) return fill(p);
         if (row != null && !p.level().getBlockState(row.block()).is(Blocks.OBSIDIAN)) row = null;
         if (row == null) {
             var terrain = new NavigationTerrain(p, true).lavaMargin();
@@ -748,6 +771,12 @@ final class NetherPortal implements Skill {
             }
             if (row == null) {
                 if (++idle < 40) return Outcome.RUNNING;
+                // Obsidian in view beyond the holes already dug. A few stones make a way over to it.
+                if (spans < 12 && (span = causeway(p, terrain)) != null) {
+                    spans++;
+                    idle = 0;
+                    return Outcome.RUNNING;
+                }
                 Olympus.LOG.info("event=nether_portal stage=sheet_done agent={} carried={} mined={} left={} skipped={}", p.getScoreboardName(),
                         count(p, Items.OBSIDIAN), mined, obsidian.size(), spoiled.size());
                 return lack(Need.OBSIDIAN, "only " + count(p, Items.OBSIDIAN) + " of ten obsidian could be mined safely");
@@ -779,6 +808,62 @@ final class NetherPortal implements Skill {
         cutting = block;
         child = new BlockCut(block, top);
         return Outcome.RUNNING;
+    }
+
+    private PortalFrame.Span causeway(EntityPlayerMPFake p, NavigationTerrain terrain) {
+        int ground = anchor.getY() - 1;
+        if (p.getBlockY() != anchor.getY() || stoneName(p) == null) return null;
+        eyes.tick(200);
+        return PortalFrame.causeway(eyes, (x, z) -> {
+            var floor = terrain.at(new NavigationRoute.Cell(x, z));
+            return floor.usable() && floor.y() == anchor.getY();
+        }, (x, z) -> {
+            var pos = new BlockPos(x, ground, z);
+            return obsidian.contains(pos) && !spoiled.contains(pos);
+        }, (x, z) -> {
+            var pos = new BlockPos(x, ground, z);
+            return p.level().getBlockState(pos).isAir() && !unfilled.contains(pos);
+        }, p.getBlockX(), p.getBlockZ(), ground);
+    }
+
+    /** Walk up to the hole and set a stone in it from a crouch. */
+    private Outcome fill(EntityPlayerMPFake p) {
+        var from = new BlockPos(span.fromX(), anchor.getY(), span.fromZ());
+        detail = "laying a way over to more obsidian";
+        if (!p.blockPosition().equals(from) || !centered(p, from)) {
+            var movement = walker.tick(p, Vec3.atBottomCenterOf(from), 0.15);
+            if (movement == Navigator.Result.WALKING || movement == Navigator.Result.ARRIVED) return Outcome.RUNNING;
+            walker.stop(p);
+            unfilled.add(new BlockPos(span.x(), from.getY() - 1, span.z()));
+            span = null;
+            return Outcome.RUNNING;
+        }
+        walker.stop(p);
+        if (!settled(p)) return Outcome.RUNNING;
+        var stone = stoneName(p);
+        if (stone == null) {
+            span = null;
+            return Outcome.RUNNING;
+        }
+        child = new BridgeReach(tasks.claims(), new BlockPos(span.x(), from.getY() - 1, span.z()),
+                Direction.getNearest(span.x() - span.fromX(), 0, span.z() - span.fromZ(), Direction.NORTH), stone);
+        return Outcome.RUNNING;
+    }
+
+    private static String stoneName(EntityPlayerMPFake p) {
+        return count(p, Items.COBBLED_DEEPSLATE) > 0 ? "cobbled_deepslate" : count(p, Items.COBBLESTONE) > 0 ? "cobblestone" : null;
+    }
+
+    private FacePlace step(EntityPlayerMPFake p) {
+        var feet = p.blockPosition();
+        var sides = new ArrayList<BlockPos>();
+        for (var side : Direction.Plane.HORIZONTAL) if (flat(anchor, feet.relative(side)) < flat(anchor, feet)) sides.add(feet.relative(side));
+        sides.sort(Comparator.comparingDouble(pos -> flat(anchor, pos)));
+        for (var pos : sides) {
+            var filler = tasks.claims().inYard(pos) || tasks.claims().building(pos) ? null : FacePlace.against(p, pos);
+            if (filler != null) return filler;
+        }
+        return null;
     }
 
     private void skip(EntityPlayerMPFake p, String why) {
@@ -875,7 +960,8 @@ final class NetherPortal implements Skill {
             if (!level.getBlockState(cell).isAir() || !level.getBlockState(cell.above()).isAir()
                     || !Sight.hits(Sight.ray(p, Vec3.atCenterOf(cell.below()).add(0, 0.499, 0)), cell.below())
                     || !level.getBlockState(cell.below()).isFaceSturdy(level, cell.below(), Direction.UP)
-                    || !Protection.permits(p, cell)) continue;
+                    || !Protection.permits(p, cell) || Place.occupied(p, cell)
+                    || p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(cell))) continue;
             return cell;
         }
         return null;
@@ -1126,7 +1212,8 @@ final class NetherPortal implements Skill {
 
     /** Pause anywhere except while poured water is out. The current step restarts from its stance. */
     @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {
-        if (child != null && !child.yieldForRetreat(p)) return false;
+        // Closing the grid gives back what lies in it, and the recipe starts again from the pack.
+        if (child != null && !(child instanceof Craft && phase == Phase.CRAFT) && !child.yieldForRetreat(p)) return false;
         if (child != null) {
             child.stop(p);
             child = null;

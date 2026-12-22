@@ -29,11 +29,16 @@ final class ObsidianPit implements Skill {
     private final Direction along;
     private final List<BlockPos> around;
     private final int wanted;
-    private final Navigator walker = new Navigator().detour();
+    private final Navigator walker = new Navigator().detour().poised();
+    /** Three blocks from the floor to the rock overhead are room enough to hop out. */
+    private final Navigator climber = new Navigator(true).detour().poised();
     private Step step = Step.APPROACH;
     private BlockCut cut;
     private int ticks, wait, tries, waited, taken, creeping;
+    private int stones;
     private boolean centred;
+    private FacePlace stone;
+    private String walked = "";
     private String detail = "walking out on the cooled lava", why = "";
 
     /** @param ledge the block next to the pit to work from and to climb out on */
@@ -48,7 +53,9 @@ final class ObsidianPit implements Skill {
     BlockPos pit() { return pit; }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (!p.isAlive() || p.isInLava() || ++ticks > 4000) return fail("could not work over the lava");
+        if (!p.isAlive() || p.isInLava() || ++ticks > 4000)
+            return fail("could not work over the lava: " + step + " at " + p.blockPosition().toShortString() + " pit " + pit.toShortString()
+                    + " ledge " + ledge.toShortString() + " " + walked + (why.isEmpty() ? "" : ", " + why));
         if (cut != null) {
             var result = cut.tick(p);
             if (result == Outcome.RUNNING) return result;
@@ -134,6 +141,13 @@ final class ObsidianPit implements Skill {
                 detail = "climbing out of the hole";
                 // Off centre the body leans over the next hole, and no walk starts from there.
                 if (p.blockPosition().equals(pit) && !centred && !(centred = centre(p))) return Outcome.RUNNING;
+                if (stone != null) {
+                    if (stone.tick(p) != Outcome.RUNNING) stone = null;
+                    return Outcome.RUNNING;
+                }
+                // Nothing to climb on any more. A stone in its place does as well.
+                if (p.blockPosition().equals(pit) && level.getBlockState(ledge).getCollisionShape(level, ledge).isEmpty()
+                        && stones++ < 4 && (stone = FacePlace.against(p, ledge)) != null) return Outcome.RUNNING;
                 if (!walk(p, ledge.above(), 0.3)) return Outcome.RUNNING;
                 Olympus.LOG.info("event=nether_portal stage=pit agent={} at={} taken={} carried={} note={}", p.getScoreboardName(),
                         pit.toShortString(), taken, p.getInventory().countItem(Items.OBSIDIAN), why.isEmpty() ? "done" : why);
@@ -148,11 +162,14 @@ final class ObsidianPit implements Skill {
         var at = Vec3.atBottomCenterOf(cell);
         if (p.blockPosition().equals(cell) && Math.abs(p.getX() - at.x) <= radius + 0.03 && Math.abs(p.getZ() - at.z) <= radius + 0.03) {
             walker.stop(p);
+            climber.stop(p);
             return p.getDeltaMovement().horizontalDistanceSqr() < 1e-4;
         }
-        var result = walker.tick(p, at, radius);
+        var way = step == Step.LEAVE ? climber : walker;
+        var result = way.tick(p, at, radius);
         if (result == Navigator.Result.WALKING || result == Navigator.Result.ARRIVED) return false;
-        walker.stop(p);
+        way.stop(p);
+        walked = "walk " + result;
         if (++tries > 12) ticks = 100_000;
         wait = 5;
         return false;
@@ -218,6 +235,7 @@ final class ObsidianPit implements Skill {
         if (cut != null) cut.stop(p);
         cut = null;
         walker.stop(p);
+        climber.stop(p);
         if (creeping > 0) Survival.inputs(p).setSneaking(false);
         creeping = 0;
     }

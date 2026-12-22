@@ -29,10 +29,10 @@ final class LavaMine implements Skill {
     private final List<BlockPos> dry = new ArrayList<>();
     private final OwnSteps<BlockPos> steps = new OwnSteps<>();
     private Skill current;
-    private BlockPos mouth, pouring, corner, again;
+    private BlockPos mouth, pouring, corner, again, unfit, roundabout;
     private String activity = "getting ready to dig", result;
-    private int ticks, jobs, legs, pours, returns, lost, wait, failures, attempts, turns, climbs, sites, slides, carried, deepest = Integer.MAX_VALUE;
-    private boolean returning;
+    private int ticks, jobs, legs, pours, returns, lost, wait, failures, attempts, turns, climbs, sites, slides, carried, deepest = Integer.MAX_VALUE, arrived, blindUntil;
+    private boolean returning, leaving;
 
     LavaMine(Tasks tasks, Agent agent) {
         this.tasks = tasks;
@@ -42,11 +42,22 @@ final class LavaMine implements Skill {
     @Override public Outcome tick(EntityPlayerMPFake p) {
         if (p.level().dimension() != Level.OVERWORLD) return fail("dig for lava in the Overworld");
         if (mouth == null) mouth = p.blockPosition().immutable();
-        if (p.onGround()) steps.mark(p.blockPosition().immutable());
+        // Leaning over the next tread, the body still stands on this one.
+        if (p.onGround() && !p.level().getBlockState(p.blockPosition().below()).getCollisionShape(p.level(), p.blockPosition().below()).isEmpty())
+            steps.mark(p.blockPosition().immutable());
         if (++ticks > LIMIT && !returning) giveUp(p, "no lava found in half an hour of digging");
         if (p.getBlockY() <= deepest - 8) {
             deepest = p.getBlockY();
             attempts = 0;
+        }
+        // Two caves that each look better from the other one can keep a miner busy for a day.
+        if (roundabout == null || roundabout.distSqr(p.blockPosition()) > 64) {
+            roundabout = p.blockPosition().immutable();
+            arrived = ticks;
+        } else if (ticks - arrived == 800 && !returning) {
+            Olympus.LOG.info("event=lava_mine agent={} at={} step={} detail=getting nowhere, digging straight on", agent.alias(),
+                    p.blockPosition().toShortString(), activity);
+            blindUntil = ticks + 1600;
         }
         if (current == null) {
             if (wait > 0) {
@@ -89,7 +100,8 @@ final class LavaMine implements Skill {
         // A shore that paid is worth another pour, from the place it was poured from.
         if (again != null && p.blockPosition().distSqr(again) > 2) {
             activity = "going back to the same lava";
-            var back = new Walk(again, 0.4, true);
+            int there = steps.back().indexOf(again);
+            Skill back = there > 0 ? new WalkBack(tasks.claims(), steps.back(), there + 1) : new Walk(again, 0.4, true);
             again = ++returns > 6 ? null : again;
             return back;
         }
@@ -100,16 +112,30 @@ final class LavaMine implements Skill {
             activity = "cooling lava for obsidian";
             return new NetherPortal(tasks, p, NetherPortal.Aim.OBSIDIAN);
         }
+        // Caves, water or a lake right under the grass. Leave this hole and start another one further on.
+        if (leaving) {
+            if (p.blockPosition().distSqr(mouth) > 9 && steps.size() > 1 && lost < 2) {
+                activity = "leaving a hole that leads nowhere";
+                return new WalkBack(tasks.claims(), steps.back(), 48);
+            }
+            leaving = false;
+            lost = attempts = failures = 0;
+            trail.reset();
+            unfit = p.blockPosition().immutable();
+        }
         if (failures >= 4 && failures % 4 == 0) {
             activity = "trying another way down";
             var back = trail.backtrack(tasks, p);
             return back != null ? back : new Relocate(tasks.claims());
         }
         // Stairs cut into a beach fall in on the miner. Walk to firm ground first.
-        if (!trail.active() && p.getBlockY() >= 48 && !firm(p) && ++sites <= 16) {
+        if (!trail.active() && p.getBlockY() >= 48 && (unfit != null || !firm(p)) && ++sites <= 16) {
             activity = "looking for firm ground to dig in";
+            var left = unfit;
+            unfit = null;
             var place = TrekPlan.stop(new TrekPlan.Spot(mouth.getX(), mouth.getZ()), sites - 1, 24, 0);
-            return Trek.toward(BlockPos.containing(place.x(), p.getY(), place.z()), 3).wild(tasks.claims()).until(() -> firm(p));
+            return Trek.toward(BlockPos.containing(place.x(), p.getY(), place.z()), 3).wild(tasks.claims())
+                    .until(() -> firm(p) && (left == null || left.distSqr(p.blockPosition()) > 200));
         }
         // Down there, a widening square around the stairs: a straight tunnel finds as much, but ends a day's walk from home.
         if (p.getBlockY() <= LEVEL) {
@@ -122,7 +148,7 @@ final class LavaMine implements Skill {
             heading = Civilization.heading(agent, turns);
         }
         activity = p.getBlockY() > LEVEL ? "digging down to cave lava" : "tunnelling toward lava";
-        return new Prospect(tasks, heading, failures >= 2, trail, Prospect.Goal.LAVA).seeking(this::pool);
+        return new Prospect(tasks, heading, failures >= 2, trail, Prospect.Goal.LAVA).seeking(this::pool).blind(ticks < blindUntil);
     }
 
     private static boolean loose(EntityPlayerMPFake p, BlockPos pos) {
@@ -167,16 +193,18 @@ final class LavaMine implements Skill {
             failures = 0;
             return;
         }
-        if (done instanceof Walk && again != null) {
+        if ((done instanceof Walk || done instanceof WalkBack) && again != null) {
             dry.add(again);
             again = null;
             pours = 0;
             return;
         }
-        if (returning) {
+        if (returning || leaving) {
             lost++;
             return;
         }
+        // Not one step down from here: a beach, a river bank or a cave under the grass. Try another place, not another side.
+        if (done instanceof Prospect && !trail.active() && p.getBlockY() >= 48) unfit = p.blockPosition().immutable();
         // Gravel keeps coming down until the pocket over the tunnel is empty. That is shovel work, not a dead end.
         var heading = Civilization.heading(agent, turns);
         var ahead = p.blockPosition().relative(heading);
@@ -187,7 +215,8 @@ final class LavaMine implements Skill {
             trail.retry(p.blockPosition(), heading);
             return;
         }
-        if (++attempts >= ATTEMPTS) giveUp(p, "gave up digging after " + ATTEMPTS + " failed steps: " + done.detail());
+        if (++attempts >= 10 && p.getBlockY() >= 40 && sites < 16) leaving = true;
+        else if (attempts >= ATTEMPTS) giveUp(p, "gave up digging after " + ATTEMPTS + " failed steps: " + done.detail());
         else if (failures % 2 == 0) turns++;
     }
 

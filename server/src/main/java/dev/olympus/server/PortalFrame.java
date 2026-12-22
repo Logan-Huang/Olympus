@@ -234,7 +234,9 @@ final class PortalFrame {
                     worth += hidden ? 0.2 : blind ? 0.5 : 1;
                     if (!hidden) sure++;
                 }
-                worth -= 0.05 * Math.hypot(ex - rimX, ez - rimZ);
+                // The far end first, and out on the near side: what is taken must not be the way back.
+                worth += 0.05 * Math.hypot(x - rimX, z - rimZ);
+                if (Math.hypot(ex - rimX, ez - rimZ) > Math.hypot(x - rimX, z - rimZ)) worth -= 1.5;
                 if (sure >= 2 && worth > most) {
                     most = worth;
                     best = new Pit(x, z, ex, ez, List.copyOf(take), sure);
@@ -262,6 +264,39 @@ final class PortalFrame {
             best = new int[]{x + dx, z + dz};
         }
         return best;
+    }
+
+    /** An open hole in the way across a cooled sheet, and the cell to fill it from. */
+    record Span(int fromX, int fromZ, int x, int z) {}
+
+    /**
+     * The first hole to fill so that obsidian left on the far side can be walked to. Floors in view cost one, a hole four.
+     * No hole is filled with lava beside it at the same level. Null when nothing is left, or no way there needs a stone.
+     */
+    static Span causeway(Known known, Standing floor, Standing wanted, Standing open, int x, int z, int ground) {
+        record Way(int x, int z, int cost, Span first) {}
+        var queue = new java.util.PriorityQueue<Way>(java.util.Comparator.comparingInt(Way::cost).thenComparingInt(Way::x).thenComparingInt(Way::z));
+        var done = new java.util.HashSet<Long>();
+        queue.add(new Way(x, z, 0, null));
+        while (!queue.isEmpty()) {
+            var at = queue.remove();
+            if (!done.add((long) at.x() << 32 ^ at.z() & 0xffffffffL)) continue;
+            if (at.first() != null && wanted.at(at.x(), at.z())) return at.first();
+            for (var s : FOUR) {
+                int nx = at.x() + s[0], nz = at.z() + s[1];
+                if (Math.abs(nx - x) > 9 || Math.abs(nz - z) > 9) continue;
+                if (floor.at(nx, nz)) {
+                    queue.add(new Way(nx, nz, at.cost() + 1, at.first()));
+                    continue;
+                }
+                if (!open.at(nx, nz)) continue;
+                boolean dry = true;
+                for (int y = 0; y <= 2; y++) dry &= known.at(nx, ground + y, nz) == Seen.AIR;
+                for (var f : FOUR) dry &= known.at(nx + f[0], ground, nz + f[1]) != Seen.FLUID;
+                if (dry) queue.add(new Way(nx, nz, at.cost() + 4, at.first() != null ? at.first() : new Span(at.x(), at.z(), nx, nz)));
+            }
+        }
+        return null;
     }
 
     private static final int[][] FOUR = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};

@@ -64,8 +64,8 @@ A player with a pick digs a three-block-per-step staircase down through turf and
 `nether_portal` builds and lights a standard portal in the Overworld:
 
 1. **Look.** The worker sweeps a bounded number of eye rays each tick for obsidian, still lava, gravel and open ground. It uses only blocks it saw.
-2. **Cast obsidian.** Without ten obsidian, it picks the rim of a seen lava pool where poured water covers the most seen sources. It stands on a one-block scaffold that is never beside lava, pours, waits for the water to run, scoops it back and climbs down. Lava sources the water reached turn to obsidian.
-3. **Mine.** It mines seen obsidian with a diamond pick, never next to a lit portal, and refuses a cell whose opening would let seen lava run in.
+2. **Cast obsidian.** Without ten obsidian, it picks the rim of a seen lava pool where poured water covers the most seen sources. It stands on a one-block scaffold that is never beside lava, pours, waits for the water to run, scoops it back and climbs down. Lava sources the water reached turn to obsidian. Rock lying over a pool is cut away first.
+3. **Mine.** It mines seen obsidian with a diamond pick, never next to a lit portal, and refuses a cell whose opening would let seen lava run in. Where more lava lies under the obsidian, a drop would burn, so it opens one block, cools the lava under it, stands in the hole and takes the blocks around it from the side.
 4. **Make flint and steel.** It digs seen gravel, setting it down again until flint drops, and crafts flint and steel in the inventory grid.
 5. **Build.** It checks a level 4 × 5 site in view, sets the bottom row into the ground so the portal is flush with the floor, raises a two-block scaffold behind the frame, and places both columns, two filler top corners and the lintel. Every block goes on a seen face.
 6. **Light.** It strikes flint and steel inside the frame, checks that the portal is lit and takes the scaffold down.

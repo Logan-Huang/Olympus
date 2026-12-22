@@ -25,7 +25,9 @@ final class StepCut implements Skill {
     private final Set<Direction> closed = new HashSet<>();
     private BlockCut cut;
     private Place plug;
-    private BlockPos opened;
+    private BlockPos opened, through;
+    private final Set<BlockPos> parted = new HashSet<>();
+    private boolean leaves;
     private Direction heading;
     private BlockPos from;
     private int ticks, climbed, cuts, walking;
@@ -57,12 +59,17 @@ final class StepCut implements Skill {
             if (result == Outcome.RUNNING) return result;
             cut.stop(p);
             cut = null;
-            if (result == Outcome.FAILED || ++cuts > 40) close();
+            if (leaves) {
+                leaves = false;
+                if (result == Outcome.FAILED || ++cuts > 40) parted.add(through);
+                return Outcome.RUNNING;
+            }
+            if (result == Outcome.FAILED || ++cuts > 40) close(p, "cut failed at " + opened.toShortString());
             else if (LavaWatch.visible(p, opened, 1, p.getBlockY()) != null) {
                 // It has not run in yet. Stop the hole and go another way.
                 String stone = NightHole.material(p);
                 if (stone != null) plug = new Place(claims, stone, opened);
-                close();
+                close(p, "lava");
             }
             return Outcome.RUNNING;
         }
@@ -82,6 +89,23 @@ final class StepCut implements Skill {
             closed.clear();
             if (++climbed >= steps) return Outcome.SUCCESS;
         }
+        if (through != null) {
+            if (feet.equals(through)) {
+                navigator.stop(p);
+                parted.add(through);
+                through = null;
+                if (++climbed >= steps) return Outcome.SUCCESS;
+            } else if (open(p, through) && open(p, through.above()) && !parted.contains(through)) {
+                var walked = navigator.leg(p, Vec3.atBottomCenterOf(through), false);
+                if (walked == Navigator.Result.WALKING && ++walking < 100) return Outcome.RUNNING;
+                navigator.stop(p);
+                walking = 0;
+                if (walked != Navigator.Result.ARRIVED) parted.add(through);
+                return Outcome.RUNNING;
+            } else if (!thicket(p, feet)) through = null;
+            else return Outcome.RUNNING;
+        }
+        if (from == null && thicket(p, feet)) return Outcome.RUNNING;
         if (heading == null || closed.contains(heading)) {
             heading = choose(p, feet);
             if (heading == null) return climbed > 0 ? Outcome.SUCCESS : roams ? stroll(p) : fail("no bank here to cut a step into");
@@ -91,7 +115,7 @@ final class StepCut implements Skill {
         for (var pos : new BlockPos[]{feet.above(2), next.above(2), next.above(1)}) {
             if (open(p, pos)) continue;
             if (!cuttable(p, pos)) {
-                close();
+                close(p, "cannot cut " + pos.toShortString());
                 return Outcome.RUNNING;
             }
             opened = pos;
@@ -102,7 +126,7 @@ final class StepCut implements Skill {
         var result = navigator.leg(p, Vec3.atBottomCenterOf(next.above()), false);
         if (result == Navigator.Result.WALKING && ++walking < 100) return Outcome.RUNNING;
         navigator.stop(p);
-        if (result != Navigator.Result.ARRIVED) close();
+        if (result != Navigator.Result.ARRIVED) close(p, "step up " + result);
         return Outcome.RUNNING;
     }
 
@@ -140,7 +164,7 @@ final class StepCut implements Skill {
             if (tried.contains(feet)) continue;
             for (var side : Direction.Plane.HORIZONTAL) {
                 var next = feet.relative(side);
-                if (open(p, next) || !seen(p, next) || !p.level().getFluidState(next).isEmpty() || !cuttable(p, next)) continue;
+                if (open(p, next) || !seen(p, next, side) || !p.level().getFluidState(next).isEmpty() || !cuttable(p, next)) continue;
                 bank = feet;
                 terrain = null;
                 return Outcome.RUNNING;
@@ -158,7 +182,8 @@ final class StepCut implements Skill {
         return List.copyOf(cells);
     }
 
-    private void close() {
+    private void close(EntityPlayerMPFake p, String why) {
+        if (!roams) Olympus.LOG.info("event=step_cut agent={} at={} side={} closed={}", p.getScoreboardName(), p.blockPosition().toShortString(), heading, why);
         closed.add(heading);
         heading = null;
         from = null;
@@ -175,21 +200,55 @@ final class StepCut implements Skill {
         List<Direction> sides = new ArrayList<>();
         for (var side : Direction.Plane.HORIZONTAL) {
             var next = feet.relative(side);
-            if (closed.contains(side) || open(p, next) || !seen(p, next) || !p.level().getFluidState(next).isEmpty()) continue;
+            if (closed.contains(side) || open(p, next) || !seen(p, next, side) || !p.level().getFluidState(next).isEmpty()) continue;
             if (!open(p, next.above()) && !cuttable(p, next.above())) continue;
             sides.add(side);
         }
         return sides.stream().max(Comparator.comparingDouble(side -> bearing.dot(side.getUnitVec3()))).orElse(null);
     }
 
-    private static boolean seen(EntityPlayerMPFake p, BlockPos pos) {
-        return Sight.hits(Sight.ray(p, Vec3.atCenterOf(pos)), pos);
+    /** Any part of the face turned this way. In a tunnel the block above it hides its middle. */
+    private static boolean seen(EntityPlayerMPFake p, BlockPos pos, Direction side) {
+        var face = Vec3.atCenterOf(pos).subtract(side.getUnitVec3().scale(0.499));
+        for (double up : new double[]{0, -0.35, 0.35}) if (Sight.hits(Sight.ray(p, face.add(0, up, 0)), pos)) return true;
+        return false;
+    }
+
+    /** Leaves at head height close off ground a body could stand on. Break them, as anybody would. */
+    private boolean thicket(EntityPlayerMPFake p, BlockPos feet) {
+        var bearing = toward.subtract(p.position()).horizontal();
+        var sides = new ArrayList<Direction>();
+        for (var side : Direction.Plane.HORIZONTAL) sides.add(side);
+        sides.sort(Comparator.comparingDouble(side -> -bearing.dot(side.getUnitVec3())));
+        for (var side : sides) {
+            var next = feet.relative(side);
+            if (parted.contains(next) || open(p, next.below())) continue;
+            BlockPos leaf = null;
+            boolean clear = true;
+            for (var pos : new BlockPos[]{next, next.above()}) {
+                if (open(p, pos)) continue;
+                clear &= BlockCut.wild(p, pos, p.level().getBlockState(pos), claims);
+                leaf = pos;
+            }
+            if (!clear || leaf == null) continue;
+            var point = Vec3.atCenterOf(leaf).subtract(side.getUnitVec3().scale(0.499));
+            if (!Sight.hits(Sight.ray(p, point), leaf)) continue;
+            detail = "breaking through leaves";
+            opened = leaf;
+            leaves = true;
+            cut = BlockCut.foliage(leaf, point, claims);
+            through = next;
+            return true;
+        }
+        return false;
     }
 
     private boolean cuttable(EntityPlayerMPFake p, BlockPos pos) {
         var state = p.level().getBlockState(pos);
         if (!BlockCut.cuttable(p, pos, state) || state.is(net.minecraft.world.level.block.Blocks.OBSIDIAN) || !BlockCut.hasTool(p, state)
                 || claims.inYard(pos) || claims.building(pos) || !Protection.permits(p, pos)) return false;
+        // Somebody put that there to keep water out, or to stand on.
+        if (state.is(net.minecraft.world.level.block.Blocks.COBBLESTONE) || state.is(net.minecraft.world.level.block.Blocks.COBBLED_DEEPSLATE)) return false;
         // Water or lava that can be seen beside it would come in.
         for (var side : Direction.values()) {
             var hit = Sight.ray(p, Vec3.atCenterOf(pos.relative(side)), Sight.RANGE, net.minecraft.world.level.ClipContext.Fluid.ANY);

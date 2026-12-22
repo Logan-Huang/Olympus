@@ -2,11 +2,12 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 
-/** Walk back over one's own steps, digging out what has fallen in the way since. Never beside lava. */
+/** Walk back over one's own steps, digging out what has fallen in the way since and laying floor that has gone. */
 final class WalkBack implements Skill {
     private static final int STRIDE = 4, SKIP = 10;
     private final Claims claims;
@@ -17,7 +18,9 @@ final class WalkBack implements Skill {
     /** A mine's stairs have room for the body and no more. One tread at a time, as they were cut. */
     private final Navigator treads = new Navigator(true).detour();
     private BlockCut cut;
-    private int at, stride = STRIDE, ticks, stuck, cuts;
+    private FacePlace floor;
+    private BlockPos gap, aside;
+    private int at, stride = STRIDE, ticks, stuck, cuts, laid;
     private boolean near;
     private String detail;
 
@@ -38,7 +41,29 @@ final class WalkBack implements Skill {
             cut = null;
             return result == Outcome.FAILED && ++stuck > 4 ? fail("the way back is blocked") : Outcome.RUNNING;
         }
+        if (floor != null) {
+            var result = floor.tick(p);
+            if (result == Outcome.RUNNING) return result;
+            floor = null;
+            return Outcome.RUNNING;
+        }
         var feet = p.blockPosition();
+        if (gap != null) {
+            // Standing where the tread was. Step off, then put it back.
+            if (feet.equals(gap)) {
+                var step = treads.tick(p, Vec3.atBottomCenterOf(aside), 0.25);
+                if (step == Navigator.Result.WALKING || step == Navigator.Result.ARRIVED) return Outcome.RUNNING;
+                treads.stop(p);
+                gap = null;
+                return ++stuck > 4 ? fail("the way back is broken at " + feet.toShortString()) : Outcome.RUNNING;
+            }
+            if (!p.onGround()) return Outcome.RUNNING;
+            treads.stop(p);
+            floor = FacePlace.against(p, gap);
+            gap = null;
+            laid++;
+            return Outcome.RUNNING;
+        }
         for (int i = Math.min(route.size() - 1, at + SKIP); i >= at; i--) if (route.get(i).equals(feet)) {
             at = i + 1;
             stride = STRIDE;
@@ -76,6 +101,22 @@ final class WalkBack implements Skill {
             cut = new BlockCut(pos, face);
             return Outcome.RUNNING;
         }
+        // The obsidian it stood on was mined since. Put a stone there instead of walking around over lava.
+        var under = route.get(at).below();
+        if (laid < 12 && under.equals(feet)) for (var side : Direction.Plane.HORIZONTAL) {
+            var cell = feet.relative(side);
+            if (!hollow(p, cell) || !hollow(p, cell.above()) || hollow(p, cell.below())) continue;
+            gap = under.immutable();
+            aside = cell;
+            detail = "putting a step back";
+            return Outcome.RUNNING;
+        }
+        if (laid < 12 && p.level().getBlockState(under).getCollisionShape(p.level(), under).isEmpty()
+                && !claims.inYard(under) && !claims.building(under) && (floor = FacePlace.against(p, under)) != null) {
+            laid++;
+            detail = "laying the way back";
+            return Outcome.RUNNING;
+        }
         if (!near) {
             near = true;
             return Outcome.RUNNING;
@@ -84,6 +125,11 @@ final class WalkBack implements Skill {
         near = false;
         at = Math.min(length - 1, at + 2);
         return Outcome.RUNNING;
+    }
+
+    private static boolean hollow(EntityPlayerMPFake p, BlockPos pos) {
+        var state = p.level().getBlockState(pos);
+        return state.getCollisionShape(p.level(), pos).isEmpty() && state.getFluidState().isEmpty();
     }
 
     private Outcome done(EntityPlayerMPFake p) {
@@ -103,6 +149,8 @@ final class WalkBack implements Skill {
     @Override public void stop(EntityPlayerMPFake p) {
         if (cut != null) cut.stop(p);
         cut = null;
+        floor = null;
+        gap = null;
         walker.stop(p);
         close.stop(p);
         treads.stop(p);

@@ -71,8 +71,15 @@ final class EmergencyExit {
             var delta = Vec3.atBottomCenterOf(refuge).subtract(player.position());
             if (delta.horizontalDistance() > 0.2 && delta.horizontalDistance() <= 1.6) {
                 Navigator.steer(player, delta, true);
+                inputs.setSneaking(true);
+                return;
             }
         }
+        // Gravel came down in the next cell while the head leaned into it. The middle of the own cell is free.
+        var eyes = BlockPos.containing(player.getEyePosition());
+        var middle = Vec3.atBottomCenterOf(player.blockPosition()).subtract(player.position()).horizontal();
+        if (middle.length() > 0.08 && player.level().getBlockState(eyes).getCollisionShape(player.level(), eyes).isEmpty())
+            Navigator.steer(player, middle.normalize(), true);
         inputs.setSneaking(true);
     }
 

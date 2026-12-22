@@ -101,6 +101,20 @@ class LandRouteTest {
         assertTrue(walked > 0 && walked < 190, "Walked " + walked);
     }
 
+    @Test void nobodyPacesBetweenTheSameTwoViews() {
+        var land = new Land((x, z) -> 64, (x, z) -> false);
+        var route = new LandRoute(100.5, 0.5, 2);
+        route.begin(new Cell(0, 0), new Surface(64, true));
+        while (!route.advance(land, 18)) assertTrue(land.looks < 20_000);
+        var first = route.path().getLast().step().cell();
+        // It went there, nothing led on, and it is back where it started.
+        route.begin(first, new Surface(64, true));
+        route.begin(new Cell(0, 0), new Surface(64, true));
+        while (!route.advance(land, 18)) assertTrue(land.looks < 40_000);
+        var second = route.path().getLast().step().cell();
+        assertTrue(second.distance(first.x() + 0.5, first.z() + 0.5) >= 3, first + " again: " + second);
+    }
+
     @Test void aRiverIsSwumWhereTheFarBankIsInView() {
         var land = new Land((x, z) -> 63, (x, z) -> x >= 20 && x < 28);
         var route = new LandRoute(50.5, 0.5, 2);

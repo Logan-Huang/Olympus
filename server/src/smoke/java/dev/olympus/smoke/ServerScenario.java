@@ -54,7 +54,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private Vec3 lastPosition;
     private double initialDistance;
     private int ticks;
-    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE, WAYPOINT, WILDERNESS, HANDOFF, REPAIR, EQUIPMENT, ENDURANCE, ARCHITECTURE, WORKS, LODGE, PEERS, MINING, COLONY, PROVISIONS, GARDEN, TOOLS, LEDGE, SHORE, GULLY, WORK, REALSTART, LAVAFACE }
+    private enum Stage { SETUP, JOIN, REJOIN, READY, STOP, WALK, SCALE, BENCHMARK, RESPAWN, INTERACT, NAVIGATE, DEFENSE, REFLEX, RECOVERY, SURVIVAL, FARM, BASE, NATURAL, INITIATIVE, WAYPOINT, WILDERNESS, HANDOFF, REPAIR, EQUIPMENT, ENDURANCE, ARCHITECTURE, WORKS, LODGE, PEERS, MINING, COLONY, PROVISIONS, GARDEN, TOOLS, LEDGE, SHORE, GULLY, WORK, REALSTART, LAVAFACE, DOUSE }
     private Stage step = Stage.SETUP;
     private InteractionProbe probe;
     private NavigationProbe navigation;
@@ -142,6 +142,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final dev.olympus.server.FlightProbe flight = new dev.olympus.server.FlightProbe(phase);
     private final dev.olympus.server.RequestProbe requests = new dev.olympus.server.RequestProbe(phase);
     private final dev.olympus.server.RealStartProbe realStart = new dev.olympus.server.RealStartProbe();
+    private final dev.olympus.server.DouseProbe douse = new dev.olympus.server.DouseProbe();
     private final dev.olympus.server.LavaFaceProbe lavaFace = new dev.olympus.server.LavaFaceProbe();
     private final dev.olympus.server.TimberFieldProbe timberField = new dev.olympus.server.TimberFieldProbe();
     private int pickupSeen;
@@ -152,7 +153,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
 
     @Override
     public void onInitializeServer() {
-        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 244) || phase == 180 || phase == 181 || phase == 182 || phase == 220 || (phase >= 190 && phase <= 194), "Missing test phase");
+        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 244) || phase == 180 || phase == 181 || (phase == 182 || phase == 183) || phase == 220 || (phase >= 190 && phase <= 194), "Missing test phase");
         if (phase == 78)
             net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(entrance::prepare);
         if (phase == 79)
@@ -254,6 +255,11 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     return;
                 }
                 // Benchmarks 225-229: the requested crew joins empty at the natural spawn of a generated world.
+                if (phase == 183) {
+                    command("spawn Hades");
+                    step = Stage.DOUSE;
+                    return;
+                }
                 if (phase == 227) {
                     command("spawn Hades");
                     step = Stage.LAVAFACE;
@@ -802,6 +808,9 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             }
             case REALSTART -> {
                 if (realStart.tick(server, this::command)) pass();
+            }
+            case DOUSE -> {
+                if (douse.tick(server, this::command)) pass();
             }
             case LAVAFACE -> {
                 if (lavaFace.tick(server, this::command)) pass();

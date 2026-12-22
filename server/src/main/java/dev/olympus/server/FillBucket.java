@@ -17,6 +17,8 @@ import java.util.List;
 /** Search a shoreline in rings. The actual use packet traces source fluids from the current crosshair. */
 final class FillBucket implements Skill {
     private static final List<BlockPos> PROBES = probes();
+    /** From the eyes to the surface. A cliff three blocks over the sea is near enough. */
+    static final double REACH = 4.3;
     private final Claims claims;
     private BlockPos source;
     private Walk walk;
@@ -35,7 +37,7 @@ final class FillBucket implements Skill {
     }
 
     // Aim just inside the surface. A ray to the middle of a shallow pool hits its bank first.
-    private static Vec3 surface(BlockPos pos) {
+    static Vec3 surface(BlockPos pos) {
         return Vec3.atBottomCenterOf(pos).add(0, 0.88, 0);
     }
 
@@ -64,7 +66,7 @@ final class FillBucket implements Skill {
                 if (!p.level().getBlockState(pos).is(Blocks.WATER) || !suitable(p, pos)
                         || !claims.acquire(p, pos, this)) continue;
                 source = pos.immutable();
-                if (p.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) > 4.3) {
+                if (p.getEyePosition().distanceTo(surface(pos)) > REACH) {
                     detail = "approaching water at " + pos.toShortString();
                     walk = new Walk(pos, 2.4);
                     return Outcome.RUNNING;

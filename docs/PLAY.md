@@ -15,7 +15,7 @@ In Studio, **Interior** picks the room palette (rustic, cottage, coastal, royal 
 
 ## The Nether
 
-**Build a nether portal** sends one agent to do the whole job: get a diamond pick, a bucket and iron, search on foot for water, gravel and lava, make ten obsidian, and build and light the portal where you asked. It can take most of a Minecraft day. **Go to the nether** uses a portal the crew knows, or makes one, and walks through. **Follow me** follows you through a portal. **Return to the overworld** brings an agent home.
+**Build a nether portal** sends one agent to do the whole job: get a diamond pick, a bucket and iron, find water and gravel on foot, dig down to cave lava at Y -54 unless a lava pool is in view, make ten obsidian, climb home, and build and light the portal where you asked. It takes one to two Minecraft days, most of it digging. **Go to the nether** uses a portal the crew knows, or makes one, and walks through. **Follow me** follows you through a portal. **Return to the overworld** brings an agent home.
 
 **Build a house with a nether portal** builds the house first, then the portal beside it. **Add a nether portal to the house** does it for a finished house within 96 blocks. The crew can also decide to add one to its own next house once somebody has a diamond pick. **Find a nether portal** tells you where the nearest known one is.
 

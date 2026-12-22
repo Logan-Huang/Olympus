@@ -22,10 +22,19 @@ final class Navigator {
     boolean onRoof() { return roof; }
     private boolean lavaMargin;
     private boolean country;
+    /** Leaning over water or lava, step to the middle of the block underfoot and go on from there, instead of giving up. */
+    private boolean poised;
+
+    Navigator poised() {
+        poised = true;
+        return this;
+    }
+
 
     /** See {@link NavigationTerrain#country}. */
     Navigator country() {
         country = true;
+        poised = true;
         return this;
     }
 
@@ -289,7 +298,7 @@ final class Navigator {
             if (corridor == Corridor.DANGER) {
                 // A walk searches for a way around a hazard it has not reached. Standing on or
                 // touching one, an emergency move, or a follow still stops at once.
-                if (!avoidable(player, terrain)) return Result.UNSAFE;
+                if (!avoidable(player, terrain)) return overhanging(player, terrain, here);
                 corridor = Corridor.BLOCKED;
             }
             if (corridor == Corridor.CLEAR && delta.horizontalDistance() > 0.15 && retried == 0) {
@@ -340,7 +349,7 @@ final class Navigator {
             // invalidates the diagonal even before the body reaches that corner.
             var across = terrain.at(new Cell(here.x(), step.cell().z()));
             var along = terrain.at(new Cell(step.cell().x(), here.z()));
-            if ((across == Surface.DANGER || along == Surface.DANGER) && !avoidable(player, terrain)) return Result.UNSAFE;
+            if ((across == Surface.DANGER || along == Surface.DANGER) && !avoidable(player, terrain)) return overhanging(player, terrain, here);
             if (here.blocks(step.cell()) != 2 || !destination.level(player.getY())
                     || !across.level(player.getY()) || !along.level(player.getY())) {
                 clearPath();
@@ -352,7 +361,7 @@ final class Navigator {
         double distance = delta.horizontalDistance();
         var corridor = corridor(player, terrain, delta, Math.min(distance, 0.85), step);
         if (corridor == Corridor.DANGER) {
-            if (!avoidable(player, terrain)) return Result.UNSAFE;
+            if (!avoidable(player, terrain)) return overhanging(player, terrain, here);
             corridor = Corridor.BLOCKED;
         }
         if (!destination.usable() || Math.abs(destination.y() - step.y()) > 0.01
@@ -454,6 +463,12 @@ final class Navigator {
         // Head inward within the current cell only, allowing existing momentum to settle first.
         walk(player, new Vec3(dx, 0, dz), player.getDeltaMovement().horizontalDistance() < 0.06);
         return true;
+    }
+
+    private Result overhanging(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here) {
+        if (!poised || urgent || !align(player, terrain, here)) return Result.UNSAFE;
+        clearPath();
+        return Result.WALKING;
     }
 
     /** Only a destination seen to be safe footing justifies walking around a hazard to reach it. */

@@ -6,6 +6,7 @@ import dev.olympus.server.PortalKit.Errand;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -41,7 +42,7 @@ final class NetherJourney extends JobSteps {
     private PortalBook.Spot known;
     private Vista.Sighting target;
     private PortalFrame.Site frame;
-    private boolean look, direct, close, home, built, there, salvage;
+    private boolean given, drink, look, direct, close, home, built, there, salvage;
     private int steps, kits, stop, searching, sites, troubles, repeats, carried, gaze, resumes, moves, climbs, trapped, mines, flints, climbouts;
     private String activity = "getting ready for the Nether";
     private int stage;
@@ -63,6 +64,7 @@ final class NetherJourney extends JobSteps {
     /** Bring the obsidian to this place, where the player who asked is standing. */
     NetherJourney near(BlockPos place) {
         base = place.immutable();
+        given = true;
         return this;
     }
 
@@ -89,7 +91,11 @@ final class NetherJourney extends JobSteps {
             var look = TrekPlan.gaze(gaze++);
             Vista.look(p, tasks.portals, tasks.claims(), p.getYRot() + look.turn(), look.pitch(), sights);
         }
-        for (var sight : sights) note(sight);
+        for (var sight : sights) {
+            note(sight);
+            // From a cliff over the sea the water is in reach long before any beach is.
+            drink |= sight.kind() == Vista.Kind.WATER && p.getEyePosition().distanceTo(FillBucket.surface(sight.at())) < FillBucket.REACH;
+        }
     }
 
     private void note(Vista.Sighting sight) {
@@ -117,9 +123,9 @@ final class NetherJourney extends JobSteps {
             activity = "finished the Nether portal";
             return null;
         }
-        if (climbs < 3 && TreeDescent.needed(p, tasks.claims())) {
+        if (climbs < 3 && TrunkDescent.needed(p, tasks.claims())) {
             climbs++;
-            return run("climbing down from a tree", 0, new TreeDescent(tasks.claims()));
+            return run("climbing down from a tree", 0, new TrunkDescent(tasks.claims()));
         }
         if (look) {
             look = false;
@@ -230,6 +236,9 @@ final class NetherJourney extends JobSteps {
         // Walking until a pool turns up on the surface takes days. The lava in deep caves is always there.
         if (left.contains(Errand.OBSIDIAN) && !left.contains(Errand.WATER) && ++mines <= 3)
             return run("mining for obsidian", 1, new LavaMine(tasks, agent));
+        // Ten uses finish a portal, but not another mine. Say what is missing instead of wandering through caves with it.
+        if (left.contains(Errand.OBSIDIAN) && mines > 0 && !FieldKit.diamondPick(p, 150))
+            return fail("have " + p.getInventory().countItem(Items.OBSIDIAN) + " of ten obsidian and need another diamond pickaxe for the rest");
         if (searching > SEARCH_TICKS || stop >= STOPS)
             return fail("searched " + stop + " places around here without finding " + PortalKit.describe(left));
         int quarter = Math.floorMod(agent.slot().hashCode(), 4);
@@ -258,9 +267,11 @@ final class NetherJourney extends JobSteps {
     }
 
     private Skill visit(EntityPlayerMPFake p) {
+        drink = false;
         String what = target.kind().name().toLowerCase(java.util.Locale.ROOT);
         // Stand level with the surface, a few blocks short of it: close enough to see it from above, never on the rim.
-        if (!close && far(p, target.at(), 6)) return run("walking to " + what, 1, Trek.to(target.at().above(), 4.5).wild(tasks.claims()));
+        if (!close && far(p, target.at(), 6)) return run("walking to " + what, 1, Trek.to(target.at().above(), 4.5).wild(tasks.claims())
+                .until(() -> drink && target != null && target.kind() == Vista.Kind.WATER));
         close = false;
         carried = p.getInventory().countItem(Items.OBSIDIAN);
         return switch (target.kind()) {
@@ -284,6 +295,8 @@ final class NetherJourney extends JobSteps {
 
     @Override void completed(EntityPlayerMPFake p, Skill done) {
         child = null;
+        // Started in a treetop. Home is the ground under it.
+        if (done instanceof TrunkDescent && !given && steps <= 2) base = p.blockPosition().immutable();
         if (done instanceof LavaMine) looked = null;
         else if (done instanceof Vista vista) {
             for (var sighting : vista.found()) note(sighting);
@@ -306,7 +319,7 @@ final class NetherJourney extends JobSteps {
         child = null;
         Olympus.LOG.info("event=nether_journey agent={} at={} step={} detail={}", agent.alias(),
                 p.blockPosition().toShortString(), activity, failed.detail());
-        if (failed instanceof TreeDescent || failed instanceof LavaMine || failed instanceof ClimbOut) return true;
+        if (failed instanceof TrunkDescent || failed instanceof LavaMine || failed instanceof ClimbOut) return true;
         if (failed instanceof NightHole) {
             roofless = p.blockPosition().immutable();
             return true;
