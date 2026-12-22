@@ -125,7 +125,7 @@ final class Recovery implements Skill {
     }
 
     boolean retry(EntityPlayerMPFake p) {
-        if (retries >= 3 || !available(p) || expired(p.level().getGameTime())
+        if (retries >= 3 || !available(p) || !worthwhile(p) || expired(p.level().getGameTime())
                 || p.level().getGameTime() < retry || p.getInventory().getFreeSlot() < 0) return false;
         ++retries;
         arrived = false;
@@ -136,6 +136,14 @@ final class Recovery implements Skill {
         closestApproach = Double.POSITIVE_INFINITY;
         stagnant = 0;
         return true;
+    }
+
+    /** A new life starts without a weapon. Not even a full pack of timber is worth a walk through the night like that. */
+    boolean worthwhile(EntityPlayerMPFake p) {
+        if (!acrossCountry) return true;
+        boolean gear = missing.entrySet().stream().anyMatch(e -> e.getValue() > 0 && DropPriority.hardWon(FieldTools.id(e.getKey().getDefaultInstance())));
+        return DropPriority.setOut(TrekPlan.dark(Math.floorMod(p.level().getOverworldClockTime(), 24000L)),
+                p.getOffhandItem().is(net.minecraft.world.item.Items.SHIELD) && Armory.armed(p), gear, p.position().distanceTo(site));
     }
 
     boolean available(EntityPlayerMPFake player) {

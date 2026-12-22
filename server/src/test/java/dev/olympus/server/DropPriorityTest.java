@@ -35,4 +35,19 @@ class DropPriorityTest {
             assertTrue(DropPriority.value(name, false) < DropPriority.value("iron_axe", false));
         }
     }
+
+    @Test void nobodyWalksUnarmedThroughTheNightForTimber() {
+        assertFalse(DropPriority.setOut(true, false, false, 60));
+        assertTrue(DropPriority.setOut(false, false, false, 60), "by day");
+        assertTrue(DropPriority.setOut(true, true, false, 60), "behind a shield");
+        assertTrue(DropPriority.setOut(true, false, true, 60), "for an iron pick");
+        assertTrue(DropPriority.setOut(true, false, false, 12), "around the corner");
+    }
+
+    @Test void ironAndBetterIsHardWon() {
+        for (var item : java.util.List.of("iron_pickaxe", "iron_ingot", "raw_iron", "shield", "diamond", "bow", "netherite_boots"))
+            assertTrue(DropPriority.hardWon(item), item);
+        for (var item : java.util.List.of("stone_axe", "wooden_sword", "oak_log", "beef", "cobblestone"))
+            assertFalse(DropPriority.hardWon(item), item);
+    }
 }

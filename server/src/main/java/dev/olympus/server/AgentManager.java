@@ -445,7 +445,8 @@ final class AgentManager {
                 var replacement = (EntityPlayerMPFake) listener.player;
                 entry.setValue(session.replace(replacement));
                 listener.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
-                if (!stopped && !paused.contains(agent) && Survival.allowed(agent, replacement) && recovery.available(replacement)) {
+                if (!stopped && !paused.contains(agent) && Survival.allowed(agent, replacement)
+                        && recovery.available(replacement) && recovery.worthwhile(replacement)) {
                     tasks.start(agent, replacement, UUID.randomUUID(), recovery, ignored -> {});
                 }
                 Olympus.LOG.info("event=respawned agent={}", agent.alias());
