@@ -167,6 +167,13 @@ public final class HoleProbe {
             pit.set(-1, 0, 0, door);
             pit.set(-1, 1, 0, door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER));
         });
+        // No hole at all, only a long dead end between walls somebody built: the way on is behind the back.
+        SHAPES.put("deadend", pit -> {
+            for (int x = -6; x < 10; x++) for (int z = -5; z <= 5; z++) pit.dig(0, new int[]{x, z});
+            for (int z : new int[]{-6, 6}) pit.fill(-6, 0, z, 10, 2, z, Blocks.COBBLESTONE.defaultBlockState());
+            pit.fill(10, 0, -6, 10, 2, 6, Blocks.COBBLESTONE.defaultBlockState());
+            pit.start = pit.origin;
+        });
         // A pit with a row of rock still standing in it, for a quarry worker.
         SHAPES.put("workface", pit -> {
             pit.fill(-7, -8, -7, 8, -1, 8, Blocks.STONE.defaultBlockState());
@@ -188,7 +195,7 @@ public final class HoleProbe {
 
     private static List<Case> cases() {
         var list = new ArrayList<Case>();
-        for (var shape : SHAPES.keySet()) if (!shape.equals("workface")) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
+        for (var shape : SHAPES.keySet()) if (!shape.equals("workface") && !shape.equals("deadend")) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
             list.add(new Case(shape, pack, "walk", 1200));
         for (var shape : List.of("1x1d2", "2x1d2", "2x1d3", "2x2d3")) for (var pack : List.of("empty", "dirt"))
             list.add(new Case(shape, pack, "gather", 1800));
@@ -197,6 +204,7 @@ public final class HoleProbe {
         for (var shape : List.of("1x1d3", "2x1d2", "2x1d3", "2x2d2", "ell3", "stone2")) for (var pack : List.of("empty", "cobble"))
             list.add(new Case(shape, pack, "idle", 1200));
         for (var shape : List.of("2x1d2", "2x1d3", "2x2d2")) list.add(new Case(shape, "sword", "fight", 1800));
+        list.add(new Case("deadend", "empty", "walk", 2400));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
         list.add(new Case("workface", "pick", "quarry", 1500));
         list.add(new Case("2x1d1", "pick", "nighthole", 1500));
