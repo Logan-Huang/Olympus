@@ -20,6 +20,7 @@ final class SchematicCraft implements Skill {
     private final List<String> inputs;
     private final int batches;
     private final Navigator route = new Navigator();
+    private final StepAround around = new StepAround();
     private AbstractCraftingMenu menu;
     private BlockPos table;
     private List<Stack> expected;
@@ -68,7 +69,7 @@ final class SchematicCraft implements Skill {
                     return walk == Navigator.Result.WALKING ? Outcome.RUNNING : fail(p, "cannot reach crafting table");
                 }
                 route.stop(p);
-                if (!p.onGround()) return Outcome.RUNNING;
+                if (!p.onGround() || around.tick(p, table)) return Outcome.RUNNING;
                 if (!UseBlock.open(p, table, Blocks.CRAFTING_TABLE) || !(p.containerMenu instanceof CraftingMenu open))
                     return fail(p, "cannot open crafting table");
                 menu = open;
@@ -114,6 +115,7 @@ final class SchematicCraft implements Skill {
         if (menu != null && p.containerMenu == menu && (menu instanceof CraftingMenu || touched) && !p.isRemoved()) p.closeContainer();
         claims.release(this);
         route.stop(p);
+        around.stop(p);
         return Outcome.FAILED;
     }
 
@@ -121,6 +123,7 @@ final class SchematicCraft implements Skill {
     @Override public boolean yieldForRetreat(EntityPlayerMPFake p) { return cell == 0; }
     @Override public void stop(EntityPlayerMPFake p) {
         route.stop(p);
+        around.stop(p);
         close(p);
     }
 }

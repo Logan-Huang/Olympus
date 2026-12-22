@@ -81,23 +81,32 @@ final class BlockCut implements Skill {
             return true;
         }
         if (state.is(Blocks.NETHER_WART)) return state.getValue(NetherWartBlock.AGE) >= NetherWartBlock.MAX_AGE;
-        return state.is(Blocks.GRAVEL) || ground(state);
+        // The hills of the badlands are terracotta. Anywhere else somebody laid it.
+        return state.is(Blocks.GRAVEL) || ground(state) || state.is(BlockTags.TERRACOTTA)
+                && p.level().getBiome(pos).is(net.minecraft.tags.BiomeTags.IS_BADLANDS);
     }
 
     private static int toolFor(EntityPlayerMPFake player, BlockState state) {
         var inventory = player.getInventory();
-        int best = -1;
+        int best = -1, spare = -1;
         float speed = 0;
         for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
             var stack = inventory.getItem(i);
             if (stack.isEmpty() || state.requiresCorrectToolForDrops() && !stack.isCorrectToolForDrops(state)) continue;
             if (stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= 2) continue;
+            // As in Excavate: the last of a diamond pickaxe is for obsidian while a lesser one can cut this.
+            if (stack.is(net.minecraft.world.item.Items.DIAMOND_PICKAXE) && FieldKit.usesLeft(stack) < FieldKit.PICK_RESERVE
+                    && state.requiresCorrectToolForDrops() && !state.is(BlockTags.NEEDS_DIAMOND_TOOL)) {
+                spare = i;
+                continue;
+            }
             float s = stack.getDestroySpeed(state);
             if (s > speed) {
                 speed = s;
                 best = i;
             }
         }
+        if (best < 0) best = spare;
         if (best < 0 && !state.requiresCorrectToolForDrops()) {
             best = inventory.getFreeSlot();
             // A full pack still breaks soft blocks with whatever plain item is in hand.

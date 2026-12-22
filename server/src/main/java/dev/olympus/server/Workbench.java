@@ -13,6 +13,7 @@ final class Workbench implements Skill {
     private final Craft craft;
     private final Survey survey = new Survey();
     private final Navigator navigation = new Navigator();
+    private final StepAround around = new StepAround();
     private BlockPos table;
     private CraftingMenu opened;
     private int ticks;
@@ -48,6 +49,9 @@ final class Workbench implements Skill {
             }
             if (table == null) return fail("no visible unclaimed crafting table");
         }
+        if (around.walking()) {
+            if (around.tick(player, table)) return Outcome.RUNNING;
+        }
         if (!Sight.sees(player, table) || !Protection.permits(player, table)) return fail("lost table");
         if (!claims.acquire(player, table, holder)) {
             detail = "waiting for shared workbench";
@@ -61,6 +65,10 @@ final class Workbench implements Skill {
         }
         navigation.stop(player);
         if (!player.onGround()) return Outcome.RUNNING;
+        if (around.tick(player, table)) {
+            detail = "walking round somebody at the crafting table";
+            return Outcome.RUNNING;
+        }
         if (!UseBlock.open(player, table, Blocks.CRAFTING_TABLE)
                 || !(player.containerMenu instanceof CraftingMenu menu)) return fail("cannot open table");
         opened = menu;
@@ -78,6 +86,7 @@ final class Workbench implements Skill {
     public void stop(EntityPlayerMPFake player) {
         if (holder == this) claims.release(this);
         navigation.stop(player);
+        around.stop(player);
         craft.stop(player);
         if (opened != null && player.containerMenu == opened && !player.isRemoved()) player.closeContainer();
     }

@@ -17,13 +17,15 @@ import java.util.function.Consumer;
  * Next he stands in a shaft that a lake runs into, has to stop the leak with a stone or two, and then has to tunnel out
  * to a dry side. With most of his body over lava he has to step back onto the stone, and on fire beside
  * lava he has to put himself out without being carried in. An archer down a tunnel has to be walled off.
+ * Somebody stands between him and a crafting table, and he has to go round it and make a chest.
  * Last he stands on a
  * single leaf thirteen blocks up, and has to lay stones across to a cliff, and then on one eight blocks up with nothing
  * else in reach, and has to drop.
  */
 public final class DouseProbe {
-    private int ticks, out = -1, settle, free = -1, flood, sand, side, foot, shore, wall, perch, drop;
+    private int ticks, out = -1, settle, free = -1, flood, sand, side, foot, shore, wall, crowd, perch, drop;
     private net.minecraft.world.entity.monster.skeleton.Skeleton archer;
+    private net.minecraft.world.entity.Mob bystander;
     private boolean wet;
     private BlockPos start;
     private float lowest = 20;
@@ -53,6 +55,7 @@ public final class DouseProbe {
         if (ticks < 140) return false;
         if (drop > 0) return dropped(level, p);
         if (perch > 0) return perched(level, p);
+        if (crowd > 0) return crowded(level, p);
         if (wall > 0) return walled(level, p);
         if (shore > 0) return ashore(level, p);
         if (foot > 0) return footed(level, p);
@@ -219,6 +222,40 @@ public final class DouseProbe {
         archer.discard();
         tunnel(level, Blocks.AIR);
         p.setHealth(20);
+        return crowded(level, p);
+    }
+
+    /** One step from the table with somebody planted in between, as a finished builder does. */
+    private boolean crowded(net.minecraft.server.level.ServerLevel level, net.minecraft.server.level.ServerPlayer p) {
+        var fake = (carpet.patches.EntityPlayerMPFake) p;
+        if (crowd++ == 0) {
+            for (int x = -1; x <= 10; x++) for (int z = -1; z <= 1; z++)
+                level.setBlockAndUpdate(start.offset(x, -1, z), Blocks.STONE.defaultBlockState());
+            level.setBlockAndUpdate(start.offset(2, 0, 0), Blocks.CRAFTING_TABLE.defaultBlockState());
+            Survival.inputs(fake).stopMovement();
+            p.setDeltaMovement(Vec3.ZERO);
+            p.snapTo(start.getX() + 0.5, start.getY(), start.getZ() + 0.5, -90, 0);
+            p.connection.resetPosition();
+            p.getInventory().add(new ItemStack(Items.OAK_PLANKS, 8));
+            bystander = net.minecraft.world.entity.EntityTypes.VILLAGER.create(level, net.minecraft.world.entity.EntitySpawnReason.EVENT);
+            require(bystander != null, "No bystander");
+            bystander.setNoAi(true);
+            bystander.snapTo(start.getX() + 1.5, start.getY(), start.getZ() + 0.5, 90, 0);
+            require(level.addFreshEntity(bystander), "The bystander did not spawn");
+            skill = new Workbench(new Claims(new ProjectJournal(java.nio.file.Path.of("crowd", "project.json"))),
+                    new Craft("chest", 1), start.offset(2, 0, 0), null);
+            return false;
+        }
+        if (crowd < 5) return false;
+        var result = skill.tick(fake);
+        require(result != Skill.Outcome.FAILED && crowd < 300, "Kept from the table: " + skill.detail() + " at " + p.position());
+        if (result != Skill.Outcome.SUCCESS) return false;
+        skill.stop(fake);
+        LoggerFactory.getLogger("olympus-test").info("CROWDED ticks={} at={}", crowd, p.position().subtract(Vec3.atLowerCornerOf(start)));
+        require(p.getInventory().countItem(Items.CHEST) == 1, "No chest");
+        require(bystander.position().distanceTo(Vec3.atBottomCenterOf(start.offset(1, 0, 0))) < 0.6, "The bystander was moved");
+        bystander.discard();
+        level.setBlockAndUpdate(start.offset(2, 0, 0), Blocks.AIR.defaultBlockState());
         return perched(level, p);
     }
 
