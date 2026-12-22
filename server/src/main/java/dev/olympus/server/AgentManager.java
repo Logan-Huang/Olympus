@@ -287,6 +287,7 @@ final class AgentManager {
         conversations.technical(technical);
         this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()), initiative.landmarks(),
                 new PortalBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
+        tasks.hunters = reflexes::combat;
         tasks.claims().treetops.open(new TreeBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
         Craters.track(server.overworld(), journal, tasks.claims(), founding);
         // Requests: a registered job (for example "diamonds") can obtain an item before the hand-over.

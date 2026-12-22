@@ -23,7 +23,7 @@ final class RecoverySearch {
     private int nextSpace, nextField, packing;
     private final RecoveryProgress progress = new RecoveryProgress();
     private final java.util.LinkedHashMap<BlockPos, MealPolicy.Miss> delayed = new java.util.LinkedHashMap<>();
-    private int nextPantry, nextCache;
+    private int nextPantry, nextCache, nextTrip;
     private RecoveryPantry pantry;
     private final CarriedRock rationHand = new CarriedRock();
     private int foodBefore;
@@ -51,7 +51,7 @@ final class RecoverySearch {
     }
 
     boolean preparing(int now) {
-        return now <= settle || action instanceof AtBlock || action instanceof Hunt hunt && hunt.awaitingPickup();
+        return now <= settle || action instanceof AtBlock || action instanceof FoodTrip trip && trip.cooking() || action instanceof Hunt hunt && hunt.awaitingPickup();
     }
 
     /** Bread lands in the pack before the portable table is recovered.
@@ -66,11 +66,11 @@ final class RecoverySearch {
     }
 
     void tick(EntityPlayerMPFake p, Tasks tasks, Settlement town, boolean combat, int now, int waiting) {
-        tick(p, tasks, town, combat, now, waiting, () -> null);
+        tick(p, tasks, town, combat, now, waiting, () -> null, waited -> null);
     }
 
     void tick(EntityPlayerMPFake p, Tasks tasks, Settlement town, boolean combat, int now, int waiting,
-              java.util.function.Supplier<Skill> fieldMeal) {
+              java.util.function.Supplier<Skill> fieldMeal, java.util.function.IntFunction<Skill> journey) {
         var claims = tasks.claims();
         int searching = progress.observe(now, p.getFoodData().getFoodLevel(), p.getHealth());
         waitingFor = "";
@@ -161,6 +161,16 @@ final class RecoverySearch {
             if (harvest != null) {
                 stop(p);
                 action = harvest;
+            }
+        }
+        // Nobody came and nothing edible is in sight. Waiting cannot close a wound, a walk to an animal can.
+        if (daylight && helper == null && pantry == null && now >= nextTrip && (action == null || action instanceof Walk)) {
+            nextTrip = now + 40;
+            var trip = journey.apply(waiting);
+            if (trip != null) {
+                stop(p);
+                action = trip;
+                nextTrip = now + 200;
             }
         }
         boolean canSearch = daylight && helper == null && waiting >= (starving ? 60 : 400)
@@ -292,6 +302,7 @@ final class RecoverySearch {
             if (action instanceof CaveAscent && (result == Skill.Outcome.SUCCESS || escapeAttempts % 10 == 1))
                 Olympus.LOG.info("event=escape_end agent={} at={} outcome={} detail={}",
                         p.getScoreboardName(), p.blockPosition().toShortString(), result, action.detail());
+            if (action instanceof FoodTrip) nextTrip = now + 1200;
             if (action instanceof Hunt) nextHunt = now + (starving ? 32 : 160);
             if ((action instanceof Hunt || action instanceof Provisions) && result == Skill.Outcome.SUCCESS) {
                 // Let loose items finish landing before transferring an ingredient to a real furnace.

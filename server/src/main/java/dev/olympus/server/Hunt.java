@@ -39,6 +39,20 @@ final class Hunt implements Skill {
         private final Map<Agent, Integer> cookAfter = new HashMap<>();
         private final Map<Agent, Integer> pantryAfter = new HashMap<>();
 
+        /** Raw meat and a furnace within reach. */
+        Civilization.Decision cook(Agent a, EntityPlayerMPFake p, Tasks tasks) {
+            return cook(a, p, tasks, MealPolicy.reserve(true, FieldKit.advancedPick(p)));
+        }
+
+        private Civilization.Decision cook(Agent a, EntityPlayerMPFake p, Tasks tasks, int batch) {
+            int tick = p.level().getServer().getTickCount(), meat = raw(p);
+            if (meat == 0 || Provisions.count(p) >= Math.max(4, batch) || tick < cookAfter.getOrDefault(a, 0)) return null;
+            var cooking = MealRequests.cooking(tasks, p, batch);
+            cookAfter.put(a, tick + 120);
+            return cooking == null ? null : new Civilization.Decision(new Civilization.Goal("Cook provisions",
+                    List.of("Use an available furnace"), 0, meat + " raw portions", ""), cooking);
+        }
+
         Civilization.Decision choose(Agent a, EntityPlayerMPFake p, Tasks tasks, Settlement town, boolean defense) {
             int tick = p.level().getServer().getTickCount();
             int meals = Provisions.count(p);
@@ -46,15 +60,8 @@ final class Hunt implements Skill {
             int meat = raw(p);
             boolean miner = Civilization.miner(a);
             int reserve = MealPolicy.reserve(miner, miner && FieldKit.advancedPick(p));
-            if (meat > 0 && meals < Math.max(4, reserve) && tick >= cookAfter.getOrDefault(a, 0)) {
-                int batch = miner ? reserve : town.completed().isEmpty() ? 3 : 6;
-                var cooking = MealRequests.cooking(tasks, p, batch);
-                cookAfter.put(a, tick + 120);
-                if (cooking != null) {
-                    return new Civilization.Decision(new Civilization.Goal("Cook provisions", List.of("Use an available furnace"),
-                            0, meat + " raw portions", ""), cooking);
-                }
-            }
+            var hearth = cook(a, p, tasks, miner ? reserve : town.completed().isEmpty() ? 3 : 6);
+            if (hearth != null) return hearth;
             if (tick >= pantryAfter.getOrDefault(a, 0) && p.onGround() && Farm.ready(p)) {
                 pantryAfter.put(a, tick + 100);
                 int rations = meals == 0 ? 0 : Pantry.count(p);
@@ -75,6 +82,16 @@ final class Hunt implements Skill {
                         return new Civilization.Decision(new Civilization.Goal("Cook provisions",
                                 List.of("Cook the haul", "Pack the field furnace"), 0, meat + " raw portions", ""), field);
                     }
+                }
+            }
+            // A miner spends hours below without another chance. The first animal in sight goes along.
+            if (miner && defense && tick >= huntAfter.getOrDefault(a, 0)) {
+                huntAfter.put(a, tick + 120);
+                var meal = provision(p, tasks.claims(), town);
+                if (meal != null) {
+                    huntAfter.put(a, tick + 300);
+                    return new Civilization.Decision(new Civilization.Goal("Pack food for the mine",
+                            List.of("Approach one wild adult", "Collect the meat"), 0, meals + meat + " meals in pack", ""), meal);
                 }
             }
             if (!defense || miner || p.getHealth() <= 10 || p.getFoodData().getFoodLevel() <= 6
@@ -130,6 +147,21 @@ final class Hunt implements Skill {
             var job = new Hunt(animal, claims, town, false);
             if (claims.reserveAnimal(animal.getUUID(), job)) return job;
         }
+        return null;
+    }
+
+    /** A meal to take along: one visible animal close by, before a job that leaves no time to look for food.
+     * The first is taken as the doorstep hunt takes it. After that a breeding pair stays. */
+    static Hunt provision(EntityPlayerMPFake p, Claims claims, Settlement town) {
+        int ready = Provisions.count(p), meat = raw(p);
+        if (MealPolicy.packed(ready, meat) || p.getHealth() <= 6 || p.getFoodData().getFoodLevel() <= 6
+                || p.getInventory().getFreeSlot() < 0 || !FoodTrip.armed(p)
+                || Math.floorMod(p.level().getOverworldClockTime(), 24000L) >= 12000L) return null;
+        var job = find(p, claims, town, false, true, true);
+        if (job == null) return null;
+        if (p.distanceToSqr(job.target) <= 28 * 28 && (ready + meat == 0 || HuntEthics.choose(
+                HerdSight.look(p, claims, town, 28, true, true).candidates(), 28) >= 0)) return job;
+        claims.release(job);
         return null;
     }
 
@@ -393,6 +425,12 @@ final class Hunt implements Skill {
     }
 
     boolean awaitingPickup() { return drop != null; }
+
+    /** No menu and no pending click. The job that asked for the animal looks again afterwards. */
+    @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {
+        navigator.stop(p);
+        return true;
+    }
 
     @Override public String detail() { return drop == null ? "hunting for provisions" : "collecting meat and wool"; }
     @Override public void stop(EntityPlayerMPFake p) { navigator.stop(p); claims.release(this); }

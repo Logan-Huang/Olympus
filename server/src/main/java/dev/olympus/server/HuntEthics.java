@@ -100,7 +100,15 @@ final class HuntEthics {
      */
     static boolean permit(boolean day, int food, float health, boolean armed, boolean combat) {
         if (!combat || health <= 6 || food >= 18) return false;
-        if (day) return MealPolicy.low(food, health) && health >= 8;
+        if (day) return MealPolicy.low(food, health);
         return armed && food <= 6 && health >= 10;
+    }
+
+    /**
+     * Too hurt to work and nothing to eat. No wound heals below 18 food, so waiting changes nothing
+     * once nobody has come: walk out in daylight and find an animal. The worst wounds wait longer for help.
+     */
+    static boolean rescue(boolean day, int food, float health, boolean combat, int waited) {
+        return combat && day && food < 18 && waited >= (health >= 4 ? 300 : 1200);
     }
 }

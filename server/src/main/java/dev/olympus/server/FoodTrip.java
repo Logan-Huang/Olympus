@@ -65,6 +65,8 @@ final class FoodTrip implements Skill {
     private Map<String, Integer> before;
     private String detail = "setting out to look for game";
     private boolean preparing;
+    /** Nobody came for a patient who cannot heal without a meal. */
+    private boolean rescue;
 
     private final Agent agent;
 
@@ -76,6 +78,15 @@ final class FoodTrip implements Skill {
         this.home = home.immutable();
         this.search = new FoodSearch(home.getX(), home.getZ(), bearing, clockwise, LIMIT);
     }
+
+    /** The walk a critically hurt player takes in daylight after waiting in vain. */
+    FoodTrip forPatient() {
+        rescue = true;
+        return this;
+    }
+
+    /** At a fire that will hand back a meal soon. Raw meat can wait that long. */
+    boolean cooking() { return stage == Stage.COOK || stage == Stage.EAT; }
 
     /** Cook an existing haul before setting out. No scouting or hunting.
      * Keep the workbench, a pick and the timber budget for the next shift. */
@@ -185,7 +196,7 @@ final class FoodTrip implements Skill {
         if (ticks > BUDGET && (searching() || stage == Stage.HUNT)) giveUp(p, "the trip took too long");
         if (searching()) {
             if (ticks > SEARCH_TICKS) giveUp(p, "no game within " + Math.max(search.reached(), (int) farthest) + " blocks");
-            else if (p.getHealth() <= 8) giveUp(p, "too hurt to keep hunting");
+            else if (p.getHealth() <= 6 && !rescue) giveUp(p, "too hurt to keep hunting");
             else if (!day(p) && !(armed(p) && p.getFoodData().getFoodLevel() <= 6)) giveUp(p, "night fell");
         }
         return switch (stage) {
@@ -218,7 +229,7 @@ final class FoodTrip implements Skill {
     // ---- Search ----
 
     private boolean needMeal(EntityPlayerMPFake p) {
-        return kills == 0 && p.getFoodData().getFoodLevel() <= 12
+        return kills == 0 && (p.getFoodData().getFoodLevel() <= 12 || p.getHealth() <= 10)
                 && Hunt.rawMeat(p) == 0 && Provisions.count(p) == 0;
     }
 

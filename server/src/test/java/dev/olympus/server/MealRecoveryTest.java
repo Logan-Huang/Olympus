@@ -31,4 +31,24 @@ final class MealRecoveryTest {
         assertEquals(1200, fourth.delay());
         assertEquals(200, MealPolicy.Miss.after(fourth, 4800).delay());
     }
+
+    @Test void aWoundIsWorthRottenFleshOnceNothingBetterTurnedUp() {
+        assertTrue(MealPolicy.festering(17, 12, 600));
+        assertFalse(MealPolicy.festering(17, 12, 599));
+        assertFalse(MealPolicy.festering(18, 5, 5000), "already healing");
+        assertFalse(MealPolicy.festering(17, 13, 5000), "a scratch");
+    }
+
+    @Test void aHurtMinerWithoutFoodComesUp() {
+        assertTrue(MealPolicy.retire(17, 9.5f, false));
+        assertFalse(MealPolicy.retire(17, 9.5f, true));
+        assertFalse(MealPolicy.retire(18, 3, false));
+        assertFalse(MealPolicy.retire(17, 10, false));
+    }
+
+    @Test void twoPortionsArePackedForALongJob() {
+        assertFalse(MealPolicy.packed(0, 1));
+        assertTrue(MealPolicy.packed(1, 1));
+        assertTrue(MealPolicy.packed(0, 2));
+    }
 }

@@ -36,7 +36,7 @@ final class Reflexes {
     /** A hostile this close can strike before a meal under way ends. */
     private static final double MEAL_GUARD = 5;
     /** Below 18 food no wound heals. A busy worker this hurt stops for a meal instead of carrying the wound around. */
-    private static final float WOUNDED = 14;
+    private static final float WOUNDED = 17;
     private static final double THROW = 16;
     private final Map<Agent, State> states = new HashMap<>();
     private final Set<Agent> disabled = new HashSet<>();
@@ -357,7 +357,8 @@ final class Reflexes {
                 boolean desperate = civic && !cover.active(now) && !search.preparing(now)
                         && (critical && response == Response.RECOVER && now - started >= (level <= 6 ? 20 : 200)
                         || !critical && !guarded && !tasks.skill(agent).equals("foodtrip")
-                        && MealPolicy.stranded(level, player.getHealth(), now - lowSince));
+                        && (MealPolicy.stranded(level, player.getHealth(), now - lowSince)
+                        || MealPolicy.festering(level, player.getHealth(), now - lowSince)));
                 if (eat(agent, player, tasks, desperate, low && !critical
                         && (level <= 6 || now - lowSince >= 240))) return true;
             }
@@ -371,7 +372,8 @@ final class Reflexes {
                 takeOver(Response.RECOVER, agent, player, tasks);
                 requestsFood = civic && level < 18 && Provisions.count(player) == 0;
                 if (requestsFood) search.tick(player, tasks, town, combat, now, now - started,
-                        () -> initiative.reliefField(agent, player, tasks, player));
+                        () -> initiative.reliefField(agent, player, tasks, player),
+                        waited -> MealRequests.rescue(agent, player, tasks, town, combat, initiative.home(agent), waited));
                 else search.stop(player);
                 return true;
             }

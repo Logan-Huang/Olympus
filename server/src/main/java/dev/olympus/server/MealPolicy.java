@@ -65,6 +65,22 @@ final class MealPolicy {
         boolean renew(int tick, int food) { return retry(tick) || !fed && food >= 18; }
     }
 
+    /** Meals a worker takes along before a long job. Raw meat counts: it is a meal at the next furnace. */
+    static final int PACKED = 2;
+
+    static boolean packed(int ready, int raw) { return ready + raw >= PACKED; }
+
+    /** A miner this hurt with nothing to eat only gets weaker below. The way up is the way to a meal. */
+    static boolean retire(int level, float health, boolean food) {
+        return level < 18 && health < 10 && !food;
+    }
+
+    /** Below 18 food a wound never closes. Rotten flesh feeds more than its Hunger takes back, so a
+     * hurt worker who found nothing better for half a minute eats it, long before starvation. */
+    static boolean festering(int level, float health, int waited) {
+        return waited >= 600 && level < 18 && health <= 12;
+    }
+
     // Wait for safe meals and donors before risking Hunger. A stranded
     // miner should not have to hit zero food or take starvation damage.
     static boolean stranded(int level, float health, int waiting) {

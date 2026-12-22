@@ -37,6 +37,8 @@ final class Tasks {
     final IronStock ironStock = new IronStock();
     final Landmarks landmarks;
     final Settlement settlement;
+    /** Who may strike an animal. The owner can take combat away from a single agent. */
+    java.util.function.Predicate<Agent> hunters = agent -> true;
     private final Map<Agent, Job> jobs = new HashMap<>();
     // Safety preempts the current skill, which in turn preempts fresh autonomous decisions.
     // Keep its identity, progress and callback. A cancellation always removes the checkpoint.

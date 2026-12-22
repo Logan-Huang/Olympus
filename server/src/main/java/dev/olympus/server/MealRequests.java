@@ -141,6 +141,22 @@ final class MealRequests {
         tripAfter.put(a, tick + 600);
         boolean day = Math.floorMod(p.level().getOverworldClockTime(), 24000L) < 12000L;
         if (!HuntEthics.permit(day, p.getFoodData().getFoodLevel(), p.getHealth(), FoodTrip.armed(p), combat)) return null;
+        return trip(a, p, tasks, town, home);
+    }
+
+    /** The same walk for a patient whom nobody could help. It runs as part of the emergency search. */
+    static FoodTrip rescue(Agent a, EntityPlayerMPFake p, Tasks tasks, Settlement town, boolean combat,
+                           Initiative.Home home, int waited) {
+        boolean day = Math.floorMod(p.level().getOverworldClockTime(), 24000L) < 11000L;
+        if (!Farm.ready(p) || !p.onGround() || p.level() != p.level().getServer().overworld()
+                || p.getInventory().getFreeSlot() < 0 || Provisions.count(p) > 0
+                || !Protection.permits(p, p.blockPosition())
+                || !HuntEthics.rescue(day, p.getFoodData().getFoodLevel(), p.getHealth(), combat, waited)) return null;
+        var trip = trip(a, p, tasks, town, home);
+        return trip == null ? null : trip.forPatient();
+    }
+
+    private static FoodTrip trip(Agent a, EntityPlayerMPFake p, Tasks tasks, Settlement town, Initiative.Home home) {
         var base = FoodTrip.base(p, town, home);
         // An underground miner keeps their ascent route. A food spiral is
         // a surface search and would steer them back down the mine.

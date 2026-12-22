@@ -69,4 +69,14 @@ final class HuntEthicsTest {
         assertFalse(HuntEthics.permit(false, 5, 20, false, true), "night, unarmed");
         assertTrue(HuntEthics.permit(false, 5, 20, true, true));
     }
+
+    @Test void aPatientNobodyHelpedLooksForAnAnimalByDay() {
+        assertTrue(HuntEthics.rescue(true, 17, 4.7f, true, 300));
+        assertFalse(HuntEthics.rescue(true, 17, 4.7f, true, 299), "a helper may still come");
+        assertFalse(HuntEthics.rescue(true, 17, 0.5f, true, 300), "the worst wounds wait longer");
+        assertTrue(HuntEthics.rescue(true, 17, 0.5f, true, 1200));
+        assertFalse(HuntEthics.rescue(false, 17, 4.7f, true, 5000), "never at night");
+        assertFalse(HuntEthics.rescue(true, 18, 4.7f, true, 5000), "already healing");
+        assertFalse(HuntEthics.rescue(true, 17, 4.7f, false, 5000), "combat disabled");
+    }
 }

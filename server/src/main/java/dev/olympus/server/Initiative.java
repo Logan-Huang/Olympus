@@ -605,6 +605,25 @@ final class Initiative implements AutoCloseable {
                     return kit.action();
                 }
             }
+            if (Civilization.miner(agent) && trail.active() && retries < 3) {
+                // The furnace that smelted the ore also turns raw meat into four times the food.
+                var hearth = trail.returning() ? null : game.cook(agent, player, tasks);
+                if (hearth != null) {
+                    goals.put(agent, hearth.goal());
+                    obstacles.remove(agent);
+                    return hearth.action();
+                }
+                if (!trail.returning() && Math.floorMod(player.level().getOverworldClockTime(), 24000L) < 11000L
+                        && MealPolicy.retire(player.getFoodData().getFoodLevel(), player.getHealth(), Provisions.any(player))) {
+                    var up = trail.retrace(tasks, player, false, true);
+                    if (up != null) {
+                        Olympus.LOG.info("event=mine_retire agent={} health={} food={}", agent.alias(), player.getHealth(),
+                                player.getFoodData().getFoodLevel());
+                        goals.put(agent, up.goal());
+                        return up.action();
+                    }
+                }
+            }
             if (trail.shouldBank(player)) {
                 var homeward = trail.retrace(tasks, player, true, false);
                 if (homeward != null) {
