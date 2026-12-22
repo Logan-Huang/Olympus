@@ -45,8 +45,8 @@ public final class SiteHoleProbe {
     private static final String ONLY = System.getProperty("olympus.test.holeCases", "");
     private static final List<String> CREW = List.of("Atlas", "Hermes", "Athena", "Ares", "Apollo", "Iris", "Hades", "Demeter", "Orion");
     private static final Map<String, Integer> NONE = Map.of(), LOGS = Map.of("oak_log", 2), DIRT = Map.of("dirt", 8),
-            PICK = Map.of("wooden_pickaxe", 1), BOARDS = Map.of("oak_planks", 128),
-            KIT = Map.of("oak_planks", 128, "dirt", 16), FILL = Map.of("oak_planks", 64, "dirt", 32);
+            PICK = Map.of("wooden_pickaxe", 1), BOARDS = Map.of("oak_planks", 192),
+            KIT = Map.of("oak_planks", 192, "dirt", 16), FILL = Map.of("oak_planks", 64, "dirt", 32);
 
     private interface Ground { void carve(ServerLevel level, BlockPos origin); }
     private record Hand(BlockPos start, Map<String, Integer> pack) {}
@@ -145,7 +145,7 @@ public final class SiteHoleProbe {
                 List.of(new Hand(new BlockPos(3, -3, 3), NONE), new Hand(new BlockPos(1, 0, -4), KIT)), 2 * BUDGET));
         // Stone in the way and no pickaxe, but wood to make one.
         all.add(new Case("stone-logs", Plan.HUT, (level, at) -> fill(level, at.offset(2, 0, 2), at.offset(3, 1, 3), Blocks.STONE.defaultBlockState()),
-                List.of(new Hand(new BlockPos(1, 0, -4), Map.of("oak_planks", 128, "dirt", 8, "oak_log", 4))), 2 * BUDGET));
+                List.of(new Hand(new BlockPos(1, 0, -4), Map.of("oak_planks", 192, "dirt", 8, "oak_log", 4))), 2 * BUDGET));
         if (ONLY.isEmpty()) return all;
         var names = List.of(ONLY.split(","));
         return all.stream().filter(c -> names.stream().anyMatch(c.name::startsWith)).toList();
