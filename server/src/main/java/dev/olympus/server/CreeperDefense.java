@@ -194,6 +194,13 @@ final class CreeperDefense {
                 : "moving clear of a creeper";
         var away = p.position().subtract(c.position()).horizontal().normalize();
         if (away.lengthSqr() < .5) away = new Vec3(1, 0, 0);
+        if (ground.halted(p, lastSeen)) {
+            if (escape != null) navigator.stop(p);
+            escape = null;
+            var pull = toward == null ? Vec3.ZERO : toward;
+            var foe = new Footwork.Foe(c.getX() - p.getX(), c.getZ() - p.getZ(), 3.1, Hostiles.pace(c), 12);
+            if (ground.run(p, lastSeen, java.util.List.of(foe), pull.x, pull.z)) return false;
+        }
         if (escape == null || escape.subtract(p.position()).horizontalDistance() < 2.85 || p.horizontalCollision
                 || EscapeLane.clearance(escape.subtract(p.position()).horizontal().normalize(), away, nearby) < (nearby.size() > 1 ? -.05 : 0))
             escape = EscapeLane.choose(p, claims, away, nearby, toward);

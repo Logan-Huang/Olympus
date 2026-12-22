@@ -12,7 +12,7 @@ import net.minecraft.world.phys.Vec3;
  * survey runs every few ticks. The step itself is checked again on every tick it is taken.
  */
 final class FightGround {
-    private static final double STRIDE = 0.45, FAR = 3.6, HALF = 0.31;
+    private static final double STRIDE = 0.45, FAR = 3.6, RUN = 5.4, HALF = 0.31;
     /** Room for the body to stop in, short of whatever ended the lane. */
     private static final double BRAKE = 0.4;
     private static final int FRESH = 5;
@@ -20,6 +20,7 @@ final class FightGround {
     private final double[] brink = new double[Footwork.HEADINGS];
     private boolean drops;
     private double ended;
+    private double surveyedTo;
     private Vec3 surveyed;
     private int at;
     private int heading = -1;
@@ -28,15 +29,18 @@ final class FightGround {
     int heading() { return heading; }
 
     /** Walkable distance in every direction. */
-    double[] room(EntityPlayerMPFake p, int now) {
-        if (surveyed != null && now - at < FRESH && surveyed.distanceToSqr(p.position()) < 0.36 || !p.onGround() && surveyed != null)
+    double[] room(EntityPlayerMPFake p, int now) { return room(p, now, FAR); }
+
+    private double[] room(EntityPlayerMPFake p, int now, double far) {
+        if (surveyed != null && surveyedTo >= far && now - at < FRESH && surveyed.distanceToSqr(p.position()) < 0.36 || !p.onGround() && surveyed != null)
             return room;
         surveyed = p.position();
+        surveyedTo = far;
         at = now;
         var terrain = new NavigationTerrain(p).lavaMargin();
         for (int i = 0; i < room.length; i++) {
-            room[i] = lane(p, terrain, Footwork.x(i), Footwork.z(i), FAR);
-            brink[i] = room[i] < FAR - 0.1 && drops ? ended : Footwork.OPEN;
+            room[i] = lane(p, terrain, Footwork.x(i), Footwork.z(i), far);
+            brink[i] = room[i] < far - 0.1 && drops ? ended : Footwork.OPEN;
         }
         return room;
     }
@@ -71,10 +75,48 @@ final class FightGround {
         return true;
     }
 
+    /** A block to climb under any part of the body's next stride. */
     private static boolean rises(EntityPlayerMPFake p, NavigationTerrain terrain, double x, double z) {
-        var next = BlockPos.containing(p.getX() + 0.8 * x, p.getY(), p.getZ() + 0.8 * z);
-        var surface = terrain.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
-        return surface.usable() && surface.y() - p.getY() > 0.6;
+        for (int side = -1; side <= 1; side++) {
+            var next = BlockPos.containing(p.getX() + 0.8 * x + side * HALF * z, p.getY(), p.getZ() + 0.8 * z - side * HALF * x);
+            var surface = terrain.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
+            if (surface.usable() && surface.y() - p.getY() > 0.6) return true;
+        }
+        return false;
+    }
+
+    /**
+     * A run along a route can come to a halt on broken ground, hopping at a bank or turning between two blocked steps
+     * while the pursuer walks up. True for a second and a half after that, for {@link #run} to pick its way out.
+     */
+    boolean halted(EntityPlayerMPFake p, int now) {
+        if (now < detour) return true;
+        if (mark == null || now - markedAt > HALT + 1) {
+            mark = p.position();
+            markedAt = now;
+        } else if (now - markedAt >= HALT) {
+            boolean still = mark.subtract(p.position()).horizontalDistance() < 0.6;
+            mark = p.position();
+            markedAt = now;
+            if (still) detour = now + 30;
+            return still;
+        }
+        return false;
+    }
+
+    private static final int HALT = 8;
+    private int detour, markedAt;
+    private Vec3 mark;
+
+    /** One tick of running from all of them over whatever ground is in view. False with nowhere to go. */
+    boolean run(EntityPlayerMPFake p, int now, java.util.List<Footwork.Foe> foes, double pullX, double pullZ) {
+        var step = Footwork.away(foes, room(p, now, RUN), brink, pullX, pullZ, heading);
+        if (step.stand()) {
+            stand(p);
+            return false;
+        }
+        Navigator.face(p, p.getEyePosition().add(4 * Footwork.x(step.heading()), 0, 4 * Footwork.z(step.heading())), 60f);
+        return walk(p, step.heading(), p.getFoodData().getFoodLevel() > 6);
     }
 
     /** How far the body can go this way before a wall, a hazard, a deeper drop or another body. */

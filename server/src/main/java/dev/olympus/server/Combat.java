@@ -1663,6 +1663,16 @@ final class Combat {
             each.add(p.position().subtract(mob.position()).horizontal().normalize());
         var away = p.position().subtract(near.position()).horizontal().normalize();
         if (away.lengthSqr() < .5) away = p.getLookAngle().horizontal().normalize();
+        if (ground.halted(p, now)) {
+            var foes = new ArrayList<Footwork.Foe>(BRAWLERS + 1);
+            foes.add(foe(p, near));
+            for (var mob : brawlers) if (mob != near && mob.isAlive() && !mob.isRemoved()) foes.add(foe(p, mob));
+            var mate = rally(p);
+            var pull = mate == null ? Vec3.ZERO : mate.subtract(p.position()).horizontal().normalize();
+            if (routed) stopApproach(p);
+            lane = null;
+            if (ground.run(p, now, foes, pull.x, pull.z)) return true;
+        }
         if (lane == null || now - laneAt > 12 || lane.subtract(p.position()).horizontalDistance() < 2.85 || p.horizontalCollision
                 || EscapeLane.clearance(lane.subtract(p.position()).horizontal().normalize(), away, each) < 0) {
             var mate = rally(p);
@@ -1672,6 +1682,10 @@ final class Combat {
         }
         routed = true;
         return navigator.flee(p, lane) == Navigator.Result.WALKING;
+    }
+
+    private static Footwork.Foe foe(EntityPlayerMPFake p, Mob mob) {
+        return new Footwork.Foe(mob.getX() - p.getX(), mob.getZ() - p.getZ(), Hostiles.reach(mob), Hostiles.pace(mob), blow(p, mob));
     }
 
     /** Backed against something: strike what comes, with whatever is in the pack. */

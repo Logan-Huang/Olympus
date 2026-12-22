@@ -91,6 +91,16 @@ class FootworkTest {
         assertFalse(spider.run(), "no need to turn the back on a spider");
     }
 
+    @Test void aRunnerPicksTheOpenSide() {
+        // A bank straight behind, open ground to the left.
+        var room = open();
+        for (int i = 0; i < room.length; i++) if (Footwork.z(i) < -0.3 && Footwork.x(i) > -0.5) room[i] = 0.5;
+        var step = Footwork.away(List.of(zombie(0, 2.5), zombie(0.5, 4)), room, solid(), 0, 0, -1);
+        assertTrue(step.run());
+        assertTrue(Footwork.x(step.heading()) < -0.4);
+        assertEquals(0, step.hurt(), 1e-9);
+    }
+
     @Test void walkingGainsOnAZombie() {
         double gained = Footwork.travelled(13, false) - 13 * ZOMBIE;
         assertTrue(gained > 0.9, "one recharge of a sword");

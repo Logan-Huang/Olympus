@@ -45,13 +45,23 @@ final class Footwork {
      * steps that are about equally safe. {@code last} is the heading in use, kept unless another is clearly better.
      */
     static Step choose(List<Foe> foes, double[] room, double[] brink, int ticks, double pullX, double pullZ, int last, boolean mayRun) {
+        return best(foes, room, brink, ticks, pullX, pullZ, last, 0, mayRun ? 1 : 0, 2.2);
+    }
+
+    /** The way to run when the fight is over for this worker: as far from all of them as the ground in view allows. */
+    static Step away(List<Foe> foes, double[] room, double[] brink, double pullX, double pullZ, int last) {
+        return best(foes, room, brink, 18, pullX, pullZ, last, 1, 1, 9);
+    }
+
+    private static Step best(List<Foe> foes, double[] room, double[] brink, int ticks, double pullX, double pullZ, int last,
+                             int slowest, int fastest, double enough) {
         Step best = null;
         double bestScore = -Double.MAX_VALUE;
         for (int heading = -1; heading < HEADINGS; heading++) {
             if (heading >= 0 && room[heading] < 0.4) continue;
-            for (int gait = 0; gait < (heading >= 0 && mayRun ? 2 : 1); gait++) {
+            for (int gait = heading < 0 ? 0 : slowest; gait <= (heading < 0 ? 0 : fastest); gait++) {
                 var step = follow(foes, heading < 0 ? 0 : room[heading], heading, gait == 1, ticks);
-                double score = -step.hurt() + 0.9 * Math.min(step.clearance(), 2.2) - (gait == 1 ? 0.5 : 0)
+                double score = -step.hurt() + 0.9 * Math.min(step.clearance(), enough) - (gait == 1 ? 0.5 : 0)
                         - 1.4 * exposed(foes, brink, heading, heading < 0 ? 0 : Math.min(room[heading], travelled(ticks, gait == 1)));
                 if (heading >= 0) score += x(heading) * pullX + z(heading) * pullZ + 0.08 * Math.min(room[heading], 4);
                 if (heading == last) score += 0.25;
