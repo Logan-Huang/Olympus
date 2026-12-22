@@ -9,6 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
@@ -32,6 +33,7 @@ import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.entity.EntityTypeTest;
@@ -115,6 +117,8 @@ final class Combat {
     private static final int RECOVERY = 200;
     /** How long to look for a way to an archer across a gap before leaving it. */
     private static final int BARRED = 70;
+    /** A blaze this near can be reached between two volleys. */
+    private static final double BLAZE_RUN = 14;
     /**
      * Attack-on-sight range. Past a skeleton's 16-block firing range so archers are met first, inside
      * the 35-block zombie follow range, and short enough that a busy worker's job is within an easy walk.
@@ -967,7 +971,9 @@ final class Combat {
 
     private static boolean reachable(EntityPlayerMPFake p, Mob mob, Hostiles.Profile kind, boolean launcher, double distance) {
         double dy = mob.getY() - p.getY();
-        if (kind.kind() == Kind.FLYING) return launcher || Math.abs(dy) <= 2.5 && distance <= 5;
+        // A blaze sinks to the height of whoever it shoots at. Once it hovers low, running up to it ends the volleys.
+        if (kind.kind() == Kind.FLYING) return launcher || Math.abs(dy) <= 2.5
+                && distance <= (mob.getType() == EntityTypes.BLAZE && armed(p) ? BLAZE_RUN : 5);
         // A drowned or guardian out in deep water would lure a worker in after it, and water stops arrows.
         if (mob.isUnderWater() && distance > 3) return false;
         if (mob.isInWater() && !mob.onGround() && !launcher && distance > 3) return false;
@@ -1768,6 +1774,7 @@ final class Combat {
 
     /** Guard before drawing, switching weapons or advancing. Keep the actual arc in front of the shield. */
     private boolean intercept(EntityPlayerMPFake p) {
+        if (incoming.returnable() && incoming.path().distance() < 1) return sendBack(p);
         boolean shield = !incoming.splash() && ownsShield(p);
         // An unshielded duelist already sidesteps the observed draw and can strike while moving.
         // Keep updating that draw through release instead of resetting the timing on a flying arrow.
@@ -1794,6 +1801,27 @@ final class Combat {
             guarding = false;
         }
         return dodgeShot(p);
+    }
+
+    /**
+     * Stand and hit a fireball back. It flies straight and was aimed at this spot, so standing still brings it within
+     * reach, while a step aside only moves the blast a block away. The swing needs no charge. It goes back along the line
+     * it has just come down, so nobody stands in its way.
+     */
+    private boolean sendBack(EntityPlayerMPFake p) {
+        if (using && p.isUsingItem() && p.getUsedItemHand() == InteractionHand.MAIN_HAND) cancelDraw(p);
+        else if (using) stopUse(p);
+        guarding = false;
+        if (routed || crossing != null) stopApproach(p);
+        Survival.inputs(p).stopMovement().setSprinting(false);
+        detail = "hitting back a fireball";
+        var ball = incoming.body();
+        Navigator.face(p, ball.getBoundingBox().getCenter(), 90f);
+        if (EntityReach.aim(p, ball) == null) return true;
+        p.connection.handleAttack(new ServerboundAttackPacket(ball.getId()));
+        p.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+        Olympus.LOG.info("event=fireball_return agent={} distance={}", alias, round(p.distanceTo(ball)));
+        return true;
     }
 
     /** Run across the line of a shot already in the air. */
