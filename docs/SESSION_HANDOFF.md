@@ -4,7 +4,8 @@
 
 What changed and where (ADR 0031):
 - `HouseDuty` decides when another crew takes over and words the reason. `AgentManager.houseStopped`, `siteWorker` and `returnToHouse` drive it. `SetAside` keeps houses the owner replaced. `want`/`wish` hold an order until its first block stands.
-- `AgentManager.recruit` ranks by distance, failed attempts, height in a tree or underground, and boards carried. `standby` lets three busy residents wait for each other.
+- `AgentManager.recruit` ranks with `HouseDuty.effort`: distance, failed attempts, height in a tree or underground, and boards carried. `deadEnds` leaves out who found no way from where they stand. `standby` lets three busy residents wait for each other.
+- `AgentManager.callFoundingCrew` turns an automatic first home that found no plot or no crew into an order without an owner. It uses the same path as "build a house near me".
 - Getting back to work: `SiteExit` (out of a closed house), `GalleryAccess` (ladder onto standing walls, now also for ordinary houses), `Skill.displaced`, `TreeDescent`, and `Footpaths` with `TrailWalk`, which follow cells the crew stood on this session. `Walk` and `ShelfDescent` call the last two.
 - `GradeOrder` and `Grade.again` for plots with more than one layer to cut. `LightLoad` frees pack slots. `SchematicBuild` skips a foundation cell after four tries and stops after 7,200 ticks without a block.
 - `HouseProbe` finds `AgentManager.resumeSite(Entry)` and `orderHouse(UUID, BlockPos, Direction)` by reflection. Keep those signatures.
@@ -12,12 +13,14 @@ What changed and where (ADR 0031):
 Open questions and next priorities:
 1. The owner's own world has not been checked. `logs/latest.log` settles which failure they met: look for `event=planning_suspended`, `project_end`, `house_near` and `site_order`.
 2. A Studio design cannot be finished without the listed materials. Studio could offer only what the crew can make, or say so before **Build in survival**.
-3. Wood is the bottleneck: 5,000–12,500 ticks to the first block. Builders also spend house planks on wooden swords and axes, which costs a crew change.
-4. Night kills builders on supply trips (eight deaths in the slowest run). They have no armor then.
+3. Wood is the bottleneck: most of the 12 to 20 minutes a home takes goes into finding it. Builders also spend house planks on wooden swords and axes, which costs a crew change.
+4. Night kills builders on supply trips (five deaths in one of the final runs, eight in an earlier one). They have no armor then.
 5. With no home there is no chest, so miners who should unload stone wait idle (`AgentManager.shareStone` returns early while no building is complete).
 6. A resident below a bank with no visible route stays there until the next task.
 7. An order without its first block is kept in memory only. After a restart the owner has to repeat it. Houses with a block are resumed from the journal.
-8. The last grading cell can fail four times in eight seconds while somebody stands on it (“occupied footing”). The next crew finished it, but a longer pause would save the change of crew.
+8. A resident who joins inside a lilac, sunflower, peony, rose bush or small flower cannot leave: `NavigationTerrain.clear` refuses the cell they stand in. On this branch Apollo stood in a lilac for 13,000 ticks (seed 8675309). The fix (`NavigationTerrain.underfoot`) is on the Nether branch and still has to be seen working together with this one.
+9. After an owner's order or a house finished by a later crew, no second settlement house starts until the server restarts.
+10. `FoodTrip.approach` (line 324) fails with a null `child` when game is in view but the hunt cannot start, because `stopChild` runs first. The task ends and the agent goes on. Seen once.
 
 ## December 22 · Chat, Nether and house portals: integration notes
 

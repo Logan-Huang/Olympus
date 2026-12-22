@@ -6,22 +6,34 @@ The owner reported that no house had been built. The house suites before this ha
 
 Before, on 7653045, no house was finished in 3 of 3 runs. A builder's death stopped the first home at 11 of 310 blocks for good (seed 7028296076307901882, 48,000 ticks). An ordered cottage ended at 0 of 181 after 18 seconds, because one builder found no way to the others (seed 8675309, watched for 10,200 ticks). A Studio order crashed the decision loop (`AgentManager.helpOnSite`, `event=planning_suspended`), and every idle resident stood still from then on (71 of 568, watched for 40,800 ticks).
 
-What changed is in [decision 0031](DECISIONS/0031-houses-outlive-their-crew.md): another crew takes over a house that stopped, also after a restart; the owner reads why in chat, the live feed and Projects; a place nobody can reach is given up for one the crew can; builders get back onto standing walls; and an error only pauses decisions.
+What changed is in [decision 0031](DECISIONS/0031-houses-outlive-their-crew.md): another crew takes over a house that stopped, also after a restart; three residents are called together for the first home when chance does not bring them; the owner reads why in chat, the live feed and Projects; a place nobody can reach is given up for one the crew can; builders get back onto standing walls; and an error only pauses decisions.
 
-Final code, one run each:
+Final server code (8accbb7), one run each. Ticks count from the start of the run, 20 to a second in ordinary play.
 
-| Run | Result |
-|---|---|
-| 245, seed 7028…, one builder called away at 70% | @CUT@ |
-| 245, seed 8675309 | @H86@ |
-| 246, seed 7028…, ordered in the valley at 66, −24 | 181/181, first block at 12,466 ticks, built at 18,080, moved to −24, 91, 38 |
-| 246, seed 8675309 | @O86@ |
-| 245 with a restart at half a house, seed 7028… | @RET@ |
-| 247, Studio design, seed 7028… | **Not finished**: 157/568 after 48,000 ticks. The design needs materials the crew cannot make, and nobody brought them. Decisions stayed on, and chat listed the materials at the start. |
+| Run | First block | Finished | Result |
+|---|---|---|---|
+| 245, nobody asks, seed 7028… | 6,795 | 15,389 | 181/181 at −21, 91, 43. Two crews found no plot first. |
+| 245, seed 7028…, one builder called away at 70% | 9,104 | 23,794 | 181/181 at −21, 91, 42. The next crew started after 5 seconds. Five deaths. |
+| 245, seed 8675309 | 9,446 | 16,648 | 181/181 at −50, 68, 85, sixth crew |
+| 246, ordered in the valley at 66, −24, seed 7028… | 7,792 | 14,504 | 181/181 at −23, 91, 45. Two crews found no way to the valley, so it moved about 110 blocks. |
+| 246, ordered beside the spawn, seed 8675309 | 18,511 | 21,542 | 181/181 at 38, 65, 72, after six crews that found no plot (four), no way there, or could not level it. Two deaths. |
+| 245, server restarted at half a house, seed 7028… | by 7,562 | 1,611 after the restart | 153/303 before, 303/303 after |
 
-Earlier code of this round failed some of these: the restart run stopped at 259/310 (grass in the ladder's way) and passed after that was fixed. A home takes 5,000–12,500 ticks to its first block and 10,000–45,500 to its last, which is 8–38 minutes at 20 ticks per second. Most of that is finding wood. The slowest run lost eight residents to skeletons and zombies, and wood for the last crews took 11,000 ticks.
+Not repeated on the final code: “build a simple house near me” with a Studio design saved (247, seed 7028…) finished 181/181 at 10,998 ticks on 7327524. On 6835773, seed 1 finished without an order at 15,606 ticks, and with one at 8,617 on 7327524. A Studio design itself was **not finished** on d438cc7: 157/568 after 48,000 ticks. It needs materials the crew cannot make, and nobody brought them. Decisions stayed on, and chat listed the materials at the start.
 
-Regression on the final code: @REG@
+Failures on earlier code of this round, each followed by a fix and a passing run:
+
+| Run | Result | Cause |
+|---|---|---|
+| Restart pair, seed 7028… | 259/310 | Grass in the ladder's way |
+| Restart pair, seed 7028… | 79/181 after 48,000 | Builder standing in tall grass; foreman with a second pickaxe |
+| 245, seed 8675309 (7327524) | No house after 48,000 | No three residents free side by side, no level ground looked for |
+| 246, seed 8675309 (c9fdd17) | 0/181 after 31,800, stopped by hand | The same walled-in builders were asked again and again |
+| Restart pair, seed 7028… (c9fdd17) | 149/310 after 48,000 | The builder with 255 boards was left out, and the next crew looked for wood for 7,200 ticks |
+
+On the final code a home took 12 to 20 minutes of play, most of it finding wood or a plot. This is one run per case. The earlier failures came and went between runs of the same seed, so a slower house or another change of crew is still likely.
+
+Regression on 8accbb7, all passed: hill house (240), Studio design near the owner with materials supplied (241), interrupted house (242), hill grading (243), base (4), three-player shelter (1 and 2), generated-world shelter on seed 1 (12), gallery wing with restart (64), and the server unit tests. The schematic, resume and ledge suites (93, 94, 96, 75) passed on d438cc7 and were not repeated.
 
 ## December 22 · Chat, the Nether from ordinary play, and portals beside houses
 
