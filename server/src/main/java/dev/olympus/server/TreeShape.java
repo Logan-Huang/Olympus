@@ -153,7 +153,7 @@ final class TreeShape {
         var open = new ArrayDeque<Cell>(List.of(start));
         var been = new HashSet<Cell>(open);
         boolean unseen = false;
-        while (!open.isEmpty() && been.size() < 400) {
+        while (!open.isEmpty() && been.size() < 120) {
             var cell = open.removeFirst();
             if (view.leafy(cell)) return Hold.OURS;
             for (int dy = 0; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
@@ -267,10 +267,19 @@ final class TreeShape {
                 var next = cell.offset(dx, dy, dz);
                 if (Math.abs(next.x - start.x) > SPREAD || Math.abs(next.z - start.z) > SPREAD || !been.add(next)) continue;
                 var look = looks.computeIfAbsent(next, view::at);
-                hidden |= look == Look.HIDDEN;
+                // Wood always hides what is level with it on the far side. A gap below shows it holds nothing up.
+                hidden |= look == Look.HIDDEN && (dy < 0 || !gapUnder(next, view, looks));
                 if (look == Look.LOG || look == Look.BEAM) open.addLast(next);
             }
         }
         return new Foot(lowest, !hidden && open.isEmpty());
+    }
+
+    private static boolean gapUnder(Cell cell, View view, Map<Cell, Look> looks) {
+        for (int i = 1; i <= COLUMN; i++) {
+            var look = looks.computeIfAbsent(cell.offset(0, -i, 0), view::at);
+            if (look != Look.HIDDEN) return look == Look.OPEN;
+        }
+        return false;
     }
 }

@@ -97,6 +97,15 @@ final class TreeShapeTest {
         assertEquals(new TreeShape.Foot(new Cell(1, 4, 0), true), TreeShape.foot(new Cell(2, 5, 0), world, 160));
     }
 
+    @Test void abandonedCrownIsCertainThoughItsOwnLogsHideTheFarSide() {
+        var world = new Drawing().column(0, 0, 3, 6);
+        for (int y = 3; y <= 6; y++) for (int x = -1; x <= 1; x++) world.hidden.add(new Cell(x, y, 1));
+        assertEquals(new TreeShape.Foot(new Cell(0, 3, 0), true), TreeShape.foot(new Cell(0, 3, 0), world, 160));
+        // A trunk could stand there if the ground below is out of sight as well.
+        for (int y = -2; y < 3; y++) world.hidden.add(new Cell(0, y, 1));
+        assertFalse(TreeShape.foot(new Cell(0, 3, 0), world, 160).sure());
+    }
+
     @Test void giantTrunkHasFourColumns() {
         var world = new Drawing().column(0, 0, 0, 6).column(1, 0, 0, 6).column(0, 1, 0, 6).column(1, 1, 0, 6);
         assertTaken(world, true);

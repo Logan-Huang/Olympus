@@ -58,6 +58,8 @@ public final class TreeFellingProbe {
     private final String tool = System.getProperty("olympus.test.treeTool", "iron_axe");
     /** Percent of the ground around each tree under short or tall grass. */
     private final int grass = Integer.getInteger("olympus.test.treeGrass", 0);
+    /** none, carpentry or neighbour: wood near each tree that the order must leave alone. */
+    private final String trap = System.getProperty("olympus.test.treeTrap", "none");
     private final boolean trace = Boolean.getBoolean("olympus.test.treeTrace");
     private final boolean strict = Boolean.getBoolean("olympus.test.requireTrees");
     private final ArrayDeque<Order> orders = new ArrayDeque<>();
@@ -69,7 +71,7 @@ public final class TreeFellingProbe {
     private record Order(String species, int number) {}
 
     private static final class Tally {
-        int trees, complete, completeLater, logs, left, leftLater, unseen, loose, steps, failed, hurt;
+        int taken, traps, trees, complete, completeLater, logs, left, leftLater, unseen, loose, steps, failed, hurt;
         long time;
         final List<Integer> partial = new ArrayList<>();
     }
@@ -82,6 +84,8 @@ public final class TreeFellingProbe {
         Block wood;
         Item log;
         final Map<BlockPos, BlockState> logs = new LinkedHashMap<>();
+        /** Wood beside the tree that is not part of it. */
+        final Map<BlockPos, BlockState> traps = new LinkedHashMap<>();
         final Set<BlockPos> recorded = new HashSet<>();
         final Set<BlockPos> passed = new LinkedHashSet<>();
         Gather work;
@@ -128,11 +132,11 @@ public final class TreeFellingProbe {
         boolean whole = true;
         for (var entry : tallies.entrySet()) {
             var t = entry.getValue();
-            whole &= t.completeLater == t.trees && t.trees == count;
+            whole &= t.completeLater == t.trees && t.trees == count && t.taken == 0;
             LOG.info(String.format(Locale.ROOT, "TREE_FELLING species=%s trees=%d complete=%d (%.0f%%) complete_later=%d logs=%d left=%d "
-                            + "never_recorded=%d left_later=%d loose=%d steps_left=%d failed=%d hurt=%d ticks_per_tree=%d partial=%s",
+                            + "never_recorded=%d left_later=%d loose=%d steps_left=%d failed=%d hurt=%d ticks_per_tree=%d traps=%d taken=%d partial=%s",
                     entry.getKey(), t.trees, t.complete, 100.0 * t.complete / Math.max(1, t.trees), t.completeLater, t.logs, t.left,
-                    t.unseen, t.leftLater, t.loose, t.steps, t.failed, t.hurt, t.time / Math.max(1, t.trees), t.partial));
+                    t.unseen, t.leftLater, t.loose, t.steps, t.failed, t.hurt, t.time / Math.max(1, t.trees), t.traps, t.taken, t.partial));
         }
         check(!strict || whole, "Trees were left standing");
         return true;
@@ -198,9 +202,12 @@ public final class TreeFellingProbe {
             }
         }
         check(!lane.logs.isEmpty(), "Could not grow " + lane.order);
-        overgrow(level, lane);
         lane.wood = lane.logs.values().iterator().next().getBlock();
         lane.log = lane.wood.asItem();
+        lane.traps.clear();
+        if (trap.equals("carpentry")) build(level, lane);
+        if (trap.equals("neighbour")) neighbour(level, lane, feature);
+        overgrow(level, lane);
         lane.recorded.clear();
         lane.passed.clear();
         lane.work = null;
@@ -228,6 +235,35 @@ public final class TreeFellingProbe {
         }
         p.snapTo(Vec3.atBottomCenterOf(stand));
         p.connection.resetPosition();
+    }
+
+    /** Somebody's woodwork right beside the tree: a bare post, a low beam against the trunk and a beam end on planks. */
+    private static void build(ServerLevel level, Lane lane) {
+        var upright = lane.wood.defaultBlockState();
+        var beam = upright.setValue(BlockStateProperties.AXIS, net.minecraft.core.Direction.Axis.X);
+        for (int y = 0; y < 3; y++) lay(level, lane, lane.root.offset(3, y, 0), upright);
+        lay(level, lane, lane.root.offset(-1, 1, 0), beam);
+        lay(level, lane, lane.root.offset(-2, 1, 0), beam);
+        var end = lane.root.offset(0, 2, -1);
+        if (level.getBlockState(end).isAir() && level.getBlockState(end.north()).isAir()) {
+            level.setBlock(end.north(), Blocks.OAK_PLANKS.defaultBlockState(), 2);
+            lay(level, lane, end, upright);
+        }
+    }
+
+    private static void lay(ServerLevel level, Lane lane, BlockPos pos, BlockState state) {
+        if (!level.getBlockState(pos).isAir()) return;
+        level.setBlock(pos, state, 2);
+        lane.traps.put(pos.immutable(), state);
+    }
+
+    /** A second tree of the same kind three blocks away. Its trunk must outlive the first order. */
+    private void neighbour(ServerLevel level, Lane lane, net.minecraft.world.level.levelgen.feature.Feature feature) {
+        var foot = lane.root.offset(3, 0, 1);
+        var random = RandomSource.create(seed * 104729L + lane.order.number);
+        feature.place(level, level.getChunkSource().getGenerator(), random, foot);
+        for (int y = 0; level.getBlockState(foot.above(y)).is(lane.wood); y++)
+            if (!lane.logs.containsKey(foot.above(y))) lane.traps.put(foot.above(y).immutable(), level.getBlockState(foot.above(y)));
     }
 
     /** Undergrowth like that of a savanna, right up to the trunk. The same tufts for the same tree. */
@@ -298,6 +334,13 @@ public final class TreeFellingProbe {
         tally.unseen += lane.unseen;
         tally.time += lane.age;
         if (lane.left == 0) tally.complete++;
+        var taken = lane.traps.entrySet().stream().filter(wood -> level.getBlockState(wood.getKey()) != wood.getValue())
+                .map(wood -> offset(lane, wood.getKey())).toList();
+        // An order may choose either of two trees. It only goes wrong when it cuts into both trunks.
+        if (trap.equals("neighbour") && level.getBlockState(lane.root).is(lane.wood)) taken = List.of();
+        tally.traps += lane.traps.size();
+        tally.taken += taken.size();
+        if (!taken.isEmpty()) LOG.info("TREE_TAKEN species={} number={} logs={}", lane.order.species, lane.order.number, taken);
         if (lane.outcome != Skill.Outcome.SUCCESS) tally.failed++;
         LOG.info("TREE_TRIAL species={} number={} logs={} left={} never_recorded={} outcome={} ticks={} held={} shape={} detail={}",
                 lane.order.species, lane.order.number, lane.logs.size(), lane.left, lane.unseen, lane.outcome, lane.age,
@@ -307,7 +350,8 @@ public final class TreeFellingProbe {
     private boolean finish(ServerLevel level, Lane lane, EntityPlayerMPFake p) {
         var tally = tallies.get(lane.order.species);
         int left = standing(level, lane).size(), steps = 0, loose = 0;
-        for (var pos : box(lane)) if (level.getBlockState(pos).is(BlockTags.LOGS) && !lane.logs.containsKey(pos)) steps++;
+        for (var pos : box(lane)) if (level.getBlockState(pos).is(BlockTags.LOGS) && !lane.logs.containsKey(pos)
+                && !lane.traps.containsKey(pos)) steps++;
         for (var item : level.getEntitiesOfClass(ItemEntity.class, new AABB(lane.root).inflate(26, 44, 26)))
             if (item.getItem().is(lane.log)) loose += item.getItem().getCount();
         tally.leftLater += left;
