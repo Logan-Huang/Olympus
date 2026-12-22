@@ -86,6 +86,7 @@ public final class TreeFellingProbe {
         final Map<BlockPos, BlockState> logs = new LinkedHashMap<>();
         /** Wood beside the tree that is not part of it. */
         final Map<BlockPos, BlockState> traps = new LinkedHashMap<>();
+        final ConstructionJob site = new Site();
         final Set<BlockPos> recorded = new HashSet<>();
         final Set<BlockPos> passed = new LinkedHashSet<>();
         Gather work;
@@ -98,6 +99,23 @@ public final class TreeFellingProbe {
         String detail = "";
 
         Lane(String name, BlockPos plot) { this.name = name; this.plot = plot; }
+    }
+
+    /** Only holds a yard. */
+    private static final class Site extends ConstructionJob {
+        @Override boolean active() { return true; }
+        @Override boolean built() { return false; }
+        @Override PortalCourt court() { return null; }
+        @Override LiveSnapshot.Project snapshot() { return null; }
+        @Override String status() { return "test site"; }
+        @Override Skill member(Agent agent) { return null; }
+        @Override void finished(Tasks.Completion completion) { }
+        @Override boolean working(Agent agent) { return false; }
+        @Override void transfer(Agent from, Agent to) { }
+        @Override BlockPos rally() { return BlockPos.ZERO; }
+        @Override int width() { return 1; }
+        @Override int depth() { return 1; }
+        @Override Skill volunteer(Agent agent, EntityPlayerMPFake player) { return null; }
     }
 
     public static int limit() { return 400000; }
@@ -207,6 +225,7 @@ public final class TreeFellingProbe {
         lane.traps.clear();
         if (trap.equals("carpentry")) build(level, lane);
         if (trap.equals("neighbour")) neighbour(level, lane, feature);
+        if (trap.equals("yard")) site(level, lane);
         overgrow(level, lane);
         lane.recorded.clear();
         lane.passed.clear();
@@ -264,6 +283,13 @@ public final class TreeFellingProbe {
         feature.place(level, level.getChunkSource().getGenerator(), random, foot);
         for (int y = 0; level.getBlockState(foot.above(y)).is(lane.wood); y++)
             if (!lane.logs.containsKey(foot.above(y))) lane.traps.put(foot.above(y).immutable(), level.getBlockState(foot.above(y)));
+    }
+
+    /** A building site whose working margin ends two blocks from the trunk. Limbs over it are off limits until the
+     * first order is over. Then the site is released, and the remembered tree has to come down whole. */
+    private void site(ServerLevel level, Lane lane) {
+        claims.reserveYard(lane.site, new AABB(lane.root.offset(-12, 0, 6)).expandTowards(24, 30, 8));
+        for (var pos : lane.logs.keySet()) if (claims.inYard(pos)) lane.traps.put(pos, level.getBlockState(pos));
     }
 
     /** Undergrowth like that of a savanna, right up to the trunk. The same tufts for the same tree. */
@@ -324,6 +350,7 @@ public final class TreeFellingProbe {
     }
 
     private void first(ServerLevel level, Lane lane, EntityPlayerMPFake p) {
+        claims.releaseYard(lane.site);
         var tally = tallies.get(lane.order.species);
         var left = standing(level, lane);
         lane.left = left.size();

@@ -1285,10 +1285,11 @@ final class Gather implements Skill {
         return nextCrown(player);
     }
 
+    /** Level ground beside the stump. On a slope one block higher or lower will do. */
     private static BlockPos landingBeside(EntityPlayerMPFake player, BlockPos base, java.util.Set<BlockPos> shut) {
         var terrain = new NavigationTerrain(player, true);
-        for (var side : Direction.Plane.HORIZONTAL) {
-            var next = base.relative(side);
+        for (int rise : new int[] {0, 1, -1}) for (var side : Direction.Plane.HORIZONTAL) {
+            var next = base.relative(side).above(rise);
             var surface = terrain.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
             if (!shut.contains(next) && surface.usable() && Math.abs(surface.y() - next.getY()) < 0.1
                     && Protection.permits(player, next)) return next;

@@ -44,7 +44,7 @@ final class Treetops {
         queue.removeIf(t -> t.expires < now || t.tries >= 5 || claims.building(t.root));
         for (var it = queue.iterator(); it.hasNext();) {
             var tree = it.next();
-            if (now < tree.retry || claims.inYard(tree.root) || !Protection.permits(p, tree.root)
+            if (now < tree.retry || claims.inYard(tree.root) || tree.waiting(claims) || !Protection.permits(p, tree.root)
                     || !TimberDrops.room(p, tree.wood.asItem()) || tree.root.distSqr(p.blockPosition()) > 96 * 96) continue;
             it.remove();
             tree.tries++;
@@ -82,6 +82,11 @@ final class Treetops {
             var step = steps.peekFirst();
             if (step != null && !trunk(step)) pole = step;
             return pole;
+        }
+
+        /** All that is left hangs over a building site. Trying before the site is released only uses up the tries. */
+        boolean waiting(Claims claims) {
+            return base == null && steps.isEmpty() && !seen.isEmpty() && seen.keySet().stream().allMatch(claims::inYard);
         }
 
         /** The lift has left the trunk for another spot under or beside a remaining log. */
@@ -235,7 +240,8 @@ final class Treetops {
                 var pos = pos(cell);
                 // Our own paid lift is not a limb.
                 if (steps.contains(pos)) return TreeShape.Look.OPEN;
-                if (!Protection.permits(p, pos) || claims.inYard(pos) || claims.building(pos)) return TreeShape.Look.SOLID;
+                // A limb over somebody's building site is noted like any other. Nobody cuts it before the site is released.
+                if (!Protection.permits(p, pos) || claims.building(pos)) return TreeShape.Look.SOLID;
                 var hit = Sight.throughLeaves(p, Vec3.atCenterOf(pos));
                 if (hit == null) return TreeShape.Look.HIDDEN;
                 if (hit.getType() == HitResult.Type.MISS) {
