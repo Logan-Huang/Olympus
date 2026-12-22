@@ -21,6 +21,13 @@ final class Navigator {
     void roofTrip() { roof = true; }
     boolean onRoof() { return roof; }
     private boolean lavaMargin;
+    private boolean country;
+
+    /** See {@link NavigationTerrain#country}. */
+    Navigator country() {
+        country = true;
+        return this;
+    }
 
     /** Nether jobs keep one cell between every step and seen lava. See NavigationTerrain.lavaMargin. */
     Navigator lavaMargin() {
@@ -259,6 +266,7 @@ final class Navigator {
         if (surfaceOnly && !emergency) terrain.surfaceTrip();
         if (roof && !emergency) terrain.roofTrip();
         if (lavaMargin) terrain.lavaMargin();
+        if (country) terrain.country();
         var here = new Cell(player.getBlockX(), player.getBlockZ());
         if (roof && !emergency && terrain.crossTread(goal)) {
             clearPath();

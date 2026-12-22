@@ -16,7 +16,10 @@ final class LavaWatch {
     private LavaWatch() {}
 
     /** The nearest visible lava within {@code radius} blocks (Chebyshev) of {@code center}, or null. */
-    static BlockPos visible(ServerPlayer p, BlockPos center, int radius) {
+    static BlockPos visible(ServerPlayer p, BlockPos center, int radius) { return visible(p, center, radius, Integer.MIN_VALUE); }
+
+    /** @param lowest leave out lava below this height: under the floor it cannot run toward the player */
+    static BlockPos visible(ServerPlayer p, BlockPos center, int radius, int lowest) {
         var level = p.level();
         BlockPos best = null;
         double nearest = Double.MAX_VALUE;
@@ -24,7 +27,7 @@ final class LavaWatch {
             for (int dy = -radius; dy <= radius; dy++) {
                 for (int dz = -radius; dz <= radius; dz++) {
                     var pos = center.offset(dx, dy, dz);
-                    if (!level.isLoaded(pos) || !level.getBlockState(pos).is(Blocks.LAVA)) continue;
+                    if (pos.getY() < lowest || !level.isLoaded(pos) || !level.getBlockState(pos).is(Blocks.LAVA)) continue;
                     double distance = pos.distSqr(center);
                     if (distance >= nearest || !seen(p, pos)) continue;
                     best = pos.immutable();

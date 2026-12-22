@@ -33,6 +33,7 @@ import java.util.function.Consumer;
  * -10, 90, 40 where a live Hearth house halted three times on 2026-12-19. Test-only setup: the
  * spawn point, a heightmap read for that point, and supplied kits. Everything else is the shipped path.
  * 240 Hearth house, three workers. 243 the same from the second live site. 241 the owner's newest Studio export via "build a house near me".
+ * 244 a Hearth house ordered with a Nether portal, which one resident must then build beside it unasked.
  * 242 a Hearth house stopped part way ("Replace") and resumed from its receipts ("finish the house").
  */
 public final class HouseProbe {
@@ -78,6 +79,7 @@ public final class HouseProbe {
         if (list.getPlayerCount() != crew.size() || ticks == 0 && list.getPlayers().stream().anyMatch(p -> !p.onGround()))
             return false;
         if (++ticks == 1) {
+            console = command;
             setup(server, command);
             return false;
         }
@@ -129,6 +131,8 @@ public final class HouseProbe {
         var site = PHASE == 243 ? surface(server.overworld(), -6, 28) : surface(server.overworld(), SITE_X, SITE_Z);
         LOG.info("HOUSE_START {}", manager.buildNear(crew.get(0), crew.get(1), crew.get(2), null, site));
         house = field("project");
+        // What "build a house with a nether portal" sets once its crew has started.
+        if (PHASE == 244) StockProbe.tasks().portals.wish(true);
     }
 
     /** The kit BayHouseProbe gives a Studio cottage crew, in oak. Test only. */
@@ -143,6 +147,7 @@ public final class HouseProbe {
     }
 
     private boolean house(ServerLevel world, PlayerList list) {
+        if (court != null) return portal(world, list);
         var current = (BaseProject) field("project");
         if (current != house && current != null) {
             LOG.info("HOUSE_SWITCH from={} to={}", house == null ? null : house.status(), current.status());
@@ -201,9 +206,62 @@ public final class HouseProbe {
         var terrain = java.util.regex.Pattern.compile("cuts=(\\d+) fills=(\\d+) supports=(\\d+)").matcher(site);
         check(PHASE == 242 || terrain.find() && Integer.parseInt(terrain.group(1)) + Integer.parseInt(terrain.group(2))
                 + Integer.parseInt(terrain.group(3)) > 0, "The hillside fixture chose level ground: " + site);
+        if (PHASE == 244) {
+            planPortal(world, list, entry);
+            return false;
+        }
         LOG.info("HOUSE_PASS phase={} status={} retries={} gradeDeferred={} floorDeferred={} floorStance={} floorRetained={} ticks={}",
                 PHASE, house.status(), count(log, "event=project_retry "), count(log, "event=grade_deferred "),
                 count(log, "event=floor_deferred "), count(log, "event=floor_stance "), count(log, "event=floor_retained "), ticks);
+        return true;
+    }
+
+    // ---- 244: the portal beside the finished house ----
+
+    private PortalCourt court;
+    private Consumer<String> console;
+    private int planned;
+
+    /** Atlas gets what a diamond-age resident carries, and the crew goes back to choosing its own work. */
+    private void planPortal(ServerLevel world, PlayerList list, ProjectJournal.Entry entry) {
+        var tasks = StockProbe.tasks();
+        court = tasks.portals.court(entry.x(), entry.z(), 32);
+        check(court != null && !tasks.portals.wished(), "The finished house has no planned portal");
+        planned = ticks;
+        var p = list.getPlayer(crew.getFirst().id());
+        p.getInventory().clearContent();
+        for (var id : List.of("iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots", "iron_sword", "iron_axe", "iron_shovel",
+                "diamond_pickaxe", "shield", "flint_and_steel", "crafting_table")) give(p, id, 1);
+        give(p, "obsidian", 10);
+        give(p, "cobblestone", 32);
+        give(p, "torch", 16);
+        give(p, "bread", 24);
+        p.setHealth(p.getMaxHealth());
+        p.getFoodData().setFoodLevel(20);
+        world.clockManager().setTotalTicks(world.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.WORLD_CLOCK)
+                .getOrThrow(net.minecraft.world.clock.WorldClocks.OVERWORLD), 24_500);
+        console.accept("mode Atlas civilization");
+        LOG.info("HOUSE_PORTAL planned court={} house={}", court, entry.name());
+    }
+
+    private boolean portal(ServerLevel world, PlayerList list) {
+        var tasks = StockProbe.tasks();
+        var atlas = crew.getFirst();
+        var p = list.getPlayer(atlas.id());
+        if (ticks % 200 == 0) LOG.info("HOUSE_PORTAL tick={} at={} job={} state={}", ticks - planned, p.blockPosition().toShortString(),
+                tasks.skill(atlas), tasks.state(atlas));
+        check(ticks - planned < 24_000, "No portal beside the house: " + tasks.state(atlas) + " | " + tasks.report(atlas));
+        if (tasks.portals.court(court.x(), court.z(), 32) != null || tasks.portalBuilder() != null) return false;
+        var cells = new java.util.ArrayList<BlockPos>();
+        for (var pos : BlockPos.betweenClosed(court.x() - 28, court.y() - 24, court.z() - 28, court.x() + court.width() + 28,
+                court.y() + 24, court.z() + court.depth() + 28)) if (world.getBlockState(pos).is(Blocks.NETHER_PORTAL)) cells.add(pos.immutable());
+        check(cells.size() == 6, "Expected one lit portal, found " + cells.size() + " blocks: " + tasks.report(atlas));
+        int gap = cells.stream().mapToInt(c -> Math.max(Math.max(court.x() - c.getX(), c.getX() - (court.x() + court.width() - 1)),
+                Math.max(court.z() - c.getZ(), c.getZ() - (court.z() + court.depth() - 1)))).min().orElseThrow();
+        check(gap > PortalCourt.GAP && gap <= PortalCourt.REACH, "Portal " + gap + " blocks from the house");
+        ProjectJournal journal = field("journal");
+        verifyHouse(world, journal.latest());
+        LOG.info("HOUSE_PASS phase=244 portal={} gap={} ticks={} report={}", cells.getFirst().toShortString(), gap, ticks - planned, tasks.report(atlas));
         return true;
     }
 

@@ -113,6 +113,112 @@ final class NetherLogicTest {
     }
 
     @Test
+    void aTunnelMouthOnALavaLakeIsPouredFromTwoBlocksBack() {
+        // A tunnel two high and one wide along x, opening on a lake at x = 5.
+        var grid = new Grid();
+        var lava = new ArrayList<int[]>();
+        for (int x = 0; x <= 4; x++) {
+            grid.put(x, 0, 0, Seen.SOLID).put(x, 1, 0, Seen.AIR).put(x, 2, 0, Seen.AIR);
+            for (int y = 1; y <= 4; y++) grid.put(x, y, 1, Seen.SOLID).put(x, y, -1, Seen.SOLID);
+            grid.put(x, 3, 0, Seen.SOLID).put(x, 4, 0, Seen.SOLID);
+        }
+        for (int x = 5; x <= 12; x++) for (int z = -5; z <= 5; z++) lava.add(new int[]{x, 0, z});
+        assertNull(PortalFrame.cast(grid, lava, 0, 4, 0), "no room to raise a block under the roof as it is");
+        var cast = PortalFrame.cast(grid, lava, 0, 4, 0, 2);
+        assertNotNull(cast, "the roof can be opened");
+        assertEquals(4, cast.rx());
+        assertEquals(0, cast.rz());
+        assertTrue(cast.sx() == 3 || cast.sx() == 2, "back along the tunnel: " + cast);
+        assertEquals(0, cast.sz());
+    }
+
+    @Test
+    void aCooledSheetOverDeepLavaIsMinedFromTheFarSideBackToTheRim() {
+        // Every cell of the lake within five of the rim has set. Each block taken shows more lava under it.
+        var sheet = new java.util.HashSet<List<Integer>>();
+        var open = new java.util.HashSet<List<Integer>>();
+        for (int x = 1; x <= 9; x++) for (int z = -9; z <= 9; z++)
+            (Math.abs(x) + Math.abs(z) <= 5 ? sheet : open).add(List.of(x, z));
+        int[] here = {0, 0};
+        int mined = 0;
+        while (mined < PortalFrame.OBSIDIAN + 4) {
+            PortalFrame.Standing safe = (x, z) -> {
+                if (x > 0 && !sheet.contains(List.of(x, z))) return false;
+                for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
+                    if (open.contains(List.of(x + dx, z + dz))) return false;
+                return true;
+            };
+            int[] block = null, stance = null;
+            var order = new ArrayList<>(sheet);
+            order.sort(java.util.Comparator.comparingDouble(c -> -Math.hypot(c.get(0), c.get(1))));
+            for (var c : order) {
+                stance = PortalFrame.inside(0, 0, c.get(0), c.get(1), safe);
+                if (stance == null) continue;
+                block = new int[]{c.get(0), c.get(1)};
+                break;
+            }
+            assertNotNull(block, "ran out after " + mined);
+            assertTrue(Math.abs(block[0] - stance[0]) <= 1 && Math.abs(block[1] - stance[1]) <= 1, "close enough to catch the drop");
+            assertFalse(block[0] == stance[0] && block[1] == stance[1], "never the block underfoot");
+            assertTrue(Math.hypot(stance[0], stance[1]) < Math.hypot(block[0], block[1]), "always on the rim's side of the hole");
+            sheet.remove(List.of(block[0], block[1]));
+            open.add(List.of(block[0], block[1]));
+            here = stance;
+            mined++;
+        }
+        assertTrue(Math.hypot(here[0], here[1]) < 5);
+    }
+
+    /** A lake along x > 0, cooled within five cells of the rim at (0, 0). Ground at x <= 0. */
+    private static Grid lake(java.util.Set<List<Integer>> sheet) {
+        var grid = new Grid().flat(-3, 0, -9, 9, 0);
+        for (int x = 1; x <= 9; x++) for (int z = -9; z <= 9; z++) {
+            boolean cooled = x + Math.abs(z) <= 5;
+            grid.put(x, 0, z, cooled ? Seen.SOLID : Seen.FLUID);
+            for (int y = 1; y <= 4; y++) grid.put(x, y, z, Seen.AIR);
+            if (cooled) sheet.add(List.of(x, z));
+        }
+        return grid;
+    }
+
+    private static PortalFrame.Pit pit(Grid grid, java.util.Set<List<Integer>> sheet, PortalFrame.Standing open) {
+        return PortalFrame.pit(grid, sheet.stream().map(c -> new int[]{c.get(0), c.get(1)}).toList(),
+                (x, z) -> sheet.contains(List.of(x, z)), 0, 0, 0, open);
+    }
+
+    @Test
+    void obsidianIsTakenFromAHoleThatNoLavaCanReach() {
+        var sheet = new java.util.HashSet<List<Integer>>();
+        var grid = lake(sheet);
+        var pit = pit(grid, sheet, (x, z) -> true);
+        assertNotNull(pit);
+        assertEquals(5, pit.sure(), "two sides, the far side and the two far corners: " + pit);
+        assertEquals(1, Math.abs(pit.x() - pit.ledgeX()) + Math.abs(pit.z() - pit.ledgeZ()));
+        for (var block : pit.take()) {
+            assertTrue(Math.abs(block[0] - pit.ledgeX()) > 1 || Math.abs(block[1] - pit.ledgeZ()) > 1
+                    || Math.abs(block[0] - pit.ledgeX()) + Math.abs(block[1] - pit.ledgeZ()) == 2, "the ledge stays");
+            for (var side : new int[][]{{1, 0}, {-1, 0}, {0, 1}, {0, -1}})
+                assertTrue(grid.at(block[0] + side[0], 0, block[1] + side[1]) != Seen.FLUID, "nothing runs in through " + List.of(block[0], block[1]));
+        }
+        var other = pit(grid, sheet, (x, z) -> x != pit.x() || z != pit.z());
+        assertNotNull(other);
+        assertFalse(other.x() == pit.x() && other.z() == pit.z(), "a hole that failed is not tried again");
+    }
+
+    @Test
+    void noHoleIsOpenedBesideLavaOrWithoutRoomToClimbOut() {
+        var narrow = new java.util.HashSet<List<Integer>>(List.of(List.of(1, 0), List.of(2, 0), List.of(3, 0)));
+        var grid = new Grid().flat(-3, 0, -3, 3, 0);
+        for (int x = 1; x <= 5; x++) for (int z = -3; z <= 3; z++)
+            grid.put(x, 0, z, narrow.contains(List.of(x, z)) ? Seen.SOLID : Seen.FLUID).put(x, 1, z, Seen.AIR).put(x, 2, z, Seen.AIR);
+        assertNull(pit(grid, narrow, (x, z) -> true), "lava on both sides");
+        var sheet = new java.util.HashSet<List<Integer>>();
+        var low = lake(sheet);
+        for (int x = -3; x <= 9; x++) for (int z = -9; z <= 9; z++) low.put(x, 2, z, Seen.SOLID);
+        assertNull(pit(low, sheet, (x, z) -> true), "a roof too low to stand under");
+    }
+
+    @Test
     void pourRimCoversTheMostLavaAndTheStanceIsNeverBesideLava() {
         var grid = new Grid().flat(-4, 12, -4, 8, 0);
         var lava = new ArrayList<int[]>();
@@ -127,7 +233,7 @@ final class NetherLogicTest {
             assertFalse(Math.abs(source[0] - cast.sx()) <= 1 && Math.abs(source[2] - cast.sz()) <= 1,
                     "stance beside lava at " + cast);
         }
-        assertEquals(1, Math.abs(cast.rx() - cast.sx()) + Math.abs(cast.rz() - cast.sz()), "stance beside the rim");
+        assertTrue(Math.hypot(cast.rx() - cast.sx(), cast.rz() - cast.sz()) <= 2, "the rim is in easy reach");
         assertTrue(cast.covered() >= 10, "a long-side rim covers most of the pool: " + cast);
         // Lava below the builder's ground level is not poured on from here.
         assertNull(PortalFrame.cast(grid, List.of(new int[]{3, -1, 3}), 0, 0, 0));

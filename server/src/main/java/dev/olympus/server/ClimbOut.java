@@ -1,0 +1,62 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Up from deep underground without the stairs that led down: cut new ones, sixteen steps at a time, until the height of
+ * the place the miner came from or open sky. A blocked flight is given up and the next one starts another way.
+ */
+final class ClimbOut extends JobSteps {
+    private static final int FLIGHTS = 48;
+    private final Tasks tasks;
+    private final BlockPos home;
+    private int flights, troubles, from, turn;
+
+    ClimbOut(Tasks tasks, BlockPos home) {
+        this.tasks = tasks;
+        this.home = home.immutable();
+    }
+
+    /** Well below the place to go back to, with rock overhead. */
+    static boolean needed(EntityPlayerMPFake p, BlockPos home) {
+        return p.getBlockY() < home.getY() - 12 && !sky(p);
+    }
+
+    private static boolean sky(EntityPlayerMPFake p) {
+        var hit = Sight.ray(p, p.getEyePosition().add(0, 120, 0), 120);
+        return hit != null && hit.getType() == HitResult.Type.MISS;
+    }
+
+    @Override String name() { return "climbing out"; }
+
+    @Override Skill next(EntityPlayerMPFake p) {
+        if (!needed(p, home)) return null;
+        if (++flights > FLIGHTS || troubles >= 12) return fail("found no way up from " + p.blockPosition().toShortString());
+        from = p.getBlockY();
+        // Toward home first, then a quarter turn for every flight that led nowhere.
+        var way = Vec3.atBottomCenterOf(home).subtract(p.position()).horizontal();
+        if (way.lengthSqr() < 1) way = new Vec3(1, 0, 0);
+        way = way.normalize().yRot((float) (turn * Math.PI / 2)).scale(64);
+        return new StepCut(tasks.claims(), p.position().add(way), 16).walking();
+    }
+
+    @Override void completed(EntityPlayerMPFake p, Skill child) { judge(p); }
+
+    @Override boolean recover(EntityPlayerMPFake p, Skill failed) {
+        judge(p);
+        return true;
+    }
+
+    private void judge(EntityPlayerMPFake p) {
+        if (p.getBlockY() >= from + 3) troubles = 0;
+        else {
+            troubles++;
+            turn++;
+        }
+    }
+
+    @Override public boolean canResumeAway() { return true; }
+}

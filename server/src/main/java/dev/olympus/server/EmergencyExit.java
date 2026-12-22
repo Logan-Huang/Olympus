@@ -83,7 +83,7 @@ final class EmergencyExit {
             landingTicks = 0;
             inputs.start(ActionType.JUMP, Action.continuous());
         }
-        if (player.isInLava() && fleeLava(player)) return;
+        if (liquid && !player.isInWater() && fleeLava(player)) return;
         if (player.isUnderWater()) return;
         var terrain = new NavigationTerrain(player);
         if (shore != null) {
@@ -123,6 +123,9 @@ final class EmergencyExit {
         BlockPos refuge = null;
         for (var cell : new BlockPos[]{current, previous}) {
             if (cell == null || cell.equals(p.blockPosition()) || Protection.blocked(p.level(), cell)) continue;
+            // A miner falls in where it has just cut away its own floor. That tile is no refuge any more.
+            if (p.level().getBlockState(cell.below()).getCollisionShape(p.level(), cell.below()).isEmpty()
+                    && p.level().getBlockState(cell).getCollisionShape(p.level(), cell).isEmpty()) continue;
             var delta = Vec3.atBottomCenterOf(cell).subtract(p.position());
             if (delta.horizontalDistance() > 3 || delta.y > 1.2 || delta.y < -1.5
                     || p.level().getBlockState(cell).is(net.minecraft.world.level.block.Blocks.LAVA)

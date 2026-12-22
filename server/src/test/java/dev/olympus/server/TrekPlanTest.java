@@ -8,26 +8,14 @@ import java.util.HashSet;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TrekPlanTest {
-    @Test void aDirectLegRunsStraightAndNeverPastTheGoal() {
-        var far = TrekPlan.leg(0, 0, new Spot(300, 0), 0);
-        assertEquals(TrekPlan.LEG, far.x(), 1e-6);
-        assertEquals(0, far.z(), 1e-6);
-        var near = TrekPlan.leg(0, 0, new Spot(0, 12), 0);
-        assertEquals(12, near.z(), 1e-6);
-    }
-
-    @Test void refusedLegsSwingToAlternatingSidesAndWiden() {
-        var goal = new Spot(200, 0);
-        double widest = 0;
-        for (int detour = 1; detour <= TrekPlan.SWINGS; detour++) {
-            var leg = TrekPlan.leg(0, 0, goal, detour);
-            assertEquals(TrekPlan.LEG / 2, Math.hypot(leg.x(), leg.z()), 1e-6);
-            assertEquals(detour % 2 == 1, leg.z() > 0, "detour " + detour);
-            double swing = Math.toDegrees(Math.abs(Math.atan2(leg.z(), leg.x())));
-            assertEquals(30 * ((detour + 1) / 2), swing, 1e-6);
-            widest = Math.max(widest, swing);
-        }
-        assertEquals(120, widest, 1e-6);
+    @Test void travellersDigInBeforeMonstersAppearAndLeaveOnceTheyBurn() {
+        assertFalse(TrekPlan.dark(6_000));
+        assertFalse(TrekPlan.dark(TrekPlan.EVENING - 1));
+        assertTrue(TrekPlan.dark(TrekPlan.EVENING));
+        assertTrue(TrekPlan.dark(13_000) && TrekPlan.dark(18_000));
+        assertTrue(TrekPlan.dark(23_000), "The dead have not burnt yet");
+        assertFalse(TrekPlan.dark(TrekPlan.MORNING));
+        assertFalse(TrekPlan.dark(0));
     }
 
     @Test void searchStopsSpiralOutwardWithoutARepeat() {
@@ -50,5 +38,21 @@ class TrekPlanTest {
         }
         assertNotEquals(TrekPlan.stop(new Spot(0, 0), 0, 48, 0), TrekPlan.stop(new Spot(0, 0), 0, 48, 1));
         assertThrows(IllegalArgumentException.class, () -> TrekPlan.stop(new Spot(0, 0), -1, 48, 0));
+    }
+
+    @Test void aWalkerNoticesASmallPoolBesideTheWay() {
+        // Walking 48 blocks south over level ground, ten glances a tick. Pools are five blocks square.
+        for (int start = 0; start < 5000; start += 500) for (int side = -24; side <= 24; side += 3) {
+            int hits = 0, n = start;
+            for (double z = 0; z < 48; z += 0.22) for (int i = 0; i < 10; i++) {
+                var look = TrekPlan.gaze(n++);
+                assertTrue(Math.abs(look.turn()) <= 100 && look.pitch() >= -10 && look.pitch() <= 30, "Out of view");
+                if (look.pitch() <= 0) continue;
+                double reach = 1.62 / Math.tan(Math.toRadians(look.pitch())), turn = Math.toRadians(look.turn());
+                double x = -Math.sin(turn) * reach, at = z + Math.cos(turn) * reach;
+                if (Math.abs(x - side) < 2.5 && Math.abs(at - 24) < 2.5) hits++;
+            }
+            assertTrue(hits >= 1, "Pool " + side + " blocks aside was met " + hits + " times");
+        }
     }
 }

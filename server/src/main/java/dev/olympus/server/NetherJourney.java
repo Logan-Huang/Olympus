@@ -14,13 +14,16 @@ import java.util.Set;
 
 /**
  * Reach the Nether from an ordinary pack. Use a lit portal in view, else walk back to one the crew remembers, else
- * make one: craft the kit, search on foot for water, gravel and a lava pool, carry ten obsidian home and build there.
+ * make one: craft the kit, search on foot for water and gravel, take obsidian from a lava pool met on the way or dig
+ * down to the lava in deep caves, carry ten home and build there.
  * Every part is an existing survival job. This only looks at the pack and the view, and chooses the next one.
  */
 final class NetherJourney extends JobSteps {
     private static final int STOPS = 56, SPACING = 48, REMEMBERED = 400, POOLS = 256;
     /** Searching costs daylight and food. The kit's own mining has its own limits. */
     private static final int SEARCH_TICKS = 20 * 60 * 25;
+    /** Rays a tick while walking, against twelve when standing still to look. */
+    private static final int GLANCES = 10;
 
     private final Tasks tasks;
     private final Agent agent;
@@ -29,14 +32,17 @@ final class NetherJourney extends JobSteps {
     private final List<TrekPlan.Spot> stands;
     private final MineTrail trail = new MineTrail();
     private final List<Vista.Sighting> seen = new ArrayList<>();
-    private final List<BlockPos> refused = new ArrayList<>();
+    /** Places not worth another try, and how far around them. */
+    private record Refusal(BlockPos at, int radius) {}
+    private final List<Refusal> refused = new ArrayList<>();
     private final Set<PortalBook.Spot> gone = new HashSet<>();
     private Skill child;
-    private BlockPos base, looked, shift;
+    private BlockPos base, looked, shift, boxed, roofless;
     private PortalBook.Spot known;
     private Vista.Sighting target;
-    private boolean look, direct, close, home, built;
-    private int steps, kits, stop, searching, sites, troubles, repeats, carried;
+    private PortalFrame.Site frame;
+    private boolean look, direct, close, home, built, there, salvage;
+    private int steps, kits, stop, searching, sites, troubles, repeats, carried, gaze, resumes, moves, climbs, trapped, mines, flints, climbouts;
     private String activity = "getting ready for the Nether";
     private int stage;
 
@@ -70,8 +76,26 @@ final class NetherJourney extends JobSteps {
     @Override public boolean canResumeAway() { return !(child instanceof Procure); }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (child instanceof Trek || child instanceof Vista) searching++;
-        return super.tick(p);
+        if (child instanceof Trek trek ? !trek.resting() : child instanceof Vista) searching++;
+        var result = super.tick(p);
+        if (child instanceof Trek trek && !trek.resting() && result == Outcome.RUNNING && p.onGround()) glance(p);
+        return result;
+    }
+
+    /** Keep looking on the way. Stops are 48 blocks apart, and on a plain a look from one leaves rings unseen. */
+    private void glance(EntityPlayerMPFake p) {
+        var sights = new ArrayList<Vista.Sighting>();
+        for (int i = 0; i < GLANCES; i++) {
+            var look = TrekPlan.gaze(gaze++);
+            Vista.look(p, tasks.portals, tasks.claims(), p.getYRot() + look.turn(), look.pitch(), sights);
+        }
+        for (var sight : sights) note(sight);
+    }
+
+    private void note(Vista.Sighting sight) {
+        if (refused(sight.at()) || seen.stream().anyMatch(s -> s.kind() == sight.kind() && s.at().distSqr(sight.at()) < 9)) return;
+        seen.add(sight);
+        if (seen.size() > 96) seen.removeFirst();
     }
 
     private Skill run(String what, int stage, Skill skill) {
@@ -93,22 +117,39 @@ final class NetherJourney extends JobSteps {
             activity = "finished the Nether portal";
             return null;
         }
+        if (climbs < 3 && TreeDescent.needed(p, tasks.claims())) {
+            climbs++;
+            return run("climbing down from a tree", 0, new TreeDescent(tasks.claims()));
+        }
         if (look) {
             look = false;
             // Piglins leave anyone in a piece of gold alone. Worn only if it is already in the pack.
             if (NetherSafety.carriesGold(p)) NetherSafety.wearGold(p);
             return run("looking for a portal", 0, new PortalTrip(tasks, true));
         }
+        if (salvage) {
+            salvage = false;
+            return run("taking the frame down", 1, new NetherPortal(tasks, p, Aim.OBSIDIAN));
+        }
         if (shift != null) {
             var to = shift;
             shift = null;
-            return run("looking for level ground", 1, Trek.toward(to, 2.5));
+            return run("looking for level ground", 1, Trek.toward(to, 2.5).wild(tasks.claims()));
         }
         if (cross) {
             known = Portals.nearest(tasks.portals, p, PortalBook.Kind.PORTAL, REMEMBERED, spot -> !gone.contains(spot));
             if (known != null) return run("walking to the portal", 0, known.close()
-                    ? Trek.to(LandmarkSight.block(known.front()), 2) : Trek.toward(LandmarkSight.block(known.at()), 8));
+                    ? Trek.to(LandmarkSight.block(known.front()), 2).wild(tasks.claims()) : Trek.toward(LandmarkSight.block(known.at()), 8).wild(tasks.claims()));
             if (built) return fail("built a portal but could not walk into it");
+        }
+        // Ten obsidian are in the frame, the pack or both. Go back to it before looking for more.
+        if (frame != null) {
+            if (!there) {
+                there = true;
+                var front = frame.at(PortalFrame.LOW_U, 1, PortalFrame.LOW_N);
+                return run("going back to the frame", 1, Trek.to(new BlockPos(front[0], front[1], front[2]), 4).wild(tasks.claims()));
+            }
+            return run("finishing the portal", 1, new NetherPortal(tasks, p).resume(frame));
         }
         return prepare(p);
     }
@@ -117,9 +158,17 @@ final class NetherJourney extends JobSteps {
         var pack = MenuActions.inventory(p);
         var kit = PortalKit.missing(pack, FieldKit.diamondPick(p));
         if (!kit.isEmpty()) {
-            if (++kits > 3) return fail("could not get " + PortalKit.describe(kit));
+            if (++kits > 6) return fail("could not get " + PortalKit.describe(kit));
             return run("getting " + PortalKit.describe(kit), 0, new Procure(tasks, agent, kit, trail, this::mine));
         }
+        // Left at the bottom of a mine or a cave by whatever came before. Nothing on the surface can be walked to from there.
+        if (p.level().dimension() == Level.OVERWORLD && ClimbOut.needed(p, base)) {
+            if (++climbouts > 3) return fail("found no way up from " + p.blockPosition().toShortString());
+            return run("climbing out", 1, new ClimbOut(tasks, base));
+        }
+        // Lava and a half-built frame are no work for the dark, with a pack worth losing.
+        if ((roofless == null || roofless.distSqr(p.blockPosition()) > 100) && NightHole.wanted(p, tasks.claims()))
+            return run("sheltering for the night", 1, new NightHole(tasks.claims()));
         if (direct && !far(p, base, 12)) {
             // Everything may already be in view of this spot. The builder finds that out in a second.
             direct = false;
@@ -140,13 +189,13 @@ final class NetherJourney extends JobSteps {
                 home = true;
                 var stand = stands.get(sites);
                 return run("carrying the obsidian to the house", 1,
-                        Trek.toward(BlockPos.containing(stand.x(), p.getY(), stand.z()), 2.5));
+                        Trek.toward(BlockPos.containing(stand.x(), p.getY(), stand.z()), 2.5).wild(tasks.claims()));
             }
             return run("building the portal beside the house", 1, new NetherPortal(tasks, p).beside(court));
         }
         if (!home && far(p, base, 12)) {
             home = true;
-            return run("carrying the obsidian home", 1, Trek.to(base, 2.5));
+            return run("carrying the obsidian home", 1, Trek.to(base, 2.5).wild(tasks.claims()));
         }
         return run("building the portal", 1, new NetherPortal(tasks, p));
     }
@@ -175,12 +224,18 @@ final class NetherJourney extends JobSteps {
                 return visit(p);
             }
         }
+        // Gravel dug up along the way can be set down and dug again until it gives a flint.
+        if (left.contains(Errand.FLINT) && p.getInventory().countItem(Items.GRAVEL) > 0 && ++flints <= 3)
+            return run("getting flint", 1, new NetherPortal(tasks, p, Aim.LIGHTER));
+        // Walking until a pool turns up on the surface takes days. The lava in deep caves is always there.
+        if (left.contains(Errand.OBSIDIAN) && !left.contains(Errand.WATER) && ++mines <= 3)
+            return run("mining for obsidian", 1, new LavaMine(tasks, agent));
         if (searching > SEARCH_TICKS || stop >= STOPS)
             return fail("searched " + stop + " places around here without finding " + PortalKit.describe(left));
         int quarter = Math.floorMod(agent.slot().hashCode(), 4);
         var place = TrekPlan.stop(new TrekPlan.Spot(base.getX(), base.getZ()), stop++, SPACING, quarter);
         return run("searching for " + PortalKit.describe(left), 1,
-                Trek.toward(BlockPos.containing(place.x(), p.getY(), place.z()), 10));
+                Trek.toward(BlockPos.containing(place.x(), p.getY(), place.z()), 10).wild(tasks.claims()).until(() -> choose(p, left) != null));
     }
 
     private static boolean wanted(Vista.Kind kind, Set<Errand> left) {
@@ -193,7 +248,9 @@ final class NetherJourney extends JobSteps {
         };
     }
 
-    private boolean refused(BlockPos at) { return refused.stream().anyMatch(pos -> pos.distSqr(at) < 64); }
+    private boolean refused(BlockPos at) {
+        return refused.stream().anyMatch(r -> r.at().distSqr(at) < r.radius() * r.radius());
+    }
 
     private Vista.Sighting choose(EntityPlayerMPFake p, Set<Errand> left) {
         return seen.stream().filter(s -> wanted(s.kind(), left) && !refused(s.at()))
@@ -203,7 +260,7 @@ final class NetherJourney extends JobSteps {
     private Skill visit(EntityPlayerMPFake p) {
         String what = target.kind().name().toLowerCase(java.util.Locale.ROOT);
         // Stand level with the surface, a few blocks short of it: close enough to see it from above, never on the rim.
-        if (!close && far(p, target.at(), 6)) return run("walking to " + what, 1, Trek.to(target.at().above(), 4.5));
+        if (!close && far(p, target.at(), 6)) return run("walking to " + what, 1, Trek.to(target.at().above(), 4.5).wild(tasks.claims()));
         close = false;
         carried = p.getInventory().countItem(Items.OBSIDIAN);
         return switch (target.kind()) {
@@ -213,11 +270,11 @@ final class NetherJourney extends JobSteps {
         };
     }
 
-    private void abandon() {
+    /** Work that failed says little about the next pool. A walk that failed says a lot about the whole slope. */
+    private void abandon(int radius) {
         if (target != null) {
-            var at = target.at();
-            refused.add(at);
-            seen.removeIf(s -> s.at().distSqr(at) < 64);
+            refused.add(new Refusal(target.at(), radius));
+            seen.removeIf(s -> refused(s.at()));
         }
         target = null;
         close = false;
@@ -227,17 +284,17 @@ final class NetherJourney extends JobSteps {
 
     @Override void completed(EntityPlayerMPFake p, Skill done) {
         child = null;
-        if (done instanceof Vista vista) {
-            for (var sighting : vista.found()) if (!refused(sighting.at())) seen.add(sighting);
-            while (seen.size() > 96) seen.removeFirst();
+        if (done instanceof LavaMine) looked = null;
+        else if (done instanceof Vista vista) {
+            for (var sighting : vista.found()) note(sighting);
         } else if (done instanceof Trek) {
             if (known != null) look = true;
             else if (target != null) close = true;
         } else if (done instanceof FillBucket) {
             target = null;
-        } else if (done instanceof NetherPortal) {
-            // An errand has a target. Without one the whole portal was built and lit.
-            built = target == null;
+        } else if (done instanceof NetherPortal portal) {
+            built = portal.whole();
+            frame = null;
             if (built && court != null) tasks.portals.built(court);
             look = built && cross;
             target = null;
@@ -249,6 +306,17 @@ final class NetherJourney extends JobSteps {
         child = null;
         Olympus.LOG.info("event=nether_journey agent={} at={} step={} detail={}", agent.alias(),
                 p.blockPosition().toShortString(), activity, failed.detail());
+        if (failed instanceof TreeDescent || failed instanceof LavaMine || failed instanceof ClimbOut) return true;
+        if (failed instanceof NightHole) {
+            roofless = p.blockPosition().immutable();
+            return true;
+        }
+        if (failed instanceof Procure && ++moves <= 3) {
+            // A slope or a thicket has no room for a bench. Kits are only made where the ground allows it.
+            var place = TrekPlan.stop(new TrekPlan.Spot(p.getX(), p.getZ()), moves - 1, 14, 0);
+            shift = BlockPos.containing(place.x(), p.getY(), place.z());
+            return true;
+        }
         if (failed instanceof PortalTrip trip) {
             if (known != null) {
                 // Seen by someone once, not there now.
@@ -266,12 +334,17 @@ final class NetherJourney extends JobSteps {
             if (known != null) {
                 gone.add(known);
                 known = null;
-            } else if (target != null) abandon();
+            } else if (target != null) abandon(24);
+            if (boxed != null && boxed.distSqr(p.blockPosition()) < 9) {
+                // Another direction from the same spot fares no better. The walk's own reason says where it is boxed in.
+                if (++trapped >= 5) return false;
+            } else trapped = 0;
+            boxed = p.blockPosition().immutable();
             // An unreachable search stop is skipped. A failed walk home is judged where the portal is started.
             return true;
         }
         if (failed instanceof FillBucket) {
-            abandon();
+            abandon(8);
             return true;
         }
         if (failed instanceof NetherPortal portal) return recover(p, portal);
@@ -280,30 +353,42 @@ final class NetherJourney extends JobSteps {
 
     private boolean recover(EntityPlayerMPFake p, NetherPortal portal) {
         boolean gathering = target != null;
+        if (portal.begun() != null) {
+            frame = portal.begun();
+            there = false;
+            if (++resumes <= 3) return true;
+            // Something keeps spoiling this spot. Take the obsidian and start somewhere else.
+            frame = null;
+            salvage = true;
+            resumes = 0;
+            return elsewhere(p);
+        }
         switch (portal.need()) {
-            case SITE -> {
-                if (court != null) {
-                    home = false;
-                    return ++sites < stands.size();
-                }
-                if (++sites > 6) return false;
-                // Circle outward from where the work began and look for level ground again.
-                var place = TrekPlan.stop(new TrekPlan.Spot(base.getX(), base.getZ()), sites - 1, 12, 0);
-                home = true;
-                shift = BlockPos.containing(place.x(), p.getY(), place.z());
-                return true;
-            }
+            case SITE -> { return elsewhere(p); }
             case NONE -> {
-                abandon();
+                abandon(8);
                 return ++troubles <= 2;
             }
             default -> {
                 // A cast rarely covers ten sources. The same pool is good for another as long as it keeps paying.
                 boolean paid = p.getInventory().countItem(Items.OBSIDIAN) > carried;
-                if (gathering && !paid) abandon();
+                if (gathering && !paid) abandon(8);
                 return gathering || ++repeats <= 4;
             }
         }
+    }
+
+    /** Try another spot: the next one beside the house, or circle outward from where the work began. */
+    private boolean elsewhere(EntityPlayerMPFake p) {
+        if (court != null) {
+            home = false;
+            return ++sites < stands.size();
+        }
+        if (++sites > 6) return false;
+        var place = TrekPlan.stop(new TrekPlan.Spot(base.getX(), base.getZ()), sites - 1, 12, 0);
+        home = true;
+        shift = BlockPos.containing(place.x(), p.getY(), place.z());
+        return true;
     }
 
     @Override public void stop(EntityPlayerMPFake p) {

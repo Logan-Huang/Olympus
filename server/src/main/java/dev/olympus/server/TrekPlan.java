@@ -1,24 +1,35 @@
 package dev.olympus.server;
 
-/** Pure geometry for long walks: legs that swing aside after a refusal, and a square spiral of search stops. */
+/** Pure geometry for a search on foot: glances to either side, and a square spiral of stops. */
 final class TrekPlan {
-    static final double LEG = 40;
-    /** Refused legs swing 30, 60, 90 and 120 degrees to alternating sides. Past that there is no way on. */
-    static final int SWINGS = 8;
+    /** Monsters appear in the open from about 13,000 and burn from about 23,500. Digging in takes a few seconds. */
+    static final int EVENING = 12_600, MORNING = 23_500;
 
     private TrekPlan() {}
+
+    /** Time to be under cover, by the clock of the day. */
+    static boolean dark(long dayTime) { return dayTime >= EVENING && dayTime < MORNING; }
 
     record Spot(double x, double z) {
         double distance(double px, double pz) { return Math.hypot(x - px, z - pz); }
     }
 
-    static Spot leg(double x, double z, Spot goal, int detour) {
-        double distance = goal.distance(x, z);
-        double swing = detour == 0 ? 0 : (detour % 2 == 1 ? 1 : -1) * Math.toRadians(30 * ((detour + 1) / 2));
-        double heading = Math.atan2(goal.z() - z, goal.x() - x) + swing;
-        double run = Math.min(detour == 0 ? LEG : LEG / 2, Math.max(4, distance));
-        return new Spot(x + Math.cos(heading) * run, z + Math.sin(heading) * run);
+    record Gaze(float turn, float pitch) {}
+
+    /**
+     * Glance {@code n} of someone looking around as they walk: how far to turn from the way they face, and how far
+     * down. Two in three meet level ground evenly between 5 and 64 blocks out, so a small pool on a plain is noticed
+     * in passing. The third is for slopes, up or down.
+     */
+    static Gaze gaze(int n) {
+        // An even, never repeating spread over both ranges (the plastic-number sequence).
+        double across = (0.5 + n * 0.7548776662466927) % 1, down = (0.5 + n * 0.5698402909980532) % 1;
+        float turn = (float) (200 * across - 100);
+        return new Gaze(turn, (float) (n % 3 == 2 ? 40 * down - 10 : Math.toDegrees(Math.atan2(EYE, 5 + 59 * down))));
     }
+
+    /** Eye height above level ground. */
+    private static final double EYE = 1.62;
 
     /**
      * Stop {@code n} of a square spiral around the start, {@code spacing} blocks apart. Quarter turns let two workers

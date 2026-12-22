@@ -162,8 +162,66 @@ final class NavigationTerrain {
         return true;
     }
 
-    private Surface observe(Cell cell) {
-        BlockPos pos = new BlockPos(cell.x(), player.getBlockY(), cell.z());
+    /** A long walk through woods climbs a block under a branch three blocks up, as any player does. */
+    private boolean country;
+
+    NavigationTerrain country() {
+        country = true;
+        return this;
+    }
+
+    /**
+     * One look at a column for someone who would step into it from height {@code from}, taken with the player's own
+     * eyes from where it stands now. A long walk uses this to read a hillside before climbing it.
+     */
+    LandRoute.Look across(Cell cell, double from) {
+        var floor = observe(cell, from, true);
+        double x = cell.x() + 0.5, z = cell.z() + 0.5;
+        if (floor.usable()) return level.getBlockState(BlockPos.containing(x, floor.y() - 0.01, z)).is(BlockTags.LEAVES)
+                ? LandRoute.Look.BARRIER : LandRoute.Look.floor(floor);
+        if (floor == Surface.DANGER) {
+            for (int down = 1; down <= 2; down++) {
+                var pos = BlockPos.containing(x, from - down + 0.01, z);
+                var hit = cast(x, pos.getY() + 0.85, z);
+                if (Sight.hits(hit, pos) && WaterCrossing.safeWater(player, pos, level.getBlockState(pos)))
+                    return LandRoute.Look.water(pos.getY() + 1);
+            }
+            return LandRoute.Look.HAZARD;
+        }
+        return obstructed(cell, from) ? LandRoute.Look.BARRIER : LandRoute.Look.UNSEEN;
+    }
+
+    /** Whether what keeps this column from being walkable is itself in view, rather than something hiding the column. */
+    private boolean obstructed(Cell cell, double from) {
+        double x = cell.x() + 0.5, z = cell.z() + 0.5;
+        var low = cast(x, from + 0.5, z);
+        var high = cast(x, from + 1.5, z);
+        // A bank or trunk two blocks high shows its side at both heights. Nobody walks up that.
+        if (column(low, cell) && column(high, cell)) return true;
+        for (double offset : DESCENDING) {
+            var floor = cast(x, from + offset - 0.005, z);
+            if (!column(floor, cell) || floor.getDirection() != Direction.UP) continue;
+            // Floor in view, and no room to stand on it: a branch, a fence or an animal in this very column.
+            double y = floor.getLocation().y;
+            for (double body : new double[]{0.2, 1.1, 1.85}) if (hidden(cast(x, y + body, z), cell)) return false;
+            return true;
+        }
+        // Looking right down into it, past the depth anyone would jump.
+        return !hidden(low, cell) && !hidden(high, cell) && !hidden(cast(x, from - 3.4, z), cell);
+    }
+
+    private static boolean hidden(BlockHitResult hit, Cell cell) {
+        return hit.getType() == HitResult.Type.BLOCK && !column(hit, cell);
+    }
+
+    private static boolean column(BlockHitResult hit, Cell cell) {
+        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().getX() == cell.x() && hit.getBlockPos().getZ() == cell.z();
+    }
+
+    private Surface observe(Cell cell) { return observe(cell, player.getY(), descending); }
+
+    private Surface observe(Cell cell, double from, boolean descending) {
+        BlockPos pos = new BlockPos(cell.x(), (int) Math.floor(from), cell.z());
         if (!loaded(level, player.blockPosition(), pos) || !level.getWorldBorder().isWithinBounds(pos)) {
             return Surface.UNKNOWN;
         }
@@ -173,7 +231,7 @@ final class NavigationTerrain {
             // The near lip can hide the center of a lower landing. Look at its far edge first.
             double px = offset <= -2 ? x + Math.signum(cell.x() - player.getBlockX()) * 0.48 : x;
             double pz = offset <= -2 ? z + Math.signum(cell.z() - player.getBlockZ()) * 0.48 : z;
-            var hit = cast(px, player.getY() + offset - 0.005, pz);
+            var hit = cast(px, from + offset - 0.005, pz);
             if (hit.getType() != HitResult.Type.BLOCK) continue;
             var support = hit.getBlockPos();
             if (support.getX() != cell.x() || support.getZ() != cell.z()) continue;
@@ -233,9 +291,9 @@ final class NavigationTerrain {
                 }
             }
             boolean drop = offset <= -2 && headroom && block.isCollisionShapeFullBlock(level, support)
-                    && player.getY() - y <= player.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
+                    && from - y <= player.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
                     && clear(px, y + 3.85, pz) && (offset > -3 || clear(px, y + 4.85, pz));
-            return new Surface(y, headroom, drop);
+            return new Surface(y, headroom || country && above, drop);
         }
         return Surface.UNKNOWN;
     }
@@ -309,7 +367,8 @@ final class NavigationTerrain {
         }
         // Walking into a patch does not authorize a builder to replace or break it.
         return state.isAir() || state.is(Blocks.TORCH) || cover(state)
-                || passing && (state.is(Blocks.WILDFLOWERS) || state.is(Blocks.PINK_PETALS) || state.is(Blocks.SUGAR_CANE))
+                || passing && (state.is(Blocks.WILDFLOWERS) || state.is(Blocks.PINK_PETALS) || state.is(Blocks.SUGAR_CANE)
+                || underfoot(state))
                 && state.getFluidState().isEmpty() && state.getCollisionShape(level, pos).isEmpty()
                 || state.is(BlockTags.WOODEN_DOORS) && state.getValue(net.minecraft.world.level.block.DoorBlock.OPEN)
                 || (state.is(BlockTags.SLABS) && pos.getY() + 0.5 <= y)
@@ -322,6 +381,14 @@ final class NavigationTerrain {
         return passing && !survey && state.is(BlockTags.BEDS) && player.onGround()
                 && Math.abs(player.getY()-pos.getY()-9.0/16)<0.01
                 && player.getBoundingBox().intersects(new AABB(pos)) && !dangerous(state);
+    }
+
+    /** A dusting of snow, flowers, mushrooms and saplings: a walker goes through them, a builder leaves them alone. */
+    private static boolean underfoot(BlockState state) {
+        return state.is(Blocks.SNOW) && state.getValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS) == 1
+                || (state.is(BlockTags.SMALL_FLOWERS) || state.is(BlockTags.SAPLINGS) || state.is(Blocks.BROWN_MUSHROOM)
+                || state.is(Blocks.RED_MUSHROOM) || state.is(Blocks.SUNFLOWER) || state.is(Blocks.LILAC)
+                || state.is(Blocks.PEONY) || state.is(Blocks.ROSE_BUSH)) && !dangerous(state);
     }
 
     /** Ordinary dry, replaceable undergrowth. Exclude crops, berry bushes and planted saplings. */

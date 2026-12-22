@@ -69,6 +69,13 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.timberRate', providers.gradleProperty('timberRate').getOrElse('60')
                 systemProperty 'olympus.test.timberTrace', providers.gradleProperty('timberTrace').getOrElse('false')
             }
+            if (phase == 180) systemProperty 'olympus.test.portalShove', providers.gradleProperty('portalShove').getOrElse('false')
+            if (phase == 180) systemProperty 'olympus.test.portalDeep', providers.gradleProperty('portalDeep').getOrElse('false')
+            if (phase == 182) {
+                systemProperty 'olympus.test.netherWild', providers.gradleProperty('netherWild').getOrElse('false')
+                systemProperty 'olympus.test.netherReady', providers.gradleProperty('netherReady').getOrElse('false')
+                systemProperty 'olympus.test.netherClock', providers.gradleProperty('netherClock').getOrElse('-1')
+            }
             if (phase == 2) systemProperty 'olympus.test.distantRecovery', providers.gradleProperty('distantRecovery').getOrElse('false')
             if (phase == 2) systemProperty 'olympus.test.recoveryMeal', providers.gradleProperty('recoveryMeal').getOrElse('false')
             if (phase == 27) {
@@ -298,6 +305,9 @@ def registerServer = { String name, int phase ->
                 // The live owner world's seed. Its hillside near -10, 90, 40 halted a Hearth house three times.
                 else if (phase >= 240 && phase <= 244) defaults.putAll(['level-seed':'7028296076307901882', 'difficulty':'normal'])
                 else if (phase == 220) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal'])
+                else if (phase == 182 && providers.gradleProperty('netherWild').getOrElse('false').toBoolean()) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal',
+                    // The clock runs at ten times speed here. On a busy machine the watchdog takes the lag for one long tick.
+                    'max-tick-time':'240000'])
                 else if (phase == 6 || phase == 17) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 // The stronghold search needs generated terrain with real strongholds; the probe picks the start.
                 else if (phase == 191) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
@@ -464,6 +474,8 @@ registerServer('smokeHillHouse', 240)
 registerServer('smokeStudioNear', 241)
 registerServer('smokeHouseResume', 242)
 registerServer('smokeHillGrade', 243)
+registerServer('smokeHousePortal', 244)
 registerServer('smokeNetherPortal', 180)
 registerServer('smokeBlazeRods', 181)
+registerServer('smokeNetherSearch', 182)
 registerServer('smokeTimberField', 220)

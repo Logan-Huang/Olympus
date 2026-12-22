@@ -3,6 +3,7 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action;
 import net.minecraft.world.InteractionHand;
@@ -12,6 +13,7 @@ import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.NetherWartBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -28,6 +30,7 @@ final class BlockCut implements Skill {
     private float progress;
     private int ticks;
     private String detail;
+    private Claims foliage;
 
     BlockCut(BlockPos pos, Vec3 point) {
         this.pos = pos.immutable();
@@ -38,6 +41,24 @@ final class BlockCut implements Skill {
     /** Aim at the top of the block under the feet: the scaffold comes down one block at a time. */
     static BlockCut under(BlockPos pos) {
         return new BlockCut(pos, Vec3.atCenterOf(pos).add(0, 0.499, 0));
+    }
+
+    /** Wild leaves, trunks and loose ground cover only, for someone climbing down out of a tree or digging in. */
+    static BlockCut foliage(BlockPos pos, Vec3 point, Claims claims) {
+        var cut = new BlockCut(pos, point);
+        cut.foliage = claims;
+        return cut;
+    }
+
+    /** Loose growth lying on the ground, which a hand brushes away and which hides the block under it. */
+    static boolean litter(BlockState state) {
+        return state.is(Blocks.LEAF_LITTER) || state.is(Blocks.SHORT_GRASS) || state.is(Blocks.FERN);
+    }
+
+    static boolean wild(EntityPlayerMPFake p, BlockPos pos, BlockState state, Claims claims) {
+        boolean leaf = state.is(BlockTags.LEAVES) && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true);
+        return (leaf || litter(state) || state.is(BlockTags.OVERWORLD_NATURAL_LOGS)) && state.getFluidState().isEmpty()
+                && !claims.inYard(pos) && !claims.building(pos) && Protection.permits(p, pos);
     }
 
     static boolean ground(BlockState state) {
@@ -93,7 +114,7 @@ final class BlockCut implements Skill {
                 || player.isPassenger() || !Protection.permits(player, pos)) return fail("unsafe cut");
         var current = player.level().getBlockState(pos);
         if (seen == null) {
-            if (!cuttable(player, pos, current)) return fail("not a block to cut at " + pos.toShortString());
+            if (foliage != null ? !wild(player, pos, current, foliage) : !cuttable(player, pos, current)) return fail("not a block to cut at " + pos.toShortString());
             seen = current;
         }
         var hit = Sight.aim(player, pos, point);

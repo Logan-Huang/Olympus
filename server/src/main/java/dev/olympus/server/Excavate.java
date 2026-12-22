@@ -128,6 +128,16 @@ final class Excavate implements Skill {
                 || state.is(Blocks.INFESTED_STONE) || state.is(Blocks.INFESTED_DEEPSLATE) || state.is(Blocks.INFESTED_COBBLESTONE);
     }
 
+    private String inTheWay(EntityPlayerMPFake p) {
+        var hit = Sight.ray(p, point, Sight.RANGE);
+        if (hit != null && hit.getType() == HitResult.Type.BLOCK && !hit.getBlockPos().equals(pos))
+            return " past " + p.level().getBlockState(hit.getBlockPos()).getBlock().getDescriptionId() + " at " + hit.getBlockPos().toShortString();
+        if (hit == null || hit.getType() == HitResult.Type.MISS) return " with nothing there";
+        for (var other : p.level().getEntities(p, new AABB(p.getEyePosition(), point).inflate(0.5), net.minecraft.world.entity.Entity::isPickable))
+            return " past a " + other.getType().toShortString();
+        return "";
+    }
+
     static Excavate debris(Claims claims, BlockPos pos, BlockState state) {
         if (!state.is(Blocks.ANCIENT_DEBRIS)) throw new IllegalArgumentException("Expected debris");
         return new Excavate(claims, pos, state, Vec3.atCenterOf(pos), Kind.DEBRIS, null);
@@ -248,17 +258,25 @@ final class Excavate implements Skill {
 
     static int pick(EntityPlayerMPFake player, BlockState state) {
         var inv = player.getInventory();
-        int slot = -1;
-        float best = 0;
+        int slot = -1, spare = -1;
+        float best = 0, next = 0;
         for (int i = 0; i < 36; i++) {
             var stack = inv.getItem(i);
-            if (stack.is(ItemTags.PICKAXES) && stack.isCorrectToolForDrops(state)
-                    && stack.getDestroySpeed(state) > best && stack.getDamageValue() < stack.getMaxDamage()) {
+            if (!stack.is(ItemTags.PICKAXES) || !stack.isCorrectToolForDrops(state) || stack.getDamageValue() >= stack.getMaxDamage()) continue;
+            float speed = stack.getDestroySpeed(state);
+            // Wear a lesser pickaxe out on plain rock before the last of a diamond one. Only that one mines obsidian.
+            if (stack.is(net.minecraft.world.item.Items.DIAMOND_PICKAXE) && FieldKit.usesLeft(stack) < FieldKit.PICK_RESERVE
+                    && !state.is(net.minecraft.tags.BlockTags.NEEDS_DIAMOND_TOOL)) {
+                if (speed > next) {
+                    spare = i;
+                    next = speed;
+                }
+            } else if (speed > best) {
                 slot = i;
-                best = stack.getDestroySpeed(state);
+                best = speed;
             }
         }
-        return slot;
+        return slot >= 0 ? slot : spare;
     }
 
     private boolean equip(EntityPlayerMPFake player) {
@@ -353,7 +371,7 @@ final class Excavate implements Skill {
         }
         var hit = Sight.aim(player, pos, point);
         if (hit == null || kind == Kind.UNBURY && hit.getDirection() != Direction.UP)
-            return fail("cannot aim at " + pos.toShortString());
+            return fail("cannot aim at " + pos.toShortString() + inTheWay(player));
         var current = player.level().getBlockState(pos);
         if (kind == Kind.KILN && !kiln.valid(player)) return fail("field furnace changed or in use");
         // Vanilla lights redstone ore on the first swing. This change preserves the same block,

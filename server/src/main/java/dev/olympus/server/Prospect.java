@@ -10,7 +10,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** Cut a walkable staircase one tread at a time. No coordinates for veins, no mining below our feet. */
 final class Prospect extends JobSteps {
-    enum Goal { STONE, IRON, DIAMOND }
+    enum Goal { STONE, IRON, DIAMOND, LAVA }
     private static final java.util.List<BlockPos> VEIN = veinOffsets();
 
     private static java.util.List<BlockPos> veinOffsets() {
@@ -28,7 +28,7 @@ final class Prospect extends JobSteps {
 
     private int value(EntityPlayerMPFake p, net.minecraft.world.item.Item product, boolean returning) {
         if (product == Items.DIAMOND) return 7;
-        if (returning) return 0;
+        if (returning || goal == Goal.LAVA) return 0;
         int carried = p.getInventory().countItem(product);
         if (product == Items.RAW_IRON) return carried < 27 ? 6 : 0;
         if (product == Items.COAL) return carried < 12 ? 3 : 0;
@@ -64,6 +64,7 @@ final class Prospect extends JobSteps {
     private int caveSteps;
     // Lava seen beside the working face: step back once along the witnessed stairs, then give up the branch.
     private BlockPos fleeing;
+    private java.util.function.Predicate<EntityPlayerMPFake> found = p -> false;
 
     Prospect(Tasks tasks, Direction forward, boolean detour, MineTrail trail) {
         this(tasks, forward, detour, trail, Goal.STONE);
@@ -76,6 +77,12 @@ final class Prospect extends JobSteps {
         this.detour = detour;
         this.claims = tasks.claims();
         this.forward = forward;
+    }
+
+    /** Stop digging, content, as soon as this holds. */
+    Prospect seeking(java.util.function.Predicate<EntityPlayerMPFake> found) {
+        this.found = found;
+        return this;
     }
 
     @Override String name() {
@@ -129,10 +136,15 @@ final class Prospect extends JobSteps {
         }
         if (fleeing != null) return fail("lava beside the face at " + fleeing.toShortString());
         if (!p.onGround() || p.isInLiquid() || p.getHealth() <= 6) return fail("need footing and health");
+        if (found.test(p)) {
+            trail.record(p.blockPosition());
+            return null;
+        }
         // Never keep cutting or step on with visible lava within two blocks. Back off along witnessed treads
         // until clear of where it can still flow (3 blocks on level Overworld ground, 7 in the Nether) and
         // abandon this heading; the trail marks it as a dead end.
-        var lava = LavaWatch.visible(p, p.blockPosition(), 2);
+        // Lava under the level of the floor cannot run up into the tunnel, and is what a lava miner is after.
+        var lava = LavaWatch.visible(p, p.blockPosition(), 2, goal == Goal.LAVA ? depth : Integer.MIN_VALUE);
         if (lava != null) {
             fleeing = lava;
             Olympus.LOG.info("event=lava_seen agent={} lava={} feet={} cuts={}", p.getScoreboardName(),
@@ -213,7 +225,8 @@ final class Prospect extends JobSteps {
             lastOre = best;
             return new Excavate(claims, best, p.level().getBlockState(best), bestFace);
         }
-        if (returning || packHeavy(p)) return null;
+        // Rubble is no reason to climb home without the obsidian. It only has to leave room for one more stack.
+        if (returning || goal != Goal.LAVA && packHeavy(p)) return null;
         attempted = null;
         if (goal != Goal.STONE && upgraded && !trail.nearBridge(here)) {
             var route = CaveRoute.next(p, trail, claims, passage == null ? forward : passage, goal == Goal.IRON);
@@ -245,7 +258,7 @@ final class Prospect extends JobSteps {
         boolean exposed = depth >= 48 && !underRock(p);
         if (exposed && cuts == 0 && wet(p, ahead)) return fail("water beside the stair site");
         if (exposed && cuts == 0 && claims.nearSettlement(ahead)) return fail("no stair pits beside the settlement");
-        boolean descend = !(detour && strides < 3) && !trail.nearBridge(here) && depth > (iron ? -53 : 16);
+        boolean descend = !(detour && strides < 3) && !trail.nearBridge(here) && depth > (goal == Goal.LAVA ? LavaMine.LEVEL : iron ? -53 : 16);
         for (int y = 1; y >= (descend ? -1 : 0); y--) {
             var pos = ahead.above(y);
             if (y == -1 && water(p, pos)) return riseOverWater(p, here, ahead);

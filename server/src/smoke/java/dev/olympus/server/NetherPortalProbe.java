@@ -30,6 +30,11 @@ public final class NetherPortalProbe {
     private float lastHealth = -1, lowest = 20;
     private double damage;
     private String last = "";
+    /** Test-only: knock the builder off its scaffold twice, as a mob or a teammate can. */
+    private int shoves = Boolean.getBoolean("olympus.test.portalShove") ? 2 : 0;
+
+    /** Test-only: a lake three deep in place of the shallow pool, as in caves. What is mined over it can fall in and burn. */
+    private static final boolean DEEP = Boolean.getBoolean("olympus.test.portalDeep");
 
     public boolean tick(MinecraftServer server, Consumer<String> command) {
         var p = server.getPlayerList().getPlayerByName("AI.Atlas");
@@ -64,6 +69,12 @@ public final class NetherPortalProbe {
         if (ticks < 40) return false;
         if (tasks.busy(ATLAS)) {
             var state = tasks.state(ATLAS);
+            int left = p.getInventory().countItem(Items.OBSIDIAN);
+            if (shoves > 0 && state.contains("placing") && p.getY() > GROUND + 2.9 && p.onGround() && left <= (shoves == 2 ? 6 : 1)) {
+                shoves--;
+                p.push(shoves == 1 ? 0.7 : -0.7, 0.2, 0.7);
+                LOG.info("NETHER_PORTAL shoved ticks={} at={} obsidian={}", ticks, p.blockPosition().toShortString(), left);
+            }
             if (!state.equals(last) || ticks % 600 == 0) LOG.info("NETHER_PORTAL ticks={} at={} state={} obsidian={} flint={} health={}",
                     ticks, p.blockPosition().toShortString(), state, p.getInventory().countItem(Items.OBSIDIAN),
                     p.getInventory().countItem(Items.FLINT_AND_STEEL), p.getHealth());
@@ -88,6 +99,7 @@ public final class NetherPortalProbe {
             LOG.info("NETHER_PORTAL done ticks={} result={} portalBlocks={} obsidianInView={} lavaLeft={} carried={} damage={} lowest={} at={} portal={}",
                     ticks - 30, tasks.report(ATLAS), portal, frame, lava, p.getInventory().countItem(Items.OBSIDIAN),
                     Math.round(damage * 10) / 10.0, lowest, p.blockPosition().toShortString(), seen == null ? "none" : seen.toShortString());
+            check(shoves == 0, "the fixture never shoved the builder");
             check(portal == 6, "no lit portal: " + tasks.report(ATLAS));
             check(p.getInventory().countItem(Items.FLINT_AND_STEEL) == 1, "flint and steel not kept");
         }
@@ -99,6 +111,8 @@ public final class NetherPortalProbe {
         for (int cx = 0; cx <= 3; cx++) for (int cz = 1; cz <= 4; cz++) level.getChunk(cx, cz);
         for (int x = 30; x <= 35; x++) for (int z = 47; z <= 49; z++)
             level.setBlock(new BlockPos(x, GROUND, z), Blocks.LAVA.defaultBlockState(), 2);
+        if (DEEP) for (int x = 30; x <= 39; x++) for (int z = 43; z <= 53; z++) for (int down = 0; down < 3; down++)
+            if (Math.hypot(x - 35, z - 48) < 5.6) level.setBlock(new BlockPos(x, GROUND - down, z), Blocks.LAVA.defaultBlockState(), 2);
         for (int x = 18; x <= 21; x++) for (int z = 38; z <= 40; z++)
             level.setBlock(new BlockPos(x, GROUND + 1, z), Blocks.GRAVEL.defaultBlockState(), 2);
     }

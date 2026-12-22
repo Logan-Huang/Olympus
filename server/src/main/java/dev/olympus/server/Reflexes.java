@@ -107,6 +107,7 @@ final class Reflexes {
         private final RetreatPlan retreatPlan = new RetreatPlan();
         private final RangedCover cover = new RangedCover();
         private final EmergencyExit exit = new EmergencyExit();
+        private final Unbury unbury = new Unbury();
         private final Navigator navigator = new Navigator();
         private Response response = Response.NONE;
         private int now;
@@ -115,6 +116,7 @@ final class Reflexes {
         private final RecoverySearch search = new RecoverySearch();
         private boolean requestsFood;
         private int nextMeal;
+        private int lavaUntil;
         private int lowSince;
         private int nextRetreat;
         private int nextReport;
@@ -139,6 +141,7 @@ final class Reflexes {
             if (player.isInWall()) {
                 takeOver(Response.SUFFOCATING, agent, player, tasks);
                 exit.trapped(player, now);
+                unbury.tick(player, tasks.claims());
                 return true;
             }
             // A pilot in flight or a deliberate swimmer with air to spare keeps the controls. Both hand back on landing.
@@ -149,6 +152,9 @@ final class Reflexes {
             if (player.getInBlockState().is(BlockTags.FIRE)) flame = new AABB(player.blockPosition());
             if (flame != null && !player.getBoundingBox().intersects(flame)) flame = null;
             boolean liquid = player.isInWater() || player.isInLava();
+            // Bobbing out of lava for a tick is not the way out of it. Letting go of jump there drops the player back in.
+            if (player.isInLava()) lavaUntil = now + 10;
+            else if (now < lavaUntil && !player.onGround()) liquid = true;
             // Burning in the Nether away from fire blocks and liquid: stepping aside cannot put it out, and the
             // blaze job keeps its shield raised instead. Liquid and fire blocks still take over at once.
             boolean burningGuarded = !liquid && flame == null && player.isOnFire() && tasks.busy(agent)
