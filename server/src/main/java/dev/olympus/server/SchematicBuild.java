@@ -2033,6 +2033,8 @@ final class SchematicBuild extends ConstructionJob {
             }
             if (goal != null && room.cells().contains(cell(goal))) return null;
             pits.mark(room, now);
+            // An ordinary walk goes by its own map. Tell it about shafts and pits, not about whole rooms.
+            if (room.cells().size() <= 6) for (var at : room.cells()) HoleWatch.remember(p, new BlockPos(at.x(), at.y(), at.z()));
             if (trapped == null) Olympus.LOG.info("event=schematic_pocket agent={} at={} places={} goal={}", agent.alias(),
                     p.blockPosition().toShortString(), room.cells().size(), goal == null ? "-" : goal.toShortString());
             trapped = room;
