@@ -78,6 +78,9 @@ final class Treetops {
 
         BlockPos pole() { return pole; }
 
+        /** The lift has left the trunk for another spot under or beside a remaining log. */
+        boolean moved() { return !pole.equals(root); }
+
         /** Rebuilt from the plain records when an interrupted tree is resumed. */
         private TreeShape shape() {
             if (shape == null) {
@@ -135,6 +138,15 @@ final class Treetops {
          */
         boolean movePole(EntityPlayerMPFake p, Claims claims, BlockPos log) {
             if (!steps.isEmpty() || poles.size() >= 12) return false;
+            var best = spotBeside(p, claims, log, spot -> poles.contains(spot) || pole.equals(spot));
+            if (best == null) return false;
+            poles.add(best);
+            pole = best;
+            return true;
+        }
+
+        /** The nearest visible, free ground under or beside a log, not above it. */
+        static BlockPos spotBeside(EntityPlayerMPFake p, Claims claims, BlockPos log, java.util.function.Predicate<BlockPos> tried) {
             var terrain = new NavigationTerrain(p, true);
             BlockPos best = null;
             int nearest = Integer.MAX_VALUE;
@@ -144,15 +156,12 @@ final class Treetops {
                 var floor = terrain.at(new NavigationRoute.Cell(log.getX() + dx, log.getZ() + dz));
                 if (!floor.usable() || Math.abs(floor.y() - p.getY()) > 3) continue;
                 var feet = BlockPos.containing(log.getX() + dx + .5, floor.y() + .01, log.getZ() + dz + .5);
-                if (feet.getY() >= log.getY() - 1 || poles.contains(feet) || pole.equals(feet) || claims.inYard(feet)
+                if (feet.getY() > log.getY() || tried.test(feet) || claims.inYard(feet)
                         || claims.building(feet) || !Protection.permits(p, feet)) continue;
                 best = feet;
                 nearest = away;
             }
-            if (best == null) return false;
-            poles.add(best);
-            pole = best;
-            return true;
+            return best;
         }
 
         /** The cell of a recorded log is in plain view and empty. Somebody else cut it. */

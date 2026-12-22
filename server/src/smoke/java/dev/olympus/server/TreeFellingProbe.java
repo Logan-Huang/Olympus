@@ -15,6 +15,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
@@ -55,6 +56,8 @@ public final class TreeFellingProbe {
     private final int crew = Math.clamp(Integer.getInteger("olympus.test.treeCrew", 8), 1, ROSTER.size());
     private final long seed = Long.getLong("olympus.test.treeSeed", 1L);
     private final String tool = System.getProperty("olympus.test.treeTool", "iron_axe");
+    /** Percent of the ground around each tree under short or tall grass. */
+    private final int grass = Integer.getInteger("olympus.test.treeGrass", 0);
     private final boolean trace = Boolean.getBoolean("olympus.test.treeTrace");
     private final boolean strict = Boolean.getBoolean("olympus.test.requireTrees");
     private final ArrayDeque<Order> orders = new ArrayDeque<>();
@@ -195,6 +198,7 @@ public final class TreeFellingProbe {
             }
         }
         check(!lane.logs.isEmpty(), "Could not grow " + lane.order);
+        overgrow(level, lane);
         lane.wood = lane.logs.values().iterator().next().getBlock();
         lane.log = lane.wood.asItem();
         lane.recorded.clear();
@@ -224,6 +228,19 @@ public final class TreeFellingProbe {
         }
         p.snapTo(Vec3.atBottomCenterOf(stand));
         p.connection.resetPosition();
+    }
+
+    /** Undergrowth like that of a savanna, right up to the trunk. The same tufts for the same tree. */
+    private void overgrow(ServerLevel level, Lane lane) {
+        var random = RandomSource.create(seed * 31L + lane.order.number);
+        for (int dx = -10; dx <= 10; dx++) for (int dz = -10; dz <= 10; dz++) {
+            boolean grows = random.nextInt(100) < grass, tall = random.nextInt(3) == 0;
+            var pos = lane.root.offset(dx, 0, dz);
+            if (!grows || !level.getBlockState(pos).isAir() || !level.getBlockState(pos.above()).isAir()
+                    || !level.getBlockState(pos.below()).is(Blocks.GRASS_BLOCK)) continue;
+            if (tall) DoublePlantBlock.placeAt(level, Blocks.TALL_GRASS.defaultBlockState(), pos, 2);
+            else level.setBlock(pos, Blocks.SHORT_GRASS.defaultBlockState(), 2);
+        }
     }
 
     private static Iterable<BlockPos> box(Lane lane) {

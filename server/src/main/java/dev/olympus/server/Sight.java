@@ -7,6 +7,7 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -100,8 +101,23 @@ final class Sight {
         }
 
         @Override public VoxelShape getBlockShape(BlockState state, BlockGetter level, BlockPos pos) {
-            return state.is(BlockTags.LEAVES) ? Shapes.empty() : super.getBlockShape(state, level, pos);
+            return state.is(BlockTags.LEAVES) || curtain(state) ? Shapes.empty() : super.getBlockShape(state, level, pos);
         }
+    }
+
+    /** Wild growth in front of a trunk: tufts, creepers and hanging moss. Drawn with holes like a leaf, walked
+     * through, and gone at one stroke. Never a crop, flower or sapling somebody may have planted. */
+    static boolean curtain(BlockState state) {
+        return state.is(Blocks.PALE_HANGING_MOSS) || state.is(Blocks.VINE) || state.is(Blocks.PALE_MOSS_CARPET)
+                || NavigationTerrain.cover(state);
+    }
+
+    /** The growth our own eyes are in. Every swing from here meets it first, as it does for a person. */
+    static BlockHitResult tangled(EntityPlayerMPFake player) {
+        var eye = player.getEyePosition();
+        var cell = BlockPos.containing(eye);
+        if (!Protection.permits(player, cell) || !curtain(player.level().getBlockState(cell))) return null;
+        return crosshair(player, cell, eye.add(player.getViewVector(1)), ClipContext.Fluid.NONE, true);
     }
 
     static boolean sees(ServerPlayer player, BlockPos pos) {

@@ -90,7 +90,7 @@ def registerServer = { String name, int phase ->
                 // Real tree features on a flat world, one tree per order (TreeFellingProbe).
                 timeout = Duration.ofMinutes(60)
                 ['treeSpecies':'acacia', 'treeCount':'40', 'treeCrew':'8', 'treeSeed':'1', 'treeRate':'200',
-                 'treeTool':'iron_axe', 'treeTrace':'false', 'requireTrees':'false'].each { key, value ->
+                 'treeTool':'iron_axe', 'treeTrace':'false', 'treeGrass':'0', 'requireTrees':'false'].each { key, value ->
                     systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
                 }
             }

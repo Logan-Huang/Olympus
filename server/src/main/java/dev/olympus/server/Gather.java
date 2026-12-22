@@ -85,6 +85,11 @@ final class Gather implements Skill {
     private int ticks;
     private int stageTicks;
     private int attempts;
+    /** How many logs this tree had yielded when its skipped logs last got a second try. */
+    private int reviewed;
+    /** Spots around a trunk that did not show its first log yet, and the one we are walking to. */
+    private final java.util.Set<BlockPos> sides = new java.util.HashSet<>();
+    private BlockPos aside;
     private int interruptions;
     private int deferrals;
     private int benchWait;
@@ -335,8 +340,15 @@ final class Gather implements Skill {
                 return pursue(chosen);
             }
             if (stump != null) return descend(p);
+            // What was in the way before may be gone by now. Another pass needs a new cut to justify it.
+            if (!tree.seen.isEmpty() && tree.cut.size() > reviewed) {
+                reviewed = tree.cut.size();
+                skipped.removeAll(tree.seen.keySet());
+                attempts = 0;
+                return nextCrown(p);
+            }
             if (p.onGround()) for (var pos : java.util.List.copyOf(tree.seen.keySet())) {
-                if (!Protection.permits(p, pos) || !Treetops.Tree.visible(p, pos) || !claims.tree(p, pos, this)
+                if (!Protection.permits(p, pos) || claims.inYard(pos) || claims.building(pos) || !claims.tree(p, pos, this)
                         || !tree.movePole(p, claims, pos)) continue;
                 // Whatever the trunk could not reach deserves a second try from here.
                 Olympus.LOG.info("event=tree_limb agent={} root={} limb={} from={} remaining={}", p.getScoreboardName(),
@@ -383,6 +395,32 @@ final class Gather implements Skill {
         return true;
     }
 
+    /** One small allowance of cut foliage for each log or stance. */
+    private void opener(EntityPlayerMPFake p, BlockPos key) {
+        if (tunnel != null && key.equals(tunnelColumn)) return;
+        if (tunnel != null) tunnel.stop(p);
+        tunnel = LeafShake.toward(claims, key);
+        tunnelColumn = key.immutable();
+    }
+
+    /** The first log can be hidden from one side only, by a pod, a neighbour's limb or a root. Walk round to it. */
+    private boolean walkRound(EntityPlayerMPFake p) {
+        if (targeted || tree != null || lowering || stump != null || column == null || !p.onGround()
+                || claims.building(column) || claims.inYard(column)
+                || Vec3.atCenterOf(target).subtract(p.position()).horizontalDistance() > 8) return false;
+        if (aside == null) {
+            if (sides.size() >= 5) return false;
+            aside = Treetops.Tree.spotBeside(p, claims, target, sides::contains);
+            if (aside == null) return false;
+            sides.add(aside);
+        }
+        if (navigator.tick(p, Vec3.atBottomCenterOf(aside), .3) != Navigator.Result.WALKING) {
+            navigator.stop(p);
+            aside = null;
+        }
+        return true;
+    }
+
     /** A log seen through its crown: punch the natural leaf in front of it, as a player would, then cut. */
     private boolean leafInFront(EntityPlayerMPFake p) {
         if (targeted || lowering) return false;
@@ -391,11 +429,10 @@ final class Gather implements Skill {
         if (tree == null && (!Sight.spots(p, target) || claims.building(target) || claims.inYard(target)
                 || !p.level().getBlockState(target).is(BlockTags.OVERWORLD_NATURAL_LOGS)
                 || !requestedWood(p.level().getBlockState(target)) || survey.joinery(p, root))) return false;
-        var key = target;
-        if (tunnel == null || !key.equals(tunnelColumn)) {
-            if (tunnel != null) tunnel.stop(p);
-            tunnel = new LeafShake(claims);
-            tunnelColumn = key;
+        opener(p, target);
+        if (tunnel.untangle(p)) {
+            navigator.stop(p);
+            return true;
         }
         for (var point : new Vec3[] {Vec3.atCenterOf(target), Vec3.atBottomCenterOf(target).add(0, 0.012, 0),
                 Treetops.Tree.nearFace(p, target)}) {
@@ -451,6 +488,8 @@ final class Gather implements Skill {
         target = pos;
         column = pos.immutable();
         reachedOverLip = false;
+        sides.clear();
+        aside = null;
         if (cut.keepStump(player.getBlockY(), pos.getY(), survey.tall(pos))
                 && Sight.sees(player, pos.above()) && Protection.permits(player, pos.above())
                 && player.level().getBlockState(pos) == player.level().getBlockState(pos.above())
@@ -550,6 +589,12 @@ final class Gather implements Skill {
                 if (result == Navigator.Result.ARRIVED || tunnel(player, floor)) return Outcome.RUNNING;
             }
         }
+        // The spot chosen beside a remaining log shows another side of it. Go there before giving up.
+        if (point == null && tree != null && tree.moved() && tree.steps.isEmpty() && stump == null && !lowering
+                && player.onGround() && Vec3.atBottomCenterOf(tree.pole()).subtract(player.position()).horizontalDistance() > .35) {
+            if (navigator.tick(player, Vec3.atBottomCenterOf(tree.pole()), .3) == Navigator.Result.WALKING) return Outcome.RUNNING;
+            navigator.stop(player);
+        }
         // A leaf behind the reachable part of the crown cannot be punched
         // from down here. Walk or lift toward a still-visible log first.
         if (point == null && tree != null && !lowering && Protection.permits(player, target)
@@ -559,6 +604,7 @@ final class Gather implements Skill {
         if (point == null || !Protection.permits(player, target)) {
             if (point == null && tree != null && !targeted && stump == null && !lowering && tunnel(player, target))
                 return Outcome.RUNNING;
+            if (point == null && Protection.permits(player, target) && walkRound(player)) return Outcome.RUNNING;
             return retry(player, "blocked or hidden");
         }
         var state = player.level().getBlockState(target);
@@ -652,6 +698,10 @@ final class Gather implements Skill {
                 && (stump == null || player.blockPosition().equals(stump.above()))
                 && player.getInventory().countItem(drop) > 0) {
             var feet = player.blockPosition().immutable();
+            opener(player, feet);
+            // Grass and moss carpets fill the very cell the first step needs.
+            if (tunnel.untangle(player) || Sight.curtain(player.level().getBlockState(feet)) && tunnel.clear(player, feet))
+                return Outcome.RUNNING;
             if (claims.building(feet) || claims.inYard(feet) || !Protection.permits(player, feet)
                     || !Protection.permits(player, feet.below()) || Place.occupied(player, feet)
                     || !Sight.sees(player, feet.below()) || !player.level().getBlockState(feet).isAir()
@@ -707,11 +757,7 @@ final class Gather implements Skill {
         for (int rise = 2; rise <= 3; rise++) {
             var leaf = key.above(rise);
             if (!Sight.sees(p, leaf) || !LeafShake.natural(p.level().getBlockState(leaf))) continue;
-            if (tunnel == null || !key.equals(tunnelColumn)) {
-                if (tunnel != null) tunnel.stop(p);
-                tunnel = new LeafShake(claims);
-                tunnelColumn = key;
-            }
+            opener(p, key);
             return tunnel.clear(p, leaf);
         }
         return false;
@@ -849,7 +895,10 @@ final class Gather implements Skill {
         if (expected.is(BlockTags.OVERWORLD_NATURAL_LOGS)) {
             timber = claims.timberDrops.witnessed(player, drop, target, timber, claims);
             if (!targeted && cut.finishColumn()) {
-                if (tree == null) tree = new Treetops.Tree(column, expected.getBlock(), stump);
+                if (tree == null) {
+                    tree = new Treetops.Tree(column, expected.getBlock(), stump);
+                    reviewed = 0;
+                }
                 if (lowering) tree.steps.removeLast();
                 else tree.opened(player, claims, survey, target);
                 tree.stance = player.blockPosition().immutable();
@@ -1277,12 +1326,21 @@ final class Gather implements Skill {
         return retry(player, cause);
     }
 
+    /** What the crosshair meets on the way to the log, for the record of a skipped one. */
+    private String inFront(EntityPlayerMPFake player) {
+        var hit = Sight.ray(player, Vec3.atCenterOf(target), Sight.RANGE);
+        if (hit == null || hit.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK) return "nothing";
+        return player.level().getBlockState(hit.getBlockPos()).getBlock().getDescriptionId() + "@"
+                + hit.getBlockPos().subtract(target).toShortString() + (hit.isInside() ? " inside" : "");
+    }
+
     private Outcome retry(EntityPlayerMPFake player, String cause) {
         inaccessible = targeted && stage == Stage.APPROACH && outstanding == 0;
         if (targeted || lowering || ++attempts > 12) return fail(cause);
-        if (tree != null) Olympus.LOG.info("event=timber_skip agent={} root={} log={} feet={} pole={} loose={} cause={}", player.getScoreboardName(),
-                tree.root.toShortString(), target.subtract(tree.root).toShortString(), player.blockPosition().subtract(tree.root).toShortString(),
-                tree.pole().subtract(tree.root).toShortString(), outstanding, cause);
+        var root = tree == null ? column : tree.root;
+        if (root != null) Olympus.LOG.info("event=timber_skip agent={} root={} log={} feet={} pole={} loose={} behind={} cause={}", player.getScoreboardName(),
+                root.toShortString(), target.subtract(root).toShortString(), player.blockPosition().subtract(root).toShortString(),
+                tree == null ? "none" : tree.pole().subtract(root).toShortString(), outstanding, inFront(player), cause);
         if (outstanding > 0) {
             // The new, higher target is obstructed. Only the confirmed lower breaks can earn credit.
             if (tree == null || !tree.seen.containsKey(target) || attempts > 1) skipped.add(target);
