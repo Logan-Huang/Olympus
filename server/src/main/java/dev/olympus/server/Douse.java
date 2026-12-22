@@ -13,13 +13,19 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
-/** On fire with a bucket of water in the pack: pour it at the feet, then take it back. Fifteen seconds of burning kill. */
+/**
+ * On fire with a bucket of water in the pack: pour it at the feet, then take it back. Fifteen seconds of burning kill.
+ * Beside lava the current would carry the agent back in. It crouches in place until the water is gone, and leaves the
+ * water long enough to cool the lava next to it.
+ */
 final class Douse {
-    private BlockPos poured;
-    private int ticks;
+    private static final int COOLING = 16, DRAINING = 30;
+    private BlockPos poured, stand;
+    private int ticks, drain;
+    private boolean shore;
 
     boolean wanted(EntityPlayerMPFake p, Claims claims) {
-        if (poured != null) return true;
+        if (poured != null || drain > 0) return true;
         return p.isOnFire() && !p.isInLava() && !p.isInWater() && p.onGround() && p.level().dimension() != Level.NETHER
                 && p.containerMenu == p.inventoryMenu && slot(p, Items.WATER_BUCKET) >= 0
                 && p.level().getBlockState(p.blockPosition()).canBeReplaced() && !claims.building(p.blockPosition());
@@ -29,10 +35,17 @@ final class Douse {
     boolean tick(EntityPlayerMPFake p) {
         var inputs = Survival.inputs(p).stopMovement();
         inputs.setSprinting(false);
+        if (drain > 0 || poured != null && shore) hold(p);
+        if (drain > 0) {
+            if (--drain > 0 && !p.isOnFire() && !p.isInLava() && p.isInWater()) return true;
+            drain = 0;
+            inputs.setSneaking(false);
+            return false;
+        }
         if (poured != null) {
             var state = p.level().getBlockState(poured);
             if (++ticks > 60 || !state.is(Blocks.WATER) || !state.getFluidState().isSource()) return done();
-            if (p.isOnFire() || ticks < 3) return true;
+            if (p.isOnFire() || ticks < (shore ? COOLING : 3)) return true;
             int slot = slot(p, Items.BUCKET);
             if (slot < 0 || !Craft.select(p, slot)) return done();
             for (double up : new double[]{0.8, 0.5, 0.2}) {
@@ -49,14 +62,32 @@ final class Douse {
         use(p);
         if (!p.level().getBlockState(feet).is(Blocks.WATER)) return false;
         poured = feet.immutable();
+        stand = poured;
+        shore = lava(p, feet);
         ticks = 0;
         Olympus.LOG.info("event=douse agent={} at={} health={}", p.getScoreboardName(), feet.toShortString(), p.getHealth());
         return true;
     }
 
+    /** Crouched, a player does not leave an edge, and steps back to the middle of the block against the current. */
+    private void hold(EntityPlayerMPFake p) {
+        Survival.inputs(p).setSneaking(true);
+        var way = Vec3.atBottomCenterOf(stand).subtract(p.position()).horizontal();
+        if (way.length() > 0.15 && way.length() < 1.5) Navigator.steer(p, way.normalize(), true);
+    }
+
+    /** The glow of lava within two blocks is in plain view. */
+    private static boolean lava(EntityPlayerMPFake p, BlockPos feet) {
+        for (var pos : BlockPos.betweenClosed(feet.offset(-2, -1, -2), feet.offset(2, 0, 2)))
+            if (p.level().getBlockState(pos).is(Blocks.LAVA)) return true;
+        return false;
+    }
+
     private boolean done() {
         poured = null;
-        return false;
+        if (shore) drain = DRAINING;
+        shore = false;
+        return drain > 0;
     }
 
     private static int slot(EntityPlayerMPFake p, Item item) {

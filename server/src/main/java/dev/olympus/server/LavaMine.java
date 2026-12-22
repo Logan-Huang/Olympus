@@ -33,6 +33,8 @@ final class LavaMine implements Skill {
     private BlockPos mouth, pouring, corner, again, unfit, roundabout, shore;
     private String activity = "getting ready to dig", result;
     private int ticks, jobs, legs, pours, returns, lost, wait, failures, attempts, turns, climbs, sites, slides, carried, deepest = Integer.MAX_VALUE, arrived, blindUntil, approaches, crafts, footholds;
+    private int limit = LIMIT;
+    private boolean deep;
     private boolean returning, leaving;
 
     LavaMine(Tasks tasks, Agent agent) {
@@ -46,7 +48,12 @@ final class LavaMine implements Skill {
         // Leaning over the next tread, the body still stands on this one.
         if (p.onGround() && !p.level().getBlockState(p.blockPosition().below()).getCollisionShape(p.level(), p.blockPosition().below()).isEmpty())
             steps.mark(p.blockPosition().immutable());
-        if (++ticks > LIMIT && !returning) giveUp(p, "no lava found in half an hour of digging");
+        if (++ticks > limit && !returning) giveUp(p, "no lava found in half an hour of digging");
+        // A slow way down through wet ground is not a search for lava. Down there the miner gets its time for that.
+        if (!deep && p.getBlockY() <= LEVEL + 1) {
+            deep = true;
+            limit = Math.max(limit, ticks + LIMIT * 2 / 3);
+        }
         if (p.getBlockY() <= deepest - 8) {
             deepest = p.getBlockY();
             attempts = 0;

@@ -33,6 +33,8 @@ final class Reflexes {
     private static final EntityTypeTest<Entity, Mob> MOBS = EntityTypeTest.forClass(Mob.class);
     /** A hostile this close can strike before a meal under way ends. */
     private static final double MEAL_GUARD = 5;
+    /** Below 18 food no wound heals. A busy worker this hurt stops for a meal instead of carrying the wound around. */
+    private static final float WOUNDED = 14;
     private final Map<Agent, State> states = new HashMap<>();
     private final Set<Agent> disabled = new HashSet<>();
     /** What each fighter last saw and did, keyed by player. Helpers still need their own sight. */
@@ -109,6 +111,7 @@ final class Reflexes {
         private final EmergencyExit exit = new EmergencyExit();
         private final Unbury unbury = new Unbury();
         private final Douse douse = new Douse();
+        private final Barricade barricade = new Barricade();
         private final Dam dam = new Dam();
         private final Navigator navigator = new Navigator();
         private Response response = Response.NONE;
@@ -258,11 +261,19 @@ final class Reflexes {
             var route = guarded ? null : danger.escape(now, player.getX(), player.getZ(), player.getHealth());
             if (route != null) {
                 takeOver(Response.RETREAT, agent, player, tasks);
+                if (barricade.tick(player, new Vec3(danger.sourceX(), player.getY(), danger.sourceZ()), tasks.claims(), now, () -> stopUse(player))) {
+                    navigator.stop(player);
+                    return true;
+                }
                 retreat(player, route);
                 return true;
             }
             if (!guarded && cover.active(now) && !cover.sheltered()) {
                 takeOver(Response.COVER, agent, player, tasks);
+                if (!cover.seekingRoof() && barricade.tick(player, cover.source(), tasks.claims(), now, () -> stopUse(player))) {
+                    navigator.stop(player);
+                    return true;
+                }
                 seekCover(player);
                 return true;
             }
@@ -273,7 +284,7 @@ final class Reflexes {
             else if (lowSince == 0) lowSince = now;
             if (now >= nextMeal && (level <= 16 || (level < 18 && player.getHealth() < player.getMaxHealth()))
                     && (!tasks.busy(agent) || critical || level <= 6 || low || cover.active(now) || fighter.recovering(now)
-                    || guarded && level <= 14 || player.getHealth() <= 8)) {
+                    || guarded && level <= 14 || player.getHealth() <= (level < 18 ? WOUNDED : 8))) {
                 nextMeal = now + 20;
                 // Give a teammate and the local food search time to supply a safe meal.
                 boolean desperate = civic && critical && response == Response.RECOVER && !search.preparing(now)

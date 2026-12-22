@@ -66,7 +66,10 @@ final class BlockCut implements Skill {
                 || state.is(Blocks.SOUL_SOIL) || state.is(Blocks.STONE) || state.is(Blocks.DEEPSLATE)
                 || state.is(Blocks.COBBLESTONE) || state.is(Blocks.COBBLED_DEEPSLATE) || state.is(Blocks.SAND)
                 || state.is(Blocks.RED_SAND) || state.is(Blocks.ANDESITE) || state.is(Blocks.DIORITE)
-                || state.is(Blocks.GRANITE) || state.is(Blocks.TUFF);
+                || state.is(Blocks.GRANITE) || state.is(Blocks.TUFF)
+                // Under every beach and desert, and the shells of caves.
+                || state.is(Blocks.SANDSTONE) || state.is(Blocks.RED_SANDSTONE) || state.is(Blocks.CALCITE)
+                || state.is(Blocks.DRIPSTONE_BLOCK) || state.is(Blocks.CLAY) || state.is(Blocks.SMOOTH_BASALT);
     }
 
     static boolean cuttable(EntityPlayerMPFake p, BlockPos pos, BlockState state) {

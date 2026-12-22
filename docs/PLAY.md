@@ -25,7 +25,7 @@ In Studio, **Interior** picks the room palette (rustic, cottage, coastal, royal 
 
 **@Hades get 3 blaze rods** (default 7) reaches the Nether, finds a fortress by sight, fights blazes with shield, bow and sword, and walks home with the rods. In Civilization mode, one well-equipped agent at a time also works toward rods, pearls and eyes of ender unasked.
 
-The fights and the building were tested in built test arenas. The searching, the walking home and the portal beside a house are new and have not been tried in a world yet.
+The fights and the portal beside a house were tested in built test arenas. Going to the Nether from an ordinary spawn was tried in generated test worlds: @RATE@ An agent that gives up says in chat what stopped it, and you can ask again.
 
 ## The End
 

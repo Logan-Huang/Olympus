@@ -15,12 +15,15 @@ import java.util.function.Consumer;
  * He must put himself out within two seconds, take the water back and lose no more than four health. Then gravel comes
  * down beside his head, and he must step out of it. Then sand settles around his legs, and he must dig himself free.
  * Next he stands in a shaft that a lake runs into, has to stop the leak with a stone or two, and then has to tunnel out
- * to a dry side. With most of his body over lava he has to step back onto the stone. Last he stands on a
+ * to a dry side. With most of his body over lava he has to step back onto the stone, and on fire beside
+ * lava he has to put himself out without being carried in. An archer down a tunnel has to be walled off.
+ * Last he stands on a
  * single leaf thirteen blocks up, and has to lay stones across to a cliff, and then on one eight blocks up with nothing
  * else in reach, and has to drop.
  */
 public final class DouseProbe {
-    private int ticks, out = -1, settle, free = -1, flood, sand, side, foot, perch, drop;
+    private int ticks, out = -1, settle, free = -1, flood, sand, side, foot, shore, wall, perch, drop;
+    private net.minecraft.world.entity.monster.skeleton.Skeleton archer;
     private boolean wet;
     private BlockPos start;
     private float lowest = 20;
@@ -50,6 +53,8 @@ public final class DouseProbe {
         if (ticks < 140) return false;
         if (drop > 0) return dropped(level, p);
         if (perch > 0) return perched(level, p);
+        if (wall > 0) return walled(level, p);
+        if (shore > 0) return ashore(level, p);
         if (foot > 0) return footed(level, p);
         if (side > 0) return aside(level, p);
         if (flood > 0) return flooded(level, p);
@@ -161,7 +166,65 @@ public final class DouseProbe {
         LoggerFactory.getLogger("olympus-test").info("FOOTED result={} ticks={} at={} health={}", result, foot, p.position(), p.getHealth());
         require(result == Skill.Outcome.SUCCESS && p.blockPosition().equals(start) && p.getHealth() == 20, "Not back on the stone");
         level.setBlockAndUpdate(start.offset(1, -1, 0), Blocks.STONE.defaultBlockState());
+        return ashore(level, p);
+    }
+
+    /** On fire on the shore of a lava pool. The current of his own water must not carry him in. */
+    private boolean ashore(net.minecraft.server.level.ServerLevel level, net.minecraft.server.level.ServerPlayer p) {
+        if (shore++ == 0) {
+            for (int x = 1; x <= 4; x++) for (int z = -2; z <= 2; z++) level.setBlockAndUpdate(start.offset(x, -1, z), Blocks.LAVA.defaultBlockState());
+            Survival.inputs((carpet.patches.EntityPlayerMPFake) p).stopMovement();
+            p.setDeltaMovement(Vec3.ZERO);
+            p.setHealth(20);
+            p.snapTo(start.getX() + 0.7, start.getY(), start.getZ() + 0.5, 90, 0);
+            p.connection.resetPosition();
+            p.igniteForSeconds(15);
+            return false;
+        }
+        require(p.isAlive() && !p.isInLava(), "Carried into the lava");
+        if (shore < 120) return false;
+        LoggerFactory.getLogger("olympus-test").info("ASHORE at={} fire={} health={}", p.position(), p.isOnFire(), p.getHealth());
+        require(!p.isOnFire() && p.getHealth() >= 17 && p.getInventory().countItem(Items.WATER_BUCKET) == 1, "Not put out");
+        for (int x = 1; x <= 4; x++) for (int z = -2; z <= 2; z++) level.setBlockAndUpdate(start.offset(x, -1, z), Blocks.STONE.defaultBlockState());
+        return walled(level, p);
+    }
+
+    /** At the end of a tunnel with an archer down the other end, and too weak to go and fight it. */
+    private boolean walled(net.minecraft.server.level.ServerLevel level, net.minecraft.server.level.ServerPlayer p) {
+        if (wall++ == 0) {
+            tunnel(level, Blocks.STONE);
+            Survival.inputs((carpet.patches.EntityPlayerMPFake) p).stopMovement();
+            p.setDeltaMovement(Vec3.ZERO);
+            p.snapTo(start.getX() + 0.5, start.getY(), start.getZ() + 0.5, -90, 0);
+            p.connection.resetPosition();
+            p.setHealth(7);
+            archer = net.minecraft.world.entity.EntityTypes.SKELETON.create(level, net.minecraft.world.entity.EntitySpawnReason.EVENT);
+            require(archer != null, "No skeleton");
+            archer.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, new ItemStack(Items.BOW));
+            archer.setPersistenceRequired();
+            archer.snapTo(start.getX() + 9.5, start.getY(), start.getZ() + 0.5, 90, 0);
+            require(level.addFreshEntity(archer), "The skeleton did not spawn");
+            return false;
+        }
+        require(p.isAlive(), "Shot dead in the tunnel");
+        boolean closed = false;
+        for (int x = 1; x <= 2; x++) closed |= level.getBlockState(start.offset(x, 0, 0)).is(Blocks.COBBLESTONE)
+                && level.getBlockState(start.offset(x, 1, 0)).is(Blocks.COBBLESTONE);
+        if (!closed) {
+            require(wall < 160, "The tunnel is still open, health " + p.getHealth());
+            return false;
+        }
+        LoggerFactory.getLogger("olympus-test").info("WALLED ticks={} health={}", wall, p.getHealth());
+        require(!p.hasLineOfSight(archer), "The archer still sees him");
+        archer.discard();
+        tunnel(level, Blocks.AIR);
+        p.setHealth(20);
         return perched(level, p);
+    }
+
+    private void tunnel(net.minecraft.server.level.ServerLevel level, net.minecraft.world.level.block.Block rock) {
+        for (int x = -1; x <= 10; x++) for (int z = -1; z <= 1; z++) for (int y = 0; y <= 2; y++)
+            level.setBlockAndUpdate(start.offset(x, y, z), (z == 0 && y < 2 && x >= 0 && x < 10 ? Blocks.AIR : rock).defaultBlockState());
     }
 
     /** The last leaf of a crown, too high to drop from. The top of a cliff is five blocks away and two lower. */
