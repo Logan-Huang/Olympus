@@ -66,15 +66,15 @@ final class Armory extends JobSteps {
                 List.of("Mill a few boards", "Craft an axe", "Pack the workbench"), 0, job.name(), ""), job);
     }
 
-    /** Replace a starter blade only out of surplus. A portable bench, furnace,
+    /** Replace a starter blade or axe only out of surplus. A portable bench, furnace,
      * replacement pick, fuel and two handles still fit the mining budget. */
     static Civilization.Decision upgrade(EntityPlayerMPFake p, Tasks tasks, Direction forward, MineTrail trail) {
         var pack = p.getInventory();
-        if (pack.countItem(Items.WOODEN_SWORD) == 0 || pack.countItem(Items.CRAFTING_TABLE) == 0
+        if (pack.countItem(Items.WOODEN_SWORD) + pack.countItem(Items.WOODEN_AXE) == 0 || pack.countItem(Items.CRAFTING_TABLE) == 0
                 || !p.onGround() || !Farm.ready(p) || Prospect.packHeavy(p)
                 || tasks.claims().building(p.blockPosition())) return null;
         for (var stack : pack.getNonEquipmentItems()) {
-            if (stack.is(Items.WOODEN_SWORD) && !stack.isEnchanted()) continue;
+            if ((stack.is(Items.WOODEN_SWORD) || stack.is(Items.WOODEN_AXE)) && !stack.isEnchanted()) continue;
             if ((stack.is(ItemTags.SWORDS) || stack.is(ItemTags.AXES)) && FieldTools.usable(stack)) return null;
         }
         var order = arms(p, true, true);
@@ -82,7 +82,7 @@ final class Armory extends JobSteps {
         Skill action = order.plankBatches() > 0 ? tasks.craft("planks", order.plankBatches())
                 : order.sticks() ? tasks.craft("sticks", 1)
                 : Workshop.craft(tasks, p, forward, order.recipe(), 1, trail);
-        return new Civilization.Decision(new Civilization.Goal("Upgrade the wooden sword",
+        return new Civilization.Decision(new Civilization.Goal("Upgrade the wooden weapon",
                 List.of("Make a stone sword", "Pack the workbench"), 0, "Keep eleven stone in reserve", ""), action);
     }
 

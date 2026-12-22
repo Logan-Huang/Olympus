@@ -50,6 +50,7 @@ final class Recovery implements Skill {
     private final boolean acrossCountry;
     private Equipment dressing;
     private Walk approach;
+    private TunnelReturn tunnel;
     private Skill detour;
     private BlockPos stair;
     private int stairs, lastLooks;
@@ -91,6 +92,11 @@ final class Recovery implements Skill {
             total += stack.getCount();
         }
         retry = when + 40;
+    }
+
+    /** The steps this miner cut and walked before dying. Without them nobody finds back into a mine. */
+    void through(java.util.List<BlockPos> steps) {
+        if (acrossCountry) tunnel = TunnelReturn.to(steps, BlockPos.containing(site));
     }
 
     boolean witnessed() { return total > 0; }
@@ -148,7 +154,7 @@ final class Recovery implements Skill {
 
     boolean available(EntityPlayerMPFake player) {
         double distance = player.position().distanceToSqr(site);
-        boolean extended = acrossCountry && Math.abs(player.getY() - site.y) <= 32;
+        boolean extended = acrossCountry && Math.abs(player.getY() - site.y) <= (tunnel == null ? 32 : 100);
         return total > 0 && owner.equals(player.getUUID()) && player.isAlive()
                 && world == player.level().dimension() && distance <= (extended ? 128 * 128 : 24 * 24)
                 && player.level().getGameTime() - when < (extended ? 5400 : 600)
@@ -222,6 +228,15 @@ final class Recovery implements Skill {
             if (player.onGround() && player.level().getGameTime() % 10 == 0
                     && !Combat.readyForArrows(player) && !salvage.safePath(player, site))
                 return fail("drop approach temporarily unsafe");
+            if (tunnel != null) {
+                var way = tunnel.tick(player);
+                if (way == Outcome.RUNNING) return way;
+                Olympus.LOG.info("event=recovery_tunnel agent={} outcome={} at={} detail={}", player.getScoreboardName(), way,
+                        player.blockPosition().toShortString(), tunnel.detail());
+                tunnel.stop(player);
+                tunnel = null;
+                if (!available(player)) return fail("the way into the mine is gone");
+            }
             if (distance + 0.75 < closestApproach) {
                 closestApproach = distance;
                 stagnant = 0;
@@ -558,6 +573,7 @@ final class Recovery implements Skill {
         nearbyAt = -100;
         retry = player.level().getGameTime() + 40L * (retries + 1);
         if (approach != null) approach.stop(player);
+        if (tunnel != null) tunnel.stop(player);
         if (detour != null) detour.stop(player);
         if (sweep != null) sweep.stop(player);
         if (dressing != null) dressing.stop(player);

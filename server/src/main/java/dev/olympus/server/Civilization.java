@@ -140,7 +140,7 @@ final class Civilization {
             var pack = pack(a, p, tasks, direction, failures, trail, reserve, planks, stone);
             if (pack != null) return pack;
         }
-        if (stage == 5 && !forIron && !ironPick && trail.length() >= 8 && failures == 0 && stone >= 13) {
+        if ((stage == 5 || stage == 8) && !forIron && trail.length() >= 8 && failures == 0 && stone >= 13) {
             var blade = Armory.upgrade(p, tasks, direction, trail);
             if (blade != null) return blade;
         }
