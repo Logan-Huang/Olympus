@@ -221,6 +221,11 @@ final class Claims {
         return !yards.isEmpty() || job != null && !job.state().equals("built") && job.workers().contains(agent.alias());
     }
     boolean inYard(BlockPos pos) { for (var yard : yards.values()) if (yard.contains(pos)) return true; return false; }
+    /** In the yard of another project than this one. */
+    boolean inYard(BlockPos pos, ConstructionJob own) {
+        for (var e : yards.entrySet()) if (e.getKey() != own && e.getValue().contains(pos)) return true;
+        return false;
+    }
 
     // Ignore elevation. A tree just below a hillside door still blocks the view and the path.
     boolean nearSettlement(BlockPos pos) {

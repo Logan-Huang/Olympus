@@ -3,6 +3,7 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -28,6 +29,9 @@ final class StepCut implements Skill {
     private BlockPos opened, through;
     private final Set<BlockPos> parted = new HashSet<>();
     private boolean leaves;
+    /** A trunk in the thicket, when that is what is being cut. */
+    private BlockState grown;
+    private final TreeRest rest;
     private Direction heading;
     private BlockPos from;
     private int ticks, climbed, cuts, walking;
@@ -42,6 +46,7 @@ final class StepCut implements Skill {
 
     StepCut(Claims claims, Vec3 toward, int steps) {
         this.claims = claims;
+        rest = new TreeRest(claims);
         this.toward = toward;
         this.steps = steps;
     }
@@ -61,6 +66,7 @@ final class StepCut implements Skill {
             cut = null;
             if (leaves) {
                 leaves = false;
+                if (result == Outcome.SUCCESS) rest.cut(p, opened, grown);
                 if (result == Outcome.FAILED || ++cuts > 40) parted.add(through);
                 return Outcome.RUNNING;
             }
@@ -236,6 +242,7 @@ final class StepCut implements Skill {
             detail = "breaking through leaves";
             opened = leaf;
             leaves = true;
+            grown = p.level().getBlockState(leaf);
             cut = BlockCut.foliage(leaf, point, claims);
             through = next;
             return true;
@@ -268,13 +275,18 @@ final class StepCut implements Skill {
     @Override public String detail() { return detail; }
 
     @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {
-        stop(p);
+        halt(p);
         return true;
     }
 
     @Override public boolean canResumeAway() { return true; }
 
     @Override public void stop(EntityPlayerMPFake p) {
+        halt(p);
+        rest.handOn(p);
+    }
+
+    private void halt(EntityPlayerMPFake p) {
         if (cut != null) cut.stop(p);
         cut = null;
         if (plug != null) plug.stop(p);

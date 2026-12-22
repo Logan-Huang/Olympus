@@ -32,6 +32,8 @@ import java.util.UUID;
  * from a point the owner could stand on. Finding that point reads the heightmap, for the test's owner only.
  * With {@code houseBoot} the first server of a pair stops at half a house, and the second must finish that house.
  * The probe logs what every resident is doing at intervals, so a stall names its reason.
+ * {@link TreeAudit} counts the trees the crew left half cut. {@code houseAfter} keeps the world running that many
+ * ticks after the house stands, as an owner does, so that trees the crew still finishes do not count as left behind.
  */
 public final class OrdinaryHouseProbe {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
@@ -53,7 +55,10 @@ public final class OrdinaryHouseProbe {
     private boolean replaced;
     private static final String BOOT = System.getProperty("olympus.test.houseBoot", "");
     private final int every = Integer.getInteger("olympus.test.houseLog", 600);
+    private final int after = Integer.getInteger("olympus.test.houseAfter", 0);
     private final Map<String, Integer> deaths = new HashMap<>();
+    private int finishedAt = -1;
+    private TreeAudit audit;
     private AgentManager manager;
     private Tasks tasks;
     private Initiative initiative;
@@ -69,7 +74,7 @@ public final class OrdinaryHouseProbe {
         return Roster.SLOTS.subList(0, Math.clamp(Integer.getInteger("olympus.test.houseCrew", 10), 3, Roster.SLOTS.size()));
     }
 
-    public static int limit() { return Integer.getInteger("olympus.test.houseTicks", 48_000) + 6000; }
+    public static int limit() { return Integer.getInteger("olympus.test.houseTicks", 48_000) + Integer.getInteger("olympus.test.houseAfter", 0) + 6000; }
 
     public boolean tick(MinecraftServer server, java.util.function.Consumer<String> command) {
         var list = server.getPlayerList();
@@ -84,6 +89,14 @@ public final class OrdinaryHouseProbe {
             begin(server, world);
         }
         ticks++;
+        audit.tick(world);
+        if (finishedAt >= 0) {
+            if (ticks % every == 0) report(server);
+            if (ticks - finishedAt < after) return false;
+            report(server);
+            audit.report(server, "after");
+            return true;
+        }
         for (var slot : crew()) {
             var p = list.getPlayer(new Agent(slot, slot).id());
             if (p == null) continue;
@@ -146,10 +159,13 @@ public final class OrdinaryHouseProbe {
             check(!relief || replaced && interruptedSite.built(), "A different worker must take over and finish the same house");
             LOG.info("ORDINARY_PASS phase={} seed={} crew={} projects={} site={} firstBlock={} built={} status={}", PHASE,
                     world.getSeed(), crew, projects, siteTick, firstBlock, ticks, status);
-            return true;
+            audit.report(server, "built");
+            finishedAt = ticks;
+            return after == 0;
         }
         if (ticks < budget) return false;
         report(server);
+        audit.report(server, "unfinished");
         throw new AssertionError("No finished house after " + ticks + " ticks. projects=" + projects + " site=" + siteTick
                 + " firstBlock=" + firstBlock + " status=" + status);
     }
@@ -161,6 +177,7 @@ public final class OrdinaryHouseProbe {
         server.tickRateManager().setTickRate(rate);
         started = System.nanoTime();
         var spawn = world.getRespawnData().pos();
+        audit = new TreeAudit(tasks, initiative, spawn, 16);
         // A given place, such as where the owner really stood, or else a little way out of the protected spawn.
         String place = System.getProperty("olympus.test.houseAt", "");
         if (!place.isEmpty()) {

@@ -66,6 +66,7 @@ public final class SchematicProbe {
     private static final boolean PACK = PHASE == 93 && "pack".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean SHARED = PHASE == 93 && "shared".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean WALL = PHASE == 93 && "wall".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean TREED = PHASE == 93 && "trees".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean RIM = PHASE == 93 && "rim".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean LANDING = PHASE == 93 && "landing".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean TOOLS = "tools".equals(System.getProperty("olympus.test.schematicHands"));
@@ -308,6 +309,33 @@ public final class SchematicProbe {
         var blocks = new LinkedHashMap<BlockPos, String>();
         for (int y = 0; y < 11; y++) for (int x = 0; x < 3; x++) put(blocks, x, y, 0, "cobblestone");
         return new Spec("wall", 3, 11, 1, blocks);
+    }
+
+    /** Of the acacias, the last log of each limb. Both hang outside the plan. */
+    private static final List<BlockPos> LIMBS = List.of(ORIGIN.offset(4, 6, 9), ORIGIN.offset(4, 7, 10));
+    private static final List<BlockPos> STANDING = new java.util.ArrayList<>();
+
+    /** A floor and clear air over it, where an acacia stands whose limb leans over the edge of the plan. */
+    private static Spec glade(ServerLevel world) {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int x = 0; x < 9; x++) for (int z = 0; z < 9; z++) put(blocks, x, 0, z, "stone_bricks");
+        var acacia = Blocks.ACACIA_LOG.defaultBlockState();
+        var leaf = Blocks.ACACIA_LEAVES.defaultBlockState().setValue(BlockStateProperties.DISTANCE, 1);
+        for (int y = 0; y < 4; y++) world.setBlockAndUpdate(ORIGIN.offset(4, y, 6), acacia);
+        for (var log : List.of(ORIGIN.offset(5, 3, 6), ORIGIN.offset(6, 4, 6), ORIGIN.offset(4, 4, 7), ORIGIN.offset(4, 5, 8)))
+            world.setBlockAndUpdate(log, acacia);
+        for (var log : LIMBS) world.setBlockAndUpdate(log, acacia);
+        // Another tree against that limb and a beam with boards on it. Neither is in the way.
+        for (int y = 0; y < 8; y++) STANDING.add(ORIGIN.offset(5, y, 11));
+        for (var log : STANDING) world.setBlockAndUpdate(log, acacia);
+        var beam = ORIGIN.offset(3, 5, 9);
+        world.setBlockAndUpdate(beam, acacia.setValue(BlockStateProperties.AXIS, net.minecraft.core.Direction.Axis.X));
+        world.setBlockAndUpdate(beam.west(), Blocks.OAK_PLANKS.defaultBlockState());
+        STANDING.add(beam);
+        for (var top : List.of(ORIGIN.offset(6, 5, 6), ORIGIN.offset(4, 8, 10), ORIGIN.offset(5, 8, 11)))
+            for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++)
+                if (world.getBlockState(top.offset(x, 0, z)).isAir()) world.setBlockAndUpdate(top.offset(x, 0, z), leaf);
+        return new Spec("glade", 9, 9, 9, blocks);
     }
 
     private static Spec yards(ServerLevel world) {
@@ -583,7 +611,7 @@ public final class SchematicProbe {
         spec = RIM ? rim(world) : NEAR ? yards(world) : LANDING ? landing() : PARALLEL ? panels() : quartz != null ? QuartzProbe.spec() : switch (PHASE) {
             case 94 -> hut();
             case 95 -> hall();
-            default -> PACK ? pack() : WALL ? wall() : TOOLS ? toolGarden() : mixed(PHASE == 93);
+            default -> PACK ? pack() : WALL ? wall() : TREED ? glade(world) : TOOLS ? toolGarden() : mixed(PHASE == 93);
         };
         var folder = FabricLoader.getInstance().getConfigDir().resolve("olympus-blueprints");
         try {
@@ -649,6 +677,8 @@ public final class SchematicProbe {
         } else if (PACK || WALL) {
             check(crew.size() == 1 && r.skipped().isEmpty() && plan.targets.size() == (PACK ? 20 : 33),
                     "Use one builder and the exact craft or wall fixture");
+        } else if (TREED) {
+            check(r.skipped().isEmpty() && plan.targets.size() == 81, "Expected a plain floor");
         } else if (NEAR) {
             check(crew.size() == 1 && plan.targets.size() == 40, "Expected one worker and two pads");
         } else if (RIM) {
@@ -791,6 +821,8 @@ public final class SchematicProbe {
         var scaffold = plan.bill.containsKey("dirt") && !shared ? List.of("netherrack") : SCAFFOLD;
         for (var agent : crew) {
             var player = list.getPlayer(agent.id());
+            // Nothing to climb on but the wood of the trees, as at the start of an ordinary house.
+            if (TREED) continue;
             for (var block : scaffold) give(player, block, 64);
             if (scaffold.contains("netherrack")) give(player, "stone_pickaxe", 1);
             if (plan.targets.stream().anyMatch(t -> t.mode() == SchematicPlan.Mode.PATH)) give(player, "wooden_shovel", 1);
@@ -885,6 +917,7 @@ public final class SchematicProbe {
                 continue;
             }
             if (PHASE == 94 && (s.is(Blocks.OAK_LOG) || s.is(Blocks.OAK_LEAVES) || s.is(Blocks.CRAFTING_TABLE))) continue;
+            if (TREED && (s.is(Blocks.ACACIA_LEAVES) || s.is(Blocks.OAK_PLANKS) || STANDING.contains(pos))) continue;
             check(s.isAir(), "Leftover " + BlockStateParser.serialize(s) + " at " + pos.toShortString());
         }
         check(build.outstandingTemporary() == 0 && build.pillars().isEmpty(), "Temporary blocks remain");
@@ -898,6 +931,11 @@ public final class SchematicProbe {
                         && p.getStats().getValue(Stats.ITEM_USED, item(line.getKey())) == line.getValue(),
                         "Incorrect debit for crafted " + line.getKey());
             LOG.info("SCHEMATIC_PACK inputLogs=1 inputDiorite=16 paid={} ticks={}", exact, build.ticks());
+        }
+        if (TREED) {
+            check(LIMBS.stream().allMatch(pos -> world.getBlockState(pos).isAir()), "Left a limb hanging over the yard");
+            check(STANDING.stream().allMatch(pos -> world.getBlockState(pos).is(Blocks.ACACIA_LOG)), "Cut another tree or a beam");
+            LOG.info("SCHEMATIC_TREES limbs={} kept={} ticks={}", LIMBS.size(), STANDING.size(), build.ticks());
         }
         if (NEAR) {
             check(world.getBlockState(ORIGIN.east(4)).isAir() && world.getBlockState(ORIGIN.east(5)).isAir(),

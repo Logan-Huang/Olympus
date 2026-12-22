@@ -83,6 +83,10 @@ abstract class JobSteps implements Skill {
         return current instanceof Gather gather && gather.canRegroup();
     }
 
+    boolean felling() {
+        return current instanceof Gather gather && !gather.canReceiveWood();
+    }
+
     @Override public boolean crossed(EntityPlayerMPFake player) { return current != null && current.crossed(player); }
 
     @Override public String detail() {

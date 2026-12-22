@@ -80,7 +80,8 @@ def registerServer = { String name, int phase ->
             }
             if (phase == 220) {
                 // Wood benchmark on the owner's generated seed. Ticks are game ticks at the fixture's tick rate.
-                timeout = Duration.ofMinutes(20)
+                timeout = Duration.ofMinutes(providers.gradleProperty('timberHouses').getOrElse('false').toBoolean() ? 50 : 20)
+                systemProperty 'olympus.test.timberHouses', providers.gradleProperty('timberHouses').getOrElse('false')
                 systemProperty 'olympus.test.timberCrew', providers.gradleProperty('timberCrew').getOrElse('4')
                 systemProperty 'olympus.test.timberTicks', providers.gradleProperty('timberTicks').getOrElse('7200')
                 systemProperty 'olympus.test.timberPriority', providers.gradleProperty('timberPriority').getOrElse('wood')
@@ -117,6 +118,7 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.houseDesign', providers.gradleProperty('houseDesign').getOrElse('small')
                 systemProperty 'olympus.test.houseInterrupt', providers.gradleProperty('houseInterrupt').getOrElse('0')
                 systemProperty 'olympus.test.houseRelief', providers.gradleProperty('houseRelief').getOrElse('false')
+                systemProperty 'olympus.test.houseAfter', providers.gradleProperty('houseAfter').getOrElse('0')
                 systemProperty 'olympus.test.houseLog', providers.gradleProperty('houseLog').getOrElse('600')
             }
             if (phase == 2) systemProperty 'olympus.test.distantRecovery', providers.gradleProperty('distantRecovery').getOrElse('false')
@@ -427,7 +429,7 @@ def registerServer = { String name, int phase ->
                 // A natural world has no test floor to guard. A protected layer there only stops the miner from going down.
                 def wild = phase == 182 && providers.gradleProperty('netherWild').getOrElse('false').toBoolean()
                 new File(configDir, 'olympus-protected.txt').text = wild ? 'minecraft:overworld -64 318 -64 64 318 64'
-                        : phase == 95 || phase == 182 || phase == 183 ? 'minecraft:overworld -64 -20 -64 64 -20 64' : tallManor
+                        : phase == 95 || phase == 182 || phase == 183 || phase == 264 ? 'minecraft:overworld -64 -20 -64 64 -20 64' : tallManor
                         ? 'minecraft:overworld -64 -45 -64 64 -45 64'
                         : phase == 18 || phase == 20 || phase == 38 || phase == 46 || phase == 58 || phase == 62 || phase == 64 || phase == 66 || phase == 68 || phase == 78 || (phase == 82 && providers.gradleProperty('hillside').getOrElse('false').toBoolean())
                         ? 'minecraft:overworld -64 -50 -64 64 -50 64' : 'minecraft:overworld -64 -55 -64 64 -55 64'
@@ -650,3 +652,4 @@ registerServer('smokeDouse', 183)
 registerServer('smokeTimberField', 220)
 registerServer('smokeUnfinishedTrees', 262)
 registerServer('smokeUnfinishedReturn', 263)
+registerServer('smokeTreeRest', 264)
