@@ -88,6 +88,7 @@ final class MeleeDuelProbe {
             "spider", "spiders2", "vindicator");
     private static final List<String> FUSES = List.of("creeper", "creeperCorner", "creeperBehind", "creeperZombie");
     private static final List<String> EXTRA = List.of("husks2", "cavespider", "silverfish3", "slime", "enderman", "brute", "creepers2");
+    private static final List<String> MIXED = List.of("zombieArcher", "zombies2Archer", "zombies2Archers2", "creeperArcher");
     private static final List<String> TEAMS = List.of("team2x6", "team3x6", "team4x6", "team2x12", "team3x12", "team4x12");
 
     private final long seed = Long.getLong("olympus.test.duelSeed", 1L);
@@ -253,8 +254,10 @@ final class MeleeDuelProbe {
             case "creepers" -> chosen.addAll(FUSES);
             case "extra" -> chosen.addAll(EXTRA);
             case "teams" -> chosen.addAll(TEAMS);
+            case "mixed" -> chosen.addAll(MIXED);
             default -> {
-                check(SOLO.contains(name) || FUSES.contains(name) || EXTRA.contains(name) || TEAMS.contains(name),
+                check(SOLO.contains(name) || FUSES.contains(name) || EXTRA.contains(name) || TEAMS.contains(name)
+                                || MIXED.contains(name),
                         "Unknown duel " + name);
                 chosen.add(name);
             }
@@ -557,6 +560,14 @@ final class MeleeDuelProbe {
                 front(level, lane, random, tunnel, drop, EntityTypes.CREEPER, 1);
                 front(level, lane, random, tunnel, drop, EntityTypes.ZOMBIE, 1);
             }
+            case "zombieArcher", "zombies2Archer", "zombies2Archers2" -> {
+                front(level, lane, random, tunnel, drop, EntityTypes.ZOMBIE, kind.foes().startsWith("zombies2") ? 2 : 1);
+                archers(level, lane, random, tunnel, drop, kind.foes().endsWith("2") ? 2 : 1);
+            }
+            case "creeperArcher" -> {
+                front(level, lane, random, tunnel, drop, EntityTypes.CREEPER, 1);
+                archers(level, lane, random, tunnel, drop, 1);
+            }
             default -> {
                 // Zombies, spiders and a creeper or two from every side at 12 to 18 blocks.
                 int count = Integer.parseInt(kind.foes().substring(6));
@@ -587,6 +598,10 @@ final class MeleeDuelProbe {
             made.add(add(level, lane, random, type, at));
         }
         return made;
+    }
+
+    private void archers(ServerLevel level, Lane lane, Random random, boolean tunnel, boolean drop, int count) {
+        for (var mob : front(level, lane, random, tunnel, drop, EntityTypes.SKELETON, count)) wear(mob, EquipmentSlot.MAINHAND, Items.BOW);
     }
 
     private Mob add(ServerLevel level, Lane lane, Random random, EntityType<? extends Mob> type, Vec3 offset) {
