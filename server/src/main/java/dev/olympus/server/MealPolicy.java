@@ -86,6 +86,11 @@ final class MealPolicy {
         return waited >= 600 && level < 18 && health <= 12;
     }
 
+    /** A fifth of the health missing and no way to heal. The rotten flesh of the last zombie closes that wound as well. */
+    static boolean unhealed(int level, float health) { return level < 18 && health <= 16; }
+
+    static boolean makesDo(int level, float health, int waited) { return waited >= 600 && unhealed(level, health); }
+
     // Wait for safe meals and donors before risking Hunger. A stranded
     // miner should not have to hit zero food or take starvation damage.
     static boolean stranded(int level, float health, int waiting) {

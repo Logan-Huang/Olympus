@@ -34,6 +34,10 @@ final class MealRecoveryTest {
 
     @Test void aWoundIsWorthRottenFleshOnceNothingBetterTurnedUp() {
         assertTrue(MealPolicy.festering(17, 12, 600));
+        assertTrue(MealPolicy.makesDo(16, 14.3f, 600), "stood like this for a whole day with seven pieces of rotten flesh");
+        assertFalse(MealPolicy.makesDo(16, 14.3f, 599));
+        assertFalse(MealPolicy.makesDo(18, 10, 5000), "already healing");
+        assertFalse(MealPolicy.makesDo(16, 17, 5000), "a scratch");
         assertFalse(MealPolicy.festering(17, 12, 599));
         assertFalse(MealPolicy.festering(18, 5, 5000), "already healing");
         assertFalse(MealPolicy.festering(17, 13, 5000), "a scratch");

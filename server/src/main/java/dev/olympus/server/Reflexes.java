@@ -135,6 +135,7 @@ final class Reflexes {
         private int nextMeal;
         private int lavaUntil;
         private int lowSince;
+        private int hurtSince;
         private int nextRetreat;
         private int nextReport;
         private int nextCheck;
@@ -355,6 +356,8 @@ final class Reflexes {
             boolean low = civic && MealPolicy.low(level, player.getHealth());
             if (!low) lowSince = 0;
             else if (lowSince == 0) lowSince = now;
+            if (!civic || !MealPolicy.unhealed(level, player.getHealth())) hurtSince = 0;
+            else if (hurtSince == 0) hurtSince = now;
             if (now >= nextMeal && (level <= 16 || (level < 18 && player.getHealth() < player.getMaxHealth()))
                     && (!tasks.busy(agent) || critical || level <= 6 || low || cover.active(now) || fighter.recovering(now)
                     || guarded && level <= 14 || player.getHealth() <= (level < 18 ? WOUNDED : 8))) {
@@ -365,7 +368,9 @@ final class Reflexes {
                         || !critical && !guarded && !tasks.skill(agent).equals("foodtrip")
                         && (MealPolicy.stranded(level, player.getHealth(), now - lowSince)
                         || MealPolicy.festering(level, player.getHealth(), now - lowSince)));
-                if (eat(agent, player, tasks, desperate, low && !critical
+                boolean flesh = desperate || hurtSince > 0 && !cover.active(now) && !guarded && !tasks.skill(agent).equals("foodtrip")
+                        && MealPolicy.makesDo(level, player.getHealth(), now - hurtSince);
+                if (eat(agent, player, tasks, desperate, flesh, low && !critical
                         && (level <= 6 || now - lowSince >= 240))) return true;
             }
             if (!guarded && cover.active(now)) {
@@ -646,13 +651,13 @@ final class Reflexes {
             if (!player.isUsingItem()) use(player, hand);
         }
 
-        private boolean eat(Agent agent, EntityPlayerMPFake player, Tasks tasks, boolean desperate, boolean hungry) {
+        private boolean eat(Agent agent, EntityPlayerMPFake player, Tasks tasks, boolean desperate, boolean flesh, boolean hungry) {
             var inventory = player.getInventory();
             int lastResort = -1;
             for (int slot = 0; slot < Inventory.INVENTORY_SIZE; ++slot) {
                 var stack = inventory.getItem(slot);
                 if (edible(stack)) return consume(agent, player, tasks, slot);
-                if (desperate && stack.is(Items.ROTTEN_FLESH) && stack.getComponentsPatch().isEmpty()) {
+                if (flesh && stack.is(Items.ROTTEN_FLESH) && stack.getComponentsPatch().isEmpty()) {
                     lastResort = slot;
                 }
             }
