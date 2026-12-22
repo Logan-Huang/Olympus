@@ -173,6 +173,12 @@ public final class HoleProbe {
             pit.set(-1, 1, 0, door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER));
         });
         // No hole at all, only a long dead end between walls somebody built: the way on is behind the back.
+        // Wide enough to walk about in, and no way out of it on foot.
+        SHAPES.put("hall", pit -> {
+            var cells = new ArrayList<int[]>();
+            for (int x = -3; x <= 3; x++) for (int z = -3; z <= 3; z++) cells.add(new int[]{x, z});
+            pit.dig(3, cells.toArray(int[][]::new));
+        });
         SHAPES.put("deadend", pit -> {
             for (int x = -6; x < 10; x++) for (int z = -5; z <= 5; z++) pit.dig(0, new int[]{x, z});
             for (int z : new int[]{-6, 6}) pit.fill(-6, 0, z, 10, 2, z, Blocks.COBBLESTONE.defaultBlockState());
@@ -200,7 +206,7 @@ public final class HoleProbe {
 
     private static List<Case> cases() {
         var list = new ArrayList<Case>();
-        for (var shape : SHAPES.keySet()) if (!shape.equals("workface") && !shape.equals("deadend")) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
+        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
             list.add(new Case(shape, pack, "walk", 1200));
         for (var shape : List.of("1x1d2", "2x1d2", "2x1d3", "2x2d3")) for (var pack : List.of("empty", "dirt"))
             list.add(new Case(shape, pack, "gather", 1800));
@@ -210,6 +216,7 @@ public final class HoleProbe {
             list.add(new Case(shape, pack, "idle", 1200));
         for (var shape : List.of("2x1d2", "2x1d3", "2x2d2")) list.add(new Case(shape, "sword", "fight", 1800));
         list.add(new Case("deadend", "empty", "walk", 2400));
+        for (var pack : List.of("empty", "dirt", "pick")) list.add(new Case("hall", pack, "retry", 1200));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
         list.add(new Case("workface", "pick", "quarry", 1500));
         list.add(new Case("2x1d1", "pick", "nighthole", 1500));
@@ -470,12 +477,43 @@ public final class HoleProbe {
         if (took > 15_000_000) log.info("HOLES_SLOW case={} micros={} states={} rays={}", run.test, took / 1000, planStates - before, planRays - raysBefore);
     }
 
+    /** As a builder does it whose supplies are out of reach: a walk that is refused at once, a pause, the same again. */
+    private static final class Retry implements Skill {
+        private final BlockPos goal;
+        private Walk walk;
+        private int pause;
+
+        Retry(BlockPos goal) { this.goal = goal; }
+
+        @Override public Outcome tick(EntityPlayerMPFake p) {
+            if (pause > 0) {
+                pause--;
+                return Outcome.RUNNING;
+            }
+            if (walk == null) walk = new Walk(goal, 1);
+            var outcome = walk.tick(p);
+            if (outcome != Outcome.FAILED) return outcome;
+            stop(p);
+            pause = 50;
+            return Outcome.RUNNING;
+        }
+
+        @Override public void stop(EntityPlayerMPFake p) {
+            if (walk != null) walk.stop(p);
+            walk = null;
+        }
+
+        @Override public String detail() { return pause > 0 ? "waiting to try again" : "trying again"; }
+    }
+
     private void order(Run run) {
         if (run.test.job.equals("idle")) return;
         try {
             var origin = run.pit.origin;
             Skill skill = switch (run.test.job) {
                 case "walk", "fight" -> new Walk(origin.offset(14, 0, 0), 1);
+                // So near that the walk does not explore, and over the rim.
+                case "retry" -> new Retry(origin.offset(5, 0, 0));
                 case "gather" -> tasks.gather(3, null);
                 case "follow" -> tasks.follow(run.p, online(run.p.level().getServer(), run.leader));
                 case "smelt" -> tasks.smelt("iron_ingot", 6, run.pit.start.south(2));

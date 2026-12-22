@@ -190,7 +190,10 @@ final class Walk implements Skill {
     @Override public Outcome tick(EntityPlayerMPFake player) {
         HoleWatch.wants(player, goal);
         var outcome = advance(player);
-        if (outcome != Outcome.FAILED || !obstructed || holds >= 3 || !HoleWatch.holds(player, goal)) return outcome;
+        if (outcome != Outcome.FAILED || !obstructed || holds >= 3 || !HoleWatch.holds(player, goal)) {
+            if (outcome != Outcome.RUNNING) HoleWatch.walked(player, goal, outcome == Outcome.SUCCESS, ticks);
+            return outcome;
+        }
         // Nothing is wrong with the way, only with the hole the body stands in. It is about to be taken out of it.
         holds++;
         stop(player);
