@@ -677,6 +677,8 @@ final class BaseProject extends ConstructionJob {
         private Skill preparationTrip;
         private Skill timberRun;
         private Gather shortTrip;
+        private Skill errand;
+        private int nextErrand;
         private int nextTrip = 100;
         private int nextRun;
         private boolean preparedTrip;
@@ -852,6 +854,7 @@ final class BaseProject extends ConstructionJob {
                     Olympus.LOG.info("event=ceiling_raised panels={} retained={}", paidEntrance.temporary().size(), placed.size());
                 }
             }
+            if (errand != null) return onErrand(player);
             if (returnTrip instanceof ForestReturn || returnTrip instanceof LoadedReturn) return waitForCrew(player);
             if (shortTrip != null) {
                 // Let a feller collect the last drop even if a wing finished its kit in the meantime.
@@ -1521,6 +1524,16 @@ final class BaseProject extends ConstructionJob {
         // Long timber trips can leave helpers in the forest through nightfall. Follow the
         // surveyed rotation back to separate ends of the yard while the foreman works.
         private Outcome waitForCrew(EntityPlayerMPFake player) {
+            if (ticks >= nextErrand && player.onGround()) {
+                nextErrand = ticks + 40;
+                errand = ShieldKit.waiting(tasks, player, owed());
+                if (errand == null) errand = tasks.errands.apply(player);
+                if (errand != null) {
+                    endReturnTrip(player);
+                    Olympus.LOG.info("event=crew_errand agent={} task={}", crew.get(index).alias(), errand.detail());
+                    return Outcome.RUNNING;
+                }
+            }
             if (index == 0 || returned || ticks < nextReturn) return Outcome.RUNNING;
             if (returnTrip == null) {
                 int inset = layout.local().lodge() ? 1 : 0;
@@ -1552,6 +1565,27 @@ final class BaseProject extends ConstructionJob {
                 }
             }
             return Outcome.RUNNING;
+        }
+
+        /** Everything in the pack that still goes into the walls. A relieved builder has no part left. */
+        private java.util.Map<String, Integer> owed() {
+            if (relievedBy >= 0) return java.util.Map.of();
+            var owed = new java.util.HashMap<>(layout.cost(index, b -> built(b) == null));
+            if (coverage >= 0) layout.cost(coverage, b -> built(b) == null).forEach((id, count) -> owed.merge(id, count, Integer::sum));
+            return owed;
+        }
+
+        private Outcome onErrand(EntityPlayerMPFake player) {
+            if (errand.tick(player) == Outcome.RUNNING) return Outcome.RUNNING;
+            endErrand(player);
+            nextErrand = ticks + 400;
+            returned = false;
+            return Outcome.RUNNING;
+        }
+
+        private void endErrand(EntityPlayerMPFake player) {
+            if (errand != null) errand.stop(player);
+            errand = null;
         }
 
         private void advanceTrip(EntityPlayerMPFake player) {
@@ -1587,6 +1621,7 @@ final class BaseProject extends ConstructionJob {
                 retreats++;
                 return true;
             }
+            endErrand(player);
             endTimberRun(player);
             if (shortTrip != null && !shortTrip.yieldForRetreat(player)) return false;
             if (preparationTrip != null && !preparationTrip.yieldForRetreat(player)) return false;
@@ -1690,6 +1725,7 @@ final class BaseProject extends ConstructionJob {
             if (descent != null) return descent.detail();
             if (timberRun != null) return timberRun.detail();
             if (framing != null) return framing.detail();
+            if (errand != null) return errand.detail();
             if (shortTrip != null) return "bringing timber for the wings · " + shortTrip.detail();
             if (meeting != null) return "meeting the construction crew at " + meeting.toShortString();
             if (preparationTrip != null) return "preparing the site · " + preparationTrip.detail();
@@ -1723,6 +1759,7 @@ final class BaseProject extends ConstructionJob {
         @Override public void stop(EntityPlayerMPFake player) {
             cancelReview(index);
             endTimberRun(player);
+            endErrand(player);
             if (shortTrip != null) shortTrip.stop(player);
             if (approach != null) approach.stop(player);
             if (descent != null) descent.stop(player);

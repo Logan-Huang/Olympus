@@ -80,6 +80,27 @@ final class ArmorPlan {
                 ? new StockRun.Need(0, 0, "diamond", missing) : null;
     }
 
+    /**
+     * Boards of one kind for a shield that the house does not need, counting logs not cut yet.
+     * Null when every spare board would have to come out of a wall.
+     */
+    static String boards(java.util.List<CraftPlan.Stack> stock, java.util.Map<String, Integer> owed) {
+        var spare = new java.util.TreeMap<String, Integer>();
+        for (var stack : stock) if (stack.count() > 0) spare.merge(stack.id(), stack.count(), Integer::sum);
+        owed.forEach((id, count) -> spare.computeIfPresent(id, (key, held) -> Math.max(0, held - count)));
+        var boards = new java.util.TreeMap<String, Integer>();
+        spare.forEach((id, count) -> {
+            String family = CraftPlan.logFamily(id);
+            if (id.endsWith("_planks") && !id.contains(":")) boards.merge(id, count, Integer::sum);
+            // Bamboo gives half as many boards and is seldom at hand.
+            else if (family != null && !family.equals("bamboo")) boards.merge(family + "_planks", 4 * count, Integer::sum);
+        });
+        String best = null;
+        for (var entry : boards.entrySet())
+            if (entry.getValue() >= 6 && (best == null || entry.getValue() > boards.get(best))) best = entry.getKey();
+        return best;
+    }
+
     static Order armor(Set<Part> open, String tier, int stock, int raw, int reserve) {
         int budget = stock + raw - reserve;
         for (var part : Part.values()) {

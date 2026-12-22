@@ -41,6 +41,8 @@ final class Tasks {
     java.util.function.Predicate<Agent> hunters = agent -> true;
     /** The builders who may be brought gear, and the miner who is on the way to them. */
     java.util.function.Supplier<java.util.List<EntityPlayerMPFake>> crew = java.util.List::of;
+    /** What a builder who only waits for the others can do for the crew meanwhile. */
+    java.util.function.Function<EntityPlayerMPFake, Skill> errands = p -> null;
     Agent courier;
     int courierUntil;
     private final Map<Agent, Job> jobs = new HashMap<>();
@@ -311,6 +313,12 @@ final class Tasks {
     boolean assigned(Agent agent, Skill skill) {
         var job = jobs.get(agent);
         return job != null && job.skill() == skill && !interrupted.containsKey(agent);
+    }
+
+    /** Ticks since danger or a wound took this resident away from their job. */
+    int away(Agent agent, int now) {
+        var point = interrupted.get(agent);
+        return point == null || !jobs.containsKey(agent) ? 0 : now - point.since;
     }
 
     boolean busy(Agent agent) {

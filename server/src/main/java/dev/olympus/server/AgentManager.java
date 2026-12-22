@@ -162,6 +162,13 @@ final class AgentManager {
         for (var b : construction()) if (b instanceof BaseProject house && house.misplaced()
                 // A first home at the founding site the owner configured keeps that place.
                 && !(house == project && autoProject && founding != null)) relocate(house);
+        for (var b : construction()) if (b.commissioned && b instanceof BaseProject) for (var worker : List.copyOf(active.keySet())) {
+            // A wound without food keeps someone away for hours, and two others wait at the walls. Another takes the
+            // place, and the wounded one is free to look for a meal.
+            if (!b.working(worker) || !reflexes.requestsFood(worker) || tasks.away(worker, now) < 2400) continue;
+            Olympus.LOG.info("event=builder_relieved agent={} away={}", worker.alias(), tasks.away(worker, now));
+            tasks.cancel(worker, online(worker));
+        }
         for (var b : construction()) {
             var prior = b.vacancy(now);
             if (prior == null) continue;
@@ -288,6 +295,7 @@ final class AgentManager {
         this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()), initiative.landmarks(),
                 new PortalBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
         tasks.hunters = reflexes::combat;
+        tasks.errands = this::mealErrand;
         tasks.crew = () -> active.keySet().stream().filter(a -> !Civilization.miner(a) && !paused.contains(a)
                 && initiative.mode(a).equals("civilization") && reflexes.combat(a)).map(this::online).filter(java.util.Objects::nonNull).toList();
         tasks.claims().treetops.open(new TreeBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
@@ -776,6 +784,32 @@ final class AgentManager {
             if (urgent || available) meals.ask(patient, recipient, null, live, tick);
         }
         return false;
+    }
+
+    /** A builder who only waits for the others brings a meal to someone hurt nearby. One portion is enough from a full stomach. */
+    private Skill mealErrand(EntityPlayerMPFake donor) {
+        if (donor.getHealth() < 16 || donor.getFoodData().getFoodLevel() < 18 || MealRun.portions(donor) == 0
+                || !Farm.ready(donor)) return null;
+        int tick = server.getTickCount();
+        var helper = active.keySet().stream().filter(a -> online(a) == donor).findFirst().orElse(null);
+        if (helper == null) return null;
+        for (var patient : active.keySet()) {
+            var recipient = online(patient);
+            if (recipient == donor || !reflexes.requestsFood(patient) || !meals.ready(patient, tick, true)
+                    || !meals.canBring(helper, patient, tick) || recipient.level() != donor.level()
+                    || donor.distanceToSqr(recipient) > 48 * 48 || Math.abs(donor.getY() - recipient.getY()) > 10
+                    || recipient.isInvisibleTo(donor) || MealRun.portions(recipient) > 0) continue;
+            var delivery = new MealRun(recipient, () -> requestsFood(patient) && online(patient) == recipient, true)
+                    .closing(fed -> {
+                        reflexes.meeting(patient, null);
+                        meals.finish(patient, helper, server.getTickCount(), fed);
+                    });
+            meals.start(patient);
+            reflexes.meeting(patient, donor, delivery.coordinate());
+            meals.ask(patient, recipient, helper, live, tick);
+            return delivery;
+        }
+        return null;
     }
 
     private final Map<Agent, Integer> nextArmorShare = new LinkedHashMap<>();
@@ -1889,7 +1923,8 @@ final class AgentManager {
         var ranked = new java.util.ArrayList<Agent>();
         for (var agent : active.keySet()) {
             if (paused.contains(agent) || conversations.pending(agent) || !reflexes.state(agent).isEmpty()
-                    || initiative.onExpedition(agent) || projectMember(agent)) continue;
+                    || initiative.onExpedition(agent) || projectMember(agent)
+                    || tasks.skill(agent).equals("shieldrun")) continue;
             var p = online(agent);
             if (p.level() != server.overworld() || !p.onGround() || p.isInLiquid() || p.getHealth() <= 6
                     || p.blockPosition().distSqr(center) > 90 * 90 || Protection.blocked(p.level(), p.blockPosition())) continue;
