@@ -2132,8 +2132,8 @@ final class AgentManager {
 
     String inbox(Agent agent, String encoded) {
         var session = active.get(agent);
-        var player = stopped || paused.contains(agent) || session == null ? null : session.player();
-        return conversations.desktop(agent, player, encoded, library.loading());
+        return conversations.desktop(agent, session == null ? null : session.player(), encoded,
+                library.loading(), stopped || paused.contains(agent));
     }
 
     String architect(Agent agent, ServerPlayer sender, String brief) {
@@ -2674,6 +2674,7 @@ final class AgentManager {
             cancel(agent);
             count++;
         }
+        count += conversations.cancelAll();
         return "Cancelled " + count + " active orders";
     }
 
@@ -2727,6 +2728,7 @@ final class AgentManager {
         pending.values().forEach(login -> login.task().close());
         pending.clear();
         active.forEach((agent, session) -> interrupt(agent, session.player()));
+        conversations.cancelAll();
         return "Olympus stopped. Pending joins cancelled. Players remain in survival.";
     }
 

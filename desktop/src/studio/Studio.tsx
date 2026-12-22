@@ -22,7 +22,7 @@ import { blueprintName, exportSchematic, schematicBytes } from './schematic';
 import { archetypeNames, archetypes, describe, floorNames, floorPatterns, massingNames, massings, paletteNames, palettes,
   profiles, roofForms, roofNames, type Concept } from './concept';
 import { conceptHouse, DesignCheckError, designName, interiorChoice } from './designer';
-import { designRequest, studioReceipt, surroundings } from './architect';
+import { designRequest, studioDesigners, studioReceipt, surroundings } from './architect';
 import { designTitle } from '../studioHandoff';
 import { timber } from './survival';
 import './studio.css';
@@ -157,10 +157,10 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
   const player=candidates.find(a=>a.slot===book.slot) ?? candidates.find(a=>route(a.slot)) ?? candidates[0];
   const model=player ? route(player.slot) : null;
   // Astra designs plots only inside the owner's ChatGPT launch grant. Nothing here starts a build.
-  const designers=m.agents.filter(a=>a.online&&m.host?.plan?.model==='gpt-6.3-astra'&&m.host.plan.slots.includes(a.slot));
-  const designer=designers.find(a=>a.slot===book.slot)??designers[0];
-  const astraReady=!!designer&&m.canSend&&!m.data?.stopped&&m.inbox.ready&&m.data?.controller==='ready';
+  const designers=studioDesigners(m,book.slot);
+  const {designer,reason:astraReason,granted}=designers;
   const [preferAstra,setPreferAstra]=useState(true);
+  const useAstra=granted&&preferAstra;
   const [waiting,wait]=useState<Waiting>();
   const world=worldScope(m.data);
   const note=waiting&&m.inbox.notes.find(n=>n.nonce===waiting.nonce);
@@ -225,7 +225,7 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
     chooseScale(span);
     const seed=base.brief.seed;
     let why='';
-    if (astraReady && preferAstra && designer) {
+    if (useAstra && designer) {
       // Only the brief, size, materials and the previous concept code leave the desktop. No coordinates or map.
       const draft=designRequest(span,base.brief,prompt,undefined,true,base.wood,{unlike:edition.concept});
       if (draft.remaining<0) why='Shorten the brief by '+(-draft.remaining)+' characters to design with GPT-6.3 Astra.';
@@ -242,6 +242,7 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
   }
   async function propose() {
     if (busy) return;
+    if (span && useAstra && astraReason) return report({msg:astraReason,bad:true});
     const message=description.safeParse(book.text);
     if (!message.success) return report({msg:'Write a plain brief of up to 512 characters.',bad:true});
     const prompt=message.data;
@@ -405,21 +406,21 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
                 text(ideas[example%ideas.length]!);nextExample(example+1); }}>Try an example</button></div>
             <textarea id="studio-prompt" maxLength={512} rows={3} value={book.text} placeholder={span?'A spruce house with stone brick walls and a workshop on the left…':mountain?'Warm terracotta roof, meadow flowers, seed 827…':'Teal spires, a rose garden and a tall tower on the right…'}
               onChange={e=>text(e.target.value)} onKeyDown={e=>{ if (e.key==='Enter' && (e.ctrlKey||e.metaKey)) { e.preventDefault();void propose(); }}}/>
-            <button className="studio-generate" disabled={busy||!book.text.trim()} aria-busy={working} onClick={()=>void propose()}>
+            <button className="studio-generate" disabled={busy||!book.text.trim()||!!(span&&useAstra&&astraReason)} aria-busy={working} onClick={()=>void propose()}>
               {working?<><LoaderCircle size={15}/>{waiting?'Designing with GPT-6.3 Astra…':'Designing…'}</>:<><Sparkles size={15}/>{span?'Generate house':model?'Generate':'Generate estate'}<ArrowRight size={14}/></>}
             </button>
             {span&&<div className="row spread"><label htmlFor="studio-designer">Designer</label>
-              <select id="studio-designer" value={astraReady&&preferAstra?'astra':'local'} disabled={!astraReady}
-                title={astraReady?'GPT-6.3 Astra designs the concept. The desktop builds every block.':'Launch with a GPT-6.3 Astra grant and bring a designer online to use Astra.'}
+              <select id="studio-designer" value={useAstra?'astra':'local'} disabled={!granted||working}
+                title={astraReason||'GPT-6.3 Astra designs the concept. The desktop builds every block.'}
                 onChange={e=>setPreferAstra(e.currentTarget.value==='astra')}>
                 <option value="local">Local designer</option>
-                {astraReady&&<option value="astra">GPT-6.3 Astra · {designer?.alias}</option>}
+                {granted&&<option value="astra">GPT-6.3 Astra{designer?' · '+designer.alias:''}</option>}
               </select></div>}
-            {span&&!astraReady&&<small>{m.host?.plan?.model==='gpt-6.3-astra'?'GPT-6.3 Astra is unavailable until a designer is online and the controller is ready.':'Launch with a GPT-6.3 Astra design grant to design with Astra.'} Generate uses the local designer.</small>}
+            {span&&!working&&astraReason&&<small>{astraReason}</small>}
             {working&&<progress aria-label="Generating design"/>}
             {notice&&<small className="studio-feedback" role={notice.bad?'alert':'status'}>{notice.msg}</small>}
           </div>
-          <SurvivalPanel key={worldScope(m.data)} m={m} book={book} span={span} select={chooseScale} apply={apply} anchor={anchor}
+          <SurvivalPanel key={worldScope(m.data)} m={m} designers={designers} book={book} span={span} select={chooseScale} apply={apply} anchor={anchor}
             center={plot.center} setCenter={center=>editPlot(center?{...plot,center}:{span})}
             preview={send} canPreview={buildable&&!busy} sending={sending} lock={setWorking} choose={slot=>edit(old=>({...old,slot}))}
             origin={site?.scope===scope?{x:site.grade.x+(site.grade.width>>1),z:site.grade.z+(site.grade.depth>>1)}:undefined}/>

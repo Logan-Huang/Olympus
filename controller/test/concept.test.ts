@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { OlympusEngine } from '../src/index.js';
 import { conceptCode, parseConceptCode, type StudioConcept } from '../src/concept.js';
-import { Design } from '../src/contracts.js';
+import { ArchitectureCommand, CommandSchema, Design } from '../src/contracts.js';
+import { permitted } from '../src/policy.js';
 import { parseBrief } from '../src/design.js';
 import { consoleId } from '../src/launcher.js';
 import { ChatPlan } from '../src/plan-provider.js';
@@ -104,4 +105,37 @@ test('the Astra design grant returns a concept code with the Studio draft and se
   assert.deepEqual(Object.keys(JSON.parse(sent)).sort(), ['alias', 'instruction']);
   assert.doesNotMatch(sent, /1200|cobblestone/);
   assert.match(bodies[0]!.instructions, /"concept"/);
+
+  const offline = { worldId: randomUUID(), agentId: slotId('Atlas'), alias: 'Atlas', studioOnly: true } as const;
+  const draft = { requestId: randomUUID(), ownerId: consoleId, instruction, observation: offline };
+  const result = await engine.designArchitecture(draft);
+  assert.equal(result.source, 'chatgpt');
+  assert.deepEqual(result.action, { ...bare, concept: code });
+  assert.deepEqual(JSON.parse(bodies[1]!.input[0]!.content), { instruction, alias: 'Atlas' });
+  assert.deepEqual(await engine.designArchitecture(draft), result);
+  assert.equal((await engine.designArchitecture({ ...draft, requestId: randomUUID() })).source, 'fallback');
+  assert.equal(bodies.length, 2, 'offline drafts share the grant cap and replay protection');
+});
+
+test('an offline Studio slot cannot authorize chat, game actions, another owner or an unassigned model', async t => {
+  const observation = { worldId: randomUUID(), agentId: slotId('Atlas'), alias: 'Atlas', studioOnly: true } as const;
+  const draft = { requestId: randomUUID(), ownerId: consoleId, instruction: envelope + ' · Concept', observation };
+  assert.ok(!CommandSchema.safeParse(draft).success);
+  assert.ok(!ArchitectureCommand.safeParse({ ...draft, observation: { ...observation, health: 20 } }).success);
+  assert.ok(!permitted({ type: 'speak', text: 'hello' }, observation, 'dialogue'));
+  assert.ok(!permitted({ type: 'collect_logs', count: 1 }, observation));
+  assert.ok(!permitted(Design.parse(action), observation, 'command'));
+  const other = randomUUID();
+  const options = { database: ':memory:', ownerIds: [consoleId, other] };
+  const plan = new ChatPlan(consoleId, new Map([['Atlas', 'gpt-6.3-astra']]), 2, async () => 'fixture');
+  const engine = new OlympusEngine(options, undefined, plan);
+  const local = new OlympusEngine(options);
+  t.after(() => { engine.close(); local.close(); });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw Error('unexpected network'); });
+  await assert.rejects(local.designArchitecture(draft), { code: 'unauthorized' });
+  for (const change of [{ ownerId: other }, { ownerName: 'Alice' }, { instruction: 'build me a house' },
+    { observation: { ...observation, agentId: slotId('Athena') } }]) {
+    await assert.rejects(engine.designArchitecture({ ...draft, ...change }), { code: 'unauthorized' });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
 });

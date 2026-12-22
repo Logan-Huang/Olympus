@@ -13,7 +13,7 @@ const model = 'gpt-6.3-astra';
 const studio = process.argv.includes('--studio');
 const district = process.argv.includes('--district');
 assert.ok(!studio || !district, 'Choose one smoke scenario at a time');
-const plan = new ChatPlan(consoleId, new Map(slots.map(s => [s, model])), studio ? 3 : 1, async () => 'fixture', undefined, true);
+const plan = new ChatPlan(consoleId, new Map(slots.map(s => [s, model])), studio ? 4 : 1, async () => 'fixture', undefined, true);
 const engine = new OlympusEngine({ database: ':memory:', ownerIds: [consoleId], requireAstra: true }, undefined, plan);
 const bridge = await listenBridge(engine);
 let calls = 0;
@@ -52,12 +52,22 @@ globalThis.fetch = async (_, req) => {
     console.log('OFFLINE DISTRICT bridge length=3 homes=0 group=0');
     return answer({ type:'design', style:'tide', wood:s.wood, width:7, depth:7, turns:-1, district:[0] });
   }
-  if (studio && calls===2) {
+  if (studio && calls===0) {
+    assert.deepEqual(Object.keys(s).sort(), ['alias', 'instruction']);
+    assert.equal(s.alias, 'Atlas');
+    assert.match(s.instruction, /^Studio draft Custom 13x20 · Build a gorgeous house/);
+    assert.match(request.instructions, /"concept"/);
+    return answer({ type:'design', style:'hearth', wood:'spruce', width:13, depth:20, turns:0,
+      studio:{facade:'timber',skyline:'grand',garden:'meadow'}, finish:{panel:'stone_bricks',tile:'mixed'},
+      concept:{archetype:'castle',massing:'courtyard',roof:'flat',cap:'cone',storeys:3,towers:4,windows:'slit',
+        ornament:'ornate',features:['battlements','gatehouse','banners'],palette:'royal',floor:'border',rooms:['dining','library']} });
+  }
+  if (studio && calls===3) {
     assert.ok(s.instruction.startsWith('Studio draft Manor ·'));
     return answer({type:'design',style:'briarwest',wood:'birch',width:15,depth:9,turns:-1,
       studio:{facade:'timber',skyline:'twin',garden:'meadow'}});
   }
-  if (studio && calls===0) {
+  if (studio && calls===1) {
     assert.ok(s.instruction.startsWith('Studio Gallery · Give the timber portico'));
     assert.match(request.instructions,/tidewest/);
     assert.match(request.instructions,/cobbled_deepslate/);
@@ -111,7 +121,7 @@ try {
   });
   const [code] = await once(child, 'close');
   assert.equal(code, 0);
-  assert.equal(calls, studio?3:1);
+  assert.equal(calls, studio?4:1);
   assert.ok(selected, 'Server must execute a validated review, never fall through to the default silently');
   if (district) {
     assert.ok(built, 'Expected a verified material debit and completed bridge');

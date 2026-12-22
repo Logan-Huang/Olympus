@@ -3,13 +3,14 @@ import { ArrowRight, MapPinned, Sparkles } from 'lucide-react';
 import { worldScope } from '../data';
 import type { Monitor } from '../monitor';
 import type { Book, Edition } from './brief';
-import { designRequest, studioReceipt, surroundings } from './architect';
+import { designRequest, type studioDesigners, studioReceipt, surroundings } from './architect';
 import { accent, styleOf, timber } from './survival';
 import { containsPlot, dimensions, fieldsFor, footprint, parseSize, plotText, sizeName, sizeText, studioSize,
   suggestedSize, type StudioSize, type HouseAnchor } from '../houseSize';
 import { HouseSizeEditor } from '../HouseSizeEditor';
 
 type Props = {
+  designers:ReturnType<typeof studioDesigners>;
   m:Monitor; book:Book; span:StudioSize|undefined; select:(span:StudioSize|undefined)=>void;
   apply:(edition:Edition)=>void; preview:()=>Promise<void>; canPreview:boolean; sending:boolean; choose:(slot:string)=>void;
   origin?:{x:number;z:number}|undefined; lock:(value:boolean)=>void;
@@ -18,7 +19,7 @@ type Props = {
 };
 type Request={world:string;nonce:string;edition:Edition;scale:StudioSize;alias:string;draftOnly:boolean;near:[number,number,number]|undefined};
 const name=(style:string)=>style.charAt(0).toUpperCase()+style.slice(1)+' house';
-export function SurvivalPanel({m, book,span,select,apply,preview,canPreview,sending,choose,origin,lock,anchor,center,setCenter}:Props) {
+export function SurvivalPanel({m, designers,book,span,select,apply,preview,canPreview,sending,choose,origin,lock,anchor,center,setCenter}:Props) {
   const edition=book.editions[book.index]!, brief=edition.brief;
   const scale=span??anchor?.size??suggestedSize;
   const custom=typeof span==='object';
@@ -27,8 +28,7 @@ export function SurvivalPanel({m, book,span,select,apply,preview,canPreview,send
   useEffect(()=>resize(fieldsFor(scale)),[scale]);
   const valid=!!parseSize(shape);
   const world=worldScope(m.data);
-  const assigned=m.agents.filter(a=>a.online && m.host?.plan?.slots.includes(a.slot));
-  const agent=assigned.find(a=>a.slot===book.slot)??assigned[0];
+  const {assigned,designer:agent,reason}=designers;
   const [error,report]=useState('');
   const [request,track]=useState<Request>();
   const [posting,send]=useState(false);
@@ -70,7 +70,7 @@ export function SurvivalPanel({m, book,span,select,apply,preview,canPreview,send
   },[note,request,world,apply,brief,edition,lock,m.suggestArea,anchor?.name]);
 
   async function propose() {
-    if(!connected || !agent || posting || request || invalid) return;
+    if(reason || !agent || posting || request || invalid) return;
     send(true);report('');
     try {
       const nonce=await m.inbox.post(agent.slot,agent.alias,'design',draft.message);
@@ -116,13 +116,13 @@ export function SurvivalPanel({m, book,span,select,apply,preview,canPreview,send
         </div>
       </>}
     {span&&<button className="primary" disabled={!canPreview||posting||!!request||invalid} onClick={()=>void preview()}>{sending?'Sending design…':'Preview in Projects'}<ArrowRight size={14}/></button>}
-    {span&&(agent?<><div className="row spread"><label htmlFor="designer">GPT-6.3 Astra</label>
+    {span&&agent&&<><div className="row spread"><label htmlFor="designer">GPT-6.3 Astra</label>
       <select id="designer" value={agent.slot} onChange={e=>choose(e.currentTarget.value)}>
-        {assigned.map(a=><option key={a.id} value={a.slot}>{a.alias}</option>)}</select></div>
-      <button className="studio-generate" disabled={!connected||posting||invalid||!m.inbox.ready||m.data?.controller!=='ready'||draft.remaining<0||grid?.observed===0}
+        {assigned.map(a=><option key={a.slot} value={a.slot}>{a.alias}</option>)}</select></div>
+      <button className="studio-generate" disabled={!!reason||posting||!!request||invalid||draft.remaining<0||grid?.observed===0}
         onClick={()=>void propose()}><Sparkles size={15}/>{request?'Designing…':'Design '+sizeName(scale)+' with Astra'}</button>
       {draft.remaining<0&&<small role="alert">Shorten the brief by {-draft.remaining} characters.</small>}
-    </>:<small>Launch with Astra and bring a designer online for site-aware planning.</small>)}
+    </>}
     {span&&ready&&<small>Review the roof and furnishings before assigning a crew. Other builds keep running.</small>}
     {error&&<small role="alert">{error}</small>}
   </div>;

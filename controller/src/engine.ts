@@ -7,7 +7,7 @@ import { districtContext } from './district.js';
 import type { ChatPlan } from './plan-provider.js';
 import {
   ActionSchema, ArchitectureCommand, CommandError, CommandSchema, IdSchema, ObservationSchema, type Action, type MemoryInput,
-  consoleId, type District, type Site,
+  consoleId, type District, type Site, type StudioSlot,
   type MemoryQuery, type Experience, type Outcome, type OwnerCommand, type Proposal, type ValidatedObservation,
 } from './contracts.js';
 import type { ReadCredential } from './api.js';
@@ -200,6 +200,15 @@ export class OlympusEngine {
     const command = ArchitectureCommand.parse(input);
     if (!this.options.ownerIds.includes(command.ownerId)) throw new CommandError('unauthorized');
     const { requestId, observation, instruction, ownerName } = command;
+    if ('studioOnly' in observation) {
+      const brief = parseBrief(instruction);
+      if (command.ownerId !== consoleId || ownerName !== undefined || command.site || command.district
+          || !brief?.studio || this.plan?.ownerId !== consoleId
+          || this.plan.assignments.get(observation.agentId) !== 'gpt-6.3-astra')
+        throw new CommandError('unauthorized');
+      return this.decide('architecture', requestId, observation, command, { instruction, palette: command.palette },
+        undefined, 6, signal, brief);
+    }
     observation.allowedActions = observation.allowedActions.filter(kind => kind === 'design' || kind === 'wait');
     if (command.site || command.district) {
       if (!this.plan?.designOnly || command.ownerId !== this.plan.ownerId || ownerName !== undefined
@@ -243,7 +252,7 @@ export class OlympusEngine {
   }
 
   private async decide(
-    task: Task, requestId: string, state: ValidatedObservation, input: object, objective: {
+    task: Task, requestId: string, state: ValidatedObservation | StudioSlot, input: object, objective: {
       instruction: string; ownerName?: string | undefined; trigger?: string;
       site?: Site | undefined; district?: District; palette?: ReasoningInput['palette'];
       technical?: TechnicalBrief;
@@ -252,7 +261,8 @@ export class OlympusEngine {
   ): Promise<Proposal> {
     if (this.closed) throw new InferenceError('closed');
     signal?.throwIfAborted();
-    state.inventory = Object.fromEntries(Object.entries(state.inventory).sort(([a], [b]) => a.localeCompare(b)));
+    const player = 'studioOnly' in state ? undefined : state;
+    if (player) player.inventory = Object.fromEntries(Object.entries(player.inventory).sort(([a], [b]) => a.localeCompare(b)));
     const { worldId, agentId } = state;
     const provider = playerChat ? this.playerModels : this.provider;
     if (!playerChat && (task === 'architecture' || (task === 'dialogue' && !this.plan?.designOnly)) && this.plan?.assignments.has(agentId)
@@ -281,9 +291,11 @@ export class OlympusEngine {
       if (direct && permitted(direct, state, task)) {
         action = direct;
         source = 'deterministic';
-      } else if (direct === undefined && provider?.enabled(task, agentId) && state.health > 0
-          && state.allowedActions.some(kind => kind !== 'wait')) {
-        const { alias, health, food, inventory, visiblePlayers, recipes, placements, allowedActions } = state;
+      } else if (direct === undefined && provider?.enabled(task, agentId)
+          && (player ? player.health > 0 && player.allowedActions.some(kind => kind !== 'wait')
+            : task === 'architecture' && design?.studio)) {
+        const { alias } = state;
+        const { health, food, inventory = {}, visiblePlayers, recipes, placements, allowedActions, team } = player ?? {};
         const brief = task === 'architecture' || task === 'dialogue';
         const memories = playerChat || task === 'architecture' ? [] : this.summarizeMemory({
           worldId, agentId, query: objective.instruction, limit: brief ? 2 : 6,
@@ -291,9 +303,9 @@ export class OlympusEngine {
         const { profile, mood } = this.biography(worldId, agentId);
         const prior = this.dialogue.get(conversation);
         const history = task === 'dialogue' && prior && started - prior.at < 900_000 ? prior.turns : undefined;
-        const facts = brief ? { instruction: objective.instruction, alias, team: task === 'dialogue' ? state.team : undefined }
+        const facts = brief ? { instruction: objective.instruction, alias, team: task === 'dialogue' ? team : undefined }
           : { ...objective, alias, health, food, inventory, visiblePlayers, recipes, placements, allowedActions };
-        const context = JSON.stringify(task === 'dialogue' ? { profile, mood, health, food, team: state.team,
+        const context = JSON.stringify(task === 'dialogue' ? { profile, mood, health, food, team,
           inventory: Object.fromEntries(Object.entries(inventory).slice(0, 8)) }
           : task === 'architecture' ? { ...facts, specialty: profile?.specialty } : { ...facts, profile, mood });
         const site = objective.site;
@@ -309,7 +321,7 @@ export class OlympusEngine {
         const fingerprint = sha256(JSON.stringify([worldId, agentId, owner, task, request]));
         // A slow or unavailable model cannot turn speech into gameplay. Fallback only
         // reads the authenticated brief and local facts, never the model's output.
-        const fallback = playerChat ? unavailable : task === 'dialogue' ? this.answer(objective.instruction, state)
+        const fallback = !player ? undefined : playerChat ? unavailable : task === 'dialogue' ? this.answer(objective.instruction, player)
           : objective.technical ? objective.technical.local
           : this.options.requireAstra || this.plan?.designOnly ? undefined : design?.local;
         const budget = fallback ? task === 'dialogue' ? 8000 : 16000 : undefined;

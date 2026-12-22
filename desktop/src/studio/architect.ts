@@ -1,10 +1,38 @@
 import { z } from 'zod';
-import { Woods, type MapSurface } from '../data.ts';
+import { Woods, type MapSurface, type Profile } from '../data.ts';
+import { pending, type Note } from '../inboxData.ts';
 import { surfaceAt, surfaceIndex } from '../mapSurface.ts';
 import { Palette } from './brief.ts';
 import { conceptCode, parseConceptCode, type Concept } from './concept.ts';
 import { depthOf, studioStyles, tierName, type Span } from './survival.ts';
 import type { StudioBrief } from './types.ts';
+
+type StudioSession = {
+  host: {plan?: {model:string; slots:string[]} | null} | null;
+  agents: Profile[];
+  canSend: boolean;
+  data: {controller?:string; stopped:boolean} | null;
+  inbox: {ready:boolean; notes:Note[]};
+  memory: {providers?:Record<string,{requestsRemaining?:number|undefined}>|undefined} | null;
+};
+
+// The launch grants a slot permission to design. A Minecraft login is only needed to play.
+export function studioDesigners(m:StudioSession, preferred:string|undefined) {
+  const plan=m.host?.plan;
+  const granted=plan?.model==='gpt-6.3-astra';
+  const assigned=m.agents.filter(a=>granted && plan.slots.includes(a.slot) && a.state!=='stopped');
+  const designer=assigned.find(a=>a.slot===preferred)??assigned[0];
+  const reason=!granted?'Start the server with a GPT-6.3 Astra grant to use Astra.'
+    :m.data?.stopped?'Resume Olympus to use Astra.'
+    :!m.canSend?'Waiting for a live connection to the managed server.'
+    :m.data?.controller!=='ready'?'Waiting for the Olympus controller.'
+    :!m.inbox.ready?'Connecting to the Studio inbox.'
+    :!designer?'No unpaused designer is assigned to Astra.'
+    :m.memory?.providers?.chatgpt_1?.requestsRemaining===0?'This launch has used all its Astra requests.'
+    :m.inbox.notes.some(n=>pending(n)&&(n.purpose==='design'||n.alias===designer.alias))?'Waiting for the previous request to finish.'
+    :'';
+  return {assigned,designer,reason,granted};
+}
 
 // Send only a small, relative view of the map the owner has already seen.
 // Sample from the few intersecting tiles. Unknown columns must stay unknown.

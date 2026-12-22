@@ -16,6 +16,17 @@ class InboxTest {
     private final UUID world = UUID.randomUUID();
     private final UUID id = UUID.randomUUID();
 
+    @Test void onlyStudioEnvelopesCanUseADesignerWithoutAPlayer() {
+        String draft = "Studio draft Custom 13x20 · Build a gorgeous house · Concept";
+        assertTrue(new Inbox.Message(id, "design", draft).studioDraft());
+        var preview = new Inbox.Message(id, "design", "Studio Manor · A twin crest");
+        assertTrue(preview.studio());
+        assertFalse(preview.studioDraft());
+        assertFalse(new Inbox.Message(id, "talk", draft).studio());
+        for (String other : new String[]{"Studio draft Manor", "Studio mine · build", "design a farm", "Studio draft Manor · "})
+            assertFalse(new Inbox.Message(id, "design", other).studio());
+    }
+
     private String encode(String text) {
         return id + " " + world + " talk " + Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(text.getBytes(StandardCharsets.UTF_8));
