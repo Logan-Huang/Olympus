@@ -35,6 +35,8 @@ final class SchematicBreak implements Skill {
     }
 
     BlockPos position() { return pos; }
+    /** What stood in the cell before the cut, or null when it was empty already. */
+    BlockState broken() { return seen; }
 
     /** Best tool slot for a state, or a free or harmless slot when no tool is better than a hand. */
     static int tool(EntityPlayerMPFake p, BlockState state) {

@@ -43,11 +43,15 @@ final class TreeDescent implements Skill {
     private boolean shaft, missed;
     private int logs, level, swings;
     private final Set<BlockPos> branches = new HashSet<>();
+    private final TreeRest rest;
     private Cell target;
     private int ticks, cuts, settled;
     private String detail = "climbing down from a tree";
 
-    TreeDescent(Claims claims) { this.claims = claims; }
+    TreeDescent(Claims claims) {
+        this.claims = claims;
+        rest = new TreeRest(claims);
+    }
 
     /** Standing on leaves that grew there, or on the cap of a giant mushroom. */
     static boolean stranded(EntityPlayerMPFake p) {
@@ -109,7 +113,7 @@ final class TreeDescent implements Skill {
             if (outcome == Outcome.FAILED) {
                 trace(p, "could not cut the trunk: " + chop.detail());
                 leaveTrunk();
-            }
+            } else rest.cut(p, chop.position(), chop.broken());
             chop = null;
             return Outcome.RUNNING;
         }
@@ -426,11 +430,17 @@ final class TreeDescent implements Skill {
     }
 
     @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {
-        stop(p);
+        halt(p);
         return true;
     }
 
+    /** Whoever cut a trunk to get down comes back for the rest of the tree. */
     @Override public void stop(EntityPlayerMPFake p) {
+        halt(p);
+        rest.handOn(p);
+    }
+
+    private void halt(EntityPlayerMPFake p) {
         if (step != null) step.stop(p);
         if (cut != null) cut.stop(p);
         if (leap != null) leap.stop(p);

@@ -1,0 +1,174 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * What is left of the growing trees that a job other than wood gathering cut into: a trunk somebody climbed down
+ * through, a branch across the path, a tree on a building site. Only logs in view beside a cut are noted, and
+ * only of a tree with its own leaves. Never a standing trunk next to it, a post or beam somebody built, or anything in
+ * a building, another yard or protected ground.
+ */
+final class TreeRest {
+    /** As for a lumberjack: a level log this close to the foot of a tree is a bench or a beam, not a limb. */
+    private static final int LOW = 3;
+    private static final int SPREAD = 5, RISE = 34;
+
+    private final Claims claims;
+    private final ConstructionJob site;
+    private final Survey survey = new Survey();
+    private final List<Tree> trees = new ArrayList<>();
+
+    private static final class Tree {
+        final Block wood;
+        final Set<BlockPos> cut = new HashSet<>();
+        final Map<BlockPos, BlockState> left = new LinkedHashMap<>();
+        /** Beside a cut, but what is under them was out of view. A look from further down tells. */
+        final Set<BlockPos> unsure = new LinkedHashSet<>();
+        BlockPos foot, stance;
+
+        Tree(Block wood, BlockPos foot) {
+            this.wood = wood;
+            this.foot = foot;
+        }
+
+        boolean touches(BlockPos pos) {
+            for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++)
+                if (cut.contains(pos.offset(x, y, z))) return true;
+            return false;
+        }
+    }
+
+    /** For a worker who takes the rest down later. */
+    TreeRest(Claims claims) { this(claims, null); }
+
+    /** For a crew that takes the rest down itself, in its own yard. */
+    TreeRest(Claims claims, ConstructionJob site) {
+        this.claims = claims;
+        this.site = site;
+    }
+
+    static boolean wood(BlockState state) { return state.is(BlockTags.OVERWORLD_NATURAL_LOGS); }
+
+    /** Wood, or a leaf that grew there. */
+    static boolean grown(BlockState state) {
+        return wood(state) || state.is(BlockTags.LEAVES) && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true);
+    }
+
+    /** Right after a log came out, from where its worker stands. Returns the logs of the same tree that came into view. */
+    List<BlockPos> cut(EntityPlayerMPFake p, BlockPos at, BlockState was) {
+        if (was == null || !wood(was) || p.level() != p.level().getServer().overworld()) return List.of();
+        var pos = at.immutable();
+        var tree = trees.stream().filter(t -> was.is(t.wood) && t.touches(pos)).findFirst().orElse(null);
+        if (tree == null) {
+            if (!growing(p, pos)) return List.of();
+            trees.add(tree = new Tree(was.getBlock(), pos));
+        }
+        tree.cut.add(pos);
+        tree.left.remove(pos);
+        if (pos.getY() < tree.foot.getY()) tree.foot = pos;
+        tree.stance = p.blockPosition().immutable();
+        tree.unsure.remove(pos);
+        var found = new ArrayList<BlockPos>();
+        // The trunk goes on below the cut, and everything else that hung on it is beside or above.
+        var below = pos.below();
+        if (open(p, tree, below) && upright(p, below)) add(p, tree, below, found);
+        for (int up = 1; up >= 0; up--) for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
+            var next = pos.offset(x, up, z);
+            if ((up > 0 || x != 0 || z != 0) && open(p, tree, next)) tree.unsure.add(next);
+        }
+        look(p, tree, found);
+        return found;
+    }
+
+    /** One more log of the same wood in view, near enough and nobody's work. */
+    private boolean open(EntityPlayerMPFake p, Tree tree, BlockPos next) {
+        return tree.cut.size() + tree.left.size() + tree.unsure.size() < TimberCut.TREE_LIMIT
+                && !tree.cut.contains(next) && !tree.left.containsKey(next)
+                && next.getY() <= tree.foot.getY() + RISE && Math.abs(next.getX() - tree.foot.getX()) <= SPREAD
+                && Math.abs(next.getZ() - tree.foot.getZ()) <= SPREAD && !closed(p, next) && limb(p, tree, next);
+    }
+
+    private boolean limb(EntityPlayerMPFake p, Tree tree, BlockPos next) {
+        return Treetops.Tree.visible(p, next) && p.level().getBlockState(next).is(tree.wood) && !survey.joinery(p, next);
+    }
+
+    private static void add(EntityPlayerMPFake p, Tree tree, BlockPos log, List<BlockPos> found) {
+        tree.left.put(log, p.level().getBlockState(log));
+        found.add(log);
+    }
+
+    private static boolean upright(EntityPlayerMPFake p, BlockPos log) {
+        return p.level().getBlockState(log).getOptionalValue(BlockStateProperties.AXIS).orElse(null) == Direction.Axis.Y;
+    }
+
+    /** A log that hangs on nothing but this tree belongs to it. */
+    private void look(EntityPlayerMPFake p, Tree tree, List<BlockPos> found) {
+        for (var log : List.copyOf(tree.unsure)) {
+            if (!limb(p, tree, log) || !upright(p, log) && log.getY() < tree.foot.getY() + LOW
+                    || !tree.cut.contains(log.below()) && !tree.left.containsKey(log.below()) && !hangs(p, log)) continue;
+            tree.unsure.remove(log);
+            add(p, tree, log, found);
+        }
+    }
+
+    /** Nothing but air or grown leaves in view under it. A log that stands on something is a tree of its own. */
+    private boolean hangs(EntityPlayerMPFake p, BlockPos log) {
+        var below = log.below();
+        var hit = Sight.throughLeaves(p, Vec3.atCenterOf(below));
+        if (hit == null || !Sight.hits(hit, below) && hit.getType() != HitResult.Type.MISS) return false;
+        var state = p.level().getBlockState(below);
+        return state.isAir() || !wood(state) && grown(state);
+    }
+
+    private boolean closed(EntityPlayerMPFake p, BlockPos pos) {
+        return !Protection.permits(p, pos) || claims.building(pos) || (site == null ? claims.inYard(pos) : claims.inYard(pos, site));
+    }
+
+    /** Its own leaves in view beside or above the cut. A cabin wall has none. */
+    private boolean growing(EntityPlayerMPFake p, BlockPos pos) {
+        if (survey.joinery(p, pos)) return false;
+        for (int up = 0; up <= 8; up += 2) for (var side : Direction.Plane.HORIZONTAL) {
+            var hit = Sight.ray(p, Vec3.atCenterOf(pos.above(up).relative(side, 2)));
+            if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
+            var leaf = hit.getBlockPos();
+            var state = p.level().getBlockState(leaf);
+            if (leaf.getY() >= pos.getY() - 1 && Math.abs(leaf.getX() - pos.getX()) <= 3
+                    && Math.abs(leaf.getZ() - pos.getZ()) <= 3 && !wood(state) && grown(state)) return true;
+        }
+        return false;
+    }
+
+    /** The job is over. What it left standing goes on the worker's own list of unfinished trees. */
+    void handOn(EntityPlayerMPFake p) {
+        for (var tree : trees) {
+            look(p, tree, new ArrayList<>());
+            // From down here a beam may show the boards it carries.
+            tree.left.keySet().removeIf(log -> survey.joinery(p, log));
+            if (tree.left.isEmpty()) continue;
+            var rest = new Treetops.Tree(tree.foot, tree.wood, null);
+            rest.cut.addAll(tree.cut);
+            rest.seen.putAll(tree.left);
+            rest.stance = tree.stance;
+            claims.treetops.remember(p, rest);
+            Olympus.LOG.info("event=tree_rest agent={} foot={} cut={} left={}", p.getScoreboardName(),
+                    tree.foot.toShortString(), tree.cut.size(), tree.left.size());
+        }
+        trees.clear();
+    }
+}

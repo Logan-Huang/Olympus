@@ -417,7 +417,7 @@ def registerServer = { String name, int phase ->
                 // A natural world has no test floor to guard. A protected layer there only stops the miner from going down.
                 def wild = phase == 182 && providers.gradleProperty('netherWild').getOrElse('false').toBoolean()
                 new File(configDir, 'olympus-protected.txt').text = wild ? 'minecraft:overworld -64 318 -64 64 318 64'
-                        : phase == 95 || phase == 182 || phase == 183 ? 'minecraft:overworld -64 -20 -64 64 -20 64' : tallManor
+                        : phase == 95 || phase == 182 || phase == 183 || phase == 264 ? 'minecraft:overworld -64 -20 -64 64 -20 64' : tallManor
                         ? 'minecraft:overworld -64 -45 -64 64 -45 64'
                         : phase == 18 || phase == 20 || phase == 38 || phase == 46 || phase == 58 || phase == 62 || phase == 64 || phase == 66 || phase == 68 || phase == 78 || (phase == 82 && providers.gradleProperty('hillside').getOrElse('false').toBoolean())
                         ? 'minecraft:overworld -64 -50 -64 64 -50 64' : 'minecraft:overworld -64 -55 -64 64 -55 64'
@@ -636,3 +636,4 @@ registerServer('smokeBlazeRods', 181)
 registerServer('smokeNetherSearch', 182)
 registerServer('smokeDouse', 183)
 registerServer('smokeTimberField', 220)
+registerServer('smokeTreeRest', 264)
