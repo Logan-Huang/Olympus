@@ -19,14 +19,16 @@ Open questions and next priorities:
 7. An order without its first block is kept in memory only. After a restart the owner has to repeat it. Houses with a block are resumed from the journal.
 8. The last grading cell can fail four times in eight seconds while somebody stands on it (“occupied footing”). The next crew finished it, but a longer pause would save the change of crew.
 
-## December 21 · Chat, Nether and house portals: integration notes
+## December 22 · Chat, Nether and house portals: integration notes
 
-**First priority: run this in a disposable world.** Nothing here has. Start with `smokeNetherPortal` (180), `smokeBlazeRods` (181), `smokeEnterEnd` (193) and the house tasks (240–243), which cover changed code. Then watch one `nether_portal` from an ordinary spawn on a generated world, and one "build a house with a nether portal".
+Measured rates are in [progress](PROGRESS.md). Reproduce one trip with `./gradlew :server:smokeNetherSearch -PnetherWild=true -PwildernessSeed=42` (10–25 minutes) and follow it with `grep NETHER_SEARCH`.
 
+- Shared code that changed for everybody, to check against concurrent work: `Reflexes` (fire, floods, sand on the legs, `Barricade`, meals at 14 health), `EmergencyExit`, `Swim`, `Excavate.pick` (keeps the last 400 uses of a diamond pickaxe for obsidian while a lesser one is carried), `Excavate.allowed` and `BlockCut.ground` (sandstone, calcite, smooth basalt, dripstone, clay), `Place`, `BridgeReach`, `NavigationTerrain` (soul sand, bushes underfoot), `Prospect`, `TreeDescent`.
+- Next: archers in the open still kill a lone traveler, because a declined fight only raises the shield. Jobs other than `blaze_rods` are not lava-safe in the Nether. The dragon is not fought. `smokeStronghold` last passed 0 of 2 on the merged tree (see below); it was not looked at here.
 - Entry points: `NetherJourney` (there), `NetherReturn` (back), `EndJourney` (End), `Endgame` (unasked). Pure and unit tested: `PortalKit`, `TrekPlan`, `PortalCourt`, `EndgamePlan`, `PortalBook`.
 - `Skill.crossed` replaces the class checks in `Tasks.expectedArrival`. A job whose own portal contact moved the player returns true.
 - House portals: `AgentManager.portalNext` runs when any of the three builders finishes. `PortalBook.wish` holds for the house going up, `plan` for a finished one. `startProject` and new schematic or custom builds reset the wish.
-- `AgentManager.orderHouse` has a fourth argument. `HouseProbe` was updated for it.
+- `AgentManager.orderHouse` has a longer form with `simple` and `portal`. The three-argument form stays for `HouseProbe`.
 - `Protocol.Design` and `SiteReview.Brief` have a new optional `portal`. Merge the server and controller together.
 - Likely conflicts with uncommitted local work: `AgentManager`, `Initiative`, `Olympus`, `SupplyRequest`, `CrewSupplies`, `PlainRequest`. The game last seen running had chat behavior ("… is typing", a set-word reply) that is not in 7653045.
 - Not covered: lava-safe reflexes for jobs other than `blaze_rods` in the Nether, two agents wanting one pool, and a portal for a Studio design whose surroundings are never level.

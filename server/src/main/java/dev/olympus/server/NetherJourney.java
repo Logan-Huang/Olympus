@@ -43,7 +43,7 @@ final class NetherJourney extends JobSteps {
     private Vista.Sighting target;
     private PortalFrame.Site frame;
     private boolean given, drink, look, direct, close, home, built, there, salvage;
-    private int steps, kits, stop, searching, sites, troubles, repeats, carried, gaze, resumes, moves, climbs, trapped, mines, flints, climbouts;
+    private int steps, kits, stop, searching, sites, troubles, repeats, carried, gaze, resumes, moves, climbs, trapped, mines, flints, climbouts, risen;
     /** The last thing done may have ended underground. */
     private boolean below = true;
     private String activity = "getting ready for the Nether";
@@ -192,6 +192,11 @@ final class NetherJourney extends JobSteps {
     }
 
     private Skill construct(EntityPlayerMPFake p) {
+        // A second mine may have started inside the first one, and its way home ends there.
+        if (risen < 4 && ClimbOut.buried(p, base)) {
+            risen++;
+            return run("climbing out to open ground", 1, new ClimbOut(tasks, base).toGrass());
+        }
         if (court != null) {
             // One stand per try: walk there, look for level ground, and move to the next if there is none.
             if (!home) {

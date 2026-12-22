@@ -23,16 +23,27 @@ Earlier code of this round failed some of these: the restart run stopped at 259/
 
 Regression on the final code: @REG@
 
-## December 21 · Chat, the Nether from ordinary play, and portals beside houses
+## December 22 · Chat, the Nether from ordinary play, and portals beside houses
 
-Developed from 7653045 in a Linux cloud container (JDK 25, Node 24.24.0). **No smoke test, world, live server or real model was involved**, because Minecraft's EULA has not been accepted for that container. Everything below is unit tested and compiles against the server; none of it is shown to work in a world.
+Developed from 7653045 in a Linux cloud container (4 cores, JDK 25, Node 24.24.0). The owner accepted Minecraft's EULA for that container, so this now ran in disposable worlds. No model, no player's world and no live client was involved.
 
-- Chat. "give me diamond armor", other sets and short lists ("16 torches and a bed") become one order with one reply per item. When no model answers, agents reply from their own state instead of the fixed "I can't answer that right now" line.
-- The Nether. `nether`, `nether_portal`, `blaze_rods` and `enter_end` now fetch what they lack: the kit, then water, gravel and lava by searching on foot. Portals and surface lava the crew has seen are remembered per world. A follower uses the player's portal. An idle agent in the Nether walks home after a minute.
-- Portals beside houses. "build a house with a nether portal" and "add a nether portal to the house" work in chat. The crew can also choose one with its own next house, by model vote where that launch is used. The house is finished first.
+- Chat. "give me diamond armor", other sets and short lists ("16 torches and a bed") become one order with one reply per item. When no model answers, agents reply from their own state instead of the fixed "I can't answer that right now" line. This part has unit tests only.
+- The Nether. `nether`, `nether_portal`, `blaze_rods` and `enter_end` now fetch what they lack: the kit, water and gravel on foot, and obsidian from the lava in deep caves. Portals the crew has seen are remembered per world. A follower uses the player's portal. An idle agent in the Nether walks home after a minute.
+- Portals beside houses. "build a house with a nether portal" and "add a nether portal to the house" work in chat. The crew can also choose one with its own next house. The house is finished first.
 - The crew's own late game. One fit agent at a time builds the first portal, then fetches rods and pearls and crafts eyes. The stronghold and the End still wait for a player.
+- Everybody eats at 14 health instead of 8 while busy, walls off a tunnel with two stones when something comes that is too much to fight, and gets out of fire, floods, sand and lava edges in more cases.
 
-Server unit tests: 753, 0 failed. Controller 102 of 102, desktop 161 of 161. Decisions are in [ADR 0030](DECISIONS/0030-nether-from-ordinary-play.md).
+**The whole trip, in natural worlds** (`smokeNetherSearch -PnetherWild=true`): one agent at a natural spawn, normal difficulty, nights and mobs on, with an iron pickaxe, 3 diamonds, 4 iron ingots, logs, cobble, bread, iron armor, shield and sword. It has to make the portal, enter the Nether and come home. Seeds 42, 7, 314159, 1, 2026 and 8675309, one run each per round:
+
+| Round | Made it there and back | What stopped the rest |
+|---|---|---|
+@ROUNDS@
+
+Every failure in an earlier round was fixed before the next one, so these six seeds are no fresh sample: expect somewhat less on others. @TIMES@
+
+**Fixtures on the final code**: @FIX@
+
+Server unit tests: 813, 0 failed. Controller 102 of 102 and desktop 161 of 161, unchanged since. Decisions are in [ADR 0030](DECISIONS/0030-nether-from-ordinary-play.md).
 
 ## December 21 · Controller: Studio designs on local models and conflicting reports
 

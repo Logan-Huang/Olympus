@@ -15,10 +15,29 @@ final class ClimbOut extends JobSteps {
     private final Tasks tasks;
     private final BlockPos home;
     private int flights, troubles, from, turn, sides;
+    private boolean grass;
 
     ClimbOut(Tasks tasks, BlockPos home) {
         this.tasks = tasks;
         this.home = home.immutable();
+    }
+
+    /** All the way to the grass. Someone who comes to build needs open ground, not a cave just under it. */
+    ClimbOut toGrass() {
+        grass = true;
+        return this;
+    }
+
+    /** Rock overhead and on every side of that. Under a mere overhang one of these looks goes out into the open. */
+    static boolean buried(EntityPlayerMPFake p, BlockPos home) {
+        if (p.getBlockY() > home.getY() + 24 || sky(p)) return false;
+        for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            var hit = Sight.ray(p, p.getEyePosition().add(side.getStepX() * 20, 20, side.getStepZ() * 20), 30);
+            if (hit == null || hit.getType() == HitResult.Type.MISS) return false;
+            var state = p.level().getBlockState(hit.getBlockPos());
+            if (state.is(BlockTags.LEAVES) || state.is(BlockTags.LOGS)) return false;
+        }
+        return true;
     }
 
     /** Well below the place to go back to, with rock overhead. */
@@ -38,7 +57,7 @@ final class ClimbOut extends JobSteps {
     @Override String name() { return "climbing out"; }
 
     @Override Skill next(EntityPlayerMPFake p) {
-        if (!needed(p, home)) return null;
+        if (!(grass ? buried(p, home) : needed(p, home))) return null;
         if (++flights > FLIGHTS || troubles >= 12) return fail("found no way up from " + p.blockPosition().toShortString());
         from = p.getBlockY();
         // No way up on any side, for instance under a stone that holds back water. Start again a few blocks away.
