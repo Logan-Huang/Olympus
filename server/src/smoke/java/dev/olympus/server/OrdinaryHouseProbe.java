@@ -164,6 +164,7 @@ public final class OrdinaryHouseProbe {
                     world.getSeed(), crew, projects, siteTick, firstBlock, ticks, status);
             audit.report(server, "built");
             holes.report("built");
+            map(world);
             finishedAt = ticks;
             return after == 0;
         }
@@ -171,8 +172,15 @@ public final class OrdinaryHouseProbe {
         report(server);
         audit.report(server, "unfinished");
         holes.report("unfinished");
+        map(world);
         throw new AssertionError("No finished house after " + ticks + " ticks. projects=" + projects + " site=" + siteTick
                 + " firstBlock=" + firstBlock + " status=" + status);
+    }
+
+    /** The pockets on a blueprint's site and a few blocks around it, before the crew came and now. */
+    private void map(ServerLevel world) {
+        SchematicBuild schematic = field(manager, "schematic");
+        if (schematic != null) holes.map(world, schematic.area().inflate(6, 5, 6));
     }
 
     private void begin(MinecraftServer server, ServerLevel world) {

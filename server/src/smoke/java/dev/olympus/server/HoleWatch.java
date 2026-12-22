@@ -120,6 +120,9 @@ final class HoleWatch {
     /** Percent of its time this body spent within one small patch, counted from ten seconds in the same one. */
     int patch(String who) { return bodies.containsKey(who) ? bodies.get(who).patch * 100 / Math.max(1, bodies.get(who).seen) : 0; }
 
+    /** Blocks that players broke in this box. */
+    int dug(net.minecraft.world.phys.AABB box) { return (int) digs.keySet().stream().filter(at -> box.contains(net.minecraft.world.phys.Vec3.atCenterOf(at))).count(); }
+
     void report(String when) {
         int total = 0, seen = 0, patch = 0, longest = 0;
         for (var e : bodies.entrySet()) {
@@ -140,6 +143,34 @@ final class HoleWatch {
         LOG.info("HOLES total when={} agents={} ticks={} trapped={} share={}% patch={}% pockets={} over200={} longest={} causes={}",
                 when, bodies.size(), seen, total, String.format(Locale.ROOT, "%.1f", 100.0 * total / Math.max(1, seen)),
                 patch * 100L / Math.max(1, seen), traps.size(), traps.stream().filter(t -> t.ticks >= 200).count(), longest, causes);
+    }
+
+    /** Every pocket in this box, as the ground first was and as it is now. Tells a cave under a site from the crew's own holes. */
+    void map(ServerLevel world, net.minecraft.world.phys.AABB box) {
+        var from = BlockPos.containing(box.minX, box.minY, box.minZ);
+        var to = BlockPos.containing(box.maxX - 1, box.maxY - 1, box.maxZ - 1);
+        for (boolean first : new boolean[]{true, false}) {
+            Function<BlockPos, BlockState> view = first ? pos -> { var s = earlier(world, pos); return s == null ? world.getBlockState(pos) : s; }
+                    : world::getBlockState;
+            var done = new HashSet<BlockPos>();
+            int count = 0;
+            for (var cell : BlockPos.betweenClosed(from, to)) {
+                if (done.contains(cell) || Double.isNaN(stand(view, cell))) continue;
+                var room = new HashSet<BlockPos>();
+                if (!flood(view, cell.immutable(), room).pit()) continue;
+                done.addAll(room);
+                // A cave far under a roof of rock is no trap for somebody who walks on the site.
+                boolean open = room.stream().anyMatch(at -> {
+                    for (int up = 2; up < 14; up++) if (!clear(view, at.above(up))) return false;
+                    return true;
+                });
+                if (!open) continue;
+                count++;
+                LOG.info("HOLES map when={} at={} cells={} cause=\"{}\"", first ? "before" : "now", cell.toShortString(), room.size(),
+                        first ? "natural" : cause(world, cell.immutable()));
+            }
+            LOG.info("HOLES map when={} pockets={}", first ? "before" : "now", count);
+        }
     }
 
     /** Natural ground, a hole somebody dug, or a way out that somebody closed. With the diggers of the nearest cells. */
@@ -188,9 +219,10 @@ final class HoleWatch {
         return Block.stateById(ids[((pos.getY() - low) * 16 + (pos.getZ() & 15)) * 16 + (pos.getX() & 15)]);
     }
 
-    static Room flood(Function<BlockPos, BlockState> world, BlockPos from) {
+    static Room flood(Function<BlockPos, BlockState> world, BlockPos from) { return flood(world, from, new HashSet<>()); }
+
+    private static Room flood(Function<BlockPos, BlockState> world, BlockPos from, HashSet<BlockPos> seen) {
         var open = new ArrayDeque<BlockPos>();
-        var seen = new HashSet<BlockPos>();
         boolean drop = false;
         // A body on the edge of a block has its feet over the next cell.
         var start = from;
