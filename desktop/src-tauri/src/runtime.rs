@@ -571,6 +571,14 @@ impl Host {
     }
 
     pub fn plan_account(&self, action: plan::Action) -> Result<plan::Summary> {
+        self.with_account(|cmd| plan::account(cmd, action, || self.closing.load(Ordering::SeqCst)))
+    }
+
+    pub fn studio_draft(&self, draft: plan::Draft) -> Result<String> {
+        self.with_account(|cmd| plan::draft(cmd, draft, || self.closing.load(Ordering::SeqCst)))
+    }
+
+    fn with_account<T>(&self, run: impl FnOnce(Command) -> Result<T>) -> Result<T> {
         let _guard = self
             .account
             .try_lock()
@@ -578,9 +586,7 @@ impl Host {
         if self.session()?.plan.is_some() || self.closing.load(Ordering::SeqCst) {
             return Err("Stop the plan session before changing accounts");
         }
-        plan::account(self.node_command()?, action, || {
-            self.closing.load(Ordering::SeqCst)
-        })
+        run(self.node_command()?)
     }
 
     pub fn start(&self) -> Result<()> {

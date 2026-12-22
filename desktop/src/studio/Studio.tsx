@@ -3,7 +3,8 @@ import { ArrowRight, Bot, Check, ChevronRight, Dices, Download, Hammer, Layers, 
   Redo2, Search, SlidersHorizontal, Sparkles, Undo2 } from 'lucide-react';
 import { AgentSlots, humanize, modelFor, worldScope } from '../data';
 import type { Monitor, Page } from '../monitor';
-import { studioBrief } from '../runtime';
+import { studioBrief, studioDraft } from '../runtime';
+import { UsageLink } from '../ChatGPT';
 import { Mark, Modal } from '../ui';
 import { themes, type StudioBrief, type StudioPlan } from './types';
 import { description, facades, gardens, interpret, materialsOf, maxSeed, moveDesign, readPreferences, reroll, revise, Seed, skylines,
@@ -156,9 +157,9 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
   const candidates=(m.host?.roster ?? []).filter(a=>AgentSlots.safeParse(a.slot).success);
   const player=candidates.find(a=>a.slot===book.slot) ?? candidates.find(a=>route(a.slot)) ?? candidates[0];
   const model=player ? route(player.slot) : null;
-  // Astra designs plots only inside the owner's ChatGPT launch grant. Nothing here starts a build.
+  // A standalone draft uses the selected account, without opening a world or starting a build.
   const designers=studioDesigners(m,book.slot);
-  const {designer,reason:astraReason,granted}=designers;
+  const {designer,reason:astraReason,granted,standalone}=designers;
   const [preferAstra,setPreferAstra]=useState(true);
   const useAstra=granted&&preferAstra;
   const [waiting,wait]=useState<Waiting>();
@@ -188,6 +189,16 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
     const always=profiles[next.archetype].always.filter(f=>!next.features.includes(f));
     apply({...edition,concept:{...next,features:[...always,...next.features].slice(0,5)},source:'Direct settings'});
   };
+  function acceptDraft(receipt:string, base:Edition, size:Waiting['size'], alias?:string) {
+    const next=studioReceipt(receipt,size,true);
+    if (!next?.concept || next.wood!==base.wood) return false;
+    const {theme,tower,facade,skyline,garden,concept:chosen}=next;
+    const seed=base.brief.seed;
+    apply({...base,brief:{...base.brief,theme,tower,facade,skyline,garden},concept:chosen,
+      source:(alias?alias+' · ':'')+'GPT-6.3 Astra',detail:describe(chosen)+' · seed '+seed});
+    report({msg:designName(chosen,seed)+' · '+describe(chosen)});
+    return true;
+  }
   useEffect(()=>{
     if (!waiting) return;
     const reply=note?.reply;
@@ -197,16 +208,9 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
     };
     if (world!==waiting.world || note?.unconfirmed) local('The session changed before GPT-6.3 Astra replied.');
     else if (!reply || reply.status==='pending') return;
-    else {
-      const next=reply.status==='succeeded'&&reply.source==='chatgpt'?studioReceipt(reply.text,waiting.size,true):undefined;
-      if (!next?.concept || next.wood!==waiting.base.wood) local(reply.status==='succeeded'?'GPT-6.3 Astra did not return a usable concept.':'GPT-6.3 Astra: '+reply.text+'.');
-      else {
-        const {theme,tower,facade,skyline,garden,concept:chosen}=next;
-        apply({...waiting.base,brief:{...waiting.base.brief,theme,tower,facade,skyline,garden},concept:chosen,
-          source:waiting.alias+' · GPT-6.3 Astra',detail:describe(chosen)+' · seed '+waiting.seed});
-        report({msg:designName(chosen,waiting.seed)+' · '+describe(chosen)});
-      }
-    }
+    else if (reply.status!=='succeeded') local('GPT-6.3 Astra: '+reply.text+'.');
+    else if (reply.source!=='chatgpt'||!acceptDraft(reply.text,waiting.base,waiting.size,waiting.alias))
+      local('GPT-6.3 Astra did not return a usable concept.');
     wait(undefined);setWorking(false);
   },[note,waiting,world]);
   async function plotConcept(prompt:string) {
@@ -225,16 +229,24 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
     chooseScale(span);
     const seed=base.brief.seed;
     let why='';
-    if (useAstra && designer) {
+    if (useAstra && (designer || standalone)) {
       // Only relative samples of observed surface leave the desktop with an attached plot.
       const draft=designRequest(span,base.brief,prompt,result.rows,true,base.wood,{unlike:edition.concept});
       if (draft.remaining<0) why='Shorten the brief by '+(-draft.remaining)+' characters to design with GPT-6.3 Astra.';
       else try {
+        if (standalone) {
+          m.selectProfile(standalone);
+          const receipt=await studioDraft(standalone,draft.message);
+          if (!acceptDraft(receipt,base,size)) throw Error('GPT-6.3 Astra did not return a usable concept.');
+          setWorking(false);
+          return;
+        }
+        if (!designer) throw Error('Choose an Astra designer first.');
         const nonce=await m.inbox.post(designer.slot,designer.alias,'design',draft.message);
         wait({nonce,world,base,size,local,alias:designer.alias,seed});
         report({msg:'Designing with GPT-6.3 Astra…'});
         return;
-      } catch (e) { why=e instanceof Error?e.message:'Could not reach GPT-6.3 Astra.'; }
+      } catch (e) { why=e instanceof Error?e.message:typeof e==='string'?e:'Could not reach GPT-6.3 Astra.'; }
     }
     apply(base);
     report(why?{msg:why+' Showing a local design.',bad:true}:{msg:designName(local,seed)+' · '+describe(local)});
@@ -425,6 +437,7 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
                 <option value="local">Local designer</option>
                 {granted&&<option value="astra">GPT-6.3 Astra{designer?' · '+designer.alias:''}</option>}
               </select></div>}
+            {span&&useAstra&&<small>Using your ChatGPT plan{standalone?' · '+m.profile?.email:''}. Generate sends your brief to Astra and may use credits. <UsageLink/></small>}
             {span&&plot.center&&useAstra&&<small>Astra gets a relative surface map of explored chunks here. Remove the map area to omit it.</small>}
             {span&&concept&&current.fit&&current.fit.width===plan.width&&current.fit.depth===plan.depth&&<small>Fitted to {current.fit.across} × {current.fit.back} blocks to keep steep ground and water intact.</small>}
             {span&&concept&&!refused&&current.amenities&&<small>{[current.amenities.portal&&'Obsidian portal frame · light it after construction',

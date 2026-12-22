@@ -85,11 +85,13 @@ final class BaseProject extends ConstructionJob {
                 && p.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(meeting)) <= 8.25 * 8.25;
     }
     private String name;
-    private boolean settlementStyle;
-    private boolean reviewAttempted;
+    private SiteReview.Scope designScope = SiteReview.Scope.COMMISSION;
+    private int reviewAttempts;
+    private int reviewDeadline;
     private SiteReview review;
 
-    void allowSettlementStyle() { settlementStyle = true; }
+    void allowSettlementStyle() { designScope = SiteReview.Scope.SETTLEMENT; }
+    void keepTownStyle() { designScope = SiteReview.Scope.TOWN; }
 
     // The crew may add a Nether portal beside this house once it is finished. The builders vote on it with the
     // plot. Without a vote they take the offer: it is only made when someone can already mine obsidian.
@@ -967,10 +969,17 @@ final class BaseProject extends ConstructionJob {
                     return Outcome.RUNNING;
                 }
                 if (result == Outcome.SUCCESS) {
-                    if (!reviewAttempted && layout.house() && !layout.exact()) {
-                        reviewAttempted = true;
+                    if (review == null && layout.house() && !layout.exact()
+                            && reviewAttempts < (designScope == SiteReview.Scope.COMMISSION ? 1 : 2)) {
                         survey.stop(player);
-                        review = SiteReview.begin(controller, crew.get(index), player, index, survey, name, settlementStyle, live, portalOffer);
+                        // A survey can finish while the controller is still connecting. Give automatic
+                        // homes a short grace period, and one new survey if the first scout was displaced.
+                        if (designScope != SiteReview.Scope.COMMISSION && controller != null && !controller.ready()) {
+                            if (reviewDeadline == 0) reviewDeadline = server.getTickCount() + 60;
+                            if (server.getTickCount() < reviewDeadline) return Outcome.RUNNING;
+                        }
+                        reviewAttempts++;
+                        review = SiteReview.begin(controller, crew.get(index), player, index, survey, name, designScope, live, portalOffer);
                         if (review != null) return Outcome.RUNNING;
                     }
                     if (review != null) {

@@ -1243,8 +1243,8 @@ final class AgentManager {
                 var plan = StudioHouses.commission(order.selection(), live.palette().choices().woods());
                 releaseScouts(crew);
                 startProject(crew.get(0), crew.get(1), crew.get(2), null, plan);
-                // A commissioned family still gets a plot vote, but only for that design.
                 if (order.allowStyleVote()) project.allowSettlementStyle();
+                else project.keepTownStyle();
                 if (portalWorthwhile(online(crew.getFirst()))) project.offerPortal();
                 settlement.assigned();
                 if (!ownerExpansion) {

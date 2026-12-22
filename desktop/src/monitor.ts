@@ -5,6 +5,8 @@ import {matchingArea, type PreviewArea} from './houseSize';
 import {matchingReview, type StudioReview} from './studioHandoff';
 import { BlueprintFile } from './data';
 import { importBlueprint } from './runtime';
+import { planAccount, type Accounts } from './runtime';
+import { designGrant, designProfile } from './astra';
 import { appendSample, fresh, LaunchSchema, lifecycle, MaintenanceSchema, matchingMemory, RulesSchema,
   snapshot, worldScope, type Profile, type Sample, type Snapshot } from './data';
 import { type PlanLaunch, acceptEula, backupWorld, isNative, restoreWorld, saveLaunch, saveMaintenance, saveRules, sendAction, startServer, status, stopServer,
@@ -35,6 +37,31 @@ export function useMonitor() {
   const refreshing = useRef(false);
   const prev = useRef<Snapshot | null>(null);
   const running = useRef(false);
+  const [accounts,setAccounts] = useState<Accounts['accounts']>();
+  const [preferred,setPreferred] = useState(()=>localStorage.getItem('olympus.designProfile'));
+  const [automatic,setAutomatic] = useState(()=>localStorage.getItem('olympus.autoAstra'));
+  const profile = designProfile(accounts ?? [], preferred);
+  const autoAstra = automatic !== 'off';
+  function selectProfile(id:string) {
+    localStorage.setItem('olympus.designProfile', id);
+    setPreferred(id);
+  }
+  function enableAstra(on:boolean) {
+    const value=on?'on':'off';
+    localStorage.setItem('olympus.autoAstra',value);
+    setAutomatic(value);
+  }
+  const canReadAccounts = native && !!host && !host.plan;
+  useEffect(()=>{
+    if (!canReadAccounts) { setAccounts(undefined); return; }
+    let cancelled=false;
+    void planAccount({type:'accounts'}).then(result=>{
+      if (!cancelled) setAccounts(result.accounts);
+    }).catch(()=>{
+      if (!cancelled) {setAccounts([]);setNotice('Could not load ChatGPT profiles. Check AI providers.');}
+    });
+    return ()=>{cancelled=true;};
+  },[canReadAccounts]);
 
   const refresh = useCallback(async () => {
     if (!native || refreshing.current) return;
@@ -90,7 +117,8 @@ export function useMonitor() {
   const inbox = useInbox(managed ? current?.worldId : undefined, host?.startedAt,
     !!(canSend && current?.controller === 'ready' && !current.stopped),
     !!host && host.phase==='stopped' && !file && !fault);
-  const { stopped, canStart, canBackup, canStop, canHalt, canAccept, canConfigure, needsSetup } = lifecycle(host, busy || !!file, !!fault);
+  const { stopped, canStart: readyToStart, canBackup, canStop, canHalt, canAccept, canConfigure, needsSetup } = lifecycle(host, busy || !!file, !!fault);
+  const canStart = readyToStart && (!canReadAccounts || accounts !== undefined);
 
   async function updateSettings(allowed: boolean, save: () => Promise<void>, success: string) {
     if (!native || running.current || !allowed) throw new Error('Local settings are unavailable.');
@@ -121,7 +149,9 @@ export function useMonitor() {
     try {
       let result = 'Request delivered. Check the next server update for its outcome.';
       if (action.type === 'startServer' && canStart) {
-        await startServer(); result = 'Startup requested. Follow the lifecycle log in Performance.';
+        if (autoAstra && profile) selectProfile(profile.id);
+        await startServer(autoAstra && profile ? designGrant(profile.id) : undefined);
+        result = 'Startup requested. Follow the lifecycle log in Performance.';
       } else if (action.type === 'stopServer' && canStop) {
         await stopServer(); result = 'Shutdown requested. The server will save the world.';
       } else if (action.type === 'stopAll' && canHalt) {
@@ -185,6 +215,7 @@ export function useMonitor() {
   const agents: Profile[] = data?.agents ?? host?.roster.map(member => stopped ? { ...member, online: false } : member) ?? [];
   const studio = managed && !file ? matchingReview(review,data?.project,worldScope(data),host?.startedAt) : undefined;
   return { native, host, data, file, memory, active, managed, inbox, canSend, canHalt, canStart, canStop, canBackup, busy, notice,
+    accounts, setAccounts, profile, selectProfile, autoAstra, enableAstra,
     fault, now, perform, canAccept, canConfigure, stopped, needsSetup, loadFile, refresh, canImport, copyBlueprint, suggestArea,
     reviewStudio, studioPlan:studio?.plan,
     studioArea:data?.project?.schematic ? (data.project.status==='preview ready'?studio?.area:undefined) : matchingArea(area,data),

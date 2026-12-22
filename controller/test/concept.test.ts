@@ -8,6 +8,7 @@ import { permitted } from '../src/policy.js';
 import { parseBrief } from '../src/design.js';
 import { consoleId } from '../src/launcher.js';
 import { ChatPlan } from '../src/plan-provider.js';
+import { draftOptions, studioDraft } from '../src/desktop-plan.js';
 import { slotId, slots } from '../src/profiles.js';
 import { parsePlan, prompt, type ReasoningInput } from '../src/reasoning.js';
 
@@ -21,6 +22,31 @@ const action = { type: 'design', style: 'hearth', width: 13, depth: 20, wood: 's
   studio: { facade: 'timber', skyline: 'grand', garden: 'meadow' }, finish: { panel: 'stone_bricks', tile: 'mixed' } };
 const { finish: _, ...bare } = action;
 const palette = { panels: ['stone_bricks'], tiles: ['cobblestone'], woods: ['spruce' as const] };
+
+test('standalone Studio grants one validated concept without a server, world or player', async t => {
+  const model = 'gpt-6.3-astra';
+  const plan = new ChatPlan(consoleId, new Map(slots.map(s => [s, model])), 1, async () => 'fixture', undefined, true);
+  const instruction = envelope + ' · Concept';
+  const opts = { id: 'b'.repeat(64), instruction, consent: true };
+  assert.ok(draftOptions.safeParse(opts).success);
+  for (const change of [{ instruction: envelope }, { instruction: 'build a house' }, { consent: false },
+    { worldId: randomUUID() }, { instruction: envelope + 'x'.repeat(512) + ' · Concept' }])
+    assert.ok(!draftOptions.safeParse({ ...opts, ...change }).success);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_: string, req: RequestInit) => {
+    calls++;
+    const body = JSON.parse(String(req.body));
+    assert.deepEqual(JSON.parse(body.input[0].content), { instruction, alias: 'Studio' });
+    const message = { type: 'message', role: 'assistant', content: [{ type: 'output_text',
+      text: JSON.stringify({ action: { ...action, concept } }) }] };
+    const event = { type: 'response.completed', response: { status: 'completed', output: [message] } };
+    return new Response('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+  });
+  await assert.rejects(studioDraft(plan, 'go mine diamonds'));
+  assert.equal(await studioDraft(plan, instruction),
+    'Studio · hearth · 13 × 20 · spruce · timber · grand · meadow · stone_bricks · mixed · concept ' + code + '. Draft only in Design studio.');
+  assert.equal(calls, 1);
+});
 
 test('only a Studio draft can request a concept, and the marker never changes the fixed brief', () => {
   const plain = parseBrief(envelope);

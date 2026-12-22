@@ -8,7 +8,7 @@ A private Minecraft Java survival server for playing alongside 25 persistent sim
 
 Open **Design studio** before or after setting up the server. Select an architect and try “An enchanted forest manor with twin turrets and a stained glass rose window”. Generate, rotate the result, inspect materials and export a Sponge v3 schematic. A player’s assigned local model selects the open parts of the brief. Manual settings and seed controls work offline. **Fit terrain** adapts the stone base to a live or saved Overworld survey and marks estimated ground.
 
-Open **Projects → Open Design studio** to scale Hearth, Tide or Briar into a survival cottage, gallery or manor. Choose **Preview in Projects**, then review the materials and authorize **Build preview**. With a ChatGPT design launch you can include relative map samples and ask Astra to choose the entrance and wing. [Studio and survival](docs/SCHEMATICS.md) describes what carries over from full estate exports and how the crew verifies its work.
+Open **Projects → Open Design studio** to scale Hearth, Tide or Briar into a survival cottage, gallery or manor. Choose **Preview in Projects**, then review the materials and authorize **Build preview**. With a [connected ChatGPT profile](docs/PROVIDERS.md#interactive-chatgpt-plan) you can generate a house with Astra before starting a server. On startup you can enable automatic Astra designs for all 25 residents. [Studio and survival](docs/SCHEMATICS.md) describes what carries over from full estate exports and how the crew verifies its work.
 
 ## Play with a crew
 

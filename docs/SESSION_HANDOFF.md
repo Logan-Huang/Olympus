@@ -1,8 +1,8 @@
 # Session handoff · December 22, 2026
 
-**09:35 Eastern · The approved rollout and reset are complete.** Main reached `04c2d61`. The new world had bot1 through bot25 online and a ready controller. Keep this world and its residents. The one-time reset discarded the old order. Do not issue another order or reset the seed again.
+**10:13 Eastern · The second approved reset is complete.** The replacement-builder and double-grass fixes are on remote main at `c00f44d`. The local server, controller and desktop include [Astra designs](DECISIONS/0037-astra-studio.md). All 25 numbered residents are online. The prior Japanese house and the older Oakbrook order are no longer current. Preserve the new world and its residents. Leave the separate Oakbrook ladder work isolated.
 
-The new Japanese house stalled at 29/181. A post could not reach support through double grass, then replacement builders repeatedly read a missing kit. See [progress](PROGRESS.md) for the separate server fixes and disposable reproductions. Check for a rise above 29 on the existing site, renewed `task_error` events and repeated post retries after any approved update. The owner requested approval before another push to main or live restart.
+The controller counted one successful Astra design and Minecraft logged `event=site_review source=chatgpt` for the automatic Rustic house. The crew was searching for timber in a desert at 0/181. Check explored canopy, timber leads and the first placements before drawing conclusions about building speed. See [progress](PROGRESS.md) for the verification details. No second house order was issued.
 
 **08:54 Eastern · Integrated locally.** The [merged checks](PROGRESS.md) passed on `3a96a18` with parents `870e22b` and `d11a805`. Both older portal patches are superseded. Keep the ordinary and supply portal implementations separate. The offline skill benchmark remains separate too.
 

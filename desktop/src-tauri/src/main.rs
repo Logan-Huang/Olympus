@@ -87,6 +87,10 @@ fn plan_account(host: Managed<'_>, action: plan::Action) -> Result<plan::Summary
     host.plan_account(action)
 }
 #[tauri::command(async)]
+fn studio_draft(host: Managed<'_>, draft: plan::Draft) -> Result<String> {
+    host.studio_draft(draft)
+}
+#[tauri::command(async)]
 fn start_server(host: Managed<'_>, plan: Option<plan::Launch>) -> Result<()> {
     if let Some(options) = plan {
         host.start_with_plan(Some(options))?;
@@ -225,6 +229,7 @@ fn main() {
             accept_eula,
             server_status,
             plan_account,
+            studio_draft,
             start_server,
             stop_server,
             send_action,

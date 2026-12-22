@@ -1,5 +1,13 @@
 # Progress · December 22, 2026
 
+## December 22 · Astra house design and a fresh world
+
+The owner approved pushing the replacement-builder and tall-grass fixes, another reset and restart. Remote main reached `c00f44d`. The local server, controller and dashboard then received [Astra design changes](DECISIONS/0037-astra-studio.md). The dashboard discovers existing profiles and remembers the selected account. Design-only launches cover all 25 slots without an Olympus count limit. Provider limits remain. Standalone Studio uses one validated draft per click through a temporary in-memory controller.
+
+The Java build and smoke compilation passed with 974 tests passed and one skipped. The controller passed 107 tests, the desktop passed 195, and the native host passed 56 with five ignored. Both desktop builds succeeded. [Astra regression checks](TESTING.md#astra-designs) used simulated provider responses. The three-resident shelter passed at 1,678 ticks and the normal-speed seed 1 shelter at 1,625. The stocked town run at a requested 100 ticks/s verified 309 and 181 placements at tick 7,845. All three disposable runs used no external model.
+
+On the approved restart the previous world went to the Windows Recycle Bin without creating a backup. The stopped dashboard offered Astra in Studio. No live draft was submitted there. The normal start dialog selected the saved profile, the running mod matched the tested jar, and all 25 residents joined in civilization mode with combat enabled. At 10:10 Eastern the first automatic house received one successful Astra response. The server accepted the rustic style on the measured plot. At 10:13 the crew was gathering supplies at 0/181. The exported map contained no log or leaf pixels in 286 observed tiles. This confirms live design routing and leaves desert timber acquisition open.
+
 ## December 22 · Replacement builders and grass blocking posts
 
 The owner approved the merged release through `04c2d61` and a single fresh world without a backup. Main was pushed and the server, controller and desktop were updated together. All 25 numbered residents joined. No earlier order was recreated. Later read-only checks found the new Japanese house at 29/181. A post failed with no accessible support where the observed surface showed tall grass. Replacement workers then repeatedly hit a null supply kit in `BaseProject.Worker.buildShift`. These observations are from the merged release.

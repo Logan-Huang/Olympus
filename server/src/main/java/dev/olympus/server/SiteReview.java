@@ -11,6 +11,25 @@ import java.util.UUID;
 
 /** One nonblocking vote over measured, locally feasible sites. No arbitrary positions from the model. */
 final class SiteReview {
+    enum Scope { COMMISSION, SETTLEMENT, TOWN }
+
+    static List<String> styles(String style, int width, int depth, Scope scope) {
+        var styles = new ArrayList<>(List.of(style));
+        if (scope == Scope.COMMISSION) return List.copyOf(styles);
+        if (StudioHouses.accepts(style, width, depth)) {
+            for (var other : StudioHouses.STYLES) {
+                if (other.equals(style)) continue;
+                // Established streets can mirror their bay without changing the family.
+                if (scope == Scope.SETTLEMENT || other.equals(style + "west") || style.equals(other + "west"))
+                    styles.add(other);
+            }
+        } else if (scope == Scope.SETTLEMENT && Cottage.supported(style, width, depth)) {
+            for (var other : List.of("medieval", "rustic", "nordic", "fantasy", "japanese"))
+                if (!styles.contains(other)) styles.add(other);
+        }
+        return List.copyOf(styles);
+    }
+
     record Plot(int east, int up, int south, List<String> rows, int overlap, int blocks, int effort) {}
     record Brief(int width, int depth, int turns, String wood, List<String> styles, String stage,
                  int earth, int boards, int stone, boolean district, List<Plot> plots, List<String> surroundings, Boolean portal) {
@@ -73,7 +92,7 @@ final class SiteReview {
     }
 
     static SiteReview begin(ControllerLink link, Agent agent, EntityPlayerMPFake player, int worker,
-                            SiteSurvey survey, String name, boolean autonomous, LiveSnapshot live, boolean portal) {
+                            SiteSurvey survey, String name, Scope scope, LiveSnapshot live, boolean portal) {
         if (link == null || !link.ready()) return null;
         var d = survey.decision();
         String style = name.split(" ")[0].toLowerCase(Locale.ROOT);
@@ -83,12 +102,7 @@ final class SiteReview {
         String wood = door.substring(0, door.length() - 5);
         int turns = List.of("north", "east", "south", "west").indexOf(d.facing());
         if (!HouseStyle.accepts(style, d.width(), d.depth(), wood, turns)) return null;
-        var styles = new ArrayList<>(List.of(style));
-        if (autonomous && StudioHouses.STYLES.contains(style)) {
-            for (var other : StudioHouses.STYLES) if (!styles.contains(other)) styles.add(other);
-        } else if (autonomous && Cottage.supported(style, d.width(), d.depth()))
-            for (var other : List.of("medieval", "rustic", "nordic", "fantasy"))
-                if (!styles.contains(other)) styles.add(other);
+        var styles = styles(style, d.width(), d.depth(), scope);
         int earth = 0, boards = 0, stone = 0;
         boolean iron = false, diamond = false;
         for (var stack : player.getInventory().getNonEquipmentItems()) {
@@ -98,13 +112,13 @@ final class SiteReview {
             iron |= stack.is(Items.IRON_PICKAXE) || stack.is(Items.IRON_INGOT);
             diamond |= stack.is(Items.DIAMOND_PICKAXE) || stack.is(Items.NETHERITE_PICKAXE);
         }
-        var brief = new Brief(d.width(), d.depth(), turns, wood, List.copyOf(styles),
+        var brief = new Brief(d.width(), d.depth(), turns, wood, styles,
                 diamond ? "late" : iron || stone >= 32 ? "middle" : "early", earth, boards, stone,
                 d.district(), survey.plots(), live.surroundings(survey.origin().getX() + plan.width() / 2,
                         survey.origin().getZ() + plan.depth() / 2), portal ? true : null);
         try {
             return new SiteReview(link, agent, player, worker, brief,
-                    autonomous && StudioHouses.STYLES.contains(style)
+                    scope != Scope.COMMISSION && StudioHouses.STYLES.contains(style)
                             && plan.blocks().stream().anyMatch(b -> StudioMasonry.finish(b.item()))
                             ? live.palette().choices() : null);
         } catch (IllegalStateException busy) {

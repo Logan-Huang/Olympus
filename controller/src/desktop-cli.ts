@@ -3,7 +3,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { launch } from './launcher.js';
 import { PlanStore } from './plan-storage.js';
-import { accountAction, manageAccount, desktopPlan } from './desktop-plan.js';
+import { accountAction, manageAccount, desktopPlan, draftOptions, studioDraft } from './desktop-plan.js';
+import { slots } from './profiles.js';
 
 async function main() {
   const options = process.env['OLYMPUS_DESKTOP_PLAN'];
@@ -18,6 +19,14 @@ async function main() {
     }
     await using store = await PlanStore.open();
     console.info(JSON.stringify(await manageAccount(store, action)));
+    return 0;
+  }
+  if (process.argv[2] === 'draft' && process.argv.length === 3) {
+    const { id, instruction, consent } = draftOptions.parse(input);
+    await using store = await PlanStore.open();
+    const plan = await desktopPlan(store, { id, consent, designOnly: true, slots, model: 'gpt-6.3-astra', cap: 1 },
+      () => {});
+    console.info(JSON.stringify(await studioDraft(plan, instruction)));
     return 0;
   }
   if (process.argv[2] !== 'start' || process.env['OLYMPUS_PROVIDERS_FILE']) return 2;

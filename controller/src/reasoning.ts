@@ -133,7 +133,7 @@ export function prompt(input: ReasoningInput) {
       const format = z.toJSONSchema(vote, { target: 'draft-7' });
       return { format, output: input.palette ? 180 : 112, system: [
         ...materials,
-        'Review the surveyed footprint before a Java survival crew breaks ground. Return exactly the JSON vote, with one zero-based plot index and one offered style. Never invent cells or actions.',
+        'Design the house for this surveyed site before a Java survival crew breaks ground. Choose the plot and silhouette together. The first style is the town preference. Keep it when equally suitable. A single offered style is fixed. Return exactly the JSON vote, with one zero-based plot index and one offered style. Never invent cells or actions.',
         'Where available the wider 13-row map is north up, west to east, stride two. Read 0..9 then a..z as relative heights, W water, L lava, T trees, ? unknown. Fit taller wings to the bank. The measured plot rows take precedence.',
         'Rows run left to right looking through the door. The first three rows are the approach, then the facade and the rest of the house. Turns 0,1,2,3 face north,east,south,west. Offsets are relative to plot 0.',
         'Read . as level, ? as unmeasured outside the work, digits as blocks of soil to cut from a high bank, F as a one-block dirt fill, T as one paid timber footing. Compare every row, including access to storage through the central aisle.',

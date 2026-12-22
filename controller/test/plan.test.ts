@@ -193,6 +193,26 @@ function completed(action: unknown, extra: unknown[] = []) {
     { headers: { 'content-type': 'text/event-stream' } });
 }
 
+test('uncapped Astra accepts over 100 design calls but grants no chat or partial roster', async t => {
+  const model = 'gpt-6.3-astra';
+  const options = { id: 'a'.repeat(64), model, designOnly: true, cap: 0, consent: true, slots: [...slots] };
+  assert.ok(planLaunch.safeParse(options).success);
+  for (const change of [{designOnly:false}, {slots:slots.slice(1)}, {model:'other'}, {consent:false}])
+    assert.ok(!planLaunch.safeParse({...options,...change}).success);
+  const plan = new ChatPlan(consoleId, new Map(slots.map(s => [s, model])), 0, async () => 'fixture', undefined, true);
+  const p = plan.provider(model);
+  const design = { type:'design', style:'rustic', width:5, depth:5, wood:'birch', turns:0 };
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return completed(design); });
+  const signal = new AbortController().signal;
+  const input = {context:'house',remoteContext:'house',memories:[]};
+  await assert.rejects(p.generateStructuredPlan({...input,task:'dialogue'},signal));
+  for(let i=0;i<101;i++) await p.generateStructuredPlan({...input,task:'architecture'},signal);
+  assert.equal(calls,101);
+  assert.equal(p.getUsageStatus().requestsRemaining,undefined);
+  assert.ok(await p.checkAvailability());
+});
+
 test('Astra designs cover every agent, including fixed briefs, and never charge chat or substitute a local preview', async t => {
   const model = 'gpt-6.3-astra';
   const options = { id: 'a'.repeat(64), model, designOnly: true, cap: 100, consent: true, slots: [...slots] };

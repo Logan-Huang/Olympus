@@ -10,7 +10,7 @@ A separate shift inspects the floor and the approach to each fixture. On a 7 × 
 
 ## Review a measured site
 
-On a fifteen-designer Astra launch, new settlement homes and generated house orders can use one request after the survey. The planner sees the door orientation and rows of measured heights and support options. It can choose among feasible shifts or splits between dirt and timber. The server checks the selected option before passing it to the crew. An explicit commission fixes the style. An automatic cottage can change its trim and gable arrangement within the same measured envelope. See [what the model receives](DECISIONS/0015-surveyed-house-design.md).
+On an Astra design launch, new settlement homes and generated house orders request a design after the survey. An interrupted automatic survey can repeat once. The planner sees the door orientation and rows of measured heights and support options. It can choose among feasible shifts or splits between dirt and timber. The server checks the selected option before passing it to the crew. An explicit commission fixes the style. An automatic cottage can change its trim and gable arrangement within the same measured envelope. See [what the model receives](DECISIONS/0015-surveyed-house-design.md).
 
 A small shift can save a lot of digging. In one flat-world trial, three grass blocks rose along the back wall. The crew found three feasible placements, moved the yard one block and finished the lit shelter with all three blocks still standing. In another trial, one mound supplied the dirt for a nearby depression. They kept that site and leveled the two spots.
 

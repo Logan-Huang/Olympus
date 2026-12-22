@@ -13,6 +13,12 @@ Start with a focused test that reproduces the change. Run the full suite of ever
 
 Use the checked-in wrapper with JDK 25. Substitute `gradlew.bat` on Windows. For a bare task in the catalog, prepend `./gradlew :server:`. Avoid routine `clean` and forced cache misses. Check active sessions before launching a fixture. Use private build directories, test worlds and app data. Never point a fixture at an owner's save or credentials. Keep extended swarm, endurance, multi-seed and large-building runs for milestones that exercise those behaviors.
 
+### Astra designs
+
+Use the controller concept and plan tests and the desktop architect tests for focused work. They exercise a serverless draft with simulated responses, 101 design calls, rejected chat, account selection, signed-out profiles and shared grant enforcement. The native plan tests check slot coverage and the cap boundary. Use the package commands above. No test needs a real ChatGPT profile.
+
+For automatic design changes also run the town variant of `smokeBayHouse` and both shelter fixtures. The stocked town fixture verifies local construction and fallback, including the original house after expansion. Only an approved play session with a logged `event=site_review source=chatgpt` establishes live model acceptance. A profile label or a successful local build alone cannot establish this.
+
 ### Seed one shelter
 
 Use `:server:smokeWilderness -PwildernessSeed=1` at normal speed for the generated shelter. Record spawn, work ticks, enclosure and lighting. Keep [the accelerated variant](#check-wilderness) distinct when comparing results. An earlier accelerated timber search failed before a normal-speed pass. Do not discard either observation.
