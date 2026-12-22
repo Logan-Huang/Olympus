@@ -9,6 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
@@ -32,6 +33,7 @@ import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.entity.EntityTypeTest;
@@ -113,6 +115,10 @@ final class Combat {
     private static final int WITNESS = 60;
     private static final int STALL = 200;
     private static final int RECOVERY = 200;
+    /** How long to look for a way to an archer across a gap before leaving it. */
+    private static final int BARRED = 70;
+    /** A blaze this near can be reached between two volleys. */
+    private static final double BLAZE_RUN = 14;
     /**
      * Attack-on-sight range. Past a skeleton's 16-block firing range so archers are met first, inside
      * the 35-block zombie follow range, and short enough that a busy worker's job is within an easy walk.
@@ -181,6 +187,17 @@ final class Combat {
     private boolean edging;
     private int archerHits;
     private CombatPlan.BowDraw draw;
+    /** Every archer in view, and the next arrow to expect from any of them. */
+    private final ArcherWatch watch = new ArcherWatch();
+    private ArcherWatch.Shot shot;
+    private ArcherRules.Heading course;
+    private int crossedAt;
+    /** Running out of range of archers not worth fighting, until this tick. */
+    private int awayUntil, awaySince, awayRetry;
+    private Vec3 awayFrom;
+    /** The smallest gap to the archer being fought since the last hit, and when it was reached. */
+    private double nearest;
+    private int nearestAt;
     private int recoverUntil;
     private int jumpedAt;
     private int rangedBlockedUntil;
@@ -188,6 +205,8 @@ final class Combat {
     private int crits;
     private int shots;
     private int blockedAims;
+    /** Shots since the last one that hurt the target. */
+    private int wide;
     private double dealt;
     private float targetHealth;
     private Vec3 seenAt;
@@ -229,7 +248,7 @@ final class Combat {
      * teammate or a mob already at arm's length cannot wait. A mob seen across a field can.
      */
     boolean pressing(EntityPlayerMPFake p) {
-        return incoming != null || target != null && (urgent || provoked || plan == Plan.KITE || p.distanceTo(target) <= 6);
+        return incoming != null || away(clock) || target != null && (urgent || provoked || plan == Plan.KITE || p.distanceTo(target) <= 6);
     }
 
     /** A close enemy just seen by the retreat reflex can have rounded a previously occluding corner. */
@@ -336,17 +355,20 @@ final class Combat {
         } else if (target != null) {
             check(p, now);
         }
-        return incoming != null && now >= helpless || target != null || assist != null || dressing != null;
+        if (target != null) awayUntil = 0;
+        return incoming != null && now >= helpless || target != null || away(now) || assist != null || dressing != null;
     }
 
     /** Carry out the current fight. False once it is over for this tick. */
     boolean act(EntityPlayerMPFake p, int now, Tasks tasks) {
         releaseEdge(p);
         heldSince = 0;
-        if (dressing != null && (incoming != null || target != null && p.distanceTo(target) < 6)) {
+        shot = target == null && !away(now) ? null : watch.look(p, now);
+        if (dressing != null && (incoming != null || away(now) || target != null && p.distanceTo(target) < 6)) {
             dressing.stop(p);
             dressing = null;
         }
+        if (target == null && away(now) && runAway(p, now)) return true;
         if (incoming != null && intercept(p)) return true;
         if (dressing != null) {
             var outcome = dressing.tick(p);
@@ -411,6 +433,7 @@ final class Combat {
             dressing = null;
         }
         assist = null;
+        awayUntil = 0;
         plan = Plan.NONE;
         board.remove(p.getUUID());
         detail = "";
@@ -463,6 +486,7 @@ final class Combat {
                 attackers.add(post.target());
         }
         boolean armedNow = bestMelee(p, null) instanceof CombatPlan.Weapon weapon && weapon.damage() >= 4 || launcher;
+        var bows = new ArrayList<Mob>(ArcherWatch.LIMIT);
         danger = 0;
         crowd = 0;
         loneMob = -1;
@@ -518,12 +542,15 @@ final class Combat {
             }
             boolean ranged = kind.kind() == Kind.RANGED || kind.kind() == Kind.FLYING;
             if (ranged && distance <= 18) archers = true;
+            if (shooter(mob) && bows.size() < ArcherWatch.LIMIT) bows.add(mob);
             boolean explosive = kind.kind() == Kind.EXPLOSIVE;
             // A retreat may have reached the lava since declining this fight.
             // Keep the normal timeout for stalled or unreachable opponents.
             var skip = ignored.get(mob.getId());
             if (mob == watched || skip != null && !hitMe && !(skip.hurt() && pinnedByLava(p, mob))) continue;
             if (now < leaveUntil && mob.getId() == unreached && distance > 5) continue;
+            // Once running from archers, keep running. Turning back at the edge of their range gives them the whole field.
+            if (away(now) && mob != target && distance > 5 && shooter(mob)) continue;
             // A burning mob in daylight or a mob in lava is left to the sun and the fire.
             if (mob.isInLava() || mob.isOnFire() && !mob.fireImmune() && !hitMe && !ally && distance > 6) continue;
             if (explosive && sighting.approaches > 4) continue;
@@ -552,9 +579,12 @@ final class Combat {
             }
             // An old target's six-block bonus must not bury a fresh hit, leap or drawn bow.
             // CreeperDefense controls the near fuse. Never prioritise walking up to a creeper.
+            // Nor does an arrow from a second archer save the one within reach. Shots are dodged by watching all of them.
+            boolean volley = mob != target && target != null && target.isAlive() && shooter(mob) && shooter(target)
+                    && ArcherRules.keep(p.distanceTo(target), distance, archerHits);
             int priority = explosive ? 4 : CombatPlan.priority(distance,
-                    hitMe && p.tickCount - p.getLastHurtByMobTimestamp() <= 10, inBowRange && drawing(mob));
-            double score = distance - (mob == target ? 6 : 0) - (hitMe ? 3 : 0) - (ally ? 3 : 0) - (hunted ? 2 : 0)
+                    hitMe && !volley && p.tickCount - p.getLastHurtByMobTimestamp() <= 10, !volley && inBowRange && drawing(mob));
+            double score = distance - (mob == target ? 6 : 0) - (hitMe && !volley ? 3 : 0) - (ally ? 3 : 0) - (hunted ? 2 : 0)
                     - 2 * (1 - mob.getHealth() / Math.max(1, mob.getMaxHealth())) + (explosive ? 4 : 0);
             if (priority < bestPriority || priority == bestPriority && score < bestScore) {
                 bestPriority = priority;
@@ -564,6 +594,7 @@ final class Combat {
             }
         }
         loadRays += rays;
+        watch.scan(bows);
         crowdCenter = crowd > 1 ? new Vec3(sumX / crowd, p.getY(), sumZ / crowd) : null;
         return best;
     }
@@ -632,6 +663,7 @@ final class Combat {
         }
         if (refusal != null) {
             if (engaged) end(p, now, refusal, refusal.equals("outnumbered") ? 0 : 100);
+            if (shooter(mob)) leaveArchers(p, now, refusal);
             if (!ignored.containsKey(mob.getId())) {
                 Olympus.LOG.info("event=combat_decline agent={} target={} reason={} danger={} capacity={} health={}",
                         alias, name(mob), refusal, round(danger), round(capacity(p)), p.getHealth());
@@ -691,12 +723,15 @@ final class Combat {
         spans = 0;
         archerRetry = 0;
         archerHits = 0;
+        nearest = Double.MAX_VALUE;
+        nearestAt = now;
         seenAt = null;
         drift = Vec3.ZERO;
         closing = 1;
         jumped = false;
         unreachable = false;
         blockedAims = 0;
+        wide = 0;
         plan = how;
         helpWanted = false;
         Olympus.LOG.info("event=combat_engage agent={} target={} id={} reason={} distance={} sighted={} plan={} answering={} busy={} health={} danger={} capacity={} armor={} shield={}",
@@ -755,7 +790,9 @@ final class Combat {
     private void check(EntityPlayerMPFake p, int now) {
         String refusal = refusal(p, target, true, provoked, plan);
         if (refusal != null) {
+            boolean shooter = shooter(target);
             end(p, now, refusal, refusal.equals("outnumbered") ? 0 : 100);
+            if (shooter) leaveArchers(p, now, refusal);
             return;
         }
         boolean ranged = profile.kind() == Kind.RANGED || profile.kind() == Kind.FLYING || mode != Mode.MELEE;
@@ -798,6 +835,11 @@ final class Combat {
         // A creeper is never fought with a plain weapon plan. Too hurt, hungry or crowded to walk up is "unready".
         if (how == Plan.NONE) return mob instanceof Creeper ? "unready" : "unarmed";
         if (how == Plan.FIGHT && pinnedByLava(p, mob)) return null;
+        if ((how == Plan.FIGHT || how == Plan.BARE) && shooter(mob) && brawlers.isEmpty() && watch.count() > 1) {
+            // Only archers in view. What counts is how many arrows each exchange brings, not how near they stand.
+            return ArcherRules.stand(watch.count(), p.getHealth(), p.getArmorValue(), ownsShield(p), how == Plan.FIGHT,
+                    mob == target) ? null : "health";
+        }
         if ((how == Plan.FIGHT || how == Plan.BARE) && RangedCover.archer(mob)
                 && CombatPlan.duelArcher(crowd, loneMob == mob.getId(), p.distanceTo(mob),
                 mob == target, provokedNow)) {
@@ -929,7 +971,9 @@ final class Combat {
 
     private static boolean reachable(EntityPlayerMPFake p, Mob mob, Hostiles.Profile kind, boolean launcher, double distance) {
         double dy = mob.getY() - p.getY();
-        if (kind.kind() == Kind.FLYING) return launcher || Math.abs(dy) <= 2.5 && distance <= 5;
+        // A blaze sinks to the height of whoever it shoots at. Once it hovers low, running up to it ends the volleys.
+        if (kind.kind() == Kind.FLYING) return launcher || Math.abs(dy) <= 2.5
+                && distance <= (mob.getType() == EntityTypes.BLAZE && armed(p) ? BLAZE_RUN : 5);
         // A drowned or guardian out in deep water would lure a worker in after it, and water stops arrows.
         if (mob.isUnderWater() && distance > 3) return false;
         if (mob.isInWater() && !mob.onGround() && !launcher && distance > 3) return false;
@@ -1130,6 +1174,80 @@ final class Combat {
         return p.onGround() && p.distanceToSqr(c) >= 100 && launcherSlot(p) >= 0;
     }
 
+    // ---- Leaving ----
+
+    private boolean away(int now) { return now < awayUntil; }
+
+    /** Without a shield there is no standing still in front of archers. Fight them or run out of their range. */
+    private void leaveArchers(EntityPlayerMPFake p, int now, String why) {
+        if (away(now) || now < awayRetry || ownsShield(p) || !brawlers.isEmpty() || !watch.inRange(p)) return;
+        // A lone archer still too far off to take on is met when it comes nearer.
+        if (!why.equals("unreachable") && watch.count() == 1
+                && ArcherRules.stand(1, p.getHealth(), p.getArmorValue(), false, armed(p), false)) return;
+        awaySince = now;
+        awayUntil = now + 40;
+        awayFrom = null;
+        course = null;
+        Olympus.LOG.info("event=archer_run agent={} reason={} archers={} health={}", alias, why, watch.count(), p.getHealth());
+    }
+
+    /** One tick of the run: away from every archer in view and across the line of the next arrow. */
+    private boolean runAway(EntityPlayerMPFake p, int now) {
+        if (now - awaySince > 400 || !brawlers.isEmpty() || p.isInLiquid() || p.isOnFire()) {
+            awayUntil = 0;
+            return false;
+        }
+        detail = "running from an archer";
+        var middle = watch.middle(p);
+        if (middle != null) {
+            awayFrom = middle;
+            awayUntil = now + 40;
+        }
+        if (awayFrom == null) return false;
+        if (guarding) {
+            stopUse(p);
+            guarding = false;
+        }
+        if (!p.onGround()) return true;
+        var line = p.position().subtract(awayFrom).horizontal();
+        if (line.lengthSqr() < 1e-6) line = p.getLookAngle().horizontal();
+        line = line.normalize();
+        var out = new ArcherRules.Heading(line.x, line.z);
+        var due = new ArrayList<ArcherRules.Line>(ArcherWatch.LIMIT);
+        for (var mob : watch.due()) {
+            var toward = toward(p, mob);
+            if (toward != null) due.add(new ArcherRules.Line(toward, horizontal(p, mob)));
+        }
+        if (now - crossedAt > 3) course = null;
+        int tries = 0;
+        for (var heading : ArcherRules.headings(due, out, 2, course)) {
+            if (++tries > 7) break;
+            var run = new Vec3(heading.x(), 0, heading.z());
+            boolean level = MeleeDefense.footing(p, run);
+            if (!level && !RoughGround.passable(p, run)) continue;
+            course = heading;
+            crossedAt = now;
+            stride(p, run, p.getEyePosition().add(run.scale(4)), 8);
+            if (!level && RoughGround.stepUp(p, run)) Survival.inputs(p).start(ActionType.JUMP, Action.once());
+            return true;
+        }
+        // A walkway one block wide has only its own two directions. Head for the middle of the next block of it.
+        for (var side : new Direction[]{Direction.getApproximateNearest(line.x, 0, 0), Direction.getApproximateNearest(0, 0, line.z)}) {
+            if (side.getStepX() * line.x + side.getStepZ() * line.z < 0.3) continue;
+            var run = Vec3.atBottomCenterOf(p.blockPosition().relative(side)).subtract(p.position()).horizontal();
+            if (run.lengthSqr() < 1e-6 || !MeleeDefense.footing(p, run = run.normalize())) continue;
+            course = null;
+            stride(p, run, p.getEyePosition().add(run.scale(4)), 8);
+            return true;
+        }
+        // Boxed in. Leave it to the search for cover.
+        Survival.inputs(p).stopMovement().setSprinting(false);
+        awayUntil = 0;
+        awayRetry = now + 60;
+        leave = true;
+        return false;
+    }
+
     // ---- Ending ----
 
     private void finish(EntityPlayerMPFake p, int now) {
@@ -1240,11 +1358,18 @@ final class Combat {
         }
         // At melee range an arrow arrives before a newly raised shield can block.
         boolean imminent = archer && draw.imminent(now, drawing, gap);
-        boolean dodge = imminent && !shield && crowdCenter == null && p.onGround();
-        if (archer) move = CombatPlan.archerMove(gap, inStrike, ready, shield, dodge);
+        // With nothing to block it, cross the line of the next arrow, whichever archer it comes from.
+        boolean shooter = shooter(target);
+        var feet = shooter && !shield && shot != null && brawlers.isEmpty() && p.onGround()
+                ? ArcherRules.footwork(gap, shot.loose(), shot.archer() == target, !archer) : ArcherRules.Footwork.RUSH;
+        boolean dodge = feet != ArcherRules.Footwork.RUSH;
+        if (shooter) move = CombatPlan.archerMove(gap, inStrike, ready, shield, dodge);
+        // Raise the shield for the arrow that is due, whoever shoots it. In between, close in at a run and strike.
+        boolean volley = shooter && shield && shot != null && shot.loose() <= ArcherRules.RAISE
+                && !(ready && inStrike && shot.loose() == ArcherRules.RAISE);
         boolean block = archer && shield && archerRetry > 0 && tread == null && !inStrike
-                || CombatPlan.block(shield, imminent, drawing,
-                close || archer && inStrike, ready, inStrike);
+                || (shooter ? volley || shield && close && !(ready && inStrike)
+                : CombatPlan.block(shield, imminent, drawing, close, ready, inStrike));
         if (shield && pinnedByLava(p, target)) {
             // Let the shield come up before the first swing when a shooter
             // covers the pursuer. Re-block between fully charged counters.
@@ -1254,8 +1379,8 @@ final class Combat {
         Vec3 source = null;
         if (block) {
             if (move == Move.STRIKE || move == Move.JUMP) move = Move.HOLD;
-            if (imminent && p.onGround()) move = Move.HOLD;
-            source = imminent ? target.getEyePosition()
+            if ((imminent || volley) && p.onGround()) move = Move.HOLD;
+            source = volley ? shot.archer().getEyePosition() : imminent ? target.getEyePosition()
                     : flank != null && flankGap < gap ? flank.getEyePosition() : target.getEyePosition();
             if (guard(p, source)) {
                 detail = "guarding against a " + name(target);
@@ -1270,9 +1395,9 @@ final class Combat {
             case STRIKE -> {
                 int before = hits;
                 strike(p, now, center, falling);
-                if (archer && !shield && hits > before && target.isAlive()) {
-                    if (dodge) step(p, now, false, center);
-                    else if (gap > 1.8) return approach(p, gap, dy, false, false);
+                if (shooter && !shield && hits > before && target.isAlive()) {
+                    if (dodge && cross(p, now, feet, gap, center)) return true;
+                    if (gap > 1.8) return approach(p, gap, dy, false, false);
                 }
             }
             case JUMP -> {
@@ -1293,8 +1418,86 @@ final class Combat {
             }
             case BACK_OFF -> step(p, now, true, center);
             // Against several, give ground instead of circling so they stay in front of the shield.
-            case STRAFE -> step(p, now, !archer && crowdCenter != null, center);
+            case STRAFE -> {
+                // In a tunnel there is nowhere to step. Standing still would only give the archer time.
+                if (dodge) {
+                    if (cross(p, now, feet, gap, center)) return true;
+                    if (gap > 1.8) return approach(p, gap, dy, charge == 0, false);
+                }
+                step(p, now, !shooter && crowdCenter != null, center);
+            }
         }
+        return true;
+    }
+
+    private static boolean shooter(Mob mob) {
+        return RangedCover.archer(mob) || RangedCover.pillager(mob) && RangedCover.threat(mob);
+    }
+
+    /**
+     * Run across the lines of the arrows about to come, turned the way of the run. Sideways steps with the eyes on the
+     * archer are a quarter slower, and at five blocks that is the difference between a miss and a hit.
+     */
+    private boolean cross(EntityPlayerMPFake p, int now, ArcherRules.Footwork feet, double gap, Vec3 center) {
+        var opponent = toward(p, target);
+        if (opponent == null) return false;
+        boolean waiting = feet == ArcherRules.Footwork.WAIT;
+        var due = new ArrayList<ArcherRules.Line>(ArcherWatch.LIMIT);
+        if (waiting) due.add(new ArcherRules.Line(opponent, gap));
+        else for (var mob : watch.due()) {
+            var line = toward(p, mob);
+            if (line != null) due.add(new ArcherRules.Line(line, horizontal(p, mob)));
+        }
+        double pull = mode != Mode.MELEE ? gap < 6 ? -1 : 0 : gap > ArcherRules.WAIT + 0.5 ? 1 : gap > ArcherRules.TRADE ? gap < 4.8 ? -0.6 : 0 : gap > 2.4 ? 0.6 : 0;
+        if (now - crossedAt > 3) course = null;
+        int tries = 0;
+        for (var heading : ArcherRules.headings(due, opponent, pull, course)) {
+            if (++tries > 6) break;
+            var run = new Vec3(heading.x(), 0, heading.z());
+            if (!MeleeDefense.footing(p, run)) continue;
+            course = heading;
+            crossedAt = now;
+            stride(p, run, waiting ? center : p.getEyePosition().add(run.scale(4)), gap);
+            return true;
+        }
+        return false;
+    }
+
+    private static ArcherRules.Heading toward(EntityPlayerMPFake p, Mob mob) {
+        var line = mob.position().subtract(p.position()).horizontal();
+        if (line.lengthSqr() < 1e-6) return null;
+        line = line.normalize();
+        return new ArcherRules.Heading(line.x, line.z);
+    }
+
+    /** Hold the keys for a checked heading, whichever way the eyes are turned. */
+    private void stride(EntityPlayerMPFake p, Vec3 heading, Vec3 look, double gap) {
+        if (routed) stopApproach(p);
+        Navigator.face(p, look, 60f);
+        double yaw = Math.toRadians(p.getYRot());
+        double forward = heading.x * -Math.sin(yaw) + heading.z * Math.cos(yaw);
+        double left = heading.x * Math.cos(yaw) + heading.z * Math.sin(yaw);
+        // A sprinting hit throws an archer back out of reach. Slow down for the last step.
+        Survival.inputs(p).setForward((float) forward).setStrafing((float) left)
+                .setSprinting(forward > 0.65 && (gap > 3.4 || crossedAt == clock) && p.getFoodData().getFoodLevel() > 6 && !p.isUsingItem());
+        p.setYHeadRot(p.getYRot());
+    }
+
+    /**
+     * Run straight at an archer in view over checked ground, jumping up a single step on the way. False when the next
+     * step needs a route.
+     */
+    private boolean charge(EntityPlayerMPFake p, Vec3 toward, double gap) {
+        if (!p.onGround() || p.isInLiquid() || toward.lengthSqr() < 1e-6) return false;
+        var heading = toward.normalize();
+        var center = target.getBoundingBox().getCenter();
+        if (MeleeDefense.footing(p, heading)) {
+            stride(p, heading, center, gap);
+            return true;
+        }
+        if (!RoughGround.passable(p, heading)) return false;
+        stride(p, heading, center, gap);
+        if (RoughGround.stepUp(p, heading)) Survival.inputs(p).start(ActionType.JUMP, Action.once());
         return true;
     }
 
@@ -1313,6 +1516,8 @@ final class Combat {
             return;
         }
         blockedAims = 0;
+        // A sprinting hit throws an archer back out of reach and into shooting distance.
+        if (shooter(target) && p.isSprinting()) Survival.inputs(p).setSprinting(false);
         boolean sprint = p.isSprinting();
         boolean crit = falling && !sprint;
         float before = target.getHealth();
@@ -1321,6 +1526,7 @@ final class Combat {
         float damage = before - (target.isAlive() ? target.getHealth() : 0);
         hits++;
         if (RangedCover.archer(target)) archerHits++;
+        nearest = Double.MAX_VALUE;
         if (crit) crits++;
         dealt += damage;
         progressAt = now;
@@ -1339,6 +1545,8 @@ final class Combat {
             return true;
         }
         boolean archer = RangedCover.archer(target);
+        if (barred(p, gap)) return true;
+        if (shooter(target) && !blocking && (clock >= archerRetry || !archer) && tread == null && charge(p, toward, gap)) return true;
         if ((archer || RangedCover.pillager(target)) && (tread != null || dy >= .9 && gap <= 8)
                 && climbTread(p, toward)) return true;
         if (archer && clock < archerRetry) {
@@ -1359,8 +1567,9 @@ final class Combat {
         routed = true;
         // Aim for a safe adjacent stance. The archer itself occupies the target
         // square, and the last step on a slope may be one block above or below.
-        var result = archer && (p.getHealth() <= 6 || p.getFoodData().getFoodLevel() <= 0)
-                ? navigator.recover(p, target.position(), 1.6) : navigator.tick(p, target.position(), 1.6);
+        var result = !archer ? navigator.tick(p, target.position(), 1.6)
+                : p.getFoodData().getFoodLevel() <= 0 ? navigator.recover(p, target.position(), 1.6)
+                : navigator.charge(p, target.position(), 1.6);
         if (result == Navigator.Result.WALKING || result == Navigator.Result.ARRIVED) {
             if (!navigator.searching()) archerRetry = 0;
             return true;
@@ -1424,6 +1633,26 @@ final class Combat {
         if (result == Navigator.Result.WALKING) return true;
         stopApproach(p);
         return result == Navigator.Result.ARRIVED;
+    }
+
+    /**
+     * An archer that a run does not bring any nearer stands across a gap or behind a wall. It can shoot from there for as
+     * long as it likes. Without a shield or a bow there is no answer to that but leaving.
+     */
+    private boolean barred(EntityPlayerMPFake p, double gap) {
+        if (gap < nearest - 0.75) {
+            nearest = gap;
+            nearestAt = clock;
+        }
+        if (!shooter(target) || gap <= 4 || clock - nearestAt <= BARRED || ownsShield(p) || launcherSlot(p) >= 0
+                || !brawlers.isEmpty()) return false;
+        // Another arrow from it is no reason to come back. It is left alone until it is close, longer each time.
+        futile = unreached == target.getId() ? futile + 1 : 1;
+        unreached = target.getId();
+        leaveUntil = clock + 300 * Math.min(8, futile * futile);
+        end(p, clock, "unreachable", 300);
+        leaveArchers(p, clock, "unreachable");
+        return true;
     }
 
     private void stopApproach(EntityPlayerMPFake p) {
@@ -1545,11 +1774,12 @@ final class Combat {
 
     /** Guard before drawing, switching weapons or advancing. Keep the actual arc in front of the shield. */
     private boolean intercept(EntityPlayerMPFake p) {
+        if (incoming.returnable() && incoming.path().distance() < 1) return sendBack(p);
         boolean shield = !incoming.splash() && ownsShield(p);
         // An unshielded duelist already sidesteps the observed draw and can strike while moving.
         // Keep updating that draw through release instead of resetting the timing on a flying arrow.
         if (!shield && !incoming.splash() && target != null && RangedCover.archer(target)
-                && mode == Mode.MELEE && (plan == Plan.FIGHT || plan == Plan.BARE)) return false;
+                && (mode == Mode.MELEE || shot != null) && (plan == Plan.FIGHT || plan == Plan.BARE)) return false;
         if (!shield && !incoming.splash() && target != null && p.distanceToSqr(target) <= 9
                 && p.getAttackStrengthScale(0) >= 1) return false;
         if (arming != null) {
@@ -1573,13 +1803,46 @@ final class Combat {
         return dodgeShot(p);
     }
 
+    /**
+     * Stand and hit a fireball back. It flies straight and was aimed at this spot, so standing still brings it within
+     * reach, while a step aside only moves the blast a block away. The swing needs no charge. It goes back along the line
+     * it has just come down, so nobody stands in its way.
+     */
+    private boolean sendBack(EntityPlayerMPFake p) {
+        if (using && p.isUsingItem() && p.getUsedItemHand() == InteractionHand.MAIN_HAND) cancelDraw(p);
+        else if (using) stopUse(p);
+        guarding = false;
+        if (routed || crossing != null) stopApproach(p);
+        Survival.inputs(p).stopMovement().setSprinting(false);
+        detail = "hitting back a fireball";
+        var ball = incoming.body();
+        Navigator.face(p, ball.getBoundingBox().getCenter(), 90f);
+        if (EntityReach.aim(p, ball) == null) return true;
+        p.connection.handleAttack(new ServerboundAttackPacket(ball.getId()));
+        p.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+        Olympus.LOG.info("event=fireball_return agent={} distance={}", alias, round(p.distanceTo(ball)));
+        return true;
+    }
+
+    /** Run across the line of a shot already in the air. */
     private boolean dodgeShot(EntityPlayerMPFake p) {
         if (!p.onGround()) return false;
-        var toward = incoming.source().subtract(p.position()).horizontal().normalize();
-        var left = new Vec3(toward.z, 0, -toward.x);
-        if (!MeleeDefense.footing(p, left.scale(strafe))) strafe = -strafe;
-        if (!MeleeDefense.footing(p, left.scale(strafe))) return false;
-        if (Navigator.face(p, incoming.source(), 60f)) Survival.inputs(p).setStrafing(strafe);
+        var toward = incoming.source().subtract(p.position()).horizontal();
+        if (toward.lengthSqr() < 1e-6) return false;
+        double distance = toward.length();
+        toward = toward.normalize();
+        var line = new ArcherRules.Heading(toward.x, toward.z);
+        if (clock - crossedAt > 3) course = null;
+        int tries = 0;
+        for (var heading : ArcherRules.headings(List.of(new ArcherRules.Line(line, distance)), line, incoming.splash() ? -0.6 : 0, course)) {
+            if (++tries > 6) return false;
+            var run = new Vec3(heading.x(), 0, heading.z());
+            if (!MeleeDefense.footing(p, run)) continue;
+            course = heading;
+            crossedAt = clock;
+            stride(p, run, p.getEyePosition().add(run.scale(4)), distance);
+            break;
+        }
         detail = incoming.splash() ? "dodging a splash potion" : "dodging an incoming shot";
         return true;
     }
@@ -1626,10 +1889,20 @@ final class Combat {
             return true;
         }
         if (routed) stopApproach(p);
-        Survival.inputs(p).stopMovement();
         var held = p.getMainHandItem();
         boolean crossbow = held.is(Items.CROSSBOW);
-        var aim = aim(p, crossbow ? BOLT_SPEED : ARROW_SPEED);
+        if (shot != null && shot.loose() <= ArcherRules.LEAD && brawlers.isEmpty() && !ownsShield(p) && p.onGround()) {
+            int left = crossbow && CrossbowItem.isCharged(held) ? 0 : (crossbow ? CrossbowItem.getChargeDuration(held, p) : 20)
+                    - (using && p.isUsingItem() ? p.getTicksUsingItem() : 0);
+            if (left > shot.lands() - ArcherRules.ASIDE) {
+                cancelDraw(p);
+                detail = "dodging a shot from a " + name(shot.archer());
+                if (cross(p, now, ArcherRules.Footwork.CROSS, horizontal(p, target), target.getBoundingBox().getCenter())) return true;
+            }
+        }
+        Survival.inputs(p).stopMovement();
+        var mark = mark(p);
+        var aim = aim(p, mark, crossbow ? BOLT_SPEED : ARROW_SPEED);
         if (aim == null) {
             cancelDraw(p);
             unreachable = false;
@@ -1640,7 +1913,7 @@ final class Combat {
         input.look(Heading.turn(p.getYRot(), aim[0], 30), Heading.turn(p.getXRot(), aim[1], 30));
         p.setYHeadRot(p.getYRot());
         boolean aimed = Math.abs(Heading.difference(aim[0], p.getYRot())) < 1.2 && Math.abs(aim[1] - p.getXRot()) < 1.2;
-        boolean clear = aimed && clearShot(p);
+        boolean clear = aimed && clearShot(p, mark);
         detail = "shooting at a " + name(target);
         if (crossbow) {
             if (CrossbowItem.isCharged(held)) {
@@ -1673,15 +1946,28 @@ final class Combat {
 
     private void fired(EntityPlayerMPFake p, int now, String weapon) {
         shots++;
+        wide++;
         progressAt = Math.max(progressAt, now - STALL / 2);
         Olympus.LOG.info("event=combat_shot agent={} target={} weapon={} distance={} pitch={}", alias, name(target),
                 weapon, round(p.distanceTo(target)), round(p.getXRot()));
     }
 
-    /** Yaw and pitch for a full-power shot at the target's observed lead, or null when out of range. */
-    private float[] aim(EntityPlayerMPFake p, double speed) {
-        var origin = new Vec3(p.getX(), p.getEyeY() - 0.1, p.getZ());
+    /** The middle of the body, or the head when a fence or a low wall covers the rest or has just stopped two arrows. */
+    private Vec3 mark(EntityPlayerMPFake p) {
         var center = target.getBoundingBox().getCenter();
+        if (wide < 2 && open(p, center)) return center;
+        var head = target.getEyePosition();
+        return open(p, head) ? head : center;
+    }
+
+    private static boolean open(EntityPlayerMPFake p, Vec3 point) {
+        return p.level().clip(new ClipContext(p.getEyePosition(), point, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p))
+                .getType() == HitResult.Type.MISS;
+    }
+
+    /** Yaw and pitch for a full-power shot at the target's observed lead, or null when out of range. */
+    private float[] aim(EntityPlayerMPFake p, Vec3 center, double speed) {
+        var origin = new Vec3(p.getX(), p.getEyeY() - 0.1, p.getZ());
         var lead = profile.kind() == Kind.FLYING ? drift : new Vec3(drift.x, 0, drift.z);
         var point = center;
         double elevation = 0;
@@ -1697,11 +1983,9 @@ final class Combat {
         return new float[]{(float) Math.toDegrees(Math.atan2(-delta.x, delta.z)), (float) -Math.toDegrees(elevation)};
     }
 
-    private boolean clearShot(EntityPlayerMPFake p) {
+    private boolean clearShot(EntityPlayerMPFake p, Vec3 point) {
         var eye = p.getEyePosition();
-        var point = target.getBoundingBox().getCenter();
-        var hit = p.level().clip(new ClipContext(eye, point, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p));
-        if (hit.getType() != HitResult.Type.MISS) return false;
+        if (!open(p, point)) return false;
         var near = new ArrayList<LivingEntity>(1);
         p.level().getEntities(LIVING, new AABB(eye, point).inflate(1),
                 other -> other != p && other != target && other.isAlive() && !Hostiles.expendable(other)
@@ -1784,6 +2068,8 @@ final class Combat {
         }
         seenAt = position;
         if (target.getHealth() < targetHealth) progressAt = now;
+        // An arrow that struck shows as the flash of a hurt mob.
+        if (target.hurtTime > 0) wide = 0;
         targetHealth = target.getHealth();
     }
 
