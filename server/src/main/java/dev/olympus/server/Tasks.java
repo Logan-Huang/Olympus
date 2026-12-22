@@ -73,8 +73,10 @@ final class Tasks {
         // The first tree pays for an axe. The rest of the trip goes twice as fast and nobody is left with bare fists.
         int leg = FirstAxe.leg(count, Armory.armed(player));
         if (range == 16 && leg == count) return new Gather(claims, count, null, range).search(bearing);
-        var tip = claims.timberTip(player);
-        if (tip == null && missed > 0 && player.getHealth() >= 12 && player.getFoodData().getFoodLevel() >= 12
+        // A trip that starts beside the trees neither follows reports nor walks back.
+        boolean near = range == 16;
+        var tip = near ? null : claims.timberTip(player);
+        if (!near && tip == null && missed > 0 && player.getHealth() >= 12 && player.getFoodData().getFoodLevel() >= 12
                 && !CaveAscent.rockAbove(player)) {
             tip = claims.forest(player);
             if (tip != null) Olympus.LOG.info("event=forest_revisit agent={} x={} z={} misses={}",
@@ -84,7 +86,6 @@ final class Tasks {
         var goal = tip == null ? null : new BlockPos(tip.x(), tip.y(), tip.z());
         var trip = new Gather(claims, leg, null, goal == null ? range : 16);
         if (goal == null) trip.search(bearing);
-        var rest = leg == count ? null : new Gather(claims, count - leg, null, range).search(bearing);
         return new JobSteps() {
             int stage;
             @Override String name() { return goal == null ? "scouting for wood" : "checking a shared timber site"; }
@@ -113,14 +114,14 @@ final class Tasks {
                 }
                 if (stage == 2) {
                     stage++;
-                    var axe = rest == null ? null : Armory.axe(Tasks.this, actor);
+                    var axe = leg == count ? null : Armory.axe(Tasks.this, actor);
                     if (axe != null) return axe;
                 }
                 if (stage == 3) {
                     stage++;
-                    if (rest != null && trip.collected() < count) return rest;
+                    if (trip.collected() < count) return trip.goOn(actor, count);
                 }
-                if (stage++ == 4 && actor.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(home)) > 64) {
+                if (stage++ == 4 && !near && actor.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(home)) > 64) {
                     return ForestReturn.homeward(Tasks.this, actor, home, 2.5);
                 }
                 return null;
