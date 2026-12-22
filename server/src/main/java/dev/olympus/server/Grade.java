@@ -145,14 +145,14 @@ final class Grade extends JobSteps {
 
     // A failed approach, swing or drop changed nothing. Come back to that soil later.
     @Override boolean recover(EntityPlayerMPFake p, Skill failed) {
-        if (index >= changes.size() || !(failed instanceof Excavate || failed instanceof Walk || failed instanceof Place)) return false;
+        if (index >= changes.size() || !(failed instanceof Excavate || failed instanceof Walk || failed instanceof Place || failed instanceof CaveLid)) return false;
         if (failed instanceof Walk && failed.detail().contains("UNSAFE")) return false;
         return postpone(p, failed.detail());
     }
 
     @Override void completed(EntityPlayerMPFake p, Skill skill) {
         if (skill == brush) brush = null;
-        else if (skill instanceof Excavate || skill instanceof Place) verify = true;
+        else if (skill instanceof Excavate || skill instanceof Place || skill instanceof CaveLid) verify = true;
     }
 
     @Override Skill next(EntityPlayerMPFake p) {
@@ -202,6 +202,12 @@ final class Grade extends JobSteps {
             trims = sidesteps = 0;
             checking = false;
             return next(p);
+        }
+        // The soil was the roof of a cave. The level ground is made of the next block of earth instead.
+        if (change.cut() && !(surface.usable() && surface.y() >= feet.getY()) && CaveLid.open(p, feet.below())
+                && p.level().getBlockState(feet).isAir() && p.getInventory().countItem(Items.DIRT) > 0) {
+            verify = false;
+            return new CaveLid(tasks.claims(), null, feet.below());
         }
         if (verify) {
             if (!surface.usable() || surface.y() != feet.getY() || !surface.jumpClear()) {

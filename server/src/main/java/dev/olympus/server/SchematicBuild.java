@@ -1521,7 +1521,8 @@ final class SchematicBuild extends ConstructionJob {
          * A few paid blocks in front of it let everybody in. They go again when the house is finished. */
         private boolean steps(EntityPlayerMPFake p) {
             int now = level.getServer().getTickCount();
-            if (now < retrySteps || pillarTop != null || !p.onGround() || !entry.isEmpty()) return false;
+            if (now < retrySteps || pillarTop != null || !p.onGround() || !entry.isEmpty()
+                    || job.kind() == Kind.CLEAR && TreeRest.grown(level.getBlockState(job.pos()))) return false;
             retrySteps = now + 100;
             var ground = ground();
             var outside = SiteSteps.area(ground, cell(p.blockPosition()), p.getY(), false, 600);
