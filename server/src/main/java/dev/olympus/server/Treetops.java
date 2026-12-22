@@ -5,8 +5,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
@@ -58,6 +60,10 @@ final class Treetops {
         final Map<BlockPos, BlockState> seen = new LinkedHashMap<>();
         final ArrayDeque<BlockPos> steps = new ArrayDeque<>();
         BlockPos base, stance;
+        /** Where the lift stands: in the trunk at first, later under a limb the trunk cannot reach. */
+        private BlockPos pole;
+        private final Set<BlockPos> poles = new HashSet<>();
+        private TreeShape shape;
         private int tries;
         private long retry, expires;
 
@@ -65,59 +71,151 @@ final class Treetops {
             this.root = root;
             this.wood = wood;
             this.base = stump;
+            this.pole = root;
         }
 
-        boolean trunk(BlockPos pos) { return root.getX() == pos.getX() && root.getZ() == pos.getZ(); }
+        boolean trunk(BlockPos pos) { return pole.getX() == pos.getX() && pole.getZ() == pos.getZ(); }
 
-        // Side limbs need a chain back to an observed upper trunk. Never cross
-        // a gap, chase a neighboring trunk down, or take an ornamental low beam.
+        BlockPos pole() { return pole; }
+
+        /** Rebuilt from the plain records when an interrupted tree is resumed. */
+        private TreeShape shape() {
+            if (shape == null) {
+                shape = new TreeShape(cell(root), giant(wood));
+                var known = new java.util.ArrayList<>(cut);
+                if (base != null) known.add(base);
+                shape.recall(known.stream().map(Tree::cell).toList(), seen.keySet().stream().map(Tree::cell).toList());
+            }
+            return shape;
+        }
+
+        private static TreeShape.Cell cell(BlockPos pos) { return new TreeShape.Cell(pos.getX(), pos.getY(), pos.getZ()); }
+
+        private static BlockPos pos(TreeShape.Cell cell) { return new BlockPos(cell.x(), cell.y(), cell.z()); }
+
+        private static boolean giant(Block wood) {
+            return wood == Blocks.DARK_OAK_LOG || wood == Blocks.PALE_OAK_LOG || wood == Blocks.SPRUCE_LOG || wood == Blocks.JUNGLE_LOG;
+        }
+
+        /** Record a confirmed cut, then every connected log that has come into view. */
         void opened(EntityPlayerMPFake p, Claims claims, Survey survey, BlockPos pos) {
+            shape().cut(cell(pos));
             cut.add(pos);
             seen.remove(pos);
             if (pos.equals(base)) base = null;
-            if (cut.size() >= TimberCut.TREE_LIMIT) return;
-            observe(p, claims, survey, pos.above());
-            if (trunk(pos)) observe(p, claims, survey, pos.below());
-            if (pos.getY() < root.getY() + 2) return;
-            for (var side : Direction.Plane.HORIZONTAL) {
-                observe(p, claims, survey, pos.relative(side));
-                observe(p, claims, survey, pos.relative(side).above());
-                var corner = pos.relative(side).relative(side.getClockWise());
-                observe(p, claims, survey, corner);
-                observe(p, claims, survey, corner.above());
-            }
+            look(p, claims, survey, 96);
         }
 
-        void observe(EntityPlayerMPFake p, Claims claims, Survey survey, BlockPos next) {
-            // A hillside or low canopy can hide the foot until an upper log
-            // comes down. Follow only the newly exposed, connected column.
-            boolean belowRoot = next.getY() < root.getY();
-            if (belowRoot && (!trunk(next) || !cut.contains(next.above()))) return;
-            if (cut.size() + seen.size() >= TimberCut.TREE_LIMIT || next.equals(base) || steps.contains(next) || cut.contains(next) || seen.containsKey(next)
-                    || next.getY() > root.getY() + 34 || Math.abs(root.getX() - next.getX()) > 4
-                    || Math.abs(root.getZ() - next.getZ()) > 4 || claims.inYard(next) || claims.building(next)
-                    || !Protection.permits(p, next) || !visible(p, next)) return;
-            var state = p.level().getBlockState(next);
-            if (!state.is(wood) || !state.is(BlockTags.OVERWORLD_NATURAL_LOGS)) return;
-            if (belowRoot && (state.getOptionalValue(BlockStateProperties.AXIS).orElse(null) != Direction.Axis.Y
-                    || survey.joinery(p, next))) return;
-            if (!trunk(next)) {
-                var below = next.below();
-                if (next.getY() < root.getY() + 3 || survey.joinery(p, next)) return;
-                if (!cut.contains(below) && !seen.containsKey(below)) {
-                    // An adjacent standing tree may share leaves with this one.
-                    // Demand visible separation under a new upright offshoot.
-                    if (!Protection.permits(p, below)) return;
-                    // A leaf curtain can hide the *gap* under a visible fork too.
-                    // Never infer that gap across another trunk or a masonry wall.
-                    var hit = Sight.throughLeaves(p, Vec3.atCenterOf(below));
-                    if (hit == null || !Sight.hits(hit, below) && hit.getType() != net.minecraft.world.phys.HitResult.Type.MISS) return;
-                    var lower = p.level().getBlockState(below);
-                    if (!lower.isAir() && (!lower.is(BlockTags.LEAVES)
-                            || lower.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true))) return;
-                }
+        /** Look the tree over from here. True once everything connected and visible is recorded. */
+        boolean look(EntityPlayerMPFake p, Claims claims, Survey survey, int budget) {
+            shape().lookAgain();
+            boolean settled = shape.look(new Eyes(p, claims, survey, wood, steps), budget);
+            var standing = shape.standing();
+            seen.keySet().removeIf(pos -> !standing.contains(cell(pos)));
+            for (var cell : standing) {
+                var pos = pos(cell);
+                if (!seen.containsKey(pos) && !pos.equals(base)) seen.put(pos, p.level().getBlockState(pos));
             }
-            seen.put(next, state);
+            return settled;
+        }
+
+        /** Close enough to cut from the lift, once it is raised to the height of this log. */
+        boolean spans(BlockPos log) { return spans(pole, log); }
+
+        private static boolean spans(BlockPos pole, BlockPos log) {
+            double dx = Math.max(0, Math.abs(pole.getX() - log.getX()) - .46);
+            double dz = Math.max(0, Math.abs(pole.getZ() - log.getZ()) - .46);
+            return dx * dx + dz * dz <= 3.9 * 3.9;
+        }
+
+        /**
+         * A long limb is out of reach from the trunk at any height. Like a person, walk under it and
+         * climb there on the same few logs. Only visible, free ground near the foot of the tree, and
+         * never the same spot twice.
+         */
+        boolean movePole(EntityPlayerMPFake p, Claims claims, BlockPos log) {
+            if (!steps.isEmpty() || poles.size() >= 12) return false;
+            var terrain = new NavigationTerrain(p, true);
+            BlockPos best = null;
+            int nearest = Integer.MAX_VALUE;
+            for (int dx = -2; dx <= 2; dx++) for (int dz = -2; dz <= 2; dz++) {
+                int away = dx * dx + dz * dz;
+                if (away >= nearest) continue;
+                var floor = terrain.at(new NavigationRoute.Cell(log.getX() + dx, log.getZ() + dz));
+                if (!floor.usable() || Math.abs(floor.y() - p.getY()) > 3) continue;
+                var feet = BlockPos.containing(log.getX() + dx + .5, floor.y() + .01, log.getZ() + dz + .5);
+                if (feet.getY() >= log.getY() - 1 || poles.contains(feet) || pole.equals(feet) || claims.inYard(feet)
+                        || claims.building(feet) || !Protection.permits(p, feet)) continue;
+                best = feet;
+                nearest = away;
+            }
+            if (best == null) return false;
+            poles.add(best);
+            pole = best;
+            return true;
+        }
+
+        /** The cell of a recorded log is in plain view and empty. Somebody else cut it. */
+        boolean vanished(EntityPlayerMPFake p, BlockPos pos) {
+            var hit = Sight.throughLeaves(p, Vec3.atCenterOf(pos));
+            if (hit == null || hit.getType() != HitResult.Type.MISS) return false;
+            shape().gone(cell(pos));
+            return true;
+        }
+
+        /** Where the tree of a visible log stands. Not {@code sure} while something hides the wood that holds it up. */
+        record Foot(BlockPos pos, boolean sure) {}
+
+        static Foot foot(EntityPlayerMPFake p, Claims claims, Survey survey, BlockPos log) {
+            var wood = p.level().getBlockState(log).getBlock();
+            var foot = TreeShape.foot(cell(log), new Eyes(p, claims, survey, wood, java.util.List.of()), 160);
+            return new Foot(pos(foot.cell()), foot.sure());
+        }
+
+        /** Every answer comes from a sight line that reaches the cell from the worker's own eyes. */
+        private record Eyes(EntityPlayerMPFake p, Claims claims, Survey survey, Block wood,
+                            java.util.Collection<BlockPos> steps) implements TreeShape.View {
+            @Override public TreeShape.Look at(TreeShape.Cell cell) {
+                var pos = pos(cell);
+                // Our own paid lift is not a limb.
+                if (steps.contains(pos)) return TreeShape.Look.OPEN;
+                if (!Protection.permits(p, pos) || claims.inYard(pos) || claims.building(pos)) return TreeShape.Look.SOLID;
+                var hit = Sight.throughLeaves(p, Vec3.atCenterOf(pos));
+                if (hit == null) return TreeShape.Look.HIDDEN;
+                if (hit.getType() == HitResult.Type.MISS) {
+                    var state = p.level().getBlockState(pos);
+                    return state.is(BlockTags.LEAVES) && state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true)
+                            ? TreeShape.Look.SOLID : TreeShape.Look.OPEN;
+                }
+                if (!Sight.hits(hit, pos) && !visible(p, pos)) return TreeShape.Look.HIDDEN;
+                var state = p.level().getBlockState(pos);
+                if (!state.is(wood) || !state.is(BlockTags.OVERWORLD_NATURAL_LOGS))
+                    return state.canBeReplaced() ? TreeShape.Look.OPEN : TreeShape.Look.SOLID;
+                if (survey.joinery(p, pos)) return TreeShape.Look.JOINED;
+                return state.getOptionalValue(BlockStateProperties.AXIS).orElse(null) == Direction.Axis.Y
+                        ? TreeShape.Look.LOG : TreeShape.Look.BEAM;
+            }
+
+            @Override public boolean ground(TreeShape.Cell cell) {
+                for (var side : Direction.Plane.HORIZONTAL) {
+                    var beside = pos(cell).relative(side);
+                    if (!Sight.hits(Sight.soil(p, Vec3.atBottomCenterOf(beside).add(0, .99, 0)), beside)) continue;
+                    var state = p.level().getBlockState(beside);
+                    if (!state.is(BlockTags.LOGS) && !state.is(BlockTags.LEAVES)) return true;
+                }
+                return false;
+            }
+
+            @Override public boolean leafy(TreeShape.Cell cell) {
+                var pos = pos(cell);
+                for (int dy = 0; dy <= 2; dy++) for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+                    var hit = Sight.ray(p, Vec3.atCenterOf(pos.offset(dx * 2, dy, dz * 2)), Sight.RANGE);
+                    if (hit == null || hit.getType() != HitResult.Type.BLOCK || hit.isInside()
+                            || hit.getBlockPos().distChessboard(pos) > 3) continue;
+                    if (LeafShake.natural(p.level().getBlockState(hit.getBlockPos()))) return true;
+                }
+                return false;
+            }
         }
 
         // The centre can be out of reach from the trunk while the near corner
