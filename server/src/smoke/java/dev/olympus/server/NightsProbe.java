@@ -14,6 +14,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Inventory;
@@ -30,7 +31,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -79,7 +79,7 @@ public final class NightsProbe {
         return Roster.SLOTS.subList(0, Math.clamp(Integer.getInteger("olympus.test.nightsCrew", 10), 1, Roster.SLOTS.size()));
     }
 
-    private enum First { WEAPON, STONE_WEAPON, SHIELD_OWNED, SHIELD_HELD, ARMOR_WORN, IRON_CHEST, IRON_PICK }
+    private enum First { WEAPON, STONE_WEAPON, SHIELD_OWNED, SHIELD_HELD, ARMOR_WORN, IRON_CHEST, IRON_PICK, FOOD }
 
     /** A mob in continuous view. */
     private static final class Seen {
@@ -111,13 +111,15 @@ public final class NightsProbe {
         final Map<UUID, Seen> seen = new HashMap<>();
         final ArrayDeque<String> trail = new ArrayDeque<>();
         final List<BlockPos> graves = new ArrayList<>();
+        final Set<UUID> game = new HashSet<>();
         Fight fight;
         float before;
         int alive, deaths, nightAlive, nightOut, nightUnder, nightIn, asleep, low, starving;
         int underAttack, still, hitAt = -1000;
         Vec3 last;
         boolean yielded, reflex, held;
-        UUID job;
+        int food = 20, meals;
+        float health = 20, healed;
         int yields, resumed, lost, dropped, fights, won, left;
         float fightLoss;
 
@@ -302,6 +304,9 @@ public final class NightsProbe {
         track.seen.clear();
         track.last = null;
         track.hitAt = -1000;
+        // The respawned body starts fed and whole. That is not a meal.
+        track.food = 20;
+        track.health = 20;
     }
 
     private void close(Track track, String outcome) {
@@ -335,6 +340,7 @@ public final class NightsProbe {
             }
             if (stack.is(Items.SHIELD)) first(track, First.SHIELD_OWNED);
             if (stack.is(Items.IRON_PICKAXE)) first(track, First.IRON_PICK);
+            if (Reflexes.edible(stack)) first(track, First.FOOD);
         }
         if (p.getOffhandItem().is(Items.SHIELD)) {
             first(track, First.SHIELD_OWNED);
@@ -344,6 +350,11 @@ public final class NightsProbe {
         if (p.getItemBySlot(EquipmentSlot.CHEST).is(Items.IRON_CHESTPLATE) || p.getItemBySlot(EquipmentSlot.CHEST).is(Items.DIAMOND_CHESTPLATE))
             first(track, First.IRON_CHEST);
         if (p.getHealth() <= 8) track.low++;
+        int food = p.getFoodData().getFoodLevel();
+        if (food > track.food) track.meals++;
+        track.food = food;
+        track.healed += Math.max(0, p.getHealth() - track.health);
+        track.health = p.getHealth();
         if (p.getHealth() < p.getMaxHealth() && p.getFoodData().getFoodLevel() < 18) track.starving++;
         if (night) {
             track.nightAlive++;
@@ -389,6 +400,12 @@ public final class NightsProbe {
         p.level().getEntities(MOBS, p.getBoundingBox().inflate(SIGHT, 12, SIGHT), mob -> mob instanceof Enemy && mob.isAlive(), near, 24);
         for (var mob : near) if (p.hasLineOfSight(mob)) track.seen.computeIfAbsent(mob.getUUID(), id -> new Seen(ticks)).last = ticks;
         track.seen.values().removeIf(seen -> ticks - seen.last > GAP);
+        // Dinner that walked past in plain sight.
+        if (ticks % 20 >= 4) return;
+        var herd = new ArrayList<Animal>();
+        p.level().getEntities(EntityTypeTest.forClass(Animal.class), p.getBoundingBox().inflate(32, 12, 32),
+                animal -> animal.isAlive() && !animal.isBaby() && Hunt.species(animal) != null, herd, 16);
+        for (var animal : herd) if (p.hasLineOfSight(animal)) track.game.add(animal.getUUID());
     }
 
     /** Follow a job through a danger response: paused and resumed, paused and never resumed, or cancelled at once. */
@@ -494,20 +511,24 @@ public final class NightsProbe {
 
     private void summary(MinecraftServer server) {
         long alive = 0, nightAlive = 0, out = 0, in = 0, under = 0, asleep = 0, low = 0, starving = 0, attacked = 0, still = 0;
+        var game = new HashSet<UUID>();
+        int meals = 0;
+        float healed = 0;
         int deaths = 0, repeat = 0, yields = 0, resumed = 0, lost = 0, dropped = 0, fights = 0, won = 0, left = 0;
         float fightLoss = 0;
         for (var t : tracks.values()) {
             alive += t.alive; nightAlive += t.nightAlive; out += t.nightOut; in += t.nightIn; under += t.nightUnder;
             asleep += t.asleep; low += t.low; starving += t.starving; attacked += t.underAttack; still += t.still;
             deaths += t.deaths; yields += t.yields; resumed += t.resumed; lost += t.lost; dropped += t.dropped;
+            meals += t.meals; healed += t.healed; game.addAll(t.game);
             fights += t.fights; won += t.won; left += t.left; fightLoss += t.fightLoss;
             for (int i = 1; i < t.graves.size(); i++) {
                 var at = t.graves.get(i);
                 if (t.graves.subList(0, i).stream().anyMatch(grave -> grave.distSqr(at) <= 16 * 16)) repeat++;
             }
-            LOG.info("NIGHTS agent={} deaths={} fights={} won={} left={} lostHealth={} nightOutside={} lowSeconds={} yields={} resumed={} lost={} dropped={}",
+            LOG.info("NIGHTS agent={} deaths={} fights={} won={} left={} lostHealth={} nightOutside={} lowSeconds={} meals={} healed={} gameSeen={} yields={} resumed={} lost={} dropped={}",
                     t.agent.slot(), t.deaths, t.fights, t.won, t.left, one(t.fightLoss), percent(t.nightOut, t.nightAlive), t.low / 20,
-                    t.yields, t.resumed, t.lost, t.dropped);
+                    t.meals, one(t.healed), t.game.size(), t.yields, t.resumed, t.lost, t.dropped);
         }
         var fates = new TreeMap<String, Integer>();
         var gearFates = new TreeMap<String, Integer>();
@@ -529,11 +550,12 @@ public final class NightsProbe {
         LOG.info("NIGHTS damage {}", damage);
         LOG.info("NIGHTS killed {} total={}", killed, killed.values().stream().mapToInt(n -> n).sum());
         LOG.info("NIGHTS drops stacks={} gear={}", fates, gearFates);
-        LOG.info("NIGHTS result seed={} crew={} ticks={} nightTicks={} tps={} deaths={} perAgentHour={} samePlace={} fights={} won={} left={} lossPerFight={} house={} houses={} nightOutside={} nightCave={} nightHouse={} asleep={} lowHealth={} hungryWounds={} stillUnderAttack={} yields={} resumed={} lost={} dropped={} killed={}",
+        LOG.info("NIGHTS result seed={} crew={} ticks={} nightTicks={} tps={} deaths={} perAgentHour={} samePlace={} fights={} won={} left={} lossPerFight={} house={} houses={} nightOutside={} nightCave={} nightHouse={} asleep={} lowHealth={} hungryWounds={} stillUnderAttack={} yields={} resumed={} lost={} dropped={} killed={} meals={} healed={} gameSeen={}",
                 server.overworld().getSeed(), tracks.size(), ticks, nightTicks, one(ticks / ((System.nanoTime() - started) / 1e9)), deaths,
                 String.format(Locale.ROOT, "%.2f", deaths / Math.max(0.001, hours)), repeat, fights, won, left, one(fightLoss / Math.max(1, fights)), house, houses,
                 percent(out, nightAlive), percent(under, nightAlive), percent(in, nightAlive), percent(asleep, nightAlive), percent(low, alive),
-                percent(starving, alive), percent(still, attacked), yields, resumed, lost, dropped, killed.values().stream().mapToInt(n -> n).sum());
+                percent(starving, alive), percent(still, attacked), yields, resumed, lost, dropped, killed.values().stream().mapToInt(n -> n).sum(),
+                meals, one(healed), game.size());
     }
 
     private static String percent(long part, long whole) { return one(100.0 * part / Math.max(1, whole)) + "%"; }
