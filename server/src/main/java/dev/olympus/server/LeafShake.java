@@ -24,6 +24,10 @@ final class LeafShake implements Skill {
     private static final int LIMIT = 5;
     private final Claims claims;
     private final int limit;
+    /** The log being felled. Wild growth in front of it may be cut away too. */
+    private BlockPos behind;
+    /** The growth is around our own head, so the crosshair starts inside it. */
+    private boolean tangled;
     private BlockPos target;
     private BlockState expected;
     private Vec3 aim;
@@ -45,6 +49,13 @@ final class LeafShake implements Skill {
     }
 
     static LeafShake forForks(Claims claims) { return new LeafShake(claims, 16); }
+
+    /** Opens the way to one log of a tree being felled, through moss, vines and tufts as well as leaves. */
+    static LeafShake toward(Claims claims, BlockPos log) {
+        var shake = new LeafShake(claims, 8);
+        shake.behind = log.immutable();
+        return shake;
+    }
 
     boolean active() { return target != null; }
     int shakes() { return shakes; }
@@ -69,6 +80,18 @@ final class LeafShake implements Skill {
         return open(p, leaf, sightline);
     }
 
+    /** Cut the growth we stand in before trying to look past it. */
+    boolean untangle(EntityPlayerMPFake p) {
+        if (behind == null || target != null || spent() || !p.onGround() || p.isInLiquid()
+                || p.containerMenu != p.inventoryMenu) return false;
+        var cell = BlockPos.containing(p.getEyePosition());
+        if (refused.contains(cell) || claims.inYard(cell) || claims.building(cell) || Sight.tangled(p) == null
+                || !claims.acquire(p, cell, this)) return false;
+        start(cell, p.level().getBlockState(cell), p.getEyePosition());
+        tangled = true;
+        return true;
+    }
+
     private boolean open(EntityPlayerMPFake p, BlockPos leaf) {
         return open(p, leaf, null);
     }
@@ -84,16 +107,24 @@ final class LeafShake implements Skill {
             point = sightline;
         if (point == null) return false;
         var state = p.level().getBlockState(leaf);
-        if (!natural(state) || !claims.acquire(p, leaf, this)) return false;
-        target = leaf.immutable();
+        // A creeper farther off may belong to a wall. The rest is ordinary undergrowth.
+        boolean curtain = behind != null && Sight.curtain(state)
+                && (!state.is(net.minecraft.world.level.block.Blocks.VINE) || leaf.distChessboard(behind) <= 3);
+        if (!curtain && !natural(state) || !claims.acquire(p, leaf, this)) return false;
+        start(leaf, state, point);
+        return true;
+    }
+
+    private void start(BlockPos cell, BlockState state, Vec3 point) {
+        target = cell.immutable();
         expected = state;
         aim = point;
         face = null;
+        tangled = false;
         progress = 0;
         ticks = 0;
         misses = 0;
         shakes++;
-        return true;
     }
 
     /** The first block our sight line meets on the way to a column, at head and then at
@@ -131,7 +162,8 @@ final class LeafShake implements Skill {
             Survival.inputs(p).stopMovement();
             return Outcome.RUNNING;
         }
-        var hit = Sight.aim(p, target, aim);
+        var hit = tangled ? Sight.tangled(p) : Sight.aim(p, target, aim);
+        if (tangled && hit == null) return finish(p, false);
         if (hit == null) {
             // A rounded view angle can graze a neighbour. Re-aim at another visible face.
             var other = face(p, target);
@@ -140,7 +172,8 @@ final class LeafShake implements Skill {
             return Outcome.RUNNING;
         }
         float rate = expected.getDestroyProgress(p, p.level(), target);
-        if (!Float.isFinite(rate) || rate <= 0) return finish(p, false);
+        // Hanging moss has no hardness at all, so its rate is infinite: gone at the first touch.
+        if (Float.isNaN(rate) || rate <= 0) return finish(p, false);
         if (face == null) {
             face = hit.getDirection();
             send(p, Action.START_DESTROY_BLOCK);

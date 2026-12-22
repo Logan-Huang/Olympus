@@ -86,7 +86,18 @@ class TreeBookTest {
         try (var book = new TreeBook(root)) { book.write(Collections.nCopies(TreeBook.LIMIT, page(WORKER, 1))); }
         try (var book = new TreeBook(root)) { assertEquals(TreeBook.LIMIT, book.pages().size()); }
         assertThrows(IllegalArgumentException.class, () -> new Page("minecraft:oak_log", new Point(0, 64, 0),
-                new int[3 * (TimberCut.TREE_LIMIT + 1)], NONE, NONE, null, null, null, 0, 0, 0));
+                new int[3 * (TreeShape.LIMIT + 1)], NONE, NONE, null, null, null, 0, 0, 0));
+    }
+
+    @Test void aBookFullOfGiantTreesStillOpens() {
+        // The longest numbers a page can hold, in every cell it can hold.
+        var cells = new int[3 * TreeShape.LIMIT];
+        for (int i = 0; i < cells.length; i++) cells[i] = i % 3 == 1 ? -40 : -16;
+        var full = new Page("minecraft:dark_oak_log", new Point(-29_999_999, -63, -29_999_999), cells, cells,
+                java.util.Arrays.copyOf(cells, 3 * 28), new int[] {-16, -40, -16}, new int[] {-16, -40, -16}, WORKER, 1000,
+                Long.MAX_VALUE, Long.MAX_VALUE);
+        try (var book = new TreeBook(root)) { book.write(Collections.nCopies(TreeBook.LIMIT, full)); }
+        try (var book = new TreeBook(root)) { assertEquals(TreeBook.LIMIT, book.pages().size()); }
     }
 
     @Test void fruitlessVisitsGetRarer() {

@@ -19,7 +19,7 @@ final class TreeBook implements AutoCloseable {
     static final int LIMIT = 64;
     /** Ten days. By then the place has changed too much for old notes. */
     static final long KEPT = 240_000;
-    private static final int CELLS = TimberCut.TREE_LIMIT, STEPS = 28, REACH = 16, RISE = 40;
+    private static final int CELLS = TreeShape.LIMIT, STEPS = 28, REACH = 16, RISE = 40;
     /** Pauses after visits that cut nothing. A crown nobody can reach costs one walk every few days. */
     private static final int[] PAUSES = {0, 200, 400, 1200, 6000, 24000, 72000};
 
@@ -83,7 +83,7 @@ final class TreeBook implements AutoCloseable {
     }
 
     private static List<Page> load(Path file, UUID id) throws IOException {
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 262_144)
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 1_048_576)
             throw new IOException("Unexpected tree archive");
         var gson = new GsonBuilder().setStrictness(Strictness.STRICT).create();
         var archive = gson.fromJson(Files.readString(file), Archive.class);

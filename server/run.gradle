@@ -96,6 +96,14 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.treeWild', providers.gradleProperty('treeWild').getOrElse('false')
                 systemProperty 'olympus.test.treeReport', providers.gradleProperty('treeReport').getOrElse('false')
             }
+            if (phase == 260) {
+                // Real tree features on a flat world, one tree per order (TreeFellingProbe).
+                timeout = Duration.ofMinutes(60)
+                ['treeSpecies':'acacia', 'treeCount':'40', 'treeCrew':'8', 'treeSeed':'1', 'treeRate':'200',
+                 'treeTool':'iron_axe', 'treeTrace':'false', 'treeGrass':'0', 'treeTrap':'none', 'requireTrees':'false'].each { key, value ->
+                    systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
+                }
+            }
             if (phase == 57) systemProperty 'olympus.test.portalFar', providers.gradleProperty('portalFar').getOrElse('stone')
             if (phase == 180) systemProperty 'olympus.test.portalShove', providers.gradleProperty('portalShove').getOrElse('false')
             if (phase == 180) systemProperty 'olympus.test.portalDeep', providers.gradleProperty('portalDeep').getOrElse('false')
@@ -653,3 +661,4 @@ registerServer('smokeTimberField', 220)
 registerServer('smokeUnfinishedTrees', 262)
 registerServer('smokeUnfinishedReturn', 263)
 registerServer('smokeTreeRest', 264)
+registerServer('smokeTreeFelling', 260)
