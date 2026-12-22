@@ -139,3 +139,14 @@ test('an offline Studio slot cannot authorize chat, game actions, another owner 
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test('a site-aware concept keeps its footprint, strict materials and terrain instructions',()=>{
+  const grid=Array(13).fill('0000T??33WLa9').join(' ');
+  const brief=parseBrief(envelope+' · Map '+grid+' · Concept');
+  assert.ok(brief?.studio&&brief.concept);
+  assert.deepEqual(brief.fixed,parseBrief(envelope+' · Concept')!.fixed);
+  const request=prompt({task:'architecture',context:'{}',memories:[],studio:true,concept:true,fixed:brief.fixed,palette});
+  assert.match(request.system,/ridges and water/);
+  assert.match(request.system,/enchanting library/);
+  assert.match(request.system,/\? unknown/);
+});

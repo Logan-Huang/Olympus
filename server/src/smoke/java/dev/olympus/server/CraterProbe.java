@@ -146,6 +146,19 @@ public final class CraterProbe {
             craters.put(name.getKey(), new LinkedHashMap<>(crater.cells));
         }
         check(remembered.size() == 3, "Expected three craters near home, got " + remembered.size());
+        check(Craters.pending(level), "Blasts must be dispatchable before an idle turn");
+        var retry = remembered.getFirst();
+        for (int i = 0; i < 4; i++) {
+            retry.worker = atlas.getUUID();
+            Craters.release(level, retry, atlas.getUUID(), true);
+            check(retry.retryAt > level.getGameTime() && Craters.remembered(level, retry),
+                    "Transient failures lost the recorded terrain");
+        }
+        retry.retryAt = 0;
+        for (int i = 0; i < 36; i++) atlas.getInventory().setItem(i, new ItemStack(Items.OAK_LOG));
+        check(!Craters.hasSoil(atlas), "Full pack without fill material");
+        atlas.getInventory().setItem(0, new ItemStack(Items.DIRT, 12));
+        check(Craters.hasSoil(atlas), "Full pack with spendable soil");
         check(!Craters.recorded(level, shaft) && !Craters.recorded(level, shaft.below()), "Recorded an existing shaft");
         check(craters.get("open").values().stream().anyMatch(b -> b.equals("stone")), "No stone in the open crater");
         // A player later fills one rim cell by hand and digs it out again. It is theirs now.

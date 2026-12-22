@@ -24,6 +24,20 @@ final class SchematicSupply {
         return SchematicRecipes.stocked(item, held) != null;
     }
 
+    /** A payable craft that requires neither a trip nor placing a temporary workbench. */
+    static SchematicCraft onSite(Tasks tasks, EntityPlayerMPFake p, String item, int due) {
+        if (due < 1 || !p.onGround() || p.containerMenu != p.inventoryMenu || !MenuActions.canUseMenu(p)) return null;
+        var have = held(p);
+        var recipe = SchematicRecipes.stocked(item, have);
+        if (recipe == null) return null;
+        var run = SchematicMaterials.allocate(recipe, have);
+        int batches = SchematicMaterials.batches(recipe, run, due);
+        if (p.getInventory().getFreeSlot() < 0
+                && !SchematicCraft.fits(p, recipe, run.inputs(), batches, MenuActions.inventory(p))) return null;
+        if (recipe.table() && Workshop.withinReach(p, Blocks.CRAFTING_TABLE, pos -> true) == null) return null;
+        return new SchematicCraft(tasks.claims(), recipe, run.inputs(), batches);
+    }
+
     /** Can this exact first run pay for its own output space? Used before sending a builder to storage. */
     static boolean packedCraft(EntityPlayerMPFake p, String item, int due) {
         var have = held(p);
@@ -33,7 +47,7 @@ final class SchematicSupply {
         if (recipe.table() && !have.containsKey("crafting_table") && Workshop.visible(p, Blocks.CRAFTING_TABLE) == null)
             return false;
         var run = SchematicMaterials.allocate(recipe, have);
-        int batches = Math.min(run.affordable(), Math.ceilDiv(Math.min(64, due), recipe.count()));
+        int batches = SchematicMaterials.batches(recipe, run, Math.min(64, due));
         return SchematicCraft.fits(p, recipe, run.inputs(), batches, MenuActions.inventory(p));
     }
 
@@ -173,7 +187,7 @@ final class SchematicSupply {
                     depth + 1, visiting);
         }
         if (run.affordable() < 1) return null;
-        batches = Math.clamp(Math.min(batches, run.affordable()), 1, 16);
+        batches = SchematicMaterials.batches(recipe, run, due);
         if (recipe.table() && Workshop.visible(p, Blocks.CRAFTING_TABLE) == null) {
             if (have.getOrDefault("crafting_table", 0) == 0)
                 return next(tasks, agent, p, "crafting_table", 1, attempts, recipes, from, to, depth + 1, visiting);
@@ -284,6 +298,8 @@ final class SchematicSupply {
         for (int dy : new int[]{0, 1, -1}) for (var d : Direction.Plane.HORIZONTAL) {
             for (int reach = 1; reach <= 2; reach++) {
                 var spot = feet.relative(d, reach).above(dy);
+                // Place.occupied excludes the actor, whose feet can straddle the cell boundary.
+                if (p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(spot))) continue;
                 if (from != null && spot.getX() >= from.getX() - 1 && spot.getX() <= to.getX() + 1
                         && spot.getZ() >= from.getZ() - 1 && spot.getZ() <= to.getZ() + 1) continue;
                 var level = p.level();

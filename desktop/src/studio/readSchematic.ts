@@ -90,7 +90,8 @@ function decode(bytes:Uint8Array, file:string):StudioPlan {
     }
     const state=palette.get(id);
     if (!state) throw Error(invalid);
-    if (state==='air' || state==='cave_air' || state==='void_air') continue;
+    // Structure void marks an untouched part of the slope. It has no preview geometry.
+    if (state==='air' || state==='cave_air' || state==='void_air' || state==='structure_void') continue;
     if (blocks.length>=50_000) throw Error('This design exceeds the 50,000-block 3D preview limit.');
     blocks.push({x:pos%width,z:Math.floor(pos/width)%depth,y:Math.floor(pos/(width*depth)),state,role:'detail'});
   }

@@ -41,7 +41,7 @@ The **World** map shows only reported terrain. **Buildings** lists up to 32 reco
 
 ## Manage a world
 
-Wait for an online status before opening a profile in **Agents**. **Choose agents** brings a group online with their saved identities. It preselects enough players for a three-person crew. You can bring all fifteen online. Each starts in Civilization mode with automatic melee defense. Choose Manual to wait for orders or **Disable defense** to turn off melee for that player. **Bring online** joins a single agent. **Equip gear** uses available armor and shields to fill empty slots. **Assign task** replaces the active task. Mode and supply priority apply for this session. Home persists in the world. A delivered action still needs server confirmation. Check the agent row and recent activity.
+Wait for an online status before opening a profile in **Agents**. **Choose agents** brings a group online with their saved identities. It preselects enough players for a three-person crew. The default crew runs from `bot1` to `bot25`. Allow 26 player slots for all 25 plus yourself. Existing servers retain their player limit. Each starts in Civilization mode with automatic melee defense. Choose Manual to wait for orders or **Disable defense** to turn off melee for that player. **Bring online** joins a single agent. **Equip gear** uses available armor and shields to fill empty slots. **Assign task** replaces the active task. Mode and supply priority apply for this session. Home persists in the world. A delivered action still needs server confirmation. Check the agent row and recent activity.
 
 **Group order** applies a supply priority, decision mode, follow, return home or resume request to every online agent. Each player can decline individually. Changes to decision mode interrupt work. The app warns before replacing work on an active build. To coordinate new houses, use Group order → Set decision mode → Civilization and then choose a pending count in **Projects**.
 
@@ -110,11 +110,11 @@ If a live update is stale or malformed, ordinary task submissions are disabled. 
 
 ## Choose an interpreter
 
-The default is **Direct instructions**. It uses the [controller grammar](../controller/README.md) without a model. The desktop supports a shared local model and separate local assignments for each of fifteen players. It disables paid routes. It has no API key fields. The controller interprets direct instructions first, then may consult the local model for unrecognized requests. Agent task buttons send typed requests directly to the server.
+The default is **Direct instructions**. It uses the [controller grammar](../controller/README.md) without a model. The desktop supports a shared local model and separate local assignments for each of 25 players. It disables paid routes. It has no API key fields. The controller interprets direct instructions first, then may consult the local model for unrecognized requests. Agent task buttons send typed requests directly to the server.
 
 1. Stop the managed server. Install [Ollama](https://ollama.com/download) if needed. Follow the [local provider guide](../docs/PROVIDERS.md#local-ollama) to run a trusted Ollama daemon with cloud features disabled and install local weights separately.
 2. In **AI providers**, choose **Check Ollama**. This reads the model list at `127.0.0.1:11434` without sending a prompt. The result describes that check only. A ready controller link alone does not establish model availability.
-3. In **Player models**, choose a shared default or leave it on **Direct instructions**. Select individual overrides such as one installed model for Atlas and a different model for Athena. An agent can inherit the default or explicitly use direct instructions. Overrides follow canonical slots after renaming.
+3. In **Player models**, choose a shared default or leave it on **Direct instructions**. Select individual overrides such as one installed model for bot1 and a different model for bot2. An agent can inherit the default or explicitly use direct instructions. Overrides follow canonical slots after renaming.
 4. Pick an inference profile, choose **Save for next launch** and start the server. Use **Choose agents** and bring the selected players online. The provider table reports per-player model, health, pending jobs, queue wait, last reply duration and failures when the controller publishes them.
 5. To disable all local models, return while stopped, choose **Direct instructions** as the shared default, select **Use default for all**, then save.
 

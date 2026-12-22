@@ -7,6 +7,7 @@ import dev.olympus.server.NavigationRoute.Cell;
 import dev.olympus.server.NavigationRoute.Step;
 import dev.olympus.server.NavigationRoute.Surface;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
@@ -240,8 +241,10 @@ final class Navigator {
         Vec3 delta = goal.subtract(player.position());
         if (!Double.isFinite(delta.lengthSqr()) || !Double.isFinite(radius) || radius <= 0
                 || delta.lengthSqr() > 32 * 32) return Result.UNREACHABLE;
-        if (player.onGround() && delta.horizontalDistanceSqr() <= radius * radius
-                && Math.abs(delta.y) <= NavigationRoute.verticalTolerance(radius)) {
+        boolean level = Math.abs(delta.y) <= NavigationRoute.verticalTolerance(radius);
+        Cell missed = player.onGround() ? HOPS.missed(player.getUUID(), player.getX(), player.getY(), player.getZ(),
+                player.level().getServer().getTickCount()) : null;
+        if (player.onGround() && delta.horizontalDistanceSqr() <= radius * radius && level) {
             if (passing) reset();
             else stop(player);
             return Result.ARRIVED;
@@ -252,6 +255,8 @@ final class Navigator {
             previousGoal = goal;
             elapsed = 0;
         }
+        // A jump that lands back at its start must not refresh the stall allowance twice in midair.
+        if (!player.onGround()) return airborne(player);
         if (checkpoint == null || checkpoint.distanceToSqr(player.position()) >= 0.25) {
             checkpoint = player.position();
             stalled = 0;
@@ -262,7 +267,6 @@ final class Navigator {
             stalled = 0;
         }
 
-        if (!player.onGround()) return airborne(player);
         var terrain = new NavigationTerrain(player, !emergency && delta.y < -1, mineStairs && delta.y > 0 && delta.y <= 1.01);
         if (surfaceOnly && !emergency) terrain.surfaceTrip();
         if (roof && !emergency) terrain.roofTrip();
@@ -294,6 +298,9 @@ final class Navigator {
         Step next = path.peekFirst();
         if (next != null && next.cell().distance(player.getX(), player.getZ()) < 0.24
                 && Math.abs(next.y() - player.getY()) < 0.1) path.removeFirst();
+        // Keep the landing available from a different side after two failed jumps.
+        if (missed != null && !path.isEmpty() && missed.equals(path.getFirst().cell())
+                && path.getFirst().y() - player.getY() > 0.6) clearPath();
 
         if (search == null && path.isEmpty()) {
             double ahead = Math.clamp(delta.horizontalDistance() - radius + 0.16, 0.1, 1.0);
@@ -304,7 +311,17 @@ final class Navigator {
                 if (!avoidable(player, terrain)) return Result.UNSAFE;
                 corridor = Corridor.BLOCKED;
             }
-            if (corridor == Corridor.CLEAR && delta.horizontalDistance() > 0.15 && retried == 0) {
+            if (corridor == Corridor.CLEAR && run && detour && !urgent && !roof && !lavaMargin
+                    && radius >= 0.5 && Math.abs(delta.y) <= 0.1 && delta.horizontalDistance() - radius > 4
+                    && elapsed % 3 == 0 && passRight(player, terrain, here, delta))
+                return step(player, terrain, here, path.getFirst());
+            // A precision stance may require a final correction shorter than 0.15 blocks.
+            // A search cannot help inside the target cell. Release the keys early when
+            // the current motion will already carry us into the stance.
+            if (corridor == Corridor.CLEAR && (level || delta.horizontalDistance() > 0.15) && retried == 0) {
+                var motion = player.getDeltaMovement();
+                if (level && !passing && radius <= 0.3 && Steering.coast(delta.x, delta.z, motion.x, motion.z, radius))
+                    return Result.WALKING;
                 walk(player, delta, true);
                 // Run on the flat approach to a hill too. The longer body sweep below
                 // brakes before the first change of level, even if the destination is higher.
@@ -322,7 +339,7 @@ final class Navigator {
             }
             var start = terrain.at(here);
             if (!start.usable()) return Result.UNSAFE;
-            search = new NavigationRoute(here, start, goal.x, goal.y, goal.z, radius);
+            search = new NavigationRoute(here, start, goal.x, goal.y, goal.z, radius, missed);
         }
         if (search != null) {
             var tuning = Olympus.performance();
@@ -380,8 +397,9 @@ final class Navigator {
         if (jump && moving) {
             // A jump that lands where it took off is not progress. After a few, report a
             // real failure so the caller picks another stance instead of bobbing in place.
-            var verdict = HOPS.takeoff(player.getUUID(), player.getX(), player.getZ(),
+            var verdict = HOPS.takeoff(player.getUUID(), player.getX(), player.getY(), player.getZ(), step.cell(),
                     player.level().getServer().getTickCount(), player.onGround(), hopLimit);
+            if (verdict == HopGuard.Verdict.WAIT) return Result.WALKING;
             if (verdict == HopGuard.Verdict.BLOCKED) {
                 stop(player);
                 return Result.STUCK;
@@ -409,6 +427,64 @@ final class Navigator {
 
     private static Vec3 towards(EntityPlayerMPFake player, Step step) {
         return new Vec3(step.cell().x() + 0.5, step.y(), step.cell().z() + 0.5).subtract(player.position());
+    }
+
+    static final class Steering {
+        static final double LOOKAHEAD = 7.5;
+
+        /** Release the keys when both the two-tick and resting predictions lie inside the stance.
+         * Arrival still requires the actual grounded position. */
+        static boolean coast(double dx, double dz, double vx, double vz, double radius) {
+            double soon = 1 + Stride.GROUND_KEEP;
+            double rest = 1 / (1 - Stride.GROUND_KEEP);
+            return Math.hypot(dx - vx * soon, dz - vz * soon) < radius
+                    && Math.hypot(dx - vx * rest, dz - vz * rest) < radius;
+        }
+
+        /** A visible player in our lane, ahead of us and facing back along our bearing. */
+        static boolean headOn(double dx, double dz, double x, double z, double facingX, double facingZ) {
+            double front = x * dx + z * dz;
+            return front >= 2 && front <= LOOKAHEAD && Math.abs(x * dz - z * dx) < 0.65
+                    && facingX * dx + facingZ * dz < -0.75;
+        }
+
+        /** Take the grid direction 45 degrees to the right of our course. */
+        static Cell right(Cell here, double dx, double dz) {
+            int x = (int) Math.rint(dx), z = (int) Math.rint(dz);
+            return new Cell(here.x() + Integer.signum(x - z), here.z() + Integer.signum(z + x));
+        }
+    }
+
+    /** Both walkers keep right before they obstruct one another. A second checked
+     * step on open ground leaves room for perpendicular traffic in a crossing. */
+    private boolean passRight(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here, Vec3 delta) {
+        var dir = delta.horizontal().normalize();
+        double distance = Math.min(delta.horizontalDistance(), Steering.LOOKAHEAD);
+        var lane = player.getBoundingBox().expandTowards(dir.scale(distance)).inflate(0.65, 0, 0.65);
+        var others = player.level().getEntities(player, lane, other -> {
+            if (!(other instanceof ServerPlayer) || !other.isPushable() || !other.isAlive() || other.isInvisibleTo(player)
+                    || Math.abs(other.getY() - player.getY()) > 0.1 || player.distanceToSqr(other) > distance * distance)
+                return false;
+            var facing = other.getLookAngle();
+            return Steering.headOn(dir.x, dir.z, other.getX() - player.getX(), other.getZ() - player.getZ(),
+                    facing.x, facing.z) && NavigationTerrain.loaded(player.level(), player.blockPosition(), other.blockPosition())
+                    && player.hasLineOfSight(other);
+        });
+        if (others.isEmpty()) return false;
+        var step = new Step(Steering.right(here, dir.x, dir.z), player.getY());
+        if (!passingStep(player, terrain, here, step)) return false;
+        path.add(step);
+        var wide = new Step(Steering.right(step.cell(), dir.x, dir.z), player.getY());
+        if (passingStep(player, terrain, step.cell(), wide)) path.add(wide);
+        return true;
+    }
+
+    private static boolean passingStep(EntityPlayerMPFake player, NavigationTerrain terrain, Cell from, Step step) {
+        var to = step.cell();
+        return terrain.at(to).level(step.y()) && (!from.diagonal(to)
+                || terrain.at(new Cell(from.x(), to.z())).level(step.y())
+                && terrain.at(new Cell(to.x(), from.z())).level(step.y()))
+                && straightRun(player, terrain, step, 0.06);
     }
 
     /** While straddling grass and its path, feet remain at the higher Y.

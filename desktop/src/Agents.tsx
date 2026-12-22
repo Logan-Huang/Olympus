@@ -164,7 +164,7 @@ export function ProfileDrawer({ profile, monitor: m, ask, close, converse }: {
   const events = m.data?.events.filter(event => event.agent === agent) ?? [];
   return <Modal title="Agent profile" close={close} drawer>
     <div className="profile">
-      <div className="row"><Mark large slot={profile.slot} /><div><h2>{agent}</h2><small>AI.{agent} · {profile.slot} slot</small></div>
+      <div className="row"><Mark large slot={profile.slot} /><div><h2>{agent}</h2><small>AI.{agent}</small></div>
         <AgentStatus profile={profile} /></div>
       {m.notice && <p role="status">{m.notice}</p>}
       {m.canSend && <div className="actions wrap">

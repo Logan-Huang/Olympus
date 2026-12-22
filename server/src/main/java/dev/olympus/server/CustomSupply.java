@@ -181,8 +181,21 @@ final class CustomSupply {
         return craft(id, 1, null, 3);
     }
 
-    private Skill heat(String output, int due) {
+    private BlockPos furnace() {
         var oven = Workshop.visible(p, Blocks.FURNACE);
+        if (oven != null) return oven;
+        // Reuse a partially visible furnace before gathering wood and stone for another.
+        for (var pos : BlockPos.withinClippedManhattan(p.blockPosition(), 4, 0, 4)) {
+            if (p.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos)) > 4.3 * 4.3
+                    || !p.isWithinBlockInteractionRange(pos, 0) || !Protection.permits(p, pos)) continue;
+            if (UseBlock.seesFurnaceTop(p, pos) && p.level().getBlockState(pos).is(Blocks.FURNACE))
+                return pos.immutable();
+        }
+        return null;
+    }
+
+    private Skill heat(String output, int due) {
+        var oven = furnace();
         if (oven == null) {
             if (count("furnace") < 1) return need("furnace", 1);
             return Workshop.furnace(tasks, p, p.getDirection(), null);
@@ -213,7 +226,8 @@ final class CustomSupply {
         return new Skill() {
             int ticks;
             @Override public Outcome tick(EntityPlayerMPFake actor) {
-                if (++ticks > 1620 || !Farm.ready(actor) || !Sight.sees(actor, oven)
+                if (++ticks > 1620 || !Farm.ready(actor)
+                        || !Sight.sees(actor, oven) && !UseBlock.seesFurnaceTop(actor, oven)
                         || !Protection.permits(actor, oven)) return Outcome.FAILED;
                 var state = actor.level().getBlockState(oven);
                 if (!state.is(Blocks.FURNACE)) return Outcome.FAILED;

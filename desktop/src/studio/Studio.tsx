@@ -22,7 +22,7 @@ import { blueprintName, exportSchematic, schematicBytes } from './schematic';
 import { archetypeNames, archetypes, describe, floorNames, floorPatterns, massingNames, massings, paletteNames, palettes,
   profiles, roofForms, roofNames, type Concept } from './concept';
 import { conceptHouse, DesignCheckError, designName, interiorChoice } from './designer';
-import { designRequest, studioDesigners, studioReceipt, surroundings } from './architect';
+import { designRequest, studioDesigners, studioReceipt, surroundings, terrainFit } from './architect';
 import { designTitle } from '../studioHandoff';
 import { timber } from './survival';
 import './studio.css';
@@ -215,7 +215,7 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
     await paint();
     let result:ReturnType<typeof localPlotDesign>;
     try {
-      result=localPlotDesign(prompt,edition,plot,m.data?.surface?.choices);
+      result=localPlotDesign(prompt,edition,plot,m.data?.surface?.choices,m.data?.surface);
     } catch (e) {
       setWorking(false);
       return report({msg:e instanceof Error?e.message:'Could not generate this house.',bad:true});
@@ -226,8 +226,8 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
     const seed=base.brief.seed;
     let why='';
     if (useAstra && designer) {
-      // Only the brief, size, materials and the previous concept code leave the desktop. No coordinates or map.
-      const draft=designRequest(span,base.brief,prompt,undefined,true,base.wood,{unlike:edition.concept});
+      // Only relative samples of observed surface leave the desktop with an attached plot.
+      const draft=designRequest(span,base.brief,prompt,result.rows,true,base.wood,{unlike:edition.concept});
       if (draft.remaining<0) why='Shorten the brief by '+(-draft.remaining)+' characters to design with GPT-6.3 Astra.';
       else try {
         const nonce=await m.inbox.post(designer.slot,designer.alias,'design',draft.message);
@@ -312,6 +312,13 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
         ?surroundings(m.data?.surface,+center.x,+center.z,size).near:undefined;
       if (center && (!near || anchor && !containsPlot(anchor.area,footprint({x:near[0],z:near[2]},size))))
         throw Error('Select a dry center with enough room for this entire design or remove the map area.');
+      if (center && concept) {
+        const now=terrainFit(m.data?.surface,center,size)?.fit;
+        const fit=current.fit;
+        if (now && (!fit || fit.width!==size.width || fit.depth!==size.depth || fit.left<now.left || fit.front<now.front
+          || fit.left+fit.across>now.left+now.across || fit.front+fit.back>now.front+now.back))
+          throw Error('The current plot would cut into steep ground or water. Generate the house again to fit this site.');
+      }
       const file=await m.copyBlueprint(new File([await schematicBytes(plan)],blueprintName(plan.name)));
       const world=worldScope(m.data);
       m.reviewStudio({file,plan,world,session:m.host?.startedAt,
@@ -396,7 +403,9 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
                 onClick={()=>go('AI providers')}>{model ?? 'Assign model'}<ChevronRight size={13}/></button>}
             </div>}
             <div className="row spread"><label htmlFor="studio-prompt">Creative brief</label>
-              <button className="more" onClick={()=>{ const ideas=span?['A giant castle with stone brick walls, four round towers and a gatehouse.',
+              <button className="more" onClick={()=>{ const ideas=span?['A library with an enchanting table and a reading nook.',
+                'A base with a Nether portal and tons of storage.',
+                'A giant castle with stone brick walls, four round towers and a gatehouse.',
                 'A U-shaped manor with a hip roof, tall windows, dormers and a parterre garden.',
                 'A spruce chalet with a wraparound balcony, a cross gable and lanterns.',
                 'A wizard tower with a spire, arched windows and ivy.',
@@ -416,6 +425,10 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
                 <option value="local">Local designer</option>
                 {granted&&<option value="astra">GPT-6.3 Astra{designer?' · '+designer.alias:''}</option>}
               </select></div>}
+            {span&&plot.center&&useAstra&&<small>Astra gets a relative surface map of explored chunks here. Remove the map area to omit it.</small>}
+            {span&&concept&&current.fit&&current.fit.width===plan.width&&current.fit.depth===plan.depth&&<small>Fitted to {current.fit.across} × {current.fit.back} blocks to keep steep ground and water intact.</small>}
+            {span&&concept&&!refused&&current.amenities&&<small>{[current.amenities.portal&&'Obsidian portal frame · light it after construction',
+              current.amenities.enchanting&&'Enchanting table with bookshelves',current.amenities.storage>0&&current.amenities.storage+' storage barrels'].filter(Boolean).join(' · ')}</small>}
             {span&&!working&&astraReason&&<small>{astraReason}</small>}
             {working&&<progress aria-label="Generating design"/>}
             {notice&&<small className="studio-feedback" role={notice.bad?'alert':'status'}>{notice.msg}</small>}

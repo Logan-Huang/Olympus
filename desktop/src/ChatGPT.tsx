@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import { AgentSlots } from './data';
+import { AgentSlots, slotLabel } from './data';
 import type { Monitor } from './monitor';
 import { openDependency, planAccount, type Accounts, type AccountAction } from './runtime';
 import { Modal, StateTag } from './ui';
@@ -18,6 +18,7 @@ export function ChatGPT({monitor:m}:{monitor:Monitor}) {
   const [slots,choose]=useState<string[]>([]);
   const [cap,limit]=useState(10);
   const [designOnly,restrict]=useState(false);
+  const nameOf=(s:string)=>m.agents.find(a=>a.slot===s)?.alias ?? slotLabel(s);
   const astra='gpt-6.3-astra';
   function designers(on:boolean) {
     restrict(on);
@@ -70,7 +71,7 @@ export function ChatGPT({monitor:m}:{monitor:Monitor}) {
       </div>
     </div>
     {active ? <>
-      <p>{active.designOnly?'Designs only · ':''}{active.model} · {active.slots.join(', ')} · {remaining ?? active.cap} {remaining==null?'request cap':'requests left'} this launch.
+      <p>{active.designOnly?'Designs only · ':''}{active.model} · {active.slots.map(nameOf).join(', ')} · {remaining ?? active.cap} {remaining==null?'request cap':'requests left'} this launch.
         Stop the server to disconnect or change accounts.</p>
       {event&&<p role="status">{event}</p>}
     </> : <>
@@ -100,7 +101,7 @@ export function ChatGPT({monitor:m}:{monitor:Monitor}) {
           <label>Requests this launch <input type="number" min="1" max="100" value={Number.isNaN(cap)?'':cap} onChange={e=>limit(e.target.valueAsNumber)}/></label>
         </div>
         <div className="row wrap">{AgentSlots.options.map(s=><label key={s} className="row">
-          <input type="checkbox" disabled={designOnly} checked={slots.includes(s)} onChange={e=>choose(e.target.checked?[...slots,s]:slots.filter(v=>v!==s))}/>{s}
+          <input type="checkbox" disabled={designOnly} checked={slots.includes(s)} onChange={e=>choose(e.target.checked?[...slots,s]:slots.filter(v=>v!==s))}/>{nameOf(s)}
         </label>)}</div>
         <div className="row wrap">
           <button className="primary" disabled={disabled||!m.canStart||!slots.length||!Number.isInteger(cap)||cap<1||cap>100}
@@ -118,8 +119,8 @@ export function ChatGPT({monitor:m}:{monitor:Monitor}) {
           <div className="row"><UsageLink/><button className="primary" disabled={disabled} onClick={()=>void run({type:'welcome'})}>Got it</button></div></>
         : dialog==='logout'?<><p>Revoke access for {account?.email} and clear the saved tokens on this computer?</p>
           <button disabled={disabled} onClick={()=>void run({type:'logout',id})}>Sign out</button></>
-        : <><p>{account?.email} · {model} · {slots.join(', ')}</p>
-          {designOnly ? <p>Design previews send the brief and agent alias to OpenAI. A new house can use one more request to review its site, including automatic settlement work. The review sends relative ground heights, foundation options, house details and material counts. Chat and absolute coordinates stay local. Without Astra, crews use the surveyed default and new previews pause.</p>
+        : <><p>{account?.email} · {model} · {slots.map(nameOf).join(', ')}</p>
+          {designOnly ? <p>Design previews send the brief and agent alias to OpenAI. Attached Studio plots include a relative map of explored ground. A new house can use one more request to review its site, including automatic settlement work. The review sends relative ground heights, foundation options, house details and material counts. Chat and absolute coordinates stay local. Without Astra, crews use the surveyed default and new previews pause.</p>
             : <p>For Talk and Design in Messages, Olympus sends your instruction and the agent’s alias to OpenAI. Talk also includes team aliases and current tasks.
             Minecraft player chat and independent work stay local.</p>}
           <p>Up to {cap} requests across these agents for this launch. This may consume shared plan usage or credits. The cap does not limit cost.</p>

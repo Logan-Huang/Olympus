@@ -79,7 +79,7 @@ export function WorldOptions({ monitor: m, rules }: { monitor: Monitor; rules: R
       <label>View distance · chunks<input type="number" name="viewDistance" defaultValue={rules.viewDistance} min="2" max="32" required disabled={disabled}/></label>
       <label>Simulation · chunks<input type="number" name="simulationDistance" defaultValue={rules.simulationDistance} min="2" max="32" required disabled={disabled}/></label>
     </div>
-    <p>The player limit includes humans and up to fifteen agents. Greater distances increase server work. {rules.seed != null
+    <p>The player limit includes humans and up to 25 bots. Allow at least 26 for all bots and one human. Greater distances increase server work. {rules.seed != null
       ? 'The seed locks when the world is created.' : 'This world already exists.'}</p>
     {error && <div role="alert" className="alert">{error}</div>}
     <div className="row spread wrap">

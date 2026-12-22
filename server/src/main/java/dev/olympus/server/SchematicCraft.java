@@ -41,6 +41,8 @@ final class SchematicCraft implements Skill {
         detail = "crafting " + recipe.output();
     }
 
+    int outputCount(String item) { return recipe.output().equals(item) ? batches * recipe.count() : 0; }
+
     /** Grid cell for slot i when the pattern sits in the top-left corner of a square grid. */
     private int cell(int i, int grid) {
         if (!recipe.shaped()) return i;
@@ -59,24 +61,11 @@ final class SchematicCraft implements Skill {
         return best;
     }
 
-    /** A full pack can still polish an entire stack. Drag the source evenly over the four
-     * crafting slots, then shift-click the result back into the freed inventory space. */
-    private static int wholeStack(SchematicMaterials.Recipe recipe, List<String> inputs, int remaining, List<Stack> expected) {
-        if (recipe.table() || recipe.count() != 4 || inputs.size() != 4 || inputs.getFirst().isEmpty()
-                || inputs.stream().anyMatch(id -> !id.equals(inputs.getFirst()))) return -1;
-        for (int i = 0; i < expected.size(); i++) {
-            var stack = expected.get(i);
-            if (stack.id().equals(inputs.getFirst()) && stack.count() > 4 && stack.count() % 4 == 0
-                    && stack.count() / 4 <= remaining) return i;
-        }
-        return -1;
-    }
-
     static boolean fits(EntityPlayerMPFake p, SchematicMaterials.Recipe recipe, List<String> inputs,
                         int remaining, List<Stack> expected) {
         var result = BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(recipe.output()));
         if (MenuActions.hasRoom(p, new ItemStack(result, recipe.count()))
-                || wholeStack(recipe, inputs, remaining, expected) >= 0) return true;
+                || SchematicMaterials.dragSlot(recipe, inputs, remaining, expected) >= 0) return true;
         for (var stack : expected)
             if (stack.count() > 0 && stack.count() <= java.util.Collections.frequency(inputs, stack.id())) return true;
         return false;
@@ -142,17 +131,17 @@ final class SchematicCraft implements Skill {
             expected = MenuActions.inventory(p);
         }
         if (p.containerMenu != menu) return fail(p, "menu closed");
-        if (cell == 0 && p.getInventory().getFreeSlot() < 0) {
-            if (!fits(p, recipe, inputs, batches - done, expected)) {
-                if (done == 0) return fail(p, "needs space for output");
-                close(p);
-                return Outcome.SUCCESS;
-            }
-            int from = wholeStack(recipe, inputs, batches - done, expected);
+        if (cell == 0) {
+            int from = SchematicMaterials.dragSlot(recipe, inputs, batches - done, expected);
             if (from >= 0) {
                 if (!drag(p, from)) return fail(p, "stack craft not confirmed");
                 done += expected.get(from).count() / 4;
                 return crafted(p);
+            }
+            if (p.getInventory().getFreeSlot() < 0 && !fits(p, recipe, inputs, batches - done, expected)) {
+                if (done == 0) return fail(p, "needs space for output");
+                close(p);
+                return Outcome.SUCCESS;
             }
         }
         int grid = menu.getGridWidth();

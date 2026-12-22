@@ -59,8 +59,14 @@ public final class SchematicProbe {
     }
     private static BlockPos spruce(int i) { return ORIGIN.offset(-11 - i % 3 * 5, 0, -12 - i / 3 * 5); }
     private static final int CREW_SIZE = Math.clamp(Integer.getInteger("olympus.test.schematicCrew", 3), 1, 5);
-    private static final boolean HANDS = Boolean.getBoolean("olympus.test.schematicHands");
+    private static final boolean PATCH = PHASE == 93 && "patch".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean HANDS = PATCH || Boolean.getBoolean("olympus.test.schematicHands");
     private static final boolean SITE = "start".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean NEAR = PHASE == 93 && "near".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean PACK = PHASE == 93 && "pack".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean SHARED = PHASE == 93 && "shared".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean WALL = PHASE == 93 && "wall".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean RIM = PHASE == 93 && "rim".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean LANDING = PHASE == 93 && "landing".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean TOOLS = "tools".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean RECOVERY = PHASE == 93 && "recovery".equals(System.getProperty("olympus.test.schematicHands"));
@@ -75,7 +81,10 @@ public final class SchematicProbe {
             new Agent("Athena", "Athena"), new Agent("Ares", "Ares"), new Agent("Apollo", "Apollo"), new Agent("Iris", "Iris"));
     private static final List<String> SCAFFOLD = List.of("dirt");
 
-    private final List<Agent> crew = PARALLEL ? ALL : ALL.subList(0, CREW_SIZE);
+    private static final boolean ROSTER = PHASE == 93 && "roster".equals(System.getProperty("olympus.test.schematicHands"));
+    private final List<Agent> crew = ROSTER ? java.util.stream.IntStream.range(0, 25)
+            .mapToObj(i -> new Agent(Roster.SLOTS.get(i), "bot" + (i + 1))).toList()
+            : PARALLEL ? ALL : ALL.subList(0, CREW_SIZE);
     private final QuartzProbe quartz = PHASE == 93 && QuartzProbe.enabled() ? new QuartzProbe() : null;
     private final Map<String, Integer> supplied = new HashMap<>();
     private final Map<BlockPos, Boolean> paidSoil = new HashMap<>();
@@ -105,16 +114,27 @@ public final class SchematicProbe {
         if (joined < crew.size()) {
             if (list.getPlayerCount() != joined) return false;
             world.getGameRules().set(GameRules.RESPAWN_RADIUS, 0, server);
-            var pos = ORIGIN.offset(PARALLEL && joined == 3 ? 124 : 1 + 2 * joined, 0, -4);
+            var pos = PACK ? ORIGIN.offset(5, 0, 2) : ORIGIN.offset(PARALLEL && joined == 3 ? 124 : 1 + 2 * joined, 0, -4);
             world.setRespawnData(LevelData.RespawnData.of(world.dimension(), pos, 0, 0));
             command.accept("spawn " + crew.get(joined++).alias());
             return false;
         }
         if (list.getPlayerCount() != crew.size() || ticks == 0 && list.getPlayers().stream().anyMatch(p -> !p.onGround()))
             return false;
+        if (SHARED) return sharedEscape(world, list);
         if (PHASE == 93 && "pillar".equals(System.getProperty("olympus.test.schematicHands"))) {
             ticks++;
             return pillar((carpet.patches.EntityPlayerMPFake) list.getPlayer(crew.getFirst().id()));
+        }
+        if (ROSTER) {
+            for (var member : crew) {
+                var player = list.getPlayer(member.id());
+                check(player != null && Survival.allowed(member, player)
+                        && player.getInventory().isEmpty(), "Wrong profile or starting kit for " + member.alias());
+            }
+            LOG.info("ROSTER_OK players={} empty=true first={} last={}", list.getPlayerCount(),
+                    crew.getFirst().profileName(), crew.getLast().profileName());
+            return true;
         }
         if (++ticks == 1) return setup(server, world, command);
         if (PARALLEL) return parallel(server);
@@ -172,7 +192,22 @@ public final class SchematicProbe {
             return false;
         }
         if (PHASE == 95 && ticks % 10 == 0) refill(list);
+        if (RIM) check(build.ticks() < 2400, "Worker could not enter or finish the two-high rim");
         if (HANDS && !joinedBuild) joinedBuild = build.snapshot().workers().contains(crew.getLast().alias());
+        if (PATCH && joinedBuild && !resumed) checkReturnToWork(world, list);
+        if (PACK) {
+            var p = list.getPlayer(crew.getFirst().id());
+            check(p.getBlockX() >= 0 && p.getBlockX() < spec.w() && p.getBlockZ() >= 0 && p.getBlockZ() < spec.l(),
+                    "Left the site to craft from carried supplies at " + p.blockPosition());
+            check(build.scouting().isEmpty(), "Started a supply trip with the ingredients in hand");
+        }
+        if (NEAR) {
+            int x = list.getPlayer(crew.getFirst().id()).getBlockX();
+            if (x >= 14) {
+                crossed = true;
+                check(build.verified() >= 20, "Left the near pad after only " + build.verified() + " placements");
+            } else check(!crossed, "Crossed back for a missed block");
+        }
         if (!paidSoil.isEmpty()) observeSoil(world, list);
         String status = build.status();
         if (quartz != null && quartz.observe(server, build)) return true;
@@ -212,13 +247,91 @@ public final class SchematicProbe {
             check(joinedBuild && paid > 0, "Spare resident never joined and paid for work");
             LOG.info("SCHEMATIC_VOLUNTEER agent={} uses={} assigned={}", crew.getLast().alias(), paid, crew.size()-1);
         }
+        if (PATCH) check(resumed, "No paid placement after repairing the blast and taking cover");
         verify(world, list);
         if (PHASE == 95) throughput(world, "built");
         return true;
     }
 
+    private Skill interrupted;
+    private boolean claimed, resumed, crossed;
+    private java.util.UUID checkpoint;
+    private int usesBefore;
+    private void checkReturnToWork(ServerLevel world, net.minecraft.server.players.PlayerList list) {
+        var agent = crew.getLast();
+        var p = (carpet.patches.EntityPlayerMPFake) list.getPlayer(agent.id());
+        var tasks = StockProbe.tasks();
+        var hole = ORIGIN.offset(4, -1, -4);
+        int uses = plan.bill.keySet().stream().mapToInt(id -> p.getStats().getValue(Stats.ITEM_USED, item(id))).sum();
+        if (interrupted == null) {
+            if (uses == 0) return;
+            interrupted = tasks.job(agent);
+            check(interrupted != null, "Expected a working volunteer");
+            // Isolate dispatch from explosion physics (exercised separately in CraterProbe).
+            Craters.lost(world, hole, world.getBlockState(hole), net.minecraft.world.phys.Vec3.atCenterOf(hole));
+            check(Craters.recorded(world, hole), "Did not remember the fixture blast");
+            world.setBlockAndUpdate(hole, Blocks.AIR.defaultBlockState());
+            return;
+        }
+        check(tasks.job(agent) == interrupted, "Lost the original assignment");
+        if (Craters.recorded(world, hole)) {
+            claimed |= Craters.view(world).stream().anyMatch(c -> agent.id().equals(c.worker));
+            return;
+        }
+        if (checkpoint == null) {
+            check(claimed && world.getBlockState(hole).is(Blocks.DIRT), "Missing volunteer soil repair");
+            if (!interrupted.detail().startsWith("building ")) return;
+            usesBefore = uses;
+            // Exercise the same checkpoint a hostile triggers without random mob movement.
+            checkpoint = tasks.yieldForRetreat(agent, p);
+            check(checkpoint != null, "Construction refused to take cover");
+            return;
+        }
+        check(tasks.current(agent, checkpoint), "Retreat replaced the assignment");
+        resumed = uses > usesBefore && tasks.assigned(agent, interrupted);
+        if (resumed) LOG.info("SCHEMATIC_RETURN agent={} repaired=true usesBefore={} usesAfter={}", agent.alias(), usesBefore, uses);
+    }
+
     private SchematicBuild first, second;
     private boolean progressed;
+    private static Spec pack() {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int x = 3; x <= 7; x++) for (int z = 0; z <= 4; z++) {
+            int dx = Math.abs(x - 5), dz = Math.abs(z - 2);
+            if (Math.max(dx, dz) == 2) put(blocks, x, 0, z, "polished_diorite");
+            else if (dx == 1 && dz == 1) put(blocks, x, 0, z, "oak_planks");
+        }
+        return new Spec("pack", 11, 2, 11, blocks);
+    }
+
+    private static Spec wall() {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int y = 0; y < 11; y++) for (int x = 0; x < 3; x++) put(blocks, x, y, 0, "cobblestone");
+        return new Spec("wall", 3, 11, 1, blocks);
+    }
+
+    private static Spec yards(ServerLevel world) {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int edge : new int[]{0, 24}) for (int x=0; x<4; x++) for (int z=0; z<5; z++)
+            put(blocks, edge+x, 0, z, "cobblestone");
+        world.setBlockAndUpdate(ORIGIN.east(4), Blocks.SHORT_GRASS.defaultBlockState());
+        world.setBlockAndUpdate(ORIGIN.east(5), Blocks.GRASS_BLOCK.defaultBlockState());
+        return new Spec("yards", 28, 2, 5, blocks);
+    }
+
+    /** A crew finishing the rim first must still be able to see and reach the inside floor. */
+    private static Spec rim(ServerLevel world) {
+        var blocks = new HashMap<BlockPos, String>();
+        for (int x = 0; x < 9; x++) for (int z = 0; z < 9; z++) {
+            if (x > 0 && z > 0 && x < 8 && z < 8) put(blocks, x, 0, z, "oak_planks");
+            else for (int y = 0; y < 2; y++) {
+                put(blocks, x, y, z, "cobblestone");
+                world.setBlockAndUpdate(ORIGIN.offset(x, y, z), Blocks.COBBLESTONE.defaultBlockState());
+            }
+        }
+        return new Spec("rim", 9, 2, 9, blocks);
+    }
+
     private static Spec landing() {
         var blocks = new LinkedHashMap<BlockPos,String>();
         for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++) {
@@ -239,6 +352,59 @@ public final class SchematicProbe {
     private final java.util.Set<BlockPos> paid = new java.util.HashSet<>();
     private int phase, takeoffs;
     private boolean airborne;
+
+    /** Two workers caught in one cell need to clear it together for a single paid click. */
+    private final Skill[] escapes = new Skill[2];
+
+    private boolean sharedEscape(ServerLevel world, net.minecraft.server.players.PlayerList list) {
+        check(crew.size() == 2 && ++ticks < 80, "Expected two builders to share a single lift");
+        if (foot == null) {
+            // In the forest hut a worker's feet overlapped the north cell by 0.02.
+            // Checking only for other players caused repeated unsuccessful bench clicks.
+            var builder = (carpet.patches.EntityPlayerMPFake) list.getPlayer(crew.getFirst().id());
+            builder.setPos(2.53, ORIGIN.getY(), -1.72);
+            var north = builder.blockPosition().north();
+            check(builder.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(north)),
+                    "Worker did not straddle the bench cell");
+            var spot = SchematicSupply.bench(builder, StockProbe.tasks().claims(), null, null);
+            check(spot != null && !builder.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(spot)),
+                    "Bench must fit beside the worker");
+            foot = ORIGIN;
+            for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                var wall = foot.relative(side);
+                world.setBlockAndUpdate(wall, Blocks.STONE.defaultBlockState());
+                world.setBlockAndUpdate(wall.above(), Blocks.STONE.defaultBlockState());
+            }
+            for (int i = 0; i < crew.size(); i++) {
+                var p = list.getPlayer(crew.get(i).id());
+                p.setPos(foot.getX() + (i == 0 ? 0.32 : 0.68), foot.getY(), foot.getZ() + 0.5);
+                give(p, "dirt", 1);
+                escapes[i] = SchematicBuild.SchematicPillar.escape(StockProbe.tasks().claims(), paid, foot, "dirt");
+            }
+            return false;
+        }
+        int left = 0;
+        for (int i = 0; i < crew.size(); i++) {
+            var p = (carpet.patches.EntityPlayerMPFake) list.getPlayer(crew.get(i).id());
+            if (escapes[i] != null) {
+                if (ticks == 2) check(SchematicBuild.enclosedStep(p), "Builder is outside the pocket");
+                var outcome = escapes[i].tick(p);
+                check(outcome != Skill.Outcome.FAILED, "Shared lift failed: " + escapes[i].detail());
+                if (outcome == Skill.Outcome.SUCCESS) {
+                    escapes[i].stop(p);
+                    escapes[i] = null;
+                }
+            }
+            left += p.getInventory().countItem(item("dirt"));
+        }
+        if (escapes[0] != null || escapes[1] != null) return false;
+        check(left == 1 && paid.equals(java.util.Set.of(foot)) && world.getBlockState(foot).is(Blocks.DIRT),
+                "Shared lift was not paid exactly once");
+        for (var member : crew) check(list.getPlayer(member.id()).blockPosition().equals(foot.above()),
+                "Builder left behind in pocket");
+        LOG.info("SHARED_LIFT workers=2 paid=1 ticks={}", ticks);
+        return true;
+    }
 
     /** A passable torch is not scaffold space. Short grass can be replaced with a real click. */
     private boolean pillar(carpet.patches.EntityPlayerMPFake p) {
@@ -265,6 +431,13 @@ public final class SchematicProbe {
             climb = null;
             p.level().setBlockAndUpdate(foot, Blocks.SHORT_GRASS.defaultBlockState());
             check(p.level().getBlockState(foot).is(Blocks.SHORT_GRASS), "No tuft underfoot");
+            check(!SchematicBuild.enclosedStep(p), "Open yard mistaken for a trap");
+            for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL)
+                p.level().setBlockAndUpdate(foot.above().relative(side), Blocks.STONE.defaultBlockState());
+            check(SchematicBuild.enclosedStep(p), "No escape from a narrow open wall pocket");
+            p.level().setBlockAndUpdate(foot.above(2), Blocks.STONE.defaultBlockState());
+            check(!SchematicBuild.enclosedStep(p), "Jumping into a ceiling");
+            p.level().setBlockAndUpdate(foot.above(2), Blocks.AIR.defaultBlockState());
             return false;
         }
         check(result == Skill.Outcome.SUCCESS && p.blockPosition().equals(foot.above(2)) && p.onGround()
@@ -407,10 +580,10 @@ public final class SchematicProbe {
         } catch (ReflectiveOperationException error) {
             throw new AssertionError(error);
         }
-        spec = LANDING ? landing() : PARALLEL ? panels() : quartz != null ? QuartzProbe.spec() : switch (PHASE) {
+        spec = RIM ? rim(world) : NEAR ? yards(world) : LANDING ? landing() : PARALLEL ? panels() : quartz != null ? QuartzProbe.spec() : switch (PHASE) {
             case 94 -> hut();
             case 95 -> hall();
-            default -> TOOLS ? toolGarden() : mixed(PHASE == 93);
+            default -> PACK ? pack() : WALL ? wall() : TOOLS ? toolGarden() : mixed(PHASE == 93);
         };
         var folder = FabricLoader.getInstance().getConfigDir().resolve("olympus-blueprints");
         try {
@@ -473,6 +646,14 @@ public final class SchematicProbe {
                 check(r.materials().stream().anyMatch(line -> line.item().equals("stripped_oak_wood")
                         && line.tier().equals("buildable")), "No axe route for stripped oak wood");
             }
+        } else if (PACK || WALL) {
+            check(crew.size() == 1 && r.skipped().isEmpty() && plan.targets.size() == (PACK ? 20 : 33),
+                    "Use one builder and the exact craft or wall fixture");
+        } else if (NEAR) {
+            check(crew.size() == 1 && plan.targets.size() == 40, "Expected one worker and two pads");
+        } else if (RIM) {
+            check(crew.size() == 1 && r.skipped().isEmpty() && plan.targets.size() == 113,
+                    "Expected one builder, 64 existing wall blocks and 49 floor placements");
         } else if (LANDING) {
             check(r.skipped().isEmpty() && r.temporary() == 3 && plan.targets.size() == 50,
                     "Expected two full courses and a three-block support");
@@ -581,6 +762,12 @@ public final class SchematicProbe {
         // so every crew carries food, as a player would. Food is never a building material here.
         for (var agent : crew) give(list.getPlayer(agent.id()), "bread", 24);
         if (PHASE == 94) return;
+        if (PACK) {
+            var p = list.getPlayer(crew.getFirst().id());
+            give(p, "oak_log", 1);
+            give(p, "diorite", 16);
+            return;
+        }
         // Keep room for tools and temporary supports. For a large palette
         // pack rare details together instead of occupying three slots with
         // three flowers. Everyone still has to place from their own pack.
@@ -701,6 +888,24 @@ public final class SchematicProbe {
             check(s.isAir(), "Leftover " + BlockStateParser.serialize(s) + " at " + pos.toShortString());
         }
         check(build.outstandingTemporary() == 0 && build.pillars().isEmpty(), "Temporary blocks remain");
+        if (PACK) {
+            var p = list.getPlayer(crew.getFirst().id());
+            check(exact == 20 && build.clicks() == 20, "Expected exactly 20 paid placements");
+            for (var id : List.of("oak_log", "diorite", "oak_planks", "polished_diorite"))
+                check(p.getInventory().countItem(item(id)) == 0, "Left over " + id);
+            for (var line : plan.bill.entrySet())
+                check(!supplied.containsKey(line.getKey())
+                        && p.getStats().getValue(Stats.ITEM_USED, item(line.getKey())) == line.getValue(),
+                        "Incorrect debit for crafted " + line.getKey());
+            LOG.info("SCHEMATIC_PACK inputLogs=1 inputDiorite=16 paid={} ticks={}", exact, build.ticks());
+        }
+        if (NEAR) {
+            check(world.getBlockState(ORIGIN.east(4)).isAir() && world.getBlockState(ORIGIN.east(5)).isAir(),
+                    "Grass left in explicitly empty yard cells");
+            check(build.clicks() == 40 && list.getPlayers().getFirst().getStats().getValue(Stats.ITEM_USED, item("dirt")) == 0,
+                    "Unnecessary scaffolding on a level pad");
+            LOG.info("LOCAL_WORK_OK nearbyFirst=true distance=24 clearAir=2 scaffold=0");
+        }
         if (LANDING) {
             check(build.clicks() >= plan.targets.size() + 3, "No temporary support paid");
             for (int y = 1; y < 4; y++) for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++)
@@ -720,7 +925,7 @@ public final class SchematicProbe {
                     "Only the raw log may be supplied");
             LOG.info("SCHEMATIC_TOOLS stripped=1 tilled=1 paths=1 shields={} ticks={}", crew.size(), build.ticks());
         }
-        if (PHASE != 94 && !BOOT.equals("resume")) {
+        if (PHASE != 94 && !PACK && !BOOT.equals("resume")) {
             for (var line : plan.bill.entrySet()) {
                 if (withheld(line.getKey()) || TOOLS && line.getKey().equals("stripped_oak_log")) continue;
                 var item = item(line.getKey());
@@ -732,7 +937,8 @@ public final class SchematicProbe {
                     paid = (int) paidSoil.values().stream().filter(Boolean::booleanValue).count();
                     LOG.info("STUDIO_SOIL paid={} uses={} pickups={} left={}", paid, dirtUses, picked, left);
                 }
-                check(paid == line.getValue(), "Debit for " + line.getKey() + " was " + paid + ", expected " + line.getValue());
+                int expected = RIM && line.getKey().equals("cobblestone") ? 0 : line.getValue();
+                check(paid == expected, "Debit for " + line.getKey() + " was " + paid + ", expected " + expected);
             }
         }
         if (TIMBER) {
@@ -780,6 +986,14 @@ public final class SchematicProbe {
             LOG.info("STUDIO_EXACT blocks={} air={} materials={}", blocks, cells.length - blocks, plan.bill.size());
         }
         if (PHASE == 94) crewReport(world, list);
+        if (!plan.bill.containsKey("dirt") && !PATCH && BOOT.isEmpty()) {
+            int dirt = list.getPlayers().stream().mapToInt(p -> p.getStats().getValue(Stats.ITEM_USED, item("dirt"))).sum();
+            if (RIM) check(exact == 113 && build.prefilled() == 64 && build.clicks() == 49 && dirt > 0 && dirt <= 2,
+                    "Expected one entry, at most one exit and 49 paid floor blocks, used " + dirt + " dirt");
+            if (WALL) check(dirt > 0 && dirt <= 18 && exact == 33 && build.clicks() == 33,
+                    "Expected a paid climb and at most one rebuild for the wall, used " + dirt + " dirt");
+            LOG.info("SCHEMATIC_ACCESS name={} dirtUses={} targets={} ticks={}", spec.name(), dirt, plan.targets.size(), build.ticks());
+        }
         LOG.info("SCHEMATIC_BUILT phase={} boot={} targets={} exact={} tolerated={} clicks={} prefilled={} ticks={} serverTicks={} workers={}",
                 PHASE, BOOT, plan.targets.size(), exact, tolerated, build.clicks(), build.prefilled(), build.ticks(),
                 world.getServer().getTickCount() - started, crew.size());
@@ -838,6 +1052,15 @@ public final class SchematicProbe {
         LOG.info("SCHEMATIC_THROUGHPUT end={} verified={} total={} clicks={} ticks={} perMinute={} workers={}", end,
                 build.verified(), build.total(), build.clicks(), ticks, build.verified() * 1200L / ticks, crew.size());
         check(build.verified() > 0, "No verified placements");
+        int sealed = 0;
+        for (var target : plan.targets) {
+            if (target.y() != 1) continue;
+            var floor = ORIGIN.offset(target.x(), 1, target.z());
+            if (world.getBlockState(floor).is(plan.state(target).getBlock())
+                    && !world.getBlockState(floor.below()).is(Blocks.STONE_BRICKS)) sealed++;
+        }
+        LOG.info("SCHEMATIC_PLINTH sealed={}", sealed);
+        check(sealed == 0, "Covered " + sealed + " unfinished foundation cells");
     }
 
     // ---- Fixtures written into this disposable world only ----

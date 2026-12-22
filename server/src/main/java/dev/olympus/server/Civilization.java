@@ -31,16 +31,16 @@ final class Civilization {
     static boolean miner(Agent a) {
         return switch (a.slot()) {
             case "Hades", "Hephaestus", "Poseidon", "Orion", "Ares", "Iris", "Daedalus", "Hestia",
-                    "Hermes", "Artemis" -> true;
+                    "Hermes", "Artemis", "bot16", "bot18", "bot23", "bot25" -> true;
             default -> false;
         };
     }
 
     static Direction heading(Agent a, int turns) {
         Direction initial = switch (a.slot()) {
-            case "Hades", "Ares", "Hermes" -> Direction.EAST;
-            case "Orion", "Iris", "Artemis" -> Direction.NORTH;
-            case "Hephaestus", "Hestia" -> Direction.WEST;
+            case "Hades", "Ares", "Hermes", "bot16" -> Direction.EAST;
+            case "Orion", "Iris", "Artemis", "bot18" -> Direction.NORTH;
+            case "Hephaestus", "Hestia", "bot25" -> Direction.WEST;
             default -> Direction.SOUTH;
         };
         for (int i = 0; i < Math.floorMod(turns, 4); i++) initial = initial.getClockWise();

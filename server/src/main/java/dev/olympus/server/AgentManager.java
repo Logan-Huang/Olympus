@@ -440,6 +440,14 @@ final class AgentManager {
                     if (initiative.mode(agent).equals("civilization"))
                         reliefScout.observe(player, tasks.claims(), journal.settlement());
                     tasks.tick(agent, player);
+                    // A confirmed click can leave a single tick between construction jobs.
+                    // Take a pending repair here even when the next planning turn is later.
+                    var step = tasks.job(agent);
+                    if (planningEnabled && SchematicBuild.betweenJobs(step, player)
+                            && Craters.available(player.level()) && tasks.assigned(agent, step) && canPatch(agent)) {
+                        var repair = Craters.offer(agent, player, tasks);
+                        if (repair != null) SchematicBuild.patchGround(step, repair);
+                    }
                     boolean free = !tasks.busy(agent) && !conversations.pending(agent);
                     idle.tick(agent, player, free || tasks.loitering(agent), free && initiative.independent(agent),
                             server.getTickCount(), day);
@@ -1012,11 +1020,38 @@ final class AgentManager {
         return inspectedSide;
     }
 
+    private boolean canPatch(Agent a) {
+        return !paused.contains(a) && initiative.mode(a).equals("civilization") && maintenance.acceptsBlastWork(a)
+                && !initiative.onExpedition(a) && !conversations.pending(a) && !routine.holding(a)
+                && reflexes.state(a).isEmpty() && online(a).level() == server.overworld();
+    }
+
+    // Offer a repair to a free resident before the next round of construction recruits.
+    private boolean patchGround(int tick) {
+        var candidates = active.keySet().stream().filter(a -> !tasks.busy(a) && !projectMember(a) && canPatch(a))
+                .sorted(java.util.Comparator.comparingInt((Agent a) -> Craters.hasSoil(online(a)) ? 0 : 1)).toList();
+        for (var worker : candidates) {
+            var player = online(worker);
+            var fill = Craters.offer(worker, player, tasks);
+            if (fill == null) continue;
+            initiative.nextDecision(worker, tick);
+            var id = UUID.randomUUID();
+            autonomous.put(worker, id);
+            tasks.start(worker, player, id, fill, result -> {
+                autonomous.remove(worker, id);
+                initiative.outcome(result, server.getTickCount());
+            });
+            return true;
+        }
+        return false;
+    }
+
     private void plan() {
         if (!planningEnabled) return;
         int tick = server.getTickCount();
         routine.tick(tick, active.keySet().stream().filter(a -> !paused.contains(a)).toList(), this::onlineOrNull,
                 a -> conversations.pending(a) || projectMember(a) || requestsFood(a));
+        boolean damage = Craters.pending(server.overworld());
         if (returnToGallery(tick)) return;
         if (project != null && project.active()) project.reportGoals(initiative);
         if (houseSurvey && !ownerExpansion && project != null && (project.rejectedSurvey() || project.supplyFailure())) {
@@ -1083,6 +1118,7 @@ final class AgentManager {
                 && !CaveAscent.minePassage(online(a)) && !CaveAscent.underBank(online(a))).toList();
         boolean helping = deliverMeal(idle, tick);
         // One successful meal delivery must not monopolize every collection turn.
+        if (damage && building()) helping |= patchGround(tick);
         helping |= collectDrops(tick);
         // Give the approved commission first use of this round's dispatch
         // capacity, before free residents set out on unrelated long trips.
@@ -1551,7 +1587,7 @@ final class AgentManager {
         var plan = source.schematic();
         if (plan == null) throw new IllegalStateException("Preview a schematic first");
         if (crew.isEmpty() || crew.size() > SchematicBuild.MAX_WORKERS || new HashSet<>(crew).size() != crew.size())
-            throw new IllegalArgumentException("Choose one to fifteen distinct workers");
+            throw new IllegalArgumentException("Choose one to twenty-five distinct workers");
         if (schematics == null) schematics = new SchematicArchive(server.getWorldPath(
                 net.minecraft.world.level.storage.LevelResource.ROOT).resolve("olympus-schematics.json"));
         // An approved spawner farm only works around the spawner it was designed for, whatever site was chosen.

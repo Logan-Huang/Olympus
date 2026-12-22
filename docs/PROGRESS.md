@@ -1,4 +1,53 @@
-# Progress · December 21, 2026
+# Progress · December 22, 2026
+
+## December 22 · Movement around walls, through traffic and onto foundations
+
+Three parallel workstreams covered route search, steering and construction travel. A tight goal one block away gets its tread checked first. A visible far edge can reveal a full step down when the current tread hides its centre. Failed jumps count on the ground, and two misses from the same spot prompt an approach from another side. A walker can continue along an observed wall to see past its corner. Head-on walkers pass on the right only with visible, clear footing and room for the body. Builders recheck the next step and the crew's chosen stances, stop to place from reach and can replan once when a step changes.
+
+On the [strict navigation benchmark](TESTING.md#check-navigation-benchmark) at 100 target TPS, the same 18 legs before and after took **3,656 → 3,134 summed agent ticks** (14.3% fewer), 426 → 297 idle ticks and 120 → 57 restarts. No damage. These are individual travel times added together, including simultaneous walkers. The four-way crossing went from 146/146/167/146 ticks to 86 each, the corridor from 133 each to 74 each and the wall from 317 to 177. The pocket took two more ticks (379 → 381). The 110-block route stayed at 444. The earlier one-step passing trial blocked all four walkers and the one-step wall bias added 32 ticks on the long route. Both were revised before the final run.
+
+All 21 legs including the new cases passed in 3,376 summed ticks with zero damage. The tight correction that previously failed took six ticks, the recessed stairs took 67 versus 78 and the wall added mid-walk took 169 versus 168. Other disposable checks passed for the gully, steep bank and shared underground exit (191 ticks). The three empty starters built the 33-block base in 1,658 work ticks. On normal-speed generated seed 1, Atlas, Athena and Hermes started at (153, 73, 170), (168, 70, 153) and (153, 70, 164). They finished a lit shelter at (167, 70, 157) before nightfall in 3,000 work ticks.
+
+A 6,000-tick hall trial stalled at 209 placements with the workers outside a two-high foundation. In the isolated closed-rim reproduction, the previous approach made zero floor clicks in 2,400 ticks. An early fix removed the step too soon and a later one finished the floor but missed four existing wall blocks. Workers now try a known approach first, can pay for one shared step to a verified landing, keep it until cleanup and look at covered edge blocks from outside. The single worker finished all 113 cells (64 existing, 49 paid) in 686 and 309 ticks with one dirt use and no leftover step in each run.
+
+In the final three-worker checks the supplied house matched 243/243 in 2,178 work ticks and the empty-handed hut finished 82 exact plus one tolerated placement in 3,466. The high landing finished 50/50 in 728 ticks, with 14 dirt uses and a delay waiting for supports. The solo pads finished 40/40 in 324 ticks with one crossing and no scaffold. The interrupted six-worker build backfilled the missing worker, preserved eight placements and debited 72 planks. The save and resume run rechecked 102 existing cells and finished 246/246. These disposable checks used the existing fixture kits and tick rates. The 35 × 35 hall with three workers and refills reached 2,970/9,090 after 6,000 work ticks, with no sealed gaps. Earlier runs before the movement changes reached 3,091 and 3,989. Overall hall throughput remains variable and a speed gain there is unproven.
+
+JDK 25 build and smoke compilation passed with 891 unit tests passing and one skipped. All server scenarios ran in disposable copies. Next measure the upper courses and support cleanup, including any wait after the last reachable click, and repeat traffic on a larger crew.
+
+## December 22 · Faster survival schematics
+
+Three parallel changes addressed placement, scaffolding and supply. Builders scan relative positions in nearest-first order, confirm a paid placement on the following tick and can then spend that tick on the next click. They check for remaining work above a paid pillar before descending. The crew can craft from a pack or reachable table, reserve whole batches, give an equipped teammate first chance at a timber cut and take a second, visible nearby tree while one scout is out. A visible furnace top can save a trip for a replacement when a low plant hides its center.
+
+Disposable JDK 25 server measurements compared the working tree before this pass to the matching revised paths. These are work ticks at accelerated target rates of 200 for small builds and 400 for the hall. They do not predict live elapsed time.
+
+| Scenario | Before | After |
+|---|---|---|
+| Three workers, supplied mixed house, 243 exact | 4,010 / 3,774 / 4,075, median 4,010 | 1,668 / 2,293 / 3,278, median 2,293 (43% fewer ticks) |
+| Three workers, forest hut, bread but no building materials, 82 exact and one allowed state variation | 3,720 / 3,840 / 4,872, median 3,840 | 3,543 / 3,870 / 3,427, median 3,543 (8% fewer ticks) |
+| Solo 3 × 11 wall, all 33 exact and cleaned up | 2,117 ticks and 50 dirt uses | 348 ticks and 9 dirt uses, repeated |
+| Solo pack, 20 exact from a log and 16 diorite | 193 ticks | 110–136 ticks, no trip |
+| Three workers, 35 × 35 hall with refills, 6,000 work ticks | 1,632 of 9,090 verified | 3,091 and 3,989 verified in two runs, no sealed foundation holes |
+
+Early speed changes missed the short repair window, trapped a worker beneath a slab, let builders cover missing foundation cells and took 4,276 ticks at the forest hut median. A later hut trial stalled at 74/83 when a worker overlapped a proposed workbench by a fraction of a block. The builder now excludes its own bounding box. The final three hut runs had no unconfirmed placements. The two-worker pocket fixture also exposed each builder aiming through the other. Both escaped with one paid click by looking straight down. A volunteer repaired the test hole after the first placement, resumed under the same assignment and paid for 81 placements in the 243-target build.
+
+The Java build, smoke compilation and 877 unit tests passed with one skipped. Isolated checks passed for the local pads, high landing, pillar, shared escape, crafting, harvest, repair and return, parallel project recovery, save and resume, geometry and creeper repairs. The three-agent empty start completed 32/32 with lighting and the normal-speed seed 1 start completed 31/31 without lighting before nightfall. No deployment or live-world change. Full hall completion and larger crew scaling remain unmeasured.
+
+
+## December 22 · Local construction, terrain and 25 bot slots
+
+The earlier scheduler weighted height, build order and crew lanes enough to send a worker across the site with usable blocks still nearby. Builders now look for a legal paid click within reach first, recheck their approach and stop climbing when a face becomes reachable. A failed click from one stance can be retried from another. Ground workers can step out of visible wall pockets with spare material. Nearby Civilization builders can take a blast repair between jobs and return to construction. The earlier idle-only opportunity could disappear when most residents were on a crew.
+
+On a disposable server a worker paid for all 20 nearby cobblestones before crossing to the second pad 24 blocks away, made all 40 placements in 452 work ticks, cleared grass and short grass from two planned air cells and used no scaffold. Earlier attempts stalled at 20 or left the first pad too soon. Three workers completed all 243 mixed house placements in 3,028 work ticks with a paid repair and simulated retreat during the job. Four real creepers in the separate crater test left three tracked craters with all 63 walkable columns restored and no voids. See [testing](TESTING.md) for conditions.
+
+New Studio plots leave unplanted yard cells open, break up straight verges and can fit around known slopes and water. Attached map briefs can include a relative surface grid. The local composer reserves real blocks and clearance for requested portal frames, enchanting libraries and storage. See [schematics](SCHEMATICS.md). No external model was called. The saved Juniperwick export had 405 bottom-layer grass blocks. An offline copy replaces 376 lawn blocks and 16 short grass plants with air while retaining supports for flowers, leaves and fencing. Its other cells match by server import. The original project and world are unchanged.
+
+Default aliases run from bot1 to bot25. Permanent slot keys and UUIDs preserve the first 15 identities. A disposable server admitted 25 distinct empty profiles. A separate managed launch verified memory for 25 slots, three joins, a private design during follow, priority changes, emergency stop and backup. Sustained 25-worker throughput is still unmeasured. New installs allow 30 total players. Existing server limits and custom aliases persist.
+
+## December 21 · Astra before anyone joins
+
+Studio filtered out every offline designer even when the launch granted Astra to all 15 slots. The live session had a ready controller, zero residents online and all 100 requests left. The server also rejected the private design request without a player. Studio now offers assigned slots before anyone joins and reports connection, pause, pending request and allowance issues separately. The controller verifies the console owner, model assignment and Studio brief. See [the design decision](DECISIONS/0024-studio-concepts.md).
+
+The disposable Studio scenario returned a 13 × 20 castle concept with zero players, rejected offline chat, left Projects untouched, then completed the existing 359-placement Tide house with the original separate draft during construction. Four simulated responses were used. The controller passed 97 tests, the desktop passed 189, and Java passed 871 with one skipped. The staged desktop and controller builds succeeded. No live model call or server restart was part of this check.
 
 ## December 21 · Oakbrook staffing, supplies and upper floors
 

@@ -15,6 +15,64 @@ final class NavigationRouteTest {
     private static final Cell START = new Cell(0, 0);
     private static final Surface FLOOR = new Surface(64, true);
 
+    @Test void aDirectStepUsesOneObservationEvenUnderTheLowestBudget() {
+        for (var cell : List.of(new Cell(1, 0), new Cell(0, -1), new Cell(-1, 0), new Cell(0, 1))) {
+            for (var landing : List.of(new Surface(65, true), new Surface(63, true), new Surface(62, true, true))) {
+                var route = new NavigationRoute(START, FLOOR, cell.x() + 0.5, landing.y(), cell.z() + 0.5, 0.28);
+                var sampled = new HashSet<Cell>();
+                assertTrue(route.advance(c -> {
+                    assertTrue(sampled.add(c));
+                    return landing;
+                }, 1));
+                assertEquals(Set.of(cell), sampled);
+                assertEquals(List.of(new NavigationRoute.Step(cell, landing.y())), List.copyOf(route.path()));
+            }
+        }
+    }
+
+    @Test void aMissedJumpCanBeApproachedFromAnotherTakeoff() {
+        var target = new Cell(1, 0);
+        var ledge = new Surface(65, true);
+        var turn = new Cell(0, 1);
+        var alternate = new Cell(1, 1);
+        var route = new NavigationRoute(START, FLOOR, 1.5, 65, 0.5, 0.28, target);
+        var sampled = new HashSet<Cell>();
+        finish(route, cell -> {
+            assertTrue(sampled.add(cell), "Reuse the initial observation during the detour");
+            if (cell.equals(target)) return ledge;
+            return cell.equals(turn) || cell.equals(alternate) ? FLOOR : Surface.UNKNOWN;
+        });
+        assertEquals(List.of(turn, alternate, target), route.path().stream().map(NavigationRoute.Step::cell).toList());
+
+        var trapped = new NavigationRoute(START, FLOOR, 1.5, 65, 0.5, 0.28, target);
+        finish(trapped, cell -> cell.equals(target) ? ledge : Surface.DANGER);
+        assertTrue(trapped.path().isEmpty());
+    }
+
+    @Test void aBlockedDirectStepStillHonorsTheSingleExpansionSensingBudget() {
+        var route = new NavigationRoute(START, FLOOR, 0.5, 64, -0.5, 0.28);
+        var sampled = new HashSet<Cell>();
+        assertFalse(route.advance(cell -> {
+            assertTrue(sampled.add(cell));
+            return cell.equals(new Cell(0, -1)) ? Surface.DANGER : FLOOR;
+        }, 1));
+        assertEquals(4, sampled.size());
+        finish(route, cell -> {
+            assertTrue(sampled.add(cell));
+            return FLOOR;
+        });
+        assertTrue(route.path().isEmpty());
+    }
+
+    @Test void aFinishedPathNeedsNoExtraTickToRemoveTheGoalFromTheQueue() {
+        var route = new NavigationRoute(START, FLOOR, 2.5, 64, 0.5, 0.28);
+        Function<Cell, Surface> corridor = cell -> cell.z() == 0 && cell.x() > 0 ? FLOOR : Surface.UNKNOWN;
+        assertFalse(route.advance(corridor, 1));
+        assertTrue(route.advance(corridor, 1));
+        assertEquals(List.of(new Cell(1, 0), new Cell(2, 0)),
+                route.path().stream().map(NavigationRoute.Step::cell).toList());
+    }
+
     @Test void takesTwoLevelDiagonalsInsteadOfFourAxisSteps() {
         for (int x : List.of(-1, 1)) for (int z : List.of(-1, 1)) {
             var route = new NavigationRoute(START, FLOOR, 0.5 + 2 * x, 64, 0.5 + 2 * z, 0.1);

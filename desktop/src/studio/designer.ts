@@ -1379,10 +1379,13 @@ function landscape(b:Build, L:Layout) {
     for(let x=G.x0+2;x<=G.x1-2;x+=5) for(let z=G.z0+2;z<=G.z1-2;z+=5) if(clear(x-1,z-1,x+1,z+1)&&!path.has(x+64*z)) tree(x,z,true);
   }
   if(L.fence||L.hedge) {
-    for(let x=0;x<W;x++) for(let z=0;z<D;z++) {
-      if(x>0&&z>0&&x<W-1&&z<D-1) continue;
-      if(path.has(x+64*z)||solidAt(x,z)||foot(x,z)) continue;
-      g.set(x,1,z,L.hedge?m.leaf:m.fence,'site');
+    // Plant in small groups inside the verge, leaving gaps to the natural ground.
+    for(let x=1;x<W-1;x++) for(let z=1;z<D-1;z++) {
+      const edge=Math.min(x,z,W-1-x,D-1-z);
+      if(Math.abs(x-d.x)<=3&&Math.abs(z-d.z)<=3) continue;
+      const clump=b.noise(x>>2,6,z>>2);
+      if(edge>3||edge>1+Math.floor(3*clump)||clump<.23||path.has(x+64*z)||solidAt(x,z)||foot(x,z)) continue;
+      if(g.get(x,0,z)==='grass_block') g.set(x,1,z,L.hedge||edge>1?m.leaf:m.fence,'site');
     }
   }
   // Beds along the front of each building.
@@ -1809,6 +1812,7 @@ function interiors(b:Build, L:Layout, brief:StudioBrief, wood:string):RoomFact[]
         accent:slots.length,vol:host,k,cells:part,mask:(x:number,z:number)=>part.has(x+64*z)});
     }
   }
+  if(!slots.length&&brief.amenities) throw new DesignCheckError(['Choose a larger plot with an accessible room for the requested fittings.']);
   if(!slots.length) return [];
   const area=(s:Slot)=>s.cells.size;
   // Narrow strips and vestibules are halls. The main room is then the largest ground-floor room of the house.
@@ -1845,10 +1849,11 @@ function interiors(b:Build, L:Layout, brief:StudioBrief, wood:string):RoomFact[]
   }
   const facts:RoomFact[]=[];
   const furnished=new Set<Slot>();
+  const requested=brief.amenities&&{...brief.amenities};
   let bed=false;
   const fill=(s:Slot, requireBed:boolean)=>{
     const room:Room={...s,kind:kinds.get(s)!};
-    const result=furnishRoom(g,room,choice.palette,choice.floor,brief.theme,wood,m.dark,random(b.seed,'room/'+s.label),requireBed);
+    const result=furnishRoom(g,room,choice.palette,choice.floor,brief.theme,wood,m.dark,random(b.seed,'room/'+s.label),requireBed,requested);
     furnished.add(s);
     if(result.bed) bed=true;
     facts.push({label:s.label,kind:room.kind,x0:s.x0,z0:s.z0,x1:s.x1,z1:s.z1,y:s.y,h:s.h,main:s.main,pieces:result.pieces,features:result.features,
@@ -1862,6 +1867,11 @@ function interiors(b:Build, L:Layout, brief:StudioBrief, wood:string):RoomFact[]
     fill(s,true);
   }
   for(const s of slots) if(!furnished.has(s)) fill(s,false);
+  if(requested&&(requested.portal||requested.enchanting||requested.storage>0)) {
+    const missing=[requested.portal&&'a 4 × 5 Nether portal frame',requested.enchanting&&'an enchanting library',
+      requested.storage>0&&requested.storage+' more barrels'].filter(Boolean);
+    throw new DesignCheckError(['Choose a larger plot or a wider room for '+missing.join(' and ')+'.']);
+  }
   return facts;
 }
 
@@ -1977,7 +1987,7 @@ export function composeConcept(c:Concept, brief:StudioBrief, width:number, depth
   const skin:Skin=c.archetype==='castle'||c.archetype==='tower_house'?'stone'
     :c.archetype==='courtyard'||c.archetype==='manor'?(light.test(m.wallBlock)||m.wallBlock.includes('terracotta')?'plaster':'stone')
     :c.archetype==='chalet'?'chalet':'timber';
-  const ctx:Ctx={W:width,D:depth,c,r,west:brief.tower==='left',skin,sh:c.archetype==='castle'?5:c.archetype==='manor'&&c.ornament==='ornate'?5:4,
+  const ctx:Ctx={W:width,D:depth,c,r,west:brief.tower==='left',skin,sh:brief.amenities?.portal?6:c.archetype==='castle'?5:c.archetype==='manor'&&c.ornament==='ornate'?5:4,
     has:f=>c.features.includes(f)};
   const L=c.archetype==='castle'?castle(ctx):c.archetype==='tower_house'?towerHouse(ctx):c.archetype==='courtyard'?courtyard(ctx):generic(ctx);
   compose(ctx,L);
@@ -2022,6 +2032,25 @@ export function composeConcept(c:Concept, brief:StudioBrief, width:number, depth
     if(cover&&!plant.test(cover)&&!/_leaves|_fence|_wall|_carpet|_banner|torch|lantern|vine|potted_|flower_pot/.test(cover))
       g.set(x,0,z,m.base,'foundation');
   }
+  // The plot is a work area. Empty yard cells are air above the existing
+  // ground, so they never become hundreds of paid, raised grass tiles.
+  const clearGround:{x:number;z:number}[]=[];
+  // Let the landscape run up to the walls. Only unbuilt lawn and
+  // incidental flowers can recede. Keep the approach and every foundation.
+  for(let x=0;x<width;x++) for(let z=0;z<depth;z++) {
+    if(g.get(x,0,z)!=='grass_block'||path.has(x+64*z)) continue;
+    const cover=g.get(x,1,z);
+    if(cover&&(!plant.test(cover)||g.role(x,1,z)!=='site'||g.get(x,2,z))) continue;
+    const edge=Math.min(x,z,width-x-1,depth-z-1);
+    const corner=Math.min(x,width-x-1)+Math.min(z,depth-z-1);
+    const band=1+Math.floor(3*noise(x>>2,6,z>>2)+noise(x,4,z));
+    if(edge>=band&&corner>5) {
+      if(cover) continue;
+      clearGround.push({x,z});
+    }
+    g.set(x,0,z,'','site');
+    if(cover) g.set(x,1,z,'','site');
+  }
   stairShapes(g);
   connections(g);
   const pruned=settle(g);
@@ -2034,7 +2063,7 @@ export function composeConcept(c:Concept, brief:StudioBrief, width:number, depth
   }
   blocks.sort((a,e)=>a.y-e.y||a.z-e.z||a.x-e.x);
   const d=L.door;
-  const plan={name:designName(c,seed),width,depth,height,blocks} as StudioPlan;
+  const plan={name:designName(c,seed),width,depth,height,blocks,preserveGround:true,clearGround} as StudioPlan;
   const streets=[...path].filter(k=>Math.floor(k/64)===0).map(k=>({x:k%64,z:0}));
   const facts:DesignFacts={entrance:streets.length?streets:entrance,openings:L.doorways,rooms,
     buildings:vols.filter(v=>v.kind!=='wall'&&v.kind!=='dormer').map(v=>({x0:v.x0,z0:v.z0,x1:v.x1,z1:v.z1,label:v.kind}))};
@@ -2053,5 +2082,9 @@ export function checkedConcept(c:Concept, brief:StudioBrief, width:number, depth
   return out;
 }
 export function conceptHouse(c:Concept, brief:StudioBrief, width:number, depth:number, wood:string):StudioPlan {
-  return checkedConcept(c,brief,width,depth,wood).plan;
+  const fit=brief.fit;
+  if(!fit||fit.width!==width||fit.depth!==depth) return checkedConcept(c,brief,width,depth,wood).plan;
+  const inner=checkedConcept(c,brief,fit.across,fit.back,wood).plan;
+  const offset=<T extends {x:number;z:number}>(b:T)=>({...b,x:b.x+fit.left,z:b.z+fit.front});
+  return {...inner,width,depth,blocks:inner.blocks.map(offset),clearGround:(inner.clearGround??[]).map(offset)};
 }

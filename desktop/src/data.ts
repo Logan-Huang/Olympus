@@ -17,7 +17,12 @@ export const ServerProfile = z.enum(['auto', ...InferenceProfile.options]);
 export const LocalModel = z.string().max(128).regex(/^(?:[\w-]+\/)?[\w.-]+(?::[\w.-]+)?$/u)
   .refine(name => !/(?:^|[-:])(?:cloud|local)$/iu.test(name));
 export const AgentSlots = z.enum(['Atlas', 'Athena', 'Apollo', 'Hephaestus', 'Hades', 'Demeter', 'Artemis', 'Ares', 'Hermes', 'Poseidon',
-  'Iris', 'Daedalus', 'Persephone', 'Orion', 'Hestia']);
+  'Iris', 'Daedalus', 'Persephone', 'Orion', 'Hestia',
+  'bot16', 'bot17', 'bot18', 'bot19', 'bot20', 'bot21', 'bot22', 'bot23', 'bot24', 'bot25']);
+export function slotLabel(slot:string) {
+  const index = AgentSlots.options.findIndex(key => key === slot);
+  return index < 0 ? slot : 'bot' + (index + 1);
+}
 export const LaunchSchema = z.strictObject({
   model: LocalModel.nullable(), models: z.partialRecord(AgentSlots, LocalModel.nullable()).optional(),
   targetMspt: z.int().min(10).max(50).optional(),

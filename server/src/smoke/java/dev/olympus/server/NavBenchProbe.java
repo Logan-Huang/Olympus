@@ -26,7 +26,12 @@ public final class NavBenchProbe {
     private static final List<String> CREW = List.of("Atlas", "Hermes", "Athena", "Apollo");
 
     private record Leg(int actor, Vec3 start, BlockPos goal, double radius) {}
-    private record Course(String name, int timeout, Consumer<ServerLevel> build, List<Leg> legs) {}
+    private record Course(String name, int timeout, Consumer<ServerLevel> build, List<Leg> legs,
+                          java.util.function.BiConsumer<ServerLevel, Integer> change) {
+        Course(String name, int timeout, Consumer<ServerLevel> build, List<Leg> legs) {
+            this(name, timeout, build, legs, (level, tick) -> {});
+        }
+    }
 
     private static final class Run {
         final Leg leg;
@@ -99,6 +104,12 @@ public final class NavBenchProbe {
             runs = next.legs.stream().map(Run::new).toList();
             for (var run : runs) {
                 var p = crew.get(run.leg.actor);
+                if (next.name.equals("recessed")) {
+                    var view = new NavigationTerrain((EntityPlayerMPFake) p, false);
+                    var forward = new NavigationRoute.Cell(p.getBlockX() + 1, p.getBlockZ());
+                    if (!view.at(forward).level(p.getY() - 1))
+                        throw new AssertionError("Visible lower tread missed at the edge of a step");
+                }
                 run.last = p.position();
                 run.yaw = p.getYRot();
                 run.lowest = p.getHealth();
@@ -106,7 +117,7 @@ public final class NavBenchProbe {
             return false;
         }
         var current = courses.get(course);
-        ticks++;
+        current.change.accept(level, ++ticks);
         boolean active = false;
         for (var run : runs) {
             if (run.outcome != Skill.Outcome.RUNNING) continue;
@@ -190,6 +201,8 @@ public final class NavBenchProbe {
                 legs, arrived, failed, totalTicks, totalIdle, totalStarts, totalSprint, totalRelays, totalDamage,
                 walkTicks == 0 ? 0 : totalNanos / 1000.0 / walkTicks, peakNanos / 1000.0);
         LoggerFactory.getLogger("olympus-test").info(summary);
+        if (legs == 0 || ONLY.stream().anyMatch(name -> courses.stream().noneMatch(c -> c.name.equals(name))))
+            throw new AssertionError("Unknown navigation course in " + ONLY);
         if (totalDamage > 0) throw new AssertionError("A course caused damage");
         if (Boolean.getBoolean("olympus.test.navStrict") && failed > 0)
             throw new AssertionError(failed + " benchmark legs failed");
@@ -307,6 +320,29 @@ public final class NavBenchProbe {
         }, List.of(
                 new Leg(0, at(x + 1, FEET, zk), new BlockPos(x + 19, FEET, zk), 1),
                 new Leg(1, at(x + 19, FEET, zk), new BlockPos(x + 1, FEET, zk), 1))));
+
+        // A one-wide descent. From the back of the top step the next tread's
+        // centre is hidden by the lip, but its far edge is visible.
+        int zr = next.getAsInt() + 20;
+        list.add(new Course("recessed", 500, level -> {
+            for (int dx = -1; dx < 4; dx++)
+                fill(level, x + dx, FEET, zr, x + dx, FEET + 3 - Math.max(dx, 0), zr, Blocks.STONE.defaultBlockState());
+            for (int side : new int[]{-1, 1})
+                fill(level, x - 1, FEET, zr + side, x + 6, FEET + 5, zr + side, Blocks.STONE.defaultBlockState());
+            fill(level, x - 2, FEET, zr, x - 2, FEET + 5, zr, Blocks.STONE.defaultBlockState());
+        }, List.of(new Leg(0, at(x, FEET + 4, zr).add(-0.45, 0, 0), new BlockPos(x + 6, FEET, zr), 0.28))));
+
+        // A new wall crosses the active route while the walker is already moving.
+        int zm = next.getAsInt() + 20;
+        list.add(new Course("newWall", 600, level -> {},
+                List.of(new Leg(0, at(x, FEET, zm), new BlockPos(x + 19, FEET, zm), 0.28)),
+                (level, tick) -> {
+                    if (tick == 18) wall(level, x + 9, zm - 2, x + 9, zm + 2);
+                }));
+
+        int za = next.getAsInt() + 20;
+        list.add(new Course("precise", 160, level -> {},
+                List.of(new Leg(0, at(x, FEET, za).add(-0.14, 0, 0), new BlockPos(x, FEET, za), 0.12))));
         return list;
     }
 }

@@ -54,7 +54,12 @@ final class SchematicRoute {
         if (Double.isNaN(start)) start = standing;
         if (Double.isNaN(start) || Double.isNaN(goal)) return List.of();
         record Node(Cell feet, double y, double cost, double rank) {}
-        var open = new PriorityQueue<Node>((a, b) -> Double.compare(a.rank, b.rank));
+        // Flat floors have many equally short paths. Continue towards the goal
+        // before expanding the entire rectangle between worker and destination.
+        var open = new PriorityQueue<Node>((a, b) -> {
+            int rank = Double.compare(a.rank, b.rank);
+            return rank != 0 ? rank : Double.compare(b.cost, a.cost);
+        });
         var best = new HashMap<Cell, Double>();
         var came = new HashMap<Cell, Cell>();
         var climbs = new HashMap<Cell, Ladder>();
@@ -101,13 +106,8 @@ final class SchematicRoute {
                     var next = column.offset(0, dy, 0);
                     if (!inside(next, min, max)) continue;
                     double y = ground.stand(next);
-                    if (Double.isNaN(y)) continue;
+                    if (!canStep(ground, node.feet, node.y, next, y)) continue;
                     double rise = y - node.y;
-                    if (rise > 1.01 || rise < -MAX_DROP) continue;
-                    // A jump needs room above the takeoff. A drop needs the whole column from the takeoff height open.
-                    if (rise > 0.6 && !ground.clear(node.feet.offset(0, 2, 0))) continue;
-                    if (rise > 0.6 && node.y - node.feet.y() > 0.01 && !ground.clear(node.feet.offset(0, 3, 0))) continue;
-                    if (rise < -0.6 && !open(ground, column, dy)) continue;
                     // A drop past three blocks costs at most a heart of fall damage. Only a worker with no
                     // other way down takes it, for example off a finished roof.
                     double cost = node.cost + 1 + Math.abs(rise) * 0.5 + (rise < -SAFE_DROP ? 12 : 0);
@@ -123,6 +123,33 @@ final class SchematicRoute {
             }
         }
         return List.of();
+    }
+
+    /** Recheck the next stride against the same footing and clearance rules used by the search. */
+    static boolean intact(Ground ground, Step from, Step to) {
+        return to.ladder == null && ground.stand(to.feet) == to.y && canStep(ground, from.feet, from.y, to.feet, to.y);
+    }
+
+    private static boolean canStep(Ground ground, Cell from, double standing, Cell next, double y) {
+        double rise = y - standing;
+        if (!Double.isFinite(rise) || rise > 1.01 || rise < -MAX_DROP) return false;
+        if (rise > 0.6) return ground.clear(from.offset(0, 2, 0))
+                && (standing - from.y <= 0.01 || ground.clear(from.offset(0, 3, 0)));
+        if (rise >= -0.6) return true;
+        // Include the extra head cell when stepping off a raised slab.
+        int top = from.y + (standing - from.y > 0.2 ? 2 : 1);
+        for (int h = top; h >= next.y + 2; h--)
+            if (!ground.clear(new Cell(next.x, h, next.z))) return false;
+        return true;
+    }
+
+    /** A shortcut must not turn an optional walk into a damaging drop. */
+    static boolean safeDescent(List<Step> steps) {
+        for (int i = 1; i < steps.size(); i++) {
+            var next = steps.get(i);
+            if (next.ladder == null && steps.get(i - 1).y - next.y > SAFE_DROP) return false;
+        }
+        return steps.size() > 1;
     }
 
     /** Enter beside the bottom or top rung, or from the lip above its backing. */
@@ -150,12 +177,6 @@ final class SchematicRoute {
                 || !ground.floor(foot) || !ground.clear(top.offset(0, 1, 0))
                 || !ground.clear(top.offset(0, 2, 0))) return null;
         return new Ladder(foot, top, facing);
-    }
-
-    /** Every cell a falling body passes, from head height at the takeoff down to the landing's head cell. */
-    private static boolean open(Ground ground, Cell column, int dy) {
-        for (int k = 1; k >= Math.min(0, dy + 2); k--) if (!ground.clear(column.offset(0, k, 0))) return false;
-        return true;
     }
 
     private static double distance(Cell a, Cell b) {

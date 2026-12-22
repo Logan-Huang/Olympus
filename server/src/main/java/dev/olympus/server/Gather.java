@@ -113,6 +113,7 @@ final class Gather implements Skill {
     private boolean ranging;
     private boolean supply;
     private boolean starter;
+    private BlockPos localOrigin;
     private String species;
 
     Gather ofWood(String wood) {
@@ -124,6 +125,13 @@ final class Gather implements Skill {
     private boolean requestedWood(BlockState state) {
         return species == null || net.minecraft.core.registries.BuiltInRegistries.BLOCK
                 .getKey(state.getBlock()).getPath().equals(species + "_log");
+    }
+
+    /** Assist a busy schematic scout with one visible tree, without opening a second expedition. */
+    static Gather localTree(Claims claims, BlockPos origin, String species) {
+        var cut = new Gather(claims, 1, null, 16).ofWood(species);
+        cut.localOrigin = origin.immutable();
+        return cut;
     }
 
     /** Keep searching from witnessed bearings throughout a long house order. */
@@ -377,6 +385,7 @@ final class Gather implements Skill {
             if (!survey.covered() && !survey.horizon(player)) return Outcome.RUNNING;
         } else if (!survey.timberSweep(player)) return Outcome.RUNNING;
         for (var seen : survey.trees(player, claims)) {
+            if (localOrigin != null && (seen.distSqr(localOrigin) > 16 * 16 || !Sight.spots(player, seen))) continue;
             if (!requestedWood(player.level().getBlockState(seen))) continue;
             // A coarse pitch sweep from uphill can skip a clearly visible bottom log.
             // Verify the lower face directly before deciding whether to save a stump.
@@ -405,6 +414,7 @@ final class Gather implements Skill {
                 return Outcome.RUNNING;
             }
         }
+        if (localOrigin != null) return fail("no unclaimed tree in sight of the site");
         transition(Stage.SCOUT);
         return Outcome.RUNNING;
     }

@@ -217,7 +217,7 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
         return Err("World settings were lost on start or the seed was not locked");
     }
     println!(
-        "Desktop server is ready with preserved settings, authenticated controller and fifteen offline agents"
+        "Desktop server is ready with preserved settings, authenticated controller and 25 offline bots"
     );
     let until = Instant::now() + Duration::from_secs(15);
     loop {
@@ -228,7 +228,7 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
                 .as_object()
                 .is_some_and(|agents| agents.len() == actions::SLOTS.len())
         {
-            println!("Confirmed current memory for the active world and fifteen configured agents");
+            println!("Confirmed current memory for the active world and 25 configured bots");
             break;
         }
         if Instant::now() >= until {
@@ -237,13 +237,13 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
         thread::sleep(Duration::from_millis(200));
     }
     host.action(Action::Join {
-        agents: vec!["Atlas".into(), "Athena".into(), "Hermes".into()],
+        agents: vec!["bot1".into(), "bot2".into(), "bot9".into()],
     })?;
     let joined = observe(
         host,
         |frame| {
             frame["agents"].as_array().is_some_and(|agents| {
-                ["Atlas", "Hermes", "Athena"].iter().all(|name| {
+                ["bot1", "bot9", "bot2"].iter().all(|name| {
                     agents.iter().any(|agent| {
                         agent["alias"] == *name
                             && agent["online"] == true
@@ -266,6 +266,8 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
             mode: actions::Mode::Manual,
         },
     })?;
+    // Mode and status are consecutive non-urgent requests. Respect the host's 125 ms limit.
+    thread::sleep(Duration::from_millis(150));
     host.action(Action::Status {})?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let log = host.root.join("server/run/logs/latest.log");
@@ -290,13 +292,13 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
         .ok_or("No active world identity")?;
     thread::sleep(Duration::from_millis(150));
     host.action(Action::Follow {
-        agent: "Atlas".into(),
-        player: "AI.Hermes".into(),
+        agent: "bot1".into(),
+        player: "AI.bot9".into(),
     })?;
     let working = |frame: &Value| {
         frame["agents"].as_array().is_some_and(|agents| {
             agents.iter().any(|agent| {
-                agent["alias"] == "Atlas"
+                agent["alias"] == "bot1"
                     && agent["state"]
                         .as_str()
                         .is_some_and(|state| state.starts_with("following "))
@@ -311,7 +313,17 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
         "9516b90b-b1b5-4fcc-9b7e-dc085af7fb03",
         "talk",
         "How are you doing?",
-        "Atlas",
+        "bot1",
+        "server",
+    )?;
+    // With chat triage off, greetings are local. Exercise controller routing separately.
+    ask(
+        host,
+        world,
+        "f78b73f7-198f-45a3-970c-ff5be2a4bff8",
+        "talk",
+        "What is your role?",
+        "bot1",
         source,
     )?;
     if local {
@@ -321,7 +333,7 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
             "ada52647-a946-49b7-bc2e-3137a0cc5ed8",
             "talk",
             "What is your favorite building material?",
-            "Athena",
+            "bot2",
             source,
         )?;
     }
@@ -331,7 +343,7 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
         "38f6bb21-f308-459b-b964-e6eed39dff87",
         "design",
         "Design a 5 by 7 Japanese house in dark oak",
-        "Atlas",
+        "bot1",
         source,
     )?;
     observe(
@@ -349,23 +361,21 @@ fn exercise(host: &Host, local: bool) -> Result<()> {
             if let Some(memory) = host.status()?.memory
                 && memory["worldId"] == world
                 && joined["agents"].as_array().is_some_and(|members| {
-                    ["Atlas", "Athena"].iter().all(|alias| {
+                    ["Atlas", "Athena"].iter().all(|slot| {
                         members
                             .iter()
-                            .find(|agent| agent["alias"] == *alias)
+                            .find(|agent| agent["slot"] == *slot)
                             .and_then(|agent| agent["id"].as_str())
                             .is_some_and(|id| {
                                 let stats = &memory["agents"][id]["inference"];
-                                stats["model"] == models[*alias]
+                                stats["model"] == models[*slot]
                                     && stats["lastSource"] == "ollama"
                                     && stats["completed"].as_u64().unwrap_or_default() > 0
                             })
                     })
                 })
             {
-                println!(
-                    "Confirmed separate Ollama routes for Atlas and Athena in the current world"
-                );
+                println!("Confirmed separate Ollama routes for bot1 and bot2 in the current world");
                 break;
             }
             if Instant::now() >= until {

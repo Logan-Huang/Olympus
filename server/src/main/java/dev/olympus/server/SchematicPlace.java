@@ -17,9 +17,6 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.ArrayList;
-import java.util.List;
-
 /**
  * Vanilla-predicted placement. Before a click we ask the item what state vanilla would place for the
  * exact player rotation, hit face and hit point, and only click when it matches the target. The click
@@ -49,6 +46,9 @@ final class SchematicPlace {
     /** Whether a predicted or actual state is on the way to the target. Only placement properties count. */
     static SchematicRules.Progress progress(BlockState want, BlockState have) {
         if (have == null) return SchematicRules.Progress.NONE;
+        // Canonical states are immutable. The common exact prediction (including each
+        // of the eight robustness probes) needs no string serialization or parsing.
+        if (want == have) return SchematicRules.Progress.COMPLETE;
         return SchematicRules.progress(SchematicRules.State.parse(BlockStateParser.serialize(want)),
                 SchematicRules.State.parse(BlockStateParser.serialize(have)));
     }
@@ -85,21 +85,18 @@ final class SchematicPlace {
     }
 
     private static final double[] GRID = {0.5, 0.2, 0.8};
+    private static final Direction[] SIDES = Direction.values();
+    private static final boolean[] STANDING = {false}, CROUCHING = {true}, EITHER = {true, false};
 
-    /** Candidate aim points on one face of a support cell, center first. */
-    static List<Vec3> points(BlockPos support, Direction face) {
-        var out = new ArrayList<Vec3>(9);
-        var axis = face.getAxis();
-        for (double u : GRID) for (double v : GRID) {
-            double x = support.getX(), y = support.getY(), z = support.getZ();
-            double off = face.getAxisDirection() == Direction.AxisDirection.POSITIVE ? 1.0005 : -0.0005;
-            switch (axis) {
-                case X -> out.add(new Vec3(x + off, y + v, z + u));
-                case Y -> out.add(new Vec3(x + u, y + off, z + v));
-                case Z -> out.add(new Vec3(x + u, y + v, z + off));
-            }
-        }
-        return out;
+    /** Try the center first and allocate the remaining points only when needed. */
+    private static Vec3 point(BlockPos support, Direction face, double u, double v) {
+        double x = support.getX(), y = support.getY(), z = support.getZ();
+        double off = face.getAxisDirection() == Direction.AxisDirection.POSITIVE ? 1.0005 : -0.0005;
+        return switch (face.getAxis()) {
+            case X -> new Vec3(x + off, y + v, z + u);
+            case Y -> new Vec3(x + u, y + off, z + v);
+            case Z -> new Vec3(x + u, y + v, z + off);
+        };
     }
 
     /**
@@ -139,33 +136,24 @@ final class SchematicPlace {
         float yaw = p.getYRot(), pitch = p.getXRot(), head = p.getYHeadRot();
         boolean shift = p.isShiftKeyDown();
         try {
-            var supports = new ArrayList<BlockPos>(7);
-            var faces = new ArrayList<Direction>(7);
             boolean stacking = !current.isAir() && current.getBlock() == want.getBlock();
             // Short grass and litter can intercept every ray aimed at the dirt underneath.
             // Try the plant itself too, subject to vanilla prediction and the real crosshair.
-            if (stacking || !current.isAir() && current.canBeReplaced() && current.getFluidState().isEmpty()) {
-                for (var d : Direction.values()) { supports.add(target); faces.add(d); }
-            }
-            if (!stacking) for (var d : Direction.values()) {
-                var support = target.relative(d);
-                var s = level.getBlockState(support);
-                if (s.isAir() || !s.getFluidState().isEmpty() && s.getShape(level, support).isEmpty()) continue;
-                supports.add(support);
-                faces.add(d.getOpposite());
-            }
-            for (int i = 0; i < supports.size(); i++) {
-                var support = supports.get(i);
-                var face = faces.get(i);
-                var clicked = level.getBlockState(support);
+            boolean self = stacking || !current.isAir() && current.canBeReplaced() && current.getFluidState().isEmpty();
+            for (int pass = self ? 0 : 1; pass <= (stacking ? 0 : 1); pass++) for (var d : SIDES) {
+                var support = pass == 0 ? target : target.relative(d);
+                var face = pass == 0 ? d : d.getOpposite();
+                var clicked = pass == 0 ? current : level.getBlockState(support);
+                if (pass != 0 && (clicked.isAir() || !clicked.getFluidState().isEmpty()
+                        && clicked.getShape(level, support).isEmpty())) continue;
                 // Never stand where the click face points away from the eye.
                 var faceCenter = Vec3.atCenterOf(support).add(face.getUnitVec3().scale(0.5));
                 if (eye.subtract(faceCenter).dot(face.getUnitVec3()) <= 0.01) continue;
-                boolean[] sneaks = support.equals(target) && grows(clicked) ? new boolean[]{false}
-                        : inert(clicked) ? new boolean[]{true, false} : new boolean[]{true};
-                for (var point : points(support, face)) {
+                boolean[] sneaks = support.equals(target) && grows(clicked) ? STANDING
+                        : inert(clicked) ? EITHER : CROUCHING;
+                for (double u : GRID) for (double v : GRID) {
                     if (budget[0]-- <= 0) return null;
-                    var hit = ray(p, eye, point);
+                    var hit = ray(p, eye, point(support, face, u, v));
                     if (hit == null || !hit.getBlockPos().equals(support) || hit.getDirection() != face) continue;
                     var angles = look(eye, hit.getLocation());
                     p.setYRot(angles[0]);
@@ -303,9 +291,9 @@ final class SchematicPlace {
             var face = intoBlock ? d : d.getOpposite();
             var s = level.getBlockState(support);
             if (s.isAir() || !intoBlock && s.getBlock() instanceof SimpleWaterloggedBlock) continue;
-            for (var point : points(support, face)) {
+            for (double u : GRID) for (double v : GRID) {
                 if (budget[0]-- <= 0) return null;
-                var hit = ray(p, eye, point);
+                var hit = ray(p, eye, point(support, face, u, v));
                 if (hit != null && hit.getBlockPos().equals(support) && hit.getDirection() == face)
                     return new Aim(stance.immutable(), support.immutable(), face, inside(hit), false);
             }

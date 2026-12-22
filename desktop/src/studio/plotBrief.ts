@@ -1,6 +1,7 @@
 import { Woods, type MapSurface } from '../data.ts';
 import { containsPlot, dimensions, footprint, parseSize, sizeText, studioSize, suggestedSize, type StudioPlot } from '../houseSize.ts';
 import { description, interpret, readPreferences, rememberView, reroll, revise, type Book, type Edition } from './brief.ts';
+import { terrainFit } from './architect.ts';
 import { timber } from './survival.ts';
 import { describe, designConcept, readConcept } from './concept.ts';
 
@@ -38,7 +39,7 @@ export function plotDesign(text:string,edition:Edition,plot:StudioPlot,choices?:
     specified=true;
   }
   const prefs=readPreferences(prompt);
-  const recognized=!!match||woods.size>0||specified||Object.values(prefs).some(Boolean)||/\b(build|house|home|hall|cabin|cottage|manor|lodge)\b/.test(prompt)
+  const recognized=!!match||!!requestedFeatures(prompt)||woods.size>0||specified||Object.values(prefs).some(Boolean)||/\b(build|house|home|hall|cabin|cottage|manor|lodge)\b/.test(prompt)
     ||Object.values(readConcept(prompt)).some(cue=>Array.isArray(cue)?cue.length:cue);
   if(!recognized) throw Error('Describe the house size, wood, walls, roof or style. Try “spruce house with stone brick walls”.');
   const brief={...interpret(prompt,edition.brief),finish};
@@ -50,23 +51,35 @@ export function plotDesign(text:string,edition:Edition,plot:StudioPlot,choices?:
     (unsupported?'. Estate towers, rose windows and ornamental paths are available in Manor estate export.':'')};
 }
 
+export function requestedFeatures(prompt:string) {
+  const text=prompt.toLowerCase().replace(/[_-]/g,' ').replace(/\b(?:without|no|not|omit|skip|exclude)\s+(?:an? |the |any )?(?:(?:nether|enchant(?:ing|ment)?|extra|large|massive|tons of) )?\w+/g,'');
+  const portal=/\bnether\s*portals?\b/.test(text);
+  const enchanting=/\b(?:enchant(?:ing|ment)?\s*(?:tables?|rooms?|stations?|areas?)|tables? (?:for|of) enchanting)\b/.test(text);
+  const storage=/\b(?:storage|storeroom|warehouse|chests|barrels)\b/.test(text)
+    ? /\b(?:tons|lots|massive|huge|loads|plenty|large|giant|warehouse)\b/.test(text)?24:12 : 0;
+  return portal||enchanting||storage?{portal,enchanting,storage}:undefined;
+}
+
 /** The same furnished draft powers Projects and Studio's local Generate action. */
-export function localPlotDesign(prompt:string, current:Edition, plot:StudioPlot, choices?:MapSurface['choices']) {
+export function localPlotDesign(prompt:string, current:Edition, plot:StudioPlot, choices?:MapSurface['choices'], surface?:MapSurface) {
   const {span,edition}=plotDesign(prompt,current,plot,choices);
   const size=dimensions(span);
   const fixed=readPreferences(prompt).seed;
   const seed=fixed??reroll(current.brief.seed);
   const concept=designConcept(prompt,size.width,size.depth,seed,fixed?undefined:current.concept);
-  return {span,size,edition:{...edition,brief:{...edition.brief,seed},concept,
+  const terrain=terrainFit(surface,plot.center,size);
+  const amenities=requestedFeatures(prompt);
+  return {span,size,rows:terrain?.rows,edition:{...edition,brief:{...edition.brief,seed,
+    ...(amenities&&{amenities}),...(terrain?.fit&&{fit:terrain.fit})},concept,
     source:'Local designer',detail:describe(concept)+' · seed '+seed}};
 }
 
 /** Projects edits the Studio book only. The server's selected preview is independent. */
-export function planHouse(text:string, book:Book, plot:StudioPlot, choices?:MapSurface['choices']) {
+export function planHouse(text:string, book:Book, plot:StudioPlot, choices?:MapSurface['choices'], surface?:MapSurface) {
   const prompt=description.safeParse(text);
   if(!prompt.success) throw Error('Write a plain brief of up to 512 characters.');
   const target={...plot,span:plot.span??plot.anchor?.size??suggestedSize};
-  const {span,edition}=localPlotDesign(prompt.data,book.editions[book.index]!,target,choices);
+  const {span,edition}=localPlotDesign(prompt.data,book.editions[book.index]!,target,choices,surface);
   const next=revise(rememberView(book,plot.span),edition);
   return {book:{...next,text:prompt.data},plot:{...plot,span}};
 }

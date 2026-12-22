@@ -170,7 +170,8 @@ final class Smelt implements Skill {
     private boolean accessible(EntityPlayerMPFake player) {
         return player.containerMenu == menu && canUseMenu(player) && Protection.permits(player, furnace)
                 && !Protection.blocked(player.level(), player.blockPosition())
-                && player.isWithinBlockInteractionRange(furnace, 0) && Sight.sees(player, furnace);
+                && player.isWithinBlockInteractionRange(furnace, 0)
+                && (Sight.sees(player, furnace) || UseBlock.seesFurnaceTop(player, furnace));
     }
 
     /** Only the paired loss of an input and gain of its exact output counts as completion. */

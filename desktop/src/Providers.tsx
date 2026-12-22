@@ -1,7 +1,7 @@
 import { ChatGPT } from './ChatGPT';
 import { useState } from 'react';
 import { BrainCircuit, Cable, Cpu, RefreshCw, Save, ShieldCheck } from 'lucide-react';
-import { AgentSlots, humanize, LocalModels, matchModel, modelFor, type Inference } from './data';
+import { AgentSlots, slotLabel, humanize, LocalModels, matchModel, modelFor, type Inference } from './data';
 import type { Monitor } from './monitor';
 import { InferenceLimits } from './Profiles';
 import { listLocalModels, type Launch } from './runtime';
@@ -124,7 +124,7 @@ function Interpreter({ monitor: m, launch }: { monitor: Monitor; launch: Launch 
       </tr></thead><tbody>
         {AgentSlots.options.map(slot => {
           const agent = m.agents.find(a => a.slot === slot);
-          const name = agent?.alias ?? slot;
+          const name = agent?.alias ?? slotLabel(slot);
           const stats = agent?.id ? m.memory?.agents[agent.id]?.inference : undefined;
           const effective = modelFor(current, slot);
           const installed = effective && matchModel(tags, effective);
@@ -135,7 +135,7 @@ function Interpreter({ monitor: m, launch }: { monitor: Monitor; launch: Launch 
                 inherit={model ?? 'Direct instructions'} choose={value => setSlot(slot, value)} /></td>
               <td>{!effective ? <small>Direct</small> : !connected ? <small>Unchecked</small>
                 : installed ? <StateTag text="Installed" tone="good"/> : <StateTag text="Missing" tone="danger"/>}</td>
-              <td className="dim">{slot}</td>
+              <td className="dim">{slotLabel(slot)}</td>
             </> : <>
               <td className="clipped" title={stats?.model ?? effective ?? ''}>{stats ? stats.model ?? 'Direct instructions' : effective ?? 'Direct instructions'}</td>
               <td><Health stats={stats}/></td>

@@ -55,7 +55,9 @@ test('prefilled blocks count once and unfinished work never rounds to 100 percen
 test('bounded archive and legacy construction snapshots retain typed optional fields',()=>{
   const construction=Array.from({length:79},(_,x)=>({...x<64?paused:site,x}));
   assert.equal(snapshot({...frame,construction}).construction?.length,79);
-  assert.throws(()=>snapshot({...frame,construction:[...construction,site]}));
+  const full=[...construction,...Array(10).fill(site)];
+  assert.equal(snapshot({...frame,construction:full}).construction?.length,89);
+  assert.throws(()=>snapshot({...frame,construction:[...full,site]}));
   for (const invalid of [{fingerprint:'start\nstop'},{prefilled:-1},{prefilled:1.5}])
     assert.throws(()=>snapshot({...frame,construction:[{...site,...invalid}]}));
   const legacy={...site,fingerprint:undefined,prefilled:undefined};

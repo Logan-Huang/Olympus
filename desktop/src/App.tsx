@@ -99,7 +99,7 @@ export function App() {
   const editPlot = (plot:StudioPlot) => setTarget({scope:mapKey,plot});
   const openStudio = () => { go('Design studio'); document.querySelector('main')?.scrollTo(0,0); };
   function designHouse(text:string) {
-    const design = planHouse(text, book, plot, d?.surface?.choices);
+    const design = planHouse(text, book, plot, d?.surface?.choices, d?.surface);
     edit(design.book);
     editPlot(design.plot);
     openStudio();

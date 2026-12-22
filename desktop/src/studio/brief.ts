@@ -108,7 +108,7 @@ export function materialsOf(plan:StudioPlan) {
   const totals = new Map<string,number>();
   for (const block of plan.blocks) {
     const key = block.state.split('[')[0]!.replace(/^minecraft:/,'');
-    if (key === 'air' || key === 'cave_air' || key === 'void_air') continue;
+    if (key === 'air' || key === 'cave_air' || key === 'void_air' || key === 'structure_void') continue;
     totals.set(key,(totals.get(key) ?? 0) + 1);
   }
   return [...totals].sort(([a,n],[b,m]) => m-n || a.localeCompare(b));

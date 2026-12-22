@@ -10,6 +10,10 @@ const marks: Record<string, [LucideIcon, string]> = {
   Artemis: [BowArrow, '#83baab'], Ares: [Swords, '#d6887b'], Hermes: [Feather, '#94b0cf'], Poseidon: [Waves, '#81baca'],
   Iris: [Compass, '#c9a1dc'], Daedalus: [Hammer, '#dbb583'], Persephone: [Leaf, '#87c486'],
   Orion: [Pickaxe, '#9eb6e1'], Hestia: [Flame, '#eea482'],
+  bot16: [Hammer, '#9cb8ce'], bot17: [Axe, '#83bd91'], bot18: [Pickaxe, '#b4b3af'],
+  bot19: [Landmark, '#e3cc8e'], bot20: [Footprints, '#8db8e4'], bot21: [Wheat, '#e3a368'],
+  bot22: [Hammer, '#ca9585'], bot23: [Compass, '#99cacf'], bot24: [Anvil, '#d3b3d9'],
+  bot25: [Pickaxe, '#b7d582'],
 };
 export const hue = (slot: string) => marks[slot]?.[1] ?? '#becad1';
 export function Mark({ slot, large = false }: { slot: string; large?: boolean }) {

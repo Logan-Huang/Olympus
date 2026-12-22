@@ -1,6 +1,7 @@
 package dev.olympus.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashMap;
@@ -236,5 +237,53 @@ class SchematicRouteTest {
         assertTrue(SchematicRoute.find(yard, new Cell(0, 0, 0), new Cell(40, 0, 0), MIN, MAX, 2500).isEmpty());
         assertTrue(SchematicRoute.find(yard, new Cell(-8, 0, -8), new Cell(16, 0, 16), MIN, MAX, 20).isEmpty());
         assertEquals(49, SchematicRoute.find(yard, new Cell(-8, 0, -8), new Cell(16, 0, 16), MIN, MAX, 2500).size());
+    }
+
+    @Test
+    void crossesAnOpenHallWithinTheMinimumExpansionBudget() {
+        var from = new Cell(0, 0, 0);
+        var to = new Cell(34, 0, 34);
+        var yard = new Yard();
+        assertEquals(69, SchematicRoute.find(yard, from, to, from, to, 69).size());
+        assertTrue(SchematicRoute.find(yard, from, to, from, to, 68).isEmpty());
+    }
+
+    @Test
+    void rechecksChangedFootingAndTakeoffRoomBeforeTheNextStride() {
+        var yard = new Yard();
+        var from = new Cell(0, 0, 0);
+        var to = new Cell(1, 1, 0);
+        yard.block(1, 0, 0);
+        var up = SchematicRoute.find(yard, from, to, MIN, MAX, 10);
+        assertTrue(SchematicRoute.intact(yard, up.getFirst(), up.getLast()));
+        yard.unknown = to;
+        assertFalse(SchematicRoute.intact(yard, up.getFirst(), up.getLast()));
+        yard.unknown = null;
+        yard.slab(1, 1, 0);
+        assertFalse(SchematicRoute.intact(yard, up.getFirst(), up.getLast()));
+        yard.solid.remove(to);
+        yard.block(0, 2, 0);
+        assertFalse(SchematicRoute.intact(yard, up.getFirst(), up.getLast()));
+    }
+
+    @Test
+    void aShortcutRequiresAFullClearFallColumnAndNoDamagingDrop() {
+        var yard = new Yard();
+        var from = new Cell(0, 2, 0);
+        var to = new Cell(1, 0, 0);
+        yard.slab(0, 2, 0);
+        var down = SchematicRoute.find(yard, from, to, MIN, MAX, 10);
+        assertTrue(SchematicRoute.safeDescent(down));
+        assertTrue(SchematicRoute.intact(yard, down.getFirst(), down.getLast()));
+        yard.block(1, 4, 0);
+        assertFalse(SchematicRoute.intact(yard, down.getFirst(), down.getLast()));
+        assertTrue(SchematicRoute.find(yard, from, to, from.offset(0, -2, 0), to.offset(0, 5, 0), 10).isEmpty());
+        yard.solid.clear();
+        yard.block(0, 2, 0);
+        var fall = SchematicRoute.find(yard, from.offset(0, 1, 0), to, MIN, MAX, 10);
+        assertEquals(2, fall.size());
+        assertFalse(SchematicRoute.safeDescent(fall));
+        var ladder = SchematicRoute.find(ladderRoom(), UPPER, LOWER, SHAFT_MIN, SHAFT_MAX, 40);
+        assertTrue(SchematicRoute.safeDescent(ladder));
     }
 }

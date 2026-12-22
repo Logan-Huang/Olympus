@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AgentSlots, HouseSchema, LaunchSchema, modelFor, Styles } from '../src/data.ts';
+import { AgentSlots, HouseSchema, LaunchSchema, modelFor, slotLabel, Styles } from '../src/data.ts';
 import { Body, pending, updateThread, type Note } from '../src/inboxData.ts';
 
 const world = '099f59aa-b213-3acf-a8b9-2b42de59e123';
@@ -16,7 +16,8 @@ test('model overrides follow canonical slots and distinguish inheritance from di
   assert.equal(modelFor(launch, 'Atlas'), 'small:1b');
   assert.equal(modelFor(launch, 'Hermes'), null);
   assert.equal(modelFor(launch, 'Athena'), 'default:latest');
-  assert.equal(AgentSlots.options.length, 15);
+  assert.equal(AgentSlots.options.length, 25);
+  assert.deepEqual(AgentSlots.options.map(slotLabel),Array.from({length:25},(_,i)=>'bot'+(i+1)));
   const roster = LaunchSchema.parse({ ...config, models: Object.fromEntries(AgentSlots.options.map(s => [s, 'tiny:1b'])) });
   for (const slot of AgentSlots.options) assert.equal(modelFor(roster, slot), 'tiny:1b');
   for (const models of [{ Zeus: 'small:1b' }, { atlas: 'small' }, { Atlas: 'host:cloud' }, { Athena: 'x\nstop' }]) {

@@ -5,7 +5,7 @@ import { surfaceAt, surfaceIndex } from '../mapSurface.ts';
 import { Palette } from './brief.ts';
 import { conceptCode, parseConceptCode, type Concept } from './concept.ts';
 import { depthOf, studioStyles, tierName, type Span } from './survival.ts';
-import type { StudioBrief } from './types.ts';
+import type { PlotFit, StudioBrief } from './types.ts';
 
 type StudioSession = {
   host: {plan?: {model:string; slots:string[]} | null} | null;
@@ -63,6 +63,47 @@ export function surroundings(surface:MapSurface|undefined, x:number,z:number, si
   return { near, observed:seen.length, rows:Array.from({length:13},(_,i)=>cells.slice(i*13,i*13+13).join('')) };
 }
 
+// Only surface pixels from the chosen plot inform the local foundation.
+// Find the largest rectangle through the marked centre that avoids cliffs,
+// deep drops and water. Keep the original dimensions as the map envelope.
+export function terrainFit(surface:MapSurface|undefined, center:{x:string;z:string}|undefined, size:Size) {
+  if(!surface||!center||![center.x,center.z].every(v=>/^-?\d{1,8}$/.test(v.trim()))) return;
+  const x=Number(center.x),z=Number(center.z);
+  const grid=surroundings(surface,x,z,size);
+  if(!grid.observed) return;
+  if(!grid.near) return {rows:grid.rows};
+  const {width,depth}=size;
+  const cx=(width-1)>>1, cz=(depth-1)>>1;
+  const map=surfaceIndex({...surface,tiles:surface.tiles.filter(t=>
+    t.x>=((x-cx)>>4)&&t.x<=((x-cx+width-1)>>4)&&t.z>=((z-cz)>>4)&&t.z<=((z-cz+depth-1)>>4))});
+  const base=grid.near[1]-1;
+  const bands=Array.from({length:depth},(_,j)=>{
+    let left=0, right=width;
+    for(let i=0;i<width;i++){
+      const p=surfaceAt(map,{x:x+i-cx,z:z+j-cz});
+      if(!p||p.block==='log'||p.block==='leaves') continue;
+      if(!['water','ice','lava'].includes(p.block)&&p.y<=base+3&&p.y>=base-3) continue;
+      if(i<=cx) left=i+1;
+      if(i>=cx) right=Math.min(right,i);
+    }
+    return {left,right};
+  });
+  let fit:PlotFit|undefined;
+  for(let front=0;front<=cz;front++){
+    let left=0,right=width;
+    for(let end=front;end<depth;end++){
+      left=Math.max(left,bands[end]!.left);
+      right=Math.min(right,bands[end]!.right);
+      const across=right-left,back=end-front+1;
+      if(across<7||left>cx||right<=cx) break;
+      if(back>=7&&end>=cz&&(!fit||across*back>fit.across*fit.back))
+        fit={width,depth,left,front,across,back};
+    }
+  }
+  if(!fit) throw Error('No 7 × 7 foundation fits here without cutting into steep ground or water. Move the plot center.');
+  return {rows:grid.rows,...(fit.across*fit.back<width*depth&&{fit})};
+}
+
 /** `concept` asks a draft for a closed concept. `unlike` is the previous concept code, if any. */
 export function designRequest(span:Span|Size, brief:StudioBrief, text:string, rows?:string[], draftOnly=false,wood?:string,
   concept?:{unlike?:Concept|undefined}) {
@@ -72,9 +113,10 @@ export function designRequest(span:Span|Size, brief:StudioBrief, text:string, ro
   const size=typeof span==='number'?tierName(span):'Custom '+span.width+'x'+span.depth;
   const prefix=(draftOnly?'Studio draft ':'Studio ')+size+' · ';
   if(concept&&!draftOnly) throw new Error('Only a draft can ask for a concept');
-  const suffix=' · Current settings '+preferences+(rows?' · Map '+rows.join(' '):'')
-    +(concept?' · Concept'+(concept.unlike?' unlike '+conceptCode(concept.unlike):''):'');
+  const settings=' · Current settings '+preferences+(rows?' · Map '+rows.join(' '):'')+(concept?' · Concept':'');
+  const contrast=concept?.unlike?' unlike '+conceptCode(concept.unlike):'';
   const words=text.trim().replace(/\s+/gu,' ')||'Adapt this design to the site.';
+  const suffix=settings+(rows&&(prefix+words+settings+contrast).length>512?'':contrast);
   return { message:prefix+words+suffix, remaining:512-prefix.length-suffix.length-words.length };
 }
 

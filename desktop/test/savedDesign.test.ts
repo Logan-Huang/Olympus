@@ -25,6 +25,13 @@ test('a saved house keeps its actual footprint, sparse cells, connections and bo
   assert.ok(mesh(saved).quads>0);
 });
 
+test('an untouched slope does not render as a solid wall or count toward the preview limit',async()=>{
+  const plan:StudioPlan={name:'Hillside',width:32,depth:32,height:50,preserveGround:true,
+    clearGround:[{x:2,z:2}],blocks:[{x:15,y:0,z:16,role:'foundation',state:'cobblestone'}]};
+  const saved=await load(await schematicBytes(plan));
+  assert.deepEqual(cells(saved),cells(plan));
+});
+
 test('Sponge X/Z/Y order and multibyte palette indices survive a round trip',async()=>{
   const instruments=['harp','basedrum','snare','hat','bass','flute'];
   const plan:StudioPlan={name:'Music room',width:11,depth:7,height:2,

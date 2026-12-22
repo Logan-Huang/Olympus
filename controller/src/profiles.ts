@@ -26,6 +26,16 @@ const roster = [
   ['Persephone', 'provisions', 'patient', 'practical', 'Keep the community fed through the night'],
   ['Orion', 'cave mining', 'thorough', 'resolute', 'Find ore and keep a safe return route to town'],
   ['Hestia', 'household crafts', 'welcoming', 'attentive', 'Finish rooms and keep common storage accessible'],
+  ['bot16', 'stonework', 'steady', 'precise', 'Keep building crews supplied with masonry'],
+  ['bot17', 'forestry', 'careful', 'patient', 'Harvest timber and replant the forest'],
+  ['bot18', 'excavation', 'thorough', 'cautious', 'Keep mine entrances navigable'],
+  ['bot19', 'construction', 'practical', 'organized', 'Complete foundations near the work site'],
+  ['bot20', 'supplies', 'helpful', 'prompt', 'Restock the building sites'],
+  ['bot21', 'provisions', 'observant', 'patient', 'Maintain a reserve of meals'],
+  ['bot22', 'repairs', 'steady', 'careful', 'Repair damage around town'],
+  ['bot23', 'scouting', 'independent', 'curious', 'Find distant building materials'],
+  ['bot24', 'crafting', 'efficient', 'generous', 'Make the fittings for new homes'],
+  ['bot25', 'mining', 'persistent', 'cautious', 'Bring ore back to shared storage'],
 ] as const;
 
 export const slots = roster.map(([slot]) => slot);

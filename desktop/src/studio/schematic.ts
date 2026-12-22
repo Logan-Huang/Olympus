@@ -95,6 +95,22 @@ function encode(plan: StudioPlan): Uint8Array<ArrayBuffer> {
     cells[cell] = index + 1
   }
   if (palette.size === 1) throw new Error('Empty schematic')
+  // Air is a request to clear. In a recessed verge, preserve untouched
+  // columns up to the first overhang. Rooms and the portal stay explicit air.
+  if (plan.preserveGround) {
+    const stride = width * depth
+    const yard = new Set(plan.clearGround?.map(({x,z}) => x + width * z))
+    for (let column = 0; column < stride; column++) {
+      if (cells[column] || yard.has(column)) continue
+      const key = 'minecraft:structure_void'
+      if (!palette.has(key)) {
+        if (palette.size >= MAX_PALETTE) throw new Error('Too many schematic block states')
+        palette.set(key, palette.size)
+      }
+      const skip = palette.get(key)! + 1
+      for (let i = column; i < volume && !cells[i]; i += stride) cells[i] = skip
+    }
+  }
   // With at most 4096 entries a palette VarInt occupies one or two bytes.
   const data = new Uint8Array(volume * 2)
   let used = 0

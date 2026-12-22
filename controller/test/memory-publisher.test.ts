@@ -22,7 +22,8 @@ test('desktop feed is limited to the authenticated world and omits command and m
     await publisher.publish();
     const read = () => readFileSync(join(dir.path, 'olympus-memory.json'), 'utf8');
     const before = JSON.parse(read());
-    assert.equal(Object.keys(before.agents).length, 15);
+    assert.equal(Object.keys(before.agents).length, 25);
+    assert.equal(before.agents[slotId('bot25')].inference.health, 'deterministic');
     assert.equal(before.agents[agentId].mood, 'steady');
     assert.equal(before.agents[agentId].inference.model, 'fixture:1b');
     assert.equal(before.agents[slotId('Hermes')].inference.health, 'deterministic');

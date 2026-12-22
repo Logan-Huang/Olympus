@@ -247,6 +247,36 @@ final class Craters {
                 .min(Comparator.comparingDouble(p -> p.distSqr(from))).orElse(null);
     }
 
+    /** Persistence and expiry cannot depend on a worker getting a personal planning turn. */
+    static boolean pending(ServerLevel level) {
+        var memory = MEMORY.get(level);
+        if (memory == null) return false;
+        long now = level.getGameTime();
+        for (var crater : List.copyOf(memory.craters))
+            if (now - crater.time >= LIFETIME) forget(memory, crater, "expired");
+        flush(memory);
+        return available(level);
+    }
+
+    // Fast check between paid clicks. Expiry and persistence stay on the planning interval.
+    static boolean available(ServerLevel level) {
+        var memory = MEMORY.get(level);
+        if (memory == null) return false;
+        long now = level.getGameTime();
+        for (var c : memory.craters)
+            if (c.retryAt <= now && c.lease <= now && now - c.time < LIFETIME) return true;
+        return false;
+    }
+
+    static boolean hasSoil(net.minecraft.world.entity.player.Player p) {
+        int soil = 0;
+        for (int i = 0; i < 36; i++) {
+            var stack = p.getInventory().getItem(i);
+            if (stack.is(net.minecraft.world.item.Items.DIRT)) soil += stack.getCount();
+        }
+        return CraterMaterials.spendable("dirt", soil, soil) > 0;
+    }
+
     /** One crater for one idle, healthy and fed Civilization worker nearby. Never during a fight,
      * an emergency or a meal: those workers are busy or below the thresholds. */
     static Skill offer(Agent agent, EntityPlayerMPFake p, Tasks tasks) {
@@ -254,17 +284,14 @@ final class Craters {
         var memory = MEMORY.get(level);
         if (memory == null || level != level.getServer().overworld()) return null;
         long now = level.getGameTime();
-        flush(memory);
         if (memory.craters.isEmpty()) return null;
-        for (var crater : List.copyOf(memory.craters))
-            if (now - crater.time >= LIFETIME) forget(memory, crater, "expired");
         if (!p.onGround() || !Farm.ready(p) || p.getHealth() < 12 || p.getFoodData().getFoodLevel() < 10
-                || p.getInventory().getFreeSlot() < 0 || !Protection.permits(p, p.blockPosition())) return null;
+                || p.getInventory().getFreeSlot() < 0 && !hasSoil(p) || !Protection.permits(p, p.blockPosition())) return null;
         var here = p.blockPosition();
         Crater chosen = null;
         for (var crater : memory.craters) {
             if (crater.worker != null && !crater.worker.equals(p.getUUID()) && crater.lease > now) continue;
-            if (now < crater.retryAt || Math.abs(crater.center.getY() - here.getY()) > 16
+            if (now - crater.time >= LIFETIME || now < crater.retryAt || Math.abs(crater.center.getY() - here.getY()) > 16
                     || crater.center.atY(here.getY()).distSqr(here) > RANGE * RANGE) continue;
             if (chosen == null || crater.center.distSqr(here) < chosen.center.distSqr(here)) chosen = crater;
         }
@@ -280,16 +307,14 @@ final class Craters {
         if (worker.equals(crater.worker)) crater.lease = level.getGameTime() + 100;
     }
 
-    /** A finished job releases its claim. A failure backs off, and a crater nobody can fill is dropped. */
+    /** A blocked route or a material shortage can clear while a project is being built. */
     static void release(ServerLevel level, Crater crater, UUID worker, boolean failed) {
-        var memory = MEMORY.get(level);
         if (!worker.equals(crater.worker)) return;
         crater.worker = null;
         crater.lease = 0;
         long now = level.getGameTime();
         if (failed) {
             crater.retryAt = now + 600L * Math.min(++crater.failures, 4);
-            if (crater.failures >= 4 && memory != null) forget(memory, crater, "unreachable");
         } else crater.retryAt = now + 100;
     }
 

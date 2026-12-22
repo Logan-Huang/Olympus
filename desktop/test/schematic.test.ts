@@ -185,3 +185,19 @@ test('Studio designs get blueprint library names the server and desktop both acc
   assert.equal(blueprintName('../Foxglove / Keep'), 'Studio-Foxglove-Keep.schem')
   assert.equal(blueprintName('城'), 'Studio-design.schem')
 })
+
+test('a preserved verge leaves terrain under eaves intact but keeps indoor air explicit',async()=>{
+  const yard=decode(await schematicBytes({...plan,preserveGround:true,clearGround:[{x:2,z:0}]}))
+  assert.equal(yard.ids[2],0)
+  assert.equal(yard.ids[8],0)
+  assert.equal(yard.ids[1],yard.palette['minecraft:structure_void'])
+  const {ids,palette}=decode(await schematicBytes({...plan,preserveGround:true}))
+  const skip=palette['minecraft:structure_void']
+  assert.equal(typeof skip,'number')
+  for(let i=0;i<plan.width*plan.depth;i++){
+    const floor=plan.blocks.some(b=>b.y===0&&b.x+plan.width*b.z===i)
+    assert.equal(ids[i]===skip,!floor)
+    if(!plan.blocks.some(b=>b.y===1&&b.x+plan.width*b.z===i))
+      assert.equal(ids[i+6],floor?0:skip)
+  }
+})

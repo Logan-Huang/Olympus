@@ -176,12 +176,27 @@ final class NavigationTerrain {
             double pz = offset <= -2 ? z + Math.signum(cell.z() - player.getBlockZ()) * 0.48 : z;
             var hit = cast(px, player.getY() + offset - 0.005, pz);
             if (hit.getType() != HitResult.Type.BLOCK) continue;
+            // From the back of a tread even the next one-block step down can hide behind
+            // our own feet. Confirm a full support on its exposed far side. Leave the body
+            // and clearance checks at the centre, and never infer a landing through a wall.
+            boolean lip = offset == -1 && passing && player.onGround() && player.getY() == pos.getY()
+                    && Math.abs(cell.x() - player.getBlockX()) + Math.abs(cell.z() - player.getBlockZ()) == 1
+                    && hit.getDirection() == Direction.UP && hit.getBlockPos().equals(player.blockPosition().below());
+            if (lip) {
+                double farX = x + (cell.x() - player.getBlockX()) * 0.4;
+                double farZ = z + (cell.z() - player.getBlockZ()) * 0.4;
+                hit = cast(farX, player.getY() - 1.005, farZ);
+                if (hit.getType() != HitResult.Type.BLOCK) continue;
+            }
             var support = hit.getBlockPos();
             if (support.getX() != cell.x() || support.getZ() != cell.z()) continue;
             if (Protection.blocked(level, support)) return Surface.DANGER;
             var block = level.getBlockState(support);
             if (dangerous(block)) return Surface.DANGER;
             if (hit.getDirection() != Direction.UP) continue;
+            if (lip && (!support.equals(pos.below(2)) || !block.isCollisionShapeFullBlock(level, support))) {
+                return Surface.UNKNOWN;
+            }
             // Paths sit one sixteenth below grass. Use the ray's actual contact point for the
             // step and headroom tests. They still cannot serve as long-drop landing pads.
             boolean tread = roof && !survey && block.is(BlockTags.STAIRS) && block.getFluidState().isEmpty()

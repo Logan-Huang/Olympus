@@ -12,30 +12,30 @@ The launcher opens a loopback listener and starts the repository Gradle wrapper 
 
 ## Try an instruction
 
-Start with the server console. Wait for `event=controller_connected` and for Atlas to join after spawning. Run each instruction separately and check the result before issuing another.
+Start with the server console. Wait for `event=controller_connected` and for bot1 to join after spawning. Run each instruction separately and check the result before issuing another.
 
 ```text
-olympus spawn Atlas
-olympus ask Atlas say Ready for work!
-olympus ask Atlas gather 3 logs
-olympus inspect Atlas
-olympus ask Atlas craft 3 planks
-olympus talk Atlas What are you doing?
-olympus architect Atlas Design a 7x6 Nordic shelter with spruce
+olympus spawn bot1
+olympus ask bot1 say Ready for work!
+olympus ask bot1 gather 3 logs
+olympus inspect bot1
+olympus ask bot1 craft 3 planks
+olympus talk bot1 What are you doing?
+olympus architect bot1 Design a 7x6 Nordic shelter with spruce
 ```
 
-A request can fail if the player cannot reach a tree, lacks materials or stops work. `craft 3 planks` requests three recipe executions. Other direct instructions include `wait`, `follow me` from a visible player, `follow AI.Hermes`, and `place oak planks at 4 65 -1` when the server has offered that exact placement. Names and available recipes come from the current server observation. Commands have one action each. Unsupported requests return a safe wait proposal. Model-free play includes the [action grammar](src/policy.ts), short role and status replies and [architecture previews](src/design.ts). A preview never authorizes construction. Private dialogue is independent of movement and building. If a provider fails, recognized questions and supported designs return local results marked `fallback`. Cancellations never produce replies.
+A request can fail if the player cannot reach a tree, lacks materials or stops work. `craft 3 planks` requests three recipe executions. Other direct instructions include `wait`, `follow me` from a visible player, `follow AI.bot9`, and `place oak planks at 4 65 -1` when the server has offered that exact placement. Names and available recipes come from the current server observation. Commands have one action each. Unsupported requests return a safe wait proposal. Model-free play includes the [action grammar](src/policy.ts), short role and status replies and [architecture previews](src/design.ts). A preview never authorizes construction. Private dialogue is independent of movement and building. If a provider fails, recognized questions and supported designs return local results marked `fallback`. Cancellations never produce replies.
 
 ## Architecture briefs
 
-The design channel accepts a bounded English vocabulary. Try one of the following when Athena is online.
+The design channel accepts a bounded English vocabulary. Try one of the following when bot2 is online.
 
 ```text
-olympus architect Athena Design a cozy 5 by 7 Japanese house in dark oak.
-olympus architect Athena Sketch a 7x7 oak watchtower with terrain-aware orientation.
-olympus architect Athena Design a Forest House in spruce with automatic terrain alignment.
-olympus architect Athena Sketch a woodland manor.
-olympus architect Athena Design a 7x6 Nordic house in spruce facing east.
+olympus architect bot2 Design a cozy 5 by 7 Japanese house in dark oak.
+olympus architect bot2 Sketch a 7x7 oak watchtower with terrain-aware orientation.
+olympus architect bot2 Design a Forest House in spruce with automatic terrain alignment.
+olympus architect bot2 Sketch a woodland manor.
+olympus architect bot2 Design a 7x6 Nordic house in spruce facing east.
 ```
 
 Forest House, lodge, mansion, manor and grand gabled hall all select the 15×9 lodge. The local default uses spruce with automatic terrain alignment. An open brief such as `Design a grand home` lets the model choose a style, including a full-size lodge. No other style can use its footprint.
@@ -80,7 +80,7 @@ async function handle(engine: OlympusEngine, command: OwnerCommand, signal: Abor
 ```
 
 - Construct one shared `new OlympusEngine({ database, ownerIds })` for the server and call `engine.close()` on shutdown.
-- A command carries a fresh request UUID, authenticated owner UUID, optional owner name, instruction and observation. Required observation fields are `worldId`, `agentId`, `alias`, `health` and `food`. Supply `allowedActions`, `inventory`, `visiblePlayers`, `recipes` and `placements` from current server knowledge. For dialogue, optional `team` contains up to fifteen server-provided `{alias, task}` entries. Omitted capabilities permit waiting only. Item names have no namespace.
+- A command carries a fresh request UUID, authenticated owner UUID, optional owner name, instruction and observation. Required observation fields are `worldId`, `agentId`, `alias`, `health` and `food`. Supply `allowedActions`, `inventory`, `visiblePlayers`, `recipes` and `placements` from current server knowledge. For dialogue, optional `team` contains up to 25 server-provided `{alias, task}` entries. Omitted capabilities permit waiting only. Item names have no namespace.
 - A proposal contains request, world and agent IDs, `action` and `source`. Resolve one of `wait`, `follow`, `collect_logs`, `craft`, `place` or `speak`. Counts and recipe repetitions are 1–64. Plain speech is limited to 160 UTF-16 code units. A trusted outcome contains the same IDs, a detail string and `succeeded`, `failed` or `cancelled`.
 - `generateDialogue(command, signal)` limits output to speech or waiting. `evaluateSituation({requestId, observation, trigger}, signal)` requires a trusted event and an agent profile with autonomous or civilization mode. `designArchitecture(command, signal)` only proposes a `design` or a wait. Styles are medieval, nordic, rustic, japanese, modern, greek, gothic, fantasy, watchtower and lodge. Ordinary houses can be 5 or 7 wide and 5, 6 or 7 deep. A watchtower requires 7×7 and a lodge requires 15×9. `turns` denotes quarter-turns clockwise or −1 for automatic terrain orientation. See [schemas](src/contracts.ts) for the wood list.
 - `warmup()` preloads up to two distinct local models on balanced or three on maximum without waiting for a game request. `agentInference(agentId)` reports the assigned target, latest health, pending work and last response source, queue and elapsed time. The local two-second `olympus-memory.json` snapshot also reports queue limits, counters, provider usage and agent biographies.

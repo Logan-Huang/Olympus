@@ -17,8 +17,15 @@ final class RosterTest {
 
     @Test void defaultIdentitiesAreDistinctAndReserved() throws IOException {
         var roster = Roster.read(directory.resolve("missing"));
-        assertEquals(15, roster.members().size());
-        assertEquals(15, roster.members().stream().map(Agent::id).distinct().count());
+        assertEquals(25, roster.members().size());
+        for (int i = 1; i <= 25; i++) {
+            var bot = roster.find("bot" + i).orElseThrow();
+            assertEquals("AI.bot" + i, bot.profileName());
+            assertEquals(bot.id(), roster.find(bot.slot()).orElseThrow().id());
+        }
+        assertEquals(roster.find("Atlas"), roster.find("bot1"));
+        assertEquals(roster.find("Hestia"), roster.find("bot15"));
+        assertEquals(25, roster.members().stream().map(Agent::id).distinct().count());
         for (var agent : roster.members()) {
             assertTrue(agent.profileName().matches("AI\\.[A-Za-z0-9_]{1,13}"));
             assertTrue(Roster.known(agent.id()));
@@ -41,7 +48,7 @@ final class RosterTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"Atlas=aThEnA", "Atlas=", "Atlas=12345678901234", "Atlas=/op",
+    @ValueSource(strings = {"Atlas=aThEnA", "Atlas=Bot25", "bot16=bot2", "Atlas=", "Atlas=12345678901234", "Atlas=/op",
             "Atlas=AI.Ares", "Atlas=two words", "Zeus=NewSlot"})
     void invalidConfigurationFailsClosed(String config) throws IOException {
         var file = Files.writeString(directory.resolve("olympus.properties"), config);

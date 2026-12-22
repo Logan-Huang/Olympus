@@ -73,7 +73,7 @@ fn team(leader: &str, left: &str, right: &str) -> Result<String> {
     ))
 }
 
-pub const SLOTS: [&str; 15] = [
+pub const SLOTS: [&str; 25] = [
     "Atlas",
     "Athena",
     "Apollo",
@@ -89,6 +89,16 @@ pub const SLOTS: [&str; 15] = [
     "Persephone",
     "Orion",
     "Hestia",
+    "bot16",
+    "bot17",
+    "bot18",
+    "bot19",
+    "bot20",
+    "bot21",
+    "bot22",
+    "bot23",
+    "bot24",
+    "bot25",
 ];
 
 fn canonical_uuid(value: &str) -> bool {
@@ -172,7 +182,7 @@ fn alias(value: &str) -> Result<&str> {
 
 /// Read only the simple slot=alias form. Leave escaped or ambiguous Java properties to the server.
 pub fn roster(data: &str) -> Result<Vec<Member>> {
-    let mut names = SLOTS;
+    let mut names = [None; SLOTS.len()];
     for line in data.lines() {
         let line = line.trim_start();
         if line.is_empty() || line.starts_with(['#', '!']) {
@@ -185,20 +195,24 @@ pub fn roster(data: &str) -> Result<Vec<Member>> {
             .iter()
             .position(|name| *name == slot.trim_end())
             .ok_or("Unknown roster slot")?;
-        names[index] = alias(value.trim_start())?;
+        names[index] = Some(alias(value.trim_start())?);
     }
     let mut seen = HashSet::new();
     SLOTS
         .into_iter()
-        .zip(names)
-        .map(|(slot, name)| {
-            if !seen.insert(name.to_ascii_lowercase()) {
+        .enumerate()
+        .map(|(i, slot)| {
+            let alias = names[i]
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("bot{}", i + 1));
+            if !seen.insert(alias.to_ascii_lowercase())
+                || SLOTS.iter().enumerate().any(|(j, other)| {
+                    i != j && names[j].is_none() && other.eq_ignore_ascii_case(&alias)
+                })
+            {
                 return Err("Duplicate alias");
             }
-            Ok(Member {
-                slot,
-                alias: name.to_string(),
-            })
+            Ok(Member { slot, alias })
         })
         .collect()
 }
@@ -1162,14 +1176,18 @@ mod tests {
     fn roster_tracks_java_slots_and_rejects_collisions() {
         let java = include_str!("../../../server/src/main/java/dev/olympus/server/Roster.java");
         let roster = roster(" # test\nAtlas = Pilot").unwrap();
-        assert_eq!(roster.len(), 15);
+        assert_eq!(roster.len(), 25);
+        for (i, member) in super::roster("").unwrap().iter().enumerate() {
+            assert_eq!(member.alias, format!("bot{}", i + 1));
+        }
+        assert!(super::roster("Atlas=BOT25").is_err());
         let login = Action::Join {
-            agents: SLOTS.map(String::from).to_vec(),
+            agents: roster.iter().map(|member| member.alias.clone()).collect(),
         }
         .line()
         .unwrap();
         assert_eq!(login.lines().count(), SLOTS.len());
-        assert!(login.ends_with("olympus spawn Hestia\n"));
+        assert!(login.ends_with("olympus spawn bot25\n"));
         for member in &roster {
             assert!(java.contains(&format!("\"{}\"", member.slot)));
         }

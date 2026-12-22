@@ -32,7 +32,9 @@ final class AtBlock implements Skill {
     public Outcome tick(EntityPlayerMPFake player) {
         if (!Protection.permits(player, pos) || !claims.acquire(player, pos, holder)) return fail("unavailable station");
         if (!using) {
-            if (++walking > 360 || !Sight.sees(player, pos)) return fail("lost station");
+            boolean furnace = interaction instanceof Smelt;
+            if (++walking > 360 || !Sight.sees(player, pos) && !(furnace && UseBlock.seesFurnaceTop(player, pos)))
+                return fail("lost station");
             if (player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) > 4.3) {
                 var result = route.tick(player, Vec3.atBottomCenterOf(pos), 1.75);
                 return result == Navigator.Result.WALKING ? Outcome.RUNNING : fail("cannot reach station");
@@ -42,9 +44,9 @@ final class AtBlock implements Skill {
             // Wait out a passerby before the very first click. Never replay
             // a chest transfer or a furnace input.
             if ((interaction instanceof Transfer || interaction instanceof StockCheck
-                    || interaction instanceof SortItems || interaction instanceof Smelt)
-                    && Sight.aim(player, pos, Vec3.atCenterOf(pos)) == null) {
-                if (++blocked > 40) return fail(interaction instanceof Smelt
+                    || interaction instanceof SortItems || furnace)
+                    && UseBlock.aim(player, pos, furnace) == null) {
+                if (++blocked > 40) return fail(furnace
                         ? "furnace approach still obstructed" : "chest approach still obstructed");
                 return Outcome.RUNNING;
             }

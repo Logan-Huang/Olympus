@@ -34,6 +34,8 @@ final class Maintenance {
         return agent.alias() + " automatic shelter repairs " + (value ? "enabled in civilization mode" : "disabled");
     }
 
+    boolean acceptsBlastWork(Agent agent) { return !disabled.contains(agent); }
+
     Skill inspect(Agent agent, EntityPlayerMPFake player, List<ProjectJournal.Entry> completed,
                   Tasks tasks, int tick) {
         if (disabled.contains(agent)

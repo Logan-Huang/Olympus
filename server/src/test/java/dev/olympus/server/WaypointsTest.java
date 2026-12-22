@@ -87,6 +87,28 @@ final class WaypointsTest {
         }
     }
 
+    @Test void followAnOpenWallForSeveralStepsWithoutReplanningEveryBlock() {
+        var trail = List.of(new Cell(0, 2), new Cell(0, 1), HOME);
+        var plan = new Waypoints(HOME, FLAT, 86.5, 64, 7.5, 1.35, trail);
+        var path = finish(plan, HOME, c -> c.x() >= 1 ? Surface.UNKNOWN : FLAT);
+        assertEquals(new Cell(0, -1), path.getFirst().cell());
+        assertTrue(path.getLast().cell().z() <= -3);
+    }
+
+    @Test void followTheEdgePastTheLastVisibleTreadInsteadOfReversingInTheNextLane() {
+        var trail = List.of(new Cell(0, 3), new Cell(0, 2), new Cell(0, 1), HOME);
+        var plan = new Waypoints(HOME, FLAT, 13.5, 64, 7.5, 0.2, trail);
+        var path = finish(plan, HOME, cell -> cell.x() >= 1 ? Surface.UNKNOWN : FLAT);
+        assertEquals(new Cell(0, -1), path.getFirst().cell());
+
+        for (var blocked : List.of(Surface.UNKNOWN, Surface.DANGER)) {
+            var corner = new Waypoints(HOME, FLAT, 13.5, 64, 7.5, 0.2, trail);
+            var retreat = finish(corner, HOME, c -> c.x() >= 1 || c.z() < 0 ? blocked : FLAT);
+            assertFalse(retreat.isEmpty());
+            assertTrue(retreat.stream().allMatch(step -> step.cell().x() <= 0 && step.cell().z() >= 0));
+        }
+    }
+
     @Test void noDestinationBeyondTheVisibleFrontierIsAssumedReachable() {
         var plan = new Waypoints(HOME, FLAT, 101.5, 64, 0.5, 1, List.of());
         var path = finish(plan, HOME, c -> c.x() >= 1 && c.x() <= 3 && c.z() == 0 ? FLAT : Surface.UNKNOWN);

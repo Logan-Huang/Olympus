@@ -33,6 +33,35 @@ final class SchematicMaterials {
 
     record Allocation(List<String> inputs, List<String> missing, int affordable) {}
 
+    /** Use the same whole-run count for capacity checks, crew reservations and the menu itself. */
+    static int batches(Recipe recipe, Allocation run, int due) {
+        return Math.min(16, Math.min(run.affordable(), Math.ceilDiv(Math.max(0, due), recipe.count())));
+    }
+
+    /** Enough lumber in one pack for a first cut, including sticks and a portable bench if needed. */
+    static boolean canCut(CustomSupply.Cut cut, Map<String, Integer> held) {
+        String wood = StudioTimber.species(cut.input());
+        int boards = held.getOrDefault(cut.input(), 0) + (wood.equals("bamboo") ? 2 : 4)
+                * held.getOrDefault(StudioTimber.log(wood), 0);
+        int sticks = Math.max(0, cut.sticks() - held.getOrDefault("stick", 0));
+        int bench = held.getOrDefault("crafting_table", 0) > 0 ? 0 : 4;
+        return boards >= cut.boards() + 2 * Math.ceilDiv(sticks, 4) + bench;
+    }
+
+    /** The largest whole stack that one four-cell drag can polish within the worker's share. */
+    static int dragSlot(Recipe recipe, List<String> inputs, int remaining, List<CraftPlan.Stack> expected) {
+        if (remaining < 2 || recipe.kind() != Kind.CRAFT || recipe.table() || recipe.count() != 4
+                || inputs.size() != 4 || inputs.getFirst().isEmpty()
+                || inputs.stream().anyMatch(id -> !id.equals(inputs.getFirst()))) return -1;
+        int best = -1;
+        for (int i = 0; i < expected.size(); i++) {
+            var stack = expected.get(i);
+            if (stack.id().equals(inputs.getFirst()) && stack.count() > 4 && stack.count() % 4 == 0
+                    && stack.count() / 4 <= remaining && (best < 0 || stack.count() > expected.get(best).count())) best = i;
+        }
+        return best;
+    }
+
     /** One payable run. Four occupied slots require four units, even if all four accept the same item. */
     static Allocation allocate(Recipe recipe, Map<String, Integer> held) {
         var used = new HashMap<String, Integer>();

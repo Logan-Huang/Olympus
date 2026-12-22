@@ -365,6 +365,14 @@ def registerServer = { String name, int phase ->
             if (phase) {
                 def configDir = new File(directory, 'config')
                 configDir.mkdirs()
+                // Historical fixtures explicitly exercise aliases like Atlas. The roster
+                // fixture exercises the same stable slots with the production defaults.
+                if (providers.gradleProperty('schematicHands').getOrElse('') != 'roster') {
+                    new File(configDir, 'olympus.properties').text = [
+                        'Atlas','Athena','Apollo','Hephaestus','Hades','Demeter','Artemis','Ares','Hermes','Poseidon',
+                        'Iris','Daedalus','Persephone','Orion','Hestia'
+                    ].collect { "${it}=${it}" }.join('\n')
+                }
                 if (phase == 10 || phase == 58) {
                     def plans = new File(configDir, 'olympus-blueprints')
                     plans.mkdirs()
@@ -392,7 +400,7 @@ def registerServer = { String name, int phase ->
                 def defaults = new Properties()
                 defaults.putAll(required)
                 defaults.putAll(['server-port': phase ? '0' : '25565', 'view-distance':'6',
-                    'simulation-distance':'5', 'motd':'Olympus', 'pause-when-empty-seconds':'-1'])
+                    'simulation-distance':'5', 'max-players':'30', 'motd':'Olympus', 'pause-when-empty-seconds':'-1'])
                 if (phase == 12 || phase == 27) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('8675309'), 'difficulty':'normal'])
                 else if (phase >= 225 && phase <= 229) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal'])
                 // The live owner world's seed. Its hillside near -10, 90, 40 halted a Hearth house three times.

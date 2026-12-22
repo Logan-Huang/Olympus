@@ -4,7 +4,7 @@ Open **Design studio**, choose a design and click **Export .schem**. The file co
 
 On desktop, the app saves to the operating system's **Downloads** folder and displays the destination. For example, a second export of the same design produces `Olympus-Foxglove-Keep-2.schem` while preserving the first file. The save action accepts no path and refuses a linked Downloads folder. The browser preview requests a download using the browser's own download settings.
 
-Open the file in a tool that supports **Sponge schematic v3** and the Java 26.4 block registry. The file includes air throughout the unoccupied space inside the design bounds. If you use an editor to place it, review the bounds and air handling in a separate test world first. Older readers can lack newer block names and states.
+Open the file in a tool that supports **Sponge schematic v3** and the Java 26.4 block registry. Unoccupied interior cells are air. Generated verges can also contain structure voids that leave the ground untouched. If you use an editor to place it, review the bounds and air handling in a separate test world first. Older readers can lack newer block names and states.
 
 The local editor has no generation or export count limit. A 24-entry undo history limits memory use. File-size and input checks, survival import bounds and the owner's launch allowance for ChatGPT requests remain in force.
 
@@ -18,7 +18,11 @@ Every room is furnished from closed kits. The brief can name an interior palette
 
 **Show survival frame** switches to the simpler hall. **Export .schem** saves the selected design. **Review survival build** is a separate action that copies the selected design to the blueprint library for review in Projects. Check the site, materials and crew before confirming construction.
 
-On a GPT-6.3 Astra design launch, choose **Designer → GPT-6.3 Astra** and the online designer. Generate then asks Astra for a validated concept and labels the result with the designer's name. Astra receives the brief, the size, timber, materials, palette preferences and the previous concept code, but no map or coordinates. It chooses the interior palette, floor and rooms from the same closed lists. Each request counts against the launch allowance. If Astra is unavailable or returns an unusable reply, the Studio shows a local design and explains why. See [ADR 0024](DECISIONS/0024-studio-concepts.md).
+With a managed server running and an Astra launch grant, choose **Designer → GPT-6.3 Astra**. You can use any assigned designer before residents join. **Generate house** asks Astra for a validated concept and labels the result with the designer's name. Astra receives the brief, size, timber, materials, palette preferences and, when space permits, the previous concept code. Attaching an explored plot adds 13 × 13 north-up relative surface samples spanning at least 25 × 25 blocks. Absolute coordinates and raw chunks stay local. It chooses the interior palette, floor and rooms from the same closed lists. Each request counts against the launch allowance. If Astra is selected and the controller is connecting or the allowance is spent, Studio shows the reason. You can switch to **Local designer**. If a submitted request fails or returns an unusable reply, Studio labels the local result and explains why. See [ADR 0024](DECISIONS/0024-studio-concepts.md).
+
+With **Generate house**, try “base with Nether portal”, “library with enchanting table” or “base with tons of storage”. Furnished plots reserve a 4 × 5 obsidian frame with a clear 2 × 3 opening, an enchanting table with 15 shelves and a clear gap, or 24 barrels for large storage requests. Regular storage requests reserve 12 barrels. Light the frame after construction. Furnishing requests can be combined. If a design cannot fit them, choose a bigger plot or a roomier layout. The exact survival materials must still be obtained.
+
+On an attached map the desktop fits the design around the selected center, keeping known water, ice, lava and height changes greater than three blocks outside the foundation. It needs at least a 7 × 7 dry rectangle. Sparse observations can miss hazards. Survey and survival checks still apply. Empty yard cells use air. A recessed edge and unused space around the fitted building use `structure_void` to leave the landscape alone. Existing exports and commissioned projects keep their original block lists.
 
 ## Inspect a saved house
 
@@ -26,7 +30,7 @@ Choose **Projects → Building planner → View .schem** and pick a library entr
 
 The desktop viewer uses the installed Minecraft Java 26.4 client's block artwork when available. Open the texture count for the generated surfaces and simplified models in the current view. The count measures material layers, so a single block can have separate top, bottom and side layers. Studio supplies the lighting, background terrain and fixed plant tints. Animated textures, entity artwork and specialized shapes can differ from the game. Without the client tiles the viewer labels the generated materials.
 
-The local reader supports Studio-style gzip Sponge v3 files with vanilla block states and empty entity lists. Limits are 8 MiB compressed, 4 MiB unpacked, 120 × 120 blocks, 118 blocks high, 1,048,576 cells, 50,000 occupied blocks, 4,096 palette entries and 256 rendered material layers. This inspection does not check survival feasibility.
+The local reader supports Studio-style gzip Sponge v3 files with vanilla block states and empty entity lists. Limits are 8 MiB compressed, 4 MiB unpacked, 120 × 120 blocks, 118 blocks high, 1,048,576 cells, 50,000 occupied blocks, 4,096 palette entries and 256 rendered material layers. The viewer ignores untouched slope markers when rendering and counting blocks. This inspection does not check survival feasibility.
 
 ## From Studio to a crew build
 
@@ -40,15 +44,17 @@ The local reader supports Studio-style gzip Sponge v3 files with vanilla block s
 
 **Preview in Projects** sends the edition, its specified timber and automatic orientation. The generator plans a house, floor, rooms, porch and garden together. Projects shows the build order and the planned finishes. The crew pays for the structure, then works through the fitting and planting jobs with materials it can actually gather. A finished frame can still have outstanding fittings. Builders report missing species instead of swapping wood. The full-size estate, its larger grounds and ornamental towers remain available via **Full estate**. **Export .schem** saves the visible design. Importing that file is a separate workflow.
 
-On a launch with a ChatGPT design allowance, choose an online designer, enter a brief, and optionally choose **Include a map area**. Enter the center X and Z of a discovered area. The owner can inspect the sample count. The provider receives the typed brief, alias, preferences and a 25 × 25 block area sampled at two-block spacing. Heights are relative and unknown cells remain unknown. The app keeps absolute map coordinates local. Do not type sensitive information in a brief.
+On a launch with an Astra design allowance, choose an assigned designer, enter a brief, and optionally choose **Include a map area**. Enter the center X and Z of a discovered area. The owner can inspect the sample count. The provider receives the typed brief, alias, preferences and a 13 × 13 grid covering at least 25 × 25 blocks and expanding for larger plots. Heights are relative and unknown cells remain unknown. The app keeps absolute map coordinates local. Do not type sensitive information in a brief.
 
-**Design … with Astra** requests a validated Studio edition. If the crew is already busy, **Draft … with Astra** updates the editor and leaves the project alone. Keep Studio open for the result. You can export this draft immediately or select its scale and use **Preview in Projects** when construction ends.
+**Design … with Astra** requests a Studio edition for Projects. To explore a new idea in the editor without changing the current project, use **Generate house**. Keep Studio open for the result. You can export it or use **Preview in Projects** when ready.
 
 Check **Projects → Build preview** to authorize workers. If the sampled center was known and dry, the confirmation offers a local meeting point. The three workers must be on the ground within 96 blocks. They walk there and survey for a door within 16 horizontal blocks and six vertical blocks of the point. Clear the checkbox to survey near the leader. The build may decline if the approach, clearances, claims or terrain fail. A separate site review can use another plan request to select among measured plots before work begins. The mod rechecks every placement.
 
 ## Import into survival
 
 **Projects → Import and review** accepts any Sponge, structure or Litematica file up to 8 MiB. Small shelters and timber houses that match the [strict shapes](IMPORTS.md) use their tuned builders. Everything else, including an exported Studio estate, uses the [general survival builder](IMPORTS.md#any-other-schematic). Projects shows a **Survival feasibility** report with the blocks that can't be built in survival, the materials to supply and an effort estimate. Exact imports keep their materials and direction. The general builder expects a clear, level site. See [terrain decisions](EXPERT_BUILDING.md) for slope limits.
+
+Builders check for the nearest placement they can pay for and reach before walking. They can craft from their packs or a reachable bench, extend a paid pillar for the next course and share a step if two workers get trapped. A worker at a safe break between placements can repair blast damage and resume the same assignment. The crew still checks each placement and removes temporary supports.
 
 ## Mountain chalet
 

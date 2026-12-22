@@ -57,6 +57,7 @@ final class Waypoints {
     private final PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::estimate)
             .thenComparingInt(n -> n.step.cell().x()).thenComparingInt(n -> n.step.cell().z()));
     private final Node start;
+    private Cell alongEdge;
     private Node best;
     private double bestScore = Double.NEGATIVE_INFINITY;
     private int expanded;
@@ -129,6 +130,26 @@ final class Waypoints {
                 + (canopy ? 3.5 : 1) * elevation;
     }
 
+    // With two recent treads along a wall and an open step ahead,
+    // turning back one lane over mostly shows the same wall again. Give
+    // continuing the detour a chance to reveal the corner. A dead end,
+    // a change of level or a planned retreat should never get this bias.
+    private boolean continuingAlongEdge(Node node) {
+        if (canopy || leave != null || recent.size() < 2 || node.parent != start) return false;
+        var from = start.step.cell();
+        var next = node.step.cell();
+        if (recent.contains(next) || from.diagonal(next) || !neighbors.floor(next).level(start.step.y())) return false;
+        int dx = next.x() - from.x(), dz = next.z() - from.z();
+        if (!recent.contains(new Cell(from.x() - dx, from.z() - dz))
+                || !recent.contains(new Cell(from.x() - 2 * dx, from.z() - 2 * dz))) return false;
+        double gx = x - from.x() - 0.5, gz = z - from.z() - 0.5;
+        if (Math.abs(gx * dx + gz * dz) >= Math.abs(gx * dz - gz * dx)) return false;
+        var toward = new Cell(from.x() + (dx == 0 ? (int) Math.signum(gx) : 0),
+                from.z() + (dz == 0 ? (int) Math.signum(gz) : 0));
+        var front = neighbors.floor(toward);
+        return front != null && !front.reachableFrom(neighbors.floor(from), y);
+    }
+
     private boolean trapped(Cell cell) {
         for (var pocket : pockets) if (pocket.contains(cell)) return true;
         return false;
@@ -162,6 +183,12 @@ final class Waypoints {
                 double distance = cell.distance(start.step.cell().x() + 0.5, start.step.cell().z() + 0.5);
                 // Prefer new viewpoints even if moving along the edge briefly increases distance.
                 double score = 1.4 * progress + distance - node.penalty;
+                if (alongEdge != null && progress < 3) {
+                    var from = start.step.cell();
+                    int along = (cell.x() - from.x()) * (alongEdge.x() - from.x())
+                            + (cell.z() - from.z()) * (alongEdge.z() - from.z());
+                    if (along <= 0) score -= 1.4 * span;
+                }
                 // On a crown, stepping back into the same shallow pocket can look like
                 // progress forever. Keep the way through it open but seek a fresh endpoint.
                 if (canopy && recent.contains(cell)) score -= 18;
@@ -207,7 +234,9 @@ final class Waypoints {
             if (here.x() - before.x() != cell.x() - here.x()
                     || here.z() - before.z() != cell.z() - here.z()) penalty += 0.4;
         }
-        open.add(new Node(new Step(cell, floor.y()), from, from.depth + 1, remaining(cell, floor.y()), penalty));
+        var node = new Node(new Step(cell, floor.y()), from, from.depth + 1, remaining(cell, floor.y()), penalty);
+        if (continuingAlongEdge(node)) alongEdge = cell;
+        open.add(node);
     }
 
     Deque<Step> path() {

@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
 import type { Control, Monitor } from './monitor';
 import { activeProject, BlueprintFile, dateTime, HouseSchema, humanize, ModeSchema, modelFor, previewSignature, PrioritySchema,
-  Expansion, ShelterSchema, studioStyles, Styles, Woods, worldScope } from './data';
+  Expansion, ShelterSchema, slotLabel, studioStyles, Styles, Woods, worldScope } from './data';
 import { Mark, Modal } from './ui';
 import { SiteWork } from './SiteWork';
 import { isJob, jobs, type Job } from './jobRequest';
@@ -245,7 +245,7 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
         <div><dt>Server profile</dt><dd>{humanize(m.host.launch.performance)}</dd></div>
         <div><dt>Default interpreter</dt><dd>{m.host.launch.model ? 'Ollama · ' + m.host.launch.model : 'Direct instructions'}</dd></div>
         {Object.entries(m.host.launch.models ?? {}).map(([slot, model]) =>
-          <div key={slot}><dt>{m.agents.find(a => a.slot === slot)?.alias ?? slot}</dt><dd>{model ?? 'Direct instructions'}</dd></div>)}
+          <div key={slot}><dt>{m.agents.find(a => a.slot === slot)?.alias ?? slotLabel(slot)}</dt><dd>{model ?? 'Direct instructions'}</dd></div>)}
         <div><dt>Inference profile</dt><dd>{humanize(m.host.launch.profile)}</dd></div>
       </dl>}
       {request.type === 'join' && <>

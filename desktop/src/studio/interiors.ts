@@ -1,6 +1,6 @@
 import { bearings, steps, type Dir, type Role } from './blocks.ts';
 import type { FloorPattern, InteriorPalette, Random, RoomKit } from './concept.ts';
-import type { StudioBrief } from './types.ts';
+import type { Amenities, StudioBrief } from './types.ts';
 
 // Rooms are furnished from a closed set of multi-block kits. Each piece declares its cells, the
 // cells someone must be able to stand in to use it, and whether it needs a solid wall behind it.
@@ -197,7 +197,7 @@ function pieces(kind:string, m:Mats, r:Random, room:Room, plants:()=>string):Pie
 
 /** Furnishes one room in place. Returns the pieces and feature pieces it placed. */
 export function furnishRoom(g:Surface, room:Room, palette:InteriorPalette, pattern:FloorPattern, theme:StudioBrief['theme'],
-  wood:string, dark:string, r:Random, requireBed=false):Placed {
+  wood:string, dark:string, r:Random, requireBed=false, requested?:Amenities):Placed {
   const m=interiorMaterials(palette,theme,wood,dark,room.accent);
   const {x0,z0,x1,z1,y}=room;
   const key=(x:number,z:number)=>x+64*z;
@@ -222,6 +222,7 @@ export function furnishRoom(g:Surface, room:Room, palette:InteriorPalette, patte
   // Entries: room cells beside a door, an opening or a ladder. Each keeps a two-cell landing.
   const entries:[number,number][]=[];
   const reserved=new Set<number>();
+  const keepAir=new Set<number>();
   for(let x=x0;x<=x1;x++) for(let z=z0;z<=z1;z++) {
     if(!inRoom(x,z)) continue;
     const here=g.get(x,y,z);
@@ -312,7 +313,7 @@ export function furnishRoom(g:Surface, room:Room, palette:InteriorPalette, patte
         if(!inRoom(x,z)||g.get(x,yy,z)!==''||yy>=y+room.h) { ok=false; break; }
         if(reserved.has(key(x,z))) { ok=false; break; }
         if(yy===y&&!g.get(x,y-1,z)) { ok=false; break; }
-        if(yy<=y+1&&!state.includes('_banner')) taken.add(key(x,z));
+        if(state&&yy<=y+1&&!state.includes('_banner')) taken.add(key(x,z));
       }
       if(!ok) continue;
       for(const [x,z] of spot.water) if(!inRoom(x,z)||reserved.has(key(x,z))||g.get(x,y,z)!==''||g.role(x,y-1,z)!=='foundation'||y-1!==0) ok=false;
@@ -332,7 +333,10 @@ export function furnishRoom(g:Surface, room:Room, palette:InteriorPalette, patte
       if(++checks>80) break;
       if(!connected(taken,reach.length?[reach]:[])) continue;
       for(const [x,z] of spot.water) g.set(x,y-1,z,'water','interior');
-      for(const [x,yy,z,state] of spot.cells) g.set(x,yy,z,state,'interior');
+      for(const [x,yy,z,state] of spot.cells) {
+        if(state) g.set(x,yy,z,state,'interior');
+        else { keepAir.add(key(x,z)); reserved.add(key(x,z)); }
+      }
       for(const k of taken) used.add(k);
       if(reach.length) needs.push(reach);
       placedPieces.push(p.id);
@@ -344,6 +348,26 @@ export function furnishRoom(g:Surface, room:Room, palette:InteriorPalette, patte
     }
     return false;
   };
+  // Empty cells inside these pieces reserve clear space against later
+  // carpets, lights and furniture. The same flood test protects every entrance.
+  if(requested?.portal && room.h>=5) {
+    const cells:Cell[]=[];
+    for(let x=0;x<4;x++) for(let h=0;h<5;h++)
+      cells.push([x,h,0,x===0||x===3||h===0||h===4?'obsidian':'']);
+    if(place({id:'portal frame',cells,reach:[[1,1],[2,1],[1,-1],[2,-1]],feature:'portal'})) requested.portal=false;
+  }
+  if(requested?.enchanting) {
+    const cells:Cell[]=[[0,0,0,'enchanting_table']];
+    for(let x=-2;x<=2;x++) {
+      cells.push([x,0,-2,'bookshelf']);
+      if(x!==0) cells.push([x,1,-2,'bookshelf']);
+    }
+    for(let z=-1;z<=1;z++) for(let x=-2;x<=2;x++) {
+      if(Math.abs(x)===2) cells.push([x,0,z,'bookshelf']);
+      else if(x||z) cells.push([x,0,z,''],[x,1,z,'']);
+    }
+    if(place({id:'enchanting library',cells,reach:[[0,1]],feature:'enchanting'})) requested.enchanting=false;
+  }
   // Bedrooms try their bed first; every room tries pieces in kit order and keeps the first fit.
   // Big rooms go round the kit again, so furniture keeps pace with floor area.
   const area=[...Array(x1-x0+1).keys()].reduce((t,i)=>t+[...Array(z1-z0+1).keys()].filter(j=>inRoom(x0+i,z0+j)).length,0);
@@ -357,6 +381,11 @@ export function furnishRoom(g:Surface, room:Room, palette:InteriorPalette, patte
     if(round>0) for(const once of ['bed','pool','bar']) groups.add(once);
     // The main room gets a feature piece first: its kit's own, else a planter box, a hearth or a book wall.
     if(round===0&&requireBed) for(const p of order) if(p.bed&&place(p)) break;
+    if(round===0&&requested?.storage) {
+      const barrels:Piece={id:'storage rack',wall:true,feature:'storage',reach:[[0,1]],
+        cells:[[0,0,0,'barrel[facing=@S]'],[0,1,0,'barrel[facing=@S]']]};
+      while(requested.storage>0 && (place(barrels)||place({...barrels,wall:false}))) requested.storage-=2;
+    }
     if(round===0&&room.main) for(const p of [...order.filter(p=>p.feature&&!p.bed),...pieces('feature',m,r,room,()=>r.pick(m.plants))]) if(p.feature&&place(p)) break;
     for(const p of order) place(p);
   }
@@ -364,7 +393,7 @@ export function furnishRoom(g:Surface, room:Room, palette:InteriorPalette, patte
     const xs=cells.map(c=>c[0]), zs=cells.map(c=>c[1]);
     const a=Math.min(...xs), b=Math.max(...xs), c=Math.min(...zs), d=Math.max(...zs);
     for(const [x,z] of cells) {
-      if(!inRoom(x,z)||g.get(x,y,z)!==''||!g.get(x,y-1,z)||g.get(x,y-1,z)==='water') continue;
+      if(keepAir.has(key(x,z))||!inRoom(x,z)||g.get(x,y,z)!==''||!g.get(x,y-1,z)||g.get(x,y-1,z)==='water') continue;
       const edge=x===a||x===b||z===c||z===d;
       g.set(x,y,z,(edge?m.rug[0]:m.rug[1])+'_carpet','interior');
     }
@@ -383,6 +412,7 @@ export function furnishRoom(g:Surface, room:Room, palette:InteriorPalette, patte
   for(let x=x0+(hx>>1);x<=x1;x+=hx) for(let z=z0+(hz>>1);z<=z1;z+=hz) spots.push([x,z]);
   let lit=0;
   for(const [x,z] of spots) {
+    if(keepAir.has(key(x,z))) continue;
     const ly=y+Math.min(2,room.h-1);
     if(ly<=y+1&&!g.get(x,ly,z)) continue;
     let ceiling=0;
@@ -399,7 +429,7 @@ export function furnishRoom(g:Surface, room:Room, palette:InteriorPalette, patte
   // Narrow rooms take a torch on the wall instead of a lantern in the way.
   const solid=(s:string)=>!!s&&!/_stairs|_slab|_fence|_wall\[|glass|_pane|_door|_trapdoor|_leaves|ladder|lantern|torch|vine|_banner|bookshelf/.test(s);
   if(!lit) for(let x=x0;x<=x1&&!lit;x++) for(let z=z0;z<=z1&&!lit;z++) {
-    if(!inRoom(x,z)||g.get(x,y+1,z)) continue;
+    if(keepAir.has(key(x,z))||!inRoom(x,z)||g.get(x,y+1,z)) continue;
     for(const d of bearings) {
       const bx=x-steps[d][0], bz=z-steps[d][1];
       if(inRoom(bx,bz)||!solid(g.get(bx,y+1,bz))) continue;

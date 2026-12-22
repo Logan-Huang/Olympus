@@ -79,16 +79,20 @@ final class NavigationRoute {
                 boolean diagonal = center.diagonal(cell);
                 if (diagonal && (!level(new Cell(center.x, cell.z), from.y)
                         || !level(new Cell(cell.x, center.z), from.y))) continue;
-                Surface floor = observed.get(cell);
-                if (floor == null) {
-                    if (samples == 0) return false;
-                    samples--;
-                    floor = sensor.apply(cell);
-                    observed.put(cell, floor);
-                }
+                Surface floor = sample(cell, sensor);
+                if (floor == null) return false;
                 if (!diagonal || floor.level(from.y)) cells[count++] = cell;
             }
             return true;
+        }
+
+        private Surface sample(Cell cell, Function<Cell, Surface> sensor) {
+            Surface seen = observed.get(cell);
+            if (seen != null || samples == 0) return seen;
+            samples--;
+            Surface floor = sensor.apply(cell);
+            observed.put(cell, floor);
+            return floor;
         }
 
         private boolean level(Cell cell, double y) {
@@ -104,6 +108,7 @@ final class NavigationRoute {
     private final Map<Cell, Node> cheapest = new HashMap<>();
     private final Neighbors neighbors;
     private final Node origin;
+    private final Cell blockedFirst;
     private final double goalX;
     private final double goalY;
     private final double goalZ;
@@ -112,6 +117,12 @@ final class NavigationRoute {
     private int expanded;
 
     NavigationRoute(Cell start, Surface initial, double goalX, double goalY, double goalZ, double radius) {
+        this(start, initial, goalX, goalY, goalZ, radius, null);
+    }
+
+    NavigationRoute(Cell start, Surface initial, double goalX, double goalY, double goalZ, double radius,
+                    Cell blockedFirst) {
+        this.blockedFirst = blockedFirst;
         this.goalX = goalX;
         this.goalY = goalY;
         this.goalZ = goalZ;
@@ -140,35 +151,59 @@ final class NavigationRoute {
     boolean advance(Function<Cell, Surface> sensor, int expansions) {
         int steps = Math.clamp(expansions, 1, EXPANSIONS_PER_TICK);
         neighbors.budget(steps);
-        for (int budget = steps; budget > 0 && !open.isEmpty() && expanded < LIMIT; budget--) {
-            Node node = open.remove();
-            Cell cell = node.step.cell;
-            if (cheapest.get(cell) != node) continue;
+        for (int budget = steps; !open.isEmpty(); budget--) {
+            Node node = open.peek();
+            boolean current = cheapest.get(node.step.cell) == node;
+            // The cheapest queued path can already be complete after the last expansion.
+            // Recognizing that costs no observations and saves waiting for another tick.
+            if (current && (node.remaining == 0 || origin.remaining - node.remaining >= 2.0)) {
+                best = node;
+                return true;
+            }
+            if (expanded == LIMIT) return true;
+            if (budget == 0) return false;
+            open.remove();
+            if (!current) continue;
             expanded++;
             if (node.remaining < best.remaining) best = node;
-            if (node.remaining == 0 || origin.remaining - node.remaining >= 2.0) return true;
+            // With a tight arrival radius only one cell centre can qualify. Try the named
+            // tread first so even a one-expansion tick can start a jump or descent.
+            if (expanded == 1 && directStep(sensor)) continue;
             if (!neighbors.prepare(node.step, sensor)) {
                 open.add(node);
                 return expanded >= LIMIT;
             }
             for (int i = 0; i < neighbors.count(); i++) visit(node, neighbors.cell(i));
         }
-        return open.isEmpty() || expanded == LIMIT;
+        return true;
     }
 
-    private void visit(Node from, Cell cell) {
+    private boolean directStep(Function<Cell, Surface> sensor) {
+        if (radius >= 1) return false;
+        var target = new Cell((int) Math.floor(goalX), (int) Math.floor(goalZ));
+        if (origin.step.cell.blocks(target) != 1) return false;
+        double offset = target.distance(goalX, goalZ);
+        if (offset > radius || offset + radius >= 1) return false;
+        var landing = neighbors.sample(target, sensor);
+        return remaining(target, landing.y) == 0 && visit(origin, target);
+    }
+
+    private boolean visit(Node from, Cell cell) {
+        // A missed jump rules out this takeoff. The same landing may be reachable from the side.
+        if (from == origin && cell.equals(blockedFirst)) return false;
         Surface next = neighbors.floor(cell);
-        if (!next.reachableFrom(neighbors.floor(from.step.cell), goalY)) return;
+        if (!next.reachableFrom(neighbors.floor(from.step.cell), goalY)) return false;
         double rise = next.y - from.step.y;
         double cost = from.cost + (from.step.cell.diagonal(cell) ? Math.sqrt(2) : 1) + Math.abs(rise);
         // At otherwise comparable cost choose a sustained heading, especially
         // when the next partial search starts at the end of this short leg.
         if (from.previous != null && !straight(from.previous.step.cell, from.step.cell, cell)) cost += 0.12;
         Node previous = cheapest.get(cell);
-        if (previous != null && cost >= previous.cost) return;
+        if (previous != null && cost >= previous.cost) return false;
         Node node = new Node(new Step(cell, next.y), cost, remaining(cell, next.y), from);
         cheapest.put(cell, node);
         open.add(node);
+        return true;
     }
 
     private static boolean straight(Cell before, Cell here, Cell next) {

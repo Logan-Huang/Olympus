@@ -10,9 +10,15 @@ import java.util.Optional;
 import java.util.Properties;
 
 record Roster(List<Agent> members) {
+    // Slot keys are permanent. Existing player data, roles and controller grants use their UUIDs.
     static final List<String> SLOTS = List.of("Atlas", "Athena", "Apollo", "Hephaestus",
             "Hades", "Demeter", "Artemis", "Ares", "Hermes", "Poseidon",
-            "Iris", "Daedalus", "Persephone", "Orion", "Hestia");
+            "Iris", "Daedalus", "Persephone", "Orion", "Hestia",
+            "bot16", "bot17", "bot18", "bot19", "bot20", "bot21", "bot22", "bot23", "bot24", "bot25");
+
+    private static String defaultName(String slot) {
+        return "bot" + (SLOTS.indexOf(slot) + 1);
+    }
 
     static boolean known(java.util.UUID id) {
         return SLOTS.stream().anyMatch(slot -> new Agent(slot, slot).id().equals(id));
@@ -30,8 +36,9 @@ record Roster(List<Agent> members) {
         }
         var seen = new HashSet<String>();
         var agents = SLOTS.stream().map(slot -> {
-            var alias = names.getProperty(slot, slot);
-            if (!seen.add(alias.toLowerCase(Locale.ROOT))) {
+            var alias = names.getProperty(slot, defaultName(slot));
+            if (!seen.add(alias.toLowerCase(Locale.ROOT)) || SLOTS.stream().anyMatch(other ->
+                    !slot.equals(other) && other.equalsIgnoreCase(alias) && !names.containsKey(other))) {
                 throw new IllegalArgumentException("Duplicate Olympus alias for " + slot);
             }
             return new Agent(slot, alias);
@@ -40,7 +47,9 @@ record Roster(List<Agent> members) {
     }
 
     Optional<Agent> find(String alias) {
-        return members.stream().filter(agent -> agent.alias().equalsIgnoreCase(alias)).findFirst();
+        // Receipts and project orders saved before numbered aliases still name the original crew.
+        return members.stream().filter(agent -> agent.alias().equalsIgnoreCase(alias)
+                || agent.slot().equalsIgnoreCase(alias) && agent.alias().equals(defaultName(agent.slot()))).findFirst();
     }
 
     /** A single unambiguous letter correction is only a hint. It never selects a worker. */

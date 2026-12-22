@@ -57,7 +57,7 @@ fn parse(data: &str, fresh: bool) -> Option<Rules> {
         revision: URL_SAFE_NO_PAD.encode(Sha256::digest(data.as_bytes())),
         view_distance: prop("view-distance", "6").parse().ok()?,
         simulation_distance: prop("simulation-distance", "5").parse().ok()?,
-        max_players: prop("max-players", "20").parse().ok()?,
+        max_players: prop("max-players", "30").parse().ok()?,
         seed: fresh.then(|| seed.to_owned()),
     })
 }

@@ -122,9 +122,13 @@ final class GroveMemory {
             case "Ares" -> 12;
             case "Hestia" -> 13;
             case "Hephaestus" -> 14;
-            default -> throw new IllegalArgumentException("Unrecognized player slot");
+            default -> {
+                int index = Roster.SLOTS.indexOf(slot);
+                if (index < 0) throw new IllegalArgumentException("Unrecognized player slot");
+                yield index;
+            }
         };
-        // A stride of four visits all 15 sectors without sending two scouts the same way.
+        // A stride of four visits all 25 sectors without sending two scouts the same way.
         int count = Roster.SLOTS.size();
         return (sector + Math.floorMod(failures, count) * 4) % count * 360 / count;
     }

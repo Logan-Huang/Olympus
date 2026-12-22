@@ -100,6 +100,7 @@ export function prompt(input: ReasoningInput) {
         ...(input.concept ? [
           'Also compose an original concept for a Design Studio draft that the desktop builds locally. Honour the archetype, roof, towers, storeys and features the brief names. A castle or fortress brief needs the castle archetype with battlements and a gatehouse.',
           'Otherwise make a striking, buildable choice for the plot. Large plots suit courtyards, U plans, clusters and towers. Narrow plots suit tower houses, longhouses and cottages. Keep at most five features that suit the archetype.',
+          'Where a Map is present, follow contours. Keep ridges and water open, use compact wings on steep sites, and put towers on the higher side. For a Nether portal, enchanting library or storage hall choose roomy interiors. The desktop reserves the requested fittings.',
           'When the envelope ends with Concept unlike and a code, choose a clearly different massing, roof or archetype unless the brief fixes them.',
           'Furnish it too: one interior palette, one floor pattern and up to three distinct room kits, honouring rooms, colours and floors the brief names. Modern suits colourful or contemporary briefs. The desktop always adds a bedroom with a bed, joins buildings through open doorways and fills each room with patterned floors, lights and a feature piece.',
         ] : []),
