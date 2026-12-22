@@ -28,7 +28,7 @@ final class ShieldRun implements Skill {
     private Walk approach;
     private BlockPos seen;
     private HandOver toss;
-    private int ticks, given, walks, misses, nextToss;
+    private int ticks, given, walks, misses, nextToss, still, patience;
     private String detail = "bringing iron for shields";
 
     private ShieldRun(Tasks tasks) { this.tasks = tasks; }
@@ -72,6 +72,7 @@ final class ShieldRun implements Skill {
             var result = toss.tick(p);
             if (result == Outcome.RUNNING) return result;
             toss.stop(p);
+            tasks.endMeeting(mate, p);
             if (result == Outcome.SUCCESS) {
                 given++;
                 Olympus.LOG.info("event=shield_iron donor={} recipient={} left={}", p.getScoreboardName(),
@@ -94,10 +95,14 @@ final class ShieldRun implements Skill {
                     .min(Comparator.comparingDouble(p::distanceToSqr)).orElse(null);
             if (mate == null) return end("everyone has been served");
             tried.add(mate.getUUID());
-            walks = misses = 0;
+            walks = misses = still = patience = 0;
             detail = "bringing " + mate.getScoreboardName() + " iron for a shield";
         }
         if (!unguarded(p, mate)) return skip(p);
+        // The walk ended below someone up in a tree or on a wall. They come down again.
+        if (walks > 0 && approach == null && Math.abs(mate.getY() - p.getY()) > 1.6 && p.position().subtract(mate.position()).horizontalDistance() < 6) {
+            return await(p);
+        }
         // The ordinary walk finds the way. The last steps follow a partner who may still be moving.
         if (p.distanceToSqr(mate) > 5 * 5 || !p.hasLineOfSight(mate)) {
             if (approach == null || seen.distSqr(mate.blockPosition()) > 12 * 12) {
@@ -115,6 +120,9 @@ final class ShieldRun implements Skill {
         if (approach != null) approach.stop(p);
         approach = null;
         if (ticks < nextToss) return Outcome.RUNNING;
+        // Anyone on the move is asked to stop for a moment. A cut or a craft is finished first.
+        still = mate.getDeltaMovement().horizontalDistance() < 0.03 ? still + 1 : 0;
+        if (!tasks.meet(mate, p) && still < 30) return await(p);
         var away = p.position().subtract(mate.position()).horizontal();
         if (away.length() < 1.1) {
             // Too close to throw: the donor would pick it up again.
@@ -129,7 +137,13 @@ final class ShieldRun implements Skill {
         return Outcome.RUNNING;
     }
 
+    private Outcome await(EntityPlayerMPFake p) {
+        Survival.inputs(p).stopMovement();
+        return ++patience > 400 ? skip(p) : Outcome.RUNNING;
+    }
+
     private Outcome skip(EntityPlayerMPFake p) {
+        tasks.endMeeting(mate, p);
         if (approach != null) approach.stop(p);
         approach = null;
         mate = null;
@@ -152,6 +166,7 @@ final class ShieldRun implements Skill {
     @Override public void stop(EntityPlayerMPFake p) {
         if (approach != null) approach.stop(p);
         if (toss != null) toss.stop(p);
+        if (mate != null) tasks.endMeeting(mate, p);
         approach = null;
         toss = null;
     }

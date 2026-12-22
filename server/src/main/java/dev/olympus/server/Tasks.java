@@ -43,6 +43,8 @@ final class Tasks {
     java.util.function.Supplier<java.util.List<EntityPlayerMPFake>> crew = java.util.List::of;
     /** What a builder who only waits for the others can do for the crew meanwhile. */
     java.util.function.Function<EntityPlayerMPFake, Skill> errands = p -> null;
+    private record Meeting(EntityPlayerMPFake donor, MeetingStop stop) {}
+    private final Map<UUID, Meeting> meetings = new HashMap<>();
     Agent courier;
     int courierUntil;
     private final Map<Agent, Job> jobs = new HashMap<>();
@@ -378,6 +380,33 @@ final class Tasks {
         return job;
     }
 
+    /** Ask a working resident to stand still for a hand-over. True once they do. */
+    boolean meet(EntityPlayerMPFake recipient, EntityPlayerMPFake donor) {
+        var meeting = meetings.get(recipient.getUUID());
+        if (meeting == null || meeting.donor != donor) {
+            if (meeting != null && !meeting.stop.over()) return false;
+            meetings.put(recipient.getUUID(), meeting = new Meeting(donor, new MeetingStop(donor.level().getServer().getTickCount())));
+        }
+        return meeting.stop.standing();
+    }
+
+    void endMeeting(EntityPlayerMPFake recipient, EntityPlayerMPFake donor) {
+        var meeting = meetings.get(recipient.getUUID());
+        if (meeting != null && meeting.donor == donor) meetings.remove(recipient.getUUID());
+    }
+
+    private boolean meets(EntityPlayerMPFake p) {
+        var meeting = meetings.get(p.getUUID());
+        if (meeting == null || meeting.stop.over()) return false;
+        var donor = meeting.donor;
+        boolean walking = p.onGround() && !p.isInLiquid() && !p.isUsingItem() && p.containerMenu == p.inventoryMenu
+                && p.getDeltaMovement().horizontalDistance() > 0.05;
+        if (!meeting.stop.hold(p.level().getServer().getTickCount(), walking,
+                donor.isAlive() && !donor.isRemoved() && donor.level() == p.level() && donor.distanceToSqr(p) < 7 * 7)) return false;
+        Survival.inputs(p).stopMovement();
+        return true;
+    }
+
     void tick(Agent agent, EntityPlayerMPFake player) {
         var job = currentJob(agent,player);
         if (job == null) return;
@@ -430,6 +459,7 @@ final class Tasks {
                 Olympus.LOG.info("event=task_resume agent={} id={} task={} awayTicks={}",
                         agent.alias(), job.id(), job.skill().skillName(), away);
             }
+            if (meets(player)) return;
             var result = job.skill().tick(player);
             if (result != Skill.Outcome.RUNNING) {
                 finish(agent, player, result == Skill.Outcome.SUCCESS ? "succeeded" : "failed", job.skill().detail());
