@@ -122,6 +122,10 @@ final class Claims {
         this.chart = chart;
     }
 
+    /** The crew's map of the last seen top of each column, when there is one. */
+    java.util.function.BiFunction<Integer, Integer, LiveTerrain.Cell> map = (x, z) -> null;
+    LiveTerrain.Cell sighted(int x, int z) { return map.apply(x, z); }
+
     boolean acquire(ServerPlayer player, BlockPos pos, Skill task) {
         var key = GlobalPos.of(player.level().dimension(), pos.immutable());
         var existing = holders.putIfAbsent(key, task);

@@ -108,6 +108,7 @@ final class NavigationTerrain {
 
     Surface at(Cell cell) {
         var surface = observations.computeIfAbsent(cell, this::observe);
+        if (surface.usable() && surface.y() < player.getY() - 1.1 && HoleWatch.trap(player, cell.x(), cell.z(), surface.y())) return Surface.UNKNOWN;
         if (!lavaMargin || !surface.usable() || cell.x() == player.getBlockX() && cell.z() == player.getBlockZ()) return surface;
         return margins.computeIfAbsent(cell, this::besideHazard) ? Surface.UNKNOWN : surface;
     }

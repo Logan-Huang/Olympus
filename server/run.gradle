@@ -111,6 +111,13 @@ def registerServer = { String name, int phase ->
                     systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
                 }
             }
+            // Small holes of many shapes with a worker in each (HoleProbe).
+            if (phase == 276) {
+                timeout = Duration.ofMinutes(30)
+                ['holeCases':'', 'holeRate':'100', 'holeStrict':'false', 'holeTrace':'false'].each { key, value ->
+                    systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
+                }
+            }
             if (phase == 57) systemProperty 'olympus.test.portalFar', providers.gradleProperty('portalFar').getOrElse('stone')
             if (phase == 180) systemProperty 'olympus.test.portalShove', providers.gradleProperty('portalShove').getOrElse('false')
             if (phase == 180) systemProperty 'olympus.test.portalDeep', providers.gradleProperty('portalDeep').getOrElse('false')
@@ -444,7 +451,7 @@ def registerServer = { String name, int phase ->
                 // A natural world has no test floor to guard. A protected layer there only stops the miner from going down.
                 def wild = phase == 182 && providers.gradleProperty('netherWild').getOrElse('false').toBoolean()
                 new File(configDir, 'olympus-protected.txt').text = wild ? 'minecraft:overworld -64 318 -64 64 318 64'
-                        : phase == 95 || phase == 182 || phase == 183 || phase == 264 || phase == 278 ? 'minecraft:overworld -64 -20 -64 64 -20 64' : tallManor
+                        : phase == 95 || phase == 182 || phase == 183 || phase == 264 || phase == 276 || phase == 278 ? 'minecraft:overworld -64 -20 -64 64 -20 64' : tallManor
                         ? 'minecraft:overworld -64 -45 -64 64 -45 64'
                         : phase == 18 || phase == 20 || phase == 38 || phase == 46 || phase == 58 || phase == 62 || phase == 64 || phase == 66 || phase == 68 || phase == 78 || (phase == 82 && providers.gradleProperty('hillside').getOrElse('false').toBoolean())
                         ? 'minecraft:overworld -64 -50 -64 64 -50 64' : 'minecraft:overworld -64 -55 -64 64 -55 64'
@@ -490,10 +497,10 @@ def registerServer = { String name, int phase ->
                         biome:'minecraft:plains', layers:[[block:'minecraft:bedrock', height:1], [block:'minecraft:stone', height:8],
                             [block:'minecraft:dirt', height:3], [block:'minecraft:grass_block', height:1]]])])
                 else if (phase) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
-                    'generate-structures':'false', 'difficulty':'normal',
+                    'generate-structures':'false', 'difficulty':'normal', 'max-tick-time': phase == 276 ? '-1' : '60000',
                     'generator-settings':groovy.json.JsonOutput.toJson([
-                        biome:'minecraft:plains', layers:[[block:'minecraft:bedrock', height:1],
-                            [block:'minecraft:dirt', height:2], [block:'minecraft:grass_block', height:1]]])])
+                        biome:'minecraft:plains', layers:[[block:'minecraft:bedrock', height:1]] + (phase == 276 ? [[block:'minecraft:stone', height:6]] : []) + [
+                            [block:'minecraft:dirt', height: phase == 276 ? 7 : 2], [block:'minecraft:grass_block', height:1]]])])
                 settings.withOutputStream { defaults.store(it, 'Olympus private development server') }
             }
             def existing = readProperties(settings)
@@ -671,6 +678,7 @@ registerServer('smokeBlazeRods', 181)
 registerServer('smokeNetherSearch', 182)
 registerServer('smokeDouse', 183)
 registerServer('smokeTimberField', 220)
+registerServer('smokeHoles', 276)
 registerServer('smokeUnfinishedTrees', 262)
 registerServer('smokeUnfinishedReturn', 263)
 registerServer('smokeTreeRest', 264)

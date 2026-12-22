@@ -14,6 +14,10 @@ final class Follow {
     private final String name;
     private final Navigator navigation = new Navigator();
     private int ticks;
+    /** Where they were last in view, and for how long they have not been: a rim or a corner hides them for a moment. */
+    private net.minecraft.world.phys.Vec3 seen;
+    private int hidden;
+    private static final int PATIENCE = 60;
 
     Follow(EntityPlayerMPFake walker, ServerPlayer target) {
         if (!visible(walker, target)) {
@@ -29,9 +33,21 @@ final class Follow {
 
     Result tick(EntityPlayerMPFake walker) {
         var goal = walker.level().getServer().getPlayerList().getPlayer(target);
-        if (++ticks > 20 * 60 * 5 || !visible(walker, goal)) {
+        boolean visible = visible(walker, goal);
+        if (visible) {
+            seen = goal.position();
+            hidden = 0;
+        }
+        if (++ticks > 20 * 60 * 5 || !visible && (seen == null || goal == null || !goal.isAlive() || goal.level() != walker.level()
+                || ++hidden > PATIENCE && !HoleWatch.holds(walker, seen))) {
             navigation.stop(walker);
             return ticks > 20 * 60 * 5 ? Result.TIMEOUT : Result.LOST;
+        }
+        if (!visible) {
+            // Go to where they were last seen.
+            var way = navigation.tick(walker, seen, 1.5);
+            if (way == Navigator.Result.ARRIVED) hidden = PATIENCE;
+            return Result.WALKING;
         }
         return switch (navigation.tick(walker, goal.position(), 2.5)) {
             case WALKING -> Result.WALKING;

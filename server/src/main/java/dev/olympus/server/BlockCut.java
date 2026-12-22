@@ -32,6 +32,7 @@ final class BlockCut implements Skill {
     private int ticks;
     private String detail;
     private Claims foliage;
+    private java.util.function.BiPredicate<BlockPos, BlockState> bare;
 
     BlockCut(BlockPos pos, Vec3 point) {
         this.pos = pos.immutable();
@@ -60,6 +61,17 @@ final class BlockCut implements Skill {
         boolean leaf = state.is(BlockTags.LEAVES) && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true);
         return (leaf || litter(state) || state.is(BlockTags.OVERWORLD_NATURAL_LOGS)) && state.getFluidState().isEmpty()
                 && !claims.inYard(pos) && !claims.building(pos) && Protection.permits(p, pos);
+    }
+
+    /** Any natural block or plant, also without the tool that would keep it: somebody has to get out of a hole. */
+    static BlockCut bare(BlockPos pos, Vec3 point, java.util.function.BiPredicate<BlockPos, BlockState> rule) {
+        var cut = new BlockCut(pos, point);
+        cut.bare = rule;
+        return cut;
+    }
+
+    private boolean allowed(EntityPlayerMPFake p, BlockState state) {
+        return bare != null ? bare.test(pos, state) : foliage != null ? wild(p, pos, state, foliage) : cuttable(p, pos, state);
     }
 
     /** Only a witnessed, just-converted source. Its floor, water on three sides
@@ -127,25 +139,36 @@ final class BlockCut implements Skill {
         return best;
     }
 
+    /** The tool that helps, or else the hand: an empty slot, or anything that does not wear out. */
+    private static int helpful(EntityPlayerMPFake player, BlockState state) {
+        int slot = HoleSight.best(player, state);
+        if (slot >= 0) return slot;
+        var inventory = player.getInventory();
+        if (!inventory.getSelectedItem().isDamageableItem()) return inventory.getSelectedSlot();
+        slot = inventory.getFreeSlot();
+        for (int i = 0; slot < 0 && i < 36; i++) if (!inventory.getItem(i).isDamageableItem()) slot = i;
+        return slot < 0 ? inventory.getSelectedSlot() : slot;
+    }
+
     static boolean hasTool(EntityPlayerMPFake player, BlockState state) {
         return !state.requiresCorrectToolForDrops() || toolFor(player, state, false) >= 0;
     }
 
     @Override
     public Outcome tick(EntityPlayerMPFake player) {
-        int limit = seen != null && seen.is(Blocks.OBSIDIAN) ? 600 : 240;
+        int limit = bare != null ? 900 : seen != null && seen.is(Blocks.OBSIDIAN) ? 600 : 240;
         if (++ticks > limit || !player.isAlive() || player.containerMenu != player.inventoryMenu
                 || player.isPassenger() || !Protection.permits(player, pos)) return fail("unsafe cut");
         var current = player.level().getBlockState(pos);
         if (seen == null) {
-            if (foliage != null ? !wild(player, pos, current, foliage) : !cuttable(player, pos, current)) return fail("not a block to cut at " + pos.toShortString());
+            if (!allowed(player, current)) return fail("not a block to cut at " + pos.toShortString());
             seen = current;
         }
         var hit = Sight.aim(player, pos, point);
         if (hit == null) return fail("cannot aim at " + pos.toShortString());
         if (current != seen) return fail("block changed");
         if (side == null) {
-            int slot = toolFor(player, seen, ownCast);
+            int slot = bare != null ? helpful(player, seen) : toolFor(player, seen, ownCast);
             if (slot < 0 || !Craft.select(player, slot)) return fail("need the right tool");
             tool = player.getMainHandItem().copy();
             side = hit.getDirection();
