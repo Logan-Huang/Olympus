@@ -368,12 +368,23 @@ final class Reflexes {
                 requestsFood = civic && level < 18 && Provisions.count(player) == 0;
                 return true;
             }
-            if (critical && !guarded) {
+            // Not critical yet, but the next fight will be. Dig in for the night or find an animal, if the job can wait.
+            boolean frail = !critical && !guarded && civic && combat
+                    && MealPolicy.frail(level, player.getHealth(), Provisions.any(player))
+                    && (response == Response.RECOVER ? search.busy(now) || now - started < 60
+                    : now % 20 == 0 && search.canHelp(player, tasks.claims(), town, now, now - lowSince)
+                    && (!tasks.busy(agent) || tasks.yieldForRetreat(agent, player) != null));
+            boolean sheltered = !guarded && search.sheltered(player, now);
+            if (sheltered && !critical && !frail) search.wake();
+            if (critical && !guarded || frail || sheltered) {
                 takeOver(Response.RECOVER, agent, player, tasks);
-                requestsFood = civic && level < 18 && Provisions.count(player) == 0;
-                if (requestsFood) search.tick(player, tasks, town, combat, now, now - started,
+                boolean unfed = civic && level < 18 && Provisions.count(player) == 0;
+                // Nobody can hand a meal down through the lid.
+                requestsFood = unfed && !sheltered;
+                if (unfed || sheltered) search.tick(player, tasks, town, combat, now, now - started,
                         () -> initiative.reliefField(agent, player, tasks, player),
-                        waited -> MealRequests.rescue(agent, player, tasks, town, combat, initiative.home(agent), waited));
+                        waited -> MealRequests.rescue(agent, player, tasks, town, combat, initiative.home(agent),
+                                Math.max(waited, now - lowSince)));
                 else search.stop(player);
                 return true;
             }

@@ -24,6 +24,9 @@ final class RecoverySearch {
     private final RecoveryProgress progress = new RecoveryProgress();
     private final java.util.LinkedHashMap<BlockPos, MealPolicy.Miss> delayed = new java.util.LinkedHashMap<>();
     private int nextPantry, nextCache, nextTrip;
+    /** Kept across a short alarm, so the half-dug hole is finished instead of started again. */
+    private NightHole hole;
+    private int nextHole, dugAt;
     private RecoveryPantry pantry;
     private final CarriedRock rationHand = new CarriedRock();
     private int foodBefore;
@@ -43,11 +46,60 @@ final class RecoverySearch {
     }
 
     String detail() {
+        if (hole != null && action == null) return hole.detail();
         if (helper != null && (meeting != null || waitingForHelper > 0)) return "meeting " + helper.getScoreboardName() + " for food";
         if (pantry != null && action instanceof Walk) return "walking to the crew pantry for food";
         if (action instanceof Walk) return foraging ? "looking for food in the nearby grove" : "walking back to the house for help";
         if (action instanceof Hunt) return action.detail();
         return action == null ? waitingFor : action.detail();
+    }
+
+    /** Under the lid or on the way out. The player must not go back to work from down there. */
+    boolean sheltered(EntityPlayerMPFake p, int now) {
+        return hole != null && now - dugAt <= 200 && hole.inside(p);
+    }
+
+    void wake() { if (hole != null) hole.wake(); }
+
+    /** Something this search could do for a hurt worker who still stands: dig in at night, look for an animal by day. */
+    boolean canHelp(EntityPlayerMPFake p, Claims claims, Settlement town, int now, int hungry) {
+        if (TrekPlan.dark(MobDrops.dayTime(p.level().getOverworldClockTime()))) return canDig(p, claims, town, now);
+        return now >= nextTrip && hungry >= 300;
+    }
+
+    boolean busy(int now) { return hole != null && now - dugAt <= 200 || action != null; }
+
+    private boolean canDig(EntityPlayerMPFake p, Claims claims, Settlement town, int now) {
+        if (now < nextHole || !NightHole.wanted(p, claims) || CaveAscent.underBank(p)) return false;
+        for (var home : town.completed())
+            if (new BlockPos(home.x() + home.width() / 2, p.getBlockY(), home.z() + home.depth() / 2)
+                    .distSqr(p.blockPosition()) <= 32 * 32) return false;
+        return true;
+    }
+
+    /**
+     * Nobody carries a meal through the dark and no wound closes meanwhile. Waiting in the open is what kills:
+     * dig in, close the lid and come out at dawn.
+     */
+    private boolean shelter(EntityPlayerMPFake p, Claims claims, Settlement town, boolean starving, int now) {
+        if (hole != null && now - dugAt > 200 && !hole.inside(p)) hole = null;
+        if (hole == null) {
+            if (starving || helper != null || pantry != null || action != null && !(action instanceof Walk)
+                    || !canDig(p, claims, town, now)) return false;
+            stop(p);
+            hole = new NightHole(claims);
+            Olympus.LOG.info("event=night_shelter agent={} at={} health={} food={}", p.getScoreboardName(),
+                    p.blockPosition().toShortString(), p.getHealth(), p.getFoodData().getFoodLevel());
+        }
+        dugAt = now;
+        var result = hole.tick(p);
+        if (result == Skill.Outcome.RUNNING) return true;
+        Olympus.LOG.info("event=night_shelter_end agent={} at={} outcome={} detail={}", p.getScoreboardName(),
+                p.blockPosition().toShortString(), result, hole.detail());
+        hole.stop(p);
+        hole = null;
+        nextHole = now + 600;
+        return false;
     }
 
     boolean preparing(int now) {
@@ -75,6 +127,7 @@ final class RecoverySearch {
         int searching = progress.observe(now, p.getFoodData().getFoodLevel(), p.getHealth());
         waitingFor = "";
         boolean starving = p.getFoodData().getFoodLevel() <= 6;
+        if (shelter(p, claims, town, starving, now)) return;
         boolean overdue = MealPolicy.stranded(p.getFoodData().getFoodLevel(), p.getHealth(), waiting);
         // Preserve the uninterrupted wait required for last-resort foods.
         // Search and delivery retries can carry across safety interruptions.
@@ -165,7 +218,8 @@ final class RecoverySearch {
         }
         // Nobody came and nothing edible is in sight. Waiting cannot close a wound, a walk to an animal can.
         if (daylight && helper == null && pantry == null && now >= nextTrip && (action == null || action instanceof Walk)) {
-            nextTrip = now + 40;
+            // A worker who can still stand goes back to the job in between.
+            nextTrip = now + (p.getHealth() > 6 ? 600 : 40);
             var trip = journey.apply(waiting);
             if (trip != null) {
                 stop(p);
@@ -540,6 +594,7 @@ final class RecoverySearch {
         meeting = null;
         if (action != null) action.stop(p);
         action = null;
+        if (hole != null) hole.stop(p);
         if (!rationHand.isEmpty() && p.getFoodData().getFoodLevel() > foodBefore) rationHand.restore(p);
     }
 }

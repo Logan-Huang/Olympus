@@ -51,4 +51,11 @@ final class MealRecoveryTest {
         assertTrue(MealPolicy.packed(1, 1));
         assertTrue(MealPolicy.packed(0, 2));
     }
+
+    @Test void halfDeadWithoutFoodIsFrail() {
+        assertTrue(MealPolicy.frail(17, 10, false));
+        assertFalse(MealPolicy.frail(17, 10, true), "eat first");
+        assertFalse(MealPolicy.frail(18, 7, false), "already healing");
+        assertFalse(MealPolicy.frail(17, 11, false));
+    }
 }

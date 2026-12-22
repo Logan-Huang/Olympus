@@ -75,6 +75,11 @@ final class MealPolicy {
         return level < 18 && health < 10 && !food;
     }
 
+    /** Half dead, unable to heal and nothing in the pack. One arrow or one fuse decides the next fight. */
+    static boolean frail(int level, float health, boolean food) {
+        return level < 18 && health <= 10 && !food;
+    }
+
     /** Below 18 food a wound never closes. Rotten flesh feeds more than its Hunger takes back, so a
      * hurt worker who found nothing better for half a minute eats it, long before starvation. */
     static boolean festering(int level, float health, int waited) {

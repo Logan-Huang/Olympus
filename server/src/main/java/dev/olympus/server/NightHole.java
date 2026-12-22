@@ -23,11 +23,20 @@ final class NightHole implements Skill {
     private final Set<Cell> tried = new HashSet<>();
     private Skill child;
     private BlockPos top, walkTo;
-    private boolean giveUp;
+    private boolean giveUp, awake;
     private int ticks, settling, faults;
     private String detail = "digging in for the night";
 
     NightHole(Claims claims) { this.claims = claims; }
+
+    /** Nothing keeps the player here any longer. Open the lid now instead of at dawn. */
+    void wake() { awake = true; }
+
+    /** Below the ground it was dug into. */
+    boolean inside(EntityPlayerMPFake p) {
+        var feet = p.blockPosition();
+        return top != null && feet.getY() < top.getY() && feet.getX() == top.getX() && feet.getZ() == top.getZ();
+    }
 
     /** Out in the Overworld with the night coming on, on ground that is nobody's yard. */
     static boolean wanted(EntityPlayerMPFake p, Claims claims) {
@@ -52,7 +61,7 @@ final class NightHole implements Skill {
         int depth = top == null ? 0 : top.getY() - feet.getY();
         boolean inside = top != null && depth > 0 && top.getX() == feet.getX() && top.getZ() == feet.getZ();
         if (top != null && !inside && !feet.equals(top)) top = null;
-        boolean day = !TrekPlan.dark(MobDrops.dayTime(p.level().getOverworldClockTime()));
+        boolean day = awake || !TrekPlan.dark(MobDrops.dayTime(p.level().getOverworldClockTime()));
         if (day || giveUp) {
             if (!inside) return giveUp ? fail(detail) : Outcome.SUCCESS;
             return leave(p, feet);
