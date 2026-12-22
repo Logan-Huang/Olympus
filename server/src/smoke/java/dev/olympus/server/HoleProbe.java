@@ -167,6 +167,13 @@ public final class HoleProbe {
             pit.set(-1, 0, 0, door);
             pit.set(-1, 1, 0, door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER));
         });
+        // No hole at all, only a long dead end between walls somebody built: the way on is behind the back.
+        SHAPES.put("deadend", pit -> {
+            for (int x = -6; x < 10; x++) for (int z = -5; z <= 5; z++) pit.dig(0, new int[]{x, z});
+            for (int z : new int[]{-6, 6}) pit.fill(-6, 0, z, 10, 2, z, Blocks.COBBLESTONE.defaultBlockState());
+            pit.fill(10, 0, -6, 10, 2, 6, Blocks.COBBLESTONE.defaultBlockState());
+            pit.start = pit.origin;
+        });
         // A pit with a row of rock still standing in it, for a quarry worker.
         SHAPES.put("workface", pit -> {
             pit.fill(-7, -8, -7, 8, -1, 8, Blocks.STONE.defaultBlockState());
@@ -188,7 +195,7 @@ public final class HoleProbe {
 
     private static List<Case> cases() {
         var list = new ArrayList<Case>();
-        for (var shape : SHAPES.keySet()) if (!shape.equals("workface")) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
+        for (var shape : SHAPES.keySet()) if (!shape.equals("workface") && !shape.equals("deadend")) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
             list.add(new Case(shape, pack, "walk", 1200));
         for (var shape : List.of("1x1d2", "2x1d2", "2x1d3", "2x2d3")) for (var pack : List.of("empty", "dirt"))
             list.add(new Case(shape, pack, "gather", 1800));
@@ -197,6 +204,7 @@ public final class HoleProbe {
         for (var shape : List.of("1x1d3", "2x1d2", "2x1d3", "2x2d2", "ell3", "stone2")) for (var pack : List.of("empty", "cobble"))
             list.add(new Case(shape, pack, "idle", 1200));
         for (var shape : List.of("2x1d2", "2x1d3", "2x2d2")) list.add(new Case(shape, "sword", "fight", 1800));
+        list.add(new Case("deadend", "empty", "walk", 2400));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
         list.add(new Case("workface", "pick", "quarry", 1500));
         list.add(new Case("2x1d1", "pick", "nighthole", 1500));
@@ -251,7 +259,11 @@ public final class HoleProbe {
             return false;
         }
         clock++;
-        if (clock == SETTLE) for (var run : runs) put(run.p, Vec3.atBottomCenterOf(run.pit.start));
+        if (clock == SETTLE) {
+            for (var run : runs) put(run.p, Vec3.atBottomCenterOf(run.pit.start));
+            // The wait before this was somewhere else.
+            HoleWatch.clear();
+        }
         if (clock < SETTLE + 10) return false;
         if (clock == SETTLE + 10) {
             for (var run : runs) start(level, run);
@@ -419,7 +431,8 @@ public final class HoleProbe {
 
     /** What one look and one plan cost, taken apart from the run itself. */
     private void weigh(Run run) {
-        long took = Long.MAX_VALUE;
+        var log = LoggerFactory.getLogger("olympus-test");
+        long took = Long.MAX_VALUE, before = planStates, raysBefore = planRays;
         // The first ones are slow before the compiler has seen them.
         for (int i = 0; i < 3; i++) {
             long began = System.nanoTime();
@@ -428,7 +441,18 @@ public final class HoleProbe {
             var pocket = HolePlan.pocket(sight, feet);
             int seen = sight.rays();
             var plan = new HolePlan(sight, HoleSight.supply(run.p, stack -> true), 0, 1, 0);
-            plan.find(feet, pocket);
+            var way = plan.find(feet, pocket);
+            if (TRACE && i == 0) {
+                log.info("HOLE_PLAN {} {}", run.test.name(), way);
+                for (int dy = 2; dy >= -3; dy--) for (int dz = -4; dz <= 4; dz++) {
+                    var row = new StringBuilder();
+                    for (int dx = -4; dx <= 4; dx++) {
+                        var at = new HolePlan.At(feet.x() + dx, feet.y() + dy, feet.z() + dz);
+                        row.append(String.format("%s/%d ", sight.kind(at).name().charAt(0), sight.cut(at)));
+                    }
+                    log.info("HOLE_SEEN {} dy={} dz={} {}", run.test.name(), dy, dz, row);
+                }
+            }
             took = Math.min(took, System.nanoTime() - began);
             if (i > 0) continue;
             pocketRays += seen;
@@ -438,6 +462,7 @@ public final class HoleProbe {
         looks++;
         lookNanos += took;
         slowest = Math.max(slowest, took);
+        if (took > 15_000_000) log.info("HOLES_SLOW case={} micros={} states={} rays={}", run.test, took / 1000, planStates - before, planRays - raysBefore);
     }
 
     private void order(Run run) {

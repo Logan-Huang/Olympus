@@ -94,7 +94,8 @@ final class HoleWatch {
         /** Nothing to be done here for somebody without a job. One with a job may still have reason to leave. */
         int content = Integer.MIN_VALUE / 2;
         int pinned = Integer.MIN_VALUE / 2, pins;
-        HoleExit exit;
+        /** What takes it out: {@link HoleExit}, or {@link TreeDescent} from a crown nobody walks off. */
+        Skill exit;
         BlockPos hole;
         int holeTick, returns, began, leaves = Integer.MIN_VALUE / 2;
         boolean urgent;
@@ -248,8 +249,9 @@ final class HoleWatch {
         boolean errand = now - body.goalTick <= Stay.FAILED && body.goal != null;
         boolean here = errand && !urgent && busy && near(pocket, body.goal);
         // With nothing to do and something out of view, look around first.
-        boolean free = !pocket.hole() && errand && (pacing || body.stay.futile(now));
-        if (!free && !pocket.hole() || here || !free && perch(p, pocket) || idle && pocket.doubt() && body.stay.length(now) < 2 * Stay.IDLE) {
+        boolean vain = errand && (pacing || body.stay.futile(now));
+        boolean free = !pocket.hole() && vain, crown = !here && vain && !pocket.room() && TreeDescent.stranded(p);
+        if (!crown && (!free && !pocket.hole() || here || !free && perch(p, pocket) || idle && pocket.doubt() && body.stay.length(now) < 2 * Stay.IDLE)) {
             body.quiet = now + 20;
             return Turn.NONE;
         }
@@ -265,9 +267,9 @@ final class HoleWatch {
         }
         body.hole = feet.immutable();
         body.holeTick = body.began = now;
-        body.exit = new HoleExit(claims, errand ? body.goal : null).avoiding(Map.copyOf(body.exits)).room(room);
-        if (free) body.exit.stroll();
-        Olympus.LOG.info("event={} agent={} at={} cells={} busy={} waited={} again={}", free ? "stuck_found" : "hole_found", p.getScoreboardName(), feet.toShortString(),
+        var way = new HoleExit(claims, errand ? body.goal : null).avoiding(Map.copyOf(body.exits)).room(room);
+        body.exit = crown ? new TreeDescent(claims) : free ? way.stroll() : way;
+        Olympus.LOG.info("event={} agent={} at={} cells={} busy={} waited={} again={}", crown ? "crown_found" : free ? "stuck_found" : "hole_found", p.getScoreboardName(), feet.toShortString(),
                 pocket.cells().size(), busy, body.stay.length(now), body.returns);
         return Turn.START;
     }
@@ -294,13 +296,15 @@ final class HoleWatch {
     }
 
     private Turn done(EntityPlayerMPFake p, Body body, Skill.Outcome result, int now) {
-        var exit = body.exit;
-        exit.stop(p);
+        body.exit.stop(p);
+        // A descent keeps no account of a hole.
+        var exit = body.exit instanceof HoleExit way ? way : new HoleExit(claims, null);
+        String detail = body.exit.detail();
         body.exit = null;
         body.stay.settle(now);
         boolean out = result == Skill.Outcome.SUCCESS;
         Olympus.LOG.info("event={} agent={} from={} at={} ticks={} cut={} placed={} detail={}", out ? "hole_exit" : "hole_giveup", p.getScoreboardName(),
-                exit.start() == null ? "" : exit.start().toShortString(), p.blockPosition().toShortString(), now - body.began, exit.cuts(), exit.placed(), exit.detail());
+                body.hole.toShortString(), p.blockPosition().toShortString(), now - body.began, exit.cuts(), exit.placed(), detail);
         if (out) {
             if (exit.exit() != null) body.exits.merge(exit.exit(), 150, Integer::sum);
             // Back in the same hole after that: the way goes through it. Walks take another one from now on.
