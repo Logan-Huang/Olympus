@@ -23,7 +23,7 @@ import java.util.Set;
 
 /** A harvest is credited only after server break confirmation and a matching inventory increase. */
 final class Gather implements Skill {
-    private enum Stage { SCAN, SCOUT, APPROACH, BREAK, PICKUP, STEP_DOWN, REPLANT, LIFT, RECLAIM, REJOIN, UNMASK }
+    private enum Stage { SCAN, SCOUT, APPROACH, BREAK, PICKUP, STEP_DOWN, REPLANT, LIFT, RECLAIM, REJOIN, UNMASK, LOOK_ROUND }
     private Skill step;
     private BlockPos temporary;
     private Treetops.Tree tree;
@@ -90,6 +90,8 @@ final class Gather implements Skill {
     /** Spots around a trunk that did not show its first log yet, and the one we are walking to. */
     private final java.util.Set<BlockPos> sides = new java.util.HashSet<>();
     private BlockPos aside;
+    /** Sides of the stump that turned out to be closed on the way down. */
+    private final java.util.Set<BlockPos> shut = new java.util.HashSet<>();
     private int interruptions;
     private int deferrals;
     private int benchWait;
@@ -242,6 +244,7 @@ final class Gather implements Skill {
                 yield Outcome.RUNNING;
             }
             case APPROACH -> approach(player);
+            case LOOK_ROUND -> lookRound(player);
             case LIFT, RECLAIM, UNMASK -> step(player);
             case BREAK -> mine(player);
             case PICKUP -> pickup(player);
@@ -358,6 +361,11 @@ final class Gather implements Skill {
                 attempts = 0;
                 return pursue(pos);
             }
+            if (p.onGround() && outstanding == 0 && tree.seen.isEmpty() && (aside = tree.viewpoint(p, claims)) != null) {
+                navigator = new Navigator();
+                transition(Stage.LOOK_ROUND);
+                return Outcome.RUNNING;
+            }
             if (!tree.seen.isEmpty()) {
                 claims.treetops.remember(p, tree);
                 Olympus.LOG.info("event=tree_pending agent={} root={} remaining={} skipped={}",
@@ -370,6 +378,14 @@ final class Gather implements Skill {
         }
         if (beginPlanting(p)) return Outcome.RUNNING;
         return returning || cut.satisfied(collected) ? Outcome.SUCCESS : rescan(p);
+    }
+
+    private Outcome lookRound(EntityPlayerMPFake p) {
+        if (stageTicks < 100 && navigator.tick(p, Vec3.atBottomCenterOf(aside), .5) == Navigator.Result.WALKING)
+            return Outcome.RUNNING;
+        navigator.stop(p);
+        aside = null;
+        return nextCrown(p);
     }
 
     private Outcome pursue(BlockPos log) {
@@ -534,9 +550,12 @@ final class Gather implements Skill {
         }
         var center = Vec3.atCenterOf(pos);
         if (Sight.hits(Sight.ray(player, center), pos)) return center;
-        if (targeted || pos.getY() <= player.getEyeY()) return null;
-        var bottom = Vec3.atBottomCenterOf(pos).add(0, 0.012, 0);
-        return Sight.hits(Sight.ray(player, bottom), pos) ? bottom : null;
+        if (targeted) return null;
+        if (pos.getY() > player.getEyeY()) {
+            var bottom = Vec3.atBottomCenterOf(pos).add(0, 0.012, 0);
+            if (Sight.hits(Sight.ray(player, bottom), pos)) return bottom;
+        }
+        return Treetops.Tree.openFace(player, pos, point -> Sight.ray(player, point));
     }
 
     /**
@@ -725,7 +744,7 @@ final class Gather implements Skill {
             // An abandoned crown has no stump. Check for an exit before spending a real dirt block.
             var feet = player.blockPosition().immutable();
             if (!feet.equals(target.atY(feet.getY())) || claims.building(feet) || claims.inYard(feet)
-                    || !Protection.permits(player, feet) || landingBeside(player, feet) == null)
+                    || !Protection.permits(player, feet) || landingBeside(player, feet, shut) == null)
                 return retry(player, "no safe crown step");
             temporary = feet;
             step = new Place(claims, "dirt", feet).raiseSpan();
@@ -1217,6 +1236,7 @@ final class Gather implements Skill {
         navigator.stop(player);
         navigator = new Navigator();
         landing = null;
+        shut.clear();
         transition(Stage.STEP_DOWN);
         return Outcome.RUNNING;
     }
@@ -1260,13 +1280,13 @@ final class Gather implements Skill {
         return nextCrown(player);
     }
 
-    private static BlockPos landingBeside(EntityPlayerMPFake player, BlockPos base) {
+    private static BlockPos landingBeside(EntityPlayerMPFake player, BlockPos base, java.util.Set<BlockPos> shut) {
         var terrain = new NavigationTerrain(player, true);
         for (var side : Direction.Plane.HORIZONTAL) {
             var next = base.relative(side);
             var surface = terrain.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
-            if (surface.usable() && Math.abs(surface.y() - next.getY()) < 0.1 && Protection.permits(player, next))
-                return next;
+            if (!shut.contains(next) && surface.usable() && Math.abs(surface.y() - next.getY()) < 0.1
+                    && Protection.permits(player, next)) return next;
         }
         return null;
     }
@@ -1283,13 +1303,20 @@ final class Gather implements Skill {
             return Outcome.RUNNING;
         }
         if (landing == null && player.getBoundingBox().intersects(new AABB(stump.above()))) {
-            landing = landingBeside(player, stump);
+            landing = landingBeside(player, stump, shut);
             if (landing == null) return fail("no safe landing beside stump");
         }
         if (landing != null) {
             var result = navigator.tick(player, Vec3.atBottomCenterOf(landing), 0.18);
             if (result == Navigator.Result.WALKING) return Outcome.RUNNING;
-            if (result != Navigator.Result.ARRIVED) return fail("cannot descend from stump");
+            if (result != Navigator.Result.ARRIVED) {
+                // Low leaves can close one side. There are three more.
+                navigator.stop(player);
+                navigator = new Navigator();
+                shut.add(landing);
+                landing = landingBeside(player, stump, shut);
+                return landing == null ? fail("cannot descend from stump") : Outcome.RUNNING;
+            }
             navigator.stop(player);
         }
         target = stump;

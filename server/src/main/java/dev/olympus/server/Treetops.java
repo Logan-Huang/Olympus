@@ -63,6 +63,7 @@ final class Treetops {
         /** Where the lift stands: in the trunk at first, later under a limb the trunk cannot reach. */
         private BlockPos pole;
         private final Set<BlockPos> poles = new HashSet<>();
+        private final Set<BlockPos> views = new HashSet<>();
         private TreeShape shape;
         private int tries;
         private long retry, expires;
@@ -84,7 +85,7 @@ final class Treetops {
         /** Rebuilt from the plain records when an interrupted tree is resumed. */
         private TreeShape shape() {
             if (shape == null) {
-                shape = new TreeShape(cell(root), giant(wood));
+                shape = new TreeShape(cell(root), giant(wood), limbed(wood));
                 var known = new java.util.ArrayList<>(cut);
                 if (base != null) known.add(base);
                 shape.recall(known.stream().map(Tree::cell).toList(), seen.keySet().stream().map(Tree::cell).toList());
@@ -98,6 +99,11 @@ final class Treetops {
 
         private static boolean giant(Block wood) {
             return wood == Blocks.DARK_OAK_LOG || wood == Blocks.PALE_OAK_LOG || wood == Blocks.SPRUCE_LOG || wood == Blocks.JUNGLE_LOG;
+        }
+
+        /** Large oaks, cherries and poplars. Every other species only grows upright logs. */
+        private static boolean limbed(Block wood) {
+            return wood == Blocks.OAK_LOG || wood == Blocks.CHERRY_LOG || wood == Blocks.POPLAR_LOG;
         }
 
         /** Record a confirmed cut, then every connected log that has come into view. */
@@ -164,6 +170,29 @@ final class Treetops {
             return best;
         }
 
+        /**
+         * Wood or a wall can hide the next log from where the last one fell. Before calling the tree
+         * done, look from the far side as well: at most three spots, well apart. Null when nothing is in doubt.
+         */
+        BlockPos viewpoint(EntityPlayerMPFake p, Claims claims) {
+            views.add(p.blockPosition().immutable());
+            if (views.size() > 3 || !steps.isEmpty() || !shape().unsettled()) return null;
+            var terrain = new NavigationTerrain(p, true);
+            BlockPos best = null;
+            double farthest = 2.5 * 2.5;
+            for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) {
+                if (Math.max(Math.abs(dx), Math.abs(dz)) < 2) continue;
+                var floor = terrain.at(new NavigationRoute.Cell(root.getX() + dx, root.getZ() + dz));
+                if (!floor.usable() || Math.abs(floor.y() - p.getY()) > 2) continue;
+                var feet = BlockPos.containing(root.getX() + dx + .5, floor.y() + .01, root.getZ() + dz + .5);
+                double away = views.stream().mapToDouble(view -> view.distSqr(feet)).min().orElse(0);
+                if (away <= farthest || claims.inYard(feet) || claims.building(feet) || !Protection.permits(p, feet)) continue;
+                best = feet;
+                farthest = away;
+            }
+            return best;
+        }
+
         /** The cell of a recorded log is in plain view and empty. Somebody else cut it. */
         boolean vanished(EntityPlayerMPFake p, BlockPos pos) {
             var hit = Sight.throughLeaves(p, Vec3.atCenterOf(pos));
@@ -177,7 +206,7 @@ final class Treetops {
 
         static Foot foot(EntityPlayerMPFake p, Claims claims, Survey survey, BlockPos log) {
             var wood = p.level().getBlockState(log).getBlock();
-            var foot = TreeShape.foot(cell(log), new Eyes(p, claims, survey, wood, java.util.List.of()), 160);
+            var foot = TreeShape.foot(cell(log), limbed(wood), new Eyes(p, claims, survey, wood, java.util.List.of()), 160);
             return new Foot(pos(foot.cell()), foot.sure());
         }
 
@@ -215,15 +244,22 @@ final class Treetops {
                 return false;
             }
 
-            @Override public boolean leafy(TreeShape.Cell cell) {
+            @Override public int crowned(TreeShape.Cell cell) {
+                int leaves = 0;
+                for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) if (leaf(cell.offset(dx, 1, dz))) leaves++;
+                return leaves;
+            }
+
+            @Override public int wrapped(TreeShape.Cell cell) {
+                int leaves = 0;
+                for (var side : Direction.Plane.HORIZONTAL) if (leaf(cell.offset(side.getStepX(), 0, side.getStepZ()))) leaves++;
+                return leaves;
+            }
+
+            private boolean leaf(TreeShape.Cell cell) {
                 var pos = pos(cell);
-                for (int dy = 0; dy <= 2; dy++) for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
-                    var hit = Sight.ray(p, Vec3.atCenterOf(pos.offset(dx * 2, dy, dz * 2)), Sight.RANGE);
-                    if (hit == null || hit.getType() != HitResult.Type.BLOCK || hit.isInside()
-                            || hit.getBlockPos().distChessboard(pos) > 3) continue;
-                    if (LeafShake.natural(p.level().getBlockState(hit.getBlockPos()))) return true;
-                }
-                return false;
+                var hit = Sight.throughLeaves(p, Vec3.atCenterOf(pos));
+                return hit != null && hit.getType() == HitResult.Type.MISS && LeafShake.natural(p.level().getBlockState(pos));
             }
         }
 
@@ -239,7 +275,19 @@ final class Treetops {
         /** Seen the way a player sees a trunk: through the leaves of its crown, never through wood or stone. */
         static boolean visible(EntityPlayerMPFake p, BlockPos pos) {
             return Sight.spots(p, pos) || Sight.hits(Sight.throughLeaves(p, Vec3.atBottomCenterOf(pos).add(0,.012,0)), pos)
-                    || Sight.hits(Sight.throughLeaves(p, nearFace(p, pos)), pos);
+                    || Sight.hits(Sight.throughLeaves(p, nearFace(p, pos)), pos)
+                    || openFace(p, pos, point -> Sight.throughLeaves(p, point)) != null;
+        }
+
+        /** Something beside a log can cover its middle and its near corner while a whole side lies open. */
+        static Vec3 openFace(EntityPlayerMPFake p, BlockPos pos, java.util.function.Function<Vec3, net.minecraft.world.phys.BlockHitResult> look) {
+            var eye = p.getEyePosition();
+            for (var side : Direction.values()) {
+                var out = side.getUnitVec3();
+                var face = Vec3.atCenterOf(pos).add(out.scale(.49));
+                if (eye.subtract(Vec3.atCenterOf(pos)).dot(out) > .5 && Sight.hits(look.apply(face), pos)) return face;
+            }
+            return null;
         }
     }
 }

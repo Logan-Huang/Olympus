@@ -31,8 +31,11 @@ final class TreeShape {
         /** The cell itself is out of sight, but the ground beside it is in plain view at the same level. */
         boolean ground(Cell cell);
 
-        /** Natural foliage hangs close to this log. */
-        boolean leafy(Cell cell);
+        /** How many of the nine cells on top of this log visibly hold a natural leaf. */
+        int crowned(Cell cell);
+
+        /** How many of the four cells level with this log and beside it visibly hold a natural leaf. */
+        int wrapped(Cell cell);
     }
 
     /** The widest natural limbs end six blocks from their trunk. */
@@ -47,6 +50,7 @@ final class TreeShape {
 
     private final Cell root;
     private final boolean thick;
+    private final boolean limbs;
     private final Set<Cell> cut = new HashSet<>();
     private final Set<Cell> standing = new LinkedHashSet<>();
     private final LinkedHashSet<Cell> frontier = new LinkedHashSet<>();
@@ -55,10 +59,14 @@ final class TreeShape {
     private final Set<Cell> foreign = new HashSet<>();
     private final Set<Cell> feet = new HashSet<>();
 
-    /** @param thick the species also grows trunks of two by two columns */
-    TreeShape(Cell root, boolean thick) {
+    /**
+     * @param thick the species also grows trunks of two by two columns
+     * @param limbs the species also grows sideways logs. In any other a sideways log is somebody's beam
+     */
+    TreeShape(Cell root, boolean thick, boolean limbs) {
         this.root = root;
         this.thick = thick;
+        this.limbs = limbs;
         feet.add(root.offset(0, -root.y, 0));
         beside(root);
     }
@@ -86,6 +94,11 @@ final class TreeShape {
     void lookAgain() {
         frontier.addAll(doubt);
         doubt.clear();
+    }
+
+    /** Something beside known wood, at or above the foot, was hidden at every look so far. */
+    boolean unsettled() {
+        return doubt.stream().anyMatch(cell -> cell.y >= root.y);
     }
 
     private boolean known(Cell cell) { return cut.contains(cell) || standing.contains(cell); }
@@ -135,37 +148,59 @@ final class TreeShape {
         if (look == Look.HIDDEN) return Hold.HIDDEN;
         if (look == Look.OPEN || look == Look.SOLID) return Hold.STANDING;
         if (belowRoot) return look == Look.LOG ? Hold.OURS : Hold.STANDING;
+        if (look == Look.BEAM && !limbs) return Hold.STANDING;
         if (trunk) return Hold.OURS;
         if (look == Look.JOINED) return Hold.STANDING;
         var hold = foot ? Hold.OURS : hold(next, view);
         if (hold == Hold.HIDDEN) return Hold.HIDDEN;
         if (hold == Hold.STANDING) {
             if (look == Look.LOG && (fourth(next) || leans(next, view))) return Hold.OURS;
+            // The far corner of a giant trunk. It counts once one of the columns between is ours.
+            if (look == Look.LOG && corner(next)) return Hold.HIDDEN;
             if (look == Look.LOG) foreign.add(next);
             return Hold.STANDING;
         }
-        // An ornamental beam also hangs in the air beside a trunk. A real low limb carries foliage.
-        return look == Look.BEAM && next.y < root.y + LOW ? limb(next, view) : Hold.OURS;
+        // Upright wood on top of our own is ours at any height.
+        if (hold == Hold.OURS && look == Look.LOG) return Hold.OURS;
+        return next.y < root.y + LOW ? low(next, look, view) : Hold.OURS;
     }
 
-    /** Follow a low sideways log outward and up until its own foliage shows, or it ends bare. */
-    private Hold limb(Cell start, View view) {
+    /**
+     * An ornamental beam or bracket also hangs in the air beside a trunk, under the same leaves.
+     * But a real low limb leads away from the trunk and climbs, or an upright fork ends in its own foliage.
+     */
+    private Hold low(Cell start, Look look, View view) {
         var open = new ArrayDeque<Cell>(List.of(start));
         var been = new HashSet<Cell>(open);
         boolean unseen = false;
         while (!open.isEmpty() && been.size() < 120) {
             var cell = open.removeFirst();
-            if (view.leafy(cell)) return Hold.OURS;
-            for (int dy = 0; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            // A stub that never climbs sits in the middle of its own leaves, not underneath them.
+            if (view.crowned(cell) >= 5 && (look == Look.LOG || view.wrapped(cell) >= 2)) return Hold.OURS;
+            // Whatever runs right underneath a sideways limb is not that limb, though they touch.
+            int climb = view.at(cell.above()) == Look.BEAM ? 0 : 1;
+            // An upright log only ever goes on upward. A sideways one may run level for a while.
+            for (int dy = look == Look.LOG ? 1 : 0; dy <= climb; dy++) for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
                 var next = cell.offset(dx, dy, dz);
-                if (known(next) || foreign.contains(next) || Math.abs(next.x - root.x) > SPREAD
+                boolean stacked = dx == 0 && dz == 0;
+                // Wood already on record hangs on to the tree by itself. It does not need this log.
+                if (known(next) || foreign.contains(next) || !stacked && besideTrunk(next) || Math.abs(next.x - root.x) > SPREAD
                         || Math.abs(next.z - root.z) > SPREAD || !been.add(next)) continue;
-                var look = view.at(next);
-                unseen |= look == Look.HIDDEN;
-                if (look == Look.LOG || look == Look.BEAM) open.addLast(next);
+                var there = view.at(next);
+                unseen |= there == Look.HIDDEN;
+                // Limbs turn upright on their last sideways log. Two sideways logs on top of each other are a frame.
+                if (there != Look.LOG && (there != Look.BEAM || stacked)) continue;
+                if (next.y >= root.y + LOW) return Hold.OURS;
+                open.addLast(next);
             }
         }
         return unseen ? Hold.HIDDEN : Hold.STANDING;
+    }
+
+    /** Wood this close belongs to the trunk or to another limb, so it says nothing about where this one leads. */
+    private boolean besideTrunk(Cell cell) {
+        for (var foot : feet) if (Math.abs(foot.x - cell.x) <= 1 && Math.abs(foot.z - cell.z) <= 1) return true;
+        return false;
     }
 
     /** An adjacent standing tree may share leaves or even touch this one. Look down the
@@ -202,6 +237,11 @@ final class TreeShape {
         if (!beside || maxX - minX > 1 || maxZ - minZ > 1) return false;
         feet.add(new Cell(next.x, 0, next.z));
         return true;
+    }
+
+    private boolean corner(Cell next) {
+        if (!thick || feet.size() != 1) return false;
+        return Math.abs(root.x - next.x) == 1 && Math.abs(root.z - next.z) == 1;
     }
 
     /** On a slope the first bend of a trunk can rest on the bank beside its foot. */
@@ -244,7 +284,7 @@ final class TreeShape {
      * From any log of a tree, find the one its trunk stands on: straight down first, then along
      * whatever wood leads lower. A hanging remnant has no foot, so its lowest log is returned.
      */
-    static Foot foot(Cell start, View view, int budget) {
+    static Foot foot(Cell start, boolean limbs, View view, int budget) {
         var open = new ArrayDeque<Cell>(List.of(start));
         var been = new HashSet<Cell>(open);
         Map<Cell, Look> looks = new HashMap<>();
@@ -269,7 +309,7 @@ final class TreeShape {
                 var look = looks.computeIfAbsent(next, view::at);
                 // Wood always hides what is level with it on the far side. A gap below shows it holds nothing up.
                 hidden |= look == Look.HIDDEN && (dy < 0 || !gapUnder(next, view, looks));
-                if (look == Look.LOG || look == Look.BEAM) open.addLast(next);
+                if (look == Look.LOG || limbs && look == Look.BEAM) open.addLast(next);
             }
         }
         return new Foot(lowest, !hidden && open.isEmpty());

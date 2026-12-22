@@ -23,6 +23,7 @@ final class TreeShapeTest {
         final Map<Cell, Look> cells = new HashMap<>();
         final Set<Cell> hidden = new HashSet<>();
         final Set<Cell> foliage = new HashSet<>();
+        final Set<Cell> inside = new HashSet<>();
 
         Drawing put(Look look, int... xyz) {
             for (int i = 0; i < xyz.length; i += 3) cells.put(new Cell(xyz[i], xyz[i + 1], xyz[i + 2]), look);
@@ -41,7 +42,10 @@ final class TreeShapeTest {
 
         @Override public boolean ground(Cell cell) { return cell.y() < 0; }
 
-        @Override public boolean leafy(Cell cell) { return foliage.contains(cell); }
+        /** Logs in {@code foliage} have leaves all over their top. Those in {@code inside} also have them on every side. */
+        @Override public int crowned(Cell cell) { return foliage.contains(cell) || inside.contains(cell) ? 8 : 0; }
+
+        @Override public int wrapped(Cell cell) { return inside.contains(cell) ? 3 : 0; }
 
         Set<Cell> wood() {
             return cells.entrySet().stream().filter(e -> e.getValue() != Look.SOLID && e.getValue() != Look.OPEN)
@@ -49,8 +53,10 @@ final class TreeShapeTest {
         }
     }
 
-    private static TreeShape cutAt(Cell root, boolean thick, Drawing world) {
-        var shape = new TreeShape(root, thick);
+    private static TreeShape cutAt(Cell root, boolean thick, Drawing world) { return cutAt(root, thick, true, world); }
+
+    private static TreeShape cutAt(Cell root, boolean thick, boolean limbs, Drawing world) {
+        var shape = new TreeShape(root, thick, limbs);
         shape.cut(root);
         world.cells.remove(root);
         for (int i = 0; i < 40 && !shape.look(world, 96); i++) assertTrue(i < 39, "never settles");
@@ -81,29 +87,34 @@ final class TreeShapeTest {
     @Test void eitherForkLeadsDownToTheSameFoot() {
         var world = acacia();
         for (var start : List.of(new Cell(2, 5, 0), new Cell(-2, 3, 0), new Cell(0, 2, 0)))
-            assertEquals(new TreeShape.Foot(ROOT, true), TreeShape.foot(start, world, 160));
+            assertEquals(new TreeShape.Foot(ROOT, true), TreeShape.foot(start, true, world, 160));
     }
 
     @Test void footIsUnsureWhileTheTrunkIsOutOfSight() {
         var world = acacia();
         for (int y = 0; y <= 2; y++) world.hidden.add(new Cell(0, y, 0));
-        var foot = TreeShape.foot(new Cell(2, 4, 0), world, 160);
+        var foot = TreeShape.foot(new Cell(2, 4, 0), true, world, 160);
         assertFalse(foot.sure());
         assertEquals(new Cell(1, 3, 0), foot.cell());
     }
 
     @Test void hangingRemnantHasItsLowestLogForAFoot() {
         var world = new Drawing().put(Look.LOG, 1, 4, 0, 2, 5, 0);
-        assertEquals(new TreeShape.Foot(new Cell(1, 4, 0), true), TreeShape.foot(new Cell(2, 5, 0), world, 160));
+        assertEquals(new TreeShape.Foot(new Cell(1, 4, 0), true), TreeShape.foot(new Cell(2, 5, 0), true, world, 160));
     }
 
     @Test void abandonedCrownIsCertainThoughItsOwnLogsHideTheFarSide() {
         var world = new Drawing().column(0, 0, 3, 6);
         for (int y = 3; y <= 6; y++) for (int x = -1; x <= 1; x++) world.hidden.add(new Cell(x, y, 1));
-        assertEquals(new TreeShape.Foot(new Cell(0, 3, 0), true), TreeShape.foot(new Cell(0, 3, 0), world, 160));
+        assertEquals(new TreeShape.Foot(new Cell(0, 3, 0), true), TreeShape.foot(new Cell(0, 3, 0), true, world, 160));
         // A trunk could stand there if the ground below is out of sight as well.
         for (int y = -2; y < 3; y++) world.hidden.add(new Cell(0, y, 1));
-        assertFalse(TreeShape.foot(new Cell(0, 3, 0), world, 160).sure());
+        assertFalse(TreeShape.foot(new Cell(0, 3, 0), true, world, 160).sure());
+    }
+
+    @Test void beamDoesNotLeadToThePostUnderIt() {
+        var world = new Drawing().put(Look.LOG, 0, 4, 0, 0, 5, 0).put(Look.BEAM, 1, 4, 0).column(2, 0, 0, 3);
+        assertEquals(new Cell(0, 4, 0), TreeShape.foot(new Cell(0, 5, 0), false, world, 160).cell());
     }
 
     @Test void giantTrunkHasFourColumns() {
@@ -143,12 +154,78 @@ final class TreeShapeTest {
         assertTrue(cutAt(ROOT, false, world).standing().stream().noneMatch(cell -> cell.x() == 1));
     }
 
-    @Test void lowBeamNeedsItsOwnFoliage() {
-        var bare = new Drawing().column(0, 0, 0, 5).put(Look.BEAM, 1, 2, 0, 2, 2, 0);
-        assertTrue(cutAt(ROOT, false, bare).standing().stream().noneMatch(cell -> cell.x() > 0));
-        var limb = new Drawing().column(0, 0, 0, 5).put(Look.BEAM, 1, 2, 0, 2, 2, 0).put(Look.LOG, 2, 3, 0, 2, 4, 0);
-        limb.foliage.add(new Cell(2, 4, 0));
-        assertTaken(limb, false);
+    @Test void lowBeamStaysEvenUnderTheLeavesOfTheTree() {
+        var world = new Drawing().column(0, 0, 0, 5).put(Look.BEAM, 1, 2, 0, 2, 2, 0);
+        world.foliage.addAll(List.of(new Cell(1, 2, 0), new Cell(2, 2, 0)));
+        assertTrue(cutAt(ROOT, false, world).standing().stream().noneMatch(cell -> cell.x() > 0));
+    }
+
+    @Test void shortStubInsideItsOwnLeavesIsTaken() {
+        var world = new Drawing().column(0, 0, 0, 4).put(Look.BEAM, 1, 2, 0);
+        world.inside.add(new Cell(1, 2, 0));
+        assertTaken(world, false);
+    }
+
+    @Test void columnBetweenKnownLogsIsFilledIn() {
+        var world = new Drawing().column(0, 0, 0, 5).column(1, 0, 0, 5);
+        for (int y = 1; y <= 2; y++) world.hidden.add(new Cell(1, y, 0));
+        var shape = cutAt(ROOT, true, world);
+        for (int y : new int[] {0, 3, 4, 5}) {
+            world.cells.remove(new Cell(1, y, 0));
+            shape.cut(new Cell(1, y, 0));
+        }
+        world.hidden.clear();
+        shape.lookAgain();
+        shape.look(world, 600);
+        assertEquals(world.wood(), shape.standing());
+    }
+
+    @Test void giantTrunkIsWholeFromEveryCorner() {
+        for (var root : List.of(ROOT, new Cell(1, 0, 0), new Cell(0, 0, 1), new Cell(1, 0, 1))) {
+            var world = new Drawing().column(0, 0, 0, 6).column(1, 0, 0, 6).column(0, 1, 0, 6).column(1, 1, 0, 6);
+            var shape = cutAt(root, true, world);
+            shape.lookAgain();
+            shape.look(world, 600);
+            assertEquals(world.wood(), shape.standing(), root::toString);
+        }
+    }
+
+    @Test void lowBeamBesideARealLimbStays() {
+        // The limb starts at the trunk by itself, so it does not vouch for the beam under it.
+        var world = new Drawing().column(0, 0, 0, 5).put(Look.BEAM, 1, 1, 0).put(Look.LOG, 0, 3, 1, 0, 4, 1, 1, 3, 1);
+        assertFalse(cutAt(ROOT, false, world).standing().contains(new Cell(1, 1, 0)));
+    }
+
+    @Test void beamUnderALowLimbStays() {
+        var world = new Drawing().column(0, 0, 0, 5).put(Look.BEAM, 1, 1, 0, 2, 1, 0, 1, 2, 0, 2, 2, 0).put(Look.LOG, 3, 3, 0, 3, 4, 0);
+        // The limb rests on it. Leaving both is better than cutting into somebody's frame.
+        assertTrue(cutAt(ROOT, false, world).standing().stream().allMatch(cell -> cell.x() == 0));
+    }
+
+    @Test void lowLimbThatClimbsIsFollowed() {
+        assertTaken(new Drawing().column(0, 0, 0, 2).put(Look.BEAM, 1, 2, 0, 2, 2, 0).put(Look.LOG, 2, 3, 0, 2, 4, 0), false);
+        assertTaken(new Drawing().column(0, 0, 0, 2).put(Look.BEAM, 1, 2, 0).put(Look.LOG, 1, 3, 0, 1, 4, 0), false);
+    }
+
+    @Test void shortLowForkNeedsFoliageOnTop() {
+        var fork = new Cell(-1, 1, 0);
+        var bare = new Drawing().column(0, 0, 0, 5).put(Look.LOG, -1, 1, 0);
+        assertFalse(cutAt(ROOT, false, bare).standing().contains(fork));
+        var natural = new Drawing().column(0, 0, 0, 5).put(Look.LOG, -1, 1, 0);
+        natural.foliage.add(fork);
+        assertTrue(cutAt(ROOT, false, natural).standing().contains(fork));
+    }
+
+    @Test void lowForkOfTwoLogsIsTakenWhole() {
+        var world = new Drawing().column(0, 0, 0, 5).put(Look.LOG, -1, 1, 0, -2, 2, 0);
+        world.foliage.add(new Cell(-2, 2, 0));
+        assertTaken(world, false);
+    }
+
+    @Test void speciesWithoutSidewaysLogsNeverOwnsABeam() {
+        var world = new Drawing().column(0, 0, 0, 5).put(Look.BEAM, 1, 5, 0, 2, 5, 0);
+        assertTrue(cutAt(ROOT, false, false, world).standing().stream().noneMatch(cell -> cell.x() > 0));
+        assertTrue(cutAt(ROOT, false, true, world).standing().contains(new Cell(2, 5, 0)));
     }
 
     @Test void highSidewaysLimbIsFollowed() {
@@ -187,7 +264,7 @@ final class TreeShapeTest {
 
     @Test void interruptedTreeIsPickedUpFromItsRecords() {
         var world = acacia();
-        var shape = new TreeShape(ROOT, false);
+        var shape = new TreeShape(ROOT, false, false);
         for (var cell : List.of(ROOT, new Cell(0, 1, 0), new Cell(0, 2, 0))) world.cells.remove(cell);
         shape.recall(List.of(ROOT, new Cell(0, 1, 0), new Cell(0, 2, 0)), List.of(new Cell(1, 3, 0)));
         assertTrue(shape.look(world, 600));
