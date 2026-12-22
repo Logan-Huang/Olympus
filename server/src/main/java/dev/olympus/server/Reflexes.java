@@ -38,6 +38,7 @@ final class Reflexes {
     /** Below 18 food no wound heals. A busy worker this hurt stops for a meal instead of carrying the wound around. */
     private static final float WOUNDED = 17;
     private static final double THROW = 16;
+    private static final Set<String> MEAL_JOBS = Set.of("foodtrip", "mealrun", "hunt", "fish");
     private final Map<Agent, State> states = new HashMap<>();
     private final Set<Agent> disabled = new HashSet<>();
     /** What each fighter last saw and did, keyed by player. Helpers still need their own sight. */
@@ -383,7 +384,8 @@ final class Reflexes {
             boolean frail = !critical && !guarded && civic && combat
                     && MealPolicy.frail(level, player.getHealth(), Provisions.any(player))
                     && (response == Response.RECOVER ? search.busy(now) || now - started < 60
-                    : now % 20 == 0 && search.canHelp(player, tasks.claims(), town, now, now - lowSince)
+                    // Whoever is already on the way to a meal goes on. Starting over forgets everywhere they have looked.
+                    : now % 20 == 0 && !MEAL_JOBS.contains(tasks.skill(agent)) && search.canHelp(player, tasks.claims(), town, now, now - lowSince)
                     && (!tasks.busy(agent) || tasks.yieldForRetreat(agent, player) != null));
             boolean sheltered = !guarded && search.sheltered(player, now);
             if (sheltered && !critical && !frail) search.wake();
