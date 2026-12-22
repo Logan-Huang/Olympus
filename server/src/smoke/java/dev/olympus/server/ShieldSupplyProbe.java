@@ -91,6 +91,8 @@ final class ShieldSupplyProbe {
             Olympus.LOG.info("CREW_SHIELD tick={} action={}", delivery, job.detail());
         }
         var worker = stocked ? builder : miner;
+        if (delivery % 200 == 0) Olympus.LOG.info("CREW_SHIELD tick={} miner={} builder={} toss={} task={}", delivery, miner.position(),
+                builder.position(), Sight.clearToss(miner, HandOver.aim(miner, builder)), job.detail());
         var status = job.tick(worker);
         if (status == Skill.Outcome.RUNNING) return false;
         job.stop(worker);

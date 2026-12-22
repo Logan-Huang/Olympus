@@ -24,6 +24,7 @@ final class ShieldRun implements Skill {
 
     private final Tasks tasks;
     private final Set<UUID> tried = new HashSet<>();
+    private final Navigator path = new Navigator();
     private EntityPlayerMPFake mate;
     private Walk approach;
     private BlockPos seen;
@@ -132,6 +133,16 @@ final class ShieldRun implements Skill {
             Survival.inputs(p).setForward(-0.6f);
             return Outcome.RUNNING;
         }
+        if (!Sight.clearToss(p, HandOver.aim(p, mate))) {
+            // A furnace, a chest or a fence between the two would stop the ingot. Go around it.
+            if (path.rendezvous(p, mate.position(), 1.2) == Navigator.Result.WALKING) return Outcome.RUNNING;
+            path.stop(p);
+            if (!Sight.clearToss(p, HandOver.aim(p, mate))) {
+                nextToss = ticks + 40;
+                return ++misses >= 3 ? skip(p) : Outcome.RUNNING;
+            }
+        }
+        path.stop(p);
         Survival.inputs(p).stopMovement();
         toss = new HandOver(mate, "iron_ingot", 1);
         return Outcome.RUNNING;
@@ -166,6 +177,7 @@ final class ShieldRun implements Skill {
     @Override public void stop(EntityPlayerMPFake p) {
         if (approach != null) approach.stop(p);
         if (toss != null) toss.stop(p);
+        path.stop(p);
         if (mate != null) tasks.endMeeting(mate, p);
         approach = null;
         toss = null;
