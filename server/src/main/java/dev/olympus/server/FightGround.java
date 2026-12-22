@@ -95,7 +95,7 @@ final class FightGround {
             mark = p.position();
             markedAt = now;
         } else if (now - markedAt >= HALT) {
-            boolean still = mark.subtract(p.position()).horizontalDistance() < 0.6;
+            boolean still = mark.subtract(p.position()).horizontalDistance() < 0.45;
             mark = p.position();
             markedAt = now;
             if (still) detour = now + 30;
@@ -104,7 +104,7 @@ final class FightGround {
         return false;
     }
 
-    private static final int HALT = 8;
+    private static final int HALT = 6;
     private int detour, markedAt;
     private Vec3 mark;
 

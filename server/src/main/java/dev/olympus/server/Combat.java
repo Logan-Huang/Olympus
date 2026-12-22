@@ -1532,6 +1532,17 @@ final class Combat {
             return true;
         }
         lower(p);
+        // Too late to turn round a corner. Whatever adds distance in the ticks left, or not a step nearer.
+        if (left < 14) {
+            if (routed) stopApproach(p);
+            var foes = new ArrayList<Footwork.Foe>(BRAWLERS + 1);
+            foes.add(new Footwork.Foe(blast.getX() - p.getX(), blast.getZ() - p.getZ(), 6.5, 0, blow(p, blast)));
+            for (var mob : brawlers) if (mob != blast && mob.isAlive() && !mob.isRemoved()) foes.add(foe(p, mob));
+            var step = Footwork.choose(foes, ground.room(p, now), ground.brink(), (int) Math.max(left, 4), 0, 0, ground.heading(), true);
+            if (step.run()) Navigator.face(p, p.getEyePosition().add(Footwork.x(step.heading()) * 4, 0, Footwork.z(step.heading()) * 4), 60f);
+            if (step.stand() || !ground.walk(p, step.heading(), step.run())) ground.stand(p);
+            return true;
+        }
         if (run(p, now, blast)) return true;
         stopApproach(p);
         if (shieldReady(p)) guard(p, blast.getEyePosition());
