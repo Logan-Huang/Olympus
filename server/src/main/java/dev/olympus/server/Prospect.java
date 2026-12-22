@@ -346,6 +346,13 @@ final class Prospect extends JobSteps {
             repairedFrom = here;
             return new BridgeReach(claims, span, forward, repair);
         }
+        // Loose ground over a cave holds only until the next cut beside it. Take it out and lay a stone instead.
+        var tread = landing.below();
+        var ground = p.level().getBlockState(tread);
+        if (!exposed && ground.getBlock() instanceof net.minecraft.world.level.block.FallingBlock && Excavate.loose(ground)
+                && stone(p) > 0 && !trail.tread(tread) && !claims.building(tread) && !claims.inYard(tread)
+                && Protection.permits(p, tread))
+            return new Excavate(claims, tread, ground, Vec3.atBottomCenterOf(landing).subtract(0, 0.01, 0));
         return new Walk(landing, 0.4);
     }
 

@@ -67,6 +67,14 @@ final class Place implements Skill {
 
     /** Jump from a stranded, dry support. Never replace a water block or plant. */
     private boolean rescue;
+    private BlockPos leaf;
+    /** The first stone out of a tree crown is set against the side of the leaf underfoot. */
+    Place offLeaf(BlockPos leaf) {
+        if (!leaf.closerThan(target, 1.1)) throw new IllegalArgumentException("Expected the leaf beside the target");
+        this.leaf = leaf.immutable();
+        return this;
+    }
+
     Place escapeStep() {
         rescue = true;
         return raiseSpan();
@@ -276,6 +284,13 @@ final class Place implements Skill {
         boolean slab = timber && item.endsWith("_slab");
         var hit = backing == null ? support(player, target, door || block == Blocks.TORCH || pillar || slab || slope != null
                 || timber && FramePalette.post(item)) : anchor(player);
+        if (hit == null && leaf != null && Protection.permits(player, target) && player.level().getBlockState(target).isAir()
+                && player.level().getBlockState(leaf).is(net.minecraft.tags.BlockTags.LEAVES)
+                && player.isWithinBlockInteractionRange(target, 0)) {
+            var toward = net.minecraft.core.Direction.getNearest(leaf.getX() - target.getX(), leaf.getY() - target.getY(),
+                    leaf.getZ() - target.getZ(), Direction.DOWN);
+            hit = face(player, leaf, Vec3.atCenterOf(target).add(toward.getUnitVec3().scale(0.501)), toward);
+        }
         if (hit != null && !pillar && jumpTicks == 0) {
             // A settled player can overlap the next post even from the correct
             // adjacent cell. Re-center before spending anything or cutting cover.

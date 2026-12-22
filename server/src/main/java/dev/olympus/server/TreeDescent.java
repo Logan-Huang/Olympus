@@ -4,7 +4,10 @@ import carpet.patches.EntityPlayerMPFake;
 import dev.olympus.server.NavigationRoute.Cell;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.Vec3;
 
@@ -15,12 +18,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Down from a natural tree crown, where a first join can put a player. Walk to a lower tread in view, or open one
+ * Down from a natural tree crown or a giant mushroom, where a first join can put a player. Walk to a lower tread in view, or open one
  * leaf beside the footing by hand and step into the gap, until there is ground underfoot. On a protected spawn tree
  * nothing can be cut, so a healthy resident steps off the edge instead, at most five blocks onto ground in view.
+ * Over a longer drop it lays a few stones across to a slope or another floor in view at about the same height.
  */
 final class TreeDescent implements Skill {
-    private static final int LIMIT = 2400, CUTS = 40, REACH = 5;
+    private static final int LIMIT = 2400, CUTS = 40, REACH = 5, SPAN = 9;
     private final Claims claims;
     private final Set<Cell> refused = new HashSet<>();
     private final Set<Cell> stood = new HashSet<>();
@@ -29,6 +33,9 @@ final class TreeDescent implements Skill {
     private Walk step;
     private ShelfDescent leap;
     private SchematicBreak dig;
+    private BridgeReach stone;
+    private Direction across;
+    private BlockPos far;
     private final Set<BlockPos> leapt = new HashSet<>();
     private Cell target;
     private int ticks, cuts, settled;
@@ -36,11 +43,18 @@ final class TreeDescent implements Skill {
 
     TreeDescent(Claims claims) { this.claims = claims; }
 
-    /** Standing on leaves that grew there. */
+    /** Standing on leaves that grew there, or on the cap of a giant mushroom. */
     static boolean stranded(EntityPlayerMPFake p) {
         if (!p.onGround() || p.level() != p.level().getServer().overworld()) return false;
-        var state = p.level().getBlockState(p.blockPosition().below());
-        return state.is(BlockTags.LEAVES) && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true);
+        return crown(p.level().getBlockState(p.blockPosition().below()));
+    }
+
+    private static boolean crown(BlockState state) {
+        return state.is(BlockTags.LEAVES) && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true) || cap(state);
+    }
+
+    private static boolean cap(BlockState state) {
+        return state.is(Blocks.RED_MUSHROOM_BLOCK) || state.is(Blocks.BROWN_MUSHROOM_BLOCK);
     }
 
     @Override public String skillName() { return "descent"; }
@@ -80,6 +94,19 @@ final class TreeDescent implements Skill {
             if (outcome == Outcome.FAILED) return fail("found no way down from the tree");
             return Outcome.RUNNING;
         }
+        if (stone != null) {
+            var outcome = stone.tick(p);
+            if (outcome == Outcome.RUNNING) return outcome;
+            stone.stop(p);
+            settled = 0;
+            String told = stone.detail();
+            stone = null;
+            if (outcome == Outcome.FAILED) {
+                trace(p, "could not lay a stone toward " + far.toShortString() + " from " + p.position() + ": " + told);
+                return fail("found no way down from the tree");
+            }
+            return Outcome.RUNNING;
+        }
         if (cut != null && cut.active()) {
             var outcome = cut.tick(p);
             if (outcome == Outcome.RUNNING) return outcome;
@@ -96,6 +123,7 @@ final class TreeDescent implements Skill {
             return Outcome.RUNNING;
         }
         if (++settled < 3) return Outcome.RUNNING;
+        if (across != null && onward(p)) return Outcome.RUNNING;
         if (!stranded(p)) {
             Olympus.LOG.info("event=tree_descent agent={} at={} cuts={} ticks={}", p.getScoreboardName(),
                     p.blockPosition().toShortString(), cuts, ticks);
@@ -115,31 +143,116 @@ final class TreeDescent implements Skill {
         var bearing = Vec3.directionFromRotation(0, p.getYRot() + 90 * (cuts % 4));
         if (cut.begin(p, view(p), bearing) || cut.openSide(p, view(p))) return Outcome.RUNNING;
         if (aside(p, here)) return Outcome.RUNNING;
-        if (underfoot(p, here)) return Outcome.RUNNING;
+        if (underfoot(p, here, 5) || reach(p, here) || underfoot(p, here, 9)) return Outcome.RUNNING;
         trace(p, "nothing to open or walk to, refused=" + refused.size() + " stood=" + stood.size());
         return fail("found no way down from the tree");
     }
 
     /**
-     * The last way: open the leaf underfoot and drop through, as a player would. Only where cutting is allowed, and
-     * only when ground in view around the tree shows that the whole fall is at most five blocks.
+     * Open the leaf underfoot and drop through, as a player would. Only where cutting is allowed, and only when ground in
+     * view around the tree shows how far the fall is: at most five blocks, or nine with nearly full health when there
+     * is no other way. Nine blocks cost six health.
      */
-    private boolean underfoot(EntityPlayerMPFake p, BlockPos here) {
+    private boolean underfoot(EntityPlayerMPFake p, BlockPos here, int most) {
         if (!Protection.permits(p, here.below()) || claims.building(here.below()) || claims.inYard(here.below())) return false;
-        int ground = Integer.MAX_VALUE;
+        int near = Integer.MAX_VALUE, ground = Integer.MAX_VALUE;
         for (int i = 0; i < 16; i++) for (int reach = 2; reach <= 7; reach++) {
             double turn = i * Math.PI / 8;
-            var hit = Sight.ray(p, new Vec3(p.getX() + Math.cos(turn) * reach, here.getY() - 8, p.getZ() + Math.sin(turn) * reach));
+            var hit = Sight.ray(p, new Vec3(p.getX() + Math.cos(turn) * reach, here.getY() - most - 3, p.getZ() + Math.sin(turn) * reach));
             if (hit == null || hit.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK || hit.isInside()) continue;
             var state = p.level().getBlockState(hit.getBlockPos());
             if (!state.getFluidState().isEmpty()) return false;
-            if (state.is(BlockTags.LEAVES) || state.is(BlockTags.LOGS) || !state.isCollisionShapeFullBlock(p.level(), hit.getBlockPos())) continue;
-            ground = Math.min(ground, hit.getBlockPos().getY() + 1);
+            if (state.is(BlockTags.LEAVES) || state.is(BlockTags.LOGS) || cap(state) || !state.isCollisionShapeFullBlock(p.level(), hit.getBlockPos())) continue;
+            int top = hit.getBlockPos().getY() + 1;
+            ground = Math.min(ground, top);
+            if (hit.getLocation().subtract(p.position()).horizontalDistance() <= 4) near = Math.min(near, top);
         }
-        if (ground == Integer.MAX_VALUE || here.getY() - ground > 5
-                || here.getY() - ground > 3 && !ShelfDescent.fit(p, here.getY() - ground)) return false;
+        // On a slope the ground far off says little about the ground below.
+        if (near != Integer.MAX_VALUE) ground = near;
+        if (ground == Integer.MAX_VALUE || here.getY() - ground > most
+                || here.getY() - ground > 3 && !ShelfDescent.fit(p, here.getY() - ground)
+                || here.getY() - ground > 5 && p.getHealth() < 19) return false;
         trace(p, "opening the leaf underfoot, ground in view at " + ground);
         dig = new SchematicBreak(claims, here.below());
+        return true;
+    }
+
+    /** A floor straight across open air in view, level with this one or up to three lower, and the stones to get there. */
+    private boolean reach(EntityPlayerMPFake p, BlockPos here) {
+        String material = NightHole.material(p);
+        if (material == null || p.isCrouching()) return false;
+        int stones = p.getInventory().getNonEquipmentItems().stream()
+                .filter(stack -> BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath().equals(material))
+                .mapToInt(net.minecraft.world.item.ItemStack::getCount).sum();
+        int best = Integer.MAX_VALUE;
+        for (var side : Direction.Plane.HORIZONTAL) for (int far = 1; far <= SPAN && far < best; far++) {
+            var cell = here.relative(side, far);
+            if (!open(p, cell) || !open(p, cell.above())) break;
+            BlockPos floor = null;
+            for (int drop = 1; drop <= 4 && floor == null; drop++) {
+                var ground = cell.below(drop);
+                var state = p.level().getBlockState(ground);
+                if (state.isAir() || state.getFluidState().isEmpty()
+                        && state.getCollisionShape(p.level(), ground).isEmpty()) continue;
+                var hit = Sight.ray(p, Vec3.atCenterOf(ground).add(0, 0.499, 0));
+                if (!Sight.hits(hit, ground) && !Sight.hits(hit, ground.above())
+                        || !state.getFluidState().isEmpty() || state.is(BlockTags.LEAVES) || cap(state)
+                        || !state.isCollisionShapeFullBlock(p.level(), ground)) break;
+                floor = ground.above();
+            }
+            if (floor != null && far - 1 <= stones) {
+                best = far;
+                across = side;
+                this.far = floor;
+            }
+            var under = cell.below();
+            if (!p.level().getBlockState(under).isAir() || !Protection.permits(p, under)
+                    || claims.building(under) || claims.inYard(under)) break;
+        }
+        if (across == null) return false;
+        trace(p, "laying stones across to " + far.toShortString());
+        return true;
+    }
+
+    private static boolean open(EntityPlayerMPFake p, BlockPos pos) {
+        var hit = Sight.ray(p, Vec3.atCenterOf(pos));
+        return hit != null && hit.getType() == net.minecraft.world.phys.HitResult.Type.MISS && p.level().getBlockState(pos).isAir();
+    }
+
+    /** The next stone, or the next step along the stones laid so far. False once the far side is reached. */
+    private boolean onward(EntityPlayerMPFake p) {
+        var here = p.blockPosition();
+        if (here.getX() == far.getX() && here.getZ() == far.getZ()) {
+            across = null;
+            return false;
+        }
+        var next = here.relative(across);
+        boolean last = next.getX() == far.getX() && next.getZ() == far.getZ();
+        if (last || !p.level().getBlockState(next.below()).isAir()) {
+            if (refused.contains(new Cell(next.getX(), next.getZ()))) {
+                across = null;
+                return false;
+            }
+            walk(p, new Cell(next.getX(), next.getZ()), last ? far.getY() : here.getY());
+            return true;
+        }
+        String material = NightHole.material(p);
+        if (material == null) {
+            across = null;
+            return false;
+        }
+        // The last stone was set from its near edge. Stand in the middle of it before the next one.
+        if (Vec3.atBottomCenterOf(here).subtract(p.position()).horizontalDistance() > 0.2) {
+            if (refused.contains(new Cell(here.getX(), here.getZ()))) {
+                across = null;
+                return false;
+            }
+            target = new Cell(here.getX(), here.getZ());
+            step = new Walk(here, 0.17).surfaceTrip(here);
+            return true;
+        }
+        stone = new BridgeReach(claims, next.below(), across, material);
+        if (p.level().getBlockState(here.below()).is(BlockTags.LEAVES)) stone.offLeaf();
         return true;
     }
 
@@ -218,6 +331,8 @@ final class TreeDescent implements Skill {
         if (cut != null) cut.stop(p);
         if (leap != null) leap.stop(p);
         if (dig != null) dig.stop(p);
+        if (stone != null) stone.stop(p);
+        stone = null;
         step = null;
         leap = null;
         dig = null;

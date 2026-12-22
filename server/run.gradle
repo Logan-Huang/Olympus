@@ -70,6 +70,7 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.timberRate', providers.gradleProperty('timberRate').getOrElse('60')
                 systemProperty 'olympus.test.timberTrace', providers.gradleProperty('timberTrace').getOrElse('false')
             }
+            if (phase == 57) systemProperty 'olympus.test.portalFar', providers.gradleProperty('portalFar').getOrElse('stone')
             if (phase == 180) systemProperty 'olympus.test.portalShove', providers.gradleProperty('portalShove').getOrElse('false')
             if (phase == 180) systemProperty 'olympus.test.portalDeep', providers.gradleProperty('portalDeep').getOrElse('false')
             if (phase == 182) {

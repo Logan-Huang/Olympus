@@ -239,7 +239,7 @@ final class NavigationTerrain {
             var block = level.getBlockState(support);
             if (dangerous(block)) return Surface.DANGER;
             if (hit.getDirection() != Direction.UP) continue;
-            // Paths sit one sixteenth below grass. Use the ray's actual contact point for the
+            // Paths sit one sixteenth below grass, and soul sand, the floor of whole Nether valleys, two. Use the ray's actual contact point for the
             // step and headroom tests. They still cannot serve as long-drop landing pads.
             boolean tread = roof && !survey && block.is(BlockTags.STAIRS) && block.getFluidState().isEmpty()
                     && block.getValue(net.minecraft.world.level.block.StairBlock.SHAPE)
@@ -256,7 +256,7 @@ final class NavigationTerrain {
                 hit=high;
             }
             if (!tread && !block.isCollisionShapeFullBlock(level, support) && !block.is(BlockTags.SLABS)
-                    && !block.is(Blocks.DIRT_PATH) && !bedUnderfoot(support,block)) {
+                    && !block.is(Blocks.DIRT_PATH) && !block.is(Blocks.SOUL_SAND) && !bedUnderfoot(support,block)) {
                 return Surface.UNKNOWN;
             }
             double y = hit.getLocation().y;

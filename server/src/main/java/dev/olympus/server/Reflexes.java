@@ -175,6 +175,13 @@ final class Reflexes {
                 return true;
             }
 
+            if (unbury.legs(player, tasks.claims())) {
+                takeOver(Response.SUFFOCATING, agent, player, tasks);
+                Survival.inputs(player).stopMovement();
+                unbury.tick(player, tasks.claims());
+                return true;
+            }
+
             if (response == Response.SURFACE && exit.landing(player)) return true;
             exit.remember(player, now);
             // The End jobs fight shulkers, hold through levitation and retreat along their own checked cells.

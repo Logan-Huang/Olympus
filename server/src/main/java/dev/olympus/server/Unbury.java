@@ -12,16 +12,28 @@ import net.minecraft.world.level.block.FallingBlock;
 
 /**
  * Sand or gravel has come down over the head. It suffocates in ten seconds, and it is right in front of the eyes: dig it
- * away. Only the loose block the eyes are inside, never one that belongs to a building.
+ * away. Around the legs it does no harm, but nobody walks out of it. Only the loose block the body is inside, never one
+ * that belongs to a building.
  */
 final class Unbury {
     private BlockPos digging;
     private float progress;
     private int slot = -1;
+    private int held;
+
+    /** @return whether sand or gravel has held the legs for half a second */
+    boolean legs(EntityPlayerMPFake p, Claims claims) {
+        var feet = p.blockPosition();
+        boolean in = p.onGround() && Excavate.loose(p.level().getBlockState(feet)) && !claims.building(feet) && !claims.inYard(feet)
+                && Protection.permits(p, feet) && p.containerMenu == p.inventoryMenu;
+        held = in ? held + 1 : 0;
+        return held > 10;
+    }
 
     /** @return whether there is something to dig */
     boolean tick(EntityPlayerMPFake p, Claims claims) {
-        var head = BlockPos.containing(p.getEyePosition());
+        var eyes = BlockPos.containing(p.getEyePosition());
+        var head = held > 10 && !(p.level().getBlockState(eyes).getBlock() instanceof FallingBlock) ? p.blockPosition() : eyes;
         var state = p.level().getBlockState(head);
         if (!(state.getBlock() instanceof FallingBlock) || claims.building(head) || !Protection.permits(p, head)
                 || p.containerMenu != p.inventoryMenu) {

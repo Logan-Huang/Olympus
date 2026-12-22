@@ -190,7 +190,7 @@ final class StepCut implements Skill {
         walking = 0;
     }
 
-    private static boolean open(EntityPlayerMPFake p, BlockPos pos) {
+    static boolean open(EntityPlayerMPFake p, BlockPos pos) {
         return p.level().getBlockState(pos).getCollisionShape(p.level(), pos).isEmpty();
     }
 
@@ -208,7 +208,7 @@ final class StepCut implements Skill {
     }
 
     /** Any part of the face turned this way. In a tunnel the block above it hides its middle. */
-    private static boolean seen(EntityPlayerMPFake p, BlockPos pos, Direction side) {
+    static boolean seen(EntityPlayerMPFake p, BlockPos pos, Direction side) {
         var face = Vec3.atCenterOf(pos).subtract(side.getUnitVec3().scale(0.499));
         for (double up : new double[]{0, -0.35, 0.35}) if (Sight.hits(Sight.ray(p, face.add(0, up, 0)), pos)) return true;
         return false;
@@ -243,7 +243,9 @@ final class StepCut implements Skill {
         return false;
     }
 
-    private boolean cuttable(EntityPlayerMPFake p, BlockPos pos) {
+    private boolean cuttable(EntityPlayerMPFake p, BlockPos pos) { return cuttable(p, pos, claims); }
+
+    static boolean cuttable(EntityPlayerMPFake p, BlockPos pos, Claims claims) {
         var state = p.level().getBlockState(pos);
         if (!BlockCut.cuttable(p, pos, state) || state.is(net.minecraft.world.level.block.Blocks.OBSIDIAN) || !BlockCut.hasTool(p, state)
                 || claims.inYard(pos) || claims.building(pos) || !Protection.permits(p, pos)) return false;

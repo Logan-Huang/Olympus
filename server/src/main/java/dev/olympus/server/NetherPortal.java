@@ -82,7 +82,7 @@ final class NetherPortal implements Skill {
     private final Set<BlockPos> unreachable = new HashSet<>();
     /** The rim to open roofed lava from, once chosen. */
     private BlockPos lip;
-    private boolean uncovered;
+    private boolean uncovered, cutOff;
     private int openings;
     private final Set<BlockPos> spoiled = new HashSet<>();
     private boolean clearing;
@@ -330,6 +330,12 @@ final class NetherPortal implements Skill {
         return Outcome.RUNNING;
     }
 
+    /** The nearest lava this job saw but had no place to pour on, or null. Its shore may be a few blocks further on. */
+    BlockPos outOfReach(BlockPos feet) {
+        return cutOff ? lava.stream().filter(pos -> pos.getY() == feet.getY() - 1)
+                .min(java.util.Comparator.comparingDouble(pos -> pos.distSqr(feet))).orElse(null) : null;
+    }
+
     /** Tell the crew about a pool beside solid ground, so the next worker can walk straight to it. */
     private void remember(EntityPlayerMPFake p) {
         int ground = p.getBlockY() - 1;
@@ -436,7 +442,10 @@ final class NetherPortal implements Skill {
                     if (found == null && !eyes.spent())
                         found = PortalFrame.cast(eyes, sources, p.getBlockY() - 1, p.getBlockX(), p.getBlockZ(), 2, this::reachable);
                     if (eyes.spent()) return Outcome.RUNNING;
-                    if (found == null) return lack(Need.OBSIDIAN, "no dry spot beside the lava pool to pour from");
+                    if (found == null) {
+                        cutOff = true;
+                        return lack(Need.OBSIDIAN, "no dry spot beside the lava pool to pour from");
+                    }
                     plan = found;
                     detail = "walking to pour water over the lava (" + found.covered() + " sources in reach)";
                 }

@@ -14,7 +14,7 @@ final class ClimbOut extends JobSteps {
     private static final int FLIGHTS = 48;
     private final Tasks tasks;
     private final BlockPos home;
-    private int flights, troubles, from, turn;
+    private int flights, troubles, from, turn, sides;
 
     ClimbOut(Tasks tasks, BlockPos home) {
         this.tasks = tasks;
@@ -41,6 +41,11 @@ final class ClimbOut extends JobSteps {
         if (!needed(p, home)) return null;
         if (++flights > FLIGHTS || troubles >= 12) return fail("found no way up from " + p.blockPosition().toShortString());
         from = p.getBlockY();
+        // No way up on any side, for instance under a stone that holds back water. Start again a few blocks away.
+        if (troubles == 4 * (sides + 1) - 2 && sides < 3) {
+            sides++;
+            return new SideCut(tasks.claims());
+        }
         // Toward home first, then a quarter turn for every flight that led nowhere.
         var way = Vec3.atBottomCenterOf(home).subtract(p.position()).horizontal();
         if (way.lengthSqr() < 1) way = new Vec3(1, 0, 0);

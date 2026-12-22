@@ -2,6 +2,7 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
@@ -29,9 +30,9 @@ final class LavaMine implements Skill {
     private final List<BlockPos> dry = new ArrayList<>();
     private final OwnSteps<BlockPos> steps = new OwnSteps<>();
     private Skill current;
-    private BlockPos mouth, pouring, corner, again, unfit, roundabout;
+    private BlockPos mouth, pouring, corner, again, unfit, roundabout, shore;
     private String activity = "getting ready to dig", result;
-    private int ticks, jobs, legs, pours, returns, lost, wait, failures, attempts, turns, climbs, sites, slides, carried, deepest = Integer.MAX_VALUE, arrived, blindUntil;
+    private int ticks, jobs, legs, pours, returns, lost, wait, failures, attempts, turns, climbs, sites, slides, carried, deepest = Integer.MAX_VALUE, arrived, blindUntil, approaches, crafts, footholds;
     private boolean returning, leaving;
 
     LavaMine(Tasks tasks, Agent agent) {
@@ -91,10 +92,19 @@ final class LavaMine implements Skill {
             activity = "making room in the pack";
             return new ShedRubble(returning ? heading : heading.getOpposite());
         }
+        // The last block out of a pit can leave most of the body over lava, and no way anywhere starts there.
+        var foothold = footholds < 40 ? Foothold.needed(p) : null;
+        if (foothold != null) {
+            footholds++;
+            activity = "stepping back onto firm ground";
+            return foothold;
+        }
         if (returning) return home(p);
         if (!FieldKit.diamondPick(p)) return giveUp(p, "need a diamond pickaxe to mine obsidian");
         if (have < PortalFrame.OBSIDIAN && p.getInventory().countItem(Items.WATER_BUCKET) == 0)
             return giveUp(p, "the water bucket is empty");
+        var tool = plainPick(p, heading);
+        if (tool != null) return tool;
         // The way home needs tools as well.
         if (!FieldKit.diamondPick(p, 150)) return giveUp(p, "the diamond pickaxe is nearly worn out");
         // A shore that paid is worth another pour, from the place it was poured from.
@@ -104,6 +114,21 @@ final class LavaMine implements Skill {
             Skill back = there > 0 ? new WalkBack(tasks.claims(), steps.back(), there + 1) : new Walk(again, 0.4, true);
             again = ++returns > 6 ? null : again;
             return back;
+        }
+        // Lava seen through a gap or across a cave. Dig up to it before looking for any other.
+        if (shore != null) {
+            int dx = shore.getX() - p.getBlockX(), dz = shore.getZ() - p.getBlockZ();
+            if (Math.abs(dx) + Math.abs(dz) > 1 && p.getBlockY() == shore.getY() + 1) {
+                activity = "digging up to the lava";
+                var way = Math.abs(dx) >= Math.abs(dz) ? dx > 0 ? Direction.EAST : Direction.WEST : dz > 0 ? Direction.SOUTH : Direction.NORTH;
+                var from = p.blockPosition().immutable();
+                int far = Math.max(Math.abs(dx), Math.abs(dz)), side = Math.min(Math.abs(dx), Math.abs(dz));
+                trail.retry(from, way);
+                // Straight up to it, or as far as the corner from which the other way is the shorter one.
+                return new Prospect(tasks, way, false, trail, Prospect.Goal.LAVA).blind(true).seeking(q ->
+                        q.blockPosition().distManhattan(from) >= (side == 0 ? far - 1 : Math.max(1, far - side)));
+            }
+            shore = null;
         }
         if (again != null || pool(p)) {
             again = null;
@@ -151,6 +176,29 @@ final class LavaMine implements Skill {
         return new Prospect(tasks, heading, failures >= 2, trail, Prospect.Goal.LAVA).seeking(this::pool).blind(ticks < blindUntil);
     }
 
+    /** Cobbled stone and a little wood make a pickaxe for plain rock. The diamond one is for the obsidian. */
+    private Skill plainPick(EntityPlayerMPFake p, Direction heading) {
+        if (crafts >= 24 || FieldKit.diamondPick(p, FieldKit.PICK_RESERVE) || Prospect.stone(p) < 3) return null;
+        var inv = p.getInventory();
+        int planks = 0, logs = 0;
+        for (int i = 0; i < 36; i++) {
+            var stack = inv.getItem(i);
+            if (stack.is(net.minecraft.tags.ItemTags.PLANKS)) planks += stack.getCount();
+            if (stack.is(net.minecraft.tags.ItemTags.LOGS)) logs += stack.getCount();
+            if (stack.is(net.minecraft.tags.ItemTags.PICKAXES) && !stack.is(Items.DIAMOND_PICKAXE)
+                    && stack.isCorrectToolForDrops(Blocks.STONE.defaultBlockState()) && FieldKit.usesLeft(stack) > 8) return null;
+        }
+        boolean bench = inv.countItem(Items.CRAFTING_TABLE) > 0;
+        int need = (inv.countItem(Items.STICK) >= 2 ? 0 : 2) + (bench ? 0 : 4);
+        if (planks + 4 * logs < need) return null;
+        crafts++;
+        activity = "making a stone pickaxe";
+        if (planks < need) return tasks.craft("planks", 1);
+        if (inv.countItem(Items.STICK) < 2) return tasks.craft("sticks", 1);
+        // A plain craft refuses a tool below the best one carried.
+        return Workshop.gift(tasks, p, heading, "stone_pickaxe", trail);
+    }
+
     private static boolean loose(EntityPlayerMPFake p, BlockPos pos) {
         return p.level().getBlockState(pos).getBlock() instanceof FallingBlock;
     }
@@ -185,11 +233,25 @@ final class LavaMine implements Skill {
         if (done instanceof NetherPortal) {
             // The same shore is good for another pour as long as it pays.
             if (p.getInventory().countItem(Items.OBSIDIAN) > carried && ++pours < 4) again = pouring;
-            else {
+            else if (p.getBlockY() == LEVEL && approaches < 4 && ((NetherPortal) done).outOfReach(p.blockPosition()) instanceof BlockPos seen) {
+                approaches++;
+                shore = seen;
+            } else {
                 dry.add(pouring);
-                pours = 0;
+                pours = approaches = 0;
                 turns++;
             }
+            failures = 0;
+            return;
+        }
+        if (activity.equals("making a stone pickaxe")) {
+            crafts += 3;
+            failures = 0;
+            return;
+        }
+        // Other lava is nearer than the one it was digging up to, or the way is barred. Look at it from here.
+        if (shore != null) {
+            shore = null;
             failures = 0;
             return;
         }

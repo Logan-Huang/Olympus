@@ -44,6 +44,8 @@ final class NetherJourney extends JobSteps {
     private PortalFrame.Site frame;
     private boolean given, drink, look, direct, close, home, built, there, salvage;
     private int steps, kits, stop, searching, sites, troubles, repeats, carried, gaze, resumes, moves, climbs, trapped, mines, flints, climbouts;
+    /** The last thing done may have ended underground. */
+    private boolean below = true;
     private String activity = "getting ready for the Nether";
     private int stage;
 
@@ -168,8 +170,9 @@ final class NetherJourney extends JobSteps {
             return run("getting " + PortalKit.describe(kit), 0, new Procure(tasks, agent, kit, trail, this::mine));
         }
         // Left at the bottom of a mine or a cave by whatever came before. Nothing on the surface can be walked to from there.
-        if (p.level().dimension() == Level.OVERWORLD && ClimbOut.needed(p, base)) {
-            if (++climbouts > 3) return fail("found no way up from " + p.blockPosition().toShortString());
+        // A walk that simply went downhill and under an overhang is no reason to dig back up the mountain.
+        if (below && climbouts < 3 && p.level().dimension() == Level.OVERWORLD && ClimbOut.needed(p, base)) {
+            climbouts++;
             return run("climbing out", 1, new ClimbOut(tasks, base));
         }
         // Lava and a half-built frame are no work for the dark, with a pack worth losing.
@@ -297,6 +300,8 @@ final class NetherJourney extends JobSteps {
         child = null;
         // Started in a treetop. Home is the ground under it.
         if (done instanceof TreeDescent && !given && steps <= 2) base = p.blockPosition().immutable();
+        if (done instanceof LavaMine || done instanceof Procure) below = true;
+        else if (done instanceof Trek || done instanceof ClimbOut) below = false;
         if (done instanceof LavaMine) looked = null;
         else if (done instanceof Vista vista) {
             for (var sighting : vista.found()) note(sighting);
@@ -319,6 +324,7 @@ final class NetherJourney extends JobSteps {
         child = null;
         Olympus.LOG.info("event=nether_journey agent={} at={} step={} detail={}", agent.alias(),
                 p.blockPosition().toShortString(), activity, failed.detail());
+        if (failed instanceof LavaMine || failed instanceof Procure || failed instanceof Trek) below = true;
         if (failed instanceof TreeDescent || failed instanceof LavaMine || failed instanceof ClimbOut) return true;
         if (failed instanceof NightHole) {
             roofless = p.blockPosition().immutable();

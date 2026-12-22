@@ -10,10 +10,14 @@ import org.slf4j.LoggerFactory;
 
 import java.util.function.Consumer;
 
-/** Fixture positions Atlas in front of a prepared pair, then observes two ordinary portal crossings. */
+/**
+ * Fixture positions Atlas in front of a prepared pair, then observes two ordinary portal crossings. The far portal can
+ * open onto soul sand ({@code sand}), into solid rock ({@code rock}) or over a drop ({@code drop}).
+ */
 public final class PortalProbe {
     private static final BlockPos HOME = new BlockPos(40, -60, 40);
     private static final BlockPos AWAY = new BlockPos(5, 15, 5);
+    private static final String FAR = System.getProperty("olympus.test.portalFar", "stone");
     private int ticks, outbound, inbound, startReturn;
     private boolean entered, reentered;
     private Object connection;
@@ -29,6 +33,10 @@ public final class PortalProbe {
             gate(server.getLevel(Level.NETHER), AWAY);
             p.snapTo(Vec3.atBottomCenterOf(HOME.north(5)), 0, 0);
             p.connection.resetPosition();
+            if (!FAR.equals("stone")) {
+                p.getInventory().add(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.IRON_PICKAXE));
+                p.getInventory().add(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.COBBLESTONE, 16));
+            }
             return false;
         }
         if (p.connection != connection) throw new AssertionError("Connection changed");
@@ -53,19 +61,26 @@ public final class PortalProbe {
             inbound = ticks;
         }
         if (inbound == 0 || contact || !p.onGround() || ticks <= inbound + 15) return false;
-        LoggerFactory.getLogger("olympus-test").info("PORTAL outbound={} returnStarted={} inbound={} exits=true",
-                outbound, startReturn, inbound);
+        LoggerFactory.getLogger("olympus-test").info("PORTAL far={} outbound={} returnStarted={} inbound={} exits=true",
+                FAR, outbound, startReturn, inbound);
         return true;
     }
 
     private static void gate(ServerLevel level, BlockPos foot) {
         if (level == null) throw new AssertionError("Missing dimension");
         level.getChunk(foot.getX() >> 4, foot.getZ() >> 4);
+        if (level.dimension() == Level.NETHER) for (int z = -5; z <= 4; z++) for (int x = -3; x <= 4; x++) for (int y = -8; y < -1; y++)
+            level.setBlock(foot.offset(x, y, z), (FAR.equals("drop") && y > -8 ? Blocks.AIR : Blocks.STONE).defaultBlockState(), 2);
         for (int z = -5; z <= 4; z++) for (int x = -3; x <= 4; x++) for (int y = -1; y <= 4; y++) {
             var pos = foot.offset(x, y, z);
             var wall = level.dimension() == Level.NETHER && (y == 4 || x == -3 || x == 4 || z == -5 || z == 4);
             var state = y < 0 || wall
                     ? Blocks.STONE.defaultBlockState() : Blocks.AIR.defaultBlockState();
+            if (level.dimension() == Level.NETHER && !wall) {
+                if (FAR.equals("sand") && y < 0) state = Blocks.SOUL_SAND.defaultBlockState();
+                if (FAR.equals("rock")) state = Blocks.NETHERRACK.defaultBlockState();
+                if (FAR.equals("drop") && y < 0) state = Blocks.AIR.defaultBlockState();
+            }
             if (z == 0 && x >= -1 && x <= 2 && y <= 3) {
                 state = x == -1 || x == 2 || y == -1 || y == 3 ? Blocks.OBSIDIAN.defaultBlockState()
                         : Blocks.AIR.defaultBlockState();

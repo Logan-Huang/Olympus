@@ -8,14 +8,23 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * Down in a mine, water has come in through a wall that was just cut. Put a stone where it comes from. Only running water
- * under natural rock, only while there is air left, and never beside a building.
+ * under natural rock, only while there is air left, and never beside a building. Never against the agent's own bucket of
+ * water either: a stone there would wall a miner off from the obsidian it has just made.
  */
 final class Dam {
-    private static final int DEEPEST_LAKE = 56, STONES = 8, TICKS = 300;
+    private static final int DEEPEST_LAKE = 56, STONES = 8, TICKS = 300, OWN = 900;
     private FacePlace stone;
-    private int laid, ticks;
+    private int laid, ticks, water, own;
 
     boolean wanted(EntityPlayerMPFake p, Claims claims) {
+        if (p.getBlockY() < DEEPEST_LAKE) {
+            int carried = p.getInventory().countItem(net.minecraft.world.item.Items.WATER_BUCKET);
+            if (carried < water) own = OWN;
+            else if (carried > water) own = Math.min(own, 200); // scooped up again, and running dry
+            else if (own > 0) own--;
+            water = carried;
+            if (own > 0) return false;
+        }
         if (!p.isInWater()) {
             if (stone != null) stone.stop(p);
             stone = null;

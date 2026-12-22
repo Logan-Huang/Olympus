@@ -13,14 +13,19 @@ import java.util.function.Consumer;
 /**
  * Phase 183, test-only setup. Hades is set alight for fifteen seconds on dry stone with a bucket of water in the pack.
  * He must put himself out within two seconds, take the water back and lose no more than four health. Then gravel comes
- * down beside his head, and he must step out of it. Last he
- * stands in a shaft that a lake runs into, and has to stop the leak with a stone or two.
+ * down beside his head, and he must step out of it. Then sand settles around his legs, and he must dig himself free.
+ * Next he stands in a shaft that a lake runs into, has to stop the leak with a stone or two, and then has to tunnel out
+ * to a dry side. With most of his body over lava he has to step back onto the stone. Last he stands on a
+ * single leaf thirteen blocks up, and has to lay stones across to a cliff, and then on one eight blocks up with nothing
+ * else in reach, and has to drop.
  */
 public final class DouseProbe {
-    private int ticks, out = -1, settle, free = -1, flood;
+    private int ticks, out = -1, settle, free = -1, flood, sand, side, foot, perch, drop;
     private boolean wet;
     private BlockPos start;
     private float lowest = 20;
+    private TreeDescent descent;
+    private Skill skill;
 
     public boolean tick(MinecraftServer server, Consumer<String> command) {
         var p = server.getPlayerList().getPlayerByName("AI.Hades");
@@ -43,7 +48,12 @@ public final class DouseProbe {
         if (out < 0 && !p.isOnFire()) out = ticks;
         require(out >= 0 || ticks < 60, "Still burning after two seconds");
         if (ticks < 140) return false;
+        if (drop > 0) return dropped(level, p);
+        if (perch > 0) return perched(level, p);
+        if (foot > 0) return footed(level, p);
+        if (side > 0) return aside(level, p);
         if (flood > 0) return flooded(level, p);
+        if (sand > 0) return held(level, p);
         if (settle > 0) return buried(level, p);
         int bucket = p.getInventory().countItem(Items.WATER_BUCKET);
         LoggerFactory.getLogger("olympus-test").info("DOUSE out={} lowest={} buckets={}", out - 20, lowest, bucket);
@@ -68,6 +78,21 @@ public final class DouseProbe {
         if (settle < 40) return false;
         LoggerFactory.getLogger("olympus-test").info("BURIED free={} health={}", free, p.getHealth());
         require(free > 0 && p.getHealth() >= 17, "Still stuck in the gravel, health " + p.getHealth());
+        return held(level, p);
+    }
+
+    /** Sand has slid into the cell he stands in. His head is free, but his legs are not. */
+    private boolean held(net.minecraft.server.level.ServerLevel level, net.minecraft.server.level.ServerPlayer p) {
+        if (sand++ == 0) {
+            for (int y = 0; y <= 2; y++) level.setBlockAndUpdate(start.offset(0, y, 1), Blocks.AIR.defaultBlockState());
+            p.snapTo(Vec3.atBottomCenterOf(start), 0, 0);
+            p.connection.resetPosition();
+            level.setBlockAndUpdate(start, Blocks.SAND.defaultBlockState());
+            return false;
+        }
+        if (sand < 60) return false;
+        LoggerFactory.getLogger("olympus-test").info("HELD free={} health={}", level.getBlockState(start).isAir(), p.getHealth());
+        require(level.getBlockState(start).isAir(), "The legs are still in the sand");
         return flooded(level, p);
     }
 
@@ -93,6 +118,96 @@ public final class DouseProbe {
         require(wet, "The water never reached the shaft");
         require(!p.isInWater() && level.getFluidState(start).isEmpty(), "The shaft is still flooded");
         require(stones >= 1 && stones <= 4 && p.getHealth() >= 19, "Used " + stones + " stones, health " + p.getHealth());
+        return aside(level, p);
+    }
+
+    /** The same shaft: nothing over it can be cut without letting the lake back in, so he tunnels off to a side first. */
+    private boolean aside(net.minecraft.server.level.ServerLevel level, net.minecraft.server.level.ServerPlayer p) {
+        if (side++ == 0) {
+            p.getInventory().add(new ItemStack(Items.IRON_PICKAXE));
+            skill = new SideCut(new Claims(new ProjectJournal(java.nio.file.Path.of("aside", "project.json"))));
+        }
+        var result = skill.tick((carpet.patches.EntityPlayerMPFake) p);
+        if (result == Skill.Outcome.RUNNING && side < 900) return false;
+        LoggerFactory.getLogger("olympus-test").info("ASIDE result={} ticks={} at={} health={}", result, side,
+                p.blockPosition().subtract(start), p.getHealth());
+        skill.stop((carpet.patches.EntityPlayerMPFake) p);
+        require(result == Skill.Outcome.SUCCESS && !p.isInWater() && p.blockPosition().distManhattan(start) >= 3 && p.getX() > start.getX() - 1,
+                "Did not get away from the water: " + skill.detail());
+        return footed(level, p);
+    }
+
+    /** Most of the body hangs over a hole with lava in it, with one edge still on the stone. */
+    private boolean footed(net.minecraft.server.level.ServerLevel level, net.minecraft.server.level.ServerPlayer p) {
+        if (foot++ == 0) {
+            for (int x = -5; x <= 5; x++) for (int z = -5; z <= 5; z++) for (int y = -1; y <= 6; y++)
+                level.setBlockAndUpdate(start.offset(x, y, z), (y < 0 ? Blocks.STONE : Blocks.AIR).defaultBlockState());
+            level.setBlockAndUpdate(start.offset(1, -1, 0), Blocks.LAVA.defaultBlockState());
+            Survival.inputs((carpet.patches.EntityPlayerMPFake) p).stopMovement();
+            p.setDeltaMovement(Vec3.ZERO);
+            p.snapTo(start.getX() + 1.1, start.getY(), start.getZ() + 0.5, 90, 0);
+            p.connection.resetPosition();
+            return false;
+        }
+        if (foot < 5) return false;
+        var fake = (carpet.patches.EntityPlayerMPFake) p;
+        if (foot == 5) {
+            skill = Foothold.needed(fake);
+            require(skill != null, "The overhang was not noticed at " + p.position());
+        }
+        var result = skill.tick(fake);
+        if (result == Skill.Outcome.RUNNING && foot < 200) return false;
+        skill.stop(fake);
+        LoggerFactory.getLogger("olympus-test").info("FOOTED result={} ticks={} at={} health={}", result, foot, p.position(), p.getHealth());
+        require(result == Skill.Outcome.SUCCESS && p.blockPosition().equals(start) && p.getHealth() == 20, "Not back on the stone");
+        level.setBlockAndUpdate(start.offset(1, -1, 0), Blocks.STONE.defaultBlockState());
+        return perched(level, p);
+    }
+
+    /** The last leaf of a crown, too high to drop from. The top of a cliff is five blocks away and two lower. */
+    private boolean perched(net.minecraft.server.level.ServerLevel level, net.minecraft.server.level.ServerPlayer p) {
+        var leaf = start.above(12);
+        if (perch++ == 0) {
+            for (int x = -7; x <= 7; x++) for (int z = -5; z <= 5; z++) for (int y = 0; y <= 18; y++)
+                level.setBlockAndUpdate(start.offset(x, y, z), (x <= -5 && y <= 10 ? Blocks.STONE : Blocks.AIR).defaultBlockState());
+            level.setBlockAndUpdate(leaf, Blocks.OAK_LEAVES.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.DISTANCE, 1));
+            p.setHealth(20);
+            p.snapTo(Vec3.atBottomCenterOf(leaf.above()), 0, 0);
+            p.connection.resetPosition();
+            descent = new TreeDescent(new Claims(new ProjectJournal(java.nio.file.Path.of("perch", "project.json"))));
+            return false;
+        }
+        if (perch < 10) return false;
+        var result = descent.tick((carpet.patches.EntityPlayerMPFake) p);
+        if (result == Skill.Outcome.RUNNING && perch < 600) return false;
+        LoggerFactory.getLogger("olympus-test").info("PERCHED result={} ticks={} at={} health={}", result, perch,
+                p.blockPosition().subtract(start), p.getHealth());
+        require(result == Skill.Outcome.SUCCESS && p.getX() < start.getX() - 4, "Still up there: " + descent.detail());
+        require(p.getHealth() == 20, "Fell, health " + p.getHealth());
+        return dropped(level, p);
+    }
+
+    /** The same leaf eight blocks up, and nothing to walk or build to. He drops, and it costs him five health. */
+    private boolean dropped(net.minecraft.server.level.ServerLevel level, net.minecraft.server.level.ServerPlayer p) {
+        var leaf = start.above(7);
+        if (drop++ == 0) {
+            for (int x = -7; x <= 7; x++) for (int z = -5; z <= 5; z++) for (int y = 0; y <= 18; y++)
+                level.setBlockAndUpdate(start.offset(x, y, z), Blocks.AIR.defaultBlockState());
+            level.setBlockAndUpdate(leaf, Blocks.OAK_LEAVES.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.DISTANCE, 1));
+            p.snapTo(Vec3.atBottomCenterOf(leaf.above()), 0, 0);
+            p.connection.resetPosition();
+            descent = new TreeDescent(new Claims(new ProjectJournal(java.nio.file.Path.of("perch", "project.json"))));
+            return false;
+        }
+        if (drop < 10) return false;
+        var result = descent.tick((carpet.patches.EntityPlayerMPFake) p);
+        if (result == Skill.Outcome.RUNNING && drop < 600) return false;
+        LoggerFactory.getLogger("olympus-test").info("DROPPED result={} ticks={} at={} health={}", result, drop,
+                p.blockPosition().subtract(start), p.getHealth());
+        require(result == Skill.Outcome.SUCCESS && p.getBlockY() == start.getY(), "Still up there: " + descent.detail());
+        require(p.getHealth() >= 14, "Fell too far, health " + p.getHealth());
         return true;
     }
 
