@@ -641,7 +641,7 @@ final class BaseProject {
                 progressAt = ticks;
             }
             // Another crew takes over a house, so this one need not wait out most of an hour for its last log.
-            int quiet = layout.house() && !layout.local().galleries() ? Math.min(QUIET, deadline) : deadline;
+            int quiet = layout.house() ? Math.min(QUIET, deadline) : deadline;
             if (ticks - progressAt > quiet || ticks > 3 * deadline)
                 return fail((phase == Phase.SUPPLY ? "timed out gathering materials." + shortages()
                         : "timed out during " + phase.name().toLowerCase(Locale.ROOT) + "."));
