@@ -153,6 +153,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final dev.olympus.server.LavaFaceProbe lavaFace = new dev.olympus.server.LavaFaceProbe();
     private final dev.olympus.server.TimberFieldProbe timberField = new dev.olympus.server.TimberFieldProbe();
     private final dev.olympus.server.UnfinishedTreeProbe unfinishedTrees = new dev.olympus.server.UnfinishedTreeProbe();
+    private final dev.olympus.server.FloatingCrownProbe floatingCrowns = new dev.olympus.server.FloatingCrownProbe();
     private int pickupSeen;
     private int startTick;
     private long startNanos;
@@ -254,7 +255,8 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     case 230, 231, 232, 233, 234 -> requests.tick(server, this::command);
                     case 70 -> cave.tick(atlas, this::command);
                     case 220 -> timberField.tick(server, this::command);
-                    case 262, 263 -> unfinishedTrees.tick(server, this::command, phase == 263);
+                    case 262, 263 -> Boolean.getBoolean("olympus.test.treeWild") ? floatingCrowns.tick(server, this::command)
+                            : unfinishedTrees.tick(server, this::command, phase == 263);
                     default -> throw new AssertionError("Invalid work scenario");
                 };
                 if (done) pass();
