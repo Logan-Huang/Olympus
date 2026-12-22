@@ -100,6 +100,17 @@ final class HouseDuty {
     /** Whether three residents are called together for the first home, instead of waiting until they meet by chance. */
     static boolean callCrew(int failedCrews, int ticksWithoutCrew) { return failedCrews >= 2 || ticksWithoutCrew >= MEET; }
 
+    /** Boards, or logs worth as many, that make somebody a timber carrier. */
+    static final int LOAD = 64;
+
+    /**
+     * What it costs to have this resident on the crew, in blocks to walk. Finding wood takes a crew longer than any
+     * walk home, so every two boards in the bag make up for a block. Failed attempts, a tree crown and a mine count against.
+     */
+    static double effort(double distance, int failures, boolean treed, boolean underground, int boards) {
+        return distance + 45 * failures + (treed ? 60 : 0) + (underground ? 120 : 0) - Math.min(120, boards / 2);
+    }
+
     /**
      * Whoever found no way to a building site and has hardly moved since is walled in. Asking them again only stops
      * the next crew too.

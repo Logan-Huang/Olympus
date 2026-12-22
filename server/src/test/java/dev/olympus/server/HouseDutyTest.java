@@ -27,6 +27,15 @@ class HouseDutyTest {
         assertTrue(HouseDuty.callCrew(0, HouseDuty.MEET));
     }
 
+    /** Seed 7028296076307901882: Apollo had 255 boards 128 blocks away, and an empty-handed crew spent 7,200 ticks looking for wood. */
+    @Test void whoeverCarriesTheTimberComesBackFirst() {
+        double apollo = HouseDuty.effort(128, 0, false, false, 255);
+        assertTrue(apollo < HouseDuty.effort(25, 0, false, false, 9));
+        assertTrue(apollo > HouseDuty.effort(25, 0, false, false, 168));
+        assertTrue(HouseDuty.effort(10, 0, false, false, 0) < HouseDuty.effort(40, 0, false, false, 20));
+        assertTrue(HouseDuty.effort(20, 0, false, true, 100) > HouseDuty.effort(40, 0, false, false, 0));
+    }
+
     @Test void aWalledInBuilderDoesNotMakeTheHouseWaitLonger() {
         var duty = new HouseDuty();
         for (int i = 0; i < 8; i++) duty.stopped("Apollo", "failed", LOST, false, 0, 1000);

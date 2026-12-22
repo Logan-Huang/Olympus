@@ -1434,10 +1434,12 @@ final class AgentManager {
 
     /** From this far away residents still come back to a house on hold. The walk takes about a minute. */
     private static final int RETURN_REACH = 128;
+    /** Somebody with a load of timber is worth waiting a little longer for than starting to look for trees again. */
+    private static final int LOADED_REACH = 192;
     private java.util.List<Agent> recruit(BlockPos center, int max) { return recruit(center, max, 1, false); }
 
     /**
-     * Free residents near a site, idle ones first. Autonomous work is taken only at a safe checkpoint, and only when
+     * Free residents near a site, rather idle ones. Autonomous work is taken only at a safe checkpoint, and only when
      * at least {@code min} can come. Someone who carries timber is asked first, someone up in a tree, underground or
      * who failed a house before last.
      * @param own the crew's own return to a house. It leaves residents alone who are not in Civilization mode.
@@ -1454,7 +1456,9 @@ final class AgentManager {
             var p = online(agent);
             if (walledIn(agent, p)) continue;
             if (p.level() != server.overworld() || !p.onGround() || p.isInLiquid() || p.getHealth() <= 6
-                    || p.blockPosition().distSqr(center) > reach * reach || Protection.blocked(p.level(), p.blockPosition())) continue;
+                    || Protection.blocked(p.level(), p.blockPosition())) continue;
+            int far = own && HouseTimber.boards(MenuActions.inventory(p)) >= HouseDuty.LOAD ? LOADED_REACH : reach;
+            if (p.blockPosition().distSqr(center) > far * far) continue;
             if (tasks.busy(agent) && !tasks.surveyingTimber(agent, independentForage.get(agent))) {
                 var job = tasks.job(agent);
                 if (job == null || !job.yieldForRetreat(p)) {
@@ -1464,10 +1468,10 @@ final class AgentManager {
             }
             ranked.add(agent);
         }
-        ranked.sort(java.util.Comparator.comparingInt((Agent a) -> tasks.busy(a) ? 1 : 0)
-                .thenComparingDouble(a -> Math.sqrt(online(a).blockPosition().distSqr(center))
-                        + 45 * approachFailures.getOrDefault(a, 0) + (TreeDescent.stranded(online(a)) ? 60 : 0)
-                        + (surfaced(online(a)) ? 0 : 120) - Math.min(40, HouseTimber.boards(MenuActions.inventory(online(a))) / 4)));
+        ranked.sort(java.util.Comparator.comparingDouble(a -> (tasks.busy(a) ? 20 : 0)
+                + HouseDuty.effort(Math.sqrt(online(a).blockPosition().distSqr(center)),
+                        approachFailures.getOrDefault(a, 0), TreeDescent.stranded(online(a)), !surfaced(online(a)),
+                        HouseTimber.boards(MenuActions.inventory(online(a))))));
         if (ranked.size() < min) {
             // Three busy people are hardly ever between two steps in the same tick. Ask the nearest to wait for each other.
             if (own && ranked.size() + occupied.size() >= min) {
