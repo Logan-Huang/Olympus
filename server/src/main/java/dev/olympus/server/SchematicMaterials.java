@@ -191,4 +191,16 @@ final class SchematicMaterials {
     static Recipe recipe(String item, Map<String, Integer> held, List<Recipe> recipes, Set<String> sources, Set<Kind> executable) {
         return new Planner(recipes, sources, executable, held).best(item);
     }
+
+    private static final List<String> CUTS = List.of("_log", "_wood", "_planks", "_stairs", "_slab", "_fence", "_fence_gate",
+            "_door", "_trapdoor", "_sign", "_button", "_pressure_plate");
+
+    /** What a search looks for: every cut of one wood comes from the same trees. Other items stand for themselves. */
+    static String raw(String item, java.util.Set<String> sources) {
+        for (var cut : CUTS) if (item.endsWith(cut)) {
+            String log = item.substring(0, item.length() - cut.length()) + "_log";
+            if (sources.contains(log)) return log;
+        }
+        return item;
+    }
 }

@@ -326,6 +326,11 @@ final class Tasks {
             var point = interrupted.get(agent);
             if (point != null) {
                 if (++point.ticks > 800) {
+                    if (point.back != null) point.back.stop(player);
+                    if (job.skill().displaced(player)) {
+                        interrupted.remove(agent);
+                        return;
+                    }
                     finish(agent, player, "failed", "couldn't safely return to " + job.skill().detail());
                     return;
                 }
@@ -337,6 +342,12 @@ final class Tasks {
                     if (outcome == Skill.Outcome.RUNNING) return;
                     point.back.stop(player);
                     if (outcome == Skill.Outcome.FAILED) {
+                        if (job.skill().displaced(player)) {
+                            interrupted.remove(agent);
+                            Olympus.LOG.info("event=task_displaced agent={} id={} at={} task={}", agent.alias(), job.id(),
+                                    player.blockPosition().toShortString(), job.skill().detail());
+                            return;
+                        }
                         finish(agent, player, "failed", "unsafe return route to " + job.skill().detail());
                         return;
                     }

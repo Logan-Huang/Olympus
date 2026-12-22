@@ -68,6 +68,23 @@ final class ProjectJournal implements AutoCloseable {
                     ForestLodge.dimensions(width, depth) ? 7 : BayHouse.dimensions(width, depth) ? 6 : 5);
         }
 
+        /** On the ground floor inside the outer walls. */
+        boolean indoors(int worldX, int worldY, int worldZ) {
+            return worldY >= y && worldY <= y + 1 && worldX > x && worldX < x + width - 1 && worldZ > z && worldZ < z + depth - 1;
+        }
+
+        /** The foot of the door, once it has a receipt. */
+        Blueprint.Block entrance() {
+            for (int i : verified) if (cells.get(i).role() == Blueprint.Role.DOOR && cells.get(i).y() == 0) return cells.get(i);
+            return null;
+        }
+
+        /** One step in through the door, x then z. */
+        int[] inward(Blueprint.Block door) {
+            return door.z() == 0 ? new int[]{0, 1} : door.x() == width - 1 ? new int[]{-1, 0}
+                    : door.z() == depth - 1 ? new int[]{0, -1} : new int[]{1, 0};
+        }
+
         Blueprint.Block receipt(int worldX, int worldY, int worldZ) {
             for (int n : verified) {
                 var b = cells.get(n);

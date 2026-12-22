@@ -112,6 +112,15 @@ final class SchematicArchive implements AutoCloseable {
         writer.publish(snapshot);
     }
 
+    /** Drop the receipt of a site where the crew never placed a block, so the design can go somewhere else. */
+    void forget(String fingerprint, int x, int y, int z) {
+        var kept = snapshot.sites.stream().filter(s -> !s.fingerprint().equals(fingerprint) || s.complete()
+                || s.x() != x || s.y() != y || s.z() != z || !s.temporary().isEmpty()).toList();
+        if (kept.size() == snapshot.sites.size()) return;
+        snapshot = new Snapshot(1, kept);
+        writer.publish(snapshot);
+    }
+
     static String encode(BitSet bits) { return Base64.getEncoder().encodeToString(bits.toByteArray()); }
 
     @Override public void close() { writer.finish(snapshot); }

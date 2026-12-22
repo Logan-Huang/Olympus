@@ -8,6 +8,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.HashMap;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** Climb back onto a paid corner from the surveyed aisle. Leave pre-existing ladders intact. */
 final class GalleryAccess extends JobSteps {
@@ -30,12 +32,30 @@ final class GalleryAccess extends JobSteps {
     private int stage, post, rung = 2;
     private Blueprint.Block pending;
     private BlockPos placing;
+    // Without a gallery frame, the item of each placed cell. Null for a cell nobody has placed.
+    private final Function<Blueprint.Block, String> built;
+    private final BlockPos origin;
+    private int fitting, trims;
 
     GalleryAccess(Tasks tasks, BuildLayout layout, GalleryFrame frame, BlockPos origin, int side,
                   Consumer<Blueprint.Block> verify) {
+        this(tasks, layout, frame, b -> frame.paid(b) ? b.item() : null, origin, side, verify);
+    }
+
+    /** The same way back up for any other house whose walls stand already. */
+    GalleryAccess(Tasks tasks, BuildLayout layout, Function<Blueprint.Block, String> built, BlockPos origin, int side,
+                  Consumer<Blueprint.Block> verify, GalleryAccess earlier) {
+        this(tasks, layout, null, built, origin, side, verify);
+        if (earlier != null) own.putAll(earlier.own);
+    }
+
+    private GalleryAccess(Tasks tasks, BuildLayout layout, GalleryFrame frame, Function<Blueprint.Block, String> built,
+                          BlockPos origin, int side, Consumer<Blueprint.Block> verify) {
         this.tasks = tasks;
         this.layout = layout;
         this.frame = frame;
+        this.built = built;
+        this.origin = origin;
         this.verify = verify;
         int x = layout.columns(side).getLast();
         foot = SiteSurvey.at(origin, layout, x, 0, -1);
@@ -48,8 +68,29 @@ final class GalleryAccess extends JobSteps {
     @Override String name() { return "returning to the unfinished roof"; }
 
     @Override Skill next(EntityPlayerMPFake p) {
-        if (!GalleryFrame.ladderBacking(posts) || !frame.paid(posts.getFirst()))
+        if (!GalleryFrame.ladderBacking(posts) || built.apply(posts.getFirst()) == null)
             return fail("no paid corner post");
+        if (frame == null && fitting < 4) {
+            // A gallery crew brings its ladder. Anyone else makes one out of the roof boards at the yard bench.
+            int missing = 0;
+            for (int y = 0; y < 3; y++) if (!attached(p.level().getBlockState(foot.above(y)))) missing++;
+            if (p.getInventory().countItem(Items.LADDER) >= missing) fitting = 4;
+            else switch (fitting++) {
+                case 0: return new WorkYard(tasks, origin, layout, 0.28, true);
+                case 1:
+                    int sticks = p.getInventory().countItem(Items.STICK);
+                    int bundles = (10 - sticks) / 4;
+                    String boards = layout.wood() + "_planks";
+                    // A named palette has no spare boards of the roof's own wood. The door's wood is in every kit.
+                    if (sticks < 7 && layout.lockedWood() && MenuActions.inventory(p).stream()
+                            .filter(s -> s.id().equals(boards)).mapToInt(CraftPlan.Stack::count).sum() >= 2 * bundles)
+                        return tasks.craft(new FrameKit.Batch("sticks", "stick", bundles, Map.of(), boards));
+                    if (sticks < 7) return tasks.craft("sticks", bundles);
+                    fitting++;
+                case 2: return tasks.craft("ladder", 1);
+                default: return fail("no ladder to get back on the walls");
+            }
+        }
         if (stage == 0) {
             stage++;
             return new Walk(exit(), 0.18);
@@ -57,7 +98,7 @@ final class GalleryAccess extends JobSteps {
         if (stage == 1) {
             while (post < 3) {
                 var b = posts.get(post++);
-                if (frame.paid(b)) continue;
+                if (built.apply(b) != null) continue;
                 String item = layout.lockedWood() ? b.item() : HouseTimber.choose(b, MenuActions.inventory(p));
                 if (item == null) return fail("missing corner timber");
                 pending = new Blueprint.Block(b.x(), b.y(), b.z(), item, b.role());
@@ -74,9 +115,16 @@ final class GalleryAccess extends JobSteps {
                         || !tasks.claims().inYard(target)) return fail("ladder access protected");
                 var ray = Sight.ray(p, Vec3.atCenterOf(wall));
                 if (Sight.hits(ray, target) && attached(p.level().getBlockState(target))) continue;
+                // Grass grows back or was never cut beside the wall. The ladder needs its cell.
+                var tuft = tuft(p, target);
+                if (tuft == null && ray != null && ray.getType() == HitResult.Type.BLOCK) tuft = tuft(p, ray.getBlockPos());
+                if (tuft != null && trims++ < 6) {
+                    rung = y;
+                    return tuft;
+                }
                 if (!Sight.hits(ray, wall) || !p.level().getBlockState(target).isAir()) return fail("ladder access obstructed");
                 var support = p.level().getBlockState(wall);
-                if (!BuiltInRegistries.BLOCK.getKey(support.getBlock()).getPath().equals(added.getOrDefault(y, posts.get(y).item()))
+                if (!BuiltInRegistries.BLOCK.getKey(support.getBlock()).getPath().equals(added.containsKey(y) ? added.get(y) : built.apply(posts.get(y)))
                         || !support.isFaceSturdy(p.level(),wall,backing.getOpposite())
                         || posts.get(y).role() == Blueprint.Role.POST
                         && support.getOptionalValue(BlockStateProperties.AXIS).orElse(null) != Direction.Axis.Y)
@@ -94,7 +142,7 @@ final class GalleryAccess extends JobSteps {
         if (!(child instanceof Place)) return;
         if (pending != null) {
             var actual = layout.world(pending);
-            frame.verify(posts.get(pending.y()), actual);
+            if (frame != null) frame.verify(posts.get(pending.y()), actual);
             verify.accept(actual);
             added.put(pending.y(), pending.item());
             pending = null;
@@ -102,6 +150,18 @@ final class GalleryAccess extends JobSteps {
             own.put(placing, p.level().getBlockState(placing));
             placing = null;
         }
+    }
+
+    private Excavate tuft(EntityPlayerMPFake p, BlockPos pos) {
+        var state = p.level().getBlockState(pos);
+        if (!NavigationTerrain.cover(state) || !Protection.permits(p, pos) || tasks.claims().building(pos)
+                || !tasks.claims().inYard(pos)) return null;
+        var shape = state.getShape(p.level(), pos);
+        if (shape.isEmpty()) return null;
+        var hit = Sight.ray(p, shape.bounds().getCenter().add(Vec3.atLowerCornerOf(pos)));
+        if (!Sight.hits(hit, pos) || hit.isInside()) return null;
+        var point = hit.getLocation().subtract(hit.getDirection().getUnitVec3().scale(0.001));
+        return BlockPos.containing(point).equals(pos) ? new Excavate(tasks.claims(), pos, state, point).forPlacement() : null;
     }
 
     private boolean attached(BlockState state) {

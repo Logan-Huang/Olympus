@@ -123,9 +123,9 @@ final class NetherJourney extends JobSteps {
             activity = "finished the Nether portal";
             return null;
         }
-        if (climbs < 3 && TrunkDescent.needed(p, tasks.claims())) {
+        if (climbs < 3 && TreeDescent.stranded(p)) {
             climbs++;
-            return run("climbing down from a tree", 0, new TrunkDescent(tasks.claims()));
+            return run("climbing down from a tree", 0, new TreeDescent(tasks.claims()));
         }
         if (look) {
             look = false;
@@ -296,7 +296,7 @@ final class NetherJourney extends JobSteps {
     @Override void completed(EntityPlayerMPFake p, Skill done) {
         child = null;
         // Started in a treetop. Home is the ground under it.
-        if (done instanceof TrunkDescent && !given && steps <= 2) base = p.blockPosition().immutable();
+        if (done instanceof TreeDescent && !given && steps <= 2) base = p.blockPosition().immutable();
         if (done instanceof LavaMine) looked = null;
         else if (done instanceof Vista vista) {
             for (var sighting : vista.found()) note(sighting);
@@ -319,7 +319,7 @@ final class NetherJourney extends JobSteps {
         child = null;
         Olympus.LOG.info("event=nether_journey agent={} at={} step={} detail={}", agent.alias(),
                 p.blockPosition().toShortString(), activity, failed.detail());
-        if (failed instanceof TrunkDescent || failed instanceof LavaMine || failed instanceof ClimbOut) return true;
+        if (failed instanceof TreeDescent || failed instanceof LavaMine || failed instanceof ClimbOut) return true;
         if (failed instanceof NightHole) {
             roofless = p.blockPosition().immutable();
             return true;

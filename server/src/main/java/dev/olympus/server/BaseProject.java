@@ -22,7 +22,7 @@ final class BaseProject {
     private final UUID owner;
     private final long nightfall;
     private int exhaustedSurveys;
-    private BlockPos meeting;
+    private BlockPos meeting, sought;
 
     void meetAt(BlockPos where) {
         meeting = where.immutable();
@@ -30,17 +30,17 @@ final class BaseProject {
 
     void foundNear(FoundingSite site) {
         neighborhood.focus(site);
+        sought = site.point();
         meetAt(site.point());
     }
 
     private boolean together() {
-        for (var member : crew) {
-            var p = server.getPlayerList().getPlayer(member.id());
-            if (p == null || p.level() != server.overworld() || !p.onGround() || p.isInLiquid()
-                    || p.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(meeting)) > 8.25 * 8.25)
-                return false;
-        }
-        return true;
+        return crew.stream().allMatch(this::present);
+    }
+    private boolean present(Agent member) {
+        var p = server.getPlayerList().getPlayer(member.id());
+        return p != null && p.level() == server.overworld() && p.onGround() && !p.isInLiquid()
+                && p.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(meeting)) <= 8.25 * 8.25;
     }
     private String name;
     private boolean settlementStyle;
@@ -212,6 +212,13 @@ final class BaseProject {
 
     static boolean requested(String input) { return ChatIntent.starter(input); }
 
+    /** The item that stands at a planned cell, or null when nobody has placed it. */
+    private String built(Blueprint.Block local) {
+        var at = layout.world(local);
+        for (var b : placed) if (b.x() == at.x() && b.y() == at.y() && b.z() == at.z()) return b.item();
+        return null;
+    }
+
     private record Progress(List<Blueprint.Block> cells, List<Integer> verified) {}
 
     private Progress progress() {
@@ -295,6 +302,18 @@ final class BaseProject {
     }
 
     boolean built() { return phase == Phase.COMPLETE; }
+    String title() { return name; }
+    /** The place this crew was asked to look around, or null for the crew's own choice. */
+    BlockPos sought() { return sought; }
+    /** Somebody of this crew got to where it was to meet, so there is a way to that place. */
+    boolean reached() { return meeting == null || crew.stream().anyMatch(this::present); }
+    int placed() { return placed.size(); }
+    int total() { return blueprint.blocks().size(); }
+    boolean house() { return layout.house(); }
+    /** This project's site is the one in the journal. */
+    boolean recorded(ProjectJournal.Entry entry) {
+        return origin != null && entry.x() == origin.getX() && entry.y() == origin.getY() && entry.z() == origin.getZ();
+    }
 
     Skill offerWood(EntityPlayerMPFake helper) {
         if (phase != Phase.SUPPLY || builders().stream().anyMatch(a -> a.id().equals(helper.getUUID()))) return null;
@@ -464,9 +483,13 @@ final class BaseProject {
                         builders().stream().filter(other -> !other.equals(agent)).map(Agent::id).toList());
             }
         }
-        var player = owner == null ? null : server.getPlayerList().getPlayer(owner);
+        // A house that stopped short is explained by the manager, which also knows who takes over and when.
+        var player = owner == null || phase != Phase.COMPLETE ? null : server.getPlayerList().getPlayer(owner);
         if (player != null) player.sendSystemMessage(Component.literal(status()));
     }
+
+    /** Ticks in which nobody on a house found wood, finished a kit, levelled a cell or laid a block. */
+    private static final int QUIET = 7200;
 
     private final class Worker implements Skill {
         private final int index;
@@ -477,6 +500,8 @@ final class BaseProject {
         private int supportWait;
         private int supplyTicks;
         private Walk approach;
+        private TreeDescent descent;
+        private boolean grounded;
         private Skill returnTrip;
         private boolean returned;
         private int retreats;
@@ -520,6 +545,70 @@ final class BaseProject {
         private int setbackProgress = -1;
         private int resumeAt;
         private boolean rebuilt;
+        private SiteExit indoors;
+        private boolean lookedOut;
+        private LightLoad unloading;
+        private boolean unloaded;
+        private GalleryAccess rungs;
+        private boolean strandedAbove;
+
+        private boolean resumedOrDisplaced() { return resumedSite || rebuilt; }
+
+        /** Ladders needed to get back onto walls that already carry the first corner post of this side. */
+        private int ladders(int side) {
+            return frame == null && !layout.local().tower() && !layout.upper(side).isEmpty() && cornerStarted(side)
+                    && layout.upper(side).stream().anyMatch(b -> built(b) == null) ? 3 : 0;
+        }
+
+        private boolean cornerStarted(int side) {
+            return layout.lower(layout.columns(side).getLast(), java.util.Set.of()).stream()
+                    .anyMatch(b -> b.z() == 0 && b.y() == 0 && built(b) != null);
+        }
+
+        private boolean aloft(EntityPlayerMPFake player) {
+            return player.getY() > origin.getY() + 2.4 && player.getX() > origin.getX() - 1 && player.getZ() > origin.getZ() - 1
+                    && player.getX() < origin.getX() + layout.plan().width() + 1
+                    && player.getZ() < origin.getZ() + layout.plan().depth() + 1;
+        }
+
+        /**
+         * The roof is reached by raising the last corner post underfoot. Once that post stands and its builder is on
+         * the ground again, after a fight, a fall or a new shift, the only way up is a ladder against it.
+         */
+        private boolean stepsGone(EntityPlayerMPFake player, int side) {
+            if (galleryAccess != null) return !galleryAccess.done();
+            // While the last column is still going up, its builder rises with it and needs no ladder.
+            if (currentColumn == columns.size() - 1 && build != null && !build.done()) return false;
+            return rebuilt && player.onGround() && currentColumn >= columns.size() - 1 && !aloft(player) && ladders(side) > 0;
+        }
+
+        /** Begin the current building step again from the ground, once the way back to it is lost. */
+        @Override public boolean displaced(EntityPlayerMPFake player) {
+            if (!active() || frame != null || returning != null || !layout.house() || !player.onGround()) return false;
+            if (phase == Phase.SUPPLY && !ready && supplies != null && early == null)
+                return setback(player, "lost the way back to work", () -> {
+                    supplies.stop(player);
+                    supplies = null;
+                    supplyTicks = 0;
+                }) == Outcome.RUNNING;
+            if (phase != Phase.BUILD) return false;
+            return setback(player, "lost the way back to work", () -> {
+                for (var step : new JobSteps[]{preparation, build, roof, galleryAccess})
+                    if (step != null && !step.done()) step.stop(player);
+                if (preparation != null && !preparation.done()) preparation = null;
+                build = null;
+                roof = null;
+                dropRungs();
+                rebuilt = true;
+            }) == Outcome.RUNNING;
+        }
+
+        private void dropRungs() {
+            if (galleryAccess == null || frame != null) return;
+            rungs = galleryAccess;
+            galleryAccess = null;
+            recoverRungs = null;
+        }
 
         Worker(int index) {
             this.index = index;
@@ -546,15 +635,39 @@ final class BaseProject {
             ++ticks;
             // Time spent gathering does not expire paid work as the last wall goes up.
             // Only a real pickup, completed kit or verified placement extends the shift.
-            int progress = reports.timberRevision() + supplied + placed.size();
+            int progress = reports.timberRevision() + supplied + placed.size() + (grade == null ? 0 : grade.graded());
             if (progress != lastProgress) {
                 lastProgress = progress;
                 progressAt = ticks;
             }
-            if (ticks - progressAt > deadline || ticks > 3 * deadline)
+            // Another crew takes over a house, so this one need not wait out most of an hour for its last log.
+            int quiet = layout.house() && !layout.local().galleries() ? Math.min(QUIET, deadline) : deadline;
+            if (ticks - progressAt > quiet || ticks > 3 * deadline)
                 return fail((phase == Phase.SUPPLY ? "timed out gathering materials." + shortages()
                         : "timed out during " + phase.name().toLowerCase(Locale.ROOT) + "."));
             if (ticks < resumeAt) return Outcome.RUNNING;
+            // A builder called while up on a tree climbs down first. No route leads out of a crown.
+            if (!grounded && player.onGround()) {
+                grounded = true;
+                if (TreeDescent.stranded(player)) descent = new TreeDescent(tasks.claims());
+            }
+            if (descent != null) {
+                if (descent.tick(player) == Outcome.RUNNING) return Outcome.RUNNING;
+                descent.stop(player);
+                descent = null;
+                return Outcome.RUNNING;
+            }
+            // Whoever is shut in behind the finished door leaves by it before walking anywhere.
+            if (indoors == null && !lookedOut && player.onGround() && layout.house() && resumedOrDisplaced()) {
+                lookedOut = true;
+                indoors = SiteExit.plan(player, journal.latest(), tasks.claims());
+            }
+            if (indoors != null) {
+                if (indoors.tick(player) == Outcome.RUNNING) return Outcome.RUNNING;
+                indoors.stop(player);
+                indoors = null;
+                return Outcome.RUNNING;
+            }
             if (paidEntrance != null && arrival != null) {
                 if (!arrival.done()) return progress(arrival.tick(player));
                 arrival.stop(player);
@@ -674,10 +787,9 @@ final class BaseProject {
                 }
                 var result = grade.tick(player);
                 if (result == Outcome.FAILED) {
-                    var changes = survey.changes();
                     return setback(player, grade.detail(), () -> {
                         grade.stop(player);
-                        grade = new Grade(tasks, changes);
+                        grade = grade.again();
                     });
                 }
                 if (result == Outcome.SUCCESS) {
@@ -829,10 +941,21 @@ final class BaseProject {
                 if (supplies == null) {
                     survey.stop(player);
                     if (!player.onGround()) return Outcome.RUNNING;
+                    if (!unloaded && layout.house()) {
+                        if (unloading == null) {
+                            var needed = new java.util.HashSet<>(blueprint.materials().keySet());
+                            if (requestedRoof != null) needed.add(requestedRoof);
+                            unloading = new LightLoad(needed);
+                        }
+                        if (unloading.tick(player) == Outcome.RUNNING) return Outcome.RUNNING;
+                        unloading = null;
+                        unloaded = true;
+                    }
                     supplies = coverage >= 0 && early != null
                             ? new BaseSupplies(tasks, origin, layout, coverage, reports, 0, -1, requestedRoof)
                             : new BaseSupplies(tasks, origin, layout, index, reports, extraPlanks, coverage, requestedRoof);
                     supplies.frame(frame);
+                    if (resumedSite && frame == null) supplies.remaining(b -> built(b) == null, ladders(index));
                     if (studio) supplies.masonry(masonry);
                     if (index == 0 && floor != null && !floor.done()) supplies.floor(floor.size());
                 }
@@ -857,6 +980,7 @@ final class BaseProject {
                     if (result == Outcome.FAILED) return setback(player, supplies.detail(), () -> {
                         supplies.stop(player);
                         supplies = null;
+                        unloaded = false;
                         supplyTicks = 0;
                     });
                     return result;
@@ -866,7 +990,7 @@ final class BaseProject {
                 if (layout.exact()) {
                     var stock = new java.util.HashMap<String, Integer>();
                     MenuActions.inventory(player).forEach(stack -> stock.merge(stack.id(), stack.count(), Integer::sum));
-                    for (var need : layout.cost(index).entrySet()) {
+                    for (var need : layout.cost(index, b -> !resumedSite || built(b) == null).entrySet()) {
                         int missing = need.getValue() - stock.getOrDefault(need.getKey(), 0);
                         if (missing > 0) return fail("exact plan needs " + missing + " more " + need.getKey());
                     }
@@ -892,6 +1016,12 @@ final class BaseProject {
                     reported = List.copyOf(MenuActions.inventory(player));
                 ready = true;
                 suppliedAt = ticks;
+                if (resumedSite) {
+                    var owed = layout.cost(coverage >= 0 && early != null ? coverage : index, b -> built(b) == null);
+                    var held = GalleryRoof.counts(MenuActions.inventory(player));
+                    Olympus.LOG.info("event=return_kit agent={} side={} owed={} held={}", crew.get(index).alias(), coverage < 0 ? index : coverage,
+                            new java.util.TreeMap<>(owed), new java.util.TreeMap<>(held));
+                }
                 if (++supplied == 3) {
                     if (layout.house() && !layout.exact()) {
                         for (var b : layout.local().blocks()) {
@@ -1072,17 +1202,38 @@ final class BaseProject {
                     if (!galleryAccess.done()) return progress(galleryAccess.tick(player));
                     currentColumn++;
                 }
+                if (returning == null && stepsGone(player, side)) {
+                    if (galleryAccess == null) galleryAccess = new GalleryAccess(tasks, layout, BaseProject.this::built,
+                            origin, side, this::placedBlock, rungs);
+                    var climb = galleryAccess.tick(player);
+                    if (climb == Outcome.FAILED) return setback(player, galleryAccess.detail(), () -> {
+                        galleryAccess.stop(player);
+                        dropRungs();
+                    });
+                    if (climb == Outcome.SUCCESS) currentColumn = columns.size();
+                    return Outcome.RUNNING;
+                }
                 if (currentColumn == columns.size()) {
                     if (index == 0 && coverage < 0) return finishStructure();
                     if (roof == null) {
                         roof = new HouseWork(tasks, layout, origin, this::placedBlock, side, kit, true);
                         if (rebuilt) roof.skipPlaced(placed);
-                        if (galleryAccess != null) roof.resumeGallery(frame, galleryAccess.exit());
+                        if (galleryAccess != null && frame != null) roof.resumeGallery(frame, galleryAccess.exit());
+                        else if (galleryAccess != null) roof.leaveBy(galleryAccess.exit());
                     }
-                    var result = roof.tick(player);
-                    if (result == Outcome.FAILED && galleryAccess == null) return setback(player, roof.detail(), () -> {
+                    var result = strandedAbove ? Outcome.SUCCESS : roof.tick(player);
+                    if (result == Outcome.FAILED && roof.laid()) {
+                        // Every tile is on. Whoever finds no way down now gets off later. The house does not wait for that.
+                        Olympus.LOG.info("event=roof_way_down agent={} at={} detail=\"{}\"", crew.get(index).alias(),
+                                player.blockPosition().toShortString(), roof.detail());
+                        roof.stop(player);
+                        strandedAbove = true;
+                        result = Outcome.SUCCESS;
+                    }
+                    if (result == Outcome.FAILED && (galleryAccess == null || frame == null)) return setback(player, roof.detail(), () -> {
                         roof.stop(player);
                         roof = null;
+                        dropRungs();
                         rebuilt = true;
                     });
                     if (result != Outcome.SUCCESS) return result;
@@ -1263,6 +1414,7 @@ final class BaseProject {
                     setbacks, phase.name().toLowerCase(Locale.ROOT), detail);
             restart.run();
             resumeAt = ticks + 20 + 40 * setbacks;
+            lookedOut = false;
             return Outcome.RUNNING;
         }
 
@@ -1275,6 +1427,7 @@ final class BaseProject {
 
         @Override public String detail() {
             if (cause != null) return cause;
+            if (descent != null) return descent.detail();
             if (timberRun != null) return timberRun.detail();
             if (framing != null) return framing.detail();
             if (shortTrip != null) return "bringing timber for the wings · " + shortTrip.detail();
@@ -1312,6 +1465,7 @@ final class BaseProject {
             endTimberRun(player);
             if (shortTrip != null) shortTrip.stop(player);
             if (approach != null) approach.stop(player);
+            if (descent != null) descent.stop(player);
             survey.stop(player);
             if (preparationTrip != null) preparationTrip.stop(player);
             if (index == grader && grade != null) grade.stop(player);
@@ -1328,6 +1482,7 @@ final class BaseProject {
             if (galleryAccess != null) galleryAccess.stop(player);
             if (recoverRungs != null) recoverRungs.stop(player);
             endReturnTrip(player);
+            if (indoors != null) indoors.stop(player);
             if (lighting != null) lighting.stop(player);
             if (arrival != null) arrival.stop(player);
         }

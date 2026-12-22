@@ -19,6 +19,12 @@ interface Skill {
     /** After a retreat, some jobs can choose a fresh destination from the player's safe landing. */
     default boolean canResumeAway() { return false; }
 
+    /**
+     * The walk back to where a retreat began failed. A job that can start its current step again from here says so,
+     * and goes on. Otherwise the job ends.
+     */
+    default boolean displaced(EntityPlayerMPFake player) { return false; }
+
     /** True while the job only waits in place, so the player may look around without moving. */
     default boolean loitering() { return false; }
 

@@ -139,7 +139,8 @@ public final class Olympus implements DedicatedServerModInitializer {
                         // owner's newest Studio design (or a rotating cottage) on level ground in front of them.
                         boolean shelter = ChatIntent.shelter(text) || chat != null && ChatIntent.shelter(body);
                         sender.sendSystemMessage(Component.literal(!owner ? manager.greet(sender, "house progress")
-                                : shelter ? manager.starterRequest(sender, text) : manager.houseNear(sender, PlainRequest.housePortal(body))));
+                                : shelter ? manager.starterRequest(sender, text) : manager.houseNear(sender,
+                                        PlainRequest.simpleHouse(chat == null ? text : body), PlainRequest.housePortal(body))));
                         return;
                     }
                     if (plain != null && plain.kind() == PlainRequest.Kind.PLACE) {

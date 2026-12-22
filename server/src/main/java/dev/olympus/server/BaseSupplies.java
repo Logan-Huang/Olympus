@@ -81,6 +81,15 @@ final class BaseSupplies extends JobSteps {
 
     private GalleryFrame frame;
     void frame(GalleryFrame stage) { frame = stage; }
+
+    private java.util.function.Predicate<Blueprint.Block> owed = b -> true;
+    private int rungs;
+
+    /** A crew that takes over a stopped house brings only what is missing, and rungs to get back on its walls. */
+    void remaining(java.util.function.Predicate<Blueprint.Block> cells, int ladders) {
+        owed = cells;
+        rungs = ladders;
+    }
     void masonry(java.util.Map<Blueprint.Block, String> finishes) {
         studio = true;
         masonry = finishes;
@@ -116,7 +125,7 @@ final class BaseSupplies extends JobSteps {
                     if (layout.house() && layout.exact()) {
                         // BaseProject checks every assigned item before any member starts building.
                         // A generic wood budget can consume a required post or change a mixed palette.
-                        if (kit == null) kit = FrameKit.prepare(layout.cost(index), inventory);
+                        if (kit == null) kit = FrameKit.prepare(layout.cost(index, owed), inventory);
                         if (kit.shortage() != null) return fail(kit.shortage());
                         if (cut < kit.batches().size()) {
                             var batch = kit.batches().get(cut++);
@@ -128,7 +137,8 @@ final class BaseSupplies extends JobSteps {
                         return null;
                     }
                     if (layout.house()) {
-                        var cost = new java.util.HashMap<>(layout.cost(index));
+                        var cost = new java.util.HashMap<>(layout.cost(index, owed));
+                        if (rungs > 0) cost.merge("ladder", rungs, Integer::sum);
                         if (leader && floorBoards > 0) {
                             shovels = inventory.stream().anyMatch(s -> s.id().endsWith("_shovel"))
                                     || inventory.stream().filter(CraftPlan.Stack.EMPTY::equals).count() < 8
@@ -136,7 +146,7 @@ final class BaseSupplies extends JobSteps {
                             cost.merge(layout.wood() + "_planks", floorBoards + (shovels > 0 ? 2 + shovels : 0), Integer::sum);
                         }
                         if (frame != null) frame.credit(index, cost);
-                        if (coverage >= 0) layout.cost(coverage).forEach((id, qty) -> cost.merge(id, qty, Integer::sum));
+                        if (coverage >= 0) layout.cost(coverage, owed).forEach((id, qty) -> cost.merge(id, qty, Integer::sum));
                         var columns = new java.util.ArrayList<>(layout.columns(index));
                         if (coverage >= 0) columns.addAll(layout.columns(coverage));
                         if (!studio && index > 0 && layout.local().galleries() && !layout.local().lodge()
@@ -176,7 +186,7 @@ final class BaseSupplies extends JobSteps {
                             var task = priceMasonry(player, inventory, columns);
                             if (task != null || finishShortage != null) return task;
                         } else stone = BayHouse.stone(layout.local(), columns, inventory);
-                        if (frame != null) stone = stone.entrySet().stream().filter(e -> !frame.paid(e.getKey()))
+                        stone = stone.entrySet().stream().filter(e -> owed.test(e.getKey()) && (frame == null || !frame.paid(e.getKey())))
                                 .collect(java.util.stream.Collectors.toUnmodifiableMap(java.util.Map.Entry::getKey, java.util.Map.Entry::getValue));
                         if (requestedRoof != null) {
                             // Reserve the paid roof before committing any matching wall or sill accents.
@@ -370,7 +380,7 @@ final class BaseSupplies extends JobSteps {
         var work = new java.util.HashMap<Blueprint.Block, String>();
         masonry.forEach((b, material) -> {
             if (columns.contains(b.y() > 2 && b.x() == layout.center() ? layout.center() + 1 : layout.lowerColumn(b))
-                    && (frame == null || !frame.paid(b))
+                    && owed.test(b) && (frame == null || !frame.paid(b))
                     && (requestedRoof == null || b.role() != Blueprint.Role.ROOF)) work.put(b, material);
         });
         if (work.isEmpty()) return null;

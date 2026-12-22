@@ -82,6 +82,11 @@ record PlainRequest(Kind kind, String subject) {
         return text == null ? null : WITH_PORTAL.matcher(clean(text)).replaceFirst("");
     }
 
+    /** "build a simple house near me": the crew's own cottage, even with a Studio design saved. */
+    static boolean simpleHouse(String text) {
+        return buildHouse(text) && text.toLowerCase(java.util.Locale.ROOT).matches("(?s).*\\b(?:simple|basic|quick)\\b.*");
+    }
+
     static boolean finishHouse(String text) { return matches(FINISH, text); }
 
     static PlainRequest parse(String text) {

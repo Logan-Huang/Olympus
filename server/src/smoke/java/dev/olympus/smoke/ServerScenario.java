@@ -128,6 +128,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final SupplyProbe supply = new SupplyProbe();
     private final ForestryProbe forestry = new ForestryProbe();
     private final ExpeditionProbe expedition = new ExpeditionProbe();
+    private final dev.olympus.server.OrdinaryHouseProbe ordinaryHouse = new dev.olympus.server.OrdinaryHouseProbe();
     private final ImportHouseProbe importedHouse = new ImportHouseProbe();
     private final dev.olympus.server.NavBenchProbe navBench = new dev.olympus.server.NavBenchProbe();
     private final dev.olympus.server.FoodTripProbe foodTrip = new dev.olympus.server.FoodTripProbe();
@@ -153,7 +154,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
 
     @Override
     public void onInitializeServer() {
-        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 244) || phase == 180 || phase == 181 || (phase == 182 || phase == 183) || phase == 220 || (phase >= 190 && phase <= 194), "Missing test phase");
+        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 247) || phase == 180 || phase == 181 || phase == 182 || phase == 183 || phase == 220 || (phase >= 190 && phase <= 194), "Missing test phase");
         if (phase == 78)
             net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(entrance::prepare);
         if (phase == 79)
@@ -162,7 +163,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             if (finished) return;
             server = current;
             try {
-                check(++ticks < (phase == 182 ? dev.olympus.server.NetherSearchProbe.limit() : phase == 220 ? dev.olympus.server.TimberFieldProbe.limit() : phase >= 225 && phase <= 229 ? Integer.getInteger("olympus.test.realTicks", 12000) + 6000 : phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase >= 240 && phase <= 244 ? dev.olympus.server.HouseProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 190 && phase <= 194 ? 150000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? 8500 : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : 3200), "Timeout at step " + step);
+                check(++ticks < (phase == 182 ? dev.olympus.server.NetherSearchProbe.limit() : phase == 220 ? dev.olympus.server.TimberFieldProbe.limit() : phase >= 225 && phase <= 229 ? Integer.getInteger("olympus.test.realTicks", 12000) + 6000 : phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase >= 245 && phase <= 247 ? dev.olympus.server.OrdinaryHouseProbe.limit() : phase >= 240 && phase <= 244 ? dev.olympus.server.HouseProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 190 && phase <= 194 ? 150000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? 8500 : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : 3200), "Timeout at step " + step);
                 advance();
             } catch (Exception | AssertionError failure) {
                 LOG.error("SMOKE FAILED phase={} step={}", phase, step, failure);
@@ -218,6 +219,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     case 90 -> customHouse.tick(server, this::command);
                     case 93, 94, 95, 96 -> schematic.tick(server, this::command);
                     case 240, 241, 242, 243, 244 -> hillHouse.tick(server, this::command);
+                    case 245, 246, 247 -> ordinaryHouse.tick(server, this::command);
                     case 91 -> materials.tick(atlas);
                     case 92 -> navBench.tick(server, this::command);
                     case 110 -> foodTrip.tick((carpet.patches.EntityPlayerMPFake) atlas, this::command);
@@ -274,6 +276,12 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     command("spawn Atlas");
                     for (var name : OTHERS) command("spawn " + name);
                     step = Stage.ENDURANCE;
+                    return;
+                }
+                if (phase >= 245 && phase <= 247) {
+                    // Production join defaults, empty packs and the natural spawn (OrdinaryHouseProbe).
+                    for (var name : dev.olympus.server.OrdinaryHouseProbe.crew()) command("spawn " + name);
+                    step = Stage.WORK;
                     return;
                 }
                 if (phase == 220) {
@@ -876,7 +884,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
         run(input, true, LevelBasedPermissionSet.ADMIN);
         // Action fixtures issue precise orders and must start from rest. The colony
         // probe deliberately uses the production join defaults with no overrides.
-        if (phase != 27 && !(phase >= 225 && phase <= 229) && phase != 220 && input.startsWith("spawn ")) {
+        if (phase != 27 && !(phase >= 225 && phase <= 229) && phase != 220 && !(phase >= 245 && phase <= 247) && input.startsWith("spawn ")) {
             String alias = input.substring("spawn ".length());
             run("mode " + alias + " manual", true, LevelBasedPermissionSet.ADMIN);
             run("combat " + alias + " false", true, LevelBasedPermissionSet.ADMIN);

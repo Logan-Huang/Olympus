@@ -218,7 +218,7 @@ final class Trek implements Skill {
             return Outcome.RUNNING;
         }
         // Everything seen is closed off. Something that moves may have been in the way.
-        if (++idle > 2 || claims != null && TrunkDescent.needed(p, claims)) return boxed(p);
+        if (++idle > 2 || claims != null && TreeDescent.stranded(p)) return boxed(p);
         route.reconsider();
         return Outcome.RUNNING;
     }
@@ -227,9 +227,9 @@ final class Trek implements Skill {
     private Outcome boxed(EntityPlayerMPFake p) {
         idle = lingering = 0;
         route.reconsider();
-        if (claims != null && trees < 3 && TrunkDescent.needed(p, claims)) {
+        if (claims != null && trees < 3 && TreeDescent.stranded(p)) {
             trees++;
-            descent = new TrunkDescent(claims);
+            descent = new TreeDescent(claims);
             return Outcome.RUNNING;
         }
         if (claims == null || digs >= 5) return fail("no way through from " + p.blockPosition().toShortString());

@@ -63,6 +63,11 @@ record HouseTimber(int logs, int batches, int sticks, int fences, int stairs, in
         return inventory.stream().filter(s -> !s.id().contains(":") && filter.test(s.id())).mapToInt(CraftPlan.Stack::count).sum();
     }
 
+    /** The planks somebody carries, with every log counted as the four it makes. */
+    static int boards(List<CraftPlan.Stack> bag) {
+        return count(bag, id -> HouseEnvelope.family(id, "_planks")) + 4 * count(bag, HouseEnvelope::log);
+    }
+
     /** Prefer the approved palette, then the largest compatible stack to keep neighboring panels consistent. */
     static String choose(Blueprint.Block block, List<CraftPlan.Stack> stock) {
         if (block.role() == Blueprint.Role.LIGHT) return count(stock, "torch"::equals) > 0 ? "torch" : null;

@@ -1,0 +1,272 @@
+package dev.olympus.server;
+
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.stats.Stats;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.levelgen.Heightmap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Phases 245-247: a house in ordinary play. An empty-handed crew joins at the natural spawn of a generated
+ * world with the production defaults. Nothing is given, moved or built, and no site is chosen for them.
+ * 245 waits for the crew's own founding home. 246 says "build a house near me" with no Studio design saved.
+ * 247 says it with one saved. The order starts where the shipped chat route does after its permission checks,
+ * from a point the owner could stand on. Finding that point reads the heightmap, for the test's owner only.
+ * With {@code houseBoot} the first server of a pair stops at half a house, and the second must finish that house.
+ * The probe logs what every resident is doing at intervals, so a stall names its reason.
+ */
+public final class OrdinaryHouseProbe {
+    private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
+    private static final int PHASE = Integer.getInteger("olympus.test.phase", 0);
+    private static final String DESIGN = "Studio-Mossmere-Cottage.schem";
+    /** "build a simple house near me", which leaves a saved Studio design alone. */
+    private static final boolean SIMPLE = Boolean.getBoolean("olympus.test.houseSimple");
+
+    private final int budget = Integer.getInteger("olympus.test.houseTicks", 48_000);
+    private final int crew = Math.clamp(Integer.getInteger("olympus.test.houseCrew", 10), 3, Roster.SLOTS.size());
+    private final float rate = Float.parseFloat(System.getProperty("olympus.test.houseRate", "100"));
+    private final int askAt = Integer.getInteger("olympus.test.houseAsk", 600);
+    /** Percent of the house after which one builder is called away once, as a night fight does. Zero leaves the crew alone. */
+    private final int interruptAt = Integer.getInteger("olympus.test.houseInterrupt", 0);
+    private static final String BOOT = System.getProperty("olympus.test.houseBoot", "");
+    private final int every = Integer.getInteger("olympus.test.houseLog", 600);
+    private final Map<String, Integer> deaths = new HashMap<>();
+    private AgentManager manager;
+    private Tasks tasks;
+    private Initiative initiative;
+    private Object lastEvent;
+    private String lastStatus = "";
+    private int ticks, projects, siteTick = -1, firstBlock = -1;
+    private Object lastProject;
+    private boolean ordered, interrupted;
+    private BlockPos stand;
+    private long started;
+
+    public static List<String> crew() {
+        return Roster.SLOTS.subList(0, Math.clamp(Integer.getInteger("olympus.test.houseCrew", 10), 3, Roster.SLOTS.size()));
+    }
+
+    public static int limit() { return Integer.getInteger("olympus.test.houseTicks", 48_000) + 6000; }
+
+    public boolean tick(MinecraftServer server, java.util.function.Consumer<String> command) {
+        var list = server.getPlayerList();
+        var world = server.overworld();
+        if (ticks == 0) {
+            if (list.getPlayerCount() < crew) return false;
+            for (var slot : crew()) {
+                var p = list.getPlayer(new Agent(slot, slot).id());
+                if (p == null || !p.onGround()) return false;
+                check(BOOT.equals("return") || p.getInventory().isEmpty(), "Expected no starting items for " + slot);
+            }
+            begin(server, world);
+        }
+        ticks++;
+        for (var slot : crew()) {
+            var p = list.getPlayer(new Agent(slot, slot).id());
+            if (p == null) continue;
+            int dead = p.getStats().getValue(Stats.CUSTOM, Stats.DEATHS);
+            Integer before = deaths.put(slot, dead);
+            if (before != null && dead > before) LOG.info("ORDINARY death agent={} tick={}", slot, ticks);
+        }
+        events();
+        if (PHASE != 245 && !ordered && ticks >= askAt && (ticks - askAt) % 1200 == 0) order();
+        BaseProject project = field(manager, "project");
+        SchematicBuild schematic = field(manager, "schematic");
+        Object current = project != null ? project : schematic;
+        if (current != null && current != lastProject) {
+            projects++;
+            LOG.info("ORDINARY project number={} tick={} status={}", projects, ticks, manager.projectStatus());
+        }
+        lastProject = current;
+        String status = manager.projectStatus();
+        String brief = status.replaceAll("[0-9]+ checked, [0-9]+ feasible", "");
+        if (!brief.equals(lastStatus)) {
+            LOG.info("ORDINARY status tick={} {}", ticks, status);
+            lastStatus = brief;
+        }
+        int placed = placements(status);
+        if (siteTick < 0 && status.contains(" at ") && (project == null || project.active())) siteTick = ticks;
+        if (firstBlock < 0 && placed > 0) {
+            firstBlock = ticks;
+            LOG.info("ORDINARY first_block tick={} status={}", ticks, status);
+        }
+        if (interruptAt > 0 && !interrupted && project != null && project.active() && placed * 100 >= interruptAt * project.total()) {
+            var build = project;
+            var builder = project.builders().stream().filter(build::working).findFirst().orElse(project.builders().getFirst());
+            LOG.info("ORDINARY interrupt tick={} agent={} status={}", ticks, builder.alias(), status);
+            tasks.cancel(builder, (carpet.patches.EntityPlayerMPFake) list.getPlayer(builder.id()));
+            interrupted = true;
+        }
+        if (ticks % every == 0) report(server);
+        if (BOOT.equals("save") && project != null && project.active() && placed * 2 >= project.total()) {
+            LOG.info("ORDINARY saved tick={} status={}", ticks, status);
+            return true;
+        }
+        if ((PHASE != 247 || SIMPLE) && done(world) || schematic != null && schematic.built()) {
+            report(server);
+            check(!BOOT.equals("save"), "The house was finished before the restart");
+            check(interruptAt == 0 || interrupted && projects > 1, "The house was never interrupted");
+            LOG.info("ORDINARY_PASS phase={} seed={} crew={} projects={} site={} firstBlock={} built={} status={}", PHASE,
+                    world.getSeed(), crew, projects, siteTick, firstBlock, ticks, status);
+            return true;
+        }
+        if (ticks < budget) return false;
+        report(server);
+        throw new AssertionError("No finished house after " + ticks + " ticks. projects=" + projects + " site=" + siteTick
+                + " firstBlock=" + firstBlock + " status=" + status);
+    }
+
+    private void begin(MinecraftServer server, ServerLevel world) {
+        manager = field(null, "manager");
+        tasks = field(manager, "tasks");
+        initiative = field(manager, "initiative");
+        server.tickRateManager().setTickRate(rate);
+        started = System.nanoTime();
+        var spawn = world.getRespawnData().pos();
+        // A given place, such as where the owner really stood, or else a little way out of the protected spawn.
+        String place = System.getProperty("olympus.test.houseAt", "");
+        if (!place.isEmpty()) {
+            var at = place.split(",");
+            int x = Integer.parseInt(at[0]), z = Integer.parseInt(at[1]);
+            world.getChunk(x >> 4, z >> 4);
+            stand = new BlockPos(x, world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
+        }
+        for (int r = 20; r <= 48 && stand == null; r += 4) for (int side = 0; side < 4 && stand == null; side++) {
+            var at = Direction.from2DDataValue(side);
+            int x = spawn.getX() + at.getStepX() * r, z = spawn.getZ() + at.getStepZ() * r;
+            var feet = new BlockPos(x, world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
+            if (world.getFluidState(feet.below()).isEmpty()) stand = feet;
+        }
+        if (PHASE == 247) try (var design = OrdinaryHouseProbe.class.getResourceAsStream("/designs/"
+                + System.getProperty("olympus.test.houseDesign", "small") + ".schem")) {
+            // Exports from the desktop's own designer: small is 11 x 11, tiny 9 x 9, default the Studio's 19 x 34 plot.
+            var folder = FabricLoader.getInstance().getConfigDir().resolve("olympus-blueprints");
+            java.nio.file.Files.createDirectories(folder);
+            java.nio.file.Files.copy(design, folder.resolve(DESIGN));
+        } catch (IOException error) {
+            throw new AssertionError(error);
+        }
+        LOG.info("ORDINARY begin phase={} seed={} crew={} spawn={} owner={} budget={}", PHASE, world.getSeed(), crew,
+                spawn.toShortString(), stand == null ? "none" : stand.toShortString(), budget);
+        for (var slot : crew()) {
+            var p = server.getPlayerList().getPlayer(new Agent(slot, slot).id());
+            LOG.info("ORDINARY joined agent={} at={} on={}", slot, p.blockPosition().toShortString(),
+                    BuiltInRegistries.BLOCK.getKey(world.getBlockState(p.getOnPos()).getBlock()).getPath());
+        }
+    }
+
+    private void order() {
+        check(stand != null, "No dry ground for the owner");
+        try {
+            var order = AgentManager.class.getDeclaredMethod("orderHouse", UUID.class, BlockPos.class, Direction.class, boolean.class,
+                    boolean.class);
+            order.setAccessible(true);
+            LOG.info("ORDINARY order tick={} reply=\"{}\"", ticks, order.invoke(manager, UUID.randomUUID(), stand, Direction.SOUTH, SIMPLE, false));
+            ordered = true;
+        } catch (InvocationTargetException refused) {
+            // The owner reads this message in chat, waits a minute and asks again.
+            LOG.info("ORDINARY order tick={} refused=\"{}\"", ticks, refused.getCause().getMessage());
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    private boolean done(ServerLevel world) {
+        ProjectJournal journal = field(manager, "journal");
+        var entry = journal.latest();
+        if (entry == null || !entry.state().equals("built")) return false;
+        check(entry.verified().size() == entry.cells().size(), "Built house without a complete receipt");
+        for (var b : entry.cells()) {
+            var pos = new BlockPos(entry.x() + b.x(), entry.y() + b.y(), entry.z() + b.z());
+            var state = world.getBlockState(pos);
+            if (!(BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(b.item())) instanceof BlockItem block)) continue;
+            check(state.is(block.getBlock()) || block.getBlock() == Blocks.TORCH && state.is(Blocks.WALL_TORCH),
+                    "Expected " + b.item() + " at " + pos.toShortString() + ", found " + BlockStateParser.serialize(state));
+        }
+        LOG.info("ORDINARY verified name={} cells={} at={},{},{}", entry.name(), entry.cells().size(), entry.x(), entry.y(), entry.z());
+        return true;
+    }
+
+    /** Every live message the owner's dashboard would show. */
+    private void events() {
+        java.util.ArrayDeque<?> history = field(field(manager, "live"), "history");
+        boolean fresh = lastEvent == null || !history.contains(lastEvent);
+        for (var event : history) {
+            if (fresh) LOG.info("ORDINARY event tick={} {}", ticks, event);
+            if (event == lastEvent) fresh = true;
+        }
+        if (!history.isEmpty()) lastEvent = history.getLast();
+    }
+
+    private void report(MinecraftServer server) {
+        LOG.info("ORDINARY progress tick={} day={} tps={} status={}", ticks, server.overworld().getOverworldClockTime(),
+                String.format(Locale.ROOT, "%.0f", ticks / Math.max(0.001, (System.nanoTime() - started) / 1e9)), manager.projectStatus());
+        for (var slot : crew()) {
+            var agent = new Agent(slot, slot);
+            var p = server.getPlayerList().getPlayer(agent.id());
+            if (p == null) {
+                LOG.info("ORDINARY agent={} absent", slot);
+                continue;
+            }
+            int logs = 0, planks = 0, stone = p.getInventory().countItem(net.minecraft.world.item.Items.COBBLESTONE);
+            for (var stack : p.getInventory().getNonEquipmentItems()) {
+                if (stack.is(ItemTags.LOGS)) logs += stack.getCount();
+                if (stack.is(ItemTags.PLANKS)) planks += stack.getCount();
+            }
+            String state = state(agent);
+            var goal = initiative.goal(agent, state);
+            LOG.info("ORDINARY agent={} at={} hp={} food={} logs={} planks={} stone={} goal={} waiting={} state={}", slot,
+                    p.blockPosition().toShortString(), Math.round(p.getHealth()), p.getFoodData().getFoodLevel(), logs, planks, stone,
+                    goal == null ? "-" : goal.objective(), goal == null || goal.waiting().isEmpty() ? "-" : goal.waiting(), state);
+        }
+    }
+
+    private String state(Agent agent) {
+        try {
+            var state = AgentManager.class.getDeclaredMethod("state", Agent.class);
+            state.setAccessible(true);
+            return (String) state.invoke(manager, agent);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    private static int placements(String status) {
+        var m = java.util.regex.Pattern.compile("(\\d+)/\\d+").matcher(status);
+        return m.find() ? Integer.parseInt(m.group(1)) : 0;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> T field(Object target, String name) {
+        try {
+            var type = target == null ? Olympus.class : target.getClass();
+            var field = type.getDeclaredField(name);
+            field.setAccessible(true);
+            return (T) field.get(target);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

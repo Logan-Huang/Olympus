@@ -42,9 +42,18 @@ final class Grade extends JobSteps {
     }
     private final boolean layered;
     private final int fills;
+    /** Changes finished before this grader started again. */
+    private final int before;
+    private boolean rest;
 
-    Grade(Tasks tasks, List<Change> changes) {
+    Grade(Tasks tasks, List<Change> changes) { this(tasks, changes, 0); }
+
+    /** The same plot once more, without what is already level. */
+    Grade again() { return new Grade(tasks, changes.subList(index, changes.size()), before + index); }
+
+    private Grade(Tasks tasks, List<Change> changes, int before) {
         this.tasks = tasks;
+        this.before = before;
         this.changes = new java.util.ArrayList<>(changes.stream()
                 .sorted(java.util.Comparator.comparing(Change::cut)
                         .thenComparingInt(c -> c.feet().getY()).reversed()).toList());
@@ -80,9 +89,9 @@ final class Grade extends JobSteps {
         return null;
     }
 
-    int graded() { return index; }
+    int graded() { return before + index; }
 
-    @Override String name() { return "leveling ground " + index + "/" + changes.size(); }
+    @Override String name() { return "leveling ground " + graded() + "/" + (before + changes.size()); }
 
     @Override public Outcome tick(EntityPlayerMPFake player) {
         if (++elapsed > 1400 + changes.size() * 95) {
@@ -97,8 +106,10 @@ final class Grade extends JobSteps {
         var change = changes.get(index);
         int count = deferrals.merge(change.feet(), 1, Integer::sum);
         if (count > DEFERRALS) return false;
+        int end = GradeOrder.layerEnd(index, changes.size(), this::layer);
+        rest = end == index;
         changes.remove(index);
-        changes.add(change);
+        changes.add(end, change);
         verify = approached = checking = false;
         trims = sidesteps = 0;
         brush = null;
@@ -106,6 +117,8 @@ final class Grade extends JobSteps {
                 change.feet().toShortString(), count, reason);
         return true;
     }
+
+    private int layer(int i) { return changes.get(i).cut() ? changes.get(i).feet().getY() : Integer.MIN_VALUE; }
 
     private Skill retry(EntityPlayerMPFake p, String reason) {
         return postpone(p, reason) ? new StudioFloor.Pause(10) : fail(reason);
@@ -125,6 +138,11 @@ final class Grade extends JobSteps {
 
     @Override Skill next(EntityPlayerMPFake p) {
         if (index == changes.size()) return null;
+        if (rest) {
+            // Nothing else is left in this layer. A teammate on the soil needs a moment to step off.
+            rest = false;
+            return new StudioFloor.Pause(40);
+        }
         if (!approached && !verify && (layered || changes.size() > 8)) {
             // Peel the bank from the nearest exposed edge. Do not target the soil
             // supporting our own feet. Deliver the fill after collecting the cuts.
@@ -134,7 +152,8 @@ final class Grade extends JobSteps {
                 var point = changes.get(i).feet();
                 if (point.getY() != changes.get(index).feet().getY()) break; // Finish each exposed layer first.
                 if (p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(point.above()))) continue;
-                double distance = p.position().distanceToSqr(Vec3.atCenterOf(point));
+                double distance = GradeOrder.cost(p.position().distanceToSqr(Vec3.atCenterOf(point)),
+                        deferrals.getOrDefault(point, 0));
                 if (distance < best) {
                     next = i;
                     best = distance;

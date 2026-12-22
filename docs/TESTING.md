@@ -1,5 +1,14 @@
 # Testing
 
+## December 22 · Houses in ordinary play
+
+| Task | Checks |
+|---|---|
+| `:server:smokeOrdinaryHouse` (245), `smokeOrdinaryOrder` (246), `smokeOrdinaryStudio` (247) | Ten players join with empty packs at the natural spawn of `-PwildernessSeed` (default 7028296076307901882), normal difficulty, spawn protection on. Nothing is supplied and no site is chosen. 245 waits for the crew's own first home, 246 orders “build a house near me” without a Studio design, 247 with one saved. Passes when every block of a house has a receipt and stands in the world, within `-PhouseTicks` (48000). Prints `ORDINARY` lines with the project status and every resident's position, health, wood, goal and task each `-PhouseLog` (600) ticks. |
+| `:server:smokeOrdinaryReturn` | Runs `smokeOrdinarySave` first, which stops the server at half a house. The same crew must then finish that house after the restart, without being asked. |
+
+Options: `-PhouseCrew` (10), `-PhouseRate` (100 ticks per second), `-PhouseAsk` (tick of the order, 600), `-PhouseAt=x,z` (where the owner stands), `-PhouseSimple=true` (“build a simple house near me”), `-PhouseDesign=small|tiny|default` (exports from the desktop's designer) and `-PhouseInterrupt=70` (call one builder away at that percentage). A run takes 5–20 minutes. The watchdog is off in these tasks, because ten players joining at 100 ticks per second fall behind the clock on a busy machine and it counts that as one long tick.
+
 ## December 19 · Requests, mining, house orders, Nether and wood checks
 
 | Task | Checks |

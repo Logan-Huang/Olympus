@@ -14,7 +14,7 @@ The Nether jobs worked only when everything was already in view: a lit portal fo
 
 **Home the way it came.** `OwnSteps` keeps every cell the miner stood on, with dead ends cut out, and `WalkBack` retraces them. New stairs (`ClimbOut`) are the fallback only. In one test they ran into a lava lake that nobody could have seen.
 
-**Long walks plan over the country in view.** `LandRoute` searches a grid of seen ground for a way around water, cliffs and trees. `Trek` follows it, and gets out of trouble the way a player would: down a tree (`TrunkDescent`), out of a hole by cutting steps (`StepCut`), or into a closed dugout until morning (`NightHole`).
+**Long walks plan over the country in view.** `LandRoute` searches a grid of seen ground for a way around water, cliffs and trees. `Trek` follows it, and gets out of trouble the way a player would: down a tree (`TreeDescent`), out of a hole by cutting steps (`StepCut`), or into a closed dugout until morning (`NightHole`).
 
 **Only what an agent saw is remembered.** `PortalBook` (`olympus-portals.json`, tied to the world identity) keeps portals and surface lava pools with who saw them and from where. A portal that turns out to be missing is forgotten. Protected ground is never recorded.
 

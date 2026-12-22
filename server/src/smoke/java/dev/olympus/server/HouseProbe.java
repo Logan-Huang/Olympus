@@ -303,10 +303,11 @@ public final class HouseProbe {
             LOG.info("HOUSE_KIT bill={}", plan.bill);
             library.clear();
             try {
-                var order = AgentManager.class.getDeclaredMethod("orderHouse", UUID.class, BlockPos.class, Direction.class, boolean.class);
+                var order = AgentManager.class.getDeclaredMethod("orderHouse", UUID.class, BlockPos.class, Direction.class, boolean.class,
+                    boolean.class);
                 order.setAccessible(true);
                 // "build a house near me" from the stand, facing down the hill.
-                LOG.info("HOUSE_ORDER {}", order.invoke(manager, UUID.randomUUID(), stand, Direction.SOUTH, false));
+                LOG.info("HOUSE_ORDER {}", order.invoke(manager, UUID.randomUUID(), stand, Direction.SOUTH, false, false));
             } catch (ReflectiveOperationException error) {
                 throw new AssertionError(error);
             }

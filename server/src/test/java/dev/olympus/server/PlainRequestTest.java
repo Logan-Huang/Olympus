@@ -119,4 +119,11 @@ final class PlainRequestTest {
         assertNull(PlainRequest.parse("x".repeat(200)));
         assertNull(PlainRequest.parse(null));
     }
+
+    @Test void aSimpleHouseIsTheCrewsOwnDesign() {
+        assertTrue(PlainRequest.simpleHouse("build a simple house near me"));
+        assertTrue(PlainRequest.simpleHouse("Build me a quick cabin here"));
+        assertFalse(PlainRequest.simpleHouse("build a house near me"));
+        assertFalse(PlainRequest.simpleHouse("a simple question"));
+    }
 }

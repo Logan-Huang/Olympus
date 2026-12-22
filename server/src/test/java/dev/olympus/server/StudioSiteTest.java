@@ -38,4 +38,56 @@ class StudioSiteTest {
         assertTrue(other.x() > home.x() + 8 || other.x() + 7 < home.x() - 2
                 || other.z() > home.z() + 8 || other.z() + 7 < home.z() - 2, "overlaps " + other);
     }
+
+    // Seed 8675309's shape: a bank rising to the south of the owner, a flat valley floor beyond the protected spawn.
+    private static final DistrictLayout.Chart BANK = (x, z) -> z < 96 ? 64 : 64 + (z - 96) / 2;
+
+    @Test void anotherCrewLooksOnTheLevelestMappedGround() {
+        var spot = StudioSite.level(BANK, 16, StudioSite.ANY, 108, 13, 40, List.of(), List.of(), (x, z) -> true);
+        assertEquals(64, spot.y());
+        assertTrue(spot.z() <= 92, "still on the bank at " + spot);
+    }
+
+    @Test void itStaysOutOfTheProtectedSpawnAndPlacesAlreadyTried() {
+        StudioSite.Allowed outside = (x, z) -> Math.max(Math.abs(x - 16), Math.abs(z - 80)) > 16;
+        var tried = new java.util.ArrayList<StudioSite.Origin>();
+        for (int i = 0; i < 4; i++) {
+            var spot = StudioSite.level(BANK, 16, StudioSite.ANY, 108, 13, 48, tried, List.of(), outside);
+            assertNotNull(spot);
+            for (int dx : new int[]{-6, 6}) for (int dz : new int[]{-6, 6}) assertTrue(outside.at(spot.x() + dx, spot.z() + dz));
+            for (var before : tried) assertTrue(Math.hypot(before.x() - spot.x(), before.z() - spot.z()) >= 10);
+            tried.add(spot);
+        }
+    }
+
+    @Test void unmappedOrWetGroundIsNoSite() {
+        assertNull(StudioSite.level((x, z) -> DistrictLayout.UNKNOWN, 0, StudioSite.ANY, 0, 13, 24, List.of(), List.of(), (x, z) -> true));
+        assertNull(StudioSite.level((x, z) -> DistrictLayout.WATER, 0, StudioSite.ANY, 0, 13, 24, List.of(), List.of(), (x, z) -> true));
+        assertNull(StudioSite.level((x, z) -> 64 + x, 0, StudioSite.ANY, 0, 13, 24, List.of(), List.of(), (x, z) -> true));
+    }
+
+    @Test void aDesignKeepsAWorkingMarginClearOfProtectedGround() {
+        StudioSite.Allowed outside = (x, z) -> z > 16;
+        var origin = StudioSite.pick((x, z) -> 90, 0, 90, 20, 0, 28, 11, 11, List.of(), outside);
+        assertTrue(origin.z() - 4 > 16, "margin at " + origin);
+    }
+
+    @Test void aCliffTopIsNotInFrontOfTheOwner() {
+        // Seen live on seed 7028296076307901882: the owner stands in a valley at 73 that nobody has mapped, and the
+        // only level ground on the map is the plateau 52 blocks overhead.
+        DistrictLayout.Chart plateau = (x, z) -> x < 62 ? 126 : DistrictLayout.UNKNOWN;
+        assertNull(StudioSite.pick(plateau, 66, 73, -24, 66, -16, 11, 11, List.of(), (x, z) -> true));
+        assertNull(StudioSite.level(plateau, 66, 73, -24, 13, 48, List.of(), List.of(), (x, z) -> true));
+        assertNotNull(StudioSite.pick(plateau, 50, 126, -24, 50, -16, 11, 11, List.of(), (x, z) -> true));
+        assertNotNull(StudioSite.level(plateau, 50, 126, -24, 13, 48, List.of(), List.of(), (x, z) -> true));
+    }
+
+    @Test void aCrewLooksWhereThreeOfItAreTogether() {
+        // Along a line: one resident alone beside the asked place, three of them further off.
+        var order = StudioSite.company(List.of(10, 95, 100, 104), 0, (a, b) -> Math.abs(a - b));
+        assertTrue(order.getFirst() >= 95);
+        assertEquals(10, order.getLast());
+        // With everybody equally close, the asked place decides.
+        assertEquals(20, StudioSite.company(List.of(40, 30, 20), 0, (a, b) -> b == 0 ? a : 1).getFirst());
+    }
 }
