@@ -53,4 +53,15 @@ final class ThreatMemoryTest {
         assertFalse(ThreatMemory.outrunning(0.118, true));
         assertFalse(ThreatMemory.outrunning(0, false));
     }
+
+    @Test
+    void aRunnerDoesNotTurnForEveryPursuer() {
+        // The first steps are slow and may cost one more blow.
+        assertTrue(ThreatMemory.underWay(0, 0, true));
+        assertTrue(ThreatMemory.underWay(15, 0.2, true));
+        assertTrue(ThreatMemory.underWay(60, 0.2, false));
+        // Blocked, or chased by something faster.
+        assertFalse(ThreatMemory.underWay(9, 0.01, false));
+        assertFalse(ThreatMemory.underWay(30, 0.2, true));
+    }
 }

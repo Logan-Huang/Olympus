@@ -310,7 +310,9 @@ final class Reflexes {
             } else if (response == Response.FIGHT) {
                 release(player);
             }
-            var attacker = guarded ? null : defense.attacker(player, combat);
+            boolean running = response == Response.RETREAT
+                    && ThreatMemory.underWay(now - started, player.getDeltaMovement().horizontalDistance(), player.hurtTime > 0);
+            var attacker = guarded || running ? null : defense.attacker(player, combat);
             if (attacker != null) {
                 takeOver(Response.DEFEND, agent, player, tasks);
                 if (!RangedCover.threat(attacker)) danger.observe(now, attacker.getX(), attacker.getZ());
