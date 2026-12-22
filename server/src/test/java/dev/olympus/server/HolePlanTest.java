@@ -69,6 +69,15 @@ class HolePlanTest {
         assertFalse(HolePlan.pocket(new Land().dig(2, TWO), new At(0, -2, 0)).doubt());
     }
 
+    @Test void aLongPassageThatGoesOnOutOfViewIsNoHole() {
+        var passage = new Land();
+        for (int z = 0; z < 14; z++) passage.dig(4, new int[]{0, z});
+        assertTrue(passage.hole(0, -4, 0));
+        for (int y = -4; y < 0; y++) passage.set(Kind.UNKNOWN, 0, y, 14);
+        assertFalse(passage.hole(0, -4, 0));
+        assertFalse(HolePlan.pocket(passage, new At(0, -4, 0)).room());
+    }
+
     @Test void aBlockFromThePackIsTheQuickestWayUp() {
         assertEquals(List.of(Act.PILLAR, Act.CLIMB), acts(new Land().dig(2, TWO).plan(0, -2, 0, 5)));
         assertEquals(List.of(Act.PILLAR, Act.PILLAR, Act.CLIMB), acts(new Land().dig(3, TWO).plan(0, -3, 0, 5)));
@@ -199,6 +208,11 @@ class HolePlanTest {
         assertTrue(plan.open());
         assertTrue(plan.steps().stream().noneMatch(step -> step.cuts().stream().anyMatch(pen.kept::contains)));
         assertEquals(0, plan.steps().getLast().to().y());
+        // One block down it goes on, not back up into the pen.
+        pen.changed.put(new At(0, -1, 1), Kind.OPEN);
+        plan = pen.plan(0, -1, 1, 0);
+        assertTrue(plan.open());
+        assertTrue(plan.steps().stream().noneMatch(step -> step.to().y() == 0 && step.to().x() == 0));
     }
 
     @Test

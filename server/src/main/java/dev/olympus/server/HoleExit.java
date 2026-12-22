@@ -51,8 +51,6 @@ final class HoleExit implements Skill {
         };
     }
 
-    /** Enough ground in view to call it open when the rest is hidden, as behind trees. */
-    private static final int SOME = 12;
     /** Long enough for a few blocks of stone with bare hands. */
     private static final int LIMIT = 6000, MISTAKES = 10, CLIMB = 24;
     private final Claims claims;
@@ -73,7 +71,7 @@ final class HoleExit implements Skill {
     private boolean floating;
     private Skill work;
     private BlockPos working, start, exit;
-    private int ticks, moving, waiting, mistakes, stock;
+    private int ticks, moving, waiting, mistakes, stock, afloat;
     private int cuts, placed;
     private boolean through, open;
     /** The next cell, or the one it is in, has a deep side. */
@@ -135,7 +133,11 @@ final class HoleExit implements Skill {
         if (p.containerMenu != p.inventoryMenu) p.closeContainer();
         if (work != null) return work(p);
         if (step != null) return move(p);
-        if (p.isInWater() && !p.onGround()) return swim(p);
+        if (p.isInWater() && !p.onGround()) {
+            // Afloat for good: look for the way on from here.
+            swim(p);
+            return ++afloat % 10 == 0 && !p.isUnderWater() ? think(p) : Outcome.RUNNING;
+        }
         land(p);
         if (!p.onGround()) return Outcome.RUNNING;
         if (!script.isEmpty() && HoleSight.feet(p).equals(script.peek().from())) {
@@ -164,7 +166,7 @@ final class HoleExit implements Skill {
             take(move(rest.remove()));
             return move(p);
         }
-        if (pocket.room() || !hole.isEmpty() && !hole.contains(feet) && pocket.doubt() && pocket.cells().size() >= SOME) {
+        if (pocket.room() || !hole.isEmpty() && !hole.contains(feet) && !pocket.hole()) {
             Survival.inputs(p).stopMovement();
             exit = feet;
             detail = "out of the hole";

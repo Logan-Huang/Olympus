@@ -93,11 +93,13 @@ final class HoleWatch {
         int goalTick = Integer.MIN_VALUE / 2, watched = Integer.MIN_VALUE / 2, quiet = Integer.MIN_VALUE / 2;
         /** Nothing to be done here for somebody without a job. One with a job may still have reason to leave. */
         int content = Integer.MIN_VALUE / 2;
-        int pinned = Integer.MIN_VALUE / 2, pins;
+        int pinned = Integer.MIN_VALUE / 2, looked = Integer.MIN_VALUE / 2, pins;
         /** What takes it out: {@link HoleExit}, or {@link TreeDescent} from a crown nobody walks off. */
         Skill exit;
         BlockPos hole;
         int holeTick, returns, began, leaves = Integer.MIN_VALUE / 2;
+        /** Walls hold it, not only a walk that gets nowhere. */
+        boolean held;
         boolean urgent;
     }
 
@@ -158,17 +160,22 @@ final class HoleWatch {
      * @return whether the climb has the controls
      */
     boolean pinned(EntityPlayerMPFake p, int patience) {
-        if (p.isUnderWater() || p.isInLava() || p.isOnFire()) return false;
+        if (p.isInLava() || p.isOnFire()) return false;
         var body = body(p);
+        // On the way out a dip under water is part of it.
+        if (p.isUnderWater() && (body.exit == null || p.getAirSupply() < AIR)) return false;
         int now = now(p);
-        if (body.exit != null) return true;
+        if (body.exit != null) return body.held;
         if (now - body.pinned > 40 || now < body.pinned || body.stay.columns.isEmpty()) body.pins = 0;
         body.pinned = now;
         var feet = p.blockPosition();
         body.stay.feet(feet.getX(), feet.getZ(), now);
         if (++body.pins < patience || body.stay.length(now) < patience) return false;
         if (body.urgent) return true;
-        if (now < body.quiet && body.quiet - now < 10_000 || now % 20 != Math.floorMod(p.getId(), 20) || !HoleExit.trapped(p)) return false;
+        // Whoever bobs is only now and then in a place to look from.
+        if (now < body.quiet && body.quiet - now < 10_000 || now >= body.looked && now - body.looked < 20) return false;
+        body.looked = now;
+        if (!HoleExit.trapped(p)) return false;
         return body.urgent = true;
     }
 
@@ -211,6 +218,7 @@ final class HoleWatch {
 
     /** Columns of a hollow somebody can pace about in without finding the way out. */
     private static final int HOLLOW = 64;
+    private static final int AIR = 120;
 
     enum Turn { NONE, START, BUSY, OUT, AGAIN }
 
@@ -250,8 +258,10 @@ final class HoleWatch {
         boolean here = errand && !urgent && busy && near(pocket, body.goal);
         // With nothing to do and something out of view, look around first.
         boolean vain = errand && (pacing || body.stay.futile(now));
-        boolean free = !pocket.hole() && vain, crown = !here && vain && !pocket.room() && TreeDescent.stranded(p);
-        if (!crown && (!free && !pocket.hole() || here || !free && perch(p, pocket) || idle && pocket.doubt() && body.stay.length(now) < 2 * Stay.IDLE)) {
+        // A way on that is out of view counts, unless a good while of walking about in here has not found it.
+        boolean hole = pacing ? !pocket.room() : pocket.hole();
+        boolean free = !hole && vain, crown = !here && vain && !pocket.room() && TreeDescent.stranded(p);
+        if (!crown && (!free && !hole || here || !free && perch(p, pocket) || idle && pocket.doubt() && body.stay.length(now) < 2 * Stay.IDLE)) {
             body.quiet = now + 20;
             return Turn.NONE;
         }
@@ -268,6 +278,7 @@ final class HoleWatch {
         body.hole = feet.immutable();
         body.holeTick = body.began = now;
         var way = new HoleExit(claims, errand ? body.goal : null).avoiding(Map.copyOf(body.exits)).room(room);
+        body.held = !crown && !free;
         body.exit = crown ? new TreeDescent(claims) : free ? way.stroll() : way;
         Olympus.LOG.info("event={} agent={} at={} cells={} busy={} waited={} again={}", crown ? "crown_found" : free ? "stuck_found" : "hole_found", p.getScoreboardName(), feet.toShortString(),
                 pocket.cells().size(), busy, body.stay.length(now), body.returns);

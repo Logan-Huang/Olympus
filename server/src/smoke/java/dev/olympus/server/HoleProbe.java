@@ -136,6 +136,11 @@ public final class HoleProbe {
             pit.set(0, -3, 1, Blocks.WATER.defaultBlockState());
             pit.level.scheduleTick(pit.origin.offset(0, -3, 1), net.minecraft.world.level.material.Fluids.WATER, 5);
         });
+        // Too deep to stand in, and the bank is two blocks over the water.
+        SHAPES.put("well", pit -> {
+            pit.dig(4, TWO);
+            pit.fill(0, -4, 0, 0, -3, 1, Blocks.WATER.defaultBlockState());
+        });
         for (var loose : List.of(Blocks.SAND, Blocks.GRAVEL)) SHAPES.put(loose == Blocks.SAND ? "sand" : "gravel", pit -> {
             pit.fill(-5, -5, -5, 6, -1, 6, loose.defaultBlockState());
             pit.dig(3, TWO);
