@@ -27,6 +27,20 @@ class StudioSiteTest {
         assertNull(StudioSite.pick((x, z) -> 64 + x, 0, 0, 0, -6, 7, 7, List.of()));
     }
 
+    @Test void aSearchReadsEachMappedColumnOnce() {
+        var reads = new java.util.HashMap<Long, Integer>();
+        DistrictLayout.Chart counted = (x, z) -> {
+            reads.merge((long) x << 32 | z & 0xffffffffL, 1, Integer::sum);
+            return 65 + Math.floorMod(x * 7 + z * 3, 5) / 4;
+        };
+        assertNotNull(StudioSite.level(counted, 40, 65, -20, 13, 48, List.of(), List.of(), (x, z) -> true));
+        assertEquals(109 * 109, reads.size());
+        assertTrue(reads.values().stream().allMatch(n -> n == 1));
+        reads.clear();
+        assertNotNull(StudioSite.pick(counted, 0, 0, 6, 0, 9, 7, List.of()));
+        assertTrue(reads.values().stream().allMatch(n -> n == 1));
+    }
+
     @Test void recordedBuildingsAreAvoided() {
         DistrictLayout.Chart flat = (x, z) -> 65;
         var free = StudioSite.pick(flat, 0, 0, 6, 0, 7, 7, List.of());
