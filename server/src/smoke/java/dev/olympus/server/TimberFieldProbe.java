@@ -40,26 +40,34 @@ import java.util.function.Consumer;
  * timber, and it banks surplus logs from a worker between timber jobs so the
  * priority-wood threshold never ends the shift. The optional ridge variant starts
  * the empty crew on the northern hillside instead of at spawn before counting ticks.
+ *
+ * <p>With {@code timberHouses} neither measure applies, so the crew founds homes and gathers for them as on the
+ * live server. {@link TreeAudit} prints which trees are left half cut and which job made the last cut.
  */
 public final class TimberFieldProbe {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
-    private static final List<String> ROSTER = List.of("Atlas", "Athena", "Hermes", "Hestia", "Apollo", "Iris");
+    private static final List<String> ROSTER = java.util.stream.Stream.concat(
+            java.util.stream.Stream.of("Atlas", "Athena", "Hermes", "Hestia", "Apollo", "Iris"), Roster.SLOTS.stream()).distinct().toList();
     private static final int RESERVE = 3;
     private static final int RADIUS_CHUNKS = 9;
     private static final int SETTLED = 600;
 
-    private final int crewSize = Math.clamp(Integer.getInteger("olympus.test.timberCrew", 4), 3, 6);
+    private final int crewSize = Math.clamp(Integer.getInteger("olympus.test.timberCrew", 4), 3, ROSTER.size());
     private final int duration = Integer.getInteger("olympus.test.timberTicks", 7200);
     private final boolean ridge = "ridge".equals(System.getProperty("olympus.test.timberPriority"));
     private final String priority = ridge ? "wood" : System.getProperty("olympus.test.timberPriority", "wood");
     private boolean positioned;
-    private final boolean bank = priority.equals("wood");
+    /** Production behaviour: first homes are surveyed, and nobody's surplus logs are taken away. */
+    private final boolean houses = Boolean.getBoolean("olympus.test.timberHouses");
+    private final boolean bank = priority.equals("wood") && !houses;
     private final boolean trace = Boolean.getBoolean("olympus.test.timberTrace");
     private final List<String> crew = ROSTER.subList(0, crewSize);
 
     private Tasks tasks;
     private Object manager;
+    private TreeAudit audit;
     private java.lang.reflect.Field survey;
+    private Initiative initiative;
     private int ticks;
     private BlockPos centre;
     private final Set<Long> scanned = new HashSet<>();
@@ -99,12 +107,13 @@ public final class TimberFieldProbe {
             return false;
         }
         if (++ticks == 1) start(server, players, command);
-        try {
+        if (!houses) try {
             survey.setInt(manager, Integer.MAX_VALUE / 2);
         } catch (IllegalAccessException e) {
             throw new AssertionError(e);
         }
         var level = server.overworld();
+        audit.tick(level);
         if (ticks % 100 == 1) scanChunks(level);
         if (ticks % 20 == 0) observeLogs(level);
         for (var name : crew) {
@@ -123,6 +132,7 @@ public final class TimberFieldProbe {
         if (ticks < duration) return false;
         observeLogs(level);
         report(server);
+        audit.report(server, "end");
         return true;
     }
 
@@ -137,6 +147,9 @@ public final class TimberFieldProbe {
             tasks = (Tasks) taskField.get(manager);
             survey = AgentManager.class.getDeclaredField("nextSurvey");
             survey.setAccessible(true);
+            var initiativeField = AgentManager.class.getDeclaredField("initiative");
+            initiativeField.setAccessible(true);
+            initiative = (Initiative) initiativeField.get(manager);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("Benchmark cannot observe the task table", e);
         }
@@ -145,6 +158,7 @@ public final class TimberFieldProbe {
         double x = 0, z = 0;
         for (var p : players) { x += p.getX(); z += p.getZ(); }
         centre = BlockPos.containing(x / players.size(), players.getFirst().getY(), z / players.size());
+        audit = new TreeAudit(tasks, initiative, centre, 14);
         for (var item : BuiltInRegistries.ITEM) if (item.getDefaultInstance().is(ItemTags.LOGS)) logItems.add(item);
         for (var block : BuiltInRegistries.BLOCK) if (block.defaultBlockState().is(BlockTags.OVERWORLD_NATURAL_LOGS)) logBlocks.add(block);
         LOG.info("TIMBER_START seed={} crew={} priority={} ticks={} centre={} rate={}", server.overworld().getSeed(),

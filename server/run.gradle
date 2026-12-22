@@ -79,7 +79,8 @@ def registerServer = { String name, int phase ->
             }
             if (phase == 220) {
                 // Wood benchmark on the owner's generated seed. Ticks are game ticks at the fixture's tick rate.
-                timeout = Duration.ofMinutes(20)
+                timeout = Duration.ofMinutes(providers.gradleProperty('timberHouses').getOrElse('false').toBoolean() ? 50 : 20)
+                systemProperty 'olympus.test.timberHouses', providers.gradleProperty('timberHouses').getOrElse('false')
                 systemProperty 'olympus.test.timberCrew', providers.gradleProperty('timberCrew').getOrElse('4')
                 systemProperty 'olympus.test.timberTicks', providers.gradleProperty('timberTicks').getOrElse('7200')
                 systemProperty 'olympus.test.timberPriority', providers.gradleProperty('timberPriority').getOrElse('wood')
@@ -107,6 +108,7 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.houseSimple', providers.gradleProperty('houseSimple').getOrElse('false')
                 systemProperty 'olympus.test.houseDesign', providers.gradleProperty('houseDesign').getOrElse('small')
                 systemProperty 'olympus.test.houseInterrupt', providers.gradleProperty('houseInterrupt').getOrElse('0')
+                systemProperty 'olympus.test.houseAfter', providers.gradleProperty('houseAfter').getOrElse('0')
                 systemProperty 'olympus.test.houseLog', providers.gradleProperty('houseLog').getOrElse('600')
             }
             if (phase == 2) systemProperty 'olympus.test.distantRecovery', providers.gradleProperty('distantRecovery').getOrElse('false')
