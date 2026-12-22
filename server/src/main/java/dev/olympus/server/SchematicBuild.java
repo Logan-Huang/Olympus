@@ -1160,6 +1160,13 @@ final class SchematicBuild extends ConstructionJob {
     }
 
     /** Horizontal distance from a position to the footprint, zero inside it. */
+    /** Filled up a hole under a floor. It stays there as ground. */
+    private boolean buried(BlockPos pos) {
+        if (pos.getY() >= origin.getY() || level.getBlockState(pos).isAir()) return false;
+        int t = targetAt(pos.atY(origin.getY()));
+        return t >= 0 && plan.targets.get(t).mode() != Mode.BUCKET;
+    }
+
     private int away(BlockPos pos) {
         int dx = Math.max(0, Math.max(origin.getX() - pos.getX(), pos.getX() - (origin.getX() + plan.width() - 1)));
         int dz = Math.max(0, Math.max(origin.getZ() - pos.getZ(), pos.getZ() - (origin.getZ() + plan.length() - 1)));
@@ -1521,11 +1528,14 @@ final class SchematicBuild extends ConstructionJob {
             var seen = new HashSet<>(outside);
             int looks = 0;
             for (var feet : stances(p, job.pos())) {
-                if (seen.contains(cell(feet))) continue;
+                // Pillars and stairs lead to the upper courses.
+                if (feet.getY() > origin.getY() + 2 || seen.contains(cell(feet))) continue;
                 if (++looks > 4) return false;
                 var inside = SiteSteps.area(ground, cell(feet), Double.NaN, true, 200);
                 seen.addAll(inside);
-                for (var at : SiteSteps.find(ground, inside, outside, c -> spare(p, new BlockPos(c.x(), c.y(), c.z()))))
+                // Never in the doorway itself, or anywhere else inside the walls.
+                for (var at : SiteSteps.find(ground, inside, outside, c -> (c.y() < origin.getY() || away(new BlockPos(c.x(), c.y(), c.z())) > 0)
+                        && spare(p, new BlockPos(c.x(), c.y(), c.z()))))
                     entry.add(new BlockPos(at.x(), at.y(), at.z()));
                 if (entry.isEmpty()) continue;
                 Olympus.LOG.info("event=schematic_entry agent={} toward={} blocks={} at={}", agent.alias(), feet.toShortString(),
@@ -2430,7 +2440,7 @@ final class SchematicBuild extends ConstructionJob {
                 int inside = lx >= 0 && ly >= 0 && lz >= 0 && lx < plan.width() && ly < plan.height() && lz < plan.length()
                         ? cellTarget[(ly * plan.length() + lz) * plan.width() + lx] : -1;
                 String here = BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).getPath();
-                if (job.kind() == Kind.REMOVE && (inside >= 0 && done.get(inside)
+                if (job.kind() == Kind.REMOVE && (inside >= 0 && done.get(inside) || buried(pos)
                         || !level.getBlockState(pos).isAir() && !SCAFFOLD.contains(here) && !here.equals("grass_block")
                         && !(timberSteps.contains(pos) && (TreeRest.wood(level.getBlockState(pos)) || level.getBlockState(pos).is(BlockTags.PLANKS)))
                         && !(here.equals("crafting_table") && benches.contains(pos)))) {
