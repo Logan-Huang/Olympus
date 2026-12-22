@@ -165,7 +165,7 @@ final class AgentManager {
         for (var b : construction()) if (b.commissioned && b instanceof BaseProject) for (var worker : List.copyOf(active.keySet())) {
             // A wound without food keeps someone away for hours, and two others wait at the walls. Another takes the
             // place, and the wounded one is free to look for a meal.
-            if (!b.working(worker) || !reflexes.requestsFood(worker) || tasks.away(worker, now) < 2400) continue;
+            if (!b.working(worker) || !reflexes.recovering(worker) || tasks.away(worker, now) < 2400) continue;
             Olympus.LOG.info("event=builder_relieved agent={} away={}", worker.alias(), tasks.away(worker, now));
             tasks.cancel(worker, online(worker));
         }
