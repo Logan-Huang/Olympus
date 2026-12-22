@@ -445,7 +445,8 @@ final class SchematicBuild extends ConstructionJob {
     private void pump(EntityPlayerMPFake p) {
         if (level == null) {
             level = (ServerLevel) p.level();
-            sight = new SchematicSight(origin.offset(-MARGIN - 2, -4, -MARGIN - 2),
+            // Deep enough to know the walls of a hole that somebody of the crew stands in.
+            sight = new SchematicSight(origin.offset(-MARGIN - 2, -8, -MARGIN - 2),
                     origin.offset(plan.width() + MARGIN + 1, plan.height() + 2, plan.length() + MARGIN + 1));
             // The crew's own receipts are what it remembers of the site from before a restart.
             for (int t = attempted.nextSetBit(0); t >= 0 && t < n; t = attempted.nextSetBit(t + 1)) sight.learn(at(plan.targets.get(t)));
@@ -1401,7 +1402,7 @@ final class SchematicBuild extends ConstructionJob {
         /** The hole this worker is in and has not got out of yet. */
         private SitePocket.Room trapped;
         private Skill climb, judged;
-        private int climbFailures, retryClimb;
+        private int climbFailures, retryClimb, partWay;
         /** A block that waits until this worker has stepped out, and how long it waits. */
         private BlockPos wayOut;
         private int wayOutUntil, nextSpared;
@@ -1736,10 +1737,12 @@ final class SchematicBuild extends ConstructionJob {
                     child = hop(p, heading);
                 }
             }
-            if (child != null && child != judged) {
+            // At the start of every walk, and now and then on the way: the walls of a hole take a moment to look at.
+            if (child != null && (child != judged || (level.getServer().getTickCount() + p.getId()) % 20 == 0)) {
                 judged = child;
                 var out = p.onGround() && pillarTop == null && !(child instanceof SchematicPillar || child instanceof SchematicBreak
-                        || child instanceof SchematicCraft || child instanceof Peek || child instanceof Follow || child == climb) ? climbOut(p, goal(child)) : null;
+                        || child instanceof SchematicCraft || child instanceof Peek || child instanceof Follow || child == climb)
+                        ? climbOut(p, child instanceof Hop hop ? hop.feet : heading) : null;
                 if (out != null) {
                     child.stop(p);
                     child = judged = out;
@@ -1950,12 +1953,6 @@ final class SchematicBuild extends ConstructionJob {
             return false;
         }
 
-        /** Where a walk ends, or null for a trip that leaves the site. */
-        private BlockPos goal(Skill walk) {
-            if (walk instanceof Hop hop) return hop.feet;
-            return heading;
-        }
-
         /** The way out of a hole for a builder that has to go somewhere else, or null on open ground. Work that is in
          * reach from the bottom comes first, since only a walk or a wait leads here. The hole is off limits afterwards. */
         private Skill climbOut(EntityPlayerMPFake p, BlockPos goal) {
@@ -1987,8 +1984,11 @@ final class SchematicBuild extends ConstructionJob {
             if (step == climb) {
                 climb = null;
                 int now = level.getServer().getTickCount();
-                boolean out = pits.room(p, now, true).open();
-                if (outcome == Outcome.FAILED || !out) {
+                if (outcome == Outcome.SUCCESS && !pits.room(p, now, true).open() && ++partWay <= 4) {
+                    // Higher up, or into the next hole. Go on from there.
+                    retryClimb = now;
+                } else if (outcome == Outcome.FAILED || partWay > 4) {
+                    partWay = 0;
                     climbFailed(now);
                     Olympus.LOG.info("event=schematic_pocket_failed agent={} at={} failures={} detail=\"{}\"", agent.alias(),
                             p.blockPosition().toShortString(), climbFailures, step.detail());
@@ -1996,7 +1996,10 @@ final class SchematicBuild extends ConstructionJob {
                 } else {
                     Olympus.LOG.info("event=schematic_pocket_left agent={} at={}", agent.alias(), p.blockPosition().toShortString());
                     trapped = null;
-                    climbFailures = stuckDefers = 0;
+                    partWay = climbFailures = stuckDefers = 0;
+                    // On its own step in a shaft: over the edge first, before that step is taken away again.
+                    if (scaffold.contains(p.blockPosition().below()) && step instanceof HoleExit exit && exit.start() != null
+                            && exit.start().atY(p.getBlockY()).equals(p.blockPosition())) nextExit = exit.start();
                 }
                 aim = null;
                 stances = null;
@@ -2965,7 +2968,7 @@ final class SchematicBuild extends ConstructionJob {
             if (pillarTop != null || pos.getY() <= p.getBlockY() && pos.getY() == origin.getY()) return false;
             var held = SchematicSupply.held(p);
             for (var column : columns(p, pos)) {
-                if (!reachable(column[0])) continue;
+                if (!reachable(column[0]) || pit(column[0])) continue;
                 var eye = SchematicPlace.eye(level, column[1]);
                 if (eye.distanceTo(Vec3.atCenterOf(pos)) > SchematicPlace.REACH) continue;
                 var hit = SchematicPlace.ray(p, eye, Vec3.atCenterOf(pos));
@@ -3203,6 +3206,11 @@ final class SchematicBuild extends ConstructionJob {
         /** Below the floor of the plan there are only holes. Look before going down there. */
         private boolean hole(EntityPlayerMPFake p, BlockPos feet) {
             return feet.getY() < origin.getY() && pits.trap(p, feet, level.getServer().getTickCount());
+        }
+
+        /** A column from the bottom of a hole leads back into it. */
+        private boolean pit(BlockPos base) {
+            return base.getY() < origin.getY() && pits.pit(base, level.getServer().getTickCount());
         }
 
         private boolean solid(BlockState want) {

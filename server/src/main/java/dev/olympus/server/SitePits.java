@@ -92,7 +92,12 @@ final class SitePits {
 
     /** Look at a footing nobody has tried yet, and remember it if there is no way back up. */
     boolean trap(Player p, BlockPos feet, int now) {
-        if (p.blockPosition().equals(feet) || room(p, now, false).cells().contains(cell(feet))) return false;
+        return !p.blockPosition().equals(feet) && !room(p, now, false).cells().contains(cell(feet)) && pit(feet, now);
+    }
+
+    /** No way out from here for anybody. */
+    boolean pit(BlockPos feet, int now) {
+        if (marks.getOrDefault(feet, 0) > now) return true;
         var room = SitePocket.room(ground.get(), cell(feet), Double.NaN);
         if (room.open()) return false;
         mark(room, now);
