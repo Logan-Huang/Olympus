@@ -1,5 +1,22 @@
 # Progress · December 22, 2026
 
+## December 22 · Ordinary houses, Nether travel and chat merged with crew movement
+
+Local merge `3a96a18` joins `870e22b` and `d11a805`. The merge keeps the lower-tread visibility check and soul sand handling. Schematic workers retain ground repairs and wall escape, and forward dimension changes to the quartz trip. `SupplyPortal` serves quartz deliveries. Ordinary journeys use `NetherPortal`. The numbered roster decision moved to [ADR 0036](DECISIONS/0036-numbered-roster.md).
+
+JDK 25 build and smoke compilation passed with 973 tests passed and one skipped. On Node 24, the controller passed 105 tests and desktop passed 194, including their TypeScript checks. Server measurements used disposable worlds.
+
+| Check | Merged result |
+| --- | --- |
+| `smokeTest` | Both phases passed in 413 and 1,731 ticks. |
+| `smokeBase` | Three residents started empty and built 33 blocks in 1,643 work ticks. |
+| `smokeWilderness`, seed 1 | At normal speed the crew built a lit shelter before nightfall in 1,900 work ticks. |
+| `smokeOrdinaryOrder`, seed 7028296076307901882 | Ten empty starters at 100 target TPS. The probe first saw a placement at tick 5,592 and verified 181/181 at tick 10,843. The Tide house finished without lighting before nightfall. |
+| `smokeSchematic`, quartz kit | The worker mined four quartz, returned, crafted and placed one block in 1,331 work ticks. |
+| `smokeNavBench`, strict | All 21 routes finished with zero damage. Summed travel was 3,626 ticks with 74 restarts. |
+
+This single ordinary order does not establish large Studio completion or Nether reliability from an empty start. The prior five-builder Oakbrook House 2 test stalled at 1,104/1,580. That count came from a disposable run. Verify the running order separately. The intermittent combat failures, quartz shores and Orion flood cases remain open.
+
 ## December 22 · Movement around walls, through traffic and onto foundations
 
 Three parallel workstreams covered route search, steering and construction travel. A tight goal one block away gets its tread checked first. A visible far edge can reveal a full step down when the current tread hides its centre. Failed jumps count on the ground, and two misses from the same spot prompt an approach from another side. A walker can continue along an observed wall to see past its corner. Head-on walkers pass on the right only with visible, clear footing and room for the body. Builders recheck the next step and the crew's chosen stances, stop to place from reach and can replan once when a step changes.

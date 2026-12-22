@@ -1,5 +1,9 @@
 # Session handoff · December 22, 2026
 
+**08:54 Eastern · Integrated locally.** The [merged checks](PROGRESS.md) passed on `3a96a18` with parents `870e22b` and `d11a805`. Both older portal patches are superseded. Keep the ordinary and supply portal implementations separate. The offline skill benchmark remains separate too.
+
+After verification the owner approved pushing main and chose a fresh random world with bot1 through bot25, discarding the old save and order without a backup. This supersedes the preservation instructions below for this reset only. Keep Oakbrook House 2 out of the new world. To investigate the 1,104/1,580 stall use the same export in isolation and inspect the unreachable click and long clay return.
+
 **01:48 Eastern · Movement, local only.** Three subagents worked on steering, route search and construction travel. Keep the new `NavigatorTest.java` with the server changes. JDK 25 build, smoke compilation and 891 tests passed with one skipped. The [strict movement run](TESTING.md#check-navigation-benchmark) finished 21/21 without damage. On the original 18 legs summed ticks dropped from 3,656 to 3,134 and restarts from 120 to 57. Preserve the approach from another side after two misses, the checked wall detour and the two-step clearance check for passing.
 
 The new closed-rim fixture catches a crew locked outside a two-high wall. Keep the paid entrance step available through cleanup. Removing it as an abandoned pillar drew the worker outside again. Check the exterior of a covered edge to confirm pre-existing blocks. Both empty starters, gully, steep bank, shared exit, mixed house, gathering hut, near pads, high landing, closed rim, interruption recovery and restart passed in disposable worlds. [Measurements and limits](PROGRESS.md) include the failed attempts and the 6,000-tick hall result. Next investigate high-landing support waits, upper-course access and traffic with more than four crossing walkers. No live actions, installation, commit or push.
@@ -23,7 +27,7 @@ This branch now contains main at 9bcc7a8. The remote branch was published at `d1
 - `AgentManager` is main's version with additions. Look here first after concurrent edits: `relocate`, `levelGround`, `returnToGallery` (takes ordinary houses up again), `standDown`, `siteFinished`, `portalNext`, `planningResumes`.
 - `Claims.contested` and `Townscape.avoid` keep a survey off ground another site has reserved. A new kind of site must reserve its yard in `Claims` to be respected.
 - `Dam` acts only for an agent with a job under way. `MineFlood` keeps everyone who only stands in a flooded stair.
-- `HouseProbe` finds `AgentManager.resumeSite(Entry)`, `orderHouse(UUID, BlockPos, Direction)` and `askPortal(boolean)` by reflection. Keep those signatures.
+- `HouseProbe` reflects on `AgentManager.resumeSite(ProjectJournal.Entry)` and `askPortal(boolean)`. Both it and `OrdinaryHouseProbe` use `orderHouse(UUID, BlockPos, Direction, boolean, boolean)`. Keep these signatures and the three-argument overload.
 
 Next:
 1. Oakbrook House 2 in the live world: start the merged build, check the roster, and let the running order continue. Do not order a second one. Then look at the stall at 1,104 of 1,580 with the same export.
