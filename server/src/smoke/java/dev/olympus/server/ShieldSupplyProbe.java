@@ -76,6 +76,9 @@ final class ShieldSupplyProbe {
             ore.add(new ItemStack(Items.FURNACE));
             wood.add(new ItemStack(Items.OAK_LOG, 3));
             stocked = false;
+            // The first kit's furnace still burns. A miner leaves a lit one to its owner.
+            for (var at : BlockPos.betweenClosed(miner.blockPosition().offset(-8, -1, -8), miner.blockPosition().offset(8, 3, 8)))
+                if (miner.level().getBlockState(at).is(Blocks.FURNACE)) miner.level().setBlockAndUpdate(at, Blocks.AIR.defaultBlockState());
         }
         if (++delivery > 3000) throw new AssertionError("Crew shield timeout " + (job == null ? "" : job.detail()));
         if (job == null) {
