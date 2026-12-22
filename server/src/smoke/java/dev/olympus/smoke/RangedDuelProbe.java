@@ -170,7 +170,7 @@ final class RangedDuelProbe {
         }
         // Round the table by number so that a slow patch of the machine is shared by every case.
         for (int i = first; i < first + each; i++) for (var plan : plans) waiting.add(new Duel(plan, i));
-        server.tickRateManager().setTickRate(Integer.getInteger("olympus.test.duelRate", 400));
+        server.tickRateManager().setTickRate(Integer.getInteger("olympus.test.duelRate", 100));
         var rules = level.getGameRules();
         rules.set(GameRules.SPAWN_MOBS, false, server);
         rules.set(GameRules.ADVANCE_TIME, false, server);

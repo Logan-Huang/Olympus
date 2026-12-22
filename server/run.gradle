@@ -107,7 +107,7 @@ def registerServer = { String name, int phase ->
             if (phase == 270) {
                 // Duels with live ranged mobs, several arenas at once (RangedDuelProbe).
                 timeout = Duration.ofMinutes(30)
-                ['duelCases':'standard', 'duelCount':'20', 'duelFrom':'0', 'duelSeed':'1', 'duelArenas':'12', 'duelRate':'400',
+                ['duelCases':'standard', 'duelCount':'20', 'duelFrom':'0', 'duelSeed':'1', 'duelArenas':'12', 'duelRate':'100',
                  'duelTrace':'false'].each { key, value ->
                     systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
                 }
