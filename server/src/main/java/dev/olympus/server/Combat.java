@@ -1628,6 +1628,8 @@ final class Combat {
             }
             victim = null;
         }
+        // Every blow at another turns the worker round again, and a fuse leaves no time for that.
+        if (blast != null && ground.open(p, now, blast.position())) return clear(p, now, blast);
         if (victim != null && victim != target) swap(p, victim, now);
         boolean falling = !p.onGround() && p.getDeltaMovement().y < 0 && p.fallDistance > 0;
         detail = plan == Plan.LEAVE ? "holding off a " + name(front) : "fighting a " + name(target) + (hits > 0 ? " (" + hits + " hits)" : "");
@@ -1709,18 +1711,22 @@ final class Combat {
             return true;
         }
         lower(p);
+        var foes = new ArrayList<Footwork.Foe>(BRAWLERS + 1);
+        foes.add(new Footwork.Foe(blast.getX() - p.getX(), blast.getZ() - p.getZ(), 6.5, 0, blow(p, blast)));
+        for (var mob : brawlers) if (mob != blast && mob.isAlive() && !mob.isRemoved()) foes.add(foe(p, mob));
         // Too late to turn round a corner. Whatever adds distance in the ticks left, or not a step nearer.
         if (left < 14) {
             if (routed) stopApproach(p);
-            var foes = new ArrayList<Footwork.Foe>(BRAWLERS + 1);
-            foes.add(new Footwork.Foe(blast.getX() - p.getX(), blast.getZ() - p.getZ(), 6.5, 0, blow(p, blast)));
-            for (var mob : brawlers) if (mob != blast && mob.isAlive() && !mob.isRemoved()) foes.add(foe(p, mob));
             var step = Footwork.choose(foes, ground.room(p, now), ground.brink(), (int) Math.max(left, 4), 0, 0, ground.heading(), true);
             if (step.run()) Navigator.face(p, p.getEyePosition().add(Footwork.x(step.heading()) * 4, 0, Footwork.z(step.heading()) * 4), 60f);
             if (step.stand() || !ground.walk(p, step.heading(), step.run())) ground.stand(p);
             return true;
         }
-        if (run(p, now, blast)) return true;
+        // Among others a lane clear of them all keeps changing sides. The blast weighs most, so go by distance from it.
+        if (foes.size() > 1) {
+            if (routed) stopApproach(p);
+            if (ground.run(p, now, foes, 0, 0)) return true;
+        } else if (run(p, now, blast)) return true;
         stopApproach(p);
         if (shieldReady(p)) guard(p, blast.getEyePosition());
         else ground.stand(p);
@@ -1830,6 +1836,8 @@ final class Combat {
             end(p, now, "left", distance > LEFT ? 0 : 200);
             return true;
         }
+        var blast = lit(p);
+        if (blast != null && ground.open(p, now, blast.position())) return skirmish(p, now);
         if (now < corneredUntil) return hold(p, now);
         if (parting(p, now)) return true;
         if (barricade.tick(p, near.position(), tasks.claims(), now, () -> lower(p))) {
@@ -1921,6 +1929,10 @@ final class Combat {
             if (Craft.select(p, slot)) Survival.inputs(p).stopMovement();
             return true;
         }
+        return skirmish(p, now);
+    }
+
+    private boolean skirmish(EntityPlayerMPFake p, int now) {
         return skirmish(p, now, p.getMainHandItem(), 20 / Math.max(0.05, p.getAttributeValue(Attributes.ATTACK_SPEED)));
     }
 
@@ -1935,10 +1947,14 @@ final class Combat {
 
     /** Is one of the mobs in this fight a creeper that has lit within reach of its blast? */
     private boolean fused(EntityPlayerMPFake p) {
-        if (target == null || mode != Mode.MELEE || !brawl(p)) return false;
+        return target != null && mode == Mode.MELEE && brawl(p) && lit(p) != null;
+    }
+
+    private Creeper lit(EntityPlayerMPFake p) {
+        Creeper nearest = null;
         for (var mob : brawlers) if (mob instanceof Creeper creeper && creeper.isAlive() && !CreeperDefense.calm(creeper)
-                && p.distanceToSqr(creeper) <= 49) return true;
-        return false;
+                && p.distanceToSqr(creeper) <= 49 && (nearest == null || p.distanceToSqr(creeper) < p.distanceToSqr(nearest))) nearest = creeper;
+        return nearest;
     }
 
     private static boolean shooter(Mob mob) {

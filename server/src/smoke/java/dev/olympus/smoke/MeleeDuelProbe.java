@@ -514,7 +514,8 @@ final class MeleeDuelProbe {
                 fighter.player.isSprinting() ? " sprint" : ""));
         for (var foe : lane.foes) if (foe.isAlive()) line.append(String.format(Locale.ROOT, " %s(%.2f,%.2f,%.2f hp=%.1f d=%.2f%s)", label(foe),
                 foe.getX() - lane.start.x, foe.getY() - lane.start.y, foe.getZ() - lane.start.z, foe.getHealth(),
-                foe.distanceTo(lane.crew.getFirst().player), foe instanceof Creeper c ? " fuse=" + c.getSwelling(1) : ""));
+                foe.distanceTo(lane.crew.getFirst().player), foe instanceof Creeper c ? " fuse=" + c.getSwelling(1)
+                + (c.getTarget() == null ? "" : " after=" + c.getTarget().getScoreboardName()) : ""));
         LOG.info("DUEL_TRACE lane={} t={}{}", lane.number, now, line);
     }
 

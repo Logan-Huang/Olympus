@@ -15,6 +15,8 @@ final class FightGround {
     private static final double STRIDE = 0.45, FAR = 3.6, RUN = 5.4, HALF = 0.31;
     /** Room for the body to stop in, short of whatever ended the lane. */
     private static final double BRAKE = 0.4;
+    /** Ground in view this long is enough to run on. */
+    private static final double ROOM = 3.2;
     private static final int FRESH = 5;
     private final double[] room = new double[Footwork.HEADINGS];
     private final double[] brink = new double[Footwork.HEADINGS];
@@ -43,6 +45,14 @@ final class FightGround {
             brink[i] = room[i] < far - 0.1 && drops ? ended : Footwork.OPEN;
         }
         return room;
+    }
+
+    /** Is there ground to run on, on the far side from something? A dead end only uses up the room that is left. */
+    boolean open(EntityPlayerMPFake p, int now, Vec3 from) {
+        var away = p.position().subtract(from).horizontal().normalize();
+        var room = room(p, now);
+        for (int i = 0; i < room.length; i++) if (room[i] >= ROOM && Footwork.x(i) * away.x + Footwork.z(i) * away.z > .3) return true;
+        return false;
     }
 
     /** From the same survey, the distance to the edge of a drop in every direction. A wall or another body is no edge. */

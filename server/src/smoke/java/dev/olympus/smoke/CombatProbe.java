@@ -1160,6 +1160,8 @@ final class CombatProbe {
         if (!creeper.isRemoved()) return;
         String where = " tick " + ticks + ", " + round(p.distanceTo(creeper)) + " from " + p.getScoreboardName() + " at "
                 + p.blockPosition().toShortString() + " hp " + round(p.getHealth());
+        if (creeper.getTarget() instanceof ServerPlayer hunted) where += ", after " + hunted.getScoreboardName() + " "
+                + round(hunted.distanceTo(creeper)) + " away with hp " + round(hunted.getHealth());
         check(creeper.isDeadOrDying(), "Creeper despawned: " + creeper.getRemovalReason() + where);
         check(creeper.getHealth() <= 0, "Creeper exploded:" + where);
     }

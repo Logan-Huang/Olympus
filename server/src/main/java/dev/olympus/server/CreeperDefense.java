@@ -181,10 +181,10 @@ final class CreeperDefense {
         }
         // A fist keeps a creeper off a worker with nowhere to go, or off one whose run has not shaken it by the time the
         // fuse is a third burned. It is no reason to stay otherwise.
-        boolean pressed = distance < 3.6 && (c.getSwelling(1) > .35f || !roomy(p, c));
+        boolean pressed = distance < 3.6 && (c.getSwelling(1) > .35f || !ground.open(p, lastSeen, c.position()));
         if (slot >= 0 && (cornered || !slipping && (armed || pressed))) {
             if (slot != p.getInventory().getSelectedSlot()) Craft.select(p, slot);
-            if (slot == p.getInventory().getSelectedSlot() && hit(p, c, distance, armed || cornered || !roomy(p, c))) {
+            if (slot == p.getInventory().getSelectedSlot() && hit(p, c, distance, armed || cornered || !ground.open(p, lastSeen, c.position()))) {
                 navigator.stop(p);
                 braced = 0;
                 // The blow itself opened the gap. Unlit, it is met again as soon as the weapon is ready.
@@ -265,8 +265,6 @@ final class CreeperDefense {
         return slot >= 0 && !p.getInventory().getItem(slot).isEmpty();
     }
 
-    /** Ground in view this long on the far side is enough to run on. */
-    private static final double ROOM = 3.2;
     /** How far to back off from a creeper while the weapon recharges. */
     private static final double APART = 6.5;
     /** Ticks a worker waits for a creeper that comes no closer, such as one across a fence. */
@@ -317,17 +315,9 @@ final class CreeperDefense {
         }
         // The recharge is worth its full length in distance where there is room for it. A second creeper, a stumble or a
         // blow that something was in the way of then still leaves time to get clear.
-        if (charge > 2 && distance < APART && roomy(p, c)) give(p, c, charge + 2, 4.2);
+        if (charge > 2 && distance < APART && ground.open(p, lastSeen, c.position())) give(p, c, charge + 2, 4.2);
         else if (distance - Hostiles.pace(c) * charge > 3.3) ground.stand(p);
         else give(p, c, charge + 2, 3.1);
-    }
-
-    /** Is there open ground on the far side from it? A run or a long step back into a dead end only uses up the room left. */
-    private boolean roomy(EntityPlayerMPFake p, Creeper c) {
-        var away = p.position().subtract(c.position()).horizontal().normalize();
-        var room = ground.room(p, lastSeen);
-        for (int i = 0; i < room.length; i++) if (room[i] >= ROOM && Footwork.x(i) * away.x + Footwork.z(i) * away.z > .3) return true;
-        return false;
     }
 
     /** Back away while still facing it, as far as the ground allows. */
