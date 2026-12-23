@@ -301,6 +301,7 @@ final class Routine {
             var quarry = tasks.quarry(8);
             if (quarry.supplied(player, 8)) return quarry;
         }
+        if (failed < 4 && NightDuty.exposed(agent, player, tasks.claims())) return new NightHole(tasks.claims());
         boolean guard = agent.slot().equals("Ares") || agent.slot().equals("Artemis");
         return new Patrol(home, guard ? 14 : 8, guard ? 4 : 2, seed);
     }

@@ -14,4 +14,13 @@ class NightPlanTest {
         assertFalse(NightPlan.digsIn(false, true, 0, true));
         assertFalse(NightPlan.digsIn(true, false, 15, false));
     }
+
+    @Test void onlyWorkAwayFromTheWallsWaits() {
+        assertTrue(NightPlan.outing("gather"));
+        assertTrue(NightPlan.outing("forage"));
+        assertTrue(NightPlan.outing("garden"));
+        assertFalse(NightPlan.outing("craft"));
+        assertFalse(NightPlan.outing("place"));
+        assertFalse(NightPlan.outing("prospect"));
+    }
 }

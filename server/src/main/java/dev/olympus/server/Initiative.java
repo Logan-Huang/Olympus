@@ -431,6 +431,17 @@ final class Initiative implements AutoCloseable {
         return LoadedReturn.passage(tasks, at, settlement.completed().isEmpty()).fromTunnel(trail.tunnelSide());
     }
 
+    /** The chosen job, or a dugout when it would lead somebody without a shield away from the house in the dark. */
+    Skill beforeDark(Agent agent, EntityPlayerMPFake player, Tasks tasks, Skill job) {
+        if (job == null || !mode(agent).equals("civilization") || !priority(agent).equals("balanced") || onExpedition(agent)
+                || requests.containsKey(agent) || server.getTickCount() < nights.getOrDefault(agent, 0)) return job;
+        var night = NightDuty.instead(agent, player, tasks, job);
+        if (night == null) return job;
+        nights.put(agent, server.getTickCount() + 1200);
+        goals.put(agent, night.goal());
+        return night.action();
+    }
+
     /** One low-cost decision per idle opportunity. Goals are inventory thresholds, never endless gathering. */
     Skill choose(Agent agent, EntityPlayerMPFake player, Tasks tasks, Settlement settlement, boolean defense,
                  boolean spareBuilders) {

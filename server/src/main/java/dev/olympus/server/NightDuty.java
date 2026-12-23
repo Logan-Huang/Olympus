@@ -8,9 +8,10 @@ import net.minecraft.world.level.LightLayer;
 import java.util.List;
 
 /**
- * The nights before there is a house. Nearly everyone killed after dark in natural worlds stood in the open without a
- * shield, and whoever came back with nothing was often killed again before morning. The crew keeps at its walls. A
- * helper who only fetches timber and anybody with bare hands digs in until dawn.
+ * Nights without a shield. Nearly everyone killed after dark in natural worlds stood in the open without one, and
+ * whoever came back with nothing was often killed again before morning. The crew keeps at its walls. A helper who only
+ * fetches timber and anybody with bare hands digs in until dawn. With a house near, the work at it goes on, but nobody
+ * leaves it for timber, seeds or a round of the fields.
  */
 final class NightDuty {
     private static final int PATIENCE = 1_200;
@@ -23,14 +24,31 @@ final class NightDuty {
         if (retries == 0 && Armory.axe(tasks, p) != null) return null;
         Olympus.LOG.info("event=night_duty agent={} at={} armed={} health={}", agent.alias(), p.blockPosition().toShortString(),
                 Armory.armed(p), p.getHealth());
+        return digIn(tasks);
+    }
+
+    private static Civilization.Decision digIn(Tasks tasks) {
         return new Civilization.Decision(new Civilization.Goal("Wait for daylight", List.of("Dig in", "Climb out at dawn"), 0,
-                "No shield and no house yet", ""), new NightHole(tasks.claims()));
+                "Too dark to go out without a shield", ""), new NightHole(tasks.claims()));
+    }
+
+    /** The job the scheduler chose for somebody at home. Null unless it leads out into the dark. */
+    static Civilization.Decision instead(Agent agent, EntityPlayerMPFake p, Tasks tasks, Skill job) {
+        boolean outing = job instanceof Gather || job instanceof SurveyTrip || NightPlan.outing(job.skillName());
+        if (!outing || !Farm.ready(p) || !exposed(agent, p, tasks.claims())) return null;
+        Olympus.LOG.info("event=night_duty agent={} at={} armed={} health={} instead={}", agent.alias(),
+                p.blockPosition().toShortString(), Armory.armed(p), p.getHealth(), job.skillName());
+        return digIn(tasks);
     }
 
     /** Under the night sky, trees included, with no house near and nothing to stop an arrow. */
     static boolean stays(Agent agent, EntityPlayerMPFake p, Claims claims, Settlement town) {
+        return exposed(agent, p, claims) && !homeNear(p, town);
+    }
+
+    static boolean exposed(Agent agent, EntityPlayerMPFake p, Claims claims) {
         return NightPlan.digsIn(Armory.armed(p), Combat.ownsShield(p), p.getArmorValue(), Civilization.miner(agent))
-                && NightHole.wanted(p, claims) && p.level().getBrightness(LightLayer.SKY, p.blockPosition()) >= 8 && !CaveAscent.underBank(p) && !homeNear(p, town);
+                && NightHole.wanted(p, claims) && p.level().getBrightness(LightLayer.SKY, p.blockPosition()) >= 8 && !CaveAscent.underBank(p);
     }
 
     /** A vacancy on the walls waits a minute for somebody with a weapon. After that bare hands lay boards too. */

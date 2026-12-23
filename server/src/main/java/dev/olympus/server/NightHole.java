@@ -16,7 +16,7 @@ import java.util.Set;
  * wait for daylight, then open it and climb out on the blocks that came out of it. The ground is left as it was.
  */
 final class NightHole implements Skill {
-    private static final int DEPTH = 3, REACH = 5;
+    private static final int DEPTH = 3, REACH = 9;
 
     private final Claims claims;
     private final Navigator navigator = new Navigator();

@@ -1349,6 +1349,7 @@ final class AgentManager {
             if (skill == null) skill = initiative.choose(agent, player, tasks, settlement, reflexes.combat(agent),
                     residents >= 12 && !needsCrew && !building() && settlement.pending() == 0
                             && !settlement.completed().isEmpty());
+            skill = initiative.beforeDark(agent, player, tasks, skill);
             if (skill == null) {
                 if (shareStone(agent, player, settlement, tick)) return;
                 if (controller == null || !controller.canReason(agent) || performance.active() == Performance.ECO) continue;
