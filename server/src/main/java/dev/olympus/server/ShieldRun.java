@@ -29,7 +29,7 @@ final class ShieldRun implements Skill {
     private Walk approach, around;
     private BlockPos seen;
     private HandOver toss;
-    private int ticks, given, walks, misses, nextToss, still, patience;
+    private int ticks, given, legs, stumbles, walks, misses, nextToss, still, patience;
     private String detail = "bringing iron for shields";
 
     private ShieldRun(Tasks tasks) { this.tasks = tasks; }
@@ -96,19 +96,20 @@ final class ShieldRun implements Skill {
                     .min(Comparator.comparingDouble(p::distanceToSqr)).orElse(null);
             if (mate == null) return end("everyone has been served");
             tried.add(mate.getUUID());
-            walks = misses = still = patience = 0;
+            legs = stumbles = walks = misses = still = patience = 0;
             detail = "bringing " + mate.getScoreboardName() + " iron for a shield";
         }
         if (!unguarded(p, mate)) return skip(p);
         // The walk ended below someone up in a tree or on a wall. They come down again.
-        if (walks > 0 && approach == null && Math.abs(mate.getY() - p.getY()) > 1.6 && p.position().subtract(mate.position()).horizontalDistance() < 6) {
+        if (legs > 0 && approach == null && Math.abs(mate.getY() - p.getY()) > 1.6 && p.position().subtract(mate.position()).horizontalDistance() < 6) {
             return await(p);
         }
         // The ordinary walk finds the way. The last steps follow a partner who may still be moving.
         if (p.distanceToSqr(mate) > 5 * 5 || !p.hasLineOfSight(mate)) {
             if (approach == null || seen.distSqr(mate.blockPosition()) > 12 * 12) {
                 if (approach != null) approach.stop(p);
-                if (++walks > 6) return skip(p);
+                // A woodcutter moves on from tree to tree. Follow for a while.
+                if (++legs > 14) return skip(p);
                 seen = mate.blockPosition().immutable();
                 approach = new Walk(seen, 3).surfaceTrip(p.blockPosition());
             }
@@ -116,7 +117,7 @@ final class ShieldRun implements Skill {
             if (result == Outcome.RUNNING) return result;
             approach.stop(p);
             approach = null;
-            return result == Outcome.FAILED && walks >= 3 ? skip(p) : Outcome.RUNNING;
+            return result == Outcome.FAILED && ++stumbles >= 3 ? skip(p) : Outcome.RUNNING;
         }
         if (approach != null) approach.stop(p);
         approach = null;
@@ -174,8 +175,8 @@ final class ShieldRun implements Skill {
     }
 
     private Outcome skip(EntityPlayerMPFake p) {
-        Olympus.LOG.info("event=shield_iron_skipped donor={} recipient={} at={} to={} walks={} waited={} misses={}", p.getScoreboardName(),
-                mate.getScoreboardName(), p.position(), mate.position(), walks, patience, misses);
+        Olympus.LOG.info("event=shield_iron_skipped donor={} recipient={} at={} to={} legs={} waited={} misses={}", p.getScoreboardName(),
+                mate.getScoreboardName(), p.position(), mate.position(), legs, patience, misses);
         tasks.endMeeting(mate, p);
         clearWay(p);
         if (approach != null) approach.stop(p);
