@@ -2110,9 +2110,12 @@ final class SchematicBuild extends ConstructionJob {
         /** The floor ends at a ditch nobody has looked into, before the only door for example, and unseen that counts as
          * open ground. Go there and lean over. */
         private boolean lookOut(EntityPlayerMPFake p, int now) {
-            if (p.getBlockY() > origin.getY() + 1 || !inSite(p.blockPosition())) return false;
-            var look = pits.unseen(p, now);
-            if (look == null) return false;
+            if (now < Math.min(retryLook, retryPeek) || p.getBlockY() > origin.getY() + 1 || !inSite(p.blockPosition())) return false;
+            var look = pits.ditch(p);
+            if (look == null) {
+                retryLook = retryPeek = now + 100;
+                return false;
+            }
             boolean there = look[0].equals(p.blockPosition());
             if (now < (there ? retryPeek : retryLook) || !there && Place.occupied(p, look[0])) return false;
             if (there) retryPeek = now + 400;
