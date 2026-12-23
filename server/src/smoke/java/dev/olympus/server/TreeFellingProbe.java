@@ -18,6 +18,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.levelgen.structure.templatesystem.JigsawReplacementProcessor;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
@@ -58,7 +60,7 @@ public final class TreeFellingProbe {
     private final String tool = System.getProperty("olympus.test.treeTool", "iron_axe");
     /** Percent of the ground around each tree under short or tall grass. */
     private final int grass = Integer.getInteger("olympus.test.treeGrass", 0);
-    /** none, carpentry or neighbour: wood near each tree that the order must leave alone. */
+    /** none, carpentry, neighbour, yard or village: wood near each tree that the order must leave alone. */
     private final String trap = System.getProperty("olympus.test.treeTrap", "none");
     private final boolean trace = Boolean.getBoolean("olympus.test.treeTrace");
     private final boolean strict = Boolean.getBoolean("olympus.test.requireTrees");
@@ -226,6 +228,7 @@ public final class TreeFellingProbe {
         if (trap.equals("carpentry")) build(level, lane);
         if (trap.equals("neighbour")) neighbour(level, lane, feature);
         if (trap.equals("yard")) site(level, lane);
+        if (trap.equals("village")) village(level, lane);
         overgrow(level, lane);
         lane.recorded.clear();
         lane.passed.clear();
@@ -249,6 +252,7 @@ public final class TreeFellingProbe {
             double angle = random.nextDouble() * Math.PI * 2, distance = 4 + random.nextDouble() * 4;
             var spot = lane.root.offset((int) Math.round(Math.cos(angle) * distance), 0, (int) Math.round(Math.sin(angle) * distance));
             if (!level.getBlockState(spot).isAir() || !level.getBlockState(spot.above()).isAir()) continue;
+            if (trap.equals("village") && spot.getX() > lane.root.getX() + 1) continue;
             stand = spot;
             break;
         }
@@ -290,6 +294,35 @@ public final class TreeFellingProbe {
     private void site(ServerLevel level, Lane lane) {
         claims.reserveYard(lane.site, new AABB(lane.root.offset(-12, 0, 6)).expandTowards(24, 30, 8));
         for (var pos : lane.logs.keySet()) if (claims.inYard(pos)) lane.traps.put(pos, level.getBlockState(pos));
+    }
+
+    /** A house of a natural village two blocks from the trunk, under the same crown. Its posts are bare logs of the same wood. */
+    private static void village(ServerLevel level, Lane lane) {
+        String[] styles = switch (lane.order.species) {
+            case "acacia" -> new String[] {"savanna/houses/savanna_small_house_1", "savanna/houses/savanna_small_house_3",
+                    "savanna/houses/savanna_small_house_5", "savanna/houses/savanna_medium_house_1", "savanna/houses/savanna_mason_1",
+                    "savanna/houses/savanna_butchers_shop_1", "savanna/houses/savanna_temple_1", "savanna/houses/savanna_library_1"};
+            case "spruce" -> new String[] {"taiga/houses/taiga_small_house_1", "taiga/houses/taiga_small_house_3",
+                    "taiga/houses/taiga_medium_house_1", "taiga/houses/taiga_library_1"};
+            default -> new String[] {"plains/houses/plains_small_house_1", "plains/houses/plains_small_house_4",
+                    "plains/houses/plains_medium_house_1", "plains/houses/plains_library_1", "plains/houses/plains_temple_3",
+                    "plains/houses/plains_tool_smith_1"};
+        };
+        var id = Identifier.withDefaultNamespace("village/" + styles[lane.order.number % styles.length]);
+        var house = level.getStructureTemplateManager().get(id).orElseThrow(() -> new AssertionError("No village house " + id));
+        var size = house.getSize();
+        var corner = lane.root.offset(2, -1, -size.getZ() / 2);
+        var before = new LinkedHashMap<BlockPos, BlockState>();
+        for (var pos : box(lane)) if (level.getBlockState(pos).is(BlockTags.LEAVES) || lane.logs.containsKey(pos))
+            before.put(pos.immutable(), level.getBlockState(pos));
+        house.placeInWorld(level, corner, corner, new StructurePlaceSettings().setIgnoreEntities(true)
+                .addProcessor(JigsawReplacementProcessor.INSTANCE), RandomSource.create(lane.order.number), 2);
+        // The house came first. The crown grew around it.
+        before.forEach((pos, state) -> { if (level.getBlockState(pos).isAir() || lane.logs.containsKey(pos)) level.setBlock(pos, state, 2); });
+        for (var pos : BlockPos.betweenClosed(corner, corner.offset(size))) {
+            var state = level.getBlockState(pos);
+            if (state.is(BlockTags.LOGS) && !lane.logs.containsKey(pos)) lane.traps.put(pos.immutable(), state);
+        }
     }
 
     /** Undergrowth like that of a savanna, right up to the trunk. The same tufts for the same tree. */

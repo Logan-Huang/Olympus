@@ -167,6 +167,8 @@ final class HoleWatch {
         int content = Integer.MIN_VALUE / 2;
         /** It has tried and found no way. The same for that. */
         int beaten = Integer.MIN_VALUE / 2;
+        /** When a reflex last had the controls instead of the job. */
+        int taken = Integer.MIN_VALUE / 2;
         int pinned = Integer.MIN_VALUE / 2, looked = Integer.MIN_VALUE / 2, pins, patience;
         /** What takes it out: {@link HoleExit}, or {@link TreeDescent} from a crown nobody walks off. */
         Skill exit;
@@ -207,6 +209,8 @@ final class HoleWatch {
         if (goal.subtract(p.position()).horizontalDistanceSqr() < 4) return;
         var body = body(p);
         int now = now(p);
+        // The steps of a fight or a flight say nothing about the job. It has its turn only after the watch.
+        if (body.watched != now) return;
         if (body.goalTick == now && body.goal != null && body.goal.distanceToSqr(p.position()) >= goal.distanceToSqr(p.position())) return;
         body.goal = goal;
         body.goalTick = now;
@@ -312,6 +316,8 @@ final class HoleWatch {
     /** Ways out begun in one place without an end to any of them. */
     private static final int STARTS = 6;
     private static final int AIR = 120;
+    /** Ticks without a reflex before a climb begins. */
+    private static final int CALM = 20;
 
     enum Turn { NONE, START, BUSY, OUT, AGAIN }
 
@@ -322,6 +328,7 @@ final class HoleWatch {
     Turn tick(EntityPlayerMPFake p, boolean busy) {
         var body = body(p);
         int now = now(p);
+        if (now - body.watched > 1) body.taken = now;
         body.watched = now;
         if (body.exit != null) {
             var result = body.exit.tick(p);
@@ -340,6 +347,8 @@ final class HoleWatch {
         if (!body.urgent && !idle && !pacing && !balked && !body.stay.vain(now)) return Turn.NONE;
         boolean rests = !balked && now < body.content && body.content - now < 10_000 || now < body.beaten && body.beaten - now < 10_000;
         if (idle && rests && now - body.goalTick > Stay.FAILED) return Turn.NONE;
+        // Between two blows a fight lets go for a moment. Nobody climbs then, unless the reflex itself has asked for it.
+        if (now - body.taken < CALM && now >= body.taken && now != body.pinned) return Turn.NONE;
         // The job climbs out by itself.
         if (now >= body.leaves && now - body.leaves <= 5) return Turn.NONE;
         if (p.isSleeping() || p.isPassenger() || p.containerMenu != p.inventoryMenu || p.isUsingItem() || !p.onGround() && !p.isInWater()) return Turn.NONE;

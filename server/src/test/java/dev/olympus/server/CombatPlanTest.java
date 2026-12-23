@@ -154,12 +154,12 @@ final class CombatPlanTest {
         assertTrue(CombatPlan.capacity(20, 20, 0, 4, false) < stoneSword);
     }
 
-    @Test void anEmptyHandTakesOnlyOneWeakMob() {
+    @Test void anEmptyHandTakesOnlyAFewWeakMobs() {
         assertTrue(CombatPlan.bareHanded(true, 1, 20, 18, false), "a lone zombie");
         assertFalse(CombatPlan.bareHanded(false, 1, 20, 18, false), "a vindicator is led to an armed teammate instead");
-        assertFalse(CombatPlan.bareHanded(true, 2, 20, 18, false), "never two at once");
-        assertFalse(CombatPlan.bareHanded(true, 1, 13, 18, false), "too hurt to start");
-        assertTrue(CombatPlan.bareHanded(true, 1, 11, 18, true), "but hit back when attacked");
+        assertTrue(CombatPlan.bareHanded(true, 3, 20, 18, false), "three can be kept at arm's length");
+        assertFalse(CombatPlan.bareHanded(true, 4, 20, 18, false), "never a whole crowd");
+        assertFalse(CombatPlan.bareHanded(true, 1, 5, 18, false), "too hurt to start");
         assertFalse(CombatPlan.bareHanded(true, 1, 20, 6, false), "too hungry");
     }
 
@@ -179,13 +179,22 @@ final class CombatPlanTest {
                 "an idle worker two blocks further goes before a busy one");
         assertTrue(CombatPlan.allocationKey(10, true, true) < CombatPlan.allocationKey(8, false, false),
                 "an armed worker goes before an unarmed one");
-        assertTrue(CombatPlan.assigned(1.0, 0, 0, false), "nearest free fighter takes a zombie");
-        assertFalse(CombatPlan.assigned(1.0, 0, 1, false), "a better placed teammate takes it instead");
-        assertFalse(CombatPlan.assigned(1.0, 1, 0, false), "someone is already on it");
-        assertTrue(CombatPlan.assigned(1.0, 1, 1, true), "join when the fighter on it asks for help");
-        assertTrue(CombatPlan.assigned(4.0, 1, 0, false), "a ravager gets a second fighter");
-        assertFalse(CombatPlan.assigned(4.0, 1, 1, false));
+        assertTrue(CombatPlan.assigned(1.0, 0, 0, 0, true, false), "nearest free fighter takes a zombie");
+        assertFalse(CombatPlan.assigned(1.0, 0, 0, 1, true, false), "a better placed teammate takes it instead");
+        assertFalse(CombatPlan.assigned(1.0, 1, 0, 0, true, false), "someone is already on it");
+        assertTrue(CombatPlan.assigned(1.0, 1, 0, 1, true, true), "join when the fighter on it asks for help");
+        assertTrue(CombatPlan.assigned(4.0, 1, 0, 0, true, false), "a ravager gets a second fighter");
+        assertFalse(CombatPlan.assigned(4.0, 1, 0, 1, true, false));
         assertEquals(4, CombatPlan.fighters(2.2, true));
+    }
+
+    @Test void anUnarmedFighterCountsToo() {
+        // Two unarmed workers and then an armed one used to end up on one zombie, all uncalled.
+        assertFalse(CombatPlan.assigned(1.0, 0, 1, 0, false, false), "no second worker with bare hands");
+        assertTrue(CombatPlan.assigned(1.0, 0, 1, 0, true, false), "an armed one relieves it");
+        assertFalse(CombatPlan.assigned(1.0, 1, 1, 0, true, false), "and then nobody else comes");
+        assertFalse(CombatPlan.assigned(1.0, 0, 2, 0, true, false), "never a third");
+        assertTrue(CombatPlan.assigned(1.0, 0, 2, 0, true, true), "unless one of them calls");
     }
 
     @Test void healthFloorsDependOnProvocationAndOdds() {
@@ -196,6 +205,29 @@ final class CombatPlanTest {
         assertFalse(CombatPlan.healthyEnough(10, 2, true, true), "a crowd raises the floor");
         assertEquals(8, CombatPlan.retreatHealth(1));
         assertEquals(10, CombatPlan.retreatHealth(3));
+    }
+
+    @Test void healthFloorsFollowTheBlowThroughTheArmor() {
+        double bare = CombatPlan.blow(3, 0, 0), iron = CombatPlan.blow(3, 8, 0);
+        assertEquals(3, bare, 1e-9);
+        assertEquals(2.22, iron, 0.01, "a zombie against an iron helmet and chestplate");
+        assertTrue(CombatPlan.healthyEnough(9, 1, false, true, bare), "strike back at nine health");
+        assertFalse(CombatPlan.healthyEnough(3, 1, true, true, bare), "the next hit would be the end");
+        assertFalse(CombatPlan.healthyEnough(5, 1, false, false, bare), "no new fight with two hits left");
+        assertTrue(CombatPlan.healthyEnough(6, 1, false, false, bare));
+        assertFalse(CombatPlan.healthyEnough(4, 2, true, true, bare), "a crowd raises the floor");
+        assertTrue(CombatPlan.healthyEnough(4, 3, true, true, iron), "armor lowers it");
+        // Against an axe that takes thirteen the floor stays reachable. Nobody outruns it at three hearts.
+        assertEquals(6, CombatPlan.retreatHealth(1, 13));
+        assertEquals(8, CombatPlan.retreatHealth(3, 13));
+    }
+
+    @Test void blowsScaleWithDifficultyAndArmor() {
+        assertEquals(0, CombatPlan.onDifficulty(3, 0));
+        assertEquals(2.5, CombatPlan.onDifficulty(3, 1), 1e-9);
+        assertEquals(3, CombatPlan.onDifficulty(3, 2), 1e-9);
+        assertEquals(4.5, CombatPlan.onDifficulty(3, 3), 1e-9);
+        assertEquals(12.17, CombatPlan.blow(13, 8, 0), 0.02, "an axe goes through half of it");
     }
 
     @Test void meleeTimingWaitsForChargeAndStrikesInReach() {
@@ -318,6 +350,12 @@ final class CombatPlanTest {
             assertEquals(rise, CombatPlan.heightAt(7, angle, 3, 0.05, 0.99), 0.01);
             assertTrue(CombatPlan.flightTicks(7, angle, 3, 0.99) < 10);
         }
+    }
+
+    @Test void theWoundedLetAnAttackerCome() {
+        assertTrue(CombatPlan.frail(6.5, 3), "a zombie needs three blows");
+        assertFalse(CombatPlan.frail(6.5, 1.5), "in armor it takes five");
+        assertFalse(CombatPlan.frail(10, 13), "an axe kills at any health, so distance is no help to wait for");
     }
 
     @Test void helpAndPursuitStayLocal() {

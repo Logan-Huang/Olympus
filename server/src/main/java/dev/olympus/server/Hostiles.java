@@ -98,6 +98,58 @@ final class Hostiles {
         put(EntityTypes.GIANT, Kind.AVOID, 6);
     }
 
+    /** What anyone who has met its kind knows: pace in blocks per tick after a player, health and a bare blow at normal difficulty. */
+    private record Body(double pace, double health, double blow) {}
+    private static final Body USUAL = new Body(0.13, 20, 4);
+    private static final Map<EntityType<?>, Body> BODIES = new IdentityHashMap<>();
+
+    static {
+        var walker = new Body(0.117, 20, 3);
+        for (var type : java.util.List.of(EntityTypes.ZOMBIE, EntityTypes.HUSK, EntityTypes.DROWNED, EntityTypes.ZOMBIE_VILLAGER))
+            BODIES.put(type, walker);
+        BODIES.put(EntityTypes.WITHER_SKELETON, new Body(0.138, 20, 4));
+        BODIES.put(EntityTypes.SPIDER, new Body(0.2, 16, 2));
+        BODIES.put(EntityTypes.CAVE_SPIDER, new Body(0.2, 12, 4)); // With its poison.
+        BODIES.put(EntityTypes.VINDICATOR, new Body(0.27, 24, 5));
+        BODIES.put(EntityTypes.RAVAGER, new Body(0.2, 100, 12));
+        BODIES.put(EntityTypes.SILVERFISH, new Body(0.138, 8, 1));
+        BODIES.put(EntityTypes.ENDERMITE, new Body(0.138, 8, 2));
+        BODIES.put(EntityTypes.HOGLIN, new Body(0.2, 40, 6));
+        BODIES.put(EntityTypes.ZOGLIN, new Body(0.2, 40, 6));
+        BODIES.put(EntityTypes.PIGLIN_BRUTE, new Body(0.27, 50, 7));
+        BODIES.put(EntityTypes.PIGLIN, new Body(0.27, 16, 5));
+        BODIES.put(EntityTypes.ZOMBIFIED_PIGLIN, new Body(0.17, 20, 5));
+        BODIES.put(EntityTypes.ENDERMAN, new Body(0.44, 40, 7));
+        BODIES.put(EntityTypes.CREEPER, new Body(0.138, 20, 12));
+    }
+
+    /** How fast it comes after a player. A baby zombie runs half as fast again as its parents. */
+    static double pace(Mob mob) {
+        double pace = BODIES.getOrDefault(mob.getType(), USUAL).pace();
+        return mob.isBaby() && mob instanceof Enemy ? pace * 2.25 : pace;
+    }
+
+    /** The usual health of its kind. Never this mob's own. A slime's follows from its size. */
+    static double health(Mob mob) {
+        if (mob.getType() == EntityTypes.SLIME || mob.getType() == EntityTypes.MAGMA_CUBE)
+            return Math.max(1, Math.pow(Math.round(mob.getBbWidth() / 0.52), 2));
+        return BODIES.getOrDefault(mob.getType(), USUAL).health();
+    }
+
+    /** Health one hit costs before armor, with the weapon in its hand, on this world's difficulty. */
+    static double blow(Mob mob) {
+        double blow = BODIES.getOrDefault(mob.getType(), USUAL).blow();
+        if (mob.getType() == EntityTypes.SLIME || mob.getType() == EntityTypes.MAGMA_CUBE) blow = Math.round(mob.getBbWidth() / 0.52);
+        var held = mob.getMainHandItem();
+        if (!held.isEmpty()) blow = held.getOrDefault(net.minecraft.core.component.DataComponents.ATTRIBUTE_MODIFIERS,
+                net.minecraft.world.item.component.ItemAttributeModifiers.EMPTY).compute(
+                net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE, blow, net.minecraft.world.entity.EquipmentSlot.MAINHAND);
+        return CombatPlan.onDifficulty(blow, mob.level().getDifficulty().getId());
+    }
+
+    /** Centre to centre, how far a hit lands on a player. Vanilla grows the mob's box by 0.83 blocks and needs a touch. */
+    static double reach(Mob mob) { return mob.getBbWidth() / 2 + 0.83 + 0.3; }
+
     private static final java.util.Set<EntityType<?>> WEAK = java.util.Set.of(EntityTypes.ZOMBIE, EntityTypes.HUSK,
             EntityTypes.DROWNED, EntityTypes.ZOMBIE_VILLAGER, EntityTypes.SPIDER, EntityTypes.SILVERFISH,
             EntityTypes.ENDERMITE, EntityTypes.SLIME);
