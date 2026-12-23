@@ -13,8 +13,7 @@ import static dev.olympus.smoke.ServerScenario.check;
 /** Reproduce a stranded, injured worker without disabling the vanilla Hunger effect. */
 final class LastResortProbe {
     private final String huntCase = System.getProperty("olympus.test.hungerHunt", "false");
-    private final HungerHuntProbe hunt = huntCase.equals("false") || huntCase.equals("reserve")
-            || huntCase.equals("wound") ? null : new HungerHuntProbe(huntCase);
+    private final HungerHuntProbe hunt = huntCase.equals("false") || huntCase.equals("reserve") ? null : new HungerHuntProbe(huntCase);
     private int ticks;
     private boolean recoveredDrop;
     private net.minecraft.world.entity.animal.sheep.Sheep herd, named;
@@ -117,7 +116,6 @@ final class LastResortProbe {
 
     boolean tick(ServerPlayer p, Consumer<String> command) {
         if (huntCase.equals("reserve")) return reserve(p, command);
-        if (huntCase.equals("wound")) return wound(p, command);
         if (huntCase.equals("shaft") || huntCase.equals("highshaft") || huntCase.equals("pocket")
                 || huntCase.equals("cavern") || huntCase.equals("ravine") || huntCase.equals("buried")) return shaft(p, command);
         if (hunt != null) return hunt.tick(p, command);
@@ -185,25 +183,6 @@ final class LastResortProbe {
                 && bag.countItem(Items.COBBLESTONE) == 35 * 64, "Unexpected meal inventory");
         LoggerFactory.getLogger("olympus-test").info("RESERVE_MEAL ticks={} food={} hp={} remaining=1", ticks,
                 p.getFoodData().getFoodLevel(), p.getHealth());
-        return true;
-    }
-
-    /** Not hungry and not in danger, but below 18 food nothing heals. The flesh of the last zombie does. */
-    private boolean wound(ServerPlayer p, Consumer<String> command) {
-        var bag = p.getInventory();
-        if (++ticks == 1) {
-            p.level().getServer().tickRateManager().setTickRate(100);
-            bag.setItem(0, new ItemStack(Items.ROTTEN_FLESH, 2));
-            p.setHealth(14);
-            p.getFoodData().setFoodLevel(16);
-            p.getFoodData().setSaturation(0);
-            command.accept("mode Atlas civilization");
-        }
-        check(ticks < 1600 && p.getHealth() >= 14, "The wound stayed open");
-        if (ticks <= 600) check(bag.countItem(Items.ROTTEN_FLESH) == 2, "Flesh eaten before anyone could bring a meal");
-        if (p.getHealth() < 16) return false;
-        LoggerFactory.getLogger("olympus-test").info("WOUND_MEAL ticks={} food={} hp={} remaining={}", ticks,
-                p.getFoodData().getFoodLevel(), p.getHealth(), bag.countItem(Items.ROTTEN_FLESH));
         return true;
     }
 

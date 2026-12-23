@@ -74,12 +74,6 @@ final class Provisions implements Skill {
         return total;
     }
 
-    /** Anything that would feed this player at all, cooked or not. */
-    static boolean any(EntityPlayerMPFake p) {
-        return count(p) > 0 || emergencySlot(p) >= 0 || p.getInventory().countItem(Items.CHICKEN) > 0
-                || p.getInventory().countItem(Items.ROTTEN_FLESH) > 0;
-    }
-
     static ItemEntity nearby(EntityPlayerMPFake p, int distance) {
         return nearby(p, distance, false, false);
     }

@@ -29,7 +29,7 @@ final class MineRest {
         int food = p.getFoodData().getFoodLevel();
         var stop = stops.get(a);
         if (stop != null && !stop.active(now) && !stop.renew(now, food)) return null;
-        if (!Farm.ready(p) || !p.onGround() || Prospect.packHeavy(p)
+        if (town.completed().isEmpty() || !Farm.ready(p) || !p.onGround() || Prospect.packHeavy(p)
                 || !Protection.permits(p, p.blockPosition()) || CaveAscent.underBank(p)
                 || CaveAscent.minePassage(p)) return null;
         var here = p.blockPosition();
@@ -40,15 +40,14 @@ final class MineRest {
             if (door.distSqr(here) <= 32 * 32 && Protection.canWalk(p, door)
                     && (porch == null || door.distSqr(here) < porch.distSqr(here))) porch = door;
         }
-        // Without a house the crew still brings food, and an idle patient may go and look for some.
-        if (porch == null && !town.completed().isEmpty()) return null;
+        if (porch == null) return null;
         Skill walk = null;
         if (stop == null || stop.renew(now, food)) {
             stops.put(a, new MealPolicy.Break(now, food >= 18));
             Olympus.LOG.info("event=mine_rest agent={} at={} health={} food={}", a.slot(), here.toShortString(),
                     p.getHealth(), food);
             // Approach the neighbors once. Avoid the threshold itself.
-            if (food < 18 && porch != null && porch.distSqr(here) > 6 * 6
+            if (food < 18 && porch.distSqr(here) > 6 * 6
                     && tasks.claims().salvage.safePath(p, Vec3.atBottomCenterOf(porch)))
                 walk = Walk.toSafety(p, porch, 3.5);
         }

@@ -36,9 +36,8 @@ final class Reflexes {
     /** A hostile this close can strike before a meal under way ends. */
     private static final double MEAL_GUARD = 5;
     /** Below 18 food no wound heals. A busy worker this hurt stops for a meal instead of carrying the wound around. */
-    private static final float WOUNDED = 17;
+    private static final float WOUNDED = 14;
     private static final double THROW = 16;
-    private static final Set<String> MEAL_JOBS = Set.of("foodtrip", "mealrun", "hunt", "fish");
     private final Map<Agent, State> states = new HashMap<>();
     private final Set<Agent> disabled = new HashSet<>();
     /** What each fighter last saw and did, keyed by player. Helpers still need their own sight. */
@@ -62,7 +61,7 @@ final class Reflexes {
         return state != null && (state.response == Response.RECOVER || state.response == Response.COVER) && state.requestsFood;
     }
 
-    /** Too hurt to work, asking for food or waiting for the morning in a dugout. */
+    /** Too hurt to work, asking for food or waiting for it. */
     boolean recovering(Agent agent) {
         var state = states.get(agent);
         return state != null && state.response == Response.RECOVER;
@@ -142,7 +141,6 @@ final class Reflexes {
         private int nextMeal;
         private int lavaUntil;
         private int lowSince;
-        private int hurtSince;
         private int nextRetreat;
         private int nextReport;
         private int nextCheck;
@@ -357,11 +355,7 @@ final class Reflexes {
             boolean low = civic && MealPolicy.low(level, player.getHealth());
             if (!low) lowSince = 0;
             else if (lowSince == 0) lowSince = now;
-            if (!civic || !MealPolicy.unhealed(level, player.getHealth())) hurtSince = 0;
-            else if (hurtSince == 0) hurtSince = now;
-            // A food trip eats at its own fire. Eating before the fire is packed leaves the charcoal behind.
-            boolean ownMeal = !critical && level > 6 && tasks.skill(agent).equals("foodtrip");
-            if (now >= nextMeal && !ownMeal && (level <= 16 || (level < 18 && player.getHealth() < player.getMaxHealth()))
+            if (now >= nextMeal && (level <= 16 || (level < 18 && player.getHealth() < player.getMaxHealth()))
                     && (!tasks.busy(agent) || critical || level <= 6 || low || cover.active(now) || fighter.recovering(now)
                     || guarded && level <= 14 || player.getHealth() <= (level < 18 ? WOUNDED : 8))) {
                 nextMeal = now + 20;
@@ -369,11 +363,8 @@ final class Reflexes {
                 boolean desperate = civic && !cover.active(now) && !search.preparing(now)
                         && (critical && response == Response.RECOVER && now - started >= (level <= 6 ? 20 : 200)
                         || !critical && !guarded && !tasks.skill(agent).equals("foodtrip")
-                        && (MealPolicy.stranded(level, player.getHealth(), now - lowSince)
-                        || MealPolicy.festering(level, player.getHealth(), now - lowSince)));
-                boolean flesh = desperate || hurtSince > 0 && !cover.active(now) && !guarded && !tasks.skill(agent).equals("foodtrip")
-                        && MealPolicy.makesDo(level, player.getHealth(), now - hurtSince);
-                if (eat(agent, player, tasks, desperate, flesh, low && !critical
+                        && MealPolicy.stranded(level, player.getHealth(), now - lowSince));
+                if (eat(agent, player, tasks, desperate, low && !critical
                         && (level <= 6 || now - lowSince >= 240))) return true;
             }
             if (!guarded && cover.active(now)) {
@@ -382,24 +373,11 @@ final class Reflexes {
                 requestsFood = civic && level < 18 && Provisions.count(player) == 0;
                 return true;
             }
-            // Not critical yet, but the next fight will be. Dig in for the night or find an animal, if the job can wait.
-            boolean frail = !critical && !guarded && civic && combat
-                    && MealPolicy.frail(level, player.getHealth(), Provisions.any(player))
-                    && (response == Response.RECOVER ? search.busy(now) || now - started < 60
-                    // Whoever is already on the way to a meal goes on. Starting over forgets everywhere they have looked.
-                    : now % 20 == 0 && !MEAL_JOBS.contains(tasks.skill(agent)) && !tasks.skill(agent).equals("nighthole") && search.canHelp(player, tasks.claims(), town, now, now - lowSince)
-                    && (!tasks.busy(agent) || tasks.yieldForRetreat(agent, player) != null));
-            boolean sheltered = !guarded && search.sheltered(player, now);
-            if (sheltered && !critical && !frail) search.wake();
-            if (critical && !guarded || frail || sheltered) {
+            if (critical && !guarded) {
                 takeOver(Response.RECOVER, agent, player, tasks);
-                boolean unfed = civic && level < 18 && Provisions.count(player) == 0;
-                // Nobody can hand a meal down through the lid.
-                requestsFood = unfed && !sheltered;
-                if (unfed || sheltered) search.tick(player, tasks, town, combat, now, now - started,
-                        () -> initiative.reliefField(agent, player, tasks, player),
-                        waited -> MealRequests.rescue(agent, player, tasks, town, combat, initiative.home(agent),
-                                Math.max(waited, now - lowSince)));
+                requestsFood = civic && level < 18 && Provisions.count(player) == 0;
+                if (requestsFood) search.tick(player, tasks, town, combat, now, now - started,
+                        () -> initiative.reliefField(agent, player, tasks, player));
                 else search.stop(player);
                 return true;
             }
@@ -655,13 +633,13 @@ final class Reflexes {
             if (!player.isUsingItem()) use(player, hand);
         }
 
-        private boolean eat(Agent agent, EntityPlayerMPFake player, Tasks tasks, boolean desperate, boolean flesh, boolean hungry) {
+        private boolean eat(Agent agent, EntityPlayerMPFake player, Tasks tasks, boolean desperate, boolean hungry) {
             var inventory = player.getInventory();
             int lastResort = -1;
             for (int slot = 0; slot < Inventory.INVENTORY_SIZE; ++slot) {
                 var stack = inventory.getItem(slot);
                 if (edible(stack)) return consume(agent, player, tasks, slot);
-                if (flesh && stack.is(Items.ROTTEN_FLESH) && stack.getComponentsPatch().isEmpty()) {
+                if (desperate && stack.is(Items.ROTTEN_FLESH) && stack.getComponentsPatch().isEmpty()) {
                     lastResort = slot;
                 }
             }

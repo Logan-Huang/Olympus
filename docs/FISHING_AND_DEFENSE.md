@@ -119,10 +119,6 @@ These responses do not remove the need for beds, food, equipment or a safe retre
 
 A Civilization player with defense enabled makes a wooden axe from the first three logs, then cuts the rest of the timber with it. A builder whose axe wears out makes another at the next count of supplies, as long as at least six logs are still to be cut. Where the trees leave no block free for the workbench, the next count somewhere else is another chance, three in all. A miner with only a wooden sword or axe adds a stone sword at the first bench in the mine, out of surplus stone.
 
-A builder or miner who meets a huntable animal within 28 blocks by day takes it while the pack holds fewer than two meals, under the same rules for pets, pens and breeding pairs. A miner with raw meat cooks it at the furnace it already uses. A miner below 10 health and 18 hunger with nothing to eat climbs out by day.
-
-A player at 10 health or less, below 18 hunger and with nothing to eat cannot heal. By day it goes for food after 15 seconds. After dark it digs three blocks down in natural ground, closes the lid and climbs out at dawn, unless a finished house stands within 32 blocks. After 30 seconds at 16 health or less, below 18 hunger and without better food, it eats rotten flesh. A meal trip already under way goes on when the traveller is hurt.
-
 A builder who has been away for 2,400 ticks with a wound and nothing to eat gives up the place on the crew. The limit is 6,000 ticks with at least half the boards that the wing still needs in the pack. The next free resident takes it over.
 
 After a death a player without a shield and a weapon does not walk more than 24 blocks through the dark for wood, stone or food. It goes at once for iron and better gear. A dead miner remembers the steps from the entrance and follows them back to the drops. If a step is missing, the trip ends.

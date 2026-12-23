@@ -99,7 +99,7 @@ final class BaseSupplies extends JobSteps {
         masonry = finishes;
     }
     private int floorBoards;
-    private int axeStops, axeTries, hunts;
+    private int axeStops, axeTries;
     private net.minecraft.world.phys.Vec3 crowded;
     private int shovels;
     void floor(int count) { floorBoards = count; }
@@ -136,8 +136,8 @@ final class BaseSupplies extends JobSteps {
             Olympus.LOG.info("event=first_axe_failed agent={} at={} try={} reason={}", p.getScoreboardName(),
                     crowded, axeTries, failed.detail());
         }
-        // The axe and the meal are conveniences. COUNT prices the real bag again and Gather can cut by hand.
-        if (failed instanceof Armory || failed instanceof Hunt) return Farm.ready(p) && p.onGround() && p.containerMenu == p.inventoryMenu;
+        // The axe is a convenience. COUNT prices the real bag again and Gather can cut by hand.
+        if (failed instanceof Armory) return Farm.ready(p) && p.onGround() && p.containerMenu == p.inventoryMenu;
         if (failed instanceof StarterDescent)
             Olympus.LOG.info("event=starter_canopy_failed agent={} at={} reason={}", p.getScoreboardName(), p.position(), failed.detail());
         return failed instanceof StarterDescent && Farm.ready(p) && p.onGround();
@@ -296,8 +296,6 @@ final class BaseSupplies extends JobSteps {
                         batches = timber.batches();
                         var axe = firstAxe(player, inventory);
                         if (axe != null) return axe;
-                        var meal = provision(player);
-                        if (meal != null) return meal;
                         if (index > 0 && layout.local().galleries() && !outfitted && timber.logs() >= 35) {
                             // Keep existing tools and enough cargo space for the timber run. COUNT
                             // reprices the actual posts and boards after any optional tool expenses.
@@ -526,15 +524,6 @@ final class BaseSupplies extends JobSteps {
         String species = contract == null ? null : contract.missing();
         int due = species == null ? timber.logs() : contract.needs().get(StudioTimber.log(species));
         return new SupplyTrip(Math.min(FirstAxe.LOGS, due), 0, bag, species);
-    }
-
-    /** A house order fills the day and most of the night. Take the animal that stands in plain sight. */
-    private Skill provision(EntityPlayerMPFake player) {
-        if (hunts >= 4 || timber.logs() == 0 && hunts >= 2) return null;
-        var agent = tasks.assignedBuilder(player);
-        var hunt = agent == null || !tasks.hunters.test(agent) ? null : Hunt.provision(player, tasks.claims(), tasks.settlement);
-        if (hunt != null) hunts++;
-        return hunt;
     }
 
     /** Plan just the next optional output. Assume every conversion may need its own

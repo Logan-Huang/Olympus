@@ -31,35 +31,4 @@ final class MealRecoveryTest {
         assertEquals(1200, fourth.delay());
         assertEquals(200, MealPolicy.Miss.after(fourth, 4800).delay());
     }
-
-    @Test void aWoundIsWorthRottenFleshOnceNothingBetterTurnedUp() {
-        assertTrue(MealPolicy.festering(17, 12, 600));
-        assertTrue(MealPolicy.makesDo(16, 14.3f, 600), "stood like this for a whole day with seven pieces of rotten flesh");
-        assertFalse(MealPolicy.makesDo(16, 14.3f, 599));
-        assertFalse(MealPolicy.makesDo(18, 10, 5000), "already healing");
-        assertFalse(MealPolicy.makesDo(16, 17, 5000), "a scratch");
-        assertFalse(MealPolicy.festering(17, 12, 599));
-        assertFalse(MealPolicy.festering(18, 5, 5000), "already healing");
-        assertFalse(MealPolicy.festering(17, 13, 5000), "a scratch");
-    }
-
-    @Test void aHurtMinerWithoutFoodComesUp() {
-        assertTrue(MealPolicy.retire(17, 9.5f, false));
-        assertFalse(MealPolicy.retire(17, 9.5f, true));
-        assertFalse(MealPolicy.retire(18, 3, false));
-        assertFalse(MealPolicy.retire(17, 10, false));
-    }
-
-    @Test void twoPortionsArePackedForALongJob() {
-        assertFalse(MealPolicy.packed(0, 1));
-        assertTrue(MealPolicy.packed(1, 1));
-        assertTrue(MealPolicy.packed(0, 2));
-    }
-
-    @Test void halfDeadWithoutFoodIsFrail() {
-        assertTrue(MealPolicy.frail(17, 10, false));
-        assertFalse(MealPolicy.frail(17, 10, true), "eat first");
-        assertFalse(MealPolicy.frail(18, 7, false), "already healing");
-        assertFalse(MealPolicy.frail(17, 11, false));
-    }
 }
