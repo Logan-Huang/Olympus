@@ -17,19 +17,23 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * A miner with an axe takes one cow out of a herd of four. The pair of pigs next to it, closer by, is left alone.
+ * A miner takes one cow out of a herd of four. The pair of pigs next to it, closer by, is left alone.
+ * With {@code bare} it has no axe yet and does it by hand.
  * With {@code far} the herd is out of sight and only remembered: once where it no longer is, once where it stands.
  */
 final class MineHuntProbe {
     private final Agent miner = new Agent("Hades", "Hades");
     private final BlockPos start = new BlockPos(12, 72, 12);
     private final List<Animal> cows = new ArrayList<>(), pigs = new ArrayList<>();
-    private final boolean far;
+    private final boolean far, bare;
     private Skill job;
     private boolean searched;
     private int ticks;
 
-    MineHuntProbe(boolean far) { this.far = far; }
+    MineHuntProbe(boolean far, boolean bare) {
+        this.far = far;
+        this.bare = bare;
+    }
 
     boolean tick(MinecraftServer server, Consumer<String> command) {
         var p = (EntityPlayerMPFake) server.getPlayerList().getPlayer(miner.id());
@@ -58,9 +62,7 @@ final class MineHuntProbe {
                 for (int i = 0; i < 2; i++) cows.add(add(level, EntityTypes.COW, 34, i * 4 - 2));
                 return false;
             }
-            var supplies = new Hunt.Supplies();
-            if (supplies.choose(miner, p, tasks, tasks.settlement, true) != null) throw new AssertionError("Hunting without an axe");
-            inv.add(new ItemStack(Items.STONE_AXE));
+            if (!bare) inv.add(new ItemStack(Items.STONE_AXE));
             if (new Hunt.Supplies().choose(miner, p, tasks, tasks.settlement, false) != null) throw new AssertionError("Hunting without permission to fight");
             if (new Hunt.Supplies().choose(miner, p, tasks, tasks.settlement, true) != null) throw new AssertionError("Took one of the last two");
             for (int i = 0; i < 2; i++) cows.add(add(level, EntityTypes.COW, 36, i * 4 - 2));

@@ -2,7 +2,7 @@
 
 **December 23 · Food and shields for miners.** On the session branch only. No install, live read, restart or world change. Results are not in PROGRESS yet.
 
-- Miners hunt now (`Hunt.forMine`), but only from a herd with more than two adults in sight. `HerdWalk` goes back to a herd out of `HerdMemory`. That memory only gives a place to walk to, and `Hunt` checks the animal from scratch there.
+- Miners hunt now (`Hunt.forMine`), but only from a herd with more than two adults in sight, and with bare hands while they have no axe. `HerdWalk` goes back to a herd out of `HerdMemory`. That memory only gives a place to walk to, and `Hunt` checks the animal from scratch there.
 - `Navigator` refuses goals beyond 32 blocks. A job that may go farther needs a `Walk` or a `Trek` first. `Hunt.approach` is the example.
 - `MealPolicy.sore` and `endured` decide when a wound is worth raw meat or rotten flesh. The clock belongs to the wound and runs until health is above 16, so do not reset it after a bite.
 - `FieldMeal` puts down a furnace for a carried catch only when somebody is hurt. It counts its steps and stops after six in 2,400 ticks.

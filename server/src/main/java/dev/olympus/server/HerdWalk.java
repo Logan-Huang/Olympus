@@ -33,7 +33,7 @@ final class HerdWalk extends JobSteps {
 
     static HerdWalk start(EntityPlayerMPFake p, Claims claims, Settlement town) {
         if (Math.floorMod(p.level().getOverworldClockTime(), 24000L) >= LATEST || p.level() != p.level().getServer().overworld()
-                || !p.onGround() || p.getHealth() < 14 || !Hunt.axe(p) || CaveAscent.underBank(p)) return null;
+                || !p.onGround() || p.getHealth() < 14 || CaveAscent.underBank(p)) return null;
         int x = p.getBlockX(), z = p.getBlockZ();
         var lead = claims.herds.lead(x, z, x, z, RANGE, p.level().getGameTime(), SPECIES, List.of(), false);
         if (lead == null) return null;

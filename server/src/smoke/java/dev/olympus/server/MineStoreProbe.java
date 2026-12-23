@@ -41,8 +41,8 @@ public final class MineStoreProbe {
     private final FieldRationsProbe rations = "rations".equals(System.getProperty("olympus.test.mineBay"))
             ? new FieldRationsProbe() : null;
     private final WarmKilnProbe warmKiln = "kiln".equals(System.getProperty("olympus.test.mineBay")) ? new WarmKilnProbe() : null;
-    private final MineHuntProbe mineHunt = List.of("hunt", "herd").contains(System.getProperty("olympus.test.mineBay", ""))
-            ? new MineHuntProbe("herd".equals(System.getProperty("olympus.test.mineBay"))) : null;
+    private final MineHuntProbe mineHunt = List.of("hunt", "herd", "fists").contains(System.getProperty("olympus.test.mineBay", ""))
+            ? new MineHuntProbe("herd".equals(System.getProperty("olympus.test.mineBay")), "fists".equals(System.getProperty("olympus.test.mineBay"))) : null;
     private final SharedStairProbe stair = "stairs".equals(System.getProperty("olympus.test.mineBay"))
             ? new SharedStairProbe() : null;
     private final LateShiftProbe late = List.of("lateStair", "ironTurn").contains(System.getProperty("olympus.test.mineBay", ""))

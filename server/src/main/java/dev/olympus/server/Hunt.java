@@ -84,7 +84,7 @@ final class Hunt implements Skill {
             boolean wool = !miner && !town.completed().isEmpty() && wool(p) < 3 && (a.slot().equals("Athena")
                     || a.slot().equals("Hermes") || a.slot().equals("Atlas") || a.slot().equals("Artemis"));
             boolean hungry = meals + meat < 3;
-            if (!hungry && !wool || !axe(p)) return null;
+            if (!hungry && !wool || !miner && !axe(p)) return null;
             var job = miner ? forMine(p, tasks.claims(), town) : find(p, tasks.claims(), town, wool, hungry, false);
             if (job == null && miner && meals + meat == 0) {
                 var back = HerdWalk.start(p, tasks.claims(), town);
@@ -118,6 +118,8 @@ final class Hunt implements Skill {
     private ItemEntity portion;
     /** How far this trip was allowed to look. */
     private int reach = 28;
+    /** A miner need not wait for an axe. Some get one only after 4,000 ticks, long after they walked past the last herd. */
+    private boolean unarmed;
     /** The navigator refuses anything beyond 32 blocks. Up to there it is an ordinary walk to where the animal stood. */
     private static final double FAR = 28, NEAR = 14;
     private Walk approach;
@@ -153,7 +155,7 @@ final class Hunt implements Skill {
      * From a herd only, with two of the kind left standing in sight, and over ground checked for the walk.
      */
     static Hunt forMine(EntityPlayerMPFake p, Claims claims, Settlement town) {
-        if (!axe(p) || !p.onGround() || p.isInLiquid() || p.isOnFire() || p.getInventory().getFreeSlot() < 0 || range(p, false) == 0)
+        if (!p.onGround() || p.isInLiquid() || p.isOnFire() || p.getInventory().getFreeSlot() < 0 || range(p, false) == 0)
             return null;
         var herd = new ArrayList<Animal>();
         p.level().getEntities(EntityTypeTest.forClass(Animal.class), p.getBoundingBox().inflate(PACK_RANGE, 8, PACK_RANGE),
@@ -167,6 +169,7 @@ final class Hunt implements Skill {
             if (!claims.salvage.safePath(p, animal.position())) continue;
             var job = new Hunt(animal, claims, town, false);
             job.reach = PACK_RANGE;
+            job.unarmed = !axe(p);
             if (claims.reserveAnimal(animal.getUUID(), job)) return job;
         }
         return null;
@@ -365,7 +368,7 @@ final class Hunt implements Skill {
             return walk(p, lastSeen, 1.75);
         }
         if (reach == 0 || !allowed(p, target, claims, town, reach) || !meat.fits(p)
-                || swings >= (recovery ? 16 : 3) || !recovery && !axe(p)
+                || swings >= (recovery || unarmed ? 16 : 3) || !recovery && !unarmed && !axe(p)
                 || recovery && (Math.abs(target.getY() - p.getY()) > 4
                 || ticks % 10 == 1 && !claims.salvage.safePath(p, target.position()))) return Outcome.FAILED;
         if (lastSeen != null) lastSeen = target.position();
@@ -377,13 +380,13 @@ final class Hunt implements Skill {
         if (!Navigator.face(p, target.getBoundingBox().getCenter(), 36f)) return Outcome.RUNNING;
         if (p.onGround() && jumped) jumped = false;
         var held = p.getMainHandItem();
-        if (!(held.is(ItemTags.AXES) || recovery && (held.isEmpty() || held.is(ItemTags.SWORDS)))
+        if (!(held.is(ItemTags.AXES) || (recovery || unarmed) && held.isEmpty() || recovery && held.is(ItemTags.SWORDS))
                 || p.cannotAttackWithItem(held, 0) || p.getAttackStrengthScale(0) < 1
                 || target.hurtTime > 0 || !p.isWithinAttackRange(held, target.getBoundingBox(), 0)) return Outcome.RUNNING;
         if (!p.onGround() && (p.fallDistance <= 0 || p.getDeltaMovement().y >= 0)) return Outcome.RUNNING;
         if (EntityReach.aim(p, target) == null) return Outcome.RUNNING;
         if (p.onGround() && p.getDeltaMovement().horizontalDistance() > 0.05) return Outcome.RUNNING;
-        if (!recovery && p.onGround() && MeleeDefense.canJump(p, target)) {
+        if (!recovery && !held.isEmpty() && p.onGround() && MeleeDefense.canJump(p, target)) {
             jumped = true;
             Survival.inputs(p).stopMovement().start(ActionType.JUMP, Action.once());
             return Outcome.RUNNING;
