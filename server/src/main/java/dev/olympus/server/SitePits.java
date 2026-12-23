@@ -92,6 +92,8 @@ final class SitePits {
         for (var at : room.cells()) marks.put(pos(at), now + REMEMBER);
     }
 
+    void mark(BlockPos feet, int now) { marks.put(feet.immutable(), now + REMEMBER); }
+
     /** A known hole, unless this player is in the same one. */
     boolean avoid(Player p, BlockPos feet, int now) {
         var until = marks.get(feet);

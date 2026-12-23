@@ -2973,7 +2973,7 @@ final class SchematicBuild extends ConstructionJob {
                 return Outcome.RUNNING;
             }
             // Nobody jumps into a hole to work from its bottom. It is known as one from now on, and another footing is next.
-            if (stance.getY() < p.getBlockY() - 1 && pits.pit(stance, level.getServer().getTickCount())) {
+            if (stance.getY() < p.getBlockY() - 1 && (pits.pit(stance, level.getServer().getTickCount()) || noReturn(p, stance))) {
                 aim = null;
                 pending = null;
                 return Outcome.RUNNING;
@@ -3054,7 +3054,7 @@ final class SchematicBuild extends ConstructionJob {
             if (pending == null) return null;
             if (!p.onGround()) return Outcome.RUNNING;
             var base = pending[0];
-            if (!available(p, base) || !p.blockPosition().equals(base) && pit(base) || Place.occupied(p, base) || members.stream().anyMatch(m -> m != this && !m.ended
+            if (!available(p, base) || !p.blockPosition().equals(base) && (pit(base) || noReturn(p, base)) || Place.occupied(p, base) || members.stream().anyMatch(m -> m != this && !m.ended
                     && m.pillarTop != null && base.equals(m.pillarTop.atY(base.getY())))) {
                 // Another builder got here during planning. Keep the job and
                 // try the next candidate rather than sharing a takeoff spot.
@@ -3246,6 +3246,7 @@ final class SchematicBuild extends ConstructionJob {
                 // A step left in a closed shaft is not worth getting shut in again.
                 if (job.kind() == Kind.REMOVE && pits.trap(p, feet, level.getServer().getTickCount())) { shaft = true; continue; }
                 if (++attempts > 12) break;
+                if (noReturn(p, feet)) return Outcome.RUNNING;
                 heading = feet;
                 child = hop(p, feet);
                 return Outcome.RUNNING;
@@ -3437,6 +3438,14 @@ final class SchematicBuild extends ConstructionJob {
         /** Below the floor of the plan there are only holes. Look before going down there. */
         private boolean hole(EntityPlayerMPFake p, BlockPos feet) {
             return feet.getY() < origin.getY() && pits.trap(p, feet, level.getServer().getTickCount());
+        }
+
+        /** The bottom of a hole nobody has looked at from inside: open as far as the crew knows, but with no known way back. */
+        private boolean noReturn(EntityPlayerMPFake p, BlockPos feet) {
+            if (feet.getY() >= Math.min(p.getBlockY(), origin.getY()) - 1 || away(feet) > 0
+                    || route(feet, p.blockPosition(), 600).size() > 1) return false;
+            pits.mark(feet, level.getServer().getTickCount());
+            return true;
         }
 
         /** A column from the bottom of a hole leads back into it. */
