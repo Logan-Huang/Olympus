@@ -2,7 +2,6 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
@@ -52,10 +51,11 @@ public final class FoodTripProbe {
         farthest = Math.max(farthest, out);
         if (last != null && p.onGround()) walked += Math.min(2, Math.hypot(p.getX() - last.x, p.getZ() - last.z));
         last = p.position();
-        for (var dir : Direction.Plane.HORIZONTAL) {
-            var state = p.level().getBlockState(p.blockPosition().relative(dir));
+        // A station may stand at a corner or one block off, not only beside the cook.
+        for (var at : BlockPos.betweenClosed(p.blockPosition().offset(-2, 0, -2), p.blockPosition().offset(2, 0, 2))) {
+            var state = p.level().getBlockState(at);
             if (state.is(Blocks.CAMPFIRE)) campfires = Math.max(campfires, 1);
-            if (state.is(Blocks.FURNACE) && !p.blockPosition().relative(dir).equals(oven)) furnaces = Math.max(furnaces, 1);
+            if (state.is(Blocks.FURNACE) && !at.equals(oven)) furnaces = Math.max(furnaces, 1);
         }
         boolean trip = tasks.skill(agent).equals("foodtrip");
         if (mode.equals("reports") && trip)
