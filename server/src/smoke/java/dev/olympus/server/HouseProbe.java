@@ -34,7 +34,8 @@ import java.util.function.Consumer;
  * spawn point, a heightmap read for that point, and supplied kits. Everything else is the shipped path.
  * 240 Hearth house, three workers. 243 the same from the second live site. 241 the owner's newest Studio export via "build a house near me".
  * 248 a Hearth house ordered with a Nether portal, which one resident must then build beside it unasked.
- * 243 with -PhollowSite=true opens a shaft under one of the cuts, as when a cave lies there. The crew has to look for another site.
+ * 240 with -PterraceSurvey=true -PhollowSite=true opens a shaft under one of the cuts, as when a cave lies there. The
+ * crew has to survey again before it can place anything.
  * 242 a Hearth house stopped part way ("Replace") and resumed from its receipts ("finish the house").
  * 244 simulate a restart while supplying the graded house, then explicitly approve the recorded empty site.
  */
@@ -62,7 +63,7 @@ public final class HouseProbe {
     private boolean ordered, stopped, resumed;
     private final LayeredGradeProbe bank = PHASE == 243 && Boolean.getBoolean("olympus.test.bankReplay")
             ? new LayeredGradeProbe() : null;
-    private static final boolean HOLLOW = PHASE == 243 && Boolean.getBoolean("olympus.test.hollowSite");
+    private static final boolean HOLLOW = TERRACE && Boolean.getBoolean("olympus.test.hollowSite");
     private BlockPos hollow;
     private Agent shortWorker;
     private boolean milled;
@@ -256,11 +257,6 @@ public final class HouseProbe {
         var site = PHASE == 243 ? surface(server.overworld(), -6, 28) : surface(server.overworld(), SITE_X, SITE_Z);
         LOG.info("HOUSE_START {}", manager.buildNear(crew.get(0), crew.get(1), crew.get(2), null, site));
         house = field("project");
-        if (HOLLOW) {
-            // The way a settlement's own house is run: a builder who fails is replaced, and the house goes on.
-            house.commissioned = true;
-            for (var agent : crew) command.accept("mode " + agent.alias() + " civilization");
-        }
         // What "build a house with a nether portal" sets once its crew has started.
         if (PHASE == 248) try {
             var ask = AgentManager.class.getDeclaredMethod("askPortal", boolean.class);
@@ -301,6 +297,11 @@ public final class HouseProbe {
         house = field("project");
         house.allowSettlementStyle();
         house.lookForTerrace();
+        if (HOLLOW) {
+            // The way a settlement's own house is run: a builder who fails is replaced, and the house goes on.
+            house.commissioned = true;
+            for (var agent : crew) console.accept("mode " + agent.alias() + " civilization");
+        }
     }
 
     /** The kit BayHouseProbe gives a Studio cottage crew, in oak. Test only. */
@@ -363,6 +364,7 @@ public final class HouseProbe {
             var site = house.snapshot();
             check(site.site() != null && site.site().width() * site.site().depth() == 77
                     && !site.placedIndices().isEmpty(), "Wrong surveyed house");
+            if (HOLLOW) check(hollow != null && logText().contains("event=site_given_up "), "Nobody noticed the hole under " + hollow);
             LOG.info("TERRACE_PASS origin={},{},{} status={} ticks={}",site.x(),site.y(),site.z(),status,ticks);
             return true;
         }
@@ -382,8 +384,7 @@ public final class HouseProbe {
         LOG.info("HOUSE_SITE {}", site);
         // On this slope the site needs cuts, fills or support piers. Flat ground would not test the fix.
         var terrain = java.util.regex.Pattern.compile("cuts=(\\d+) fills=(\\d+) supports=(\\d+)").matcher(site);
-        if (HOLLOW) check(hollow != null && log.contains("event=site_given_up "), "Nobody noticed the hole under " + hollow);
-        check(PHASE == 242 || HOLLOW || terrain.find() && Integer.parseInt(terrain.group(1)) + Integer.parseInt(terrain.group(2))
+        check(PHASE == 242 || terrain.find() && Integer.parseInt(terrain.group(1)) + Integer.parseInt(terrain.group(2))
                 + Integer.parseInt(terrain.group(3)) > 0, "The hillside fixture chose level ground: " + site);
         if (PHASE == 248) {
             planPortal(world, list, entry);
