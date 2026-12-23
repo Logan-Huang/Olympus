@@ -7,6 +7,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Predicate;
@@ -45,9 +46,9 @@ final class SitePits {
         return room;
     }
 
-    /** Whether two places are on the same narrow ledge, with the player on it. */
-    boolean ledge(Player p, BlockPos other, int most) {
-        return SitePocket.ledge(ground.get(), cell(p.blockPosition()), p.getY(), most).contains(cell(other));
+    /** The narrow ledge this player is on, nearest place first, or nothing on wider ground. */
+    List<BlockPos> ledge(Player p, int most) {
+        return SitePocket.ledge(ground.get(), cell(p.blockPosition()), p.getY(), most).stream().map(SitePits::pos).toList();
     }
 
     boolean confined(Player p, int now) { return !room(p, now, false).open(); }

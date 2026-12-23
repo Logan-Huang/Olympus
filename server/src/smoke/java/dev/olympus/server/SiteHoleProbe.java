@@ -336,8 +336,10 @@ public final class SiteHoleProbe {
                 run.builtAt < 0 ? run.age : run.builtAt, run.build.built());
         LOG.info(line);
         lines.put(run.work.name, line);
-        // Up there nobody is in a pocket, but the house is not finished from there either.
-        if (worst > limit(run.work.name) || !out || run.work.plan == Plan.PORCH && !run.build.built()) trapped.add(run.work.name);
+        // On a wall or a porch roof nobody is in a pocket, but the work left is on the ground.
+        boolean perched = run.work.plan != Plan.HUT && !run.build.built()
+                && run.crew.stream().anyMatch(a -> player(server, a).getBlockY() > run.origin.getY() + 1);
+        if (worst > limit(run.work.name) || !out || perched) trapped.add(run.work.name);
         run.build.pause();
         for (var agent : run.crew) tasks.cancel(agent, player(server, agent));
         for (var item : level.getEntitiesOfClass(ItemEntity.class, new AABB(run.origin).inflate(24))) item.discard();

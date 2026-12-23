@@ -1938,9 +1938,9 @@ final class SchematicBuild extends ConstructionJob {
                     retryYardAt = now + 160;
                     return descend(p);
                 }
-                if (stuckDefers >= 2 && p.getBlockY() >= origin.getY() + 4 && pillarTop == null
-                        && p.onGround() && p.blockPosition().equals(stuckAt) && now >= retryYardAt
-                        && (stuckDefers >= 6 || ledge(p, stuckAt))) {
+                boolean perched = stuckDefers >= 2 && pillarTop == null && p.onGround() && p.blockPosition().equals(stuckAt) && ledge(p, stuckAt);
+                if ((perched || stuckDefers >= 6 && p.getBlockY() >= origin.getY() + 4) && pillarTop == null
+                        && p.onGround() && p.blockPosition().equals(stuckAt) && now >= retryYardAt) {
                     retryYardAt = now + 160;
                     exits = 0;
                     if (leave(p, null)) {
@@ -1951,13 +1951,23 @@ final class SchematicBuild extends ConstructionJob {
                 }
                 // A worker that defers everything from the same footing on the structure may not have seen the
                 // ground below the edge, so it knows no way down. Sneak to the edge and look before planning again.
-                if (stuckDefers >= 6 && peeks < 4 && pillarTop == null && p.onGround() && p.blockPosition().equals(stuckAt)) {
-                    var side = edge(p);
+                if ((perched || stuckDefers >= 6) && peeks < 4 && pillarTop == null && p.onGround() && p.blockPosition().equals(stuckAt)) {
+                    var side = edge(p.blockPosition());
+                    var brink = side != null || !perched ? null : pits.ledge(p, RIM).stream()
+                            .filter(at -> edge(at) != null && available(p, at) && !Place.occupied(p, at)).findFirst().orElse(null);
+                    if (brink != null) {
+                        // From a block in its own shaft it sees nothing of the ground. The wall beside it is the place to look from.
+                        peeks++;
+                        stuckAt = brink;
+                        child = hop(p, brink);
+                        reason = "stepping up to look down";
+                        return Outcome.RUNNING;
+                    }
                     if (side != null) {
                         Olympus.LOG.info("event=schematic_peek agent={} at={} side={} defers={}", agent.alias(),
                                 p.blockPosition().toShortString(), side.getName(), stuckDefers);
                         peeks++;
-                        stuckDefers = 0;
+                        if (!perched) stuckDefers = 0;
                         child = new Peek(p.blockPosition(), side);
                         reason = "looking down over the edge";
                         return Outcome.RUNNING;
@@ -2332,7 +2342,7 @@ final class SchematicBuild extends ConstructionJob {
 
         /** A porch roof or the top of a wall with a deep fall beside it: walking up and down there is no new place. */
         private boolean ledge(EntityPlayerMPFake p, BlockPos before) {
-            return before != null && p.onGround() && p.getBlockY() >= origin.getY() + 4 && pits.ledge(p, before, RIM);
+            return before != null && p.onGround() && p.getBlockY() >= origin.getY() + 2 && pits.ledge(p, RIM).contains(before);
         }
 
         private void defer(EntityPlayerMPFake p, int ticks, String why) {
@@ -3026,8 +3036,7 @@ final class SchematicBuild extends ConstructionJob {
         }
 
         /** A side of footing on the structure with a drop beside it whose lower cells nobody has seen, or null. */
-        private Direction edge(EntityPlayerMPFake p) {
-            var feet = p.blockPosition();
+        private Direction edge(BlockPos feet) {
             // Only high on the structure, a wall top or a roof, not on a floor near the ground.
             if (feet.getY() - origin.getY() < 2 || targetAt(feet.below()) < 0 && !scaffold.contains(feet.below())) return null;
             var ground = ground();
