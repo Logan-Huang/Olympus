@@ -269,8 +269,11 @@ final class HoleExit implements Skill {
         var input = Survival.inputs(p);
         if (moving == 0) {
             if (step.act() == Act.DOOR) return door(p);
+            var view = step.cuts().isEmpty() ? null : sight(p);
             for (var pos : step.cuts()) {
-                var state = p.level().getBlockState(pos);
+                var state = view.state(pos);
+                // Out of view until the block before it is gone.
+                if (state == null) return cut(p, pos);
                 if (state.getCollisionShape(p.level(), pos).isEmpty()) {
                     if (!state.getFluidState().isEmpty()) return again(p, pos, "water or lava came in");
                     continue;

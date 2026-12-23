@@ -249,9 +249,16 @@ final class HoleSight implements HolePlan.Ground {
         return cell != null && (cell.block().equals("lava") || cell.block().equals("water")) && y <= cell.y() && y >= cell.y() - 4;
     }
 
-    /** Whether water stands against this gap from a side or from above. */
+    /** Whether water is in sight against this gap from a side or from above. Aims just through each face of the gap. */
     boolean leaks(BlockPos gap) {
-        for (var side : Direction.values()) if (side != Direction.DOWN && level.getBlockState(gap.relative(side)).is(Blocks.WATER)) return true;
+        for (var side : Direction.values()) {
+            if (side == Direction.DOWN) continue;
+            var next = gap.relative(side);
+            var face = Vec3.atCenterOf(gap).add(side.getUnitVec3().scale(0.55));
+            if (Sight.hits(Sight.ray(p, face, Sight.RANGE, ClipContext.Fluid.ANY), next) && level.getBlockState(next).is(Blocks.WATER)) return true;
+            var seen = state(next);
+            if (seen != null && seen.is(Blocks.WATER)) return true;
+        }
         return false;
     }
 
