@@ -156,8 +156,7 @@ final class Civilization {
         }
         // A miner approaching the last iron edge needs a working tunnelling
         // tool. Spend the iron on valuable ore and use stone on plain rock.
-        if (stage == 8 && trail.active() && reserve.needsRockPick() && stone >= 3
-                && inv.countItem(Items.STONE_PICKAXE) == 0 && failures < 3) {
+        if (stage == 8 && trail.active() && reserve.needsRockPick() && stone >= 3 && failures < 3) {
             Skill tool = planks < reserve.replacementBoards() ? tasks.craft("planks", 1)
                     : sticks < 2 ? tasks.craft("sticks", 1)
                     : !reserve.bench() && Workshop.visible(p, Blocks.CRAFTING_TABLE) == null
@@ -169,7 +168,12 @@ final class Civilization {
         boolean conserve = stage == 8 && !reserve.canWorkBranch();
         if (conserve && trail.active()) {
             var retreat = trail.retrace(tasks, p, false, true);
-            if (retreat != null) return retreat;
+            if (retreat != null) {
+                Olympus.LOG.info("event=mine_turnback agent={} at={} way={} cuts={} iron={} stone={} timber={} sticks={} bench={}",
+                        p.getScoreboardName(), p.blockPosition().toShortString(), reserve.returnCuts(), reserve.cuts(),
+                        reserve.gemCuts(), reserve.stoneCuts(), reserve.timber(), reserve.sticks(), reserve.bench());
+                return retreat;
+            }
         }
         if (conserve) stage = 5;
         Skill action = null;

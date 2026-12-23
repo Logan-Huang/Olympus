@@ -340,9 +340,10 @@ final class LoadedReturn extends JobSteps {
             // pick leaves a wounded miner stranded with a full load.
             boolean critical = p.getHealth() <= 12 || p.getFoodData().getFoodLevel() <= 6;
             // Up on a ledge that leads nowhere, with nothing beside it to build along. The bank is where it came up.
+            // A haul to a site has its own way up from here, see siteBank.
             boolean liftable = drift <= 8 * 8 && stock.cobblestone() + stock.deepslate() >= 128
                     && (critical && roof && Prospect.packHeavy(p) || stock.atRim(failedWalks, drift));
-            if (liftable && below != null && here.getY() == highest && below.distSqr(here) <= 3
+            if (liftable && !siteHaul && below != null && here.getY() == highest && below.distSqr(here) <= 3
                     && below.getY() > 50 && home.getY() - below.getY() >= Evidence.MIN_RISE) {
                 var foot = below;
                 below = null;

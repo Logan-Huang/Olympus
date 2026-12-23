@@ -79,6 +79,12 @@ final class ArmorShare implements Skill {
         return ArmorPlan.surplus(missing, held, FieldKit.pickFund(p) + GemPlan.toolFund(FieldKit.gemKit(p)));
     }
 
+    /** For somebody's first pickaxe a donor goes without more armor, though not without tools of its own. */
+    static int forPick(EntityPlayerMPFake p) {
+        return FieldKit.diamondPick(p) ? Math.max(0, plain(p, Items.DIAMOND) - FieldKit.pickFund(p)
+                - GemPlan.toolFund(FieldKit.gemKit(p))) : 0;
+    }
+
     private static int iron(EntityPlayerMPFake p) {
         int held = plain(p, Items.IRON_INGOT);
         if (held == 0 || !FieldKit.advancedPick(p)) return 0;
@@ -118,7 +124,7 @@ final class ArmorShare implements Skill {
     }
 
     static boolean hasOffer(EntityPlayerMPFake p) {
-        return surplus(p) > 0 || iron(p) > 0 || !spareGear(p, null).isEmpty()
+        return surplus(p) > 0 || forPick(p) > 0 || iron(p) > 0 || !spareGear(p, null).isEmpty()
                 || plain(p, Items.ARROW) > 0 && !bow(p);
     }
 
@@ -138,7 +144,8 @@ final class ArmorShare implements Skill {
                 return new ArmorShare(miner, wearer, piece.getItem(), 1, new Exchange(slot, piece.copy(),
                         miner.getItemBySlot(slot).copy(), wearer.getItemBySlot(slot).copy()));
             }
-            int count = GemPlan.topUp(FieldKit.gemKit(wearer), true, plain(wearer, Items.DIAMOND), surplus(miner));
+            int count = GemPlan.topUp(FieldKit.gemKit(wearer), true, plain(wearer, Items.DIAMOND),
+                    FieldKit.diamondPick(wearer) ? surplus(miner) : Math.max(surplus(miner), forPick(miner)));
             if (count > 0) return new ArmorShare(miner, wearer, Items.DIAMOND, count);
             if (!piece.isEmpty()) return new ArmorShare(miner, wearer, piece.getItem(), 1);
             if (iron(miner) > 0 && (!needsPick || FieldKit.advancedPick(wearer))

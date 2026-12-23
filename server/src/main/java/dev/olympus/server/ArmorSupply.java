@@ -104,7 +104,7 @@ final class ArmorSupply {
         // timber searches and unloading. Leave full packs free to visit storage.
         if (Equipment.ready(p) || Equipment.upgrade(p) != null || shield && raw + ingots > 0
                 || ArmorPlan.cost(iron, raw + ingots - reserve) > 0
-                || FieldKit.gemOrder(p, defense) != null) {
+                || FieldKit.gemOrder(p, defense, trail.owed()) != null) {
             var kit = FieldKit.plan(agent, p, tasks, Civilization.heading(agent, bearing), trail, defense, retries, gearShift);
             if (kit != null) return kit;
         }
@@ -112,8 +112,8 @@ final class ArmorSupply {
         // A deposit frees a slot. A loaded returner can pay it even when
         // there's no space for a menu withdrawal or a new piece of kit.
         if (inv.getFreeSlot() < 0) {
-            if (now < nextVisit.getOrDefault(agent, 0) || !diamond.isEmpty()) return null;
-            int spare = ArmorShare.surplus(p);
+            if (now < nextVisit.getOrDefault(agent, 0) || !diamond.isEmpty() && trail.owed() == 0) return null;
+            int spare = trail.owed() > 0 ? ArmorShare.forPick(p) : ArmorShare.surplus(p);
             if (spare <= 0) return null;
             nextVisit.put(agent, now + 100);
             var visit = tasks.furnishings.donate(agent, p, tasks, new HomeChest.Gift("diamond", Math.min(64, spare)));
@@ -128,7 +128,7 @@ final class ArmorSupply {
             Skill visit = shield && ingots == 0 ? withdraw(agent, p, tasks, iron, "iron_ingot", ingots, true) : null;
             // A miner in full armor whose pick is spent has its own rule below.
             if (visit == null && (!diamond.isEmpty() || !miner || FieldKit.diamondPick(p))) {
-                int want = GemPlan.topUp(FieldKit.gemKit(p), defense, gems, credit(p, tasks, "diamond"));
+                int want = GemPlan.topUp(FieldKit.gemKit(p), defense, gems, CrewGems.spare(p, credit(p, tasks, "diamond")));
                 if (want > 0) visit = collect(agent, p, tasks, new StockRun.Need(0, 0, "diamond", want));
             }
             if (visit == null && !miner && shield && raw > 0 && ingots == 0)
@@ -153,7 +153,7 @@ final class ArmorSupply {
             if (miner && reserve == 0) {
                 HomeChest.Gift gift = null;
                 int spare = gems > 0 ? gems - FieldKit.pickFund(p) : 0;
-                if (spare > 0 && FieldKit.diamondPick(p) && FieldKit.gemOrder(p, defense) == null)
+                if (spare > 0 && FieldKit.diamondPick(p) && FieldKit.gemOrder(p, defense, trail.owed()) == null)
                     gift = new HomeChest.Gift("diamond", Math.min(spare, 64));
                 else if (raw > 0 && ArmorPlan.cost(iron, raw + ingots) == 0) gift = new HomeChest.Gift("raw_iron", Math.min(raw, 64));
                 else if (ingots > 0 && iron.isEmpty()) gift = new HomeChest.Gift("iron_ingot", Math.min(ingots, 64));

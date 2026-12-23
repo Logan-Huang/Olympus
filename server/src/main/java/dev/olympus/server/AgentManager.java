@@ -574,10 +574,11 @@ final class AgentManager {
     private java.util.List<Agent> availableBuilders(java.util.List<Agent> idle) {
         var candidates = new java.util.ArrayList<>(idle.stream().filter(a -> initiative.mode(a).equals("civilization")
                 && online(a).level() == server.overworld() && !CaveAscent.underBank(online(a))).toList());
-        // Do not pull someone out of a mine to carry lumber if the rest of town can staff a shift.
+        // Do not pull someone out of a mine to carry lumber if the rest of town can staff a shift. Nor off the last
+        // steps to the chest with gems the others wait for.
         if (active.keySet().stream().filter(a -> !paused.contains(a) && initiative.mode(a).equals("civilization")
                 && !Civilization.miner(a) && online(a).level() == server.overworld()).count() >= 3)
-            candidates.removeIf(a -> Civilization.miner(a) && initiative.onExpedition(a));
+            candidates.removeIf(a -> Civilization.miner(a) && (initiative.onExpedition(a) || CrewGems.carries(online(a), tasks.storage())));
         if (candidates.size() < 3) return java.util.List.of();
         java.util.Collections.rotate(candidates, -surveyRotation);
         candidates.sort(java.util.Comparator.comparing(Civilization::miner));

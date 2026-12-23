@@ -135,8 +135,9 @@ final class MineFlood {
             }
         }
         if (material == null) return false;
-        for (var direction : Direction.Plane.HORIZONTAL) {
-            var pos = feet.relative(direction);
+        // Behind a stopped sheet the water can come over the seal, into the cell with the head.
+        for (int up = 0; up <= 1; up++) for (var direction : Direction.Plane.HORIZONTAL) {
+            var pos = feet.relative(direction).above(up);
             if (!upstream(p, pos, claims)) continue;
             var seal = new Place(claims, material, pos).sealMineFlow();
             try {
@@ -214,15 +215,19 @@ final class MineFlood {
     }
 
     static boolean upstream(EntityPlayerMPFake p, BlockPos target, Claims claims) {
+        int up = target.getY() - p.getBlockY();
+        var own = p.blockPosition().above(up);
         if (!p.isInWater() || p.isUnderWater() || p.isInLava() || p.isOnFire()
-                || target.getY() != p.getBlockY() || target.distManhattan(p.blockPosition()) != 1
+                || up < 0 || up > 1 || target.distManhattan(own) != 1
                 || p.getBoundingBox().intersects(new AABB(target)) || !Protection.permits(p, target)
                 || claims.inYard(target) || claims.building(target) || Place.occupied(p, target)) return false;
-        var ray = Sight.ray(p, Vec3.atBottomCenterOf(target).add(0, 0.04, 0), 3, ClipContext.Fluid.ANY);
-        if (!Sight.hits(ray, target)) return false;
         var state = p.level().getBlockState(target);
         var flow = state.getFluidState();
-        var pool = p.level().getFluidState(p.blockPosition());
+        // At head height the own water hides everything below its surface. The higher sheet beside it still shows.
+        double height = up == 0 ? 0.04 : flow.getHeight(p.level(), target) - 0.03;
+        var ray = Sight.ray(p, Vec3.atBottomCenterOf(target).add(0, height, 0), 3, ClipContext.Fluid.ANY);
+        if (!Sight.hits(ray, target)) return false;
+        var pool = p.level().getFluidState(own);
         return state.is(Blocks.WATER) && !flow.isSource() && !pool.isSource() && !pool.isEmpty()
                 && (flow.isFalling() || flow.getAmount() > pool.getAmount());
     }

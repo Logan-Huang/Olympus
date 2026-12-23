@@ -538,7 +538,7 @@ final class Excavate implements Skill {
         // Only a safety veto. Never derive a direction or a target from an unseen entity.
         var space = new AABB(pos.above());
         // A wild flower can occupy the worker's own cell. It provides no footing to remove.
-        boolean softPlant = kind == Kind.OUTCROP && StudioHarvest.wild(seen)
+        boolean softPlant = (clearing || kind == Kind.OUTCROP && StudioHarvest.wild(seen))
                 && seen.getCollisionShape(player.level(), pos).isEmpty();
         if (kind != Kind.UNBURY && !softPlant && player.getBoundingBox().intersects(space)
                 || !player.level().getEntities(player, space, e ->
@@ -550,8 +550,10 @@ final class Excavate implements Skill {
             if (!Protection.permits(player, other) || (!clearing && claims.building(other)) || !claims.acquire(player, other, this))
                 return fail("protected vegetation");
         }
-        var hit = kind == Kind.UNBURY && BlockPos.containing(player.getEyePosition()).equals(pos)
-                ? Sight.buriedHead(player, pos) : Sight.aim(player, pos, point);
+        boolean overEyes = BlockPos.containing(player.getEyePosition()).equals(pos);
+        var hit = kind == Kind.UNBURY && overEyes ? Sight.buriedHead(player, pos) : Sight.aim(player, pos, point);
+        // Double grass closes over the eyes of a builder who stands in it.
+        if (hit == null && clearing && overEyes) hit = Sight.buriedHead(player, pos);
         if (hit == null || kind == Kind.UNBURY && hit.getDirection() != Direction.UP)
             return fail("cannot aim at " + pos.toShortString() + inTheWay(player));
         var current = player.level().getBlockState(pos);

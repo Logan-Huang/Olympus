@@ -147,6 +147,7 @@ final class Sight {
         if (!target.equals(BlockPos.containing(eye))
                 || !player.isInWall() && !(player.isInPowderSnow
                     && player.level().getBlockState(target).is(net.minecraft.world.level.block.Blocks.POWDER_SNOW))
+                    && !NavigationTerrain.cover(player.level().getBlockState(target))
                 || !target.equals(player.blockPosition().above()) || !Protection.permits(player, target)
                 || !player.isWithinBlockInteractionRange(target, 0)) return null;
         return crosshair(player, target, eye.add(0, -1, 0), ClipContext.Fluid.ANY, true);

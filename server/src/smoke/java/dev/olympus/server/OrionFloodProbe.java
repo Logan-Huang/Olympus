@@ -16,8 +16,8 @@ import java.util.function.Consumer;
 final class OrionFloodProbe {
     private static final BlockPos START = new BlockPos(86, -55, -77);
     private final EmergencyExit exit = new EmergencyExit();
-    private int ticks, wet;
-    private boolean invited, pinned, landed;
+    private int ticks, wet, dry, working;
+    private boolean invited, poured, pinned, landed;
     private Tasks tasks;
     private Skill job;
 
@@ -56,12 +56,23 @@ final class OrionFloodProbe {
             p.getFoodData().setFoodLevel(19);
             tasks = StockProbe.tasks();
         }
-        // The log records the lower seal, not the origin of the residual
-        // water. Supply the stream after the fixture chunks start ticking.
-        if (ticks == 70) p.level().setBlockAndUpdate(START.north().above(2), Blocks.WATER.defaultBlockState());
-        if (ticks < 78) return false;
+        // The log records the lower seal, not the origin of the residual water. Supply the stream as soon as the chunks
+        // are ticking and let it reach Orion before the work begins. Nobody climbs out of the dry pit meanwhile.
+        if (wet == 0) HoleWatch.clear();
+        if (!poured) {
+            if (ticks > 2400) throw new AssertionError("Flood chunks did not start ticking");
+            poured = ticks > 1 && p.level().isPositionEntityTicking(START.north()) && p.level().isPositionEntityTicking(START);
+            if (!poured) return false;
+            p.level().setBlockAndUpdate(START.north().above(2), Blocks.WATER.defaultBlockState());
+            Olympus.LOG.info("ORION_FLOOD tick={}", ticks);
+            return false;
+        }
+        if (wet == 0 && !p.isInWater()) {
+            if (++dry > 200) throw new AssertionError("The stream did not reach Orion");
+            return false;
+        }
         if (!p.isAlive() || p.getHealth() < 20 || p.isInLava() || p.isOnFire()
-                || p.getInventory().countItem(Items.DIAMOND) != 2 || !p.getOffhandItem().is(Items.SHIELD) || ticks > 1400)
+                || p.getInventory().countItem(Items.DIAMOND) != 2 || !p.getOffhandItem().is(Items.SHIELD) || dry + wet > 0 && ++working > 1400)
             throw new AssertionError("Stranded at " + p.position() + " HP " + p.getHealth() + " wet=" + wet);
         if (p.isInWater()) {
             wet++;

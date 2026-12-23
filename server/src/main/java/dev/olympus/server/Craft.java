@@ -86,7 +86,7 @@ final class Craft implements Skill {
         if (!ready(player)) return fail(player, "No valid crafting menu");
         if (menu == null) {
             if (rockPick && (!FieldKit.advancedPick(player)
-                    || player.getInventory().countItem(net.minecraft.world.item.Items.STONE_PICKAXE) != 0))
+                    || FieldKit.stoneCuts(player) >= MiningReserve.STONE_PICK))
                 return fail(player, "Mining loadout changed");
             if (FieldTools.tier(recipe) > 0 && (times != 1 || !gift && !rockPick && FieldTools.redundant(player, recipe)))
                 return fail(player, "Already equipped or more than one tool requested");

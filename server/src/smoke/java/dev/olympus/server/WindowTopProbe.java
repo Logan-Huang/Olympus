@@ -13,7 +13,8 @@ import java.util.List;
 
 /**
  * The wall block over a window whose neighbours are not built yet. The only face to click is the top of the fence or pane.
- * In the last rounds double grass between the builder and the wall hides the window, as on a savanna plot.
+ * Later double grass between the builder and the wall hides the window, as on a savanna plot. In the last two rounds
+ * the builder stands in the grass itself, which hides the ground the first block of a footing or a column goes on.
  */
 final class WindowTopProbe {
     private static final List<Block> PANES = List.of(Blocks.OAK_FENCE, Blocks.GLASS_PANE);
@@ -30,6 +31,7 @@ final class WindowTopProbe {
         }
         if (++ticks > 1600) throw new AssertionError("Stuck in round " + round);
         if (!p.onGround() && job == null) return false;
+        if (round >= 2 * PANES.size() * WALLS.size()) return wading(p, tasks, round > 2 * PANES.size() * WALLS.size());
         var world = p.level();
         // Three blocks in front of the wall, as BuildRow stands.
         boolean grass = round >= PANES.size() * WALLS.size();
@@ -57,7 +59,38 @@ final class WindowTopProbe {
         Olympus.LOG.info("WINDOW_TOP round={} pane={} wall={} ticks={}", round, pane(round), wall, ticks);
         job = null;
         if (grass) tasks.claims().releaseYard();
-        return ++round == 2 * PANES.size() * WALLS.size();
+        round++;
+        return false;
+    }
+
+    /** One step down from short grass, then beside double grass that reaches over the eyes. */
+    private boolean wading(EntityPlayerMPFake p, Tasks tasks, boolean tall) {
+        var world = p.level();
+        var target = start.north(6).east(tall ? 6 : 0);
+        var stand = tall ? target.south() : target.south().above();
+        if (job == null) {
+            world.setBlockAndUpdate(target.below(), Blocks.GRASS_BLOCK.defaultBlockState());
+            world.setBlockAndUpdate(stand.below(), Blocks.GRASS_BLOCK.defaultBlockState());
+            if (tall) net.minecraft.world.level.block.DoublePlantBlock.placeAt(world, Blocks.TALL_GRASS.defaultBlockState(), stand, Block.UPDATE_ALL);
+            else for (var at : List.of(target, stand)) world.setBlockAndUpdate(at, Blocks.SHORT_GRASS.defaultBlockState());
+            tasks.claims().reserveYard(new net.minecraft.world.phys.AABB(target).expandTowards(0, 2, 1));
+            p.snapTo(Vec3.atBottomCenterOf(stand));
+            p.connection.resetPosition();
+            p.getInventory().add(new ItemStack(Items.OAK_PLANKS));
+            job = tasks.place("oak_planks", target).timber(false);
+            return false;
+        }
+        var result = job.tick(p);
+        if (result == Skill.Outcome.RUNNING) return false;
+        job.stop(p);
+        if (result != Skill.Outcome.SUCCESS) throw new AssertionError("In the grass, tall " + tall + ": " + job.detail());
+        if (!world.getBlockState(target).is(Blocks.OAK_PLANKS) || !world.getBlockState(stand).isAir())
+            throw new AssertionError("Expected the board and a clear stand");
+        Olympus.LOG.info("WINDOW_TOP wading tall={} ticks={}", tall, ticks);
+        job = null;
+        tasks.claims().releaseYard();
+        round++;
+        return tall;
     }
 
     private static Block pane(int round) { return PANES.get(round / WALLS.size() % PANES.size()); }

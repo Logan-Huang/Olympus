@@ -211,7 +211,23 @@ final class Place implements Skill {
 
     private Excavate openView(EntityPlayerMPFake player) {
         var grass = hiding(player, Vec3.atCenterOf(target.below()));
-        return grass != null ? grass : hiding(player, Vec3.atCenterOf(target));
+        if (grass == null) grass = hiding(player, Vec3.atCenterOf(target));
+        return grass != null ? grass : underfoot(player);
+    }
+
+    /** The grass the builder stands in hides the ground beside it, and double grass even closes over the eyes. */
+    private Excavate underfoot(EntityPlayerMPFake player) {
+        var feet = player.blockPosition();
+        if (!claims.workSite(feet) || !Protection.permits(player, feet) || !Protection.permits(player, feet.above())) return null;
+        var ray = Sight.ray(player, Vec3.atCenterOf(target.below()));
+        if (ray == null || ray.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK) return null;
+        var pos = ray.getBlockPos();
+        var state = player.level().getBlockState(pos);
+        if (!NavigationTerrain.cover(state)) return null;
+        if (tall(state)) return pos.equals(feet.above()) ? new Excavate(claims, pos, state, Vec3.atCenterOf(pos)).forPlacement() : null;
+        if (!pos.equals(feet)) return null;
+        var top = coverTop(player, pos);
+        return top == null ? null : new Excavate(claims, pos, state, top.getLocation().add(0, -0.001, 0)).forPlacement();
     }
 
     /** The double grass of this work site that hides the given point. */

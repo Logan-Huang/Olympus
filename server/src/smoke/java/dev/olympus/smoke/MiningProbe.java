@@ -102,6 +102,7 @@ final class MiningProbe {
             p.connection.resetPosition();
             server.tickRateManager().setTickRate(80);
         }
+        if ("stair".equals(System.getProperty("olympus.test.mineFlood"))) return floodedStair(server);
         if (Boolean.getBoolean("olympus.test.mineFlood") || trapped()) return flood(server);
         if (ticks == 15) command.accept("mode Hades civilization");
         boolean column = "column".equals(System.getProperty("olympus.test.gravelBurial"));
@@ -194,6 +195,34 @@ final class MiningProbe {
 
     private boolean lowRoof() { return "low".equals(System.getProperty("olympus.test.mineFlood")); }
     private boolean trapped() { return lowRoof() || "trapped".equals(System.getProperty("olympus.test.mineFlood")); }
+
+    /** Test fixture only. A stair cut into a spring: once the sheet at the feet is stopped, the water comes over it at head height. */
+    private boolean floodedStair(MinecraftServer server) {
+        var p = server.getPlayerList().getPlayerByName("AI.Hades");
+        var level = p.level();
+        var source = start.offset(-3, 3, 0);
+        if (ticks < 8) return false;
+        if (ticks == 8) {
+            for (int x = -5; x <= 7; x++) for (int y = -7; y <= 6; y++) for (int z = -2; z <= 2; z++)
+                level.setBlockAndUpdate(start.offset(x, y, z), Blocks.STONE.defaultBlockState());
+            for (int x = -2; x <= 5; x++) for (int up = 0; up <= 2; up++)
+                level.setBlockAndUpdate(start.offset(x, up - x, 0), Blocks.AIR.defaultBlockState());
+            level.setBlockAndUpdate(source, Blocks.WATER.defaultBlockState());
+            p.getInventory().add(new ItemStack(Items.COBBLESTONE, 4));
+        }
+        if (p.isInWater()) { wet++; dry = 0; }
+        else if (p.onGround()) dry++;
+        int left = p.getInventory().countItem(Items.COBBLESTONE);
+        if (ticks % 40 == 0) LoggerFactory.getLogger("olympus-test").info("MINEFLOOD stair tick={} wet={} feet={} cobblestone={}",
+                ticks, p.isInWater(), p.position(), left);
+        check(ticks < 900 && p.isAlive(), "Afloat under a spring at head height");
+        check(level.getFluidState(source).isSource(), "Dam must preserve the source");
+        if (wet < 60 || dry < 40) return false;
+        check(p.getHealth() == 20 && left == 2, "Expected two paid seals, " + left + " stones left");
+        LoggerFactory.getLogger("olympus-test").info("MINEFLOOD stair dry ticks={} wetTicks={} at={}", ticks, wet, p.position());
+        return true;
+    }
+    private int wet, dry;
 
     /** Test fixture only. Flow runs from a preserved upstream source into a blind two-high cut. */
     private boolean flood(MinecraftServer server) {

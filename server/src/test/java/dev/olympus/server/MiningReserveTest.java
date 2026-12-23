@@ -87,6 +87,29 @@ final class MiningReserveTest {
         assertTrue(packed.canSpend(6, 3));
     }
 
+    @Test void woodInThePackIsHandlesForTheWayHome() {
+        assertEquals(0, MiningReserve.handles(1, 0));
+        assertEquals(6, MiningReserve.handles(3, 2));
+        // At the bottom of a long stair that began at Y 15, right after the last two sticks went into a pick:
+        // fifteen logs and three boards. It went home from the diamonds with those.
+        int kits = Math.min(3, MiningReserve.handles(15 * 4 + 3, 0) / 2);
+        assertEquals(12 + 27 + 48, MiningReserve.returnCuts(15, 102, 0, kits));
+        assertEquals(12 + 27 + 147, MiningReserve.returnCuts(15, 102, 0, 0));
+        assertTrue(new MiningReserve(12 + 27 + 48, 116, 90, 26, 63, 0, true).canWorkBranch());
+    }
+
+    @Test void makesTheNextStonePickBeforeTurningBackOverAHalfWornOne() {
+        var worn = new MiningReserve(87, 90, 80, 10, 63, 0, true);
+        assertFalse(worn.canWorkBranch());
+        assertTrue(worn.needsRockPick());
+        assertTrue(new MiningReserve(87, 90 + 131, 80, 10 + 131, 61, 0, true).canWorkBranch());
+        // One spare is enough, and without wood it really is time to go.
+        assertFalse(new MiningReserve(300, 221, 80, 141, 63, 0, true).needsRockPick());
+        assertFalse(new MiningReserve(87, 90, 80, 10, 1, 0, true).needsRockPick());
+        // Far from the margin the old one is used up first.
+        assertFalse(new MiningReserve(87, 126, 96, 30, 63, 0, true).needsRockPick());
+    }
+
     @Test void onlyFundOneWorkingStonePickWhenOreToolNeedsProtection() {
         assertTrue(new MiningReserve(42, 96, 96, 0, 2, 0, true).needsRockPick());
         assertFalse(new MiningReserve(42, 96, 96, 0, 1, 0, true).needsRockPick());

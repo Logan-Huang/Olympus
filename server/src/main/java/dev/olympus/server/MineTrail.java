@@ -76,6 +76,13 @@ final class MineTrail {
         if (gemsAtDeparture < 0) gemsAtDeparture = gems;
         restock = false;
     }
+
+    /** Gems to bring home for other people's first pickaxes, looked up once per decision. What came along from the
+     * last trip found no chest, so on this one it is the miner's own. */
+    void owe(int gems) { owed = gemsAtDeparture >= GemPlan.PICK ? 0 : gems; }
+    int owed() { return owed; }
+    private int owed;
+
     boolean newGems(int gems) { return gemsAtDeparture >= 0 && gems > gemsAtDeparture; }
 
     /** A short find can go straight to storage. Take a batch from a deep branch before climbing
@@ -83,6 +90,8 @@ final class MineTrail {
     boolean shouldBank(EntityPlayerMPFake p) {
         int gems = p.getInventory().countItem(Items.DIAMOND);
         if (!newGems(gems)) return false;
+        if (owed > 0 && FieldKit.diamondPick(p)
+                && gems - FieldKit.pickFund(p) - GemPlan.toolFund(FieldKit.gemKit(p)) >= owed) return true;
         var reserve = FieldKit.reserve(p, this);
         return returning || gems >= reserve.bankAt(FieldKit.diamondPick(p), p.getHealth(), p.getFoodData().getFoodLevel())
                 || path.size() < 32 || nearLimit()

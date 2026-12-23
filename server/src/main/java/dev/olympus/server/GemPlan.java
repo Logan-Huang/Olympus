@@ -23,10 +23,14 @@ final class GemPlan {
      *
      * @param handles whether there is wood for a handle. Without any, armor goes ahead of all but the pickaxe.
      */
-    static Order next(Kit kit, boolean combat, boolean handles, int gems) {
+    static Order next(Kit kit, boolean combat, boolean handles, int gems) { return next(kit, combat, handles, gems, 0); }
+
+    /** @param owed gems others still need for a first pickaxe. Until they have them there is no armor for anybody. */
+    static Order next(Kit kit, boolean combat, boolean handles, int gems, int owed) {
         if (!kit.pick()) return gems >= PICK ? new Order("diamond_pickaxe", "", 0, 2) : null;
         if (handles && combat && !kit.sword()) return gems >= SWORD ? new Order("diamond_sword", "", 0, 1) : null;
         if (handles && !kit.axe()) return gems >= AXE ? new Order("diamond_axe", "", 0, 2) : null;
+        if (owed > 0) return null;
         var armor = ArmorPlan.armor(kit.open(), "diamond", gems, 0, 0);
         if (armor != null || !kit.open().isEmpty()) return armor;
         return handles && !kit.shovel() && gems >= SHOVEL ? new Order("diamond_shovel", "", 0, 2) : null;

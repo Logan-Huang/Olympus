@@ -653,8 +653,9 @@ final class Initiative implements AutoCloseable {
                     && player.getHealth() >= 14 && player.getFoodData().getFoodLevel() >= 14
                     && !FieldKit.missing(player, true).isEmpty());
             boolean oreShift = Civilization.miner(agent) || gearShift;
+            trail.owe(inv.countItem(Items.DIAMOND) > 0 && FieldKit.diamondPick(player) ? CrewGems.owed(player, tasks.storage()) : 0);
             if (trail.active() && !trail.returning() && oreShift
-                    && FieldKit.gemOrder(player, defense) != null
+                    && FieldKit.gemOrder(player, defense, trail.owed()) != null
                     && (!FieldKit.diamondPick(player) || !trail.shouldBank(player))
                     && player.getHealth() > 12 && player.getFoodData().getFoodLevel() > 11
                     && inv.getFreeSlot() >= 0 && retries < 2) {
@@ -673,8 +674,11 @@ final class Initiative implements AutoCloseable {
                 return ready.action();
             }
             if (trail.shouldBank(player)) {
+                boolean begins = !trail.returning();
                 var homeward = trail.retrace(tasks, player, true, false);
                 if (homeward != null) {
+                    if (begins) Olympus.LOG.info("event=gems_home agent={} at={} gems={} owed={}", player.getScoreboardName(),
+                            player.blockPosition().toShortString(), inv.countItem(Items.DIAMOND), trail.owed());
                     goals.put(agent, homeward.goal());
                     return homeward.action();
                 }

@@ -63,7 +63,9 @@ final class StairCreeperProbe {
             var shelf = START.south(4).above(2);
             // The ledge and the first stair cross a chunk boundary. Wait
             // until both are simulating entities before introducing the mob.
-            if (elapsed > 400) throw new AssertionError("Stair chunks did not start ticking");
+            // Loading goes by the clock and not by ticks. Beside other servers it takes more than the three seconds of 400 ticks.
+            HoleWatch.clear();
+            if (elapsed > 2400) throw new AssertionError("Stair chunks did not start ticking");
             if (elapsed < 20 || !level.isPositionEntityTicking(START) || !level.isPositionEntityTicking(shelf)) return false;
             started = ticks;
             command.accept("combat Iris true");

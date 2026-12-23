@@ -52,9 +52,16 @@ final class FieldKit {
                 && p.getHealth() > 12 && p.getFoodData().getFoodLevel() > 11) {
             int rock = p.getInventory().countItem(Items.COBBLESTONE) / 3
                     + p.getInventory().countItem(Items.COBBLED_DEEPSLATE) / 3;
-            kits = Math.min(rock, sticks / 2);
+            kits = Math.min(rock, MiningReserve.handles(timber, sticks) / 2);
         }
         return new MiningReserve(trail.returnCuts(p.getBlockY(), kits), cuts, gemCuts, stoneCuts, timber, sticks, bench);
+    }
+
+    static int stoneCuts(EntityPlayerMPFake p) {
+        int left = 0;
+        for (var stack : p.getInventory().getNonEquipmentItems())
+            if (stack.is(Items.STONE_PICKAXE)) left += Math.max(0, usesLeft(stack));
+        return left;
     }
 
     /** Uses of a diamond pickaxe kept for obsidian: a portal's ten, a retry or two and the way out. */
@@ -126,27 +133,27 @@ final class FieldKit {
     }
 
     /** What the loose diamonds in the pack pay for now, or null. */
-    static Order gemOrder(EntityPlayerMPFake p, boolean combat) {
-        return gemOrder(p, MenuActions.inventory(p), combat);
+    static Order gemOrder(EntityPlayerMPFake p, boolean combat, int owed) {
+        return gemOrder(p, MenuActions.inventory(p), combat, owed);
     }
 
-    private static Order gemOrder(EntityPlayerMPFake p, List<CraftPlan.Stack> stock, boolean combat) {
+    private static Order gemOrder(EntityPlayerMPFake p, List<CraftPlan.Stack> stock, boolean combat, int owed) {
         int gems = count(stock, "diamond");
         if (gems == 0) return null;
         boolean handles = count(stock, "stick") >= 2;
         for (var stack : p.getInventory().getNonEquipmentItems())
             handles |= stack.is(ItemTags.PLANKS) && stack.getCount() >= 2 || stack.is(ItemTags.LOGS);
-        return GemPlan.next(gemKit(p), combat, handles, gems);
+        return GemPlan.next(gemKit(p), combat, handles, gems, owed);
     }
 
     private static Order request(EntityPlayerMPFake p, List<CraftPlan.Stack> stock, int planks, boolean combat,
-                                 boolean underway, boolean miner) {
+                                 boolean underway, boolean miner, int owed) {
         var vacant = EnumSet.noneOf(Part.class);
         for (var part : Part.values()) {
             var worn = p.getItemBySlot(EquipmentSlot.valueOf(part.name()));
             if (worn.isEmpty()) vacant.add(part);
         }
-        var order = gemOrder(p, stock, combat);
+        var order = gemOrder(p, stock, combat, owed);
         if (order != null) return order;
         int ingots = count(stock, "iron_ingot"), raw = count(stock, "raw_iron");
         int available = ingots + raw;
@@ -192,7 +199,7 @@ final class FieldKit {
         int boards = 0;
         for (var s : stock) if (s.id().endsWith("_planks") && !s.id().contains(":")) boards += s.count();
         boolean mining = Civilization.miner(agent) || trail.miningOre() || gearShift;
-        var order = request(p, stock, boards, combat, trail.active(), mining);
+        var order = request(p, stock, boards, combat, trail.active(), mining, trail.owed());
         if (order == null) return null;
 
         String label = "Make " + order.recipe().replace('_', ' ');

@@ -4,6 +4,7 @@ package dev.olympus.server;
 record MiningReserve(int returnCuts, int cuts, int gemCuts, int stoneCuts, int timber, int sticks, boolean bench) {
     static final int ORE_RESERVE = 96;
     static final int LAST_GEM_CUTS = 4;
+    static final int STONE_PICK = 131;
 
     static int returnCuts(int entranceY, int treads, int spans) {
         return returnCuts(entranceY, treads, spans, 0);
@@ -35,9 +36,11 @@ record MiningReserve(int returnCuts, int cuts, int gemCuts, int stoneCuts, int t
 
     // Save the last iron edge for ore that stone cannot harvest. One working
     // stone pick buys another 131 cuts, including the way out of the tunnel.
+    // Whoever would have to turn back over a half-worn one makes the next
+    // before that. It never carries more than one spare.
     boolean needsRockPick() {
-        return gemCuts > 0 && stoneCuts == 0 && protectPick()
-                && timber >= replacementBoards() && cuts + 131 > returnCuts + 32;
+        return gemCuts > 0 && (stoneCuts == 0 ? protectPick() : stoneCuts < STONE_PICK && stopCutting())
+                && timber >= replacementBoards() && cuts + STONE_PICK > returnCuts + 32;
     }
 
     boolean stopCutting() {
@@ -56,6 +59,11 @@ record MiningReserve(int returnCuts, int cuts, int gemCuts, int stoneCuts, int t
         if (!diamondPick) return 12;
         return health >= 16 && food >= 15 && gemCuts >= returnCuts + 128
                 && timber >= replacementBoards() ? 24 : 16;
+    }
+
+    /** Sticks in the pack and those its spare wood still makes: four from two boards. The bench is there already. */
+    static int handles(int timber, int sticks) {
+        return sticks + timber / 2 * 4;
     }
 
     int handleBoards() {

@@ -8,13 +8,19 @@ Not installed on a running server. Everything ran in disposable worlds, with no 
 
 - A bot without a job in a new world waited for others to bring wood. It had no axe, no pickaxe and no weapon meanwhile.
 - After the diamond pickaxe every further diamond went into armor. Nobody made a diamond sword or axe in the three baseline runs.
+- Two or three bots find almost all diamonds. A finder kept every diamond for its own set, and only counted as able to give after a full set of armor and 16 to 24 diamonds more. The others never got a pickaxe. That, and not the digging, is why diamond tools were rare: at depth a miner already digs close to its physical speed.
 - Several miners stood in one place for thousands of ticks, so they never reached the diamonds.
-- Five scenarios for tools and the way home had been failing for a while, on `0c49620` as well: `smokeSparePick`, `smokeCaveAscent` and `smokeLoadedReturn` with `hadesBank`, `artemisBank` and `siteHaul`. The full mining list had not been run since `9fd085d`. The two bank cases pass there 8 of 8 times and fail on both lines that were merged afterwards (`870e22b` and `d11a805`). `siteHaul` was a fault of the test: a slow login made it skip laying its own ground.
+- Five scenarios for tools and the way home had been failing for a while, on `0c49620` as well: `smokeSparePick`, `smokeCaveAscent` and `smokeLoadedReturn` with `hadesBank`, `artemisBank` and `siteHaul`. The full mining list had not been run since `9fd085d`. The two bank cases pass there 8 of 8 times and fail on both lines that were merged afterwards (`870e22b` and `d11a805`). `siteHaul` had two causes: a slow login made the test skip laying its own ground, and the first version of `haul_ledge` below broke it once more. Both are fixed.
+- A builder who stands in grass does not see the ground beside it and reports "no accessible support". On seed 791 three builders waited more than 20,000 ticks for one footing. Happened in 2 of the last 5 runs there.
 
 **What changed**
 
 - A bot with empty hands and no job cuts three logs from a tree it sees or that was reported, and makes an axe and then a pickaxe. This is a small addition to the supply roster, not a system of fixed jobs.
 - `GemPlan` sets the order for diamonds: pickaxe, sword, axe, armor, shovel. The sword is left out where fighting is switched off.
+- Pickaxes for everybody come before armor for one (`CrewGems`). While somebody in the crew has no diamond pickaxe, a miner with its own pickaxe, sword and axe takes up to nine further diamonds to the shared chest instead of making armor, turns back for that (`event=gems_home`) and is not called to a building shift on the way. Whoever has no pickaxe fetches three. Without a house or a crew chest on the surface there is nothing to share through, and armor comes next as before.
+- A miner counts the wood in the pack as handles, and makes the next stone pick before a worn one sends it home.
+- `MineFlood` also stops water that comes over the first seal at head height. Before, a miner in a cut stair stayed in the current (`-PmineFlood=stair`).
+- A builder cuts the grass it stands in when that hides the footing, also double grass over the eyes.
 - A bot leaves a standoff after a limit instead of standing in it: a creeper that never comes closer (`CreeperDefense`), an archer across a gap (`ArcherTruce`, half a minute without a mark on either side), and a haul home that is repeated without getting there (`HaulRounds`).
 - Water plugs of the crew may be cut again, also by somebody standing in running water. A bot without a pickaxe makes one from the wood it carries.
 - A miner that keeps meeting sculk, or backs up five times without getting deeper, goes a long way back and digs somewhere else. Before, it went six to eighteen steps back into the same cave.
@@ -23,31 +29,36 @@ Not installed on a running server. Everything ran in disposable worlds, with no 
 - Somebody underground does not wait for company in the first 200 ticks. A bot that has set up its bench on a stair goes back to that stair (`CaveAscent`), and waits while sand or gravel is still falling onto the next tread.
 - Craters far below all homes are left alone. A trip for wood that starts in a tunnel comes back to the open air and not into the tunnel.
 
-**Before and after.** `smokeNights -PnightsCrew=10 -PnightsTicks=48000`, ten players without any items, one run for each seed. "Before" is `0c49620`.
+**Before and after.** `smokeNights -PnightsCrew=10 -PnightsTicks=48000`, ten players without any items. "Before" is `0c49620`, one run for each seed. "Now" is two runs for each seed.
 
-| | Default seed | Seed 791 | Seed 100 |
-| --- | --- | --- | --- |
-| Samples without a job up to tick 3,600, of 60 | 28, now 5 | 27, now 2 | 15, now 2 |
-| Fifth bot with a weapon, tick | 7,015, now 5,895 | 4,235, now 2,135 | 4,095, now 3,315 |
-| First iron pickaxe, tick | 10,250, now 6,940 | 14,330, now 5,340 | 12,655, now 10,270 |
-| Bots that made a diamond pickaxe | 3, now 5 | 4, now 3 | 1, now 2 |
-| Bots that also made a diamond sword and axe | 0, now 5 | 0, now 3 | 0, now 1 |
-| Deaths | 1, now 0 | 1, now 4 | 2, now 2 |
+| | Default seed | Seed 791 | Seed 100 | Together |
+| --- | --- | --- | --- | --- |
+| Samples without a job up to tick 3,600, of 60 | 28, now 2 and 2 | 27, now 0 and 4 | 15, now 3 and 2 | |
+| Fifth bot with a weapon, tick | 7,015, now 3,325 and 3,725 | 4,235, now 1,330 and 1,715 | 4,095, now 1,880 and 1,860 | |
+| First iron pickaxe, tick | 10,250, now 7,725 and 11,075 | 14,330, now 6,715 and 10,860 | 12,655, now 9,345 and 7,705 | |
+| Bots that made a diamond pickaxe | 3, now 6 and 6 | 4, now 5 and 4 | 1, now 3 and 4 | 8, now 14 and 14 of 30 |
+| Bots that made a diamond sword | 0, now 4 and 5 | 0, now 3 and 4 | 0, now 3 and 3 | 0, now 10 and 12 |
+| Bots that made a diamond axe | 0, now 2 and 3 | 0, now 2 and 2 | 0, now 1 and 1 | 0, now 5 and 6 |
+| Deaths | 1, now 0 and 1 | 1, now 0 and 1 | 2, now 2 and 2 | 4, now 2 and 4 |
 
-The first two seeds were measured before the last four limits were added (sculk, repeated backing up, archers, several creepers). Seed 100 has all of them except the one for several creepers. An earlier run of seed 100 without them had one diamond pickaxe, with a sword and an axe.
+Two runs of the same seed differ, so read the direction and not the size. With the tools but without the sharing rule the same three seeds gave 9 and 7 pickaxes in two rounds. The step to 14 comes from sharing. Athena, Artemis and Apollo made one without mining a diamond themselves.
 
-These are single runs. Two runs of the same seed differ as well, so read the direction and not the size. The number of diamond pickaxes has hardly grown. What is clear is what happens after the first one.
+Diamond armor comes later in exchange: one or two bots had a piece at the end of the second round, none in the first.
+
+In the second round no house was built on seed 791, because of the grass described above. After that fix a third run there had its first house at tick 16,062 and began a second one, without a single blocked footing. It had five diamond pickaxes, one sword, one axe and two deaths. The other five runs finished their first house between tick 12,554 and 23,440.
 
 **Still open**
 
-- Deaths have not gone down. Most are miners without armor or a shield who meet a skeleton in a cave, often with little health because they have nothing to eat and do not heal.
-- On seed 100 a miner needs between 10,000 and 43,000 ticks to an iron pickaxe.
-- In the earlier run of seed 100 one bot stood on a ledge at the head of a gravel gully for 23,000 ticks and never made a tool. The same ground rebuilt in the test world lets all eight bots out, so the cause is unknown. `event=hole_shut` now writes down what the bot saw on each side when it gave up.
+- Deaths have not clearly gone down. Most are miners without armor or a shield who meet a skeleton in a cave, often with little health because they have nothing to eat and do not heal.
+- A crew without a finished house has no shared chest, so nothing is shared until then.
+- Miners stand beside the furnace while iron smelts, around 875 ticks each time. The way home from the diamonds takes about 4,800.
+- In one earlier run of seed 100 a bot stood on a ledge at the head of a gravel gully for 23,000 ticks and never made a tool. The same ground rebuilt in the test world lets all eight bots out, so the cause is unknown. `event=hole_shut` now writes down what the bot saw on each side when it gave up.
 - Builders at a house still wait long for the last few logs. That is the supply question from before and was not touched.
+- `smokeCommons` fails, on `0c49620` in the same way. The crew does store its boards in the shared chest. The test looks for the chest in two fixed places, and the house now puts it in a third.
 
 **Checks**
 
-All 1,131 Java unit tests pass. The server scenarios on the final code are still running at this commit.
+All 1,137 Java unit tests pass, and the full build. In disposable worlds, on the final code or on the code just before the grass fix, 88 server scenarios ran in one round: 85 passed. `smokeCommons` is the known case above. `orionFlood` and `creeper` failed while their ground was still loading beside two other servers. Both tests now wait for the ground and passed 9 of 9 and 3 of 3 times. After the grass fix 32 scenarios ran again, for building, digging, water and the shelters. `creeper` failed once more, before its test was changed, and `smokeForestry` stalled, as it does about once in nine runs, and then passed 4 of 4. `smokeBase` took 1,692 ticks and `smokeWilderness` on seed 1 took between 1,471 and 1,868 in seven of eight runs, 3,241 in the other. `smokeCoordination` passed alone on the machine with and without `-PawaitDesign=true`. An ordinary house order finished at tick 15,054 on the default seed and at 11,440 on 791. Deaths in fights: 0 of 880 in `smokeRangedDuels`, 3 of 888 in `smokeMeleeDuels`, where earlier runs had 1 to 3. The controller and the desktop app were not changed and not tested again.
 
 ## December 23 · Merge with 232282c
 

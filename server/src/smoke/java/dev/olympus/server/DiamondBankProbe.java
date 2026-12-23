@@ -40,6 +40,9 @@ final class DiamondBankProbe {
         for (int i = 0; i < 36; i++) inv.setItem(i, new ItemStack(Items.GRAVEL, 64));
         inv.setItem(0, new ItemStack(Items.DIAMOND_PICKAXE));
         inv.setItem(1, new ItemStack(Items.DIAMOND, 16));
+        // A donor without a sword and an axe would keep the five for those.
+        inv.setItem(2, new ItemStack(Items.DIAMOND_SWORD));
+        inv.setItem(3, new ItemStack(Items.DIAMOND_AXE));
         if (!FieldKit.missing(donor, true).isEmpty()) throw new AssertionError("Donor lost his suit");
     }
 

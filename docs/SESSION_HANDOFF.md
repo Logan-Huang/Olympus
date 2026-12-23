@@ -3,10 +3,14 @@
 **December 23 · First tools and diamond gear.** On `claude/modest-knuth-7nkgm4`, not on main. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
 
 - `GemPlan` is the only place that decides what a diamond is for. `FieldKit`, `ArmorSupply` and `ArmorShare` ask it. A test that expects armor right after the diamond pickaxe is out of date.
+- `CrewGems` decides who gives diamonds away and when: three for each living bot without a diamond pickaxe, nine for one trip at most. `MineTrail.owed` is fixed when a miner sets out, so nobody climbs up and down for single diamonds.
+- `smokeCustomHouse -PsupplyRequests=true` covers the whole chain from the finder to the second pickaxe. The first commit of this work broke it, and it was not in the round of checks at that time. Run it after every change to `GemPlan`, `CrewGems` or `ArmorShare`.
 - Bare hands come first in `SupplyWork.firstKit`: three logs, an axe, a pickaxe. The owner does not want a larger system of fixed jobs.
 - `ArcherTruce` and `CreeperDefense.standoff` let a worker go on with its job beside a mob that cannot reach it. A fresh hit or a hissing creeper ends that at once.
 - `MineTrail` backs up 32 and then 96 treads once five tries have led no deeper. `leaveDark` does the same for sculk.
 - After every change to walking or to holes run `smokeMining`, `smokeLoadedReturn` with its returns, `smokeSparePick` and `smokeCaveAscent`. Five of these cases had been failing unnoticed. Two of them broke on December 22.
+- `Place.underfoot` cuts the grass a builder stands in. Look for `event=support_missing` when a house stops at one block. The line names what the builder saw.
+- `OrionFloodProbe` holds the hole watch while it fills the pit. Before, the bot climbed out by itself in about half of all runs, on `0c49620` as well.
 - Next: food and a shield for miners before they go into caves. Look for `event=hole_shut` when a bot stays in one place, and for `event=archer_truce`, `mine_retraced` and `deep_dark_left` to see whether the limits fire too often.
 
 **December 23 · Tree, fight, hole, site and gear work merged with `232282c` and pushed to main.** No install, live read, restart or world change. Read the [merge results](PROGRESS.md) first, then the integration notes further down. Ship server, controller and desktop from the same commit when an update is approved.

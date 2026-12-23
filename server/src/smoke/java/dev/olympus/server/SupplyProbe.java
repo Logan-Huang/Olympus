@@ -22,6 +22,7 @@ final class SupplyProbe {
     private ShieldSupplyProbe forge;
     private RecoveredArmorProbe salvage;
     private DiamondBankProbe bank;
+    private CrewPickProbe crewPick;
     private Tasks tasks;
     private BlockPos stand;
     private DeliveryChest pair;
@@ -32,7 +33,11 @@ final class SupplyProbe {
         var peer=crew.get(2);
         var recipient=(EntityPlayerMPFake)server.getPlayerList().getPlayer(peer.id());
         var smith = (EntityPlayerMPFake)server.getPlayerList().getPlayer(crew.get(1).id());
-        if (bank != null) return bank.tick(smith, recipient, tasks, crew.get(1), peer);
+        if (crewPick != null) return crewPick.tick(smith, recipient, tasks, crew.get(1), peer);
+        if (bank != null) {
+            if (bank.tick(smith, recipient, tasks, crew.get(1), peer)) crewPick = new CrewPickProbe();
+            return false;
+        }
         if (salvage != null) {
             if (salvage.tick(smith, recipient)) bank = new DiamondBankProbe();
             return false;
@@ -197,6 +202,10 @@ final class SupplyProbe {
                 duplicate.stop(p);
                 check(!Civilization.miner(peer) && ArmorShare.surplus(p)==0 && ArmorShare.hasOffer(p),
                         "lost the miner's armor reserve or ignored his spare plate");
+                // Sixteen gems are no surplus while the miner's own suit is open, but they are for a first pickaxe.
+                check(ArmorShare.forPick(p)==16-GemPlan.toolFund(FieldKit.gemKit(p)) && ArmorShare.forPick(recipient)==0,
+                        "wrong share for a first pickaxe");
+                recipient.getInventory().add(new ItemStack(Items.DIAMOND_PICKAXE));
                 var aborted=ArmorShare.offer(p,recipient,false);
                 check(aborted!=null,"no spare armor offer");
                 aborted.receive().stop(recipient);
@@ -257,6 +266,8 @@ final class SupplyProbe {
                 pick.setDamageValue(pick.getMaxDamage() - 43);
                 check(ArmorShare.surplus(p)==5 && FieldKit.diamondPick(p),"gave away replacement or retired a usable pick");
                 pick.setDamageValue(pick.getMaxDamage() - 97);
+                // Eight are a chestplate only for somebody who has the tools already.
+                for (var tool : List.of(Items.DIAMOND_SWORD,Items.DIAMOND_AXE)) recipient.getInventory().add(new ItemStack(tool));
                 var gift=ArmorShare.offer(p,recipient,false);
                 check(gift!=null && ArmorShare.surplus(p)==8,"no armor offer");
                 job=gift;
