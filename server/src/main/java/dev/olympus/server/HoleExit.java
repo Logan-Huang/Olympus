@@ -61,7 +61,7 @@ final class HoleExit implements Skill {
     private int room = HolePlan.ROOM;
 
     private final Map<BlockPos, BlockState> remembered = new HashMap<>();
-    private final Set<BlockPos> refused = new HashSet<>(), hole = new HashSet<>();
+    private final Set<BlockPos> refused = new HashSet<>(), hole = new HashSet<>(), dug = new HashSet<>();
     private record Move(Act act, BlockPos from, BlockPos to, List<BlockPos> cuts) {}
     private Move step;
     /** Moves settled beforehand: a small stair of carried blocks, so that the hole holds nobody after this. */
@@ -149,7 +149,7 @@ final class HoleExit implements Skill {
         return think(p);
     }
 
-    private HoleSight sight(EntityPlayerMPFake p) { return new HoleSight(p, claims, rules, remembered, refused, disliked); }
+    private HoleSight sight(EntityPlayerMPFake p) { return new HoleSight(p, claims, rules, remembered, refused, disliked).inside(hole, dug); }
 
     private Outcome think(EntityPlayerMPFake p) {
         var feet = HoleSight.feet(p);
@@ -355,6 +355,7 @@ final class HoleExit implements Skill {
             return Outcome.RUNNING;
         }
         cuts++;
+        dug.add(working.immutable());
         var was = remembered.get(working);
         if (was != null && !HoleSight.plant(was)) rules.cut(working, was);
         remembered.put(working, p.level().getBlockState(working));
@@ -494,5 +495,6 @@ final class HoleExit implements Skill {
         @Override public boolean loose(HolePlan.At pos) { return ground.loose(pos); }
         @Override public boolean place(HolePlan.At pos) { return ground.place(pos); }
         @Override public int dislike(HolePlan.At feet) { return ground.dislike(feet); }
+        @Override public boolean inside(HolePlan.At feet) { return ground.inside(feet); }
     }
 }

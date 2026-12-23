@@ -61,6 +61,8 @@ final class HolePlan {
         default boolean place(At pos) { return true; }
         /** Added to the cost of getting out here, such as where the same hole was left before. */
         default int dislike(At feet) { return 0; }
+        /** The hole itself, which cannot be walked to any more from a block or two up, or a cell cut on this very way out. No ground outside. */
+        default boolean inside(At feet) { return false; }
     }
 
     /** @param cuts blocks to take away before the move, nearest first. For {@link Act#GATHER} the block to take for its own sake. */
@@ -326,7 +328,7 @@ final class HolePlan {
         if (step.act() == Act.GATHER || step.act() == Act.PILLAR || pocket.cells().contains(feet)) return false;
         if (step.act() == Act.DOOR) return true;
         // On top of a fence nobody walks on.
-        if (ground.kind(feet.below()) == Kind.TALL) return false;
+        if (ground.kind(feet.below()) == Kind.TALL || ground.inside(feet)) return false;
         return free(feet) && free(feet.above()) && !step.cuts().contains(feet) && !step.cuts().contains(feet.above());
     }
 

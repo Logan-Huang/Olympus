@@ -17,7 +17,7 @@ class HolePlanTest {
     /** Flat ground with its surface at feet height 0. Everything is in view unless it is said not to be. */
     private static final class Land implements HolePlan.Ground {
         final Map<At, Kind> changed = new HashMap<>();
-        final Set<At> kept = new HashSet<>(), falling = new HashSet<>();
+        final Set<At> kept = new HashSet<>(), falling = new HashSet<>(), inside = new HashSet<>();
         int cut = 17;
         boolean gifts = true;
 
@@ -35,6 +35,7 @@ class HolePlanTest {
         @Override public int cut(At pos) { return kept.contains(pos) ? HolePlan.NEVER : cut; }
         @Override public boolean gift(At pos) { return gifts && kind(pos) == Kind.FIRM; }
         @Override public boolean loose(At pos) { return falling.contains(pos); }
+        @Override public boolean inside(At feet) { return inside.contains(feet); }
 
         HolePlan.Plan plan(int x, int y, int z, int supply) {
             var start = new At(x, y, z);
@@ -168,6 +169,22 @@ class HolePlanTest {
         var plan = land.plan(0, -30, 0, 0);
         assertFalse(plan.open());
         assertEquals(Act.CLIMB, plan.first().act());
+    }
+
+    @Test void theHoleAndTheOwnShaftAreNoWayOut() {
+        // Two blocks up on carried earth, in a pocket deep in the rock, with the next block over the head just out.
+        var rock = new Land();
+        rock.cut = 152;
+        rock.gifts = false;
+        for (int y = -12; y <= -11; y++) rock.set(Kind.OPEN, 0, y, 1);
+        for (int y = -10; y <= -8; y++) rock.set(Kind.OPEN, 0, y, 0);
+        // The feet do not get back into the pocket from here. Taken for ground outside, it is worth cutting down to.
+        assertTrue(rock.plan(0, -10, 0, 4).open());
+        rock.inside.add(new At(0, -12, 1));
+        for (int y = -10; y <= -8; y++) rock.inside.add(new At(0, y, 0));
+        var plan = rock.plan(0, -10, 0, 4);
+        assertFalse(plan.open());
+        assertTrue(plan.steps().stream().allMatch(step -> step.act() == Act.PILLAR), plan.toString());
     }
 
     @Test void breakingTimeIsVanillas() {
