@@ -51,6 +51,9 @@ final class BaseProject extends ConstructionJob {
     }
     boolean cutOff() { return !noRoom; }
 
+    /** The town whose street this house has to join. */
+    Townscape town() { return neighborhood; }
+
     /** Look somewhere else. Whoever is still on the way to the old place is called back by the manager. */
     void moveTo(BlockPos where) {
         var old = meeting != null ? meeting : sought;
