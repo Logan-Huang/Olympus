@@ -39,12 +39,17 @@ final class HoleWatch {
         static final int REFUSALS = 4, APART = 10, BALKED = 200;
         private int minX, maxX, minZ, maxZ, paced;
         private int refusals, firstRefusal, lastRefusal;
+        private int atX, atZ;
         private boolean roams;
         private final Set<Long> columns = new HashSet<>();
         private int since, wished, lastWish = Integer.MIN_VALUE / 2, failed = Integer.MIN_VALUE / 2, idle, last = Integer.MIN_VALUE / 2;
 
         void feet(int x, int z, int now) {
             long column = ((long) x << 32) | (z & 0xffffffffL);
+            // Nobody walks that far in a tick. After a respawn or a portal nothing from before counts.
+            if (!columns.isEmpty() && Math.max(Math.abs(x - atX), Math.abs(z - atZ)) >= WIDE) settle(now);
+            atX = x;
+            atZ = z;
             // A gap in the watch, as after a fight or a night, starts it afresh.
             if (now < last || now - last > 40 || !columns.contains(column) && columns.size() >= COLUMNS) reset(now);
             if (!roams || now - last > 40 || Math.max(maxX, x) - Math.min(minX, x) >= WIDE || Math.max(maxZ, z) - Math.min(minZ, z) >= WIDE) {
@@ -91,13 +96,19 @@ final class HoleWatch {
         /** A walk got there: it is no bad place to start from. */
         void arrived() { refusals = 0; }
 
-        /** The job is busy trying again and again, with a pause each time, and none of its walks gets away from here. */
+        /** One try after the other, with a pause each time, and none gets away from here. */
         boolean balked(int now) {
             return refusals >= REFUSALS && lastRefusal - firstRefusal >= BALKED && now - lastRefusal <= FAILED;
         }
 
         boolean pacing(int now) { return paced >= PACING && now - lastWish <= RECENT; }
-        void failed(int now) { failed = now; }
+
+        /** Job after job that ends here is no better than walk after walk. */
+        void failed(int now) {
+            failed = now;
+            refused(now);
+        }
+
         void job(boolean busy) { idle = busy ? 0 : idle + 1; }
 
         boolean vain(int now) { return wished >= VAIN && now - lastWish <= RECENT; }
@@ -113,6 +124,8 @@ final class HoleWatch {
         int goalTick = Integer.MIN_VALUE / 2, watched = Integer.MIN_VALUE / 2, quiet = Integer.MIN_VALUE / 2;
         /** Nothing to be done here for somebody without a job. One with a job may still have reason to leave. */
         int content = Integer.MIN_VALUE / 2;
+        /** It has tried and found no way. The same for that. */
+        int beaten = Integer.MIN_VALUE / 2;
         int pinned = Integer.MIN_VALUE / 2, looked = Integer.MIN_VALUE / 2, pins, patience;
         /** What takes it out: {@link HoleExit}, or {@link TreeDescent} from a crown nobody walks off. */
         Skill exit;
@@ -284,7 +297,8 @@ final class HoleWatch {
         boolean pacing = body.stay.pacing(now);
         boolean balked = body.stay.balked(now);
         if (!body.urgent && !idle && !pacing && !balked && !body.stay.vain(now)) return Turn.NONE;
-        if (idle && now < body.content && body.content - now < 10_000 && now - body.goalTick > Stay.FAILED) return Turn.NONE;
+        boolean rests = !balked && now < body.content && body.content - now < 10_000 || now < body.beaten && body.beaten - now < 10_000;
+        if (idle && rests && now - body.goalTick > Stay.FAILED) return Turn.NONE;
         // The job climbs out by itself.
         if (now >= body.leaves && now - body.leaves <= 5) return Turn.NONE;
         if (p.isSleeping() || p.isPassenger() || p.containerMenu != p.inventoryMenu || p.isUsingItem() || !p.onGround() && !p.isInWater()) return Turn.NONE;
@@ -301,12 +315,13 @@ final class HoleWatch {
         // A way on that is out of view counts, unless a good while of walking about in here has not found it.
         boolean hole = pacing || balked ? !pocket.room() : pocket.hole();
         boolean free = !hole && vain, crown = !here && vain && !pocket.room() && TreeDescent.stranded(p);
-        if (!crown && (!free && !hole || here || (!free || balked) && perch(p, pocket) || idle && pocket.doubt() && body.stay.length(now) < Stay.UNSURE)) {
+        if (!crown && (!free && !hole || here || (!free || balked) && perch(p, pocket) || idle && !balked && pocket.doubt() && body.stay.length(now) < Stay.UNSURE)) {
             body.quiet = now + 20;
             return Turn.NONE;
         }
-        // Without an errand a room with a closed door is as good a place as any, and so is any hole until morning.
-        if (!errand && !busy && (MobDrops.night(p.level().getOverworldClockTime()) || doors(p, pocket))) {
+        // Without an errand a room with a closed door is as good a place as any, and so is any hole until morning. Whose jobs
+        // all end here at once has one, and only does not get as far as a walk.
+        if (!errand && !busy && !balked && (MobDrops.night(p.level().getOverworldClockTime()) || doors(p, pocket))) {
             body.content = now + 200;
             return Turn.NONE;
         }
@@ -376,7 +391,7 @@ final class HoleWatch {
         }
         // Said once. The job goes on by its own means or gives up, and a later one may find things changed.
         int rest = body.returns == 0 ? 600 : 2400;
-        if (now - body.goalTick > now - body.began + Stay.FAILED) body.content = now + rest;
+        if (now - body.goalTick > now - body.began + Stay.FAILED) body.beaten = now + rest;
         else body.quiet = now + rest;
         return Turn.NONE;
     }

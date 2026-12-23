@@ -201,6 +201,9 @@ public final class HoleProbe {
     private record Case(String shape, String pack, String job, int limit) {
         String name() { return shape + "/" + pack + "/" + job; }
         boolean stays() { return job.equals("smelt") || job.equals("quarry") || job.equals("nighthole"); }
+        boolean night() { return job.startsWith("night"); }
+        /** Getting out is all there is to it. */
+        boolean only() { return job.equals("idle") || job.equals("nightfail"); }
         boolean pair() { return job.equals("follow"); }
     }
 
@@ -217,6 +220,7 @@ public final class HoleProbe {
         for (var shape : List.of("2x1d2", "2x1d3", "2x2d2")) list.add(new Case(shape, "sword", "fight", 1800));
         list.add(new Case("deadend", "empty", "walk", 2400));
         for (var pack : List.of("empty", "dirt", "pick")) list.add(new Case("hall", pack, "retry", 1200));
+        for (var shape : List.of("2x1d3", "stone2")) for (var pack : List.of("empty", "dirt")) list.add(new Case(shape, pack, "nightfail", 1200));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
         list.add(new Case("workface", "pick", "quarry", 1500));
         list.add(new Case("2x1d1", "pick", "nighthole", 1500));
@@ -326,14 +330,14 @@ public final class HoleProbe {
         batch++;
         HoleWatch.clear();
         for (var entity : level.getEntities((Entity) null, new AABB(-400, -64, -400, 400, 100, 400), e -> e instanceof ItemEntity || e instanceof Enemy)) entity.discard();
-        boolean night = cases.get(next).job.equals("nighthole");
+        boolean night = cases.get(next).night();
         server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), "time set " + (night ? 13000 : 1000));
         var fresh = new ArrayList<Run>();
         int slot = 0;
         while (next < cases.size() && slot < PER_BATCH) {
             var test = cases.get(next);
             // A leader takes a place of its own. A night is for the sleeper alone.
-            if (test.pair() && slot + 1 >= PER_BATCH || test.job.equals("nighthole") != night) break;
+            if (test.pair() && slot + 1 >= PER_BATCH || test.night() != night) break;
             var agent = agent(slot);
             var origin = new BlockPos(slot % 5 * 60 - 120, F, slot / 5 * 60 - 60);
             clean(level, origin);
@@ -477,6 +481,13 @@ public final class HoleProbe {
         if (took > 15_000_000) log.info("HOLES_SLOW case={} micros={} states={} rays={}", run.test, took / 1000, planStates - before, planRays - raysBefore);
     }
 
+    /** As a miner's way home that finds no footing: it fails on its first tick. */
+    private static final class Dud implements Skill {
+        @Override public Outcome tick(EntityPlayerMPFake p) { return Outcome.FAILED; }
+        @Override public void stop(EntityPlayerMPFake p) {}
+        @Override public String detail() { return "unstable footing"; }
+    }
+
     /** As a builder does it whose supplies are out of reach: a walk that is refused at once, a pause, the same again. */
     private static final class Retry implements Skill {
         private final BlockPos goal;
@@ -513,6 +524,8 @@ public final class HoleProbe {
             Skill skill = switch (run.test.job) {
                 case "walk", "fight" -> new Walk(origin.offset(14, 0, 0), 1);
                 // So near that the walk does not explore, and over the rim.
+                // At night, and every job ends at once without a walk that leads anywhere.
+                case "nightfail" -> new Dud();
                 case "retry" -> new Retry(origin.offset(5, 0, 0));
                 case "gather" -> tasks.gather(3, null);
                 case "follow" -> tasks.follow(run.p, online(run.p.level().getServer(), run.leader));
@@ -548,7 +561,7 @@ public final class HoleProbe {
         if (run.again >= 0 && run.again-- == 0 && !run.running && run.doneAt < 0) order(run);
         if (TRACE && tick % 10 == 0) LoggerFactory.getLogger("olympus-test").info("HOLE_TRACE {} t={} at={} job={}", run.test.name(), tick,
                 String.format(java.util.Locale.ROOT, "%.2f,%.2f,%.2f", p.getX() - run.pit.origin.getX(), p.getY() - F, p.getZ() - run.pit.origin.getZ()), tasks.report(run.agent));
-        boolean done = run.test.stays() ? run.doneAt >= 0 : run.outAt >= 0 && (run.doneAt >= 0 || run.test.job.equals("idle"));
+        boolean done = run.test.stays() ? run.doneAt >= 0 : run.outAt >= 0 && (run.doneAt >= 0 || run.test.only());
         if (!done && tick < run.test.limit && p.isAlive()) return;
         run.over = true;
         run.broken += mined(p);
@@ -588,7 +601,7 @@ public final class HoleProbe {
     /** Good when it got out and its job was done, or when it stayed with a job that belongs there. */
     private static boolean good(Run run) {
         return run.p.isAlive() && (run.test.stays() ? !run.left && (run.doneAt >= 0 || run.test.job.equals("nighthole"))
-                : run.outAt >= 0 && (run.doneAt >= 0 || run.test.job.equals("idle")));
+                : run.outAt >= 0 && (run.doneAt >= 0 || run.test.only()));
     }
 
     private void report(Run run) {
