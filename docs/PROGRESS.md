@@ -1,4 +1,42 @@
-# Progress · December 22, 2026
+# Progress · December 23, 2026
+
+## December 23 · Fights and holes
+
+Merged locally, not pushed or installed. The decisions are in [ADR 0038](DECISIONS/0038-fights.md) and [ADR 0039](DECISIONS/0039-out-of-holes.md). Everything ran in disposable worlds. The arenas are flat or small, so the numbers say how a single fight or climb goes, not how long a crew of 25 lives.
+
+**Fights.** Deaths out of fights, before and after:
+
+| Benchmark | Before | After |
+| --- | --- | --- |
+| `smokeRangedDuels`, archers, pillagers and witches | 51 of 880 | 0 of 880, twice |
+| `smokeMeleeDuels`, solo and creepers | 44 of 888 | 0, 0 and 3 of 888 |
+| The same with spiders, brutes, slimes and other special mobs | 27 of 504 | 0 of 504 |
+| Rough ground | 49 of 288 | 2 of 288 (3 to 5 in later runs) |
+| Two to four workers against six and twelve mobs | 4 workers, 16 of 36 fights won | 0 workers, 28 of 36 won |
+| A melee mob and a skeleton together | 56 of 256 | 14 of 256 |
+
+The three deaths in the last solo run were all bare hands against two spiders. That case has cost between none and three of 18 in every version since, so read the row as a few in a thousand, not as zero.
+
+A fed worker without a weapon now takes on up to three weak mobs, whether they have hit it or not. It used to leave them.
+
+`smokeTest` had failed since the merge of these fights. Two places in the new code counted a hit from before a stop, and following had gained patience behind every corner. Both are corrected in `859809c`. The defense step of the test now has a case of its own for each rule: an old hit is not answered after a resume, and a stopped worker does nothing to a husk beside it for 24 ticks.
+
+**Out of holes.** `smokeHoles` puts workers with an ordinary job into small holes.
+
+| Benchmark | Before | After |
+| --- | --- | --- |
+| Small holes on a flat world: got out and did the job | 9 of 188 | 227 to 230 of 234, median 93 ticks to get out |
+| Natural hollows and cave pockets, seed 100 | 7 of 63 | 47 of 63 and 46 of 60 |
+| The same, seed 791 | not measured | 14 of 20 |
+| Savanna wood orders, ticks spent stuck, seed 100 | 13,774 and 8,471 | 6,265 |
+| The same, seed 791 | about the same | 6,225 |
+
+Not solved:
+
+- Water hidden in the walls floods the hole in all six `seep` cases, and one worker drowned. The pocket under a lake fails in about half of its cases.
+- About a quarter of the natural places stay closed for the whole four minutes of the benchmark.
+- `orionFlood`, `fieldCellar`, `hadesBank` and `artemisBank` fail now and then or always. They did before.
+- Bare hands against armored mobs, a skeleton behind a zombie, and a creeper inside a crowd of twelve remain dangerous. Endermen were hardly fought at all.
 
 ## December 22 · Whole trees
 
