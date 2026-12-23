@@ -239,6 +239,12 @@ final class Claims {
         }
         return false;
     }
+    /** Bare ground of the path round a house where this player does not work: not its ground plan, and no step or column of its crew. */
+    boolean foreignPath(BlockPos pos, java.util.UUID player) {
+        if (!foreignYard(pos, player) || foreignPlot(pos, player)) return false;
+        for (var e : yards.entrySet()) if (e.getKey() != null && e.getValue().contains(pos) && e.getKey().laid(pos)) return false;
+        return true;
+    }
     /** In the yard of another project than this one. */
     boolean inYard(BlockPos pos, ConstructionJob own) {
         for (var e : yards.entrySet()) if (e.getKey() != own && e.getValue().contains(pos)) return true;

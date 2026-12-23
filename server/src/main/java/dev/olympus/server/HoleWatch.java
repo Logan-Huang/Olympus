@@ -177,6 +177,8 @@ final class HoleWatch {
         /** Walls hold it, not only a walk that gets nowhere. */
         boolean held;
         boolean urgent;
+        /** The first try in this hole, in a yard of others, found nothing it may open. */
+        boolean pressed;
     }
 
     // Walks have no agent and no job table. They leave a note here for the player they move, on the server thread.
@@ -316,6 +318,8 @@ final class HoleWatch {
     /** Ways out begun in one place without an end to any of them. */
     private static final int STARTS = 6;
     private static final int AIR = 120;
+    /** Ticks until the second try in a yard of others. Nothing there changes by waiting. */
+    private static final int PRESSED = 40;
     /** Ticks without a reflex before a climb begins. */
     private static final int CALM = 20;
 
@@ -375,7 +379,10 @@ final class HoleWatch {
             body.content = now + 200;
             return Turn.NONE;
         }
-        if (!body.rounds.begins(feet.getX(), feet.getY(), feet.getZ(), now)) body.exits.clear();
+        if (!body.rounds.begins(feet.getX(), feet.getY(), feet.getZ(), now)) {
+            body.exits.clear();
+            body.pressed = false;
+        }
         if (body.rounds.count >= STARTS) {
             // Something takes the controls away each time. Said once, and a rest for whatever that is.
             Olympus.LOG.info("event=hole_giveup agent={} from={} at={} ticks=0 cut=0 placed=0 detail=interrupted again and again", p.getScoreboardName(),
@@ -386,7 +393,7 @@ final class HoleWatch {
         }
         body.hole = feet.immutable();
         body.holeTick = body.began = now;
-        var way = new HoleExit(claims, errand ? body.goal : null).avoiding(Map.copyOf(body.exits)).room(room);
+        var way = new HoleExit(claims, body.pressed ? HoleExit.pressed(claims) : HoleExit.ordinary(claims), errand ? body.goal : null).avoiding(Map.copyOf(body.exits)).room(room);
         body.held = !crown && !free;
         // The careful way down has not worked from here. Next time the last resort is allowed too.
         var descent = body.rounds.count > 0 ? new TreeDescent(claims).bold() : new TreeDescent(claims);
@@ -439,6 +446,10 @@ final class HoleWatch {
         }
         // Said once. The job goes on by its own means or gives up, and a later one may find things changed.
         int rest = body.rounds.count == 0 ? 600 : 2400;
+        if (!body.pressed && detail.equals(HoleExit.SHUT) && claims.foreignYard(p.blockPosition(), p.getUUID())) {
+            body.pressed = true;
+            rest = PRESSED;
+        }
         if (now - body.goalTick > now - body.began + Stay.FAILED) body.beaten = now + rest;
         else body.quiet = now + rest;
         return Turn.NONE;

@@ -426,6 +426,8 @@ final class SchematicBuild extends ConstructionJob {
                 && p.getZ() >= origin.getZ() - 8 && p.getZ() < origin.getZ() + plan.length() + 8
                 && p.getY() >= origin.getY() - 8 && p.getY() < origin.getY() + plan.height() + 24;
     }
+    @Override boolean laid(BlockPos pos) { return scaffold.contains(pos) || outstanding.contains(pos) || claimedFix.contains(pos); }
+
     AABB area() {
         return new AABB(Vec3.atLowerCornerOf(origin), Vec3.atLowerCornerOf(origin.offset(plan.width(), plan.height(), plan.length())));
     }

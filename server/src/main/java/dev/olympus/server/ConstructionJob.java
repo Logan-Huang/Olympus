@@ -42,6 +42,8 @@ abstract class ConstructionJob {
     abstract boolean working(Agent agent);
     /** This player works here and may move earth in the yard to get out of a hole. */
     boolean digs(java.util.UUID player) { return false; }
+    /** A block the crew put there for a while, such as a step or a column of earth. It is not the ground. */
+    boolean laid(BlockPos pos) { return false; }
     void releaseExtra(Agent agent) { throw new IllegalStateException("Cannot release a core builder"); }
     abstract void transfer(Agent from, Agent to);
     abstract BlockPos rally();

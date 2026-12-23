@@ -50,7 +50,10 @@ public final class SiteHoleProbe {
             KIT = Map.of("oak_planks", 192, "dirt", 16), FILL = Map.of("oak_planks", 64, "dirt", 32);
 
     private interface Ground { void carve(ServerLevel level, BlockPos origin); }
-    private record Hand(BlockPos start, Map<String, Integer> pack) {}
+    /** @param guest has nothing to do with this house and only wants to walk on */
+    private record Hand(BlockPos start, Map<String, Integer> pack, boolean guest) {
+        Hand(BlockPos start, Map<String, Integer> pack) { this(start, pack, false); }
+    }
     private record Case(String name, Plan plan, Ground ground, List<Hand> hands, int budget) {}
     private enum Plan { HUT, CLOSET, PORCH }
 
@@ -64,6 +67,7 @@ public final class SiteHoleProbe {
         int age = -60, builtAt = -1, failures;
         Run(Case work, BlockPos origin, List<Agent> crew) { this.work = work; this.origin = origin; this.crew = crew; }
         String key(Agent a) { return work.name + "/" + a.alias(); }
+        boolean guest(Agent a) { return work.hands.get(crew.indexOf(a)).guest; }
     }
 
     private final PocketWatch holes = new PocketWatch(-64, -30);
@@ -73,6 +77,7 @@ public final class SiteHoleProbe {
     private final Map<Plan, SchematicPlan> plans = new HashMap<>();
     private final List<String> trapped = new ArrayList<>();
     private final List<String> unfinished = new ArrayList<>();
+    private final List<String> spoiled = new ArrayList<>();
     private final Map<String, String> lines = new LinkedHashMap<>();
     private List<SchematicMaterials.Recipe> recipes;
     private SchematicArchive archive;
@@ -163,6 +168,10 @@ public final class SiteHoleProbe {
         // One of two is at the bottom with empty hands. The other has the whole kit.
         all.add(new Case("mate", Plan.HUT, (level, at) -> dig(level, at.offset(3, 0, 3), 2, 3, 1),
                 List.of(new Hand(new BlockPos(3, -3, 3), NONE), new Hand(new BlockPos(1, 0, -4), KIT)), 2 * BUDGET));
+        // Somebody from elsewhere fell into a pit on the path round the house and has nothing in the pack. The crew goes on building.
+        all.add(new Case("guest-bare", Plan.HUT, (level, at) -> dig(level, at.offset(-3, 0, 3), 1, 2, 1),
+                List.of(new Hand(new BlockPos(1, 0, -4), KIT), new Hand(new BlockPos(5, 0, -4), KIT),
+                        new Hand(new BlockPos(-3, -2, 3), NONE, true)), 2 * BUDGET));
         // Stone in the way and no pickaxe, but wood to make one.
         all.add(new Case("stone-logs", Plan.HUT, (level, at) -> fill(level, at.offset(2, 0, 2), at.offset(3, 1, 3), Blocks.STONE.defaultBlockState()),
                 List.of(new Hand(new BlockPos(1, 0, -4), Map.of("oak_planks", 192, "dirt", 8, "oak_log", 4))), 2 * BUDGET));
@@ -214,6 +223,7 @@ public final class SiteHoleProbe {
         if (!running.isEmpty() || !waiting.isEmpty() || (ONLY.isEmpty() || ONLY.contains("yard")) && !yards(server, level)) return false;
         lines.values().forEach(LOG::info);
         LOG.info("SITE_HOLES cases={} stuck={} names={} unfinished={}", lines.size(), trapped.size(), trapped, unfinished);
+        check(REPORT || spoiled.isEmpty(), "A house with a guest beside it was not finished as planned: " + spoiled);
         check(REPORT || trapped.isEmpty(), "Builders stood too long in a pocket (limit " + LIMIT + " ticks, more for deep ones and rock): " + trapped);
         return true;
     }
@@ -305,7 +315,7 @@ public final class SiteHoleProbe {
         if (run.age < 0) return true;
         if (run.age == 0) {
             var plan = plans.get(run.work.plan);
-            run.build = new SchematicBuild(plan, run.origin, run.crew, tasks, archive, recipes, null);
+            run.build = new SchematicBuild(plan, run.origin, run.crew.stream().filter(a -> !run.guest(a)).toList(), tasks, archive, recipes, null);
             tasks.claims().reserveYard(run.build, run.build.area());
             for (var agent : run.crew) {
                 var p = player(server, agent);
@@ -320,6 +330,8 @@ public final class SiteHoleProbe {
             check(p != null && p.isAlive(), "Lost " + run.key(agent));
             p.getFoodData().setFoodLevel(20);
             holes.tick(level, run.key(agent), p, run.age, tasks.state(agent));
+            if (run.guest(agent)) for (var step : run.build.pillars())
+                check(!tasks.claims().foreignPath(step, agent.id()), "A guest may take a step of the crew at " + step.toShortString());
             if (stuck(run, agent, p)) {
                 run.longest.merge(agent, run.age - run.since.computeIfAbsent(agent, a -> run.age), Math::max);
                 run.outAt.remove(agent);
@@ -328,7 +340,7 @@ public final class SiteHoleProbe {
                 run.outAt.putIfAbsent(agent, run.age);
             }
             if (run.again.getOrDefault(agent, -1) == run.age) {
-                run.build.transfer(agent, agent);
+                if (!run.guest(agent)) run.build.transfer(agent, agent);
                 start(server, run, agent);
             }
         }
@@ -348,6 +360,12 @@ public final class SiteHoleProbe {
     }
 
     private void start(MinecraftServer server, Run run, Agent agent) {
+        if (run.guest(agent)) {
+            tasks.start(agent, player(server, agent), UUID.randomUUID(), new Walk(run.origin.offset(-3, 0, -9), 1), result -> {
+                if (!result.status().equals("succeeded") && run.build.active()) run.again.put(agent, run.age + 20);
+            });
+            return;
+        }
         tasks.start(agent, player(server, agent), UUID.randomUUID(), run.build.member(agent), result -> {
             run.build.finished(result);
             if (result.status().equals("succeeded") || run.build.built() || !run.build.active()) return;
@@ -391,11 +409,30 @@ public final class SiteHoleProbe {
         boolean perched = run.work.plan != Plan.HUT && !run.build.built()
                 && run.crew.stream().anyMatch(a -> player(server, a).getBlockY() > run.origin.getY() + 1);
         if (worst > limit(run.work.name) || !out || perched) trapped.add(run.work.name);
+        if (run.crew.stream().anyMatch(run::guest)) {
+            var odd = odd(level, run);
+            LOG.info("SITE_GUEST case={} built={} odd={}", run.work.name, run.build.built(), odd);
+            if (!run.build.built() || !odd.isEmpty()) spoiled.add(run.work.name);
+        }
         // Every crew has all it needs. One alone may be out of boards or time.
         if (run.crew.size() > 1 && !run.build.built()) unfinished.add(run.work.name);
         run.build.pause();
         for (var agent : run.crew) tasks.cancel(agent, player(server, agent));
         for (var item : level.getEntitiesOfClass(ItemEntity.class, new AABB(run.origin).inflate(24))) item.discard();
+    }
+
+    /** Where the house, the ground under it or the air round it is not as it should be. */
+    private static List<String> odd(ServerLevel level, Run run) {
+        var hut = hut();
+        var odd = new ArrayList<String>();
+        for (var at : BlockPos.betweenClosed(-4, -3, -4, 10, 5, 10)) {
+            boolean plan = at.getX() >= 0 && at.getX() < 7 && at.getZ() >= 0 && at.getZ() < 7;
+            if (at.getY() < 0 && !plan) continue;
+            var state = level.getBlockState(run.origin.offset(at));
+            boolean right = at.getY() < 0 ? !state.isAir() : hut.containsKey(at) ? state.equals(planks()) : state.isAir();
+            if (!right) odd.add(at.toShortString() + " " + BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath());
+        }
+        return odd;
     }
 
     /** Blocks put down that no plan here asks for. */

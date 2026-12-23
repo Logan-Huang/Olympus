@@ -51,6 +51,24 @@ final class HoleExit implements Skill {
         };
     }
 
+    /**
+     * For the second try of somebody held in a yard of others, after the first found nothing it may open: the bare ground of
+     * the path round the house, too. The ground plan stays closed. Its crew looks at each place there once and would not
+     * notice what has changed since.
+     */
+    static Rules pressed(Claims claims) {
+        var strict = ordinary(claims);
+        return new Rules() {
+            @Override public boolean mayCut(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
+                return strict.mayCut(p, pos, state) || claims.foreignPath(pos, p.getUUID()) && !claims.building(pos)
+                        && HoleSight.natural(p, pos, state) && HoleSight.earth(p, pos, state);
+            }
+            @Override public boolean mayPlace(EntityPlayerMPFake p, BlockPos pos) { return strict.mayPlace(p, pos); }
+        };
+    }
+
+    static final String SHUT = "no way out of here that is mine to open";
+
     /** Long enough for a few blocks of stone with bare hands. */
     private static final int LIMIT = 6000, MISTAKES = 10, CLIMB = 24;
     private final Claims claims;
@@ -178,7 +196,7 @@ final class HoleExit implements Skill {
         int slot = HoleSight.plain(p, rules::maySpend);
         double dx = toward == null ? 0 : toward.x - p.getX(), dz = toward == null ? 0 : toward.z - p.getZ();
         var plan = new HolePlan(doors ? sight : new Shut(sight), HoleSight.supply(p, rules::maySpend), HoleSight.worth(p, slot), dx, dz).find(HoleSight.at(feet), pocket);
-        if (plan == null || plan.steps().isEmpty()) return fail(p, "no way out of here that is mine to open");
+        if (plan == null || plan.steps().isEmpty()) return fail(p, SHUT);
         var first = plan.first();
         if (!headway.made(HoleSight.at(feet), cuts + placed, ticks)) {
             String why = "to and fro in the hole";
