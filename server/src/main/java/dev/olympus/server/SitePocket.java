@@ -95,12 +95,12 @@ final class SitePocket {
         return level || up && !ground.known(head) || up && !ground.known(over);
     }
 
-    /** Whether part of a column down to a hard fall has not been looked at yet. */
+    /** An open column next door that goes down out of sight. What lies over a wall does not count: leaning over shows none of it. */
     private static boolean unseen(Ground ground, Cell column) {
-        for (int dy = 1; dy >= -5; dy--) {
+        if (!ground.clear(column) || !ground.clear(column.offset(0, 1, 0))) return false;
+        for (int dy = -1; dy >= -5; dy--) {
             var cell = column.offset(0, dy, 0);
-            if (!ground.known(cell)) return true;
-            if (dy < 1 && wall(ground, cell)) return false;
+            if (!ground.clear(cell)) return !ground.known(cell);
         }
         return false;
     }

@@ -162,5 +162,11 @@ class SitePocketTest {
         for (int x = -1; x <= 1; x++) plot.hole(x, -1, 7);
         assertEquals(new SitePocket.Room(Set.of(new Cell(0, 1, 1), new Cell(0, 1, 0)), true), room(plot, 0, 1, 1));
         assertEquals(null, room(plot, 5, 0, 5).edge());
+        // From the bottom of a hole nobody sees more by leaning against its wall.
+        var hole = new Plot();
+        hole.hole(0, 0, 2);
+        hole.unseen.add(new Cell(1, 0, 0));
+        assertTrue(room(hole, 0, -2, 0).open());
+        assertEquals(null, room(hole, 0, -2, 0).edge());
     }
 }
