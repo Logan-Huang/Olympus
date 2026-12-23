@@ -51,7 +51,7 @@ public final class SiteHoleProbe {
     private interface Ground { void carve(ServerLevel level, BlockPos origin); }
     private record Hand(BlockPos start, Map<String, Integer> pack) {}
     private record Case(String name, Plan plan, Ground ground, List<Hand> hands, int budget) {}
-    private enum Plan { HUT, CLOSET }
+    private enum Plan { HUT, CLOSET, PORCH }
 
     private static final class Run {
         final Case work;
@@ -120,6 +120,12 @@ public final class SiteHoleProbe {
             all.add(new Case("closet-" + pack.getKey(), Plan.CLOSET, (level, at) -> {
                 for (var b : closet().entrySet()) if (b.getKey().getX() < 4) level.setBlock(at.offset(b.getKey()), planks(), 2);
             }, List.of(new Hand(new BlockPos(1, 1, 1), pack.getValue())), BUDGET));
+        // On a porch roof four blocks up, one and a half below the main roof, with the last tiles for the far side of it.
+        all.add(new Case("porch-kit", Plan.PORCH, (level, at) -> {
+            for (var b : porch().entrySet()) if (b.getValue().endsWith("planks")) level.setBlock(at.offset(b.getKey()), planks(), 2);
+            for (var b : porch().entrySet()) if (b.getKey().getY() == 5 && b.getKey().getZ() < 6)
+                level.setBlock(at.offset(b.getKey()), Blocks.OAK_SLAB.defaultBlockState(), 2);
+        }, List.of(new Hand(new BlockPos(3, 4, 0), Map.of("oak_slab", 14, "dirt", 32)), new Hand(new BlockPos(1, 0, -4), Map.of("dirt", 32))), 2 * BUDGET));
         // The ground under one side of the house lies two blocks lower, as in a hollow. The crew fills it in.
         Ground hollow = (level, at) -> {
             fill(level, at.offset(-6, -2, -4), at.offset(3, -1, 10), Blocks.AIR.defaultBlockState());
@@ -284,7 +290,7 @@ public final class SiteHoleProbe {
         boolean over = run.builtAt >= 0 && (run.crew.stream().allMatch(run.outAt::containsKey) || run.age - run.builtAt > LIMIT)
                 || run.age >= run.work.budget;
         // Nothing to build with: the case ends some time after the last body is out.
-        boolean broke = run.work.hands.stream().allMatch(h -> !h.pack.containsKey("oak_planks"));
+        boolean broke = run.work.plan != Plan.PORCH && run.work.hands.stream().allMatch(h -> !h.pack.containsKey("oak_planks"));
         if (broke && run.crew.stream().allMatch(a -> run.outAt.containsKey(a) && run.age - run.outAt.get(a) > 200)) over = true;
         if (!over) return true;
         finish(server, level, run);
@@ -330,7 +336,8 @@ public final class SiteHoleProbe {
                 run.builtAt < 0 ? run.age : run.builtAt, run.build.built());
         LOG.info(line);
         lines.put(run.work.name, line);
-        if (worst > limit(run.work.name) || !out) trapped.add(run.work.name);
+        // Up there nobody is in a pocket, but the house is not finished from there either.
+        if (worst > limit(run.work.name) || !out || run.work.plan == Plan.PORCH && !run.build.built()) trapped.add(run.work.name);
         run.build.pause();
         for (var agent : run.crew) tasks.cancel(agent, player(server, agent));
         for (var item : level.getEntitiesOfClass(ItemEntity.class, new AABB(run.origin).inflate(24))) item.discard();
@@ -398,14 +405,29 @@ public final class SiteHoleProbe {
         return b;
     }
 
+    /** Walls four high under a roof with a layer of slabs, and a porch roof along the front. */
+    private static Map<BlockPos, String> porch() {
+        var b = new LinkedHashMap<BlockPos, String>();
+        for (int x = 0; x < 7; x++) {
+            b.put(new BlockPos(x, 3, 0), "oak_planks");
+            for (int z = 1; z < 8; z++) {
+                if (x == 0 || x == 6 || z == 1 || z == 7) for (int y = 0; y <= 3; y++) b.put(new BlockPos(x, y, z), "oak_planks");
+                b.put(new BlockPos(x, 4, z), "oak_planks");
+                b.put(new BlockPos(x, 5, z), "oak_slab");
+            }
+        }
+        return b;
+    }
+
     private SchematicPlan analyze(Plan plan) {
-        var blocks = plan == Plan.HUT ? hut() : closet();
+        var blocks = plan == Plan.HUT ? hut() : plan == Plan.CLOSET ? closet() : porch();
         int w = 1 + blocks.keySet().stream().mapToInt(BlockPos::getX).max().orElseThrow();
         int h = 1 + blocks.keySet().stream().mapToInt(BlockPos::getY).max().orElseThrow();
         int l = 1 + blocks.keySet().stream().mapToInt(BlockPos::getZ).max().orElseThrow();
         var cells = new short[w * h * l];
-        blocks.keySet().forEach(at -> cells[(at.getY() * l + at.getZ()) * w + at.getX()] = 1);
-        var model = new SchematicFile.Model("schem", w, h, l, List.of("minecraft:air", "minecraft:oak_planks"), cells, blocks.size(),
+        blocks.forEach((at, id) -> cells[(at.getY() * l + at.getZ()) * w + at.getX()] = (short) (id.equals("oak_planks") ? 1 : 2));
+        var model = new SchematicFile.Model("schem", w, h, l,
+                List.of("minecraft:air", "minecraft:oak_planks", "minecraft:oak_slab[type=bottom,waterlogged=false]"), cells, blocks.size(),
                 0, 0, SharedConstants.getCurrentVersion().dataVersion().version(), 1);
         return SchematicPlan.analyze("holes-" + plan.name().toLowerCase(Locale.ROOT), model, recipes, Map.of());
     }

@@ -1939,8 +1939,9 @@ final class SchematicBuild extends ConstructionJob {
                     retryYardAt = now + 160;
                     return descend(p);
                 }
-                if (stuckDefers >= 6 && p.getBlockY() >= origin.getY() + 4 && pillarTop == null
-                        && p.onGround() && p.blockPosition().equals(stuckAt) && now >= retryYardAt) {
+                if (stuckDefers >= 2 && p.getBlockY() >= origin.getY() + 4 && pillarTop == null
+                        && p.onGround() && p.blockPosition().equals(stuckAt) && now >= retryYardAt
+                        && (stuckDefers >= 6 || ledge(p, stuckAt))) {
                     retryYardAt = now + 160;
                     exits = 0;
                     if (leave(p, null)) {
