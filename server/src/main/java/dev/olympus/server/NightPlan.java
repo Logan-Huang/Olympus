@@ -13,14 +13,6 @@ final class NightPlan {
 
     private NightPlan() {}
 
-    /**
-     * Who stays out of the dark until there is a house. A shield or good armor is enough to go on. A miner with a weapon
-     * is soon under the ground.
-     */
-    static boolean digsIn(boolean armed, boolean shield, int armor, boolean miner) {
-        return !shield && armor < 10 && (!armed || !miner);
-    }
-
     static boolean evening(long dayTime) { return dayTime >= DUSK && dayTime < DAWN; }
 
     /** Why an agent keeps going tonight. */
@@ -53,12 +45,6 @@ final class NightPlan {
      * sleep would leave the hunt and the cooking unfinished.
      */
     static boolean nightJob(String skill) { return skill.equals("foodtrip"); }
-
-    /** Timber far off, seeds and fields: work in the open, away from the walls. */
-    static boolean outing(String skill) { return skill.equals("gather") || skill.equals("forage") || waitsForSun(skill); }
-
-    /** Nothing grows faster for somebody who stands beside it all night. */
-    static boolean waitsForSun(String skill) { return skill.equals("garden"); }
 
     /** The same count vanilla uses in {@code SleepStatus.sleepersNeeded}. */
     static int needed(int players, int percentage) { return Math.max(1, (int) Math.ceil(players * percentage / 100f)); }

@@ -56,7 +56,6 @@ final class Initiative implements AutoCloseable {
     private record Attempt(BlockPos origin, int tick, int inventory) {}
     private final Map<Agent, Attempt> attempts = new HashMap<>();
     private final Map<Agent, Integer> failures = new HashMap<>();
-    private final Map<Agent, Integer> nights = new HashMap<>();
     private final LiveSnapshotWriter<Map<UUID, Home>> writer;
     private final Map<UUID, FieldNotes> fieldNotes = new HashMap<>();
     private final LiveSnapshotWriter<Map<UUID, FieldNotes>> fieldWriter;
@@ -431,17 +430,6 @@ final class Initiative implements AutoCloseable {
         return LoadedReturn.passage(tasks, at, settlement.completed().isEmpty()).fromTunnel(trail.tunnelSide());
     }
 
-    /** The chosen job, or a dugout when it would lead somebody without a shield away from the house in the dark. */
-    Skill beforeDark(Agent agent, EntityPlayerMPFake player, Tasks tasks, Skill job) {
-        if (job == null || !mode(agent).equals("civilization") || !priority(agent).equals("balanced") || onExpedition(agent)
-                || requests.containsKey(agent) || server.getTickCount() < nights.getOrDefault(agent, 0)) return job;
-        var night = NightDuty.instead(agent, player, tasks, job);
-        if (night == null) return job;
-        nights.put(agent, server.getTickCount() + 1200);
-        goals.put(agent, night.goal());
-        return night.action();
-    }
-
     /** One low-cost decision per idle opportunity. Goals are inventory thresholds, never endless gathering. */
     Skill choose(Agent agent, EntityPlayerMPFake player, Tasks tasks, Settlement settlement, boolean defense,
                  boolean spareBuilders) {
@@ -485,17 +473,6 @@ final class Initiative implements AutoCloseable {
                     obstacles.remove(agent);
                     return rescue;
                 }
-            }
-        }
-        if (mode(agent).equals("civilization") && priority(agent).equals("balanced") && !onExpedition(agent)
-                && !requests.containsKey(agent) && server.getTickCount() >= nights.getOrDefault(agent, 0)) {
-            var night = NightDuty.plan(agent, player, tasks, settlement, failures.getOrDefault(agent, 0));
-            if (night != null) {
-                // Rock or water underfoot. Try elsewhere in a minute.
-                nights.put(agent, server.getTickCount() + 1200);
-                goals.put(agent, night.goal());
-                obstacles.remove(agent);
-                return night.action();
             }
         }
         if (independent(agent) && !onExpedition(agent)) {

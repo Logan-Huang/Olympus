@@ -177,7 +177,7 @@ final class AgentManager {
             for (var next : rankedBuilders(center == null ? BlockPos.ZERO : center)) {
                 if (projectMember(next) || !b.accepts(prior, next) || !b.approaches.ready(next, now)
                         || !reflexes.state(next).isEmpty() || conversations.pending(next) || initiative.onExpedition(next)
-                        || !free(next) && !routine.onShift(next) || NightDuty.unfit(next, online(next), tasks, journal.settlement(), now - b.vacancies.get(prior))
+                        || !free(next) && !routine.onShift(next)
                         // Someone halfway through a tree finishes it first. The site can wait that long, not longer.
                         || now < b.vacancies.get(prior) + TREE_TIME && tasks.felling(next)) continue;
                 var p = online(next);
@@ -193,7 +193,6 @@ final class AgentManager {
                 Olympus.LOG.info("event=construction_backfill worker={} replaces={}", next.alias(), prior.alias());
                 break;
             }
-            if (b.vacancies.containsKey(prior)) NightDuty.call(rankedBuilders(center == null ? BlockPos.ZERO : center), tasks, now - b.vacancies.get(prior));
         }
         if (loadingSite != null) {
             if (reopening.poll() == null) return;
@@ -917,8 +916,7 @@ final class AgentManager {
                     if (expedition || needsMeal && p.getHealth() <= 8 && p.getFoodData().getFoodLevel() <= 12) continue;
                 } else if (expedition || needsMeal || p.getHealth() < 10 || p.getFoodData().getFoodLevel() < 10
                         || CaveAscent.underBank(p) || site instanceof BaseProject
-                        && (preparingMineKit(helper, p) || gatheringMineTimber(helper)
-                        || NightDuty.stays(helper, p, tasks.claims(), journal.settlement()))) continue;
+                        && (preparingMineKit(helper, p) || gatheringMineTimber(helper))) continue;
                 work = site.volunteer(helper, p);
                 if (work != null) nextVolunteer = (nextVolunteer + i + 1) % sites.size();
             }
@@ -1320,7 +1318,6 @@ final class AgentManager {
             if (skill == null) skill = initiative.choose(agent, player, tasks, settlement, reflexes.combat(agent),
                     residents >= 12 && !needsCrew && !building() && settlement.pending() == 0
                             && !settlement.completed().isEmpty());
-            skill = initiative.beforeDark(agent, player, tasks, skill);
             if (skill == null) {
                 if (shareStone(agent, player, settlement, tick)) return;
                 if (controller == null || !controller.canReason(agent) || performance.active() == Performance.ECO) continue;
@@ -1898,8 +1895,7 @@ final class AgentManager {
         var ranked = new java.util.ArrayList<Agent>();
         for (var agent : active.keySet()) {
             if (paused.contains(agent) || conversations.pending(agent) || !reflexes.state(agent).isEmpty()
-                    || initiative.onExpedition(agent) || projectMember(agent)
-                    || tasks.skill(agent).equals("nighthole")) continue;
+                    || initiative.onExpedition(agent) || projectMember(agent)) continue;
             var p = online(agent);
             if (p.level() != server.overworld() || !p.onGround() || p.isInLiquid() || p.getHealth() <= 6
                     || p.blockPosition().distSqr(center) > 90 * 90 || Protection.blocked(p.level(), p.blockPosition())) continue;
