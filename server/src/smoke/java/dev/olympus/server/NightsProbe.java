@@ -1,6 +1,7 @@
 package dev.olympus.server;
 
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -23,10 +24,14 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -73,6 +78,22 @@ public final class NightsProbe {
     private long started;
 
     public static int budget() { return Integer.getInteger("olympus.test.nightsTicks", 48_000); }
+
+    /** A new world draws its house design from its random identity. Runs that compare house times must draw the same one. */
+    public NightsProbe() {
+        var style = System.getProperty("olympus.test.nightsStyle", "");
+        if (style.isEmpty()) return;
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> {
+            var id = java.util.stream.LongStream.range(0, 1_000).mapToObj(n -> new UUID(0, n))
+                    .filter(n -> style.equals(TownDesign.preference(n))).findFirst()
+                    .orElseThrow(() -> new AssertionError("No founding design called " + style));
+            try {
+                Files.writeString(server.getWorldPath(LevelResource.ROOT).resolve("olympus-world-id"), id.toString(), StandardOpenOption.CREATE_NEW);
+            } catch (IOException ex) {
+                throw new AssertionError("Expected a fresh test world", ex);
+            }
+        });
+    }
 
     /** The roster slots this benchmark spawns, in roster order. */
     public static List<String> crew() {
@@ -177,6 +198,11 @@ public final class NightsProbe {
         }
         follow(server);
         if (ticks % 6000 == 0) progress(server, clock);
+        else if (ticks % 600 == 0) for (var track : tracks.values()) {
+            var p = list.getPlayer(track.agent.id());
+            LOG.info("NIGHTS doing agent={} tick={} hp={} at={} task={}", track.agent.slot(), ticks, one(p.getHealth()), p.blockPosition().toShortString(),
+                    reflexes.state(track.agent).isEmpty() ? tasks.state(track.agent) : reflexes.state(track.agent));
+        }
         if (ticks < budget) return false;
         for (var track : tracks.values()) if (track.fight != null) close(track, "open");
         summary(server);

@@ -134,7 +134,7 @@ def registerServer = { String name, int phase ->
                 timeout = Duration.ofMinutes(60)
                 // The automatic profile answers a busy machine with fewer decisions, a different game on every host.
                 environment 'OLYMPUS_PERFORMANCE', providers.gradleProperty('nightsProfile').getOrElse('balanced')
-                ['nightsCrew':'10', 'nightsTicks':'48000', 'nightsRate':'100', 'nightsFrom':'-1'].each { key, value ->
+                ['nightsCrew':'10', 'nightsTicks':'48000', 'nightsRate':'100', 'nightsFrom':'-1', 'nightsStyle':''].each { key, value ->
                     systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
                 }
             }
