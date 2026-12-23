@@ -172,7 +172,6 @@ public final class HoleProbe {
             pit.set(-1, 0, 0, door);
             pit.set(-1, 1, 0, door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER));
         });
-        // No hole at all, only a long dead end between walls somebody built: the way on is behind the back.
         // Wide enough to walk about in, and no way out of it on foot.
         SHAPES.put("hall", pit -> {
             var cells = new ArrayList<int[]>();
@@ -181,6 +180,7 @@ public final class HoleProbe {
         });
         // The way out of either leads past the other.
         SHAPES.put("twin", pit -> pit.dig(2, new int[]{0, 0}, new int[]{0, 1}, new int[]{5, 0}, new int[]{5, 1}));
+        // No hole at all, only a long dead end between walls somebody built: the way on is behind the back.
         SHAPES.put("deadend", pit -> {
             for (int x = -6; x < 10; x++) for (int z = -5; z <= 5; z++) pit.dig(0, new int[]{x, z});
             for (int z : new int[]{-6, 6}) pit.fill(-6, 0, z, 10, 2, z, Blocks.COBBLESTONE.defaultBlockState());
@@ -547,9 +547,9 @@ public final class HoleProbe {
             var origin = run.pit.origin;
             Skill skill = switch (run.test.job) {
                 case "walk", "fight" -> new Walk(origin.offset(14, 0, 0), 1);
-                // So near that the walk does not explore, and over the rim.
                 // At night, and every job ends at once without a walk that leads anywhere.
                 case "nightfail" -> new Dud();
+                // So near that the walk does not explore, and over the rim.
                 case "retry" -> new Retry(origin.offset(5, 0, 0));
                 case "shuttle" -> new Shuttle(origin);
                 case "gather" -> tasks.gather(3, null);
