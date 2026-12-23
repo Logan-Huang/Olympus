@@ -1502,6 +1502,7 @@ final class Combat {
                 ? ArcherRules.footwork(gap, shot.loose(), shot.archer() == target, !archer) : ArcherRules.Footwork.RUSH;
         boolean dodge = feet != ArcherRules.Footwork.RUSH;
         if (shooter) move = CombatPlan.archerMove(gap, inStrike, ready, shield, dodge);
+        else if (move == Move.APPROACH && gap < 6 && CombatPlan.frail(p.getHealth(), hardest(p, target))) move = Move.HOLD;
         // Raise the shield for the arrow that is due, whoever shoots it. In between, close in at a run and strike.
         boolean volley = shooter && shield && shot != null && shot.loose() <= ArcherRules.RAISE
                 && !(ready && inStrike && shot.loose() == ArcherRules.RAISE);
