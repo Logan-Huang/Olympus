@@ -340,9 +340,10 @@ public final class SiteHoleProbe {
         });
     }
 
-    /** Five blocks up without a block in the pack take five cuts of soil. A hand needs 150 ticks for one block of stone. */
+    /** Five blocks up without a block in the pack take five cuts of soil. A hand needs 150 ticks for one block of stone.
+     * From inside a house the way leads to the door, over the edge and through the ditch. */
     private static int limit(String name) {
-        return name.startsWith("rock-") && name.endsWith("-bare") ? 4 * LIMIT : name.equals("cave-bare") ? 3 * LIMIT : name.contains("-5-") ? 2 * LIMIT : LIMIT;
+        return name.startsWith("rock-") && name.endsWith("-bare") ? 4 * LIMIT : name.equals("cave-bare") ? 3 * LIMIT : name.contains("-5-") || name.startsWith("door") ? 2 * LIMIT : LIMIT;
     }
 
     private void finish(MinecraftServer server, ServerLevel level, Run run) {
