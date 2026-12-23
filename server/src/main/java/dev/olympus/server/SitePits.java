@@ -20,6 +20,8 @@ final class SitePits {
     /** A minute. The ground on a site changes, so a hole is looked at again. */
     private static final int REMEMBER = 1200;
     private static final int FRESH = 10;
+    /** Places in the widest hole. More of them are a room. */
+    private static final int HOLE = 12;
     private static final double NEAR = 12, HEIGHT = 8;
 
     private record Look(BlockPos feet, int tick, SitePocket.Room room) {}
@@ -86,10 +88,11 @@ final class SitePits {
         return out == null ? null : pos(out);
     }
 
-    /** Nobody goes down into these places for a while. */
+    /** Nobody goes down into these places for a while. A whole house is open again with one step before its door. */
     void mark(SitePocket.Room room, int now) {
         if (marks.size() > 4096) marks.values().removeIf(until -> until <= now);
-        for (var at : room.cells()) marks.put(pos(at), now + REMEMBER);
+        int until = now + (room.cells().size() > HOLE ? 2 * FRESH : REMEMBER);
+        for (var at : room.cells()) marks.put(pos(at), until);
     }
 
     void mark(BlockPos feet, int now) { marks.put(feet.immutable(), now + REMEMBER); }
