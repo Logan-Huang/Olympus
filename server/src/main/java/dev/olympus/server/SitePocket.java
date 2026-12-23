@@ -18,8 +18,13 @@ final class SitePocket {
     static final int ROOM = 48;
     private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
-    /** The places found, nearest first, and whether they lead out. */
-    record Room(Set<Cell> cells, boolean open) {
+    /**
+     * The places found, nearest first, and whether they lead out. Where that is only because nobody has seen the ground
+     * beyond, {@code edge} is the last place on this side and {@code beyond} the column to look into. Otherwise both are null.
+     */
+    record Room(Set<Cell> cells, boolean open, Cell edge, Cell beyond) {
+        Room(Set<Cell> cells, boolean open) { this(cells, open, null, null); }
+
         /** Whether a block in this cell touches the room: in it, over it or beside it, up to the rim of its walls. */
         boolean touches(Cell cell) {
             for (var at : cells) if (Math.abs(at.x() - cell.x()) + Math.abs(at.z() - cell.z()) <= 1
@@ -68,7 +73,8 @@ final class SitePocket {
                     if (y - here >= -SchematicRoute.MAX_DROP && SchematicRoute.canStep(ground, at, here, cell, y)) next = cell;
                 }
                 if (next == null) {
-                    if (falls && leads(ground, at, column)) return new Room(found, true);
+                    if (falls && leads(ground, at, column))
+                        return unseen(ground, column) ? new Room(found, true, at, column) : new Room(found, true);
                 } else if (found.add(next)) {
                     if (found.size() >= most) return new Room(found, true);
                     queue.add(next);
@@ -87,6 +93,16 @@ final class SitePocket {
         boolean up = !wall(ground, head) && !wall(ground, over) && !wall(ground, at.offset(0, 2, 0));
         // A low wall that nobody can stand on, a fence for example, is still a wall.
         return level || up && !ground.known(head) || up && !ground.known(over);
+    }
+
+    /** Whether part of a column down to a hard fall has not been looked at yet. */
+    private static boolean unseen(Ground ground, Cell column) {
+        for (int dy = 1; dy >= -5; dy--) {
+            var cell = column.offset(0, dy, 0);
+            if (!ground.known(cell)) return true;
+            if (dy < 1 && wall(ground, cell)) return false;
+        }
+        return false;
     }
 
     private static boolean wall(Ground ground, Cell cell) { return ground.known(cell) && !ground.clear(cell); }

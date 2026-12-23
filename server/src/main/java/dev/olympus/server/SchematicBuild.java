@@ -101,6 +101,8 @@ final class SchematicBuild extends ConstructionJob {
     private static final int FILL_TRIES = 4;
     /** Footing on top of the walls round a shaft, and no more than that. */
     private static final int RIM = 12;
+    /** Jobs put off one after the other before a builder asks whether it can get anywhere at all. */
+    private static final int FRUITLESS = 6;
     /** Blocks of soil brought to the foundation in one trip. */
     private static final int SOIL = 8;
     private final Map<BlockPos, Integer> fillTries = new HashMap<>();
@@ -1436,6 +1438,8 @@ final class SchematicBuild extends ConstructionJob {
         /** Footing where this worker keeps deferring work, for example stranded on a wall top. */
         private BlockPos stuckAt;
         private int stuckDefers, peeks, retryYardAt;
+        /** Jobs put off since the last block, wherever this worker went meanwhile. */
+        private int fruitless, retryLook, retryPeek;
         private int approaches, contributions, descents;
         private int boards;
         /** The pillar being climbed is a lookout over unseen work. Pause on top so the view rays sweep it. */
@@ -1547,6 +1551,9 @@ final class SchematicBuild extends ConstructionJob {
          * A few paid blocks in front of it let everybody in. They go again when the house is finished. */
         private boolean steps(EntityPlayerMPFake p) {
             int now = level.getServer().getTickCount();
+            // Whoever laid the first of these steps found no more earth, or was called away. Plan the rest again.
+            if (!entry.isEmpty() && members.stream().noneMatch(m -> !m.ended && m.job != null && m.job.kind() == Kind.TEMP
+                    && m.job.target() < 0 && m.job.temp() < 0)) entry.clear();
             if (now < retrySteps || pillarTop != null || !p.onGround() || !entry.isEmpty()
                     || job.kind() == Kind.CLEAR && TreeRest.grown(level.getBlockState(job.pos()))) return false;
             retrySteps = now + 100;
@@ -1916,6 +1923,9 @@ final class SchematicBuild extends ConstructionJob {
                     }
                     retryExit = now + 40;
                 }
+                // One job after the other fails, wherever this worker goes in here. Out of the room, or first a look at how it ends.
+                if (fruitless >= FRUITLESS && pillarTop == null && p.onGround()
+                        && ((child = climbOut(p, null)) != null || lookOut(p, now))) return Outcome.RUNNING;
                 // Two blocks put off from the same spot: it is the spot. Get out before going through the rest of the plan.
                 if (stuckDefers >= 2 && pillarTop == null && p.onGround() && (child = climbOut(p, null)) != null) return Outcome.RUNNING;
                 if (wayOut != null && p.onGround() && pillarTop == null) {
@@ -2097,6 +2107,23 @@ final class SchematicBuild extends ConstructionJob {
                     .room(SitePocket.ROOM);
         }
 
+        /** The floor ends at a ditch nobody has looked into, before the only door for example, and unseen that counts as
+         * open ground. Go there and lean over. */
+        private boolean lookOut(EntityPlayerMPFake p, int now) {
+            if (p.getBlockY() > origin.getY() + 1 || !inSite(p.blockPosition())) return false;
+            var look = pits.unseen(p, now);
+            if (look == null) return false;
+            boolean there = look[0].equals(p.blockPosition());
+            if (now < (there ? retryPeek : retryLook) || !there && Place.occupied(p, look[0])) return false;
+            if (there) retryPeek = now + 400;
+            else retryLook = now + 100;
+            heading = null;
+            child = there ? new Peek(look[0], Direction.getApproximateNearest(look[1].getX() - look[0].getX(), 0, look[1].getZ() - look[0].getZ()))
+                    : hop(p, look[0]);
+            reason = there ? "looking down over the edge" : "going to look over the edge";
+            return true;
+        }
+
         /** Level with the top of walls that fall away on the far side. The climb would look for a lower fall, further up
          * or back down in the shaft. The crew knows this ground, and its own drop starts from the wall. */
         private boolean overWalls(EntityPlayerMPFake p) {
@@ -2143,7 +2170,7 @@ final class SchematicBuild extends ConstructionJob {
                 } else {
                     Olympus.LOG.info("event=schematic_pocket_left agent={} at={}", agent.alias(), p.blockPosition().toShortString());
                     trapped = null;
-                    partWay = climbFailures = stuckDefers = 0;
+                    partWay = climbFailures = stuckDefers = fruitless = 0;
                     // On its own step in a shaft: over the edge first, before that step is taken away again.
                     if (scaffold.contains(p.blockPosition().below()) && step instanceof HoleExit exit && exit.start() != null
                             && exit.start().atY(p.getBlockY()).equals(p.blockPosition())) nextExit = exit.start();
@@ -2353,6 +2380,7 @@ final class SchematicBuild extends ConstructionJob {
                 stuckAt = here.immutable();
             }
             stuckDefers++;
+            fruitless++;
             if (job.kind() == Kind.PLACE) {
                 tries[job.target()]++;
                 // A failed approach from the upstairs room says nothing
@@ -2553,7 +2581,7 @@ final class SchematicBuild extends ConstructionJob {
 
         private void confirm(Target target) {
             markDone(job.target());
-            stuckDefers = 0;
+            stuckDefers = fruitless = 0;
             if (volunteer && ++contributions % 64 == 1)
                 Olympus.LOG.info("event=schematic_contribution agent={} paid={} item={} at={}",
                         agent.alias(), contributions, target.item(), job.pos().toShortString());

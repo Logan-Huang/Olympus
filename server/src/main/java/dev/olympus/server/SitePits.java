@@ -51,6 +51,12 @@ final class SitePits {
         return SitePocket.ledge(ground.get(), cell(p.blockPosition()), p.getY(), most).stream().map(SitePits::pos).toList();
     }
 
+    /** The last place this player can walk to and the column behind it nobody has looked into, or null. */
+    BlockPos[] unseen(Player p, int now) {
+        var room = room(p, now, true);
+        return room.edge() == null ? null : new BlockPos[]{pos(room.edge()), pos(room.beyond())};
+    }
+
     boolean confined(Player p, int now) { return !room(p, now, false).open(); }
 
     /** Somebody a full block here would shut in, or null. Counts everybody on the site, also people who only visit. */

@@ -140,4 +140,27 @@ class SitePocketTest {
         plot.blocks.add(new Cell(7, 1, 0));
         assertTrue(SitePocket.ledge(plot, feet, 4, 12).isEmpty());
     }
+
+    @Test
+    void aDitchNobodyHasLookedIntoIsPlaceToLook() {
+        // A floor of two places with walls round it, and a ditch three below it before the only door.
+        var plot = new Plot();
+        for (int z = -1; z <= 2; z++) for (int x = -1; x <= 1; x++) for (int y = 0; y <= 3; y++)
+            if (y == 0 || x != 0 || z == 2) plot.blocks.add(new Cell(x, y, z));
+        for (int x = -1; x <= 1; x++) for (int y = 0; y <= 3; y++) plot.blocks.remove(new Cell(x, y, -1));
+        for (int x = -1; x <= 1; x++) plot.hole(x, -1, 2);
+        plot.unseen.add(new Cell(0, -2, -1));
+        var room = room(plot, 0, 1, 1);
+        assertTrue(room.open(), "Nothing is concluded from hidden terrain");
+        assertEquals(new Cell(0, 1, 0), room.edge());
+        assertEquals(new Cell(0, 1, -1), room.beyond());
+        plot.unseen.clear();
+        room = room(plot, 0, 1, 1);
+        assertFalse(room.open());
+        assertEquals(5, room.cells().size());
+        // A fall seen to the end needs no look, and neither does open ground.
+        for (int x = -1; x <= 1; x++) plot.hole(x, -1, 7);
+        assertEquals(new SitePocket.Room(Set.of(new Cell(0, 1, 1), new Cell(0, 1, 0)), true), room(plot, 0, 1, 1));
+        assertEquals(null, room(plot, 5, 0, 5).edge());
+    }
 }
