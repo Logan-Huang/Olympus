@@ -34,8 +34,8 @@ import java.util.function.Consumer;
  * spawn point, a heightmap read for that point, and supplied kits. Everything else is the shipped path.
  * 240 Hearth house, three workers. 243 the same from the second live site. 241 the owner's newest Studio export via "build a house near me".
  * 248 a Hearth house ordered with a Nether portal, which one resident must then build beside it unasked.
- * 240 with -PterraceSurvey=true -PhollowSite=true opens a shaft under one of the cuts, as when a cave lies there. The
- * crew has to survey again before it can place anything.
+ * 240 with -PterraceSurvey=true -PhollowSite=true opens a shaft under one of the cuts, as when a cave lies there, and
+ * -PhollowSite=rock puts stone in the last cut. The crew has to survey again before it can place anything.
  * 242 a Hearth house stopped part way ("Replace") and resumed from its receipts ("finish the house").
  * 244 simulate a restart while supplying the graded house, then explicitly approve the recorded empty site.
  */
@@ -63,7 +63,8 @@ public final class HouseProbe {
     private boolean ordered, stopped, resumed;
     private final LayeredGradeProbe bank = PHASE == 243 && Boolean.getBoolean("olympus.test.bankReplay")
             ? new LayeredGradeProbe() : null;
-    private static final boolean HOLLOW = TERRACE && Boolean.getBoolean("olympus.test.hollowSite");
+    private static final boolean ROCK = TERRACE && "rock".equals(System.getProperty("olympus.test.hollowSite"));
+    private static final boolean HOLLOW = ROCK || TERRACE && Boolean.getBoolean("olympus.test.hollowSite");
     private BlockPos hollow;
     private Agent shortWorker;
     private boolean milled;
@@ -190,7 +191,7 @@ public final class HouseProbe {
         return PHASE == 241 ? studio(world, list) : house(world, list);
     }
 
-    /** Once grading has begun, take away the ground under the last cut of the plan. Null while there is no such cut. */
+    /** Once grading has begun, take away the ground under the last cut of the plan, or put rock in it. Null while there is no such cut. */
     private BlockPos hollow(ServerLevel world) {
         try {
             var field = BaseProject.class.getDeclaredField("grade");
@@ -202,7 +203,8 @@ public final class HouseProbe {
             @SuppressWarnings("unchecked") var changes = (List<Grade.Change>) planned.get(grade);
             var last = changes.stream().skip(grade.graded() + 1).filter(Grade.Change::cut).reduce((a, b) -> b).orElse(null);
             if (last == null) return null;
-            for (int depth = 1; depth <= 7; depth++)
+            if (ROCK) world.setBlockAndUpdate(last.feet(), Blocks.STONE.defaultBlockState());
+            else for (int depth = 1; depth <= 7; depth++)
                 world.setBlockAndUpdate(last.feet().below(depth), Blocks.AIR.defaultBlockState());
             LOG.info("HOUSE_HOLLOW under={} graded={} of={}", last.feet().toShortString(), grade.graded(), changes.size());
             return last.feet();
@@ -364,7 +366,9 @@ public final class HouseProbe {
             var site = house.snapshot();
             check(site.site() != null && site.site().width() * site.site().depth() == 77
                     && !site.placedIndices().isEmpty(), "Wrong surveyed house");
-            if (HOLLOW) check(hollow != null && logText().contains("event=site_given_up "), "Nobody noticed the hole under " + hollow);
+            // A crew may also close the shaft again and build there. Nothing but another site helps against rock.
+            if (HOLLOW) check(hollow != null && (logText().contains("event=site_given_up ")
+                    || !ROCK && !world.getBlockState(hollow.below()).isAir()), "Nobody noticed the ground at " + hollow);
             LOG.info("TERRACE_PASS origin={},{},{} status={} ticks={}",site.x(),site.y(),site.z(),status,ticks);
             return true;
         }
