@@ -25,7 +25,8 @@ import java.util.function.Consumer;
 /**
  * Phase 277. The small pits and pockets of a generated world, as they are. The fixture reads the true terrain around the
  * spawn, puts one worker into each place that leaves the feet fewer than twelve columns, and orders a walk of about twenty
- * blocks. Some places are named, from earlier runs in which somebody stood there for good.
+ * blocks. Some places are named, from earlier runs in which somebody stood there for good, and may name the goal as well:
+ * {@code x,y,z>x,y,z}.
  */
 public final class WildHoleProbe {
     private static final int SETTLE = 40, CREW = 15, RADIUS = 6, SMALL = 12, LIMIT = Integer.getInteger("olympus.test.wildTicks", 4800);
@@ -38,7 +39,8 @@ public final class WildHoleProbe {
 
     /** How far a named place may be moved. */
     private static final int NEAR = 14;
-    private record Place(BlockPos feet, String kind) {}
+    /** @param goal where the walk should lead, or null for open ground near by */
+    private record Place(BlockPos feet, String kind, BlockPos goal) {}
 
     private static final class Run {
         final Place place;
@@ -82,10 +84,10 @@ public final class WildHoleProbe {
             server.tickRateManager().setTickRate(Integer.getInteger("olympus.test.holeRate", 100));
             for (var alias : NAMES.subList(1, CREW)) command.accept("spawn " + alias);
             for (var text : PLACES.split(";")) if (!text.isBlank()) {
-                int[] at = Arrays.stream(text.split(",")).mapToInt(s -> Integer.parseInt(s.trim())).toArray();
-                var asked = new BlockPos(at[0], at[1], at[2]);
+                var ends = text.split(">");
+                var asked = at(ends[0]);
                 var feet = hollow(level, asked);
-                if (feet != null) named.add(new Place(feet, "named"));
+                if (feet != null) named.add(new Place(feet, "named", ends.length > 1 ? at(ends[1]) : null));
                 else LoggerFactory.getLogger("olympus-test").info("WILD_SKIPPED asked={} no floor within {} blocks in a fresh world", asked.toShortString(), NEAR);
             }
             return false;
@@ -123,6 +125,11 @@ public final class WildHoleProbe {
         results.addAll(runs);
         runs = List.of();
         return false;
+    }
+
+    private static BlockPos at(String text) {
+        int[] at = Arrays.stream(text.split(",")).mapToInt(s -> Integer.parseInt(s.trim())).toArray();
+        return new BlockPos(at[0], at[1], at[2]);
     }
 
     /**
@@ -168,7 +175,7 @@ public final class WildHoleProbe {
                 for (var known : y == top ? open : sunken) near |= known.feet.closerThan(feet, 6);
                 if (near) continue;
                 seen.add(feet);
-                (y == top ? open : sunken).add(new Place(feet, y == top ? "surface" : "cave"));
+                (y == top ? open : sunken).add(new Place(feet, y == top ? "surface" : "cave", null));
             }
         }
     }
@@ -209,7 +216,7 @@ public final class WildHoleProbe {
             p.snapTo(Vec3.atBottomCenterOf(place.feet), 0, 0);
             p.connection.resetPosition();
             var run = new Run(place, pack, agent, p);
-            run.goal = goal(level, place.feet);
+            run.goal = place.goal != null ? place.goal : goal(level, place.feet);
             run.broken = -HoleProbe.mined(p);
             run.placed = -HoleProbe.used(p);
             fresh.add(run);
@@ -262,8 +269,8 @@ public final class WildHoleProbe {
         if (TRACE && tick % 20 == 0) LoggerFactory.getLogger("olympus-test").info("WILD_TRACE {} t={} at={} job={}", run.place.feet.toShortString(), tick,
                 String.format(java.util.Locale.ROOT, "%.2f,%.2f,%.2f", p.getX(), p.getY(), p.getZ()), tasks.report(run.agent));
         if (TRACE && (tick == 300 || tick % 1200 == 0)) chart(level, p.blockPosition());
-        // Getting out is the question here. A long way home from a cave is another one.
-        if (p.isAlive() && tick < LIMIT && (run.out < 0 || run.done < 0 && tick < run.out + 600)) return;
+        // Getting out is the question here. A long way home from a cave is another one, unless that very way is asked for.
+        if (p.isAlive() && tick < LIMIT && (run.out < 0 || run.done < 0 && (run.place.goal != null || tick < run.out + 600))) return;
         run.over = true;
         run.broken += HoleProbe.mined(p);
         run.placed += HoleProbe.used(p);
