@@ -115,6 +115,10 @@ A worker with a shield can equip it in the free offhand, face a ranged threat an
 
 These responses do not remove the need for beds, food, equipment or a safe retreat. A roof does not protect an exposed side, a moving archer can round a wall, and a worker may have no safe route in a ravine. No health or supplies appear through these responses.
 
+## The first weapon
+
+A Civilization player with defense enabled makes a wooden axe from the first three logs, then cuts the rest of the timber with it. A builder whose axe wears out makes another at the next count of supplies, as long as at least six logs are still to be cut. Where the trees leave no block free for the workbench, the next count somewhere else is another chance, three in all. A miner with only a wooden sword or axe adds a stone sword at the first bench in the mine, out of surplus stone.
+
 ## When a retreat is blocked
 
 The worker checks visible side steps and stairs if moving directly away from a mob fails. They avoid moving closer, reversing onto recently tried steps and dropping more than one block on a detour. The activity display identifies the observed threat and whether the worker is retreating, sidestepping or cornered. A calm enderman no longer triggers flight.

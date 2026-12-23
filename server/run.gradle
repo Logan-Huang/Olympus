@@ -61,6 +61,7 @@ def registerServer = { String name, int phase ->
                 if (phase == 240) {
                     systemProperty 'olympus.test.terraceSurvey', providers.gradleProperty('terraceSurvey').getOrElse('false')
                     systemProperty 'olympus.test.scoutLoss', providers.gradleProperty('scoutLoss').getOrElse('false')
+                    systemProperty 'olympus.test.hollowSite', providers.gradleProperty('hollowSite').getOrElse('false')
                     systemProperty 'olympus.test.terraceBuild', providers.gradleProperty('terraceBuild').getOrElse('false')
                 }
                 // Owner-seed hillside houses (HouseProbe). A 7x7 cottage on real terrain at 100x ticks.
@@ -159,6 +160,15 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.houseAfter', providers.gradleProperty('houseAfter').getOrElse('0')
                 systemProperty 'olympus.test.houseLog', providers.gradleProperty('houseLog').getOrElse('600')
             }
+            // Survival after dark in generated worlds (NightsProbe). It only watches, so every run ends at its tick budget.
+            if (phase == 274) {
+                timeout = Duration.ofMinutes(60)
+                // The automatic profile answers a busy machine with fewer decisions, a different game on every host.
+                environment 'OLYMPUS_PERFORMANCE', providers.gradleProperty('nightsProfile').getOrElse('balanced')
+                ['nightsCrew':'10', 'nightsTicks':'48000', 'nightsRate':'100', 'nightsFrom':'-1', 'nightsStyle':''].each { key, value ->
+                    systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
+                }
+            }
             if (phase == 2) systemProperty 'olympus.test.distantRecovery', providers.gradleProperty('distantRecovery').getOrElse('false')
             if (phase == 2) systemProperty 'olympus.test.recoveryMeal', providers.gradleProperty('recoveryMeal').getOrElse('false')
             if (phase == 27) {
@@ -238,6 +248,7 @@ def registerServer = { String name, int phase ->
             if (phase == 82) systemProperty 'olympus.test.hillside', providers.gradleProperty('hillside').getOrElse('false')
             if (phase == 82) systemProperty 'olympus.test.orePocket', providers.gradleProperty('orePocket').getOrElse('false')
             if (phase == 82) systemProperty 'olympus.test.fieldKilns', providers.gradleProperty('fieldKilns').getOrElse('false')
+            if (phase == 82) systemProperty 'olympus.test.windowTop', providers.gradleProperty('windowTop').getOrElse('false')
             if (phase == 90) systemProperty 'olympus.test.customHands', providers.gradleProperty('customHands').getOrElse('false')
             if (phase == 90) systemProperty 'olympus.test.supplyRequests', providers.gradleProperty('supplyRequests').getOrElse('false')
             if (phase == 90) systemProperty 'olympus.test.customSolo', providers.gradleProperty('customSolo').getOrElse('false')
@@ -437,7 +448,7 @@ def registerServer = { String name, int phase ->
             if (phase && phase != 2) new File(directory, 'eula.txt').bytes = acceptance.bytes
             // The owner's world has an operator, which turns on vanilla spawn protection. The benchmark
             // lists an offline placeholder operator so the same protected spawn applies to the crew.
-            if ((phase >= 225 && phase <= 226 || phase >= 245 && phase <= 247) && providers.gradleProperty('realSpawnProtection').getOrElse('true').toBoolean()
+            if ((phase >= 225 && phase <= 226 || phase >= 245 && phase <= 247 || phase == 274) && providers.gradleProperty('realSpawnProtection').getOrElse('true').toBoolean()
                     || phase == 62 && providers.gradleProperty('forestBank').getOrElse('false').toBoolean()
                     || phase == 84 && providers.gradleProperty('spawnDefense').getOrElse('false').toBoolean()
                     || phase == 79 && providers.gradleProperty('ridgeReturn').getOrElse('false').toBoolean()
@@ -465,7 +476,7 @@ def registerServer = { String name, int phase ->
                 def tallManor = phase == 90 || phase >= 93 && phase <= 96 && phase != 95 || phase == 64 && providers.gradleProperty('galleryManor').getOrElse('false').toBoolean()
                         || phase == 84 && providers.gradleProperty('skeletonDefense').getOrElse('false').toBoolean()
                 // A natural world has no test floor to guard. A protected layer there only stops the miner from going down.
-                def wild = phase == 182 && providers.gradleProperty('netherWild').getOrElse('false').toBoolean()
+                def wild = phase == 274 || phase == 182 && providers.gradleProperty('netherWild').getOrElse('false').toBoolean()
                 new File(configDir, 'olympus-protected.txt').text = wild ? 'minecraft:overworld -64 318 -64 64 318 64'
                         : phase == 95 || phase == 182 || phase == 183 || phase == 264 || phase == 276 || phase == 278 ? 'minecraft:overworld -64 -20 -64 64 -20 64' : tallManor
                         ? 'minecraft:overworld -64 -45 -64 64 -45 64'
@@ -487,7 +498,7 @@ def registerServer = { String name, int phase ->
                     'simulation-distance':'5', 'max-players':'30', 'motd':'Olympus', 'pause-when-empty-seconds':'-1'])
                 if (phase == 12 || phase == 27) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('8675309'), 'difficulty':'normal'])
                 else if (phase >= 225 && phase <= 229) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal'])
-                else if (phase >= 245 && phase <= 247) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal',
+                else if (phase >= 245 && phase <= 247 || phase == 274) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal',
                     // Ten players joining at 100 TPS on a busy machine fall behind the clock. The watchdog counts that as one long tick.
                     'max-tick-time':'-1'])
                 // The live owner world's seed. Its hillside near -10, 90, 40 halted a Hearth house three times.
@@ -706,5 +717,6 @@ registerServer('smokeUnfinishedReturn', 263)
 registerServer('smokeTreeRest', 264)
 registerServer('smokeTreeFelling', 260)
 registerServer('smokeSiteHoles', 278)
+registerServer('smokeNights', 274)
 registerServer('smokeMeleeDuels', 272)
 registerServer('smokeRangedDuels', 270)

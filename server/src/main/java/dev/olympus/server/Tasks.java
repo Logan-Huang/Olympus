@@ -67,9 +67,13 @@ final class Tasks {
         int missed = claims.timberFailures(player);
         int range = missed >= 3 ? GroveChart.RANGE : GroveMemory.radius(agent.slot(), Math.max(missed, failures));
         int bearing = GroveMemory.bearing(agent.slot(), missed > 0 ? missed : failures);
-        if (range == 16) return new Gather(claims, count, null, range).search(bearing);
-        var tip = claims.timberTip(player);
-        if (tip == null && missed > 0 && player.getHealth() >= 12 && player.getFoodData().getFoodLevel() >= 12
+        // The first tree pays for an axe. The rest of the trip goes twice as fast and nobody is left with bare fists.
+        int leg = FirstAxe.leg(count, Armory.armed(player));
+        if (range == 16 && leg == count) return new Gather(claims, count, null, range).search(bearing);
+        // A trip that starts beside the trees neither follows reports nor walks back.
+        boolean near = range == 16;
+        var tip = near ? null : claims.timberTip(player);
+        if (!near && tip == null && missed > 0 && player.getHealth() >= 12 && player.getFoodData().getFoodLevel() >= 12
                 && !CaveAscent.rockAbove(player)) {
             tip = claims.forest(player);
             if (tip != null) Olympus.LOG.info("event=forest_revisit agent={} x={} z={} misses={}",
@@ -77,12 +81,17 @@ final class Tasks {
         }
         var home = player.blockPosition().immutable();
         var goal = tip == null ? null : new BlockPos(tip.x(), tip.y(), tip.z());
-        var trip = new Gather(claims, count, null, goal == null ? range : 16);
+        var trip = new Gather(claims, leg, null, goal == null ? range : 16);
         if (goal == null) trip.search(bearing);
         return new JobSteps() {
             int stage;
             @Override String name() { return goal == null ? "scouting for wood" : "checking a shared timber site"; }
             @Override public String skillName() { return "forage"; }
+
+            // No room for the table here. The next stop can still make the axe.
+            @Override boolean recover(EntityPlayerMPFake actor, Skill failed) {
+                return failed instanceof Armory && Farm.ready(actor) && actor.onGround();
+            }
 
             @Override boolean reposition(EntityPlayerMPFake actor, Walk failed) {
                 // A second-hand pickup may be on an inaccessible ridge. A blocked
@@ -96,8 +105,20 @@ final class Tasks {
                     stage++;
                     if (goal != null) return new Walk(goal, 3.5).timberTrip(home, claims);
                 }
-                if (stage++ == 1) return trip;
-                if (stage == 3 && actor.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(home)) > 64) {
+                if (stage == 1) {
+                    stage++;
+                    return trip;
+                }
+                if (stage == 2) {
+                    stage++;
+                    var axe = leg == count ? null : Armory.axe(Tasks.this, actor);
+                    if (axe != null) return axe;
+                }
+                if (stage == 3) {
+                    stage++;
+                    if (trip.collected() < count) return trip.goOn(actor, count);
+                }
+                if (stage++ == 4 && !near && actor.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(home)) > 64) {
                     return ForestReturn.homeward(Tasks.this, actor, home, 2.5);
                 }
                 return null;

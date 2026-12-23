@@ -35,6 +35,7 @@ final class Place implements Skill {
     private Walk walk;
     private boolean moved;
     private boolean trimmed, opened;
+    private int tufts;
     private int waiting;
     private boolean timber;
     private boolean pillar;
@@ -178,6 +179,14 @@ final class Place implements Skill {
                 && other instanceof net.minecraft.world.entity.LivingEntity).isEmpty();
     }
 
+    private static String name(EntityPlayerMPFake player, BlockPos pos) {
+        return BuiltInRegistries.BLOCK.getKey(player.level().getBlockState(pos).getBlock()).getPath();
+    }
+
+    private static boolean tall(net.minecraft.world.level.block.state.BlockState state) {
+        return state.is(Blocks.TALL_GRASS) || state.is(Blocks.LARGE_FERN);
+    }
+
     /** Tall grass around the work lane can put the builder's eyes inside its outline.
      * Trim it from outside before stepping in. Never accept an inside hit or touch a finished structure. */
     static Excavate openStance(EntityPlayerMPFake p, Claims claims, BlockPos feet) {
@@ -188,7 +197,7 @@ final class Place implements Skill {
         var aim = Vec3.atCenterOf(top);
         if (!Sight.hits(Sight.ray(p, aim), top)) return null;
         var tuft = p.level().getBlockState(top);
-        if (!tuft.is(Blocks.TALL_GRASS) || !NavigationTerrain.cover(tuft)
+        if (!tall(tuft) || !NavigationTerrain.cover(tuft)
                 || tuft.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
                 != net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER
                 || occupied(p, feet) || occupied(p, top) || Sight.aim(p, top, aim) == null) return null;
@@ -197,13 +206,23 @@ final class Place implements Skill {
 
     /** A vertical post needs the top face. Only trim double grass actually hiding that click. */
     private Excavate openPost(EntityPlayerMPFake player) {
+        return hiding(player, Vec3.atBottomCenterOf(target).add(0, -0.001, 0));
+    }
+
+    private Excavate openView(EntityPlayerMPFake player) {
+        var grass = hiding(player, Vec3.atCenterOf(target.below()));
+        return grass != null ? grass : hiding(player, Vec3.atCenterOf(target));
+    }
+
+    /** The double grass of this work site that hides the given point. */
+    private Excavate hiding(EntityPlayerMPFake player, Vec3 point) {
         if (!claims.workSite(target) || !Protection.permits(player, target)
                 || !player.isWithinBlockInteractionRange(target, 0)) return null;
-        var ray = Sight.ray(player, Vec3.atBottomCenterOf(target).add(0, -0.001, 0));
+        var ray = Sight.ray(player, point);
         if (ray == null || ray.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK || ray.isInside()) return null;
         var pos = ray.getBlockPos();
         var state = player.level().getBlockState(pos);
-        if (!state.is(Blocks.TALL_GRASS)) return null;
+        if (!tall(state)) return null;
         boolean upper = state.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
                 == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER;
         return openStance(player, claims, upper ? pos.below() : pos);
@@ -275,6 +294,19 @@ final class Place implements Skill {
                 && Protection.permits(player, pos.above());
     }
 
+    /**
+     * The narrow top of a fence or a pane in the window below. A board or log can be set on it like on any face, but the
+     * column beside it is usually there first and gives a wider one.
+     */
+    private BlockHitResult windowTop(EntityPlayerMPFake player) {
+        var window = target.below();
+        if (!Protection.permits(player, target) || !player.isWithinBlockInteractionRange(target, 0)
+                || !player.level().getBlockState(target).isAir()) return null;
+        var state = player.level().getBlockState(window);
+        if (!state.is(BlockTags.FENCES) && !(state.getBlock() instanceof net.minecraft.world.level.block.IronBarsBlock)) return null;
+        return face(player, window, Vec3.atCenterOf(target).add(0, -0.501, 0), Direction.DOWN);
+    }
+
     /** A neighboring door can occlude the center without obscuring the rest of a solid face. */
     private static BlockHitResult face(EntityPlayerMPFake player, BlockPos support, Vec3 center, Direction toward) {
         var visible = toward.getOpposite();
@@ -336,6 +368,7 @@ final class Place implements Skill {
                     leaf.getZ() - target.getZ(), Direction.DOWN);
             hit = face(player, leaf, Vec3.atCenterOf(target).add(toward.getUnitVec3().scale(0.501)), toward);
         }
+        if (hit == null && timber && !pillar && !door && !slab && slope == null && backing == null) hit = windowTop(player);
         if (hit != null && !pillar && jumpTicks == 0) {
             // A settled player can overlap the next post even from the correct
             // adjacent cell. Re-center before spending anything or cutting cover.
@@ -362,6 +395,18 @@ final class Place implements Skill {
         if (hit == null && timber && !pillar && !trimmed && jumpTicks == 0 && FramePalette.post(item)) {
             var grass = openPost(player);
             if (grass != null) return trim(player, grass);
+        }
+        // The same grass can stand halfway to a wall and hide the block that the next one goes on. Nobody jumps for a
+        // wall they cannot see.
+        if (hit == null && timber && !pillar && jumpTicks == 0 && player.onGround() && tufts < 3) {
+            var grass = openView(player);
+            if (grass != null) {
+                tufts++;
+                boolean before = trimmed;
+                var result = trim(player, grass);
+                trimmed = before;
+                return result;
+            }
         }
         // Leaf litter can cover just a corner. The crosshair may reach the floor,
         // but the litter can still prevent placement. Aim at its visible outline.
@@ -416,7 +461,16 @@ final class Place implements Skill {
             detail = "moving closer to place " + item;
             return Outcome.RUNNING;
         }
-        if (hit == null) return fail("no accessible support at " + target.toShortString() + " from " + player.blockPosition().toShortString());
+        if (hit == null) {
+            if (timber) {
+                var view = Sight.ray(player, Vec3.atCenterOf(target.below()));
+                Olympus.LOG.info("event=support_missing agent={} target={} view={} around={} eye={}", player.getScoreboardName(),
+                        target.toShortString(), view == null ? "none" : view.getBlockPos().toShortString() + " " + name(player, view.getBlockPos()),
+                        java.util.Arrays.stream(Direction.values()).map(side -> side.getName() + "=" + name(player, target.relative(side))).toList(),
+                        player.getEyePosition());
+            }
+            return fail("no accessible support at " + target.toShortString() + " from " + player.blockPosition().toShortString());
+        }
         if (southEntry) {
             // A center click is ambiguous after the aim vector is rounded to player angles.
             hit = Sight.aim(player, target.below(), Vec3.atBottomCenterOf(target).add(0.25,-0.001,0));

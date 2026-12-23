@@ -140,13 +140,13 @@ final class Civilization {
             var pack = pack(a, p, tasks, direction, failures, trail, reserve, planks, stone);
             if (pack != null) return pack;
         }
-        if (stage == 5 && !forIron && !ironPick && trail.length() >= 8 && failures == 0 && stone >= 13) {
+        if ((stage == 5 || stage == 8) && !forIron && trail.length() >= 8 && failures == 0 && stone >= 13) {
             var blade = Armory.upgrade(p, tasks, direction, trail);
             if (blade != null) return blade;
         }
         // A stone axe doubles as a melee weapon and packs the portable
         // table quickly. Keep the full furnace and handle budget first.
-        if (stage == 5 && !forIron && !ironPick && trail.length() >= 8 && failures == 0
+        if ((stage == 5 || stage == 8) && !forIron && trail.length() >= 8 && failures == 0
                 && stone >= 11 && planks >= 6 && reserve.bench()
                 && !Armory.armed(p) && !Prospect.packHeavy(p)) {
             Skill tool = sticks < 2 ? tasks.craft("sticks", 1)

@@ -605,6 +605,13 @@ final class Initiative implements AutoCloseable {
                     return kit.action();
                 }
             }
+            // Three seconds a log with bare hands, and nothing to meet the first skeleton with.
+            var ready = defense && retries == 0 && !trail.active() ? Armory.firstAxe(player, tasks) : null;
+            if (ready != null) {
+                goals.put(agent, ready.goal());
+                obstacles.remove(agent);
+                return ready.action();
+            }
             if (trail.shouldBank(player)) {
                 var homeward = trail.retrace(tasks, player, true, false);
                 if (homeward != null) {

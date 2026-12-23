@@ -49,7 +49,7 @@ final class Gather implements Skill {
 
     private final Claims claims;
     private final CanopyStep leaves;
-    private final TimberCut cut;
+    private TimberCut cut;
     private final boolean targeted;
     private Workshop.BenchJob bench;
     private PickupRoute benchRoute;
@@ -150,6 +150,13 @@ final class Gather implements Skill {
         supply = true;
         ranging = true;
         scout.supply();
+        return this;
+    }
+
+    /** The same trip goes on after a short stop, with everything it has seen and given up on. */
+    Gather goOn(EntityPlayerMPFake player, int total) {
+        cut = new TimberCut(total, cut.finishColumn());
+        rescan(player);
         return this;
     }
 

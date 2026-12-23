@@ -6,6 +6,8 @@ import java.util.TreeMap;
 /** Compare a surveyed plot to known settlement receipts. Coordinates here are never a source of terrain data. */
 final class Townscape {
     static final int REJECT = Integer.MAX_VALUE;
+    /** A new house stands at most this far from one of the town's homes. */
+    static final int STREET = 20;
     private final List<Plot> homes;
 
     record Plot(int x, int y, int z, int width, int depth, int doorX, int doorZ, int dx, int dz) {
@@ -63,9 +65,29 @@ final class Townscape {
             int gap = Math.max(Math.max(home.x() - x - width, x - home.x() - home.width()),
                     Math.max(home.z() - z - depth, z - home.z() - home.depth()));
             if (gap < 3) return false;
-            if (gap <= 20) close = true;
+            if (gap <= STREET) close = true;
         }
         return close;
+    }
+
+    /** Whether this column can belong to a plot in the town. Every column can, while no home stands. */
+    boolean reaches(int x, int z, int size) {
+        return homes.isEmpty() || homes.stream().anyMatch(h -> Math.max(Math.max(h.x() - x, x - h.x() - h.width()),
+                Math.max(h.z() - z, z - h.z() - h.depth())) <= STREET + size);
+    }
+
+    /** A place beside a home, another side or another home each time. Null while no home stands. */
+    BuildLayout.Point beside(int turn) {
+        if (homes.isEmpty()) return null;
+        var home = homes.get(turn / 4 % homes.size());
+        int x = home.x() + home.width() / 2, z = home.z() + home.depth() / 2;
+        int out = 12, east = home.width() / 2 + out, south = home.depth() / 2 + out;
+        return switch (turn % 4) {
+            case 0 -> new BuildLayout.Point(x + east, z);
+            case 1 -> new BuildLayout.Point(x, z + south);
+            case 2 -> new BuildLayout.Point(x - east, z);
+            default -> new BuildLayout.Point(x, z - south);
+        };
     }
 
     // Express the surveyor's position in the local coordinates of a hall
@@ -94,7 +116,7 @@ final class Townscape {
         for (var home : homes) {
             int gap = plot.gap(home);
             if (gap < 3) return REJECT;
-            if (gap <= 20 && Math.abs(y - home.y) <= 6) {
+            if (gap <= STREET && Math.abs(y - home.y) <= 6) {
                 // Prefer an approach between two entrances when the large house can fit.
                 // A shared street still wins over expensive grading or an impossible route.
                 int street = Courtyard.wing(plot) && !Courtyard.facing(plot, home) ? 6 : 0;

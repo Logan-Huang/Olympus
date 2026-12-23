@@ -99,6 +99,8 @@ final class BaseSupplies extends JobSteps {
         masonry = finishes;
     }
     private int floorBoards;
+    private int axeStops, axeTries;
+    private net.minecraft.world.phys.Vec3 crowded;
     private int shovels;
     void floor(int count) { floorBoards = count; }
 
@@ -127,6 +129,15 @@ final class BaseSupplies extends JobSteps {
             if (millDoors.isEmpty() || p.getInventory().getFreeSlot() >= 0) millVisits = 4;
             return Farm.ready(p) && p.containerMenu == p.inventoryMenu;
         }
+        if (failed instanceof Armory) {
+            // Dense trees leave no block for the workbench. Try again at the next stop somewhere else.
+            crowded = p.position();
+            if (++axeTries < 3) axeStops = 1;
+            Olympus.LOG.info("event=first_axe_failed agent={} at={} try={} reason={}", p.getScoreboardName(),
+                    crowded, axeTries, failed.detail());
+        }
+        // The axe is a convenience. COUNT prices the real bag again and Gather can cut by hand.
+        if (failed instanceof Armory) return Farm.ready(p) && p.onGround() && p.containerMenu == p.inventoryMenu;
         if (failed instanceof StarterDescent)
             Olympus.LOG.info("event=starter_canopy_failed agent={} at={} reason={}", p.getScoreboardName(), p.position(), failed.detail());
         return failed instanceof StarterDescent && Farm.ready(p) && p.onGround();
@@ -283,6 +294,8 @@ final class BaseSupplies extends JobSteps {
                             if (visit != null) return visit;
                         }
                         batches = timber.batches();
+                        var axe = firstAxe(player, inventory);
+                        if (axe != null) return axe;
                         if (index > 0 && layout.local().galleries() && !outfitted && timber.logs() >= 35) {
                             // Keep existing tools and enough cargo space for the timber run. COUNT
                             // reprices the actual posts and boards after any optional tool expenses.
@@ -495,6 +508,22 @@ final class BaseSupplies extends JobSteps {
         }
         stone = bid.cells();
         return null;
+    }
+
+    /** Every builder's first tree pays for an axe, before the long order. A trip of a few logs needs none. */
+    private Skill firstAxe(EntityPlayerMPFake player, java.util.List<CraftPlan.Stack> bag) {
+        if (axeStops >= 2 || timber.logs() < FirstAxe.TRIP || Armory.armed(player)) return null;
+        if (crowded != null && player.position().distanceToSqr(crowded) < 36) return null;
+        var axe = Armory.axe(tasks, player);
+        if (axe != null) {
+            axeStops = 2;
+            return axe;
+        }
+        if (axeStops++ > 0 || !bag.contains(CraftPlan.Stack.EMPTY)) return null;
+        var contract = timber.exact();
+        String species = contract == null ? null : contract.missing();
+        int due = species == null ? timber.logs() : contract.needs().get(StudioTimber.log(species));
+        return new SupplyTrip(Math.min(FirstAxe.LOGS, due), 0, bag, species);
     }
 
     /** Plan just the next optional output. Assume every conversion may need its own

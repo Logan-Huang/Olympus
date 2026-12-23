@@ -1952,7 +1952,7 @@ final class AgentManager {
         var ahead = ground(stand.relative(facing, 8), 8, 8);
         var at = ahead == null ? stand : ahead;
         // On a slope or beside the protected spawn, the levelest ground mapped nearby saves the crew a wasted search.
-        var flat = levelGround(at, 13, 24, List.of());
+        var flat = levelGround(at, 13, 24, List.of(), null);
         if (flat != null) at = flat;
         // The crew's own home, while it has no block yet, makes way. Two crews would only compete for the same timber.
         if (autoProject && project != null && project.active() && project.placed() == 0) standDown(project);
@@ -1991,14 +1991,18 @@ final class AgentManager {
 
     /**
      * A house without a block whose place does not work goes somewhere the crew does get to. Without this, every
-     * replacement builder sets out on the walk that just failed.
+     * replacement builder sets out on the walk that just failed. The survey of a further house turns down every plot
+     * away from the town, so the crew stays within reach of a home.
      */
     private void relocate(BaseProject house) {
         var asked = house.sought() != null ? house.sought() : online(house.builders().getFirst()).blockPosition();
         int size = Math.max(house.width(), house.depth()) + 6, tries = house.given.size() + 1;
         boolean cutOff = house.cutOff();
-        var at = cutOff ? null : levelGround(asked, size, 24 + 8 * Math.min(5, tries), house.given);
-        if (at == null) at = nearBuilders(asked, size, house.given);
+        var town = house.town();
+        var at = cutOff ? null : levelGround(asked, size, 24 + 8 * Math.min(5, tries), house.given, town);
+        if (at == null) at = nearBuilders(asked, size, house.given, town);
+        var side = at == null ? town.beside(tries) : null;
+        if (side != null) at = charted(new BlockPos(side.x(), asked.getY(), side.z()));
         if (at == null) return;
         house.moveTo(at);
         for (var worker : core(house)) {
@@ -2020,7 +2024,7 @@ final class AgentManager {
     }
 
     /** Level ground near where three builders are close together, or a builder's own place. Null when all are away. */
-    private BlockPos nearBuilders(BlockPos asked, int size, List<StudioSite.Origin> given) {
+    private BlockPos nearBuilders(BlockPos asked, int size, List<StudioSite.Origin> given, Townscape town) {
         var builders = active.keySet().stream().filter(a -> !paused.contains(a) && initiative.mode(a).equals("civilization"))
                 .map(this::onlineOrNull).filter(p -> p != null && p.isAlive() && p.onGround() && p.level() == server.overworld()
                         && !TreeDescent.stranded(p) && !Protection.blocked(p.level(), p.blockPosition())
@@ -2029,10 +2033,11 @@ final class AgentManager {
                 .map(ServerPlayer::blockPosition).toList();
         builders = StudioSite.company(builders, asked, (a, b) -> Math.sqrt(a.distSqr(b)));
         for (var builder : builders.subList(0, Math.min(4, builders.size()))) {
-            var at = levelGround(builder, size, 48, given);
+            var at = levelGround(builder, size, 48, given, town);
             if (at != null) return at;
         }
         // Nothing level is mapped yet. The survey looks round a different builder each time.
+        builders = builders.stream().filter(b -> town.reaches(b.getX(), b.getZ(), 0)).toList();
         return builders.isEmpty() ? null : builders.get(given.size() % builders.size());
     }
 
@@ -2043,9 +2048,10 @@ final class AgentManager {
     }
 
     /** The levelest ground for a house nearby, from the shared map of what the crew has seen. Null when none is mapped. */
-    private BlockPos levelGround(BlockPos near, int size, int reach, List<StudioSite.Origin> given) {
+    private BlockPos levelGround(BlockPos near, int size, int reach, List<StudioSite.Origin> given, Townscape town) {
+        var free = allowed(near.getY());
         var spot = StudioSite.level(live.districtChart(), near.getX(), near.getY(), near.getZ(), size, reach, given,
-                builtUp(), allowed(near.getY()));
+                builtUp(), (x, z) -> (town == null || town.reaches(x, z, size)) && free.at(x, z));
         return spot == null ? null : new BlockPos(spot.x(), spot.y(), spot.z());
     }
 

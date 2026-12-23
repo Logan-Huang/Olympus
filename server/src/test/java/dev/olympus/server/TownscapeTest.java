@@ -44,6 +44,25 @@ final class TownscapeTest {
         assertTrue(town.score(9, 70, 0, house, 2, 4) > town.score(10, 70, 0, house, 0, 0));
     }
 
+    /** A crew that finds no room moves on, but never to ground where the survey turns down every plot. */
+    @Test void anotherPlaceForAHouseStaysWithinReachOfTheStreet() {
+        assertTrue(town.reaches(25, 2, 0));
+        assertFalse(town.reaches(26, 2, 0));
+        assertTrue(town.reaches(2, -20, 0));
+        assertFalse(town.reaches(2, -21, 0));
+        assertTrue(town.reaches(36, 2, 11));
+        assertFalse(town.reaches(20, 40, 11));
+        for (int turn = 0; turn < 8; turn++) {
+            var side = town.beside(turn);
+            assertTrue(town.reaches(side.x(), side.z(), 0), "turn " + turn);
+            assertTrue(town.nearStreet(side.x() - 3, side.z() - 3, 7, 7), "turn " + turn);
+            assertNotEquals(side, town.beside(turn + 1));
+        }
+        var nowhere = new Townscape(List.of());
+        assertTrue(nowhere.reaches(5000, -5000, 0));
+        assertNull(nowhere.beside(1));
+    }
+
     @Test void queueVariesTheSilhouetteAndKeepsTheTownTimber(@TempDir Path root) {
         try (var settlement = new Settlement(root.resolve("town.json"), first)) {
             settlement.expand(1);
