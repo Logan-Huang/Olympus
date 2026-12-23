@@ -14,6 +14,8 @@ On a fifteen-designer Astra launch, new settlement homes and generated house ord
 
 A small shift can save a lot of digging. In one flat-world trial, three grass blocks rose along the back wall. The crew found three feasible placements, moved the yard one block and finished the lit shelter with all three blocks still standing. In another trial, one mound supplied the dirt for a nearby depression. They kept that site and leveled the two spots.
 
+Sometimes the ground is not what the survey saw. A cut can open a cave, or the planned level can turn out to be stone. When a cut has failed after every retry, a crew that has placed nothing yet gives the site up and surveys again. After the second such site it moves to other ground.
+
 Open **Projects** during construction. Once a surveyor has selected a site, the diagram shows the front door at the bottom. The strip outside is the crew's work yard. Read the compass above the plan for the actual direction in the world. A minus marks a cut, a plus marks soil fill and a timber mark indicates a footing. The totals describe planned work. Use the verified placement count to track construction. A historical building may have no survey diagram.
 
 ## What counts as a good site
