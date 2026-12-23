@@ -82,6 +82,7 @@ final class ArmorPlan {
 
     /**
      * Boards of one kind for a shield that the house does not need, counting logs not cut yet.
+     * Fences, stairs and slabs are often still boards while their builder waits, so those stay aside as well.
      * Null when every spare board would have to come out of a wall.
      */
     static String boards(java.util.List<CraftPlan.Stack> stock, java.util.Map<String, Integer> owed) {
@@ -95,10 +96,19 @@ final class ArmorPlan {
             // Bamboo gives half as many boards and is seldom at hand.
             else if (family != null && !family.equals("bamboo")) boards.merge(family + "_planks", 4 * count, Integer::sum);
         });
+        var parts = HouseTimber.reserve(owed, stock, false);
+        int least = 6 + 4 * parts.fences() + 2 * parts.sticks() + 6 * parts.stairs() + 3 * parts.slabs();
         String best = null;
         for (var entry : boards.entrySet())
-            if (entry.getValue() >= 6 && (best == null || entry.getValue() > boards.get(best))) best = entry.getKey();
+            if (entry.getValue() >= least && (best == null || entry.getValue() > boards.get(best))) best = entry.getKey();
         return best;
+    }
+
+    /** An axe takes two sticks. Those cut for the fences and ladders of the house are not spare. */
+    static boolean handle(java.util.List<CraftPlan.Stack> stock, java.util.Map<String, Integer> owed) {
+        var parts = HouseTimber.reserve(owed, stock, false);
+        int due = 2 * parts.fences() + 7 * parts.ladders();
+        return due == 0 || stock.stream().filter(s -> s.id().equals("stick")).mapToInt(CraftPlan.Stack::count).sum() >= due + 2;
     }
 
     static Order armor(Set<Part> open, String tier, int stock, int raw, int reserve) {

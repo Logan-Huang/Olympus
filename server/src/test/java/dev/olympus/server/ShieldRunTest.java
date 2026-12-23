@@ -6,7 +6,9 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ShieldRunTest {
     @Test void oneIngotForEachBuilderWithoutAShield() {
@@ -42,5 +44,18 @@ class ShieldRunTest {
         assertEquals("birch_planks", ArmorPlan.boards(pack, Map.of("oak_log", 19)));
         assertNull(ArmorPlan.boards(pack, Map.of("oak_log", 18, "birch_log", 5)));
         assertNull(ArmorPlan.boards(List.of(), Map.of()));
+    }
+
+    @Test void partsStillToBeSawnAreNotSpare() {
+        // Three fences take four boards and two sticks at once. An axe made from those left a wall unfinished.
+        var owed = Map.of("oak_planks", 100, "oak_fence", 3);
+        var pack = List.of(new CraftPlan.Stack("oak_planks", 64), new CraftPlan.Stack("oak_planks", 46), new CraftPlan.Stack("stick", 2));
+        assertEquals("oak_planks", ArmorPlan.boards(pack, owed));
+        assertFalse(ArmorPlan.handle(pack, owed));
+        assertNull(ArmorPlan.boards(pack, Map.of("oak_planks", 100, "oak_fence", 3, "oak_stairs", 4)));
+        var stocked = List.of(new CraftPlan.Stack("oak_planks", 64), new CraftPlan.Stack("stick", 4), new CraftPlan.Stack("oak_fence", 3));
+        assertTrue(ArmorPlan.handle(stocked, owed), "the fences are ready and need no more sticks");
+        assertEquals("oak_planks", ArmorPlan.boards(stocked, Map.of("oak_planks", 58, "oak_fence", 3)));
+        assertTrue(ArmorPlan.handle(List.of(), Map.of()));
     }
 }

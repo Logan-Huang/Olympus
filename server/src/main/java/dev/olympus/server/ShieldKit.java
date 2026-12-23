@@ -39,8 +39,9 @@ final class ShieldKit extends JobSteps {
     static boolean spareAxe(EntityPlayerMPFake p, java.util.Map<String, Integer> owed) {
         if (Armory.armed(p) || !table(p) || !Farm.ready(p)) return false;
         if (owed.isEmpty()) return true;
-        String boards = ArmorPlan.boards(MenuActions.inventory(p), owed);
-        return boards != null && MenuActions.inventory(p).stream().allMatch(s -> !s.id().endsWith("_planks") || s.id().equals(boards));
+        var stock = MenuActions.inventory(p);
+        String boards = ArmorPlan.boards(stock, owed);
+        return boards != null && ArmorPlan.handle(stock, owed) && stock.stream().allMatch(s -> !s.id().endsWith("_planks") || s.id().equals(boards));
     }
 
     private static boolean table(EntityPlayerMPFake p) {
