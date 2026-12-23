@@ -13,6 +13,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
@@ -201,6 +202,7 @@ public final class SiteHoleProbe {
 
     private int yardAge;
     private final List<Agent> yardHands = new ArrayList<>();
+    private boolean offLadder;
 
     /** Last of all, ordinary walks out of a hole: in a plot by one who builds there and by a passer-by, who must leave the
      * ground alone, and beside a plot by another passer-by, who has earth to put under the feet. */
@@ -226,14 +228,39 @@ public final class SiteHoleProbe {
             }
             if (yardAge == 60) tasks.start(agent, p, UUID.randomUUID(), new Walk(corner.offset(-2, 0, -9), 1), result -> {});
         }
+        ladder(server, level);
         if (yardAge < 460) return false;
         boolean own = player(server, yardHands.get(0)).getBlockY() >= FLOOR, other = player(server, yardHands.get(1)).getBlockY() >= FLOOR,
                 beside = player(server, yardHands.get(2)).getBlockY() >= FLOOR;
         int cut = 0;
         for (int i = 1; i < 3; i++) cut += holes.dug(new AABB(new BlockPos(200 + 64 * (plots + i), FLOOR, 0)).inflate(12));
-        LOG.info("SITE_YARD own_out={} beside_out={} other_out={} other_cuts={}", own, beside, other, cut);
+        LOG.info("SITE_YARD own_out={} beside_out={} other_out={} other_cuts={} off_ladder={}", own, beside, other, cut, offLadder);
         check(own && beside && cut == 0, "Somebody stayed in a hole of their own plot or beside one, or dug in another's");
+        check(offLadder, "A builder at the foot of the way up to the roof could not walk away");
         return true;
+    }
+
+    /** The cell of the ladder up an unfinished wall, where a builder ends whom something calls off the climb. */
+    private void ladder(MinecraftServer server, ServerLevel level) {
+        var foot = new BlockPos(200 + 64 * (plots + 3), FLOOR, 3);
+        if (yardAge == 1) {
+            yardHands.add(free.removeFirst());
+            put(player(server, yardHands.get(3)), foot.offset(0, 0, 7));
+            return;
+        }
+        var agent = yardHands.get(3);
+        var p = player(server, agent);
+        if (yardAge == 40) {
+            for (int y = 0; y < 3; y++) {
+                level.setBlock(foot.offset(0, y, -1), Blocks.OAK_LOG.defaultBlockState(), 2);
+                level.setBlock(foot.above(y), Blocks.LADDER.defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.SOUTH), 2);
+            }
+            p.getInventory().clearContent();
+            put(p, foot);
+        }
+        var goal = foot.offset(0, 0, 4);
+        if (yardAge == 60) tasks.start(agent, p, UUID.randomUUID(), new Walk(goal, 0.5), result -> {});
+        if (yardAge > 60 && yardAge <= 160) offLadder |= p.position().distanceTo(Vec3.atBottomCenterOf(goal)) < 1;
     }
 
     /** True while this case still runs. */
