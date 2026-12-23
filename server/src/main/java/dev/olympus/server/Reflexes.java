@@ -209,12 +209,12 @@ final class Reflexes {
                 if (douse.tick(player)) return true;
             }
             // For work under way. Someone who only stands in a flooded stair is MineFlood's: one paid seal, then a way out.
-            if (dam.wanted(player, tasks.claims()) && tasks.busy(agent) && !player.isOnFire()) {
+            if (dam.wanted(player, tasks.claims()) && tasks.busy(agent) && !tasks.climbsOut(agent) && !player.isOnFire()) {
                 takeOver(Response.SURFACE, agent, player, tasks);
                 if (dam.tick(player, tasks.claims())) return true;
             }
-            // Three seconds in the same puddle at the bottom of a hole: climb out of the hole.
-            if (liquid && tasks.pinned(player, 60)) return false;
+            // Three seconds in the same puddle at the bottom of a hole: climb out of the hole. A flooded cut is MineFlood's first.
+            if (liquid && tasks.pinned(player, MineFlood.concerns(player, tasks.claims()) ? MineFlood.PATIENCE : 60)) return false;
             if ((liquid || player.isOnFire() || flame != null) && !burningGuarded) {
                 takeOver(liquid ? Response.SURFACE : Response.ESCAPE_FIRE, agent, player, tasks);
                 // Drink while steering out, only when the bottle prevents real harm.
