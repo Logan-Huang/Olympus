@@ -98,7 +98,7 @@ final class Survey {
 
     boolean directTrunk(BlockPos pos) { return pos != null && Boolean.TRUE.equals(leads.get(pos)); }
 
-    private static boolean trunk(net.minecraft.world.level.block.state.BlockState state) {
+    static boolean trunk(net.minecraft.world.level.block.state.BlockState state) {
         return state.is(BlockTags.OVERWORLD_NATURAL_LOGS)
                 && state.getOptionalValue(BlockStateProperties.AXIS).orElse(null) == net.minecraft.core.Direction.Axis.Y;
     }

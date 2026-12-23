@@ -22,7 +22,8 @@ import java.util.Set;
  * leaf beside the footing by hand and step into the gap, until there is ground underfoot. On a protected spawn tree
  * nothing can be cut, so a healthy resident steps off the edge instead, at most five blocks onto ground in view.
  * Over a longer drop it lays a few stones across to a slope or another floor in view at about the same height. On a tall
- * tree the trunk is the way: step into it and cut the log underfoot, one block at a time, down to the ground.
+ * tree the trunk is the way: step into it, or stand on its end, and cut the log underfoot, one block at a time, down to the
+ * ground.
  */
 final class TreeDescent implements Skill {
     private static final int LIMIT = 2400, CUTS = 40, REACH = 5, SPAN = 9, LOGS = 40;
@@ -44,6 +45,7 @@ final class TreeDescent implements Skill {
     private int logs, level, swings;
     private final Set<BlockPos> branches = new HashSet<>();
     private final TreeRest rest;
+    private final Survey survey = new Survey();
     private Cell target;
     private int ticks, cuts, settled;
     private String detail = "climbing down from a tree";
@@ -118,7 +120,8 @@ final class TreeDescent implements Skill {
             settled = 0;
             if (outcome == Outcome.FAILED) {
                 trace(p, "could not cut the trunk: " + chop.detail());
-                leaveTrunk();
+                // The first log often lands in the empty hand that cut it, which ends the next cut. That is worth another swing.
+                if (!shaft && ++swings > 2) leaveTrunk();
             } else rest.cut(p, chop.position(), chop.broken());
             chop = null;
             return Outcome.RUNNING;
@@ -157,6 +160,13 @@ final class TreeDescent implements Skill {
         if (++settled < 3) return Outcome.RUNNING;
         if (across != null && onward(p)) return Outcome.RUNNING;
         if (trunk != null && downTrunk(p)) return Outcome.RUNNING;
+        if (treetop(p)) {
+            var top = p.blockPosition();
+            if (look(p, top)) return Outcome.RUNNING;
+            trace(p, "down the trunk underfoot");
+            trunk = top;
+            return Outcome.RUNNING;
+        }
         if (!stranded(p)) {
             Olympus.LOG.info("event=tree_descent agent={} at={} cuts={} ticks={}", p.getScoreboardName(),
                     p.blockPosition().toShortString(), cuts, ticks);
@@ -254,6 +264,20 @@ final class TreeDescent implements Skill {
                 && !claims.building(pos) && !claims.inYard(pos);
     }
 
+    /**
+     * On the end of a trunk in its own crown. That is no ground, although it is no leaf either. A post somebody built is left
+     * alone, and so is a trunk that could not be cut before.
+     */
+    private boolean treetop(EntityPlayerMPFake p) {
+        var here = p.blockPosition();
+        var top = here.below();
+        if (!Survey.trunk(p.level().getBlockState(top)) || !log(p, top) || branches.contains(here) || p.getHealth() < 14 || logs >= LOGS
+                || survey.joinery(p, top)) return false;
+        for (var side : Direction.Plane.HORIZONTAL) for (var beside : new BlockPos[]{here.relative(side), top.relative(side)})
+            if (crown(p.level().getBlockState(beside)) && Sight.sees(p, beside)) return true;
+        return false;
+    }
+
     /** Open the trunk, step in, and cut the log underfoot as long as there is one. */
     private boolean downTrunk(EntityPlayerMPFake p) {
         var here = p.blockPosition();
@@ -289,6 +313,7 @@ final class TreeDescent implements Skill {
         if (trunk != null) branches.add(trunk);
         trunk = null;
         shaft = false;
+        swings = 0;
     }
 
     /** A floor straight across open air in view, level with this one or up to three lower, and the stones to get there. */

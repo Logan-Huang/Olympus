@@ -20,6 +20,9 @@ import java.util.List;
 /**
  * Phase 264. Someone up in a spruce cuts its trunk to get down. The limbs left hanging go on their own list of
  * unfinished trees and come down next. A beam and a neighbour's trunk against the same tree stay.
+ *
+ * <p>Before that, somebody who stands on the bare end of an oak's trunk in the middle of its crown has to get down too,
+ * and somebody on a post with boards against it, under the same kind of leaves, has to leave the post alone.
  */
 public final class TreeRestProbe {
     private static final int CROWN = 16;
@@ -29,16 +32,15 @@ public final class TreeRestProbe {
     private TreeDescent descent;
     private Gather rest;
     private int ticks, trunk;
+    private BlockPos oak, post;
+    private int stage, since;
 
     public boolean tick(MinecraftServer server) {
         var p = (EntityPlayerMPFake) server.getPlayerList().getPlayerByName("AI.Atlas");
         if (p == null || ticks == 0 && !p.onGround()) return false;
         var level = p.level();
+        if (stage < 2) return ends(server, p);
         if (++ticks == 1) {
-            server.tickRateManager().setTickRate(100);
-            level.getGameRules().set(GameRules.SPAWN_MOBS, false, server);
-            // Leaves must not wither away under the crown walk.
-            level.getGameRules().set(GameRules.RANDOM_TICK_SPEED, 0, server);
             root = p.blockPosition().south(4).immutable();
             for (int y = 0; y <= CROWN + 2; y++) log(p, root.above(y), Direction.Axis.Y);
             for (var limb : List.of(root.offset(1, 9, 0), root.offset(2, 10, 0), root.offset(-1, 12, 0), root.offset(-2, 13, 0), root.offset(-2, 14, 0))) {
@@ -97,6 +99,56 @@ public final class TreeRestProbe {
         check(standing(p, kept) == kept.size(), "Cut a beam or a neighbour's trunk");
         LoggerFactory.getLogger("olympus-test").info("TREE_REST_OK trunk={} limbs={} kept={} ticks={}", trunk, limbs.size(), kept.size(), ticks);
         return true;
+    }
+
+    /** First the end of a trunk, then the end of a post. */
+    private boolean ends(MinecraftServer server, EntityPlayerMPFake p) {
+        var level = p.level();
+        if (since == 0 && !p.onGround()) return false;
+        if (++since == 1) {
+            server.tickRateManager().setTickRate(100);
+            level.getGameRules().set(GameRules.SPAWN_MOBS, false, server);
+            // Leaves must not wither away under the crown walk.
+            level.getGameRules().set(GameRules.RANDOM_TICK_SPEED, 0, server);
+            var foot = p.blockPosition().offset(stage == 0 ? 12 : -12, 0, -8).immutable();
+            if (stage == 0) oak = foot; else post = foot;
+            int top = stage == 0 ? 6 : 3;
+            for (int y = 0; y <= top; y++) level.setBlock(foot.above(y), Blocks.OAK_LOG.defaultBlockState(), Block.UPDATE_CLIENTS);
+            for (int y = top - 2; y <= top + 1; y++) {
+                int wide = y < top ? 2 : 1;
+                for (int x = -wide; x <= wide; x++) for (int z = -wide; z <= wide; z++) {
+                    var pos = foot.offset(x, y, z);
+                    if ((x != 0 || z != 0 || y <= top) && level.getBlockState(pos).isAir()) level.setBlock(pos,
+                            Blocks.OAK_LEAVES.defaultBlockState().setValue(BlockStateProperties.DISTANCE, 1), Block.UPDATE_CLIENTS);
+                }
+            }
+            if (stage == 1) level.setBlockAndUpdate(foot.offset(0, top, 1), Blocks.OAK_PLANKS.defaultBlockState());
+            claims = new Claims(new ProjectJournal(Path.of("treeend", "project.json")));
+            p.getInventory().clearContent();
+            p.snapTo(Vec3.atBottomCenterOf(foot.above(top + 1)), 0, 0);
+            p.connection.resetPosition();
+            descent = new TreeDescent(claims);
+            return false;
+        }
+        check(since < 3000 && p.isAlive() && p.getHealth() >= 14, "Unsafe or stuck on the end of a " + (stage == 0 ? "trunk" : "post") + " at " + p.position());
+        if (since < 10) return false;
+        var result = descent.tick(p);
+        if (result == Skill.Outcome.RUNNING) return false;
+        descent.stop(p);
+        int left = 0;
+        for (int y = 0; y <= (stage == 0 ? 6 : 3); y++) if (level.getBlockState((stage == 0 ? oak : post).above(y)).is(Blocks.OAK_LOG)) left++;
+        LoggerFactory.getLogger("olympus-test").info("TREE_END {} result={} at={} logs={} health={} ticks={}", stage == 0 ? "trunk" : "post", result,
+                p.blockPosition().subtract(stage == 0 ? oak : post).toShortString(), left, p.getHealth(), since);
+        if (stage == 0) check(result == Skill.Outcome.SUCCESS && p.getBlockY() <= oak.getY() + 1, "Took the end of a trunk for the ground: " + descent.detail());
+        else check(left == 4, "Cut somebody's post");
+        descent = null;
+        claims = null;
+        since = 0;
+        stage++;
+        p.setHealth(20);
+        p.snapTo(Vec3.atBottomCenterOf((stage == 1 ? oak : post).offset(stage == 1 ? -12 : 12, 0, 8)), 0, 0);
+        p.connection.resetPosition();
+        return false;
     }
 
     private static int standing(EntityPlayerMPFake p, List<BlockPos> logs) {
