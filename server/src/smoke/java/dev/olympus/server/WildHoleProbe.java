@@ -85,8 +85,9 @@ public final class WildHoleProbe {
             for (var alias : NAMES.subList(1, CREW)) command.accept("spawn " + alias);
             for (var text : PLACES.split(";")) if (!text.isBlank()) {
                 var ends = text.split(">");
-                var asked = at(ends[0]);
-                var feet = hollow(level, asked);
+                boolean dug = ends[0].trim().startsWith("!");
+                var asked = at(dug ? ends[0].trim().substring(1) : ends[0]);
+                var feet = dug ? dig(level, asked) : hollow(level, asked);
                 if (feet != null) named.add(new Place(feet, "named", ends.length > 1 ? at(ends[1]) : null));
                 else LoggerFactory.getLogger("olympus-test").info("WILD_SKIPPED asked={} no floor within {} blocks in a fresh world", asked.toShortString(), NEAR);
             }
@@ -130,6 +131,17 @@ public final class WildHoleProbe {
     private static BlockPos at(String text) {
         int[] at = Arrays.stream(text.split(",")).mapToInt(s -> Integer.parseInt(s.trim())).toArray();
         return new BlockPos(at[0], at[1], at[2]);
+    }
+
+    /** Test setup: the pocket somebody had cut there, two cells long and two high, in the rock as the world made it. */
+    private static BlockPos dig(ServerLevel level, BlockPos asked) {
+        level.getChunk(asked);
+        var rock = level.getBlockState(asked).getBlock();
+        for (int dz = 0; dz <= 1; dz++) for (int dy = 0; dy <= 1; dy++)
+            level.setBlock(asked.offset(0, dy, dz), net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), net.minecraft.world.level.block.Block.UPDATE_ALL);
+        LoggerFactory.getLogger("olympus-test").info("WILD_DUG at={} rock={} surface={}", asked.toShortString(), rock.getName().getString(),
+                level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, asked.getX(), asked.getZ()));
+        return asked;
     }
 
     /**

@@ -212,6 +212,19 @@ public final class HoleProbe {
             pit.dig(6, TWO);
             pit.fill(0, -4, 0, 0, -1, 1, Blocks.DIRT.defaultBlockState());
         });
+        // A lake lies on the one block over the head. In play that ceiling drips. The way out starts to the side.
+        SHAPES.put("aquifer", pit -> {
+            pit.dig(8, TWO);
+            pit.fill(0, -6, 0, 0, -1, 1, Blocks.DIRT.defaultBlockState());
+            pit.fill(-1, -5, -1, 1, -4, 2, Blocks.WATER.defaultBlockState());
+        });
+        // Water in the walls two blocks over the ceiling, where nobody can know of it before it runs in.
+        SHAPES.put("seep", pit -> {
+            pit.dig(7, TWO);
+            pit.fill(0, -5, 0, 0, -1, 1, Blocks.DIRT.defaultBlockState());
+            pit.fill(-1, -4, -1, 1, -4, 2, Blocks.WATER.defaultBlockState());
+            pit.fill(0, -4, 0, 0, -4, 1, Blocks.DIRT.defaultBlockState());
+        });
     }
 
     private record Case(String shape, String pack, String job, int limit) {
@@ -220,12 +233,14 @@ public final class HoleProbe {
         boolean night() { return job.startsWith("night"); }
         /** Getting out is all there is to it. */
         boolean only() { return job.equals("idle") || job.endsWith("fail"); }
-        boolean pair() { return job.equals("follow"); }
+        boolean pair() { return job.equals("follow") || shared(); }
+        /** Two in the same hole, as when one falls in on top of the other. Each has a line of its own. */
+        boolean shared() { return job.equals("share"); }
     }
 
     private static List<Case> cases() {
         var list = new ArrayList<Case>();
-        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin", "notch", "leaf").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
+        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin", "notch", "leaf", "aquifer", "seep").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
             list.add(new Case(shape, pack, "walk", 1200));
         for (var shape : List.of("1x1d2", "2x1d2", "2x1d3", "2x2d3")) for (var pack : List.of("empty", "dirt"))
             list.add(new Case(shape, pack, "gather", 1800));
@@ -240,6 +255,8 @@ public final class HoleProbe {
         for (var pack : List.of("empty", "dirt")) list.add(new Case("twin", pack, "shuttle", 2400));
         for (var pack : List.of("empty", "logs")) list.add(new Case("notch", pack, "fail", 1800));
         for (var pack : List.of("empty", "dirt")) list.add(new Case("leaf", pack, "walk", 1800));
+        for (var shape : List.of("aquifer", "seep")) for (var pack : List.of("empty", "dirt", "pick")) list.add(new Case(shape, pack, "walk", 2400));
+        for (var shape : List.of("1x1d2", "1x1d3", "2x1d2", "stone2", "cave")) for (var pack : List.of("empty", "dirt")) list.add(new Case(shape, pack, "share", 1800));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
         list.add(new Case("workface", "pick", "quarry", 1500));
         list.add(new Case("2x1d1", "pick", "nighthole", 1500));
@@ -256,6 +273,7 @@ public final class HoleProbe {
         int broken, placed, wear;
         String detail = "";
         boolean running, left, over, good;
+        double aside;
 
         Run(Case test, Agent agent, Agent leader, EntityPlayerMPFake p, Pit pit) {
             this.test = test;
@@ -295,7 +313,7 @@ public final class HoleProbe {
         }
         clock++;
         if (clock == SETTLE) {
-            for (var run : runs) put(run.p, Vec3.atBottomCenterOf(run.pit.start));
+            for (var run : runs) put(run.p, Vec3.atBottomCenterOf(run.pit.start).add(run.aside, 0, 0));
             // The wait before this was somewhere else.
             HoleWatch.clear();
         }
@@ -365,6 +383,12 @@ public final class HoleProbe {
             if (test.job.equals("gather")) tree(pit);
             var run = new Run(test, agent, test.pair() ? agent(slot + 1) : null, online(server, agent), pit);
             fresh.add(run);
+            if (test.shared()) {
+                var other = new Run(test, run.leader, null, online(server, run.leader), pit);
+                run.aside = -0.1;
+                other.aside = 0.1;
+                fresh.add(other);
+            }
             slot += test.pair() ? 2 : 1;
             next++;
         }
@@ -386,7 +410,7 @@ public final class HoleProbe {
             pack(run.p, run.test.pack);
             // First on the grass beside it, as somebody who walked here and has seen what lies around.
             put(run.p, Vec3.atBottomCenterOf(run.pit.origin.offset(-3, 0, 0)));
-            if (run.leader != null) put(online(server, run.leader), Vec3.atBottomCenterOf(run.pit.origin.offset(0, 0, -3)));
+            if (run.test.job.equals("follow")) put(online(server, run.leader), Vec3.atBottomCenterOf(run.pit.origin.offset(0, 0, -3)));
             run.fluids = fluids(run.pit);
         }
         runs = fresh;
@@ -562,7 +586,7 @@ public final class HoleProbe {
         try {
             var origin = run.pit.origin;
             Skill skill = switch (run.test.job) {
-                case "walk", "fight" -> new Walk(origin.offset(14, 0, 0), 1);
+                case "walk", "fight", "share" -> new Walk(origin.offset(14, 0, 0), 1);
                 // Every job ends at once without a walk that leads anywhere, by day or at night.
                 case "fail", "nightfail" -> new Dud();
                 // So near that the walk does not explore, and over the rim.

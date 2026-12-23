@@ -41,6 +41,7 @@ final class HoleSight implements HolePlan.Ground {
     private final Map<BlockPos, Integer> cuts = new HashMap<>();
     private final Map<BlockPos, Integer> disliked;
     private final Set<BlockPos> refused;
+    private Set<BlockPos> hole = Set.of(), dug = Set.of();
     private int rays, usual = HolePlan.NEVER;
 
     /** For a look at the shape of the ground alone. */
@@ -63,6 +64,13 @@ final class HoleSight implements HolePlan.Ground {
         this.disliked = disliked;
     }
 
+    /** Where the feet have been able to get to on this way out so far, and what has been cut. */
+    HoleSight inside(Set<BlockPos> hole, Set<BlockPos> dug) {
+        this.hole = hole;
+        this.dug = dug;
+        return this;
+    }
+
     /** The cell the feet are in. On a path or a field they stand a little below the next one up. */
     static BlockPos feet(EntityPlayerMPFake p) { return BlockPos.containing(p.getX(), p.getY() + 0.13, p.getZ()); }
 
@@ -75,6 +83,7 @@ final class HoleSight implements HolePlan.Ground {
     @Override public boolean loose(At at) { return loose(pos(at)); }
     @Override public boolean place(At at) { return place(pos(at)); }
     @Override public int dislike(At at) { return dislike(pos(at)); }
+    @Override public boolean inside(At at) { return hole.contains(pos(at)) || dug.contains(pos(at)); }
 
     BlockState state(BlockPos pos) {
         if (glance.containsKey(pos)) return glance.get(pos);
