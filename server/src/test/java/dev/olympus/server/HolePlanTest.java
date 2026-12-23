@@ -302,6 +302,23 @@ class HolePlanTest {
         assertTrue(headway.made(new At(5, 0, 0), 1, 1400), "a cell further on");
     }
 
+    @Test void twoPitsThatLeadIntoEachOtherAreOnePlace() {
+        var rounds = new HoleWatch.Rounds();
+        // As seen on seed 100: 3, 86, -10 and 7, 85, -10 took the same agent sixteen times in turn.
+        assertFalse(rounds.begins(3, 86, -10, 1000));
+        for (int i = 1; i <= 3; i++) {
+            assertTrue(rounds.begins(i % 2 == 1 ? 7 : 3, i % 2 == 1 ? 85 : 86, -10, 1000 + 80 * i));
+            assertEquals(i, rounds.count);
+        }
+        // Much later the hole beside it is another one, and the very same is still the same.
+        assertFalse(rounds.begins(3, 86, -10, 3000));
+        assertTrue(rounds.begins(4, 86, -10, 9000));
+        // One pit after the other along the way is progress.
+        for (int i = 0; i < 6; i++) assertEquals(i > 0 && i % 2 == 1, rounds.begins(100 + 6 * i, 70, 0, 20_000 + 100 * i));
+        // Out of a world that has just begun its clock again.
+        assertFalse(rounds.begins(130, 70, 0, 5));
+    }
+
     @Test void vainWalkingDoesNotCountAfterARespawnElsewhere() {
         var stay = new HoleWatch.Stay();
         for (int now = 0; now < 240; now++) {

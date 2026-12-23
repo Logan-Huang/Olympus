@@ -117,8 +117,42 @@ final class HoleWatch {
         int length(int now) { return now - since; }
     }
 
+    /**
+     * How often one body has had to be taken out of the same place. Two pits side by side that lead into each other are one
+     * place, or whoever goes from one to the other and back would start anew each time. Pure.
+     */
+    static final class Rounds {
+        /** The very same hole, even much later, and another one beside the first, soon after. */
+        static final int SAME = 4, LATER = 12_000, BESIDE = 9, SOON = 600;
+        private int firstX, firstY, firstZ, x, y, z, tick;
+        private boolean any;
+        int count;
+
+        /** @return whether this is the same place as last time. Otherwise it counts afresh. */
+        boolean begins(int nx, int ny, int nz, int now) {
+            int since = now - tick;
+            boolean again = any && since >= 0 && (since < LATER && closer(nx - x, ny - y, nz - z, SAME)
+                    || since < SOON && closer(nx - firstX, ny - firstY, nz - firstZ, BESIDE));
+            if (!again) {
+                firstX = nx;
+                firstY = ny;
+                firstZ = nz;
+            }
+            count = again ? count + 1 : 0;
+            any = true;
+            x = nx;
+            y = ny;
+            z = nz;
+            tick = now;
+            return again;
+        }
+
+        private static boolean closer(int dx, int dy, int dz, int than) { return dx * dx + dy * dy + dz * dz < than * than; }
+    }
+
     private static final class Body {
         final Stay stay = new Stay();
+        final Rounds rounds = new Rounds();
         final Map<BlockPos, Integer> exits = new HashMap<>();
         Vec3 goal;
         int goalTick = Integer.MIN_VALUE / 2, watched = Integer.MIN_VALUE / 2, quiet = Integer.MIN_VALUE / 2;
@@ -130,7 +164,7 @@ final class HoleWatch {
         /** What takes it out: {@link HoleExit}, or {@link TreeDescent} from a crown nobody walks off. */
         Skill exit;
         BlockPos hole;
-        int holeTick, returns, began, leaves = Integer.MIN_VALUE / 2;
+        int holeTick, began, leaves = Integer.MIN_VALUE / 2;
         /** Walls hold it, not only a walk that gets nowhere. */
         boolean held;
         boolean urgent;
@@ -325,16 +359,12 @@ final class HoleWatch {
             body.content = now + 200;
             return Turn.NONE;
         }
-        if (body.hole != null && body.hole.closerThan(feet, 4) && now - body.holeTick < 12_000 && now >= body.holeTick) body.returns++;
-        else {
-            body.returns = 0;
-            body.exits.clear();
-        }
-        if (body.returns >= STARTS) {
+        if (!body.rounds.begins(feet.getX(), feet.getY(), feet.getZ(), now)) body.exits.clear();
+        if (body.rounds.count >= STARTS) {
             // Something takes the controls away each time. Said once, and a rest for whatever that is.
             Olympus.LOG.info("event=hole_giveup agent={} from={} at={} ticks=0 cut=0 placed=0 detail=interrupted again and again", p.getScoreboardName(),
                     body.hole.toShortString(), feet.toShortString());
-            body.returns = 0;
+            body.rounds.count = 0;
             body.quiet = now + 600;
             return Turn.NONE;
         }
@@ -344,7 +374,7 @@ final class HoleWatch {
         body.held = !crown && !free;
         body.exit = crown ? new TreeDescent(claims) : free ? way.stroll() : way;
         Olympus.LOG.info("event={} agent={} at={} cells={} busy={} waited={} again={}", crown ? "crown_found" : free ? "stuck_found" : "hole_found", p.getScoreboardName(), feet.toShortString(),
-                pocket.cells().size(), busy, body.stay.length(now), body.returns);
+                pocket.cells().size(), busy, body.stay.length(now), body.rounds.count);
         return Turn.START;
     }
 
@@ -382,15 +412,15 @@ final class HoleWatch {
         if (out) {
             if (exit.exit() != null) body.exits.merge(exit.exit(), 150, Integer::sum);
             // Back in the same hole after that: the way goes through it. Walks take another one from now on.
-            if (body.returns > 0) for (var cell : exit.hole()) remember(p, cell);
+            if (body.rounds.count > 0) for (var cell : exit.hole()) remember(p, cell);
             body.quiet = now + 20;
-            if (body.returns < 3) return Turn.OUT;
+            if (body.rounds.count < 3) return Turn.OUT;
             // Said once. The next job has a fresh start, and all others keep out of this hole.
-            body.returns = 0;
+            body.rounds.count = 0;
             return Turn.AGAIN;
         }
         // Said once. The job goes on by its own means or gives up, and a later one may find things changed.
-        int rest = body.returns == 0 ? 600 : 2400;
+        int rest = body.rounds.count == 0 ? 600 : 2400;
         if (now - body.goalTick > now - body.began + Stay.FAILED) body.beaten = now + rest;
         else body.quiet = now + rest;
         return Turn.NONE;

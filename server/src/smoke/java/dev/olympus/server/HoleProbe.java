@@ -179,6 +179,8 @@ public final class HoleProbe {
             for (int x = -3; x <= 3; x++) for (int z = -3; z <= 3; z++) cells.add(new int[]{x, z});
             pit.dig(3, cells.toArray(int[][]::new));
         });
+        // The way out of either leads past the other.
+        SHAPES.put("twin", pit -> pit.dig(2, new int[]{0, 0}, new int[]{0, 1}, new int[]{5, 0}, new int[]{5, 1}));
         SHAPES.put("deadend", pit -> {
             for (int x = -6; x < 10; x++) for (int z = -5; z <= 5; z++) pit.dig(0, new int[]{x, z});
             for (int z : new int[]{-6, 6}) pit.fill(-6, 0, z, 10, 2, z, Blocks.COBBLESTONE.defaultBlockState());
@@ -209,7 +211,7 @@ public final class HoleProbe {
 
     private static List<Case> cases() {
         var list = new ArrayList<Case>();
-        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
+        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
             list.add(new Case(shape, pack, "walk", 1200));
         for (var shape : List.of("1x1d2", "2x1d2", "2x1d3", "2x2d3")) for (var pack : List.of("empty", "dirt"))
             list.add(new Case(shape, pack, "gather", 1800));
@@ -221,6 +223,7 @@ public final class HoleProbe {
         list.add(new Case("deadend", "empty", "walk", 2400));
         for (var pack : List.of("empty", "dirt", "pick")) list.add(new Case("hall", pack, "retry", 1200));
         for (var shape : List.of("2x1d3", "stone2")) for (var pack : List.of("empty", "dirt")) list.add(new Case(shape, pack, "nightfail", 1200));
+        for (var pack : List.of("empty", "dirt")) list.add(new Case("twin", pack, "shuttle", 2400));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
         list.add(new Case("workface", "pick", "quarry", 1500));
         list.add(new Case("2x1d1", "pick", "nighthole", 1500));
@@ -517,6 +520,27 @@ public final class HoleProbe {
         @Override public String detail() { return pause > 0 ? "waiting to try again" : "trying again"; }
     }
 
+    /** Somebody who looks at nothing and tumbles from one hole into the one beside it and back. Only the watch can end that. */
+    private static final class Shuttle implements Skill {
+        private final BlockPos origin;
+        private int side = 1;
+
+        Shuttle(BlockPos origin) { this.origin = origin; }
+
+        @Override public Outcome tick(EntityPlayerMPFake p) {
+            boolean down = p.getY() < origin.getY() - 0.5;
+            if (down) side = p.getX() < origin.getX() + 3 ? 1 : -1;
+            var goal = Vec3.atBottomCenterOf(origin.offset(side > 0 ? 5 : 0, 0, 0));
+            HoleWatch.wants(p, down ? goal.add(side * 9, 0, 0) : goal);
+            Survival.inputs(p).stopMovement();
+            Navigator.steer(p, goal.subtract(p.position()), true);
+            return Outcome.RUNNING;
+        }
+
+        @Override public void stop(EntityPlayerMPFake p) { Survival.inputs(p).stopMovement(); }
+        @Override public String detail() { return "tumbling about"; }
+    }
+
     private void order(Run run) {
         if (run.test.job.equals("idle")) return;
         try {
@@ -527,6 +551,7 @@ public final class HoleProbe {
                 // At night, and every job ends at once without a walk that leads anywhere.
                 case "nightfail" -> new Dud();
                 case "retry" -> new Retry(origin.offset(5, 0, 0));
+                case "shuttle" -> new Shuttle(origin);
                 case "gather" -> tasks.gather(3, null);
                 case "follow" -> tasks.follow(run.p, online(run.p.level().getServer(), run.leader));
                 case "smelt" -> tasks.smelt("iron_ingot", 6, run.pit.start.south(2));
@@ -537,7 +562,8 @@ public final class HoleProbe {
             run.running = true;
             tasks.start(run.agent, run.p, UUID.randomUUID(), skill, result -> {
                 run.running = false;
-                if (!result.status().equals("succeeded")) {
+                boolean ended = run.test.job.equals("shuttle") && result.detail().startsWith("stuck in the same place");
+                if (!result.status().equals("succeeded") && !ended) {
                     run.failures++;
                     run.detail = result.detail();
                     run.again = 40;
