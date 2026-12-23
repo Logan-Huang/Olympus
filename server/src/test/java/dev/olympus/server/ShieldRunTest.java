@@ -31,31 +31,41 @@ class ShieldRunTest {
         assertEquals(1, ShieldKit.batches(6, false));
     }
 
+    private static CraftPlan.Stack stack(String id, int count) { return new CraftPlan.Stack(id, count); }
+
     @Test void aWaitingBuilderLeavesTheBoardsOfTheHouseAlone() {
-        var pack = List.of(new CraftPlan.Stack("oak_planks", 64), new CraftPlan.Stack("oak_planks", 60),
-                new CraftPlan.Stack("oak_log", 1), new CraftPlan.Stack("iron_ingot", 1));
+        var pack = List.of(stack("oak_planks", 64), stack("oak_planks", 60), stack("oak_log", 1), stack("iron_ingot", 1));
         assertNull(ArmorPlan.boards(pack, Map.of("oak_planks", 124)), "one spare log gives four boards");
-        assertEquals("oak_planks", ArmorPlan.boards(pack, Map.of("oak_planks", 122)));
-        assertEquals("oak_planks", ArmorPlan.boards(pack, Map.of()));
+        assertEquals(new ArmorPlan.Spare("oak_planks", 1), ArmorPlan.boards(pack, Map.of("oak_planks", 122)));
+        assertEquals(new ArmorPlan.Spare("oak_planks", 0), ArmorPlan.boards(pack, Map.of("oak_planks", 118)));
+        assertEquals(new ArmorPlan.Spare("oak_planks", 0), ArmorPlan.boards(pack, Map.of()));
+        assertNull(ArmorPlan.boards(List.of(), Map.of()));
     }
 
     @Test void logsThatBecomePostsAreNotSpare() {
-        var pack = List.of(new CraftPlan.Stack("birch_log", 6), new CraftPlan.Stack("oak_log", 19), CraftPlan.Stack.EMPTY);
-        assertEquals("birch_planks", ArmorPlan.boards(pack, Map.of("oak_log", 19)));
-        assertNull(ArmorPlan.boards(pack, Map.of("oak_log", 18, "birch_log", 5)));
-        assertNull(ArmorPlan.boards(List.of(), Map.of()));
+        var pack = List.of(stack("birch_log", 6), stack("oak_log", 19), CraftPlan.Stack.EMPTY);
+        assertEquals(new ArmorPlan.Spare("birch_planks", 2), ArmorPlan.boards(pack, Map.of("oak_log", 19)));
+        assertNull(ArmorPlan.boards(pack, Map.of("oak_log", 18, "birch_log", 6)));
+    }
+
+    @Test void anyWoodCanStandInForTheKindOnThePlan() {
+        // The posts are planned in oak and will be cut from these birch logs. A roof stayed open for want of three boards.
+        var pack = List.of(stack("birch_log", 10), stack("oak_planks", 60), stack("stick", 6));
+        assertNull(ArmorPlan.boards(pack, Map.of("oak_log", 10, "oak_planks", 58)));
+        assertEquals(new ArmorPlan.Spare("birch_planks", 2), ArmorPlan.boards(pack, Map.of("oak_log", 8, "oak_planks", 60)));
+        assertNull(ArmorPlan.boards(List.of(stack("birch_planks", 40), stack("oak_planks", 20)), Map.of("oak_planks", 58)));
     }
 
     @Test void partsStillToBeSawnAreNotSpare() {
         // Three fences take four boards and two sticks at once. An axe made from those left a wall unfinished.
         var owed = Map.of("oak_planks", 100, "oak_fence", 3);
-        var pack = List.of(new CraftPlan.Stack("oak_planks", 64), new CraftPlan.Stack("oak_planks", 46), new CraftPlan.Stack("stick", 2));
-        assertEquals("oak_planks", ArmorPlan.boards(pack, owed));
+        var pack = List.of(stack("oak_planks", 64), stack("oak_planks", 46), stack("stick", 2));
+        assertEquals(new ArmorPlan.Spare("oak_planks", 0), ArmorPlan.boards(pack, owed));
         assertFalse(ArmorPlan.handle(pack, owed));
         assertNull(ArmorPlan.boards(pack, Map.of("oak_planks", 100, "oak_fence", 3, "oak_stairs", 4)));
-        var stocked = List.of(new CraftPlan.Stack("oak_planks", 64), new CraftPlan.Stack("stick", 4), new CraftPlan.Stack("oak_fence", 3));
+        var stocked = List.of(stack("oak_planks", 64), stack("stick", 4), stack("oak_fence", 3));
         assertTrue(ArmorPlan.handle(stocked, owed), "the fences are ready and need no more sticks");
-        assertEquals("oak_planks", ArmorPlan.boards(stocked, Map.of("oak_planks", 58, "oak_fence", 3)));
+        assertEquals(new ArmorPlan.Spare("oak_planks", 0), ArmorPlan.boards(stocked, Map.of("oak_planks", 58, "oak_fence", 3)));
         assertTrue(ArmorPlan.handle(List.of(), Map.of()));
     }
 }

@@ -40,8 +40,9 @@ final class ShieldKit extends JobSteps {
         if (Armory.armed(p) || !table(p) || !Farm.ready(p)) return false;
         if (owed.isEmpty()) return true;
         var stock = MenuActions.inventory(p);
-        String boards = ArmorPlan.boards(stock, owed);
-        return boards != null && ArmorPlan.handle(stock, owed) && stock.stream().allMatch(s -> !s.id().endsWith("_planks") || s.id().equals(boards));
+        var spare = ArmorPlan.boards(stock, owed);
+        return spare != null && spare.logs() == 0 && ArmorPlan.handle(stock, owed)
+                && stock.stream().allMatch(s -> !s.id().endsWith("_planks") || s.id().equals(spare.boards()));
     }
 
     private static boolean table(EntityPlayerMPFake p) {
@@ -74,12 +75,10 @@ final class ShieldKit extends JobSteps {
 
     private Skill spare(EntityPlayerMPFake p) {
         var stock = MenuActions.inventory(p);
-        String boards = ArmorPlan.boards(stock, owed);
-        if (boards == null) return owed.isEmpty() && daylight(p) && trips++ == 0
+        var spare = ArmorPlan.boards(stock, owed);
+        if (spare == null) return owed.isEmpty() && daylight(p) && trips++ == 0
                 ? new Gather(tasks.claims(), 2, null, 40).forCrew() : fail("no boards to spare");
-        int held = stock.stream().filter(s -> s.id().equals(boards)).mapToInt(CraftPlan.Stack::count).sum()
-                - owed.getOrDefault(boards, 0);
-        if (held < 6) return tasks.craft(new FrameKit.Batch("planks", boards, Math.ceilDiv(6 - Math.max(0, held), 4), owed));
-        return Workshop.craft(tasks, p, p.getDirection(), new FrameKit.Batch("shield", "shield", 1, owed, boards));
+        if (spare.logs() > 0) return tasks.craft(new FrameKit.Batch("planks", spare.boards(), spare.logs(), owed));
+        return Workshop.craft(tasks, p, p.getDirection(), new FrameKit.Batch("shield", "shield", 1, owed, spare.boards()));
     }
 }

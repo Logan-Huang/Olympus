@@ -80,27 +80,41 @@ final class ArmorPlan {
                 ? new StockRun.Need(0, 0, "diamond", missing) : null;
     }
 
+    /** Boards of one kind that may leave the pack, and the logs to saw for them first. */
+    record Spare(String boards, int logs) {}
+
     /**
-     * Boards of one kind for a shield that the house does not need, counting logs not cut yet.
-     * Fences, stairs and slabs are often still boards while their builder waits, so those stay aside as well.
-     * Null when every spare board would have to come out of a wall.
+     * Six boards of one kind that the house does not need, or null when they would have to come out of a wall.
+     * Any wood may stand in for the kind on the plan, so the whole pack is counted against the whole bill. Fences,
+     * stairs and slabs are often still boards while their builder waits.
      */
-    static String boards(java.util.List<CraftPlan.Stack> stock, java.util.Map<String, Integer> owed) {
-        var spare = new java.util.TreeMap<String, Integer>();
-        for (var stack : stock) if (stack.count() > 0) spare.merge(stack.id(), stack.count(), Integer::sum);
-        owed.forEach((id, count) -> spare.computeIfPresent(id, (key, held) -> Math.max(0, held - count)));
-        var boards = new java.util.TreeMap<String, Integer>();
-        spare.forEach((id, count) -> {
-            String family = CraftPlan.logFamily(id);
-            if (id.endsWith("_planks") && !id.contains(":")) boards.merge(id, count, Integer::sum);
-            // Bamboo gives half as many boards and is seldom at hand.
-            else if (family != null && !family.equals("bamboo")) boards.merge(family + "_planks", 4 * count, Integer::sum);
-        });
+    static Spare boards(java.util.List<CraftPlan.Stack> stock, java.util.Map<String, Integer> owed) {
         var parts = HouseTimber.reserve(owed, stock, false);
-        int least = 6 + 4 * parts.fences() + 2 * parts.sticks() + 6 * parts.stairs() + 3 * parts.slabs();
-        String best = null;
-        for (var entry : boards.entrySet())
-            if (entry.getValue() >= least && (best == null || entry.getValue() > boards.get(best))) best = entry.getKey();
+        int planks = -4 * parts.fences() - 2 * parts.sticks() - 6 * parts.stairs() - 3 * parts.slabs(), logs = 0;
+        var kinds = new java.util.TreeMap<String, int[]>();
+        for (var stack : stock) if (stack.count() > 0 && !stack.id().contains(":")) {
+            boolean log = HouseEnvelope.log(stack.id());
+            if (!log && !HouseEnvelope.family(stack.id(), "_planks")) continue;
+            if (log) logs += stack.count();
+            else planks += stack.count();
+            String family = log ? CraftPlan.logFamily(stack.id()) : stack.id().substring(0, stack.id().length() - 7);
+            // Bamboo gives half as many boards and is seldom at hand.
+            if (family != null && !family.equals("bamboo")) kinds.computeIfAbsent(family, k -> new int[2])[log ? 1 : 0] += stack.count();
+        }
+        for (var bill : owed.entrySet()) {
+            boolean log = HouseEnvelope.log(bill.getKey());
+            if (!log && !HouseEnvelope.family(bill.getKey(), "_planks")) continue;
+            if (log) logs -= bill.getValue();
+            else planks -= bill.getValue();
+            var kind = kinds.get(log ? CraftPlan.logFamily(bill.getKey()) : bill.getKey().substring(0, bill.getKey().length() - 7));
+            if (kind != null) kind[log ? 1 : 0] -= bill.getValue();
+        }
+        Spare best = null;
+        for (var kind : kinds.entrySet()) {
+            int saw = Math.max(0, Math.ceilDiv(6 - Math.min(planks, kind.getValue()[0]), 4));
+            if (saw > 0 && saw > Math.min(logs, kind.getValue()[1]) || best != null && best.logs() <= saw) continue;
+            best = new Spare(kind.getKey() + "_planks", saw);
+        }
         return best;
     }
 
