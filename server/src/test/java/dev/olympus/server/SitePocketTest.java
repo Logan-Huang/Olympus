@@ -157,6 +157,13 @@ class SitePocketTest {
         assertTrue(room(plot, 0, 1, 1).open(), "Nothing is concluded from hidden terrain");
         assertArrayEquals(new Cell[]{new Cell(0, 1, 0), new Cell(0, 1, -1)}, SitePocket.ditch(plot, inside, 1));
         plot.unseen.clear();
+        // Its bottom below the door is known, and what lies beside that is not.
+        plot.unseen.add(new Cell(1, -2, -1));
+        assertTrue(room(plot, 0, 1, 1).open());
+        assertArrayEquals(new Cell[]{new Cell(0, 1, 0), new Cell(0, 1, -1)}, SitePocket.ditch(plot, inside, 1));
+        assertEquals(Set.of(inside, new Cell(0, 1, 0)), SitePocket.floor(plot, inside, 1));
+        assertTrue(SitePocket.floor(plot, new Cell(5, 0, 5), 0).isEmpty());
+        plot.unseen.clear();
         assertNull(SitePocket.ditch(plot, inside, 1));
         assertFalse(room(plot, 0, 1, 1).open());
         assertEquals(5, room(plot, 0, 1, 1).cells().size());

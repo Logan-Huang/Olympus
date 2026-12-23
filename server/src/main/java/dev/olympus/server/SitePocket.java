@@ -44,24 +44,33 @@ final class SitePocket {
         return room.open() ? Set.of() : room.cells();
     }
 
+    /** As far as anybody knows, only a few places can be walked to from here and back. */
+    static Set<Cell> floor(Ground ground, Cell feet, double standing) {
+        var floor = SiteSteps.area(ground, feet, standing, true, ROOM);
+        return floor.size() < ROOM ? floor : Set.of();
+    }
+
     /**
-     * The last place on a small floor before an open column that goes down out of sight, and that column, or null. A ditch
-     * before the only door is one: unseen it counts as open ground, and nobody notices that the house has no way out.
-     * What lies over a wall does not count, since leaning against the wall shows none of it.
+     * The last place on a small floor before a drop whose bottom is not all in sight, and the column of the drop, or null.
+     * A ditch before the only door is one: unseen it counts as open ground, and nobody notices that the house has no way
+     * out. What lies over a wall does not count, since leaning against the wall shows none of it.
      */
     static Cell[] ditch(Ground ground, Cell feet, double standing) {
-        var floor = flood(ground, feet, standing, ROOM, false);
-        if (!floor.open()) for (var at : floor.cells()) for (var side : SIDES) {
+        for (var at : floor(ground, feet, standing)) for (var side : SIDES) {
             var column = at.offset(side[0], 0, side[1]);
-            if (ground.clear(column) && ground.clear(column.offset(0, 1, 0)) && unseen(ground, column)) return new Cell[]{at, column};
+            if (ground.clear(column) && ground.clear(column.offset(0, 1, 0)) && ground.clear(column.offset(0, -1, 0))
+                    && unseen(ground, column)) return new Cell[]{at, column};
         }
         return null;
     }
 
     private static boolean unseen(Ground ground, Cell column) {
-        for (int dy = -1; dy >= -5; dy--) {
+        for (int dy = -2; dy >= -5; dy--) {
             var cell = column.offset(0, dy, 0);
-            if (!ground.clear(cell)) return !ground.known(cell);
+            if (!ground.known(cell)) return true;
+            if (ground.clear(cell)) continue;
+            for (var side : SIDES) if (!ground.known(cell.offset(side[0], 1, side[1]))) return true;
+            return false;
         }
         return false;
     }

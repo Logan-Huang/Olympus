@@ -1589,7 +1589,7 @@ final class SchematicBuild extends ConstructionJob {
             var held = SchematicSupply.held(p);
             String material = scaffoldFor(p, held, 1);
             int now = level.getServer().getTickCount();
-            if (material == null && (pits.confined(p, now) || shunned.getOrDefault("dirt", 0) > now)) {
+            if (material == null && (pits.boxed(p) || pits.confined(p, now) || shunned.getOrDefault("dirt", 0) > now)) {
                 // Shut in, and no earth in here. A board does, too. It goes back into the pack at the end.
                 material = held.keySet().stream().filter(id -> id.endsWith("_planks"))
                         .max(Comparator.comparingInt(id -> held.get(id) - remaining.getOrDefault(id, 0))).orElse(null);
@@ -2864,6 +2864,8 @@ final class SchematicBuild extends ConstructionJob {
             var local = SchematicSupply.onSite(tasks, p, item, due);
             if (local == null) {
                 if (leave(p, item)) return Outcome.RUNNING;
+                // Before a long walk that cannot get past a ditch: a look into it.
+                if (pillarTop == null && p.onGround() && lookOut(p, now)) return Outcome.RUNNING;
                 if (now >= nextStorage && Prospect.packHeavy(p) && pillarTop == null && p.onGround()
                         && !SchematicSupply.packedCraft(p, item, due)) {
                     nextStorage = now + 200;
