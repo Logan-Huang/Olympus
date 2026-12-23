@@ -20,7 +20,7 @@ final class SitePits {
     /** A minute. The ground on a site changes, so a hole is looked at again. */
     private static final int REMEMBER = 1200;
     private static final int FRESH = 10;
-    private static final double NEAR = 12, HEIGHT = 5;
+    private static final double NEAR = 12, HEIGHT = 8;
 
     private record Look(BlockPos feet, int tick, SitePocket.Room room) {}
 

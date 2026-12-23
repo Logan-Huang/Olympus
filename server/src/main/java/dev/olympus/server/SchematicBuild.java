@@ -584,9 +584,16 @@ final class SchematicBuild extends ConstructionJob {
             if (!sight.known(below)) return;
             var s = level.getBlockState(below);
             if (s.isFaceSturdy(level, below, Direction.UP) || !s.canBeReplaced() && s.getFluidState().isEmpty()) return;
+            // Nobody goes down into a pit to fill it from its bottom, and from the rim it is out of reach. A lid carries the floor.
+            if (depth > 1 && !footing.contains(below) && overPit(below)) return;
             if (fillTries.getOrDefault(below, 0) >= tries(below)) continue;
             if (footing.add(below.immutable())) fills.addFirst(below.immutable());
         }
+    }
+
+    private boolean overPit(BlockPos at) {
+        while (passable(at.below()) && at.getY() > origin.getY() - 8) at = at.below();
+        return pits.pit(at, level.getServer().getTickCount());
     }
 
     /** The bottom of a deep hole is out of reach from the edge. A lid on top is enough. */
@@ -643,15 +650,21 @@ final class SchematicBuild extends ConstructionJob {
      * what the plan needs, and open finished work that the crew then closes again.
      */
     private final class WayOut implements HoleExit.Rules {
+        /** After eight seconds of digging round under the own floor a tile of it is the cheaper way. It is laid again. */
+        private static final int PATIENCE = 160;
+
         private final EntityPlayerMPFake body;
         private final Map<String, Integer> held;
-        private final boolean anything;
+        private final boolean again;
+        private final int since = level.getServer().getTickCount();
 
-        WayOut(EntityPlayerMPFake p, boolean anything) {
+        WayOut(EntityPlayerMPFake p, boolean again) {
             body = p;
             held = SchematicSupply.held(p);
-            this.anything = anything;
+            this.again = again;
         }
+
+        private boolean anything() { return again || level.getServer().getTickCount() - since > PATIENCE; }
 
         private boolean free(BlockPos pos) {
             return !claimedFix.contains(pos) && !tasks.claims().inYard(pos, SchematicBuild.this)
@@ -663,7 +676,7 @@ final class SchematicBuild extends ConstructionJob {
         @Override public boolean mayCut(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
             if (!free(pos)) return false;
             if (scaffold.contains(pos) || outstanding.contains(pos)) return !benches.contains(pos);
-            return finished(pos) ? anything : HoleSight.natural(p, pos, state);
+            return finished(pos) ? anything() : HoleSight.natural(p, pos, state);
         }
 
         @Override public boolean mayPlace(EntityPlayerMPFake p, BlockPos pos) {
@@ -673,7 +686,7 @@ final class SchematicBuild extends ConstructionJob {
         @Override public boolean maySpend(ItemStack stack) {
             String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
             return (SCAFFOLD.contains(id) || stack.is(ItemTags.LOGS) || stack.is(ItemTags.PLANKS))
-                    && (anything || body.getInventory().countItem(stack.getItem())
+                    && (anything() || body.getInventory().countItem(stack.getItem())
                     // What was cut on the way does not belong to the plan.
                     > Math.min(held.getOrDefault(id, 0), Math.max(0, remaining.getOrDefault(id, 0))));
         }
@@ -2072,12 +2085,10 @@ final class SchematicBuild extends ConstructionJob {
                     .room(SitePocket.ROOM);
         }
 
-        /** On its own column level with the top of walls that fall away on the far side. The climb would go on up in search
-         * of lower ground. The crew knows this ground, and its own drop starts from the wall. */
+        /** Level with the top of walls that fall away on the far side. The climb would look for a lower fall, further up
+         * or back down in the shaft. The crew knows this ground, and its own drop starts from the wall. */
         private boolean overWalls(EntityPlayerMPFake p) {
-            var here = p.blockPosition();
-            if (!p.onGround() || climb.start() == null || here.getY() <= climb.start().getY() || !climb.start().atY(here.getY()).equals(here)
-                    || !scaffold.contains(here.below())) return false;
+            if (!p.onGround() || climb.start() == null || p.getBlockY() <= Math.max(climb.start().getY(), origin.getY() + 1)) return false;
             var room = pits.room(p, level.getServer().getTickCount(), false);
             return room.open() && room.cells().size() <= RIM;
         }
@@ -2301,7 +2312,8 @@ final class SchematicBuild extends ConstructionJob {
         private void postponeRemoval(BlockPos pos, int ticks) {
             int now = level.getServer().getTickCount();
             // Keep the failed worker away, but let a teammate approach from the other side.
-            if (members.size() > 1) avoid.put(pos, now + 1200);
+            // With the house done nothing else is left to do, and all of them may have failed at a way that is open now.
+            if (members.size() > 1) avoid.put(pos, now + (frontier >= n ? 160 : 1200));
             fixWait.put(pos, now + (members.size() > 1 ? Math.min(ticks, 20) : ticks));
         }
 
@@ -2885,8 +2897,12 @@ final class SchematicBuild extends ConstructionJob {
                 }
             }
             goals.sort(java.util.Comparator.comparingDouble(c -> c.distSqr(feet)));
-            for (int i = 0; i < Math.min(3, goals.size()); i++) {
-                var path = route(p, goals.get(i), ROUTE_EXPANSIONS);
+            int looked = 0;
+            for (var goal : goals) {
+                // The nearest low ground beside the plot is often the bottom of a hole.
+                if (pits.trap(p, goal, level.getServer().getTickCount())) continue;
+                if (++looked > 3) break;
+                var path = route(p, goal, ROUTE_EXPANSIONS);
                 if (path.size() > 1) {
                     heading = null;
                     child = new Follow(path);
@@ -3016,7 +3032,7 @@ final class SchematicBuild extends ConstructionJob {
             if (pending == null) return null;
             if (!p.onGround()) return Outcome.RUNNING;
             var base = pending[0];
-            if (!available(p, base) || Place.occupied(p, base) || members.stream().anyMatch(m -> m != this && !m.ended
+            if (!available(p, base) || !p.blockPosition().equals(base) && pit(base) || Place.occupied(p, base) || members.stream().anyMatch(m -> m != this && !m.ended
                     && m.pillarTop != null && base.equals(m.pillarTop.atY(base.getY())))) {
                 // Another builder got here during planning. Keep the job and
                 // try the next candidate rather than sharing a takeoff spot.

@@ -26,6 +26,12 @@ final class SitePocket {
                     && cell.y() >= at.y() - 1 && cell.y() <= at.y() + 3) return true;
             return false;
         }
+
+        /** Whether this cell lies over the room, as a floor over a hole. */
+        boolean under(Cell cell) {
+            for (var at : cells) if (at.x() == cell.x() && at.z() == cell.z() && cell.y() > at.y() + 1 && cell.y() <= at.y() + 8) return true;
+            return false;
+        }
     }
 
     private SitePocket() {}
@@ -96,14 +102,29 @@ final class SitePocket {
     }
 
     /**
-     * Whether a full block in this cell takes the last way out from a body, or caps the shaft it already stands in.
+     * Whether a full block in this cell takes the last way out from a body, or puts the lid on the hole it is already in.
      * Anything else beside somebody in a hole makes the hole smaller, and the climb no harder.
      */
     static boolean closes(Ground ground, Room before, Cell feet, double standing, Cell block) {
-        if (!before.touches(block)) return false;
+        if (!before.touches(block) && !before.under(block)) return false;
         var after = room(with(ground, block), feet, standing);
         if (after.open()) return false;
-        return before.open() || block.x() == feet.x() && block.z() == feet.z() && block.y() > feet.y() + 1;
+        return before.open() || block.x() == feet.x() && block.z() == feet.z() && block.y() > feet.y() + 1
+                || lid(ground, before, block);
+    }
+
+    /** The last opening over a hole. While another one is left, the floor over the rest of it may go on. */
+    private static boolean lid(Ground ground, Room hole, Cell block) {
+        boolean over = false;
+        for (var at : hole.cells()) {
+            if (at.x() == block.x() && at.z() == block.z()) over |= block.y() > at.y() + 1;
+            else {
+                boolean clear = true;
+                for (int y = at.y() + 1; y <= block.y() && clear; y++) clear = !wall(ground, new Cell(at.x(), y, at.z()));
+                if (clear) return false;
+            }
+        }
+        return over;
     }
 
     /** The same ground with this block taken away. */

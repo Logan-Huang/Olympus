@@ -106,4 +106,19 @@ class SitePocketTest {
         var outside = new Cell(3, 0, 0);
         assertFalse(SitePocket.strands(plot, SitePocket.room(plot, outside, 0), outside, 0, step));
     }
+
+    @Test
+    void aFloorGoesOverAHoleButForItsLastOpening() {
+        for (int deep : new int[]{3, 5}) {
+            var plot = new Plot();
+            for (int x = 0; x < 2; x++) for (int z = 0; z < 2; z++) plot.hole(x, z, deep);
+            var feet = new Cell(0, -deep, 0);
+            for (var tile : new Cell[]{new Cell(1, -1, 0), new Cell(0, -1, 1), new Cell(1, -1, 1)}) {
+                assertFalse(closes(plot, feet, tile), "There is an opening left");
+                plot.blocks.add(tile);
+            }
+            assertTrue(closes(plot, feet, new Cell(0, -1, 0)));
+            assertTrue(closes(plot, new Cell(1, -deep, 1), new Cell(0, -1, 0)), "Also from another corner of it");
+        }
+    }
 }
