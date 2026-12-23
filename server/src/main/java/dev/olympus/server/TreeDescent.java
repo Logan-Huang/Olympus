@@ -20,7 +20,8 @@ import java.util.Set;
 /**
  * Down from a natural tree crown or a giant mushroom, where a first join can put a player. Walk to a lower tread in view, or open one
  * leaf beside the footing by hand and step into the gap, until there is ground underfoot. On a protected spawn tree
- * nothing can be cut, so a healthy resident steps off the edge instead, at most five blocks onto ground in view.
+ * nothing can be cut, so a healthy resident steps off the edge instead, five blocks onto ground in view, or up to nine
+ * when that is all there is.
  * Over a longer drop it lays a few stones across to a slope or another floor in view at about the same height. On a tall
  * tree the trunk is the way: step into it, or stand on its end, and cut the log underfoot, one block at a time, down to the
  * ground.
@@ -177,6 +178,9 @@ final class TreeDescent implements Skill {
         if (look(p, here)) return Outcome.RUNNING;
         leap = ShelfDescent.offCrown(p, leapt);
         if (leap != null) return Outcome.RUNNING;
+        // Nothing can be cut on the protected ground around the spawn, and leaves are all there is up here. After a look
+        // around, a longer drop onto ground in view is what a player would take.
+        if (!Protection.permits(p, here.below()) && stood.size() >= 3 && plunge(p)) return Outcome.RUNNING;
         // A gap with no floor in reach below means a tall tree. Go for the trunk while there are leaves left to walk on.
         if (missed && trunk(p, here)) return Outcome.RUNNING;
         if (cuts++ >= CUTS) return fail("found no way down from the tree");
@@ -188,9 +192,14 @@ final class TreeDescent implements Skill {
         var bearing = Vec3.directionFromRotation(0, p.getYRot() + 90 * (cuts % 4));
         if (cut.begin(p, view(p), bearing) || cut.openSide(p, view(p))) return Outcome.RUNNING;
         if (aside(p, here)) return Outcome.RUNNING;
-        if (underfoot(p, here, 5) || trunk(p, here) || reach(p, here) || underfoot(p, here, 9) || bold && underfoot(p, here, 12)) return Outcome.RUNNING;
+        if (underfoot(p, here, 5) || trunk(p, here) || reach(p, here) || underfoot(p, here, 9) || bold && underfoot(p, here, 12) || plunge(p)) return Outcome.RUNNING;
         trace(p, "nothing to open or walk to, refused=" + refused.size() + " stood=" + stood.size());
         return fail("found no way down from the tree");
+    }
+
+    private boolean plunge(EntityPlayerMPFake p) {
+        leap = ShelfDescent.offCrown(p, leapt, 6, bold ? 12 : 9);
+        return leap != null;
     }
 
     /**

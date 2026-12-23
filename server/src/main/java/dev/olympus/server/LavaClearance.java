@@ -15,6 +15,18 @@ final class LavaClearance {
      * farthest one that is further than {@code here}, else -1.
      * Stop the search at any intervening approach to the spill.
      */
+    /**
+     * Treads to back up. A cave full of water or a cliff on every side does not get better six treads further on, so from the
+     * fifth time without getting any deeper it is a long way.
+     */
+    static int retrace(int rounds, int usual) { return rounds < 5 ? usual : rounds < 7 ? 32 : 96; }
+
+    /** The last step before {@code at} that lies this far away, however long the way back to it is, or the first of all. */
+    static int before(double[] away, int at, int clearance) {
+        for (int i = Math.min(at, away.length) - 1; i > 0; i--) if (away[i] >= (double) clearance * clearance) return i;
+        return 0;
+    }
+
     static int retreat(double[] away, int at, double here, int clearance) {
         int best = -1;
         double far = here;

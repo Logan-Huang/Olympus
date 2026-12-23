@@ -1,10 +1,18 @@
 # Session handoff · December 23, 2026
 
+**December 23 · First tools and diamond gear.** On `claude/modest-knuth-7nkgm4`, not on main. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
+
+- `GemPlan` is the only place that decides what a diamond is for. `FieldKit`, `ArmorSupply` and `ArmorShare` ask it. A test that expects armor right after the diamond pickaxe is out of date.
+- Bare hands come first in `SupplyWork.firstKit`: three logs, an axe, a pickaxe. The owner does not want a larger system of fixed jobs.
+- `ArcherTruce` and `CreeperDefense.standoff` let a worker go on with its job beside a mob that cannot reach it. A fresh hit or a hissing creeper ends that at once.
+- `MineTrail` backs up 32 and then 96 treads once five tries have led no deeper. `leaveDark` does the same for sculk.
+- Next: food and a shield for miners before they go into caves. Look for `event=hole_shut` when a bot stays in one place, and for `event=archer_truce`, `mine_retraced` and `deep_dark_left` to see whether the limits fire too often.
+
 **December 23 · Tree, fight, hole, site and gear work merged with `232282c` and pushed to main.** No install, live read, restart or world change. Read the [merge results](PROGRESS.md) first, then the integration notes further down. Ship server, controller and desktop from the same commit when an update is approved.
 
 - `Tasks.escape` ends a side trip (`Checkpoint.endDetour`) before `HoleExit` takes over. A new side trip that goes underground on purpose has to say so in `leavesHoles`.
 - `smokeCoordination` and `smokeVillage` fail now and then on `232282c` alone as well. Run the first one with no other server beside it.
-- Next: give the bots who wait for the first wood something to do, and measure it with `smokeNights`. Five of ten stand idle until about tick 3,000. The owner did not want a larger system of fixed jobs.
+- The bots who wait for the first wood have something to do now, see the entry above.
 
 **19:57 Eastern · Resource coordination, discovery and treasure verified locally.** See [ADR 0040](DECISIONS/0040-shared-supply-work.md), [results](PROGRESS.md) and [fixture guide](TESTING.md#timber-expeditions-and-structure-loot). Preserve the new supply classes, tests and probes alongside the earlier timber, village and Astra work. The Java build, smoke compilation and ten disposable runs passed. No live read, restart, deployment or publication occurred in this increment.
 

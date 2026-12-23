@@ -272,7 +272,7 @@ final class Prospect extends JobSteps {
         if (depth < 0 && trail.length() >= 12 && (goal == Goal.DIAMOND || goal == Goal.LAVA)
                 && p.hasEffect(net.minecraft.world.effect.MobEffects.DARKNESS)) {
             var at = p.blockPosition();
-            var back = trail.retreat(tasks, at, at, 12);
+            var back = trail.leaveDark(tasks, at, at);
             if (back != null) {
                 fleeing = at;
                 threat = "Deep Dark";
@@ -363,7 +363,7 @@ final class Prospect extends JobSteps {
                 fleeing = pos;
                 trail.hazard(pos);
                 Olympus.LOG.info("event=sculk_seen agent={} at={}", p.getScoreboardName(), pos.toShortString());
-                var back = trail.retreat(tasks, here, pos, 12);
+                var back = trail.leaveDark(tasks, here, pos);
                 return back != null ? back : fail("sculk at " + pos.toShortString());
             }
             if (!Excavate.ore(state) || Excavate.pick(p, state) < 0

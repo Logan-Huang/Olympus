@@ -45,6 +45,7 @@ final class Dam {
             if (result == Skill.Outcome.RUNNING) return true;
             if (result == Skill.Outcome.SUCCESS) {
                 laid++;
+                if (p.level() == p.level().getServer().overworld()) claims.plug(stone.target());
                 Olympus.LOG.info("event=dam agent={} at={} {}", p.getScoreboardName(), p.blockPosition().toShortString(), stone.detail());
             }
             stone = null;

@@ -43,6 +43,7 @@ final class HoleSight implements HolePlan.Ground {
     private final Set<BlockPos> refused;
     private Set<BlockPos> hole = Set.of(), dug = Set.of();
     private int rays, usual = HolePlan.NEVER;
+    private boolean soaked;
 
     /** For a look at the shape of the ground alone. */
     HoleSight(EntityPlayerMPFake p) { this(p, null, null, new HashMap<>(), Set.of(), Map.of()); }
@@ -68,6 +69,12 @@ final class HoleSight implements HolePlan.Ground {
     HoleSight inside(Set<BlockPos> hole, Set<BlockPos> dug) {
         this.hole = hole;
         this.dug = dug;
+        return this;
+    }
+
+    /** Running water beside a block is no reason to leave it. A pool or lava still is. */
+    HoleSight soaked(boolean soaked) {
+        this.soaked = soaked;
         return this;
     }
 
@@ -232,7 +239,8 @@ final class HoleSight implements HolePlan.Ground {
         for (var side : Direction.values()) {
             var next = pos.relative(side);
             var state = state(next);
-            if (state != null && !state.getFluidState().isEmpty()) return true;
+            if (state == null || state.getFluidState().isEmpty()) continue;
+            if (!soaked || !state.is(Blocks.WATER) || state.getFluidState().isSource()) return true;
         }
         return false;
     }

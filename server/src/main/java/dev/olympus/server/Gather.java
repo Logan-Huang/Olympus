@@ -1432,6 +1432,7 @@ final class Gather implements Skill {
             transition(Stage.PICKUP);
             return Outcome.RUNNING;
         }
+        if (collected == 0 && root != null && cause.startsWith("out of reach")) claims.vision.outOfReach(player, root);
         skipped.add(target);
         // One log out of reach is no reason to leave the rest of the tree.
         if (tree != null) return nextCrown(player);

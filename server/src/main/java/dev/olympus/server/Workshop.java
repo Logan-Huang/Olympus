@@ -93,6 +93,22 @@ final class Workshop {
         return stone != null ? stone : portablePick(tasks, p, forward, "wooden_pickaxe", allowSpace);
     }
 
+    /** The bench and the sticks a pickaxe is still short of, one craft at a time and out of carried wood. Null when nothing is or can be. */
+    static Skill handle(Tasks tasks, EntityPlayerMPFake p) {
+        var bag = p.getInventory();
+        boolean bench = bag.countItem(Items.CRAFTING_TABLE) > 0, sticks = bag.countItem(Items.STICK) >= 2;
+        if (bench && sticks) return null;
+        int logs = 0, planks = 0;
+        for (var stack : bag.getNonEquipmentItems()) {
+            if (stack.isEmpty() || !stack.getComponentsPatch().isEmpty()) continue;
+            if (stack.is(net.minecraft.tags.ItemTags.PLANKS)) planks = Math.max(planks, stack.getCount());
+            else if (stack.is(net.minecraft.tags.ItemTags.LOGS) && CraftPlan.logFamily(FieldTools.id(stack)) != null) logs += stack.getCount();
+        }
+        int need = (bench ? 0 : 4) + (sticks ? 0 : 2);
+        if (planks < need) return logs * 4 + planks >= need && logs > 0 ? tasks.craft("planks", 1) : null;
+        return bench ? tasks.craft("sticks", 1) : tasks.craft("crafting_table", 1);
+    }
+
     /** A hungry resident cannot chase a distant table. Borrow a verified
      * bench at hand or place a paid one on the adjacent dry tile. */
     static Skill rescueBread(Tasks tasks, EntityPlayerMPFake p) {

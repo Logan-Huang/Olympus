@@ -142,6 +142,7 @@ final class MineFlood {
             try {
                 if (seal.tick(p) != Skill.Outcome.SUCCESS) return false;
                 paid++;
+                claims.plug(pos);
                 Olympus.LOG.info("event=mine_flow_sealed agent={} at={} block={}",
                         p.getScoreboardName(), pos.toShortString(), material);
                 return true;

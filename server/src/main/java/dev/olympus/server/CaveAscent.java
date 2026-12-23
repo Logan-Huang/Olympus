@@ -766,6 +766,9 @@ final class CaveAscent extends JobSteps {
                 var merge = MineStore.makeRoom(p, tasks);
                 if (merge != null) return merge;
             }
+            // Somebody with a log and no sticks is not left to dig through a mountain by hand.
+            var handle = pick < 0 && !packed ? Workshop.handle(tasks, p) : null;
+            if (handle != null) return handle;
             var craft = Workshop.rescuePick(tasks, p, heading, !madePickSpace);
             if (packed && inv.getFreeSlot() >= 0) madePickSpace = true;
             nextPickRise = steps + (craft == null ? 1 : 4);

@@ -104,8 +104,7 @@ final class ArmorSupply {
         // timber searches and unloading. Leave full packs free to visit storage.
         if (Equipment.ready(p) || Equipment.upgrade(p) != null || shield && raw + ingots > 0
                 || ArmorPlan.cost(iron, raw + ingots - reserve) > 0
-                || miner && gems >= 3 && !FieldKit.diamondPick(p)
-                || ArmorPlan.cost(diamond, gems) > 0) {
+                || FieldKit.gemOrder(p, defense) != null) {
             var kit = FieldKit.plan(agent, p, tasks, Civilization.heading(agent, bearing), trail, defense, retries, gearShift);
             if (kit != null) return kit;
         }
@@ -127,10 +126,10 @@ final class ArmorSupply {
                 if (job != null) return enchant(job.title(), job.action());
             }
             Skill visit = shield && ingots == 0 ? withdraw(agent, p, tasks, iron, "iron_ingot", ingots, true) : null;
-            if (visit == null && !diamond.isEmpty()) {
-                var want = ArmorPlan.diamonds(diamond, gems, credit(p, tasks, "diamond"),
-                        miner && !FieldKit.diamondPick(p));
-                if (want != null) visit = collect(agent, p, tasks, want);
+            // A miner in full armor whose pick is spent has its own rule below.
+            if (visit == null && (!diamond.isEmpty() || !miner || FieldKit.diamondPick(p))) {
+                int want = GemPlan.topUp(FieldKit.gemKit(p), defense, gems, credit(p, tasks, "diamond"));
+                if (want > 0) visit = collect(agent, p, tasks, new StockRun.Need(0, 0, "diamond", want));
             }
             if (visit == null && !miner && shield && raw > 0 && ingots == 0)
                 visit = furnace(agent, p, tasks);
@@ -154,7 +153,7 @@ final class ArmorSupply {
             if (miner && reserve == 0) {
                 HomeChest.Gift gift = null;
                 int spare = gems > 0 ? gems - FieldKit.pickFund(p) : 0;
-                if (spare > 0 && FieldKit.diamondPick(p) && ArmorPlan.cost(diamond, gems) == 0)
+                if (spare > 0 && FieldKit.diamondPick(p) && FieldKit.gemOrder(p, defense) == null)
                     gift = new HomeChest.Gift("diamond", Math.min(spare, 64));
                 else if (raw > 0 && ArmorPlan.cost(iron, raw + ingots) == 0) gift = new HomeChest.Gift("raw_iron", Math.min(raw, 64));
                 else if (ingots > 0 && iron.isEmpty()) gift = new HomeChest.Gift("iron_ingot", Math.min(ingots, 64));

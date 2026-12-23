@@ -25,4 +25,10 @@ final class FirstAxe {
         if (batches > logs) return null;
         return new CombatPlan.Arms(rock ? "stone_axe" : "wooden_axe", batches, sticks < 2);
     }
+
+    /** A pickaxe costs the same. Three logs leave just enough for one once the table and the axe are made. */
+    static CombatPlan.Arms pick(int logs, int planks, int sticks, int stone, int tables) {
+        var axe = order(logs, planks, sticks, stone, tables);
+        return axe == null ? null : new CombatPlan.Arms(axe.recipe().replace("_axe", "_pickaxe"), axe.plankBatches(), axe.sticks());
+    }
 }

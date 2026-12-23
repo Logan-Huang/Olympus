@@ -26,4 +26,11 @@ class FirstAxeTest {
         assertEquals(new CombatPlan.Arms("stone_axe", 1, true), FirstAxe.order(1, 0, 1, 3, 1));
         assertNull(FirstAxe.order(0, 2, 2, 0, 1));
     }
+
+    @Test void theSameLogsPayForThePickaxeToo() {
+        // Three logs, less a table, two sticks and the axe's head. Four sticks come out of two boards.
+        assertEquals(new CombatPlan.Arms("wooden_pickaxe", 0, false), FirstAxe.pick(0, 12 - 4 - 2 - 3, 4 - 2, 0, 1));
+        assertEquals(new CombatPlan.Arms("stone_pickaxe", 0, false), FirstAxe.pick(0, 0, 2, 3, 1));
+        assertNull(FirstAxe.pick(0, 2, 2, 0, 1));
+    }
 }

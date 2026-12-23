@@ -45,7 +45,7 @@ final class HoleExit implements Skill {
     static Rules ordinary(Claims claims) {
         return new Rules() {
             @Override public boolean mayCut(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
-                return HoleSight.natural(p, pos, state) && !claims.foreignYard(pos, p.getUUID()) && !claims.building(pos);
+                return (HoleSight.natural(p, pos, state) || claims.plugged(pos) && HoleSight.sound(state)) && !claims.foreignYard(pos, p.getUUID()) && !claims.building(pos);
             }
             @Override public boolean mayPlace(EntityPlayerMPFake p, BlockPos pos) { return !claims.foreignPlot(pos, p.getUUID()) && !claims.building(pos); }
         };
@@ -86,7 +86,7 @@ final class HoleExit implements Skill {
     private final java.util.ArrayDeque<Move> script = new java.util.ArrayDeque<>();
     /** What is left of the last plan, for the last yards where nothing is in the way any more. */
     private final java.util.ArrayDeque<HolePlan.Step> rest = new java.util.ArrayDeque<>();
-    private boolean floating;
+    private boolean floating, soaked;
     private Skill work;
     private BlockPos working, start, exit;
     private int ticks, moving, waiting, mistakes, stock, afloat, aimless;
@@ -167,7 +167,21 @@ final class HoleExit implements Skill {
         return think(p);
     }
 
-    private HoleSight sight(EntityPlayerMPFake p) { return new HoleSight(p, claims, rules, remembered, refused, disliked).inside(hole, dug); }
+    private HoleSight sight(EntityPlayerMPFake p) { return new HoleSight(p, claims, rules, remembered, refused, disliked).inside(hole, dug).soaked(soaked); }
+
+    /** What is seen at the feet, the head and one higher on each side, and how long cutting it takes. A minus: may not be cut. */
+    private static String walls(HoleSight sight, BlockPos feet) {
+        var text = new StringBuilder();
+        for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            text.append(text.isEmpty() ? "" : " ").append(side.getName()).append(':');
+            for (int up = 0; up < 3; up++) {
+                var pos = feet.relative(side).above(up);
+                int cut = sight.cut(pos);
+                text.append(up == 0 ? "" : ",").append(sight.kind(pos)).append(cut == HolePlan.NEVER ? "-" : cut);
+            }
+        }
+        return text.toString();
+    }
 
     private Outcome think(EntityPlayerMPFake p) {
         var feet = HoleSight.feet(p);
@@ -196,7 +210,16 @@ final class HoleExit implements Skill {
         int slot = HoleSight.plain(p, rules::maySpend);
         double dx = toward == null ? 0 : toward.x - p.getX(), dz = toward == null ? 0 : toward.z - p.getZ();
         var plan = new HolePlan(doors ? sight : new Shut(sight), HoleSight.supply(p, rules::maySpend), HoleSight.worth(p, slot), dx, dz).find(HoleSight.at(feet), pocket);
-        if (plan == null || plan.steps().isEmpty()) return fail(p, SHUT);
+        if (plan == null || plan.steps().isEmpty()) {
+            // Whoever stands in running water already loses nothing when more of it comes in.
+            if (soaked || !p.isInWater() || p.isUnderWater()) {
+                Olympus.LOG.info("event=hole_shut agent={} at={} cells={} doubt={} hand={} walls={}", p.getScoreboardName(), feet.toShortString(),
+                        pocket.cells().size(), pocket.doubt(), HoleSight.supply(p, rules::maySpend), walls(sight, feet));
+                return fail(p, SHUT);
+            }
+            soaked = true;
+            return think(p);
+        }
         var first = plan.first();
         if (!headway.made(HoleSight.at(feet), cuts + placed, ticks)) {
             String why = "to and fro in the hole";

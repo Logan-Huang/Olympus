@@ -140,7 +140,7 @@ final class Craters {
             memory.blastCenter = center;
             memory.blast = null;
             var origin = BlockPos.containing(center);
-            if (inZone(memory, origin)) {
+            if (!deep(memory, origin.getY()) && inZone(memory, origin)) {
                 memory.blast = memory.craters.stream().filter(c -> c.center.closerThan(origin, 6))
                         .findFirst().orElse(null);
                 if (memory.blast == null) {
@@ -218,6 +218,18 @@ final class Craters {
         return memory != null && inZone(memory, pos);
     }
 
+    /** A hole blown into a cave far below all homes is nobody's eyesore. Miners left their shafts again and again to fill one. */
+    private static boolean deep(Memory memory, int y) {
+        int lowest = Integer.MAX_VALUE;
+        for (var home : memory.journal.settlement().completed()) lowest = Math.min(lowest, home.y());
+        var latest = memory.journal.latest();
+        if (latest != null) lowest = Math.min(lowest, latest.y());
+        var meeting = memory.claims.meetingPoint();
+        if (meeting != null) lowest = Math.min(lowest, meeting.getY());
+        if (memory.founding != null) lowest = Math.min(lowest, memory.founding.y());
+        return lowest != Integer.MAX_VALUE && y < lowest - CraterPlan.RISE;
+    }
+
     private static boolean inZone(Memory memory, BlockPos pos) {
         if (memory.level != memory.level.getServer().overworld()) return false;
         int x = pos.getX(), y = pos.getY(), z = pos.getZ();
@@ -264,7 +276,7 @@ final class Craters {
         if (memory == null) return false;
         long now = level.getGameTime();
         for (var c : memory.craters)
-            if (c.retryAt <= now && c.lease <= now && now - c.time < LIFETIME) return true;
+            if (!deep(memory, c.center.getY()) && c.retryAt <= now && c.lease <= now && now - c.time < LIFETIME) return true;
         return false;
     }
 
@@ -291,7 +303,7 @@ final class Craters {
         Crater chosen = null;
         for (var crater : memory.craters) {
             if (crater.worker != null && !crater.worker.equals(p.getUUID()) && crater.lease > now) continue;
-            if (now - crater.time >= LIFETIME || now < crater.retryAt || Math.abs(crater.center.getY() - here.getY()) > 16
+            if (deep(memory, crater.center.getY()) || now - crater.time >= LIFETIME || now < crater.retryAt || Math.abs(crater.center.getY() - here.getY()) > 16
                     || crater.center.atY(here.getY()).distSqr(here) > RANGE * RANGE) continue;
             if (chosen == null || crater.center.distSqr(here) < chosen.center.distSqr(here)) chosen = crater;
         }

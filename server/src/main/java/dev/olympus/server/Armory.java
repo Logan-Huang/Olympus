@@ -11,7 +11,7 @@ import net.minecraft.world.level.block.Blocks;
 import java.util.List;
 
 /**
- * An unarmed worker makes a sword or a first axe from what it carries, with ordinary crafting: planks from
+ * An unarmed worker makes a sword or a first axe from what it carries, and then a first pickaxe, with ordinary crafting: planks from
  * logs, sticks, then a stone or wooden blade at a carried or nearby workbench. The portable workbench
  * is placed beside the worker and packed again by the same job. Only plain stacks are used.
  */
@@ -59,12 +59,27 @@ final class Armory extends JobSteps {
         return order == null ? null : new Armory(tasks, p.getDirection(), order);
     }
 
-    static Civilization.Decision firstAxe(EntityPlayerMPFake p, Tasks tasks) {
+    /** A pickaxe right after the axe, out of the same few logs. Nobody waits for a whole expedition's timber with one in the pack. */
+    static Armory pick(Tasks tasks, EntityPlayerMPFake p) {
+        if (!armed(p) || picked(p) || !p.onGround() || !Farm.ready(p)) return null;
+        var bag = count(p);
+        var order = bag == null ? null : FirstAxe.pick(bag.logs(), bag.planks(), bag.sticks(), bag.stone(), bag.tables());
+        return order == null ? null : new Armory(tasks, p.getDirection(), order);
+    }
+
+    static Civilization.Decision firstTools(EntityPlayerMPFake p, Tasks tasks) {
         if (tasks.claims().building(p.blockPosition()) || tasks.claims().inYard(p.blockPosition())) return null;
         var job = axe(tasks, p);
-        return job == null ? null : new Civilization.Decision(new Civilization.Goal("Make a first axe",
-                List.of("Mill a few boards", "Craft an axe", "Pack the workbench"), 0, job.name(), ""), job);
+        boolean pick = job == null;
+        if (pick) job = pick(tasks, p);
+        return job == null ? null : new Civilization.Decision(new Civilization.Goal(pick ? "Make a first pickaxe" : "Make a first axe",
+                List.of("Mill a few boards", pick ? "Craft a pickaxe" : "Craft an axe", "Pack the workbench"), 0, job.name(), ""), job);
     }
+
+    private static boolean picked(EntityPlayerMPFake p) { return FieldTools.level(p, "pickaxe") > 0; }
+
+    /** Whether the job's own piece is in the pack. */
+    private boolean made(EntityPlayerMPFake p) { return arms.recipe().endsWith("_pickaxe") ? picked(p) : armed(p); }
 
     /** Replace a starter blade or axe only out of surplus. A portable bench, furnace,
      * replacement pick, fuel and two handles still fit the mining budget. */
@@ -148,14 +163,14 @@ final class Armory extends JobSteps {
                     if (arms.plankBatches() > 0) return new Craft("planks", arms.plankBatches());
                 }
                 case 1 -> {
-                    if (arms.sticks() && p.getInventory().countItem(Items.STICK) < (arms.recipe().endsWith("_axe") ? 2 : 1))
+                    if (arms.sticks() && p.getInventory().countItem(Items.STICK) < (arms.recipe().endsWith("axe") ? 2 : 1))
                         return new Craft("sticks", 1);
                 }
                 case 2 -> {
-                    if (!armed(p)) return Workshop.craft(tasks, p, forward, arms.recipe(), 1);
+                    if (!made(p)) return Workshop.craft(tasks, p, forward, arms.recipe(), 1);
                 }
                 default -> {
-                    return armed(p) ? null : fail("no " + arms.recipe() + " after crafting");
+                    return made(p) ? null : fail("no " + arms.recipe() + " after crafting");
                 }
             }
         }

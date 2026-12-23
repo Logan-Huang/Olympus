@@ -15,7 +15,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** Isolated fixtures for physical stock deliveries, spare gear and paid crafting. */
 final class SupplyProbe {
-    private int ticks, phase;
+    private int ticks, phase, tools;
     private Skill job;
     private Skill receive;
     private boolean wearerJob;
@@ -169,10 +169,22 @@ final class SupplyProbe {
             case 12 -> {
                 check(p.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST).is(Items.IRON_CHESTPLATE)
                         && inventory.countItem(Items.COPPER_CHESTPLATE)==1,"lost old copper armor");
-                inventory.add(new ItemStack(Items.DIAMOND,8));
+                inventory.add(new ItemStack(Items.DIAMOND,13));
+                inventory.add(new ItemStack(Items.STICK,3));
                 job=FieldKit.plan(actor,p,tasks,Direction.NORTH,new MineTrail(),true,0).action();
             }
             case 13 -> {
+                // Tools come first: a sword for two, an axe for three, and only then the eight for a chestplate.
+                if (tools < 2) {
+                    tools++;
+                    check(inventory.countItem(Items.DIAMOND)==(tools==1?11:8) && inventory.countItem(Items.DIAMOND_CHESTPLATE)==0
+                            && inventory.countItem(tools==1?Items.DIAMOND_SWORD:Items.DIAMOND_AXE)==1,
+                            "wrong order of diamond tools at "+tools);
+                    if (tools==2) for (int i=0; i<36; i++) if (inventory.getItem(i).is(Items.WOODEN_AXE)) inventory.setItem(i,ItemStack.EMPTY);
+                    phase--;
+                    job=FieldKit.plan(actor,p,tasks,Direction.NORTH,new MineTrail(),true,0).action();
+                    break;
+                }
                 check(inventory.countItem(Items.DIAMOND)==0 && inventory.countItem(Items.DIAMOND_CHESTPLATE)==1,
                         "failed to spend diamonds on armor");
                 job=FieldKit.plan(actor,p,tasks,Direction.NORTH,new MineTrail(),true,0).action();
@@ -258,7 +270,7 @@ final class SupplyProbe {
                         "lost old iron armor");
                 level.setBlockAndUpdate(pair.partner(),Blocks.AIR.defaultBlockState());
                 check(!pair.available(p),"accepted changed chest");
-                check(FieldTools.spare(p)<0 && inventory.countItem(Items.WOODEN_AXE)==1
+                check(FieldTools.spare(p)<0 && inventory.countItem(Items.DIAMOND_AXE)==1
                         && inventory.countItem(Items.DIAMOND_PICKAXE)==1 && inventory.countItem(Items.IRON_PICKAXE)==0
                         && inventory.countItem(Items.STONE_PICKAXE)==0 && inventory.countItem(Items.WOODEN_PICKAXE)==0,
                         "wrong tools kept");

@@ -25,6 +25,16 @@ final class Claims {
     final FieldKilns kilns = new FieldKilns();
     final HerdMemory herds = new HerdMemory();
 
+    /** Stones the crew has put against running water underground. They are nobody's building and may come out again. */
+    private final java.util.LinkedHashSet<BlockPos> plugs = new java.util.LinkedHashSet<>();
+
+    void plug(BlockPos pos) {
+        plugs.addLast(pos.immutable());
+        if (plugs.size() > 512) plugs.removeFirst();
+    }
+
+    boolean plugged(BlockPos pos) { return plugs.contains(pos); }
+
     void timberPickup(ServerPlayer player) {
         timberPickup(player, null);
     }

@@ -167,6 +167,9 @@ final class HoleWatch {
         int content = Integer.MIN_VALUE / 2;
         /** It has tried and found no way. The same for that. */
         int beaten = Integer.MIN_VALUE / 2;
+        /** Where a way out ended without one, and when. */
+        BlockPos shut;
+        int shutTick;
         /** When a reflex last had the controls instead of the job. */
         int taken = Integer.MIN_VALUE / 2;
         int pinned = Integer.MIN_VALUE / 2, looked = Integer.MIN_VALUE / 2, pins, patience;
@@ -291,6 +294,13 @@ final class HoleWatch {
     String detail(UUID player) {
         var body = BODIES.get(player);
         return body == null || body.exit == null ? null : body.exit.detail();
+    }
+
+    /** It has looked for a way out of this very place lately and found none. */
+    boolean shutIn(EntityPlayerMPFake p) {
+        var body = BODIES.get(p.getUUID());
+        return body != null && body.exit == null && body.shut != null && body.shut.closerThan(p.blockPosition(), 3)
+                && now(p) >= body.shutTick && now(p) - body.shutTick < 2400;
     }
 
     /** The hole it was last in is here: nobody should be sent back into it. */
@@ -434,6 +444,8 @@ final class HoleWatch {
         boolean out = result == Skill.Outcome.SUCCESS;
         Olympus.LOG.info("event={} agent={} from={} at={} ticks={} cut={} placed={} detail={}", out ? "hole_exit" : "hole_giveup", p.getScoreboardName(),
                 body.hole.toShortString(), p.blockPosition().toShortString(), now - body.began, exit.cuts(), exit.placed(), detail);
+        body.shut = out ? null : p.blockPosition().immutable();
+        body.shutTick = now;
         if (out) {
             if (exit.exit() != null) body.exits.merge(exit.exit(), 150, Integer::sum);
             // Back in the same hole after that: the way goes through it. Walks take another one from now on.

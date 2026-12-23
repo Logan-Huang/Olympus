@@ -52,4 +52,23 @@ final class LavaClearanceTest {
         assertEquals(5, LavaClearance.blocks(false));
         assertEquals(8, LavaClearance.blocks(true));
     }
+
+    @Test void theDeepDarkIsLeftAsFarBehindAsAsked() {
+        // One tread each block, sculk at the head of the tunnel.
+        var away = new double[60];
+        for (int i = 0; i < away.length; i++) away[i] = (60 - i) * (60 - i);
+        assertEquals(28, LavaClearance.before(away, 60, 32));
+        // Nothing that far away: back to the first tread.
+        assertEquals(0, LavaClearance.before(away, 60, 64));
+        assertEquals(0, LavaClearance.before(new double[]{4}, 1, 32));
+    }
+
+    @Test void nobodyTriesTheSameCaveForGood() {
+        for (int round = 1; round < 5; round++) {
+            assertEquals(6, LavaClearance.retrace(round, 6));
+            assertEquals(18, LavaClearance.retrace(round, 18));
+        }
+        assertEquals(32, LavaClearance.retrace(5, 18));
+        assertEquals(96, LavaClearance.retrace(7, 6));
+    }
 }

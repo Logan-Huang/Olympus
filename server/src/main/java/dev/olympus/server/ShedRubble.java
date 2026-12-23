@@ -19,9 +19,19 @@ final class ShedRubble implements Skill {
     private static final int KEEP = 64;
 
     private final Direction away;
-    private int ticks;
+    private boolean everything;
+    private int ticks, limit = 200;
 
     ShedRubble(Direction away) { this.away = away; }
+
+    /** All of it but the stack of stone, for a load that cannot be carried home. */
+    ShedRubble everything() {
+        everything = true;
+        limit = 300;
+        return this;
+    }
+
+    static boolean loaded(EntityPlayerMPFake p) { return surplus(p) >= 0; }
 
     /** Few enough free slots that the next few blocks would not fit. */
     static boolean needed(EntityPlayerMPFake p) {
@@ -41,7 +51,7 @@ final class ShedRubble implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (++ticks > 200 || p.containerMenu != p.inventoryMenu || p.isUsingItem()) return Outcome.FAILED;
+        if (++ticks > limit || p.containerMenu != p.inventoryMenu || p.isUsingItem()) return Outcome.FAILED;
         Survival.inputs(p).stopMovement();
         // Over the shoulder, where the tunnel is already dug and nobody will walk for a while.
         p.setYRot(away.toYRot());
@@ -50,7 +60,7 @@ final class ShedRubble implements Skill {
         if (ticks < 3 || ticks % 3 != 0) return Outcome.RUNNING;
         int slot = surplus(p);
         // Leave a good few slots free, so this is not done again every few steps.
-        if (slot < 0 || p.getInventory().getNonEquipmentItems().stream().filter(s -> s.isEmpty()).count() >= 10) return Outcome.SUCCESS;
+        if (slot < 0 || !everything && p.getInventory().getNonEquipmentItems().stream().filter(s -> s.isEmpty()).count() >= 10) return Outcome.SUCCESS;
         if (!Craft.select(p, slot)) return Outcome.FAILED;
         p.connection.handlePlayerAction(new ServerboundPlayerActionPacket(
                 ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS, BlockPos.ZERO, Direction.DOWN, 0));

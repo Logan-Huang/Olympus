@@ -29,6 +29,11 @@ final class CreeperDefense {
     static final double FUSE_MARGIN = 4.5;
     /** Beyond this distance from where an escape began, it curves back. */
     private static final double HOME = 24;
+    /** Ticks on one spot facing creepers that come no nearer. */
+    private static final int STANDOFF = 200;
+    private Vec3 stoodAt;
+    private int stood, lastStood;
+    private boolean ignored;
     private Creeper seen;
     private Vec3 previous;
     private int closingUntil;
@@ -136,8 +141,30 @@ final class CreeperDefense {
         }
         if (distance <= 5 || unsafe && distance < (seen.isPowered() ? 12 : 8) || separating
                 || now < closingUntil && distance <= 9.5 && Math.abs(p.getY() - seen.getY()) <= 2)
-            return seen;
+            return standoff(p, now, distance) ? null : seen;
         return null;
+    }
+
+    /**
+     * One that paces about on the far side of a gap looks like it is coming, every other second, and never comes. Whoever
+     * has stood there with a raised shield for ten seconds goes back to work. With several of them, or one so near that it
+     * would hiss if it could get here, that takes twice as long. As soon as one hisses or somebody gets hurt, they count again.
+     */
+    private boolean standoff(EntityPlayerMPFake p, int now, double distance) {
+        boolean danger = primed(seen) || seen.isIgnited() || seen.isPowered() || p.hurtTime > 0;
+        if (danger || stoodAt == null || now - lastStood > 100 || p.position().distanceToSqr(stoodAt) > 16) {
+            stoodAt = p.position();
+            stood = 0;
+            ignored = false;
+        }
+        lastStood = now;
+        if (danger || ++stood < (crowded || distance <= 3.5 ? 2 * STANDOFF : STANDOFF)) return false;
+        if (!ignored) clear(p, "standoff");
+        ignored = watching = true;
+        separating = breaking = slipping = false;
+        escape = null;
+        braced = 0;
+        return true;
     }
 
     private static boolean primed(Creeper c) {

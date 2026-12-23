@@ -111,6 +111,34 @@ final class FieldKit {
         return slots;
     }
 
+    static GemPlan.Kit gemKit(EntityPlayerMPFake p) {
+        return new GemPlan.Kit(diamondPick(p), owns(p, Items.DIAMOND_SWORD, Items.NETHERITE_SWORD),
+                owns(p, Items.DIAMOND_AXE, Items.NETHERITE_AXE), owns(p, Items.DIAMOND_SHOVEL, Items.NETHERITE_SHOVEL), missing(p, true));
+    }
+
+    /** One of these is in the pack and good for a while yet. A named or enchanted one counts like any other. */
+    private static boolean owns(EntityPlayerMPFake p, net.minecraft.world.item.Item plain, net.minecraft.world.item.Item better) {
+        for (int i = 0; i < 36; i++) {
+            var stack = p.getInventory().getItem(i);
+            if ((stack.is(plain) || stack.is(better)) && usesLeft(stack) > 20) return true;
+        }
+        return false;
+    }
+
+    /** What the loose diamonds in the pack pay for now, or null. */
+    static Order gemOrder(EntityPlayerMPFake p, boolean combat) {
+        return gemOrder(p, MenuActions.inventory(p), combat);
+    }
+
+    private static Order gemOrder(EntityPlayerMPFake p, List<CraftPlan.Stack> stock, boolean combat) {
+        int gems = count(stock, "diamond");
+        if (gems == 0) return null;
+        boolean handles = count(stock, "stick") >= 2;
+        for (var stack : p.getInventory().getNonEquipmentItems())
+            handles |= stack.is(ItemTags.PLANKS) && stack.getCount() >= 2 || stack.is(ItemTags.LOGS);
+        return GemPlan.next(gemKit(p), combat, handles, gems);
+    }
+
     private static Order request(EntityPlayerMPFake p, List<CraftPlan.Stack> stock, int planks, boolean combat,
                                  boolean underway, boolean miner) {
         var vacant = EnumSet.noneOf(Part.class);
@@ -118,10 +146,7 @@ final class FieldKit {
             var worn = p.getItemBySlot(EquipmentSlot.valueOf(part.name()));
             if (worn.isEmpty()) vacant.add(part);
         }
-        int gems = count(stock, "diamond");
-        var order = ArmorPlan.armor(missing(p, true), "diamond", gems, 0, 0);
-        if (order != null && (!miner || diamondPick(p))) return order;
-        if (gems >= 3 && !diamondPick(p)) return new Order("diamond_pickaxe", "", 0, 2);
+        var order = gemOrder(p, stock, combat);
         if (order != null) return order;
         int ingots = count(stock, "iron_ingot"), raw = count(stock, "raw_iron");
         int available = ingots + raw;
@@ -137,12 +162,8 @@ final class FieldKit {
         if (order != null && reserve == 0) return order;
         if (available >= 3 && !advancedPick(p))
             return new Order("iron_pickaxe", "iron_ingot", Math.max(0, 3 - ingots), 2);
-        if (gems >= 3 && !miner && !FieldTools.redundant(p, "diamond_axe") && missing(p, true).isEmpty())
-            return new Order("diamond_axe", "", 0, 2);
         if (available >= 3 && !FieldTools.redundant(p, "iron_axe") && advancedPick(p) && need.isEmpty())
             return new Order("iron_axe", "iron_ingot", Math.max(0, 3 - ingots), 2);
-        if (gems >= 2 && !miner && diamondPick(p) && combat && missing(p, true).isEmpty() && count(stock, "diamond_sword") == 0
-                && p.getInventory().countItem(Items.DIAMOND_SWORD) == 0) return new Order("diamond_sword", "", 0, 1);
 
         // Smelting a copper suit costs a furnace stop of over a minute per piece. Like a speedrunner, reach
         // the iron pick first and never stop a mining trip for it; until then the furnace is for iron only.
@@ -191,7 +212,9 @@ final class FieldKit {
             // pack it improves survival even after the last stick was spent.
             boolean armorOnly = order.recipe().startsWith("diamond_") && order.sticks() == 0
                     && reserve.bench() && !reserve.stopCutting();
-            if (!armorOnly && !order.recipe().equals("diamond_pickaxe")
+            // The other diamond tools come after the pickaxe, which needs no more replacements for a long while.
+            boolean tool = order.recipe().startsWith("diamond_") && order.sticks() > 0;
+            if (!armorOnly && !tool
                     && (reserve.stopCutting() || !reserve.canSpend(spend, order.sticks()))) return null;
         }
         if (needed > boards) {

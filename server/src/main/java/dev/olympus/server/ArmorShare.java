@@ -76,7 +76,7 @@ final class ArmorShare implements Skill {
         // A fully equipped donor can spare everything above a replacement.
         var missing = FieldKit.missing(p, true);
         if (!missing.isEmpty() && !FieldKit.diamondPick(p)) return 0;
-        return ArmorPlan.surplus(missing, held, FieldKit.pickFund(p));
+        return ArmorPlan.surplus(missing, held, FieldKit.pickFund(p) + GemPlan.toolFund(FieldKit.gemKit(p)));
     }
 
     private static int iron(EntityPlayerMPFake p) {
@@ -131,7 +131,6 @@ final class ArmorShare implements Skill {
                 || wearer.getInventory().getFreeSlot() < 0 || !miner.hasLineOfSight(wearer)
                 || !wearer.hasLineOfSight(miner) || wearer.isInvisibleTo(miner) || miner.isInvisibleTo(wearer)
                 || miner.hurtTime > 0 || wearer.hurtTime > 0) return null;
-        int reserve = needsPick && !FieldKit.diamondPick(wearer) ? 3 : 0;
         if (!Equipment.ready(wearer) && Equipment.upgrade(wearer) == null) {
             var piece = spareGear(miner, wearer);
             if (HandOver.diamondArmor(piece)) {
@@ -139,8 +138,7 @@ final class ArmorShare implements Skill {
                 return new ArmorShare(miner, wearer, piece.getItem(), 1, new Exchange(slot, piece.copy(),
                         miner.getItemBySlot(slot).copy(), wearer.getItemBySlot(slot).copy()));
             }
-            int count = ArmorPlan.contribution(FieldKit.missing(wearer, true), plain(wearer, Items.DIAMOND),
-                    surplus(miner), reserve);
+            int count = GemPlan.topUp(FieldKit.gemKit(wearer), true, plain(wearer, Items.DIAMOND), surplus(miner));
             if (count > 0) return new ArmorShare(miner, wearer, Items.DIAMOND, count);
             if (!piece.isEmpty()) return new ArmorShare(miner, wearer, piece.getItem(), 1);
             if (iron(miner) > 0 && (!needsPick || FieldKit.advancedPick(wearer))

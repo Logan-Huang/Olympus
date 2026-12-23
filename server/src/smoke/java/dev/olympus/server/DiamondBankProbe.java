@@ -33,6 +33,9 @@ final class DiamondBankProbe {
         stand(donor, near.south(2));
         stand(builder, near.south(8));
         builder.getInventory().clearContent();
+        // With the tools in hand, the next gems are for the suit.
+        for (var tool : java.util.List.of(Items.DIAMOND_PICKAXE, Items.DIAMOND_AXE, Items.DIAMOND_SWORD, Items.DIAMOND_SHOVEL))
+            builder.getInventory().add(new ItemStack(tool));
         var inv = donor.getInventory();
         for (int i = 0; i < 36; i++) inv.setItem(i, new ItemStack(Items.GRAVEL, 64));
         inv.setItem(0, new ItemStack(Items.DIAMOND_PICKAXE));

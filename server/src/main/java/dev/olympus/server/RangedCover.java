@@ -82,7 +82,12 @@ final class RangedCover {
                 || mob.getClass() == Bogged.class && mob.getType() == EntityTypes.BOGGED;
     }
 
-    void observe(EntityPlayerMPFake player, int now) {
+    /** Whether a bow holds this worker up. */
+    boolean archer(int now) { return skeleton && active(now); }
+
+    /** @param truce archers out of arm's reach are left alone */
+    void observe(EntityPlayerMPFake player, int now, boolean truce) {
+        if (truce && target != null && skeleton) clear();
         if (target != null && !active(now)) clear();
         var mobs = new ArrayList<Mob>();
         // Observe circling phantoms before they dive. Keep the same lateral
@@ -97,7 +102,7 @@ final class RangedCover {
             if (distance > best || !mob.isAlive() || mob.isInvisibleTo(player) || player.isAlliedTo(mob)
                     || !NavigationTerrain.loaded(player.level(), player.blockPosition(), mob.blockPosition())
                     || !player.hasLineOfSight(mob) || !threat(mob)) continue;
-            if (archer(mob) && quietLedge(player, mob, now)) continue;
+            if (archer(mob) && (truce && distance > ArcherTruce.NEAR * ArcherTruce.NEAR || quietLedge(player, mob, now))) continue;
             best = distance;
             nearest = mob;
         }

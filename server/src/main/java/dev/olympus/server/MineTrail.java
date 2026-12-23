@@ -166,6 +166,10 @@ final class MineTrail {
     }
 
     void record(BlockPos pos) {
+        if (lowest == Integer.MAX_VALUE || pos.getY() <= lowest - 4) {
+            lowest = pos.getY();
+            rounds = 0;
+        }
         reconnect(pos);
         if (lastSpan != null && pos.distManhattan(lastSpan) > 3) { lastSpan = null; spans = 0; }
         int previous = path.lastIndexOf(pos);
@@ -272,6 +276,27 @@ final class MineTrail {
         return new Walk(path.get(pick), 0.4);
     }
 
+    /** How often this trip has come upon the deep dark. */
+    private int dark;
+    /** The lowest tread so far, and how often the miner has backed up since. */
+    private int lowest = Integer.MAX_VALUE, rounds;
+
+    /**
+     * Away from sculk. The deep dark is wide, and a turn a few steps back leads into more of it on every side. From the third
+     * time on it is a long way back, to where a new stair comes down somewhere else.
+     */
+    Skill leaveDark(Tasks tasks, BlockPos here, BlockPos seen) {
+        if (++dark < 3 || path.size() < 2) return retreat(tasks, here, seen, 12);
+        int at = path.lastIndexOf(here);
+        var away = new double[path.size()];
+        for (int i = 0; i < away.length; i++) away[i] = path.get(i).distSqr(seen);
+        int pick = LavaClearance.before(away, at < 0 ? path.size() : at, dark < 5 ? 32 : 64);
+        int steps = path.size() - pick;
+        rejectBranch(steps);
+        Olympus.LOG.info("event=deep_dark_left at={} to={} steps={} times={}", here.toShortString(), path.get(pick).toShortString(), steps, dark);
+        return new Ascent(tasks, steps);
+    }
+
     Skill backtrack(Tasks tasks, EntityPlayerMPFake p) {
         // A successful level lava retreat uses one Walk and can finish
         // several treads behind the face. Match the actual recorded landing
@@ -283,13 +308,19 @@ final class MineTrail {
         // rejected faces in that pocket, return to new ground in one walk.
         int nearby = 0;
         for (var end : deadEnds) if (end.origin().distSqr(p.blockPosition()) <= 100 && ++nearby >= 6) break;
-        int limit = Math.min(nearby >= 6 ? 18 : 6, path.size());
+        // At the depth of the diamonds itself there is nothing lower to find.
+        if (p.getBlockY() > -46) rounds++;
+        int limit = Math.min(LavaClearance.retrace(rounds, nearby >= 6 ? 18 : 6), path.size());
+        if (rounds >= 5) Olympus.LOG.info("event=mine_retraced agent={} at={} steps={} times={}", p.getScoreboardName(),
+                p.blockPosition().toShortString(), limit, rounds);
         rejectBranch(limit);
         return new Ascent(tasks, limit);
     }
 
     void reset() {
         uncutSteps = 0;
+        dark = rounds = 0;
+        lowest = Integer.MAX_VALUE;
         path.clear();
         oreTrip = false;
         ravineLip = null;
@@ -310,6 +341,8 @@ final class MineTrail {
         ravineLip = null;
         restock = returning;
         uncutSteps = 0;
+        dark = rounds = 0;
+        lowest = Integer.MAX_VALUE;
         returning = false;
         gemsAtDeparture = -1;
         spans = 0;

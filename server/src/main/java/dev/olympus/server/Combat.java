@@ -361,6 +361,16 @@ final class Combat {
     /** An archer that two whole fights could not get near. Its arrows wear the shield out, so it is left behind. */
     private int unreached = -1, futile, leaveUntil, helpless;
     private boolean leave;
+    private boolean truce;
+
+    boolean duels() { return target != null && RangedCover.archer(target); }
+    boolean landed() { return target != null && hits > 0; }
+
+    /** Archers out of arm's reach are left alone while it lasts. */
+    void truce(EntityPlayerMPFake p, int now, boolean holds) {
+        if (holds && !truce && duels() && p.distanceTo(target) > ArcherTruce.NEAR) end(p, now, "standoff", 0);
+        truce = holds;
+    }
 
     /** Once, when a fight with an archer out of reach has been given up. */
     boolean takeLeave() {
@@ -606,6 +616,7 @@ final class Combat {
             var skip = ignored.get(mob.getId());
             if (mob == watched || skip != null && !hitMe && !(skip.hurt() && pinnedByLava(p, mob))) continue;
             if (now < leaveUntil && mob.getId() == unreached && distance > 5) continue;
+            if (truce && mob != target && distance > ArcherTruce.NEAR && RangedCover.archer(mob)) continue;
             // Once running from archers, keep running. Turning back at the edge of their range gives them the whole field.
             if (away(now) && mob != target && distance > 5 && shooter(mob)) continue;
             // A burning mob in daylight or a mob in lava is left to the sun and the fire.

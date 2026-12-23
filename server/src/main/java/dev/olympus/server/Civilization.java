@@ -173,6 +173,19 @@ final class Civilization {
         }
         if (conserve) stage = 5;
         Skill action = null;
+        // The first tree has paid for the pickaxe already. The rest of the kit comes before the first stair, now with an axe.
+        // When others cut the crew's timber, handles and fuel for the first iron are enough to start on.
+        if (stage == 3 && stone == 0 && failures == 0 && miner(a) && !toolTrip && !forIron && !trail.active() && p.getBlockY() >= 48) {
+            boolean bench = inv.countItem(Items.CRAFTING_TABLE) > 0 || Workshop.visible(p, Blocks.CRAFTING_TABLE) != null;
+            int kit = (bench ? 8 : 12) - Math.min(sticks, 4) / 2;
+            if (!tasks.timberCovered(a)) kit += 12 + BRANCH_SUPPLIES + (MineStore.needsBoards(p, tasks) ? 8 : 0);
+            int missing = kit - planks - logs * 4;
+            if (missing > 0) {
+                action = tasks.mineStore.timber(a, p, tasks, missing);
+                if (action == null) action = tasks.forage(a, p, Math.ceilDiv(missing, 4), failures);
+                return new Decision(new Goal("Mine diamonds", MINE, 0, logs + " logs · " + planks + " boards · " + sticks + " sticks", ""), action);
+            }
+        }
         if (stage == 8 || stage == 5 || stage == 3) {
             if (landmarks != null) {
                 // A blocked face high in a fresh staircase is a reason to turn, not to climb home (benchmark: one
@@ -244,7 +257,7 @@ final class Civilization {
                         + chest + cache - Math.min(sticks, 2));
             }
             // Fall back to a shorter expedition if a sparse forest cannot support a full kit.
-            if (stage == 2 && (failures > 0 || planks >= 18 && planks < 24 && logs == 0))
+            if (stage == 2 && (failures > 0 || tasks.timberCovered(a) || planks >= 18 && planks < 24 && logs == 0))
                 boards = Math.min(boards, (table || inv.countItem(Items.CRAFTING_TABLE) > 0 ? 12 : 16) - Math.min(sticks, 2));
             if (planks + logs * 4 < boards) {
                 stage = 0;

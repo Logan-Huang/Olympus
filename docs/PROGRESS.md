@@ -1,5 +1,50 @@
 # Progress · December 23, 2026
 
+## December 23 · First tools and diamond gear
+
+Not installed on a running server. Everything ran in disposable worlds, with no gifts of items and no change to the terrain.
+
+**What was wrong**
+
+- A bot without a job in a new world waited for others to bring wood. It had no axe, no pickaxe and no weapon meanwhile.
+- After the diamond pickaxe every further diamond went into armor. Nobody made a diamond sword or axe in the three baseline runs.
+- Several miners stood in one place for thousands of ticks, so they never reached the diamonds.
+
+**What changed**
+
+- A bot with empty hands and no job cuts three logs from a tree it sees or that was reported, and makes an axe and then a pickaxe. This is a small addition to the supply roster, not a system of fixed jobs.
+- `GemPlan` sets the order for diamonds: pickaxe, sword, axe, armor, shovel. The sword is left out where fighting is switched off.
+- A bot leaves a standoff after a limit instead of standing in it: a creeper that never comes closer (`CreeperDefense`), an archer across a gap (`ArcherTruce`, half a minute without a mark on either side), and a haul home that is repeated without getting there (`HaulRounds`).
+- Water plugs of the crew may be cut again, also by somebody standing in running water. A bot without a pickaxe makes one from the wood it carries.
+- A miner that keeps meeting sculk, or backs up five times without getting deeper, goes a long way back and digs somewhere else. Before, it went six to eighteen steps back into the same cave.
+- Craters far below all homes are left alone. A trip for wood that starts in a tunnel comes back to the open air and not into the tunnel.
+
+**Before and after.** `smokeNights -PnightsCrew=10 -PnightsTicks=48000`, ten players without any items, one run for each seed. "Before" is `0c49620`.
+
+| | Default seed | Seed 791 | Seed 100 |
+| --- | --- | --- | --- |
+| Samples without a job up to tick 3,600, of 60 | 28, now 5 | 27, now 2 | 15, now 2 |
+| Fifth bot with a weapon, tick | 7,015, now 5,895 | 4,235, now 2,135 | 4,095, now 3,315 |
+| First iron pickaxe, tick | 10,250, now 6,940 | 14,330, now 5,340 | 12,655, now 10,270 |
+| Bots that made a diamond pickaxe | 3, now 5 | 4, now 3 | 1, now 2 |
+| Bots that also made a diamond sword and axe | 0, now 5 | 0, now 3 | 0, now 1 |
+| Deaths | 1, now 0 | 1, now 4 | 2, now 2 |
+
+The first two seeds were measured before the last four limits were added (sculk, repeated backing up, archers, several creepers). Seed 100 has all of them except the one for several creepers. An earlier run of seed 100 without them had one diamond pickaxe, with a sword and an axe.
+
+These are single runs. Two runs of the same seed differ as well, so read the direction and not the size. The number of diamond pickaxes has hardly grown. What is clear is what happens after the first one.
+
+**Still open**
+
+- Deaths have not gone down. Most are miners without armor or a shield who meet a skeleton in a cave, often with little health because they have nothing to eat and do not heal.
+- On seed 100 a miner needs between 10,000 and 43,000 ticks to an iron pickaxe.
+- In the earlier run of seed 100 one bot stood on a ledge at the head of a gravel gully for 23,000 ticks and never made a tool. The same ground rebuilt in the test world lets all eight bots out, so the cause is unknown. `event=hole_shut` now writes down what the bot saw on each side when it gave up.
+- Builders at a house still wait long for the last few logs. That is the supply question from before and was not touched.
+
+**Checks**
+
+All 1,131 Java unit tests pass. The server scenarios on the final code are still running at this commit.
+
 ## December 23 · Merge with 232282c
 
 The tree, fight, hole, site and gear work now sits on top of the Astra houses, the shared supply roster, the long timber trips and the village, pyramid and treasure loot (`b64f722`, `232282c`). Nothing is installed or restarted. A running server keeps its old code until it is updated.

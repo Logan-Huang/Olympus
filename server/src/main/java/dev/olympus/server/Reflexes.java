@@ -118,6 +118,7 @@ final class Reflexes {
         private final ThreatMemory danger = new ThreatMemory();
         private final RetreatPlan retreatPlan = new RetreatPlan();
         private final RangedCover cover = new RangedCover();
+        private final ArcherTruce truce = new ArcherTruce();
         private final EmergencyExit exit = new EmergencyExit();
         private final Unbury unbury = new Unbury();
         private final Douse douse = new Douse();
@@ -209,7 +210,9 @@ final class Reflexes {
                 if (douse.tick(player)) return true;
             }
             // For work under way. Someone who only stands in a flooded stair is MineFlood's: one paid seal, then a way out.
-            if (dam.wanted(player, tasks.claims()) && tasks.busy(agent) && !tasks.climbsOut(agent) && !player.isOnFire()) {
+            // Where neither has found one, the water is all that shuts them in, and stones are left to stop it with.
+            if (dam.wanted(player, tasks.claims()) && (tasks.busy(agent) && !tasks.climbsOut(agent) || tasks.shutIn(player))
+                    && !player.isOnFire()) {
                 takeOver(Response.SURFACE, agent, player, tasks);
                 if (dam.tick(player, tasks.claims())) return true;
             }
@@ -273,8 +276,13 @@ final class Reflexes {
                     || player.hurtTime > 0 && player.hurtTime == player.hurtDuration) {
                 observeDanger(player, combat, tasks.skill(agent).equals("barter"));
             }
+            if (truce.tick(now, combat && !guarded && (fighter.duels() || cover.archer(now)), fighter.landed(),
+                    player.getX(), player.getY(), player.getZ(), player.getHealth()))
+                Olympus.LOG.info("event=archer_truce agent={} at={} health={}", player.getScoreboardName(),
+                        player.blockPosition().toShortString(), player.getHealth());
+            fighter.truce(player, now, truce.holds(now));
             if (now % 6 == 1 || player.hurtTime > 0 && player.hurtTime == player.hurtDuration)
-                cover.observe(player, now);
+                cover.observe(player, now, truce.holds(now));
             // Changing response releases the hand. Keep an existing cover/retreat guard through impact.
             if (shot != null && !shot.splash() && using && player.isUsingItem() && player.getUseItem().is(Items.SHIELD)
                     && guard(player, shot.source())) return true;

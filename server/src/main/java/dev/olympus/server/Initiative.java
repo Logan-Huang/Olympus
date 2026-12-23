@@ -268,6 +268,16 @@ final class Initiative implements AutoCloseable {
 
     // While a site is still being surveyed the starting point must stay fixed. Re-centering
     // each patrol on the previous destination would let a resident walk indefinitely.
+    /** Below this level, and after this many treads, plain rock is not carried home any more. */
+    private static final int DEEP = 0, LONG_STAIR = 24;
+    private final Map<Agent, HaulRounds> hauls = new HashMap<>();
+
+    /** Back along the tunnel somebody has just dug. */
+    private static net.minecraft.core.Direction behind(EntityPlayerMPFake p, MineTrail trail) {
+        var heading = trail.heading(p.blockPosition());
+        return (heading == null ? p.getDirection() : heading).getOpposite();
+    }
+
     BlockPos surveyCenter(Agent agent, EntityPlayerMPFake player, Tasks tasks) {
         var yard = tasks.claims().meetingPoint();
         if (yard != null) return yard;
@@ -644,9 +654,8 @@ final class Initiative implements AutoCloseable {
                     && !FieldKit.missing(player, true).isEmpty());
             boolean oreShift = Civilization.miner(agent) || gearShift;
             if (trail.active() && !trail.returning() && oreShift
-                    && inv.countItem(Items.DIAMOND) >= 3
-                    && (!FieldKit.diamondPick(player) || !trail.shouldBank(player)
-                            && ArmorPlan.cost(FieldKit.missing(player, true), inv.countItem(Items.DIAMOND)) > 0)
+                    && FieldKit.gemOrder(player, defense) != null
+                    && (!FieldKit.diamondPick(player) || !trail.shouldBank(player))
                     && player.getHealth() > 12 && player.getFoodData().getFoodLevel() > 11
                     && inv.getFreeSlot() >= 0 && retries < 2) {
                 var kit = FieldKit.plan(agent, player, tasks, Civilization.heading(agent, bearing), trail, defense, retries);
@@ -657,7 +666,7 @@ final class Initiative implements AutoCloseable {
                 }
             }
             // Three seconds a log with bare hands, and nothing to meet the first skeleton with.
-            var ready = defense && retries == 0 && !trail.active() ? Armory.firstAxe(player, tasks) : null;
+            var ready = defense && retries == 0 && !trail.active() ? Armory.firstTools(player, tasks) : null;
             if (ready != null) {
                 goals.put(agent, ready.goal());
                 obstacles.remove(agent);
@@ -678,6 +687,14 @@ final class Initiative implements AutoCloseable {
                     obstacles.remove(agent);
                     return stash;
                 }
+            }
+            // Hundreds of treads up and down again for a pack of plain rock. This far down it goes over the shoulder.
+            if (trail.active() && !trail.returning() && retries < 2 && oreShift && player.getBlockY() < DEEP
+                    && trail.length() >= LONG_STAIR && player.onGround() && Farm.ready(player) && ShedRubble.needed(player)) {
+                goals.put(agent, new Civilization.Goal("Make room for ore", List.of("Throw out surplus rock", "Continue mining"),
+                        0, "A stack of stone stays", ""));
+                obstacles.remove(agent);
+                return new ShedRubble(behind(player, trail));
             }
             if (oreShift) {
                 var bank = trail.bankLoad(tasks, player);
@@ -736,7 +753,7 @@ final class Initiative implements AutoCloseable {
                 }
             }
             boolean loadedMiner = (oreShift || trail.restock() && inv.countItem(Items.DIAMOND) > 0)
-                    && !settlement.completed().isEmpty()
+                    && !settlement.completed().isEmpty() && !hauls.computeIfAbsent(agent, ignored -> new HaulRounds()).resting(server.getTickCount())
                     && (inv.getFreeSlot() < 0 || Prospect.packHeavy(player)
                     || trail.restock() && (Prospect.stone(player) >= 192 || inv.countItem(Items.DIAMOND) > 0)
                     || LoadedReturn.Evidence.endShift(settlement.completed().getFirst().y() - player.getBlockY(),
@@ -799,6 +816,19 @@ final class Initiative implements AutoCloseable {
                         || (trail.restock() || inv.countItem(Items.DIAMOND) > 0)
                         && Math.abs(rise) <= 64 && span <= 512 * 512);
                 if ((belowHome || distance > radius * radius) && inRange && tick >= rallied.getOrDefault(agent, 0)) {
+                    // The same way home from the same landing, again and again. The rock is not worth it: lighten the
+                    // load and go back to mining from here. A later trip starts somewhere else.
+                    if (belowHome && loadedMiner && player.getBlockY() < 48 && hauls.get(agent).begins(player.getBlockX(),
+                            player.getBlockY(), player.getBlockZ(), tick)) {
+                        Olympus.LOG.info("event=haul_dropped agent={} at={} stone={} gems={}", player.getScoreboardName(),
+                                player.blockPosition().toShortString(), Prospect.stone(player), inv.countItem(Items.DIAMOND));
+                        if (ShedRubble.loaded(player)) {
+                            goals.put(agent, new Civilization.Goal("Lighten the load", List.of("Throw out surplus rock",
+                                    "Look for another way"), 0, "No way home from here with all this", ""));
+                            obstacles.remove(agent);
+                            return new ShedRubble(behind(player, trail)).everything();
+                        }
+                    }
                     rallied.put(agent, tick + (loadedMiner ? 80 : 900));
                     goals.put(agent, new Civilization.Goal("Regroup at the settlement",
                             List.of("Walk back with supplies", "Check the next household job"), 0,
@@ -923,7 +953,8 @@ final class Initiative implements AutoCloseable {
                         return nextTool.action();
                     }
                 }
-                if (defense && (!grower || agent.slot().equals("Artemis"))) {
+                // The garden has had its turn above. A gardener with boards to spare needs an axe and a pick like anyone.
+                if (defense) {
                     var tools = village.firstTools(agent, player, tasks, trail, bearing, retries, boards, pick);
                     if (tools != null) {
                         goals.put(agent, tools.goal());

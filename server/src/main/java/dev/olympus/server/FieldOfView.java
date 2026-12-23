@@ -333,7 +333,10 @@ final class FieldOfView {
 
     /** After finishing the material list, spread out across witnessed high ground.
      * Revisit a sector only after a minute. A new work order may recall the scout. */
-    SurveyTrip patrol(EntityPlayerMPFake p, BlockPos center, Claims claims) {
+    SurveyTrip patrol(EntityPlayerMPFake p, BlockPos center, Claims claims) { return patrol(p, center, claims, 2); }
+
+    /** @param down how far below the feet a viewpoint may lie. High ground shows more, but everything around a hilltop is lower. */
+    SurveyTrip patrol(EntityPlayerMPFake p, BlockPos center, Claims claims, int down) {
         var view = observers.get(p.getUUID());
         if (view == null || p.level() != p.level().getServer().overworld()) return null;
         int now = p.level().getServer().getTickCount();
@@ -348,8 +351,8 @@ final class FieldOfView {
             var pos = entry.getKey().above();
             double d = pos.distSqr(p.blockPosition());
             int dy = pos.getY() - p.getBlockY();
-            if (d < 49 || d > 26 * 26 || dy < -2 || dy > 5 || pos.distSqr(center) > 40 * 40
-                    || pos.getY() < center.getY() - 4 || claims.inYard(pos) || claims.building(pos)
+            if (d < 49 || d > 26 * 26 || dy < -down || dy > 5 || pos.distSqr(center) > 40 * 40
+                    || pos.getY() < center.getY() - down - 2 || claims.inYard(pos) || claims.building(pos)
                     || patrols.getOrDefault(sector(pos),0) > now) continue;
             double value = 100 + 4 * dy - Math.abs(16 - Math.sqrt(d));
             if (value <= score || !Protection.permits(p,pos)) continue;
@@ -382,6 +385,41 @@ final class FieldOfView {
             if (!(state.is(BlockTags.LEAVES) ? leaves : flowers) || !GardenStock.natural(state) || !wild.test(pos)) continue;
             nearest = pos;
             distance = pos.distSqr(p.blockPosition());
+        }
+        return nearest;
+    }
+
+    /** Trees somebody could not get to lately. The next one without an axe does not have to find that out again. */
+    private final LinkedHashMap<BlockPos, Integer> beyond = new LinkedHashMap<>();
+
+    void outOfReach(EntityPlayerMPFake p, BlockPos root) {
+        beyond.putLast(root.immutable(), p.level().getServer().getTickCount() + 2 * MEMORY);
+        if (beyond.size() > 32) beyond.pollFirstEntry();
+    }
+
+    private boolean beyond(BlockPos trunk, int now) {
+        for (var entry : beyond.entrySet()) {
+            var root = entry.getKey();
+            if (entry.getValue() > now && Math.abs(root.getX() - trunk.getX()) <= 2 && Math.abs(root.getZ() - trunk.getZ()) <= 2) return true;
+        }
+        return false;
+    }
+
+    /** The nearest wild trunk this worker has seen lately that may be cut, or null. A lead as below. */
+    BlockPos tree(EntityPlayerMPFake p, int reach, Claims claims) {
+        var view = observers.get(p.getUUID());
+        if (view == null || p.level() != p.level().getServer().overworld()) return null;
+        int now = p.level().getServer().getTickCount(), budget = 128;
+        double best = reach * reach + 0.01;
+        BlockPos nearest = null;
+        for (var pos : view.trunks.reversed()) {
+            if (budget-- == 0) break;
+            var seen = view.cells.get(pos);
+            double distance = pos.distSqr(p.blockPosition());
+            if (seen == null || now - seen.tick() > MEMORY || distance >= best || !Protection.permits(p, pos)
+                    || !Protection.permits(p, pos.above()) || claims.building(pos) || claims.inYard(pos) || beyond(pos, now)) continue;
+            nearest = pos;
+            best = distance;
         }
         return nearest;
     }

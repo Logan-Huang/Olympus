@@ -330,7 +330,10 @@ final class NavigationTerrain {
 
     /** Emergency route only. Require the exposed top of a full natural block and
      * recheck the entire drop column, including liquids and mobile occupants. */
-    boolean landing(BlockPos feet, Direction side) {
+    boolean landing(BlockPos feet, Direction side) { return landing(feet, side, 6); }
+
+    /** @param height how much of the column above has to be open and in view */
+    boolean landing(BlockPos feet, Direction side, int height) {
         var support = feet.below();
         if (!loaded(level, player.blockPosition(), support) || !level.getWorldBorder().isWithinBounds(support)
                 || Protection.blocked(level, support)) return false;
@@ -341,10 +344,10 @@ final class NavigationTerrain {
         var state = level.getBlockState(support);
         if (!(state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT) || state.is(Blocks.STONE))
                 || dangerous(state)) return false;
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < height; i++) {
             if (!clear(px, feet.getY() + i + 0.4, pz)) return false;
         }
-        return !occupied(new AABB(x - .46, feet.getY(), z - .46, x + .46, feet.getY() + 6, z + .46));
+        return !occupied(new AABB(x - .46, feet.getY(), z - .46, x + .46, feet.getY() + height, z + .46));
     }
 
     private boolean occupied(AABB space) {

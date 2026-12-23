@@ -77,6 +77,9 @@ final class Tasks {
         finally { deferTimber = null; }
     }
 
+    /** The timber crew is complete, and this resident is not in it. Only while it decides what to do next. */
+    boolean timberCovered(Agent agent) { return agent.equals(deferTimber); }
+
     Skill forage(Agent agent, EntityPlayerMPFake player, int count, int failures) {
         var server = player.level().getServer();
         if (player.level() != server.overworld() || agent.equals(deferTimber)) return nearbyWood(count);
@@ -97,8 +100,21 @@ final class Tasks {
         }
         if (tip == null && TimberRange.ready(player, missed, failures))
             return TimberRange.search(claims, agent, player, count, missed, failures);
+        return woodTrip(player, count, leg, tip == null ? null : new BlockPos(tip.x(), tip.y(), tip.z()), range, bearing, near);
+    }
+
+    /** A few logs from a tree in this resident's own view, or from a grove the crew has reported. Never a search. */
+    Skill firstWood(EntityPlayerMPFake player, int count, boolean reports) {
+        if (player.level() != player.level().getServer().overworld()) return null;
+        if (claims.vision.tree(player, FIRST_TREE, claims) != null) return new Gather(claims, count, null, FIRST_TREE);
+        var tip = reports ? claims.timberTip(player) : null;
+        return tip == null ? null
+                : woodTrip(player, count, count, new BlockPos(tip.x(), tip.y(), tip.z()), 16, 0, false);
+    }
+    private static final int FIRST_TREE = 24;
+
+    private Skill woodTrip(EntityPlayerMPFake player, int count, int leg, BlockPos goal, int range, int bearing, boolean near) {
         var home = player.blockPosition().immutable();
-        var goal = tip == null ? null : new BlockPos(tip.x(), tip.y(), tip.z());
         var trip = new Gather(claims, leg, null, goal == null ? range : 16);
         if (goal == null) trip.search(bearing);
         return new JobSteps() {
@@ -425,6 +441,8 @@ final class Tasks {
     }
 
     boolean climbsOut(Agent agent) { return holes.climbs(agent.id()); }
+
+    boolean shutIn(EntityPlayerMPFake player) { return holes.shutIn(player); }
 
     /** See {@link HoleWatch#pinned}. For the reflexes, which keep the job from its turn. */
     boolean pinned(EntityPlayerMPFake player, int patience) { return holes.pinned(player, patience); }

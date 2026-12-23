@@ -112,7 +112,8 @@ final class BaseSupplies extends JobSteps {
         masonry = finishes;
     }
     private int floorBoards;
-    private int axeStops, axeTries;
+    private int axeStops, axeTries, picks;
+    private boolean armed;
     private net.minecraft.world.phys.Vec3 crowded;
     private int shovels;
     void floor(int count) { floorBoards = count; }
@@ -353,8 +354,8 @@ final class BaseSupplies extends JobSteps {
                             if (visit != null) return visit;
                         }
                         batches = timber.batches();
-                        var axe = firstAxe(player, inventory);
-                        if (axe != null) return axe;
+                        var tool = firstTools(player, inventory);
+                        if (tool != null) return tool;
                         if (index > 0 && layout.local().galleries() && !outfitted && timber.logs() >= 35) {
                             // Keep existing tools and enough cargo space for the timber run. COUNT
                             // reprices the actual posts and boards after any optional tool expenses.
@@ -570,10 +571,20 @@ final class BaseSupplies extends JobSteps {
         return null;
     }
 
-    /** Every builder's first tree pays for an axe, before the long order. A trip of a few logs needs none. */
-    private Skill firstAxe(EntityPlayerMPFake player, java.util.List<CraftPlan.Stack> bag) {
-        if (axeStops >= 2 || timber.logs() < FirstAxe.TRIP || Armory.armed(player)) return null;
+    /** Every builder's first tree pays for an axe and a pickaxe, before the long order. A trip of a few logs needs none. */
+    private Skill firstTools(EntityPlayerMPFake player, java.util.List<CraftPlan.Stack> bag) {
+        if (timber.logs() < FirstAxe.TRIP) return null;
         if (crowded != null && player.position().distanceToSqr(crowded) < 36) return null;
+        if (Armory.armed(player)) {
+            armed = true;
+            var pick = picks > 0 ? null : Armory.pick(tasks, player);
+            if (pick != null) picks++;
+            return pick;
+        }
+        // A wooden one is worn out after some fifty logs, and a house takes more.
+        if (armed) axeStops = 0;
+        armed = false;
+        if (axeStops >= 2) return null;
         var axe = Armory.axe(tasks, player);
         if (axe != null) {
             axeStops = 2;

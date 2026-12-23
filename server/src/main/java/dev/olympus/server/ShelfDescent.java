@@ -97,15 +97,22 @@ final class ShelfDescent implements Skill {
      * Off the edge of a tree crown, onto solid ground four or five blocks down. Only for a healthy resident with no
      * lower tread in reach. The landing is seen from the lip before the step, as {@link #find} does for a shelf.
      */
-    static ShelfDescent offCrown(EntityPlayerMPFake p, java.util.Set<BlockPos> tried) {
+    static ShelfDescent offCrown(EntityPlayerMPFake p, java.util.Set<BlockPos> tried) { return offCrown(p, tried, 4, 5); }
+
+    /**
+     * The same over a longer drop, for whoever has found no cheaper way off. Nine blocks cost six of twenty health, so it
+     * takes nearly full health to try.
+     */
+    static ShelfDescent offCrown(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int least, int most) {
+        if (most > DEEP && p.getHealth() < 19) return null;
         if (!TreeDescent.stranded(p) || !Farm.ready(p) || p.isCrouching() || p.isUsingItem() || p.hurtTime > 0) return null;
         var start = p.blockPosition().immutable();
         var terrain = new NavigationTerrain(p, true).surfaceTrip();
-        for (int drop = 4; drop <= 5; drop++) for (var side : Direction.Plane.HORIZONTAL) {
+        for (int drop = least; drop <= most; drop++) for (var side : Direction.Plane.HORIZONTAL) {
             var step = new ShelfDescent(start, side, drop);
             if (tried.contains(step.landing) || !fit(p, drop)) continue;
             step.crown = true;
-            if (terrain.landing(step.landing, side)) return step;
+            if (terrain.landing(step.landing, side, Math.max(6, drop))) return step;
             // From the middle of the leaf its own edge can hide the ground. Look from the lip, then decide.
             var ledge = Vec3.atCenterOf(start.relative(side)).add(side.getUnitVec3().scale(.45));
             if (!terrain.clear(ledge.x, ledge.y - 2, ledge.z) || !terrain.clear(ledge.x, ledge.y - 1, ledge.z)
@@ -118,9 +125,16 @@ final class ShelfDescent implements Skill {
 
     BlockPos landing() { return landing; }
 
-    private static boolean atLip(EntityPlayerMPFake p, BlockPos start, Direction side) {
-        return p.position().subtract(Vec3.atBottomCenterOf(start)).dot(side.getUnitVec3()) >= .20;
+    private static boolean atLip(EntityPlayerMPFake p, BlockPos start, Direction side) { return out(p, start, side) >= .20; }
+
+    /** How far from the middle of the block toward that side the body stands. Nobody falls before .8. */
+    private static double out(EntityPlayerMPFake p, BlockPos start, Direction side) {
+        return p.position().subtract(Vec3.atBottomCenterOf(start)).dot(side.getUnitVec3());
     }
+
+    /** Past this drop the edge of the block hides the ground from anybody who stands further in than .38. */
+    private static final int DEEP = 5;
+    private boolean deep() { return from.getY() - landing.getY() > DEEP; }
 
     private static boolean diggable(EntityPlayerMPFake p) {
         for (var dir : Direction.Plane.HORIZONTAL) {
@@ -140,7 +154,7 @@ final class ShelfDescent implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (++ticks > 40 || !p.isAlive() || p.isInLiquid() || p.isOnFire()) return Outcome.FAILED;
+        if (++ticks > (deep() ? 90 : 40) || !p.isAlive() || p.isInLiquid() || p.isOnFire()) return Outcome.FAILED;
         if (p.onGround() && falling) {
             if (!landing.equals(p.blockPosition())) return Outcome.FAILED;
             Olympus.LOG.info("event=shelf_landing agent={} descent={} hp={}",
@@ -163,16 +177,26 @@ final class ShelfDescent implements Skill {
                     Survival.inputs(p).setForward(.35F);
                     return Outcome.RUNNING;
                 }
+                // The last hand's breadth in small steps.
+                if (deep() && out(p, from, side) < .38) {
+                    Survival.inputs(p).setForward(.15F);
+                    return Outcome.RUNNING;
+                }
                 if (p.getDeltaMovement().horizontalDistance() > .025) return Outcome.RUNNING;
                 peeking = false;
             }
-            if (!new NavigationTerrain(p, true).landing(landing, side)) return Outcome.FAILED;
+            if (!new NavigationTerrain(p, true).landing(landing, side, Math.max(6, from.getY() - landing.getY()))) return Outcome.FAILED;
             if (!crown) cooldown.put(p, p.level().getServer().getTickCount() + 1200);
         }
         // Walk off, never jump. Release before momentum carries us past the landing.
         double forward = delta.dot(side.getUnitVec3());
-        double coast = p.getDeltaMovement().dot(side.getUnitVec3()) * (falling ? 6 : 2);
+        double coast = p.getDeltaMovement().dot(side.getUnitVec3()) * (!falling ? 2 : deep() ? 10 : 6);
         Survival.inputs(p).setSprinting(false);
+        if (deep() && falling) {
+            // A long fall leaves time to drift past. Steer both ways.
+            Survival.inputs(p).setStrafing(0).setForward(forward > coast + .1 ? 1 : forward < coast - .1 ? -1 : 0);
+            return Outcome.RUNNING;
+        }
         Survival.inputs(p).setStrafing(0).setForward(forward > Math.max(.11, coast) ? 1 : 0);
         return Outcome.RUNNING;
     }

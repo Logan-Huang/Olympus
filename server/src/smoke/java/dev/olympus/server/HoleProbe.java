@@ -225,6 +225,21 @@ public final class HoleProbe {
             pit.fill(-1, -4, -1, 1, -4, 2, Blocks.WATER.defaultBlockState());
             pit.fill(0, -4, 0, 0, -4, 1, Blocks.DIRT.defaultBlockState());
         });
+        // Knee-deep in running water, in natural rock, under the stone the crew has put against it before. Water falls down
+        // all four corners, so that every wall there is to cut has some beside it.
+        SHAPES.put("fall", pit -> {
+            var level = net.minecraft.world.level.block.LiquidBlock.LEVEL;
+            pit.fill(-5, -10, -5, 5, -1, 5, Blocks.STONE.defaultBlockState());
+            pit.dig(8, ONE);
+            pit.fill(0, -5, 0, 0, -1, 0, Blocks.STONE.defaultBlockState());
+            pit.set(0, -6, 0, Blocks.COBBLESTONE.defaultBlockState());
+            for (int x : new int[]{-1, 1}) for (int z : new int[]{-1, 1}) {
+                pit.fill(x, -8, z, x, -3, z, Blocks.WATER.defaultBlockState().setValue(level, 8));
+                pit.set(x, -2, z, Blocks.WATER.defaultBlockState());
+            }
+            pit.set(0, -8, 1, Blocks.WATER.defaultBlockState().setValue(level, 1));
+            pit.set(0, -8, 0, Blocks.WATER.defaultBlockState().setValue(level, 2));
+        });
     }
 
     private record Case(String shape, String pack, String job, int limit) {
@@ -240,7 +255,7 @@ public final class HoleProbe {
 
     private static List<Case> cases() {
         var list = new ArrayList<Case>();
-        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin", "notch", "leaf", "aquifer", "seep").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
+        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin", "notch", "leaf", "aquifer", "seep", "fall").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
             list.add(new Case(shape, pack, "walk", 1200));
         for (var shape : List.of("1x1d2", "2x1d2", "2x1d3", "2x2d3")) for (var pack : List.of("empty", "dirt"))
             list.add(new Case(shape, pack, "gather", 1800));
@@ -257,6 +272,7 @@ public final class HoleProbe {
         for (var pack : List.of("empty", "dirt")) list.add(new Case("leaf", pack, "walk", 1800));
         for (var shape : List.of("aquifer", "seep")) for (var pack : List.of("empty", "dirt", "pick")) list.add(new Case(shape, pack, "walk", 2400));
         for (var shape : List.of("1x1d2", "1x1d3", "2x1d2", "stone2", "cave")) for (var pack : List.of("empty", "dirt")) list.add(new Case(shape, pack, "share", 1800));
+        for (var pack : List.of("pick", "full")) list.add(new Case("fall", pack, "walk", 2400));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
         list.add(new Case("workface", "pick", "quarry", 1500));
         list.add(new Case("2x1d1", "pick", "nighthole", 1500));
@@ -381,6 +397,7 @@ public final class HoleProbe {
             var pit = new Pit(level, origin);
             SHAPES.get(test.shape).build(pit);
             if (test.job.equals("gather")) tree(pit);
+            if (test.shape.equals("fall")) tasks.claims().plug(origin.below(6));
             var run = new Run(test, agent, test.pair() ? agent(slot + 1) : null, online(server, agent), pit);
             fresh.add(run);
             if (test.shared()) {

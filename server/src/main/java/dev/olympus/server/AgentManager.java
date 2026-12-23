@@ -1407,7 +1407,10 @@ final class AgentManager {
                         boolean check = supplyRoster.check(agent, tick);
                         if (check && needs.boards() >= 24 && supplyRoster.count(SupplyRoster.Duty.STOCK) == 0
                                 && shareStarterTimber(agent, player)) return;
-                        var other = check ? SupplyWork.alternative(agent, player, tasks, initiative, supplyRoster, needs) : null;
+                        var kit = check ? SupplyWork.firstKit(player, tasks) : null;
+                        // Wood for somebody's own tools is no shift of the crew's.
+                        var other = kit != null ? kit
+                                : check ? SupplyWork.alternative(agent, player, tasks, initiative, supplyRoster, needs) : null;
                         if (other == null) {
                             initiative.supplyGoal(agent, "Check settlement supplies", "Timber crew dispatched");
                             continue;

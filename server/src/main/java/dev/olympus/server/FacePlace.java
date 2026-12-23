@@ -38,6 +38,8 @@ final class FacePlace implements Skill {
         detail = "place a block at " + target.toShortString();
     }
 
+    BlockPos target() { return target; }
+
     static int slot(EntityPlayerMPFake player, List<Item> materials) {
         var inventory = player.getInventory();
         for (var item : materials) {

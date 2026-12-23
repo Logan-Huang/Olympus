@@ -100,7 +100,9 @@ public final class NightsProbe {
         return Roster.SLOTS.subList(0, Math.clamp(Integer.getInteger("olympus.test.nightsCrew", 10), 1, Roster.SLOTS.size()));
     }
 
-    private enum First { WEAPON, STONE_WEAPON, SHIELD_OWNED, SHIELD_HELD, ARMOR_WORN, IRON_CHEST, IRON_PICK, FOOD }
+    private enum First { WEAPON, STONE_WEAPON, SHIELD_OWNED, SHIELD_HELD, ARMOR_WORN, IRON_CHEST, IRON_PICK, FOOD, PICK, STONE_PICK, STONE_AXE,
+        DIAMOND, DIAMOND_PICK, DIAMOND_SWORD, DIAMOND_AXE, DIAMOND_ARMOR }
+    private static final int STUCK = 1200;
 
     /** A mob in continuous view. */
     private static final class Seen {
@@ -139,6 +141,8 @@ public final class NightsProbe {
         int underAttack, still, hitAt = -1000;
         Vec3 last;
         boolean yielded, reflex, held;
+        BlockPos post = BlockPos.ZERO;
+        int posted, idle;
         int food = 20, meals;
         float health = 20, healed;
         int yields, resumed, lost, dropped, fights, won, left;
@@ -366,6 +370,15 @@ public final class NightsProbe {
             }
             if (stack.is(Items.SHIELD)) first(track, First.SHIELD_OWNED);
             if (stack.is(Items.IRON_PICKAXE)) first(track, First.IRON_PICK);
+            if (stack.is(ItemTags.PICKAXES)) {
+                first(track, First.PICK);
+                if (!stack.is(Items.WOODEN_PICKAXE)) first(track, First.STONE_PICK);
+            }
+            if (stack.is(ItemTags.AXES) && !stack.is(Items.WOODEN_AXE)) first(track, First.STONE_AXE);
+            if (stack.is(Items.DIAMOND)) first(track, First.DIAMOND);
+            if (stack.is(Items.DIAMOND_PICKAXE)) first(track, First.DIAMOND_PICK);
+            if (stack.is(Items.DIAMOND_SWORD)) first(track, First.DIAMOND_SWORD);
+            if (stack.is(Items.DIAMOND_AXE)) first(track, First.DIAMOND_AXE);
             if (Reflexes.edible(stack)) first(track, First.FOOD);
         }
         if (p.getOffhandItem().is(Items.SHIELD)) {
@@ -373,6 +386,9 @@ public final class NightsProbe {
             first(track, First.SHIELD_HELD);
         }
         if (p.getArmorValue() > 0) first(track, First.ARMOR_WORN);
+        for (var slot : List.of(EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET))
+            if (LiveSnapshot.item(p.getItemBySlot(slot)).startsWith("diamond_")) first(track, First.DIAMOND_ARMOR);
+        stays(track, p);
         if (p.getItemBySlot(EquipmentSlot.CHEST).is(Items.IRON_CHESTPLATE) || p.getItemBySlot(EquipmentSlot.CHEST).is(Items.DIAMOND_CHESTPLATE))
             first(track, First.IRON_CHEST);
         if (p.getHealth() <= 8) track.low++;
@@ -413,6 +429,32 @@ public final class NightsProbe {
         }
         if (track.fight != null && ticks - track.fight.contact > QUIET)
             close(track, track.fight.dead.size() == track.fight.foes.size() ? "won" : "left");
+    }
+
+    /** Who has not left a small spot for a whole minute, and what is around them. For the reader of the log only. */
+    private void stays(Track track, ServerPlayer p) {
+        if (reflexes.state(track.agent).isEmpty() && !tasks.busy(track.agent)) track.idle++;
+        if (!track.post.closerThan(p.blockPosition(), 3)) {
+            track.post = p.blockPosition().immutable();
+            track.posted = ticks;
+        }
+        if (p.isSleeping() || ticks == track.posted || (ticks - track.posted) % STUCK != 0) return;
+        LOG.info("NIGHTS stays agent={} tick={} for={} at={} hp={} food={} ground={} water={} state={}/{}", track.agent.slot(), ticks, ticks - track.posted,
+                p.blockPosition().toShortString(), one(p.getHealth()), p.getFoodData().getFoodLevel(), p.onGround(), p.isInWater(),
+                reflexes.state(track.agent), tasks.state(track.agent));
+        if (ticks - track.posted != STUCK) return;
+        for (int y = 3; y >= -1; y--) {
+            var row = new StringBuilder();
+            for (int z = -2; z <= 2; z++) {
+                for (int x = -2; x <= 2; x++) {
+                    var state = p.level().getBlockState(p.blockPosition().offset(x, y, z));
+                    var fluid = state.getFluidState();
+                    row.append(state.isAir() ? "." : BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath() + (fluid.isEmpty() ? "" : fluid.isSource() ? "!" : fluid.getAmount())).append(' ');
+                }
+                row.append("| ");
+            }
+            LOG.info("NIGHTS around agent={} y={} {}", track.agent.slot(), y, row);
+        }
     }
 
     private void first(Track track, First what) {
@@ -552,6 +594,13 @@ public final class NightsProbe {
                 var at = t.graves.get(i);
                 if (t.graves.subList(0, i).stream().anyMatch(grave -> grave.distSqr(at) <= 16 * 16)) repeat++;
             }
+            var tools = new java.util.TreeSet<String>();
+            var wearer = server.getPlayerList().getPlayer(t.agent.id());
+            for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+                var id = LiveSnapshot.item(wearer.getInventory().getItem(i));
+                if (id.endsWith("_pickaxe") || id.endsWith("_axe") || id.endsWith("_sword") || id.endsWith("_shovel")) tools.add(id);
+            }
+            LOG.info("NIGHTS tools agent={} idle={} {}", t.agent.slot(), percent(t.idle, t.alive), tools);
             LOG.info("NIGHTS agent={} deaths={} fights={} won={} left={} lostHealth={} nightOutside={} lowSeconds={} meals={} healed={} gameSeen={} yields={} resumed={} lost={} dropped={}",
                     t.agent.slot(), t.deaths, t.fights, t.won, t.left, one(t.fightLoss), percent(t.nightOut, t.nightAlive), t.low / 20,
                     t.meals, one(t.healed), t.game.size(), t.yields, t.resumed, t.lost, t.dropped);

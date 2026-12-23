@@ -20,7 +20,9 @@ final class MaterialTrip implements Skill {
     private final boolean anyTimber;
     private boolean localSand;
     private final OutcropSight sight;
-    private final BlockPos home;
+    private BlockPos home;
+    /** The trip began in a tunnel or a shaft. Nobody carries logs back into that. */
+    private boolean buried;
     private final Direction bearing;
     private final float yaw;
     private final Vec3 axis;
@@ -79,6 +81,7 @@ final class MaterialTrip implements Skill {
         sight = new OutcropSight(claims, item, from, to, anyTimber);
         home = p.blockPosition().immutable();
         path.add(home);
+        buried = anyTimber && CaveAscent.underBank(p);
         bearing = anyTimber ? Direction.from2DDataValue(Math.round(timberDirection / 90f))
                 : Direction.from2DDataValue(claims.vision.forage.heading(item, p.getUUID().hashCode() ^ item.hashCode()));
         yaw = anyTimber ? timberDirection : bearing.toYRot();
@@ -147,6 +150,13 @@ final class MaterialTrip implements Skill {
             return fail("interrupted while fetching " + item);
         var feet = p.blockPosition();
         boolean steady = p.onGround() && !p.isInLiquid();
+        if (buried && steady && !CaveAscent.underBank(p)) {
+            // Out in the open for the first time: the trip begins here.
+            buried = false;
+            home = feet.immutable();
+            path.clear();
+            path.add(home);
+        }
         int food = p.getFoodData().getFoodLevel();
         boolean needMeal = timber && MealPolicy.low(food, p.getHealth());
         if (steady && !returning && path.size() < 512 && path.getLast().distSqr(feet) >= 16 * 16)
