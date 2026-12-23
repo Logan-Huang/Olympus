@@ -1446,6 +1446,8 @@ final class SchematicBuild extends ConstructionJob {
         /** The hole this worker is in and has not got out of yet. */
         private SitePocket.Room trapped;
         private HoleExit climb;
+        private HoleExit timed;
+        private int climbWork, climbSince;
         private Skill judged;
         private int climbFailures, retryClimb, partWay;
         /** A block that waits until this worker has stepped out, and how long it waits. */
@@ -1863,7 +1865,7 @@ final class SchematicBuild extends ConstructionJob {
                         && level.getBlockState(cut.position()).isAir();
                 boolean over = child == climb && overWalls(p);
                 if (over) child.stop(p);
-                var outcome = cleared || over ? Outcome.SUCCESS : child.tick(p);
+                var outcome = cleared || over ? Outcome.SUCCESS : child == climb && idleClimb() ? Outcome.FAILED : child.tick(p);
                 if (outcome == Outcome.RUNNING) return outcome;
                 var step = child;
                 child = null;
@@ -2091,6 +2093,17 @@ final class SchematicBuild extends ConstructionJob {
             if (!p.onGround() || climb.start() == null || p.getBlockY() <= Math.max(climb.start().getY(), origin.getY() + 1)) return false;
             var room = pits.room(p, level.getServer().getTickCount(), false);
             return room.open() && room.cells().size() <= RIM;
+        }
+
+        /** Half a minute up and down without a block cut or laid. The others wait for this worker to finish the house. */
+        private boolean idleClimb() {
+            int now = level.getServer().getTickCount(), worked = climb.cuts() + climb.placed();
+            if (climb != timed || worked != climbWork) {
+                timed = climb;
+                climbWork = worked;
+                climbSince = now;
+            }
+            return now - climbSince > 600;
         }
 
         /** Others get this worker's work. It tries again soon, and keeps to what it can reach from where it is. */
