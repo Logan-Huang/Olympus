@@ -81,7 +81,7 @@ final class LateShiftProbe {
         }
         if (ticks < resume) return false;
         if (survey != null) {
-            var status = survey.tick(p);
+            var status = Solo.tick(survey, p);
             if (status == Skill.Outcome.RUNNING) return false;
             survey.stop(p);
             if (status != Skill.Outcome.FAILED || !survey.detail().contains("deeper stair")
@@ -97,7 +97,7 @@ final class LateShiftProbe {
             walk = routes.descend(p, StockProbe.tasks().claims(), trail, iron && branch == 0 ? 16 : -58);
             if (walk == null) throw new AssertionError("Missed the surveyed stair");
         }
-        var result = walk.tick(p);
+        var result = Solo.tick(walk, p);
         if (result == Skill.Outcome.RUNNING) return false;
         walk.stop(p);
         if (iron && branch == 0) {

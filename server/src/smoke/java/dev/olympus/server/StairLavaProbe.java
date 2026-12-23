@@ -56,7 +56,7 @@ final class StairLavaProbe {
             exit = CaveAscent.rescue(p, StockProbe.tasks(), 3);
         }
         if (exit != null) {
-            var result = exit.tick(p);
+            var result = Solo.tick(exit, p);
             if (!danger && LavaWatch.visible(p, p.blockPosition(), 2) != null) {
                 danger = true;
                 Olympus.LOG.info("STAIR_LAVA exposed={} at={}", ticks, p.blockPosition());

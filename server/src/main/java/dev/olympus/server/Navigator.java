@@ -158,6 +158,7 @@ final class Navigator {
         passing = onward && !emergency;
         urgent = emergency;
         aim = goal;
+        HoleWatch.wants(player, goal);
         var result = travel(player, goal, radius, emergency, run);
         if (result == Result.ARRIVED && passing) {
             // The next leg is issued in this same tick. Leave the keys as they are.

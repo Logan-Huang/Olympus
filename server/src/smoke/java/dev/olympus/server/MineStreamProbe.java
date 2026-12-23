@@ -43,6 +43,8 @@ final class MineStreamProbe {
         }
         if (ticks == 40) level.setBlockAndUpdate(lip.west().above(3), Blocks.AIR.defaultBlockState());
         if (p.isInWater()) wet++;
+        // Without a job he would leave the stair before the water comes. From then on the watch is there, and the seal must come first.
+        if (wet == 0) HoleWatch.clear();
         if (wet >= 140 && !p.isInLiquid() && p.onGround() && p.getBlockY() >= lip.getY()) {
             if (++dry >= 50 && p.getHealth() >= 19) {
                 int blocks = p.getInventory().countItem(Items.COBBLESTONE);

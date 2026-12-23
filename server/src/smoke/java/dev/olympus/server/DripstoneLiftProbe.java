@@ -62,7 +62,7 @@ final class DripstoneLiftProbe {
             return true;
         }
         if (ascent == null) ascent = CaveAscent.rescue(p, StockProbe.tasks(), 0, true);
-        if (ascent == null || ascent.tick(p) != Skill.Outcome.RUNNING)
+        if (ascent == null || Solo.tick(ascent, p) != Skill.Outcome.RUNNING)
             throw new AssertionError("No route at " + p.position() + " " + (ascent == null ? "-" : ascent.detail()));
         return false;
     }

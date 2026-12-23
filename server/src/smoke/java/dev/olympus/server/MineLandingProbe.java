@@ -66,7 +66,7 @@ final class MineLandingProbe {
                 throw new AssertionError("Missing generated ore landing");
             returnTrip = new LoadedReturn(StockProbe.tasks(), GOAL);
         }
-        var result = returnTrip.tick(p);
+        var result = Solo.tick(returnTrip, p);
         if (p.onGround()) low = Math.min(low, p.getBlockY());
         if (ticks > 1400 || low < START.getY() || !p.isAlive() || p.getHealth() < 19
                 || p.getInventory().countItem(Items.DIAMOND) != 1

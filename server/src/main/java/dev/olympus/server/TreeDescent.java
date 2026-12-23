@@ -40,7 +40,7 @@ final class TreeDescent implements Skill {
     private final Set<BlockPos> leapt = new HashSet<>();
     private SchematicBreak chop;
     private BlockPos trunk;
-    private boolean shaft, missed;
+    private boolean shaft, missed, bold;
     private int logs, level, swings;
     private final Set<BlockPos> branches = new HashSet<>();
     private final TreeRest rest;
@@ -51,6 +51,12 @@ final class TreeDescent implements Skill {
     TreeDescent(Claims claims) {
         this.claims = claims;
         rest = new TreeRest(claims);
+    }
+
+    /** For whoever has found no other way: a fall of up to twelve blocks, with nearly full health. It costs nine of twenty. */
+    TreeDescent bold() {
+        bold = true;
+        return this;
     }
 
     /** Standing on leaves that grew there, or on the cap of a giant mushroom. */
@@ -172,7 +178,7 @@ final class TreeDescent implements Skill {
         var bearing = Vec3.directionFromRotation(0, p.getYRot() + 90 * (cuts % 4));
         if (cut.begin(p, view(p), bearing) || cut.openSide(p, view(p))) return Outcome.RUNNING;
         if (aside(p, here)) return Outcome.RUNNING;
-        if (underfoot(p, here, 5) || trunk(p, here) || reach(p, here) || underfoot(p, here, 9)) return Outcome.RUNNING;
+        if (underfoot(p, here, 5) || trunk(p, here) || reach(p, here) || underfoot(p, here, 9) || bold && underfoot(p, here, 12)) return Outcome.RUNNING;
         trace(p, "nothing to open or walk to, refused=" + refused.size() + " stood=" + stood.size());
         return fail("found no way down from the tree");
     }
@@ -180,7 +186,7 @@ final class TreeDescent implements Skill {
     /**
      * Open the leaf underfoot and drop through, as a player would. Only where cutting is allowed, and only when ground in
      * view around the tree shows how far the fall is: at most five blocks, or nine with nearly full health when there
-     * is no other way. Nine blocks cost six health.
+     * is no other way. Nine blocks cost six health. {@link #bold} allows twelve.
      */
     private boolean underfoot(EntityPlayerMPFake p, BlockPos here, int most) {
         if (!Protection.permits(p, here.below()) || claims.building(here.below()) || claims.inYard(here.below())) return false;

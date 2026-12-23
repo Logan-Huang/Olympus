@@ -149,7 +149,7 @@ final class BlockedMineProbe {
             climbing = true;
             if (work == null) throw new AssertionError("No ascent from " + p.position());
         }
-        var outcome = work.tick(p);
+        var outcome = Solo.tick(work, p);
         if (p.getHealth() < (broken ? 6 : haul ? 12 : hungry ? 16 : 18) || !p.getOffhandItem().is(Items.SHIELD)
                 || !broken && p.getInventory().countItem(Items.DIAMOND) < (hungry ? 1 : 2))
             throw new AssertionError("Lost health or gear at " + p.position());

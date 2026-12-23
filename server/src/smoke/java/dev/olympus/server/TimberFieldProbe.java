@@ -68,11 +68,13 @@ public final class TimberFieldProbe {
     private TreeAudit audit;
     private java.lang.reflect.Field survey;
     private Initiative initiative;
+    private Reflexes reflexes;
     private int ticks;
     private BlockPos centre;
     private final Set<Long> scanned = new HashSet<>();
     private final Map<BlockPos, Block> logs = new HashMap<>();
     private final Map<BlockPos, Integer> felled = new HashMap<>();
+    private final PatchWatch patches = new PatchWatch();
     private final Map<String, Integer> idle = new HashMap<>();
     private final Map<String, Integer> present = new HashMap<>();
     private final Map<String, Integer> banked = new HashMap<>();
@@ -123,6 +125,8 @@ public final class TimberFieldProbe {
             var job = tasks.job(new Agent(name, name));
             if (job == null) idle.merge(name, 1, Integer::sum);
             jumps(name, p, job);
+            var reflex = reflexes.state(new Agent(name, name));
+            patches.tick(name, p, !reflex.isEmpty() ? reflex : job == null ? "idle" : tasks.state(new Agent(name, name)), ticks);
             if (bank && !timberJob(job)) bank(name, fake);
             if (trace && ticks % 20 == 0) LOG.info("TIMBER_TRACE t={} {} at={} ground={} hand={} job={}", ticks, name,
                     String.format(java.util.Locale.ROOT, "%.1f,%.1f,%.1f", p.getX(), p.getY(), p.getZ()), p.onGround(),
@@ -133,6 +137,7 @@ public final class TimberFieldProbe {
         observeLogs(level);
         report(server);
         audit.report(server, "end");
+        patches.report(crewSize, ticks);
         return true;
     }
 
@@ -150,6 +155,9 @@ public final class TimberFieldProbe {
             var initiativeField = AgentManager.class.getDeclaredField("initiative");
             initiativeField.setAccessible(true);
             initiative = (Initiative) initiativeField.get(manager);
+            var reflexField = AgentManager.class.getDeclaredField("reflexes");
+            reflexField.setAccessible(true);
+            reflexes = (Reflexes) reflexField.get(manager);
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("Benchmark cannot observe the task table", e);
         }

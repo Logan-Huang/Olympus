@@ -54,7 +54,7 @@ final class PackedExitProbe {
             climb = CaveAscent.rescue(p, StockProbe.tasks(), 0);
             if (climb == null) throw new AssertionError("No rescue from enclosed shaft");
         }
-        var result = climb.tick(p);
+        var result = Solo.tick(climb, p);
         if (!p.getOffhandItem().is(Items.SHIELD) || result == Skill.Outcome.FAILED || ticks > 600)
             throw new AssertionError("Packed ascent " + climb.detail() + " at " + p.position());
         if (result != Skill.Outcome.SUCCESS) return false;

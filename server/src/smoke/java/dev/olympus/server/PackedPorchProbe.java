@@ -63,7 +63,7 @@ final class PackedPorchProbe {
         }
         if (job == null) job = tasks.claims().kilns.collect(tasks, p);
         if (job == null) return false;
-        var result = job.tick(p);
+        var result = Solo.tick(job, p);
         if (result == Skill.Outcome.RUNNING) return false;
         Olympus.LOG.info("PORCH_PACK at={} tick={} status={} detail={}", p.position(), ticks, result, job.detail());
         if (result != Skill.Outcome.SUCCESS)

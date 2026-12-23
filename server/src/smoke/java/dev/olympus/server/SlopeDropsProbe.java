@@ -47,7 +47,7 @@ final class SlopeDropsProbe {
             };
         }
         if (job == null) return false;
-        var result=job.tick(p);
+        var result=Solo.tick(job, p);
         if (result==Skill.Outcome.RUNNING) return false;
         job.stop(p);
         if (result!=Skill.Outcome.SUCCESS) throw new AssertionError("Stage "+stage+" "+job.detail()+" "+p.position()

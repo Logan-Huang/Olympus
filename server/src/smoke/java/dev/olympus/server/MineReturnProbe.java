@@ -68,7 +68,7 @@ public final class MineReturnProbe {
             }
             climb = new Walk(landing, 0.41, true);
         }
-        var outcome = climb.tick(p);
+        var outcome = Solo.tick(climb, p);
         if (outcome == Skill.Outcome.RUNNING) return false;
         climb.stop(p);
         check(outcome == Skill.Outcome.SUCCESS && p.onGround() && p.blockPosition().equals(landing),

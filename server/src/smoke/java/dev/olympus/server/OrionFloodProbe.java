@@ -93,7 +93,7 @@ final class OrionFloodProbe {
             return true;
         }
         if (job == null) job = CaveAscent.rescue(p, tasks, Direction.EAST.get2DDataValue(), true);
-        if (job == null || job.tick(p) != Skill.Outcome.RUNNING)
+        if (job == null || Solo.tick(job, p) != Skill.Outcome.RUNNING)
             throw new AssertionError("Lost ascent at " + p.position() + " " + (job == null ? "-" : job.detail()));
         return false;
     }

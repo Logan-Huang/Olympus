@@ -83,7 +83,7 @@ final class YardValleyProbe {
             walk = new WorkYard(StockProbe.tasks(), origin, plan, 0.28, true);
         }
         bottom = Math.min(bottom, p.getBlockY());
-        var result = walk.tick(p);
+        var result = Solo.tick(walk, p);
         if (indoors) sawOpen |= p.level().getBlockState(door).getValue(DoorBlock.OPEN);
         if (result == Skill.Outcome.RUNNING && ticks < 4200) return false;
         walk.stop(p);

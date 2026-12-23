@@ -86,7 +86,7 @@ final class EdgeReturnProbe {
                 job = back.action();
             }
         }
-        var result = job.tick(p);
+        var result = Solo.tick(job, p);
         if (result == Skill.Outcome.RUNNING) return false;
         if (phase == 2) throw new AssertionError("Failed first return " + p.position() + " " + job.detail());
         if (!p.blockPosition().equals(new BlockPos(-34, 53, 32)) || !job.detail().contains("water at the lip"))

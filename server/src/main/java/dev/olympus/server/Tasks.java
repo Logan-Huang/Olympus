@@ -23,6 +23,8 @@ final class Tasks {
         this.landmarks = landmarks;
         this.portals = portals;
         this.claims = new Claims(journal, live.groves());
+        this.claims.map = live::seen;
+        this.holes = new HoleWatch(claims);
         this.storage = storage;
         this.settlement = journal.settlement();
         this.live = live;
@@ -30,6 +32,7 @@ final class Tasks {
     }
 
     private final Claims claims;
+    private final HoleWatch holes;
     private final StorageLedger storage;
     final Furnishings furnishings = new Furnishings();
     final MineStore mineStore = new MineStore();
@@ -259,7 +262,9 @@ final class Tasks {
     }
 
     void start(Agent agent, EntityPlayerMPFake player, UUID id, Skill skill, Consumer<Completion> callback) {
-        cancel(agent, player);
+        // Somebody on the way out of a hole climbs out first. The new job would only stand in it.
+        if (holes.leaving(agent.id())) end(agent, player, "cancelled", state(agent));
+        else cancel(agent, player);
         last.remove(agent);
         jobs.put(agent, new Job(id, player.level().dimension(), skill, callback));
         live.event(agent, skill.detail(), "started");
@@ -287,13 +292,13 @@ final class Tasks {
     }
 
     boolean busy(Agent agent) {
-        return jobs.containsKey(agent);
+        return jobs.containsKey(agent) || holes.leaving(agent.id());
     }
 
     /** A running job that is only waiting in place, such as following someone who stopped. */
     boolean loitering(Agent agent) {
         var job = jobs.get(agent);
-        return job != null && !interrupted.containsKey(agent) && job.skill().loitering();
+        return job != null && !interrupted.containsKey(agent) && job.skill().loitering() && !holes.leaving(agent.id());
     }
 
     /** The running job, for checks such as whether it belongs to the night. Never tick it from outside. */
@@ -315,6 +320,8 @@ final class Tasks {
     }
 
     String state(Agent agent) {
+        var climbing = holes.detail(agent.id());
+        if (climbing != null) return climbing;
         var job = jobs.get(agent);
         if (job == null) return "idle";
         var checkpoint = interrupted.get(agent);
@@ -343,9 +350,45 @@ final class Tasks {
         return job;
     }
 
+    /**
+     * A body that stands in a hole and gets nowhere climbs out before its job goes on ({@link HoleWatch}).
+     * @return whether that took this tick
+     */
+    private boolean escape(Agent agent, EntityPlayerMPFake player, Job job) {
+        if (Protection.blocked(player.level(), player.blockPosition())
+                || job != null && job.skill().leavesHoles() && !holes.leaving(agent.id())) return false;
+        var point = interrupted.get(agent);
+        var turn = holes.tick(player, job != null && (point != null || !job.skill().loitering()));
+        switch (turn) {
+            case NONE -> { return false; }
+            case START -> {
+                if (point != null) {
+                    if (point.back != null) point.back.stop(player);
+                    point.back = null;
+                } else if (job != null) job.skill().yieldForRetreat(player);
+                Survival.inputs(player).stopAll();
+            }
+            case BUSY -> {}
+            case OUT -> {
+                if (point != null && point.work != null && holes.lately(player, point.work))
+                    interrupted.put(agent, new Checkpoint(null, point.since));
+                else if (point == null && job != null && !job.skill().canResumeAway()) job.skill().displaced(player);
+            }
+            case AGAIN -> {
+                if (job != null) finish(agent, player, "failed", "stuck in the same place again and again");
+            }
+        }
+        return true;
+    }
+
+    boolean climbsOut(Agent agent) { return holes.climbs(agent.id()); }
+
+    /** See {@link HoleWatch#pinned}. For the reflexes, which keep the job from its turn. */
+    boolean pinned(EntityPlayerMPFake player, int patience) { return holes.pinned(player, patience); }
+
     void tick(Agent agent, EntityPlayerMPFake player) {
         var job = currentJob(agent,player);
-        if (job == null) return;
+        if ((job == null || job.dimension() == player.level().dimension()) && escape(agent, player, job) || job == null) return;
         if (job.dimension() != player.level().dimension() || Protection.blocked(player.level(), player.blockPosition())) {
             finish(agent, player, "failed", "dimension changed or inside protected area");
             return;
@@ -406,6 +449,7 @@ final class Tasks {
     }
 
     UUID yieldForRetreat(Agent agent, EntityPlayerMPFake player) {
+        holes.stop(player);
         var job = currentJob(agent,player);
         if (job == null || job.dimension() != player.level().dimension()) return null;
         var paused = interrupted.get(agent);
@@ -441,6 +485,11 @@ final class Tasks {
     }
 
     private void finish(Agent agent, EntityPlayerMPFake player, String status, String detail) {
+        holes.stop(player);
+        end(agent, player, status, detail);
+    }
+
+    private void end(Agent agent, EntityPlayerMPFake player, String status, String detail) {
         var job = jobs.remove(agent);
         var point = interrupted.remove(agent);
         if (point != null && point.back != null) point.back.stop(player);
@@ -454,6 +503,7 @@ final class Tasks {
             Survival.inputs(player).stopAll();
         }
         last.put(agent, status + " " + detail);
+        if (status.equals("failed")) holes.failed(player);
         live.event(agent, detail, status);
         if (controller != null) controller.experience(agent, job.id(), job.skill().skillName(), status, detail,
                 player.level().dimension().identifier().toString(), player.blockPosition(), java.util.List.of());

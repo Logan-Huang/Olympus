@@ -64,7 +64,7 @@ final class ArtemisLiftProbe {
             Olympus.LOG.info("HOP_START at={} {}", p.blockPosition(), CaveAscent.landingView(p));
             job = new LoadedReturn(StockProbe.tasks(), new BlockPos(17, 96, 78));
         }
-        var result = job.tick(p);
+        var result = Solo.tick(job, p);
         if (p.getBlockY() >= START.getY() + 6 && p.onGround()) {
             job.stop(p);
             Olympus.LOG.info("HOP_RETURN at={} ticks={}", p.blockPosition(), ticks);

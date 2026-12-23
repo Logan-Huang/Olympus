@@ -68,7 +68,7 @@ final class SlippedReturnProbe {
             Olympus.LOG.info("SLIP view={}", CaveAscent.landingView(p));
             ascent = CaveAscent.slipped(p, StockProbe.tasks(), 0, new BlockPos(-10, 108, -55));
         }
-        if (ascent == null || ascent.tick(p) != Skill.Outcome.RUNNING)
+        if (ascent == null || Solo.tick(ascent, p) != Skill.Outcome.RUNNING)
             throw new AssertionError("No route at " + p.position() + " " + (ascent == null ? "-" : ascent.detail()));
         return false;
     }

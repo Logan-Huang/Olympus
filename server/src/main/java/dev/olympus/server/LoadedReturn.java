@@ -160,6 +160,9 @@ final class LoadedReturn extends JobSteps {
 
     @Override String name() { return stairsOnly ? "following the stairs home" : "hauling mining supplies home"; }
 
+    /** It knows the stair and has its own ways up. Whoever queues on a narrow one stands in no hole. */
+    @Override public boolean leavesHoles() { return true; }
+
     @Override boolean reposition(EntityPlayerMPFake p, Walk walk) {
         if (reportedTo != null) {
             if (walk.obstructed()) tasks.stairs.blocked(reportedFrom, reportedTo);

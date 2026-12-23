@@ -53,7 +53,7 @@ public final class CavernProbe {
             job = new Prospect(StockProbe.tasks(), Direction.EAST, false, trail, Prospect.Goal.IRON);
             trips++;
         }
-        var result = job.tick(p);
+        var result = Solo.tick(job, p);
         if (p.getBlockX() > lip.getX() + 3 && p.getBlockY() == lip.getY() - 7) crossed = true;
         if (result == Skill.Outcome.RUNNING) return false;
         job.stop(p);
