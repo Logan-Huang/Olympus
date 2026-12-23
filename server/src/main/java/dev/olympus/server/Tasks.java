@@ -307,12 +307,6 @@ final class Tasks {
         return job != null && job.skill() == skill && !interrupted.containsKey(agent);
     }
 
-    /** Ticks since danger or a wound took this resident away from their job. */
-    int away(Agent agent, int now) {
-        var point = interrupted.get(agent);
-        return point == null || !jobs.containsKey(agent) ? 0 : now - point.since;
-    }
-
     boolean busy(Agent agent) {
         return jobs.containsKey(agent);
     }

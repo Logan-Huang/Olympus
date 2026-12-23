@@ -162,14 +162,6 @@ final class AgentManager {
         for (var b : construction()) if (b instanceof BaseProject house && house.misplaced()
                 // A first home at the founding site the owner configured keeps that place.
                 && !(house == project && autoProject && founding != null)) relocate(house);
-        for (var b : construction()) if (b.commissioned && b instanceof BaseProject house) for (var worker : List.copyOf(active.keySet())) {
-            // A wound without food keeps someone away for hours, and two others wait at the walls. Another takes the
-            // place, and the wounded one is free to look for a meal. Twenty logs in the bag are worth a longer wait.
-            if (!b.working(worker) || !reflexes.recovering(worker)
-                    || tasks.away(worker, now) < (house.loaded(worker, online(worker)) ? 6000 : 2400)) continue;
-            Olympus.LOG.info("event=builder_relieved agent={} away={}", worker.alias(), tasks.away(worker, now));
-            tasks.cancel(worker, online(worker));
-        }
         for (var b : construction()) {
             var prior = b.vacancy(now);
             if (prior == null) continue;

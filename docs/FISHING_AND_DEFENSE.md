@@ -115,11 +115,9 @@ A worker with a shield can equip it in the free offhand, face a ranged threat an
 
 These responses do not remove the need for beds, food, equipment or a safe retreat. A roof does not protect an exposed side, a moving archer can round a wall, and a worker may have no safe route in a ravine. No health or supplies appear through these responses.
 
-## Ready for the night
+## The first weapon
 
 A Civilization player with defense enabled makes a wooden axe from the first three logs, then cuts the rest of the timber with it. A builder whose axe wears out makes another at the next count of supplies, as long as at least six logs are still to be cut. Where the trees leave no block free for the workbench, the next count somewhere else is another chance, three in all. A miner with only a wooden sword or axe adds a stone sword at the first bench in the mine, out of surplus stone.
-
-A builder who has been away for 2,400 ticks with a wound and nothing to eat gives up the place on the crew. The limit is 6,000 ticks with at least half the boards that the wing still needs in the pack. The next free resident takes it over.
 
 ## When a retreat is blocked
 

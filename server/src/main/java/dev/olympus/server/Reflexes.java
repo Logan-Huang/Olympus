@@ -61,12 +61,6 @@ final class Reflexes {
         return state != null && (state.response == Response.RECOVER || state.response == Response.COVER) && state.requestsFood;
     }
 
-    /** Too hurt to work, asking for food or waiting for it. */
-    boolean recovering(Agent agent) {
-        var state = states.get(agent);
-        return state != null && state.response == Response.RECOVER;
-    }
-
     void meeting(Agent patient, EntityPlayerMPFake helper) {
         meeting(patient, helper, null);
     }
