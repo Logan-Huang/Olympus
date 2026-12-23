@@ -52,6 +52,18 @@ final class MineFlood {
         lifting = false;
     }
 
+    /** Long enough for both seals and the ledge. */
+    static final int PATIENCE = 300;
+
+    /** A flooded cut under natural rock is for this. In a pit under the sky it does nothing. */
+    static boolean concerns(EntityPlayerMPFake p, Claims claims) {
+        var feet = p.blockPosition();
+        if (p.level() != p.level().getServer().overworld() || feet.getY() >= 62 || !Protection.permits(p, feet)
+                || claims.inYard(feet) || claims.building(feet)) return false;
+        var roof = Sight.ray(p, p.getEyePosition().add(0, 2, 0));
+        return roof != null && Sight.hits(roof, roof.getBlockPos()) && rock(p, roof.getBlockPos());
+    }
+
     boolean escape(EntityPlayerMPFake p, Claims claims) {
         if (!sameColumn(p)) {
             if (p.tickCount - lastWet > 15) {

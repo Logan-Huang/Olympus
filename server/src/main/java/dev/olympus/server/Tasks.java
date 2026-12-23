@@ -381,6 +381,8 @@ final class Tasks {
         return true;
     }
 
+    boolean climbsOut(Agent agent) { return holes.climbs(agent.id()); }
+
     /** See {@link HoleWatch#pinned}. For the reflexes, which keep the job from its turn. */
     boolean pinned(EntityPlayerMPFake player, int patience) { return holes.pinned(player, patience); }
 

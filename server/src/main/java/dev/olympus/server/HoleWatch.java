@@ -29,6 +29,8 @@ final class HoleWatch {
         static final int COLUMNS = 6;
         /** Ticks of vain walking before a look, ticks without a job, and how soon after a failure. */
         static final int VAIN = 30, IDLE = 100, FAILED = 100, RECENT = 40;
+        /** Ticks without a job where the way goes on out of view, as on a mine stair. The next job may just take it. */
+        static final int UNSURE = 600;
         /** Ticks of vain walking on open ground before somebody else than the walk takes a few steps. */
         static final int FUTILE = 200;
         /** Pacing up and down in a hollow: ticks of vain walking inside a square this wide. */
@@ -111,7 +113,7 @@ final class HoleWatch {
         int goalTick = Integer.MIN_VALUE / 2, watched = Integer.MIN_VALUE / 2, quiet = Integer.MIN_VALUE / 2;
         /** Nothing to be done here for somebody without a job. One with a job may still have reason to leave. */
         int content = Integer.MIN_VALUE / 2;
-        int pinned = Integer.MIN_VALUE / 2, looked = Integer.MIN_VALUE / 2, pins;
+        int pinned = Integer.MIN_VALUE / 2, looked = Integer.MIN_VALUE / 2, pins, patience;
         /** What takes it out: {@link HoleExit}, or {@link TreeDescent} from a crown nobody walks off. */
         Skill exit;
         BlockPos hole;
@@ -193,8 +195,10 @@ final class HoleWatch {
         if (p.isUnderWater() && (body.exit == null || p.getAirSupply() < AIR)) return false;
         int now = now(p);
         if (body.exit != null) return body.held;
-        if (now - body.pinned > 40 || now < body.pinned || body.stay.columns.isEmpty()) body.pins = 0;
+        if (now - body.pinned > 40 || now < body.pinned || body.stay.columns.isEmpty()) body.pins = body.patience = 0;
         body.pinned = now;
+        // Whoever bobs sees the roof only now and then. The longest time asked for in one stay counts.
+        patience = body.patience = Math.max(body.patience, patience);
         var feet = p.blockPosition();
         body.stay.feet(feet.getX(), feet.getZ(), now);
         if (++body.pins < patience || body.stay.length(now) < patience) return false;
@@ -211,6 +215,12 @@ final class HoleWatch {
 
     /** The job it was on ended without success. */
     void failed(EntityPlayerMPFake p) { body(p).stay.failed(now(p)); }
+
+    /** Out of walls that held it, not only a few steps on. Whoever does that leaves the water to itself. */
+    boolean climbs(UUID player) {
+        var body = BODIES.get(player);
+        return body != null && body.exit != null && body.held;
+    }
 
     boolean leaving(UUID player) {
         var body = BODIES.get(player);
@@ -245,6 +255,8 @@ final class HoleWatch {
 
     /** Columns of a hollow somebody can pace about in without finding the way out. */
     private static final int HOLLOW = 64;
+    /** Ways out begun in one place without an end to any of them. */
+    private static final int STARTS = 6;
     private static final int AIR = 120;
 
     enum Turn { NONE, START, BUSY, OUT, AGAIN }
@@ -289,7 +301,7 @@ final class HoleWatch {
         // A way on that is out of view counts, unless a good while of walking about in here has not found it.
         boolean hole = pacing || balked ? !pocket.room() : pocket.hole();
         boolean free = !hole && vain, crown = !here && vain && !pocket.room() && TreeDescent.stranded(p);
-        if (!crown && (!free && !hole || here || (!free || balked) && perch(p, pocket) || idle && pocket.doubt() && body.stay.length(now) < 2 * Stay.IDLE)) {
+        if (!crown && (!free && !hole || here || (!free || balked) && perch(p, pocket) || idle && pocket.doubt() && body.stay.length(now) < Stay.UNSURE)) {
             body.quiet = now + 20;
             return Turn.NONE;
         }
@@ -302,6 +314,14 @@ final class HoleWatch {
         else {
             body.returns = 0;
             body.exits.clear();
+        }
+        if (body.returns >= STARTS) {
+            // Something takes the controls away each time. Said once, and a rest for whatever that is.
+            Olympus.LOG.info("event=hole_giveup agent={} from={} at={} ticks=0 cut=0 placed=0 detail=interrupted again and again", p.getScoreboardName(),
+                    body.hole.toShortString(), feet.toShortString());
+            body.returns = 0;
+            body.quiet = now + 600;
+            return Turn.NONE;
         }
         body.hole = feet.immutable();
         body.holeTick = body.began = now;
