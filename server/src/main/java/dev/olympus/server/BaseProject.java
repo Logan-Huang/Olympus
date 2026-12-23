@@ -99,6 +99,17 @@ final class BaseProject extends ConstructionJob {
         return index >= 0 && members[index] == job;
     }
 
+    /** This builder brings most of the timber of a wing. Whoever takes the place begins again at the first tree. */
+    boolean loaded(Agent agent, ServerPlayer player) {
+        int index = crew.indexOf(agent);
+        if (index < 0 || phase != Phase.SUPPLY) return false;
+        int boards = 0;
+        for (var stack : player.getInventory().getNonEquipmentItems())
+            boards += stack.is(net.minecraft.tags.ItemTags.LOGS) ? 4 * stack.getCount()
+                    : stack.is(net.minecraft.tags.ItemTags.PLANKS) ? stack.getCount() : 0;
+        return 2 * boards >= layout.plankCount(index);
+    }
+
     void foundNear(FoundingSite site) {
         neighborhood.focus(site);
         sought = site.point();
