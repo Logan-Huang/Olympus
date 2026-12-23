@@ -3,6 +3,7 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.LightLayer;
 
 import java.util.List;
 
@@ -15,7 +16,7 @@ final class NightDuty {
     private NightDuty() {}
 
     static Civilization.Decision plan(Agent agent, EntityPlayerMPFake p, Tasks tasks, Settlement town, int retries) {
-        if (retries >= 2 || !Farm.ready(p) || !stays(agent, p, tasks.claims(), town)) return null;
+        if (!Farm.ready(p) || !stays(agent, p, tasks.claims(), town)) return null;
         // The wood for an axe is in the pack already. That comes first.
         if (retries == 0 && Armory.axe(tasks, p) != null) return null;
         Olympus.LOG.info("event=night_duty agent={} at={} armed={} health={}", agent.alias(), p.blockPosition().toShortString(),
@@ -24,10 +25,10 @@ final class NightDuty {
                 "No shield and no house yet", ""), new NightHole(tasks.claims()));
     }
 
-    /** Out in the dark with no house near and nothing to stop an arrow. */
+    /** Under the night sky, trees included, with no house near and nothing to stop an arrow. */
     static boolean stays(Agent agent, EntityPlayerMPFake p, Claims claims, Settlement town) {
         return NightPlan.digsIn(Armory.armed(p), Combat.ownsShield(p), p.getArmorValue(), Civilization.miner(agent))
-                && NightHole.wanted(p, claims) && !CaveAscent.underBank(p) && !homeNear(p, town);
+                && NightHole.wanted(p, claims) && p.level().getBrightness(LightLayer.SKY, p.blockPosition()) >= 8 && !CaveAscent.underBank(p) && !homeNear(p, town);
     }
 
     /** A vacancy on the walls waits for morning rather than for someone who respawned with nothing. */

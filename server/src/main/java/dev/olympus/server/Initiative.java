@@ -56,6 +56,7 @@ final class Initiative implements AutoCloseable {
     private record Attempt(BlockPos origin, int tick, int inventory) {}
     private final Map<Agent, Attempt> attempts = new HashMap<>();
     private final Map<Agent, Integer> failures = new HashMap<>();
+    private final Map<Agent, Integer> nights = new HashMap<>();
     private final LiveSnapshotWriter<Map<UUID, Home>> writer;
     private final Map<UUID, FieldNotes> fieldNotes = new HashMap<>();
     private final LiveSnapshotWriter<Map<UUID, FieldNotes>> fieldWriter;
@@ -476,9 +477,11 @@ final class Initiative implements AutoCloseable {
             }
         }
         if (mode(agent).equals("civilization") && priority(agent).equals("balanced") && !onExpedition(agent)
-                && !requests.containsKey(agent)) {
+                && !requests.containsKey(agent) && server.getTickCount() >= nights.getOrDefault(agent, 0)) {
             var night = NightDuty.plan(agent, player, tasks, settlement, failures.getOrDefault(agent, 0));
             if (night != null) {
+                // Rock or water underfoot. Try elsewhere in a minute.
+                nights.put(agent, server.getTickCount() + 1200);
                 goals.put(agent, night.goal());
                 obstacles.remove(agent);
                 return night.action();
