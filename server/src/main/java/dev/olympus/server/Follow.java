@@ -6,7 +6,11 @@ import net.minecraft.world.level.Level;
 
 import java.util.UUID;
 
-/** Follow the observed player only while they remain visible in the same world. {@link Tasks#follow} handles portals. */
+/**
+ * Follow the observed player only while they remain visible in the same world. {@link Tasks#follow} handles portals.
+ * The one exception is a hole: the rim hides everybody from whoever stands in it. That one is taken out first
+ * ({@link HoleWatch}) and may then go to where the player was last seen, for three seconds.
+ */
 final class Follow {
     enum Result { WALKING, NEARBY, LOST, UNSAFE, STUCK, TIMEOUT, UNREACHABLE }
 
@@ -14,10 +18,12 @@ final class Follow {
     private final String name;
     private final Navigator navigation = new Navigator();
     private int ticks;
-    /** Where they were last in view, and for how long they have not been: a rim or a corner hides them for a moment. */
+    /** Where they were last in view, and for how long they have not been. */
     private net.minecraft.world.phys.Vec3 seen;
     private int hidden;
-    private static final int PATIENCE = 60;
+    /** It was a hole that hid them. */
+    private boolean sunken;
+    private static final int PATIENCE = 60, LANDING = 15;
 
     Follow(EntityPlayerMPFake walker, ServerPlayer target) {
         if (!visible(walker, target)) {
@@ -37,14 +43,19 @@ final class Follow {
         if (visible) {
             seen = goal.position();
             hidden = 0;
+            sunken = false;
         }
         if (++ticks > 20 * 60 * 5 || !visible && (seen == null || goal == null || !goal.isAlive() || goal.level() != walker.level()
-                || ++hidden > PATIENCE && !HoleWatch.holds(walker, seen))) {
+                || !waits(walker))) {
             navigation.stop(walker);
             return ticks > 20 * 60 * 5 ? Result.TIMEOUT : Result.LOST;
         }
         if (!visible) {
-            // Go to where they were last seen.
+            if (!sunken) {
+                navigation.stop(walker);
+                return Result.WALKING;
+            }
+            // Out of the hole by now. Go to where they were last seen.
             var way = navigation.tick(walker, seen, 1.5);
             if (way == Navigator.Result.ARRIVED) hidden = PATIENCE;
             return Result.WALKING;
@@ -56,6 +67,16 @@ final class Follow {
             case STUCK -> Result.STUCK;
             case UNREACHABLE -> Result.UNREACHABLE;
         };
+    }
+
+    /** Out of sight: only because of a hole, or still in the air and about to find that out. */
+    private boolean waits(EntityPlayerMPFake walker) {
+        hidden++;
+        if (sunken) return hidden <= PATIENCE || HoleWatch.holds(walker, seen);
+        if (!walker.onGround()) return hidden <= LANDING;
+        if (!HoleWatch.holds(walker, seen)) return false;
+        hidden = 0;
+        return sunken = true;
     }
 
     /** The followed player went through a Nether portal and is alive on the other side. */

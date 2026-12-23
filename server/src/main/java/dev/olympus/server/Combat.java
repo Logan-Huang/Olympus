@@ -560,8 +560,7 @@ final class Combat {
             if (!observable(p, mob)) continue;
             double distance = p.distanceTo(mob);
             if (distance > SIGHT && mob != target) continue;
-            boolean hitMe = p.getLastHurtByMob() == mob && p.getLastHurtByMobTimestamp() != baseline
-                    && p.tickCount - p.getLastHurtByMobTimestamp() <= RETALIATE;
+            boolean hitMe = struck(p, mob);
             boolean ally = attackers.contains(mob.getId());
             // An enderman hunt fights endermen itself from a roofed stance. Combat's guard looks at eyes.
             if (EnderHunt.owns(p, mob)) continue;
@@ -1787,9 +1786,15 @@ final class Combat {
         return back.scale(1.6 * share * share / away);
     }
 
+    /** Whether this mob has hit the worker lately, and since the last stop. */
+    private boolean struck(EntityPlayerMPFake p, Mob mob) {
+        return p.getLastHurtByMob() == mob && p.getLastHurtByMobTimestamp() != baseline
+                && p.tickCount - p.getLastHurtByMobTimestamp() <= RETALIATE;
+    }
+
     /** May this worker strike a mob that came into its reach? Not one that enough teammates already have. */
     private boolean open(EntityPlayerMPFake p, Mob mob) {
-        if (p.getLastHurtByMob() == mob && p.tickCount - p.getLastHurtByMobTimestamp() <= RETALIATE) return true;
+        if (struck(p, mob)) return true;
         long time = p.level().getGameTime();
         int others = 0;
         for (var post : board.values()) if (post.until() >= time && !post.agent().equals(p.getUUID()) && post.target() == mob.getId()) others++;
@@ -1801,7 +1806,7 @@ final class Combat {
 
     /** Turn on another of the same crowd. It is still one fight: the leash, the count and the calls carry on. */
     private void swap(EntityPlayerMPFake p, Mob mob, int now) {
-        boolean hitMe = p.getLastHurtByMob() == mob && p.tickCount - p.getLastHurtByMobTimestamp() <= RETALIATE;
+        boolean hitMe = struck(p, mob);
         Olympus.LOG.info("event=combat_engage agent={} target={} id={} reason={} distance={} sighted={} plan={} answering={} busy={} health={} from={}",
                 alias, name(mob), mob.getId(), hitMe ? "retaliate" : "reach", round(p.distanceTo(mob)), round(anchorRange), plan,
                 helpWanted, busy, p.getHealth(), target.getId());
