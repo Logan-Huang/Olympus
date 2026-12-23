@@ -53,6 +53,16 @@ final class SchematicSight {
         cursors.put(p.getUUID(), (start + RAYS_PER_TICK) % DIRECTIONS.length);
     }
 
+    /** A look on purpose, down one column from a block over its floor to a hard fall below. */
+    void glance(ServerPlayer p, BlockPos column) {
+        var eye = p.getEyePosition();
+        if (!bounds.inflate(RANGE).contains(eye)) return;
+        for (int dy = 1; dy >= -5; dy--) {
+            var way = Vec3.atCenterOf(column.above(dy)).subtract(eye);
+            if (way.lengthSqr() > 0.01) cast(p, eye, way.normalize());
+        }
+    }
+
     private void cast(ServerPlayer p, Vec3 eye, Vec3 direction) {
         var to = eye.add(direction.scale(RANGE));
         var hit = Sight.ray(p, to, (int) RANGE + 1, ClipContext.Fluid.ANY);

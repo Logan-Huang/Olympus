@@ -20,7 +20,8 @@ final class SitePocket {
 
     /**
      * The places found, nearest first, and whether they lead out. Where that is only because nobody has seen the ground
-     * beyond, {@code edge} is the last place on this side and {@code beyond} the column to look into. Otherwise both are null.
+     * beyond, {@code edge} is the last place on this side and {@code beyond} the column to look into. Of several it is the
+     * highest, and the nearest of those. Otherwise both are null.
      */
     record Room(Set<Cell> cells, boolean open, Cell edge, Cell beyond) {
         Room(Set<Cell> cells, boolean open) { this(cells, open, null, null); }
@@ -37,6 +38,9 @@ final class SitePocket {
             for (var at : cells) if (at.x() == cell.x() && at.z() == cell.z() && cell.y() > at.y() + 1 && cell.y() <= at.y() + 8) return true;
             return false;
         }
+
+        /** Whether the only way that may lead on starts at the bottom of a hole. A walk finds no way there by itself. */
+        boolean sunken(int y) { return edge != null && edge.y() <= y - 2; }
     }
 
     private SitePocket() {}
@@ -59,6 +63,7 @@ final class SitePocket {
         found.add(feet);
         queue.add(feet);
         boolean first = true;
+        Cell edge = null, beyond = null;
         while (!queue.isEmpty()) {
             var at = queue.poll();
             double here = first ? start : ground.stand(at);
@@ -73,15 +78,19 @@ final class SitePocket {
                     if (y - here >= -SchematicRoute.MAX_DROP && SchematicRoute.canStep(ground, at, here, cell, y)) next = cell;
                 }
                 if (next == null) {
-                    if (falls && leads(ground, at, column))
-                        return unseen(ground, column) ? new Room(found, true, at, column) : new Room(found, true);
+                    if (!falls || !leads(ground, at, column)) continue;
+                    if (!unseen(ground, column)) return new Room(found, true);
+                    if (edge == null || at.y() > edge.y()) {
+                        edge = at;
+                        beyond = column;
+                    }
                 } else if (found.add(next)) {
                     if (found.size() >= most) return new Room(found, true);
                     queue.add(next);
                 }
             }
         }
-        return new Room(found, false);
+        return new Room(found, edge != null, edge, beyond);
     }
 
     /** No footing next door, but no wall either: a deeper fall, or cells nobody has seen. */

@@ -103,13 +103,17 @@ final class SchematicBuild extends ConstructionJob {
     private static final int RIM = 12;
     /** Jobs put off one after the other before a builder asks whether it can get anywhere at all. */
     private static final int FRUITLESS = 6;
+    /** Ticks a climb has the cells round it to itself, and ticks it may take at all. Bare hands need 600 for rock. */
+    private static final int CLIMB_ROOM = 200, CLIMB_LIMIT = 1500;
+    /** Blocks walked without getting away from where the walk began. */
+    private static final int PACES = 10;
     /** Blocks of soil brought to the foundation in one trip. */
     private static final int SOIL = 8;
     private final Map<BlockPos, Integer> fillTries = new HashMap<>();
     private final Set<BlockPos> claimedFix = new HashSet<>();
     /** The rest of the steps up to a door that the crew could not get to. */
     private final ArrayDeque<BlockPos> entry = new ArrayDeque<>();
-    private static final int LOOKS_AHEAD = 6;
+    private static final int LOOKS_AHEAD = 12;
     private int looksAhead, nextAhead;
     private int retrySteps;
     /** Logs of the trees on the site. Their wood goes first and the leaves wither after it. */
@@ -785,7 +789,12 @@ final class SchematicBuild extends ConstructionJob {
      * the way it went up. A door is no wall. Those close last, when everybody has left. */
     private Player shutsIn(EntityPlayerMPFake p, BlockPos pos, BlockState want) {
         if (want.getCollisionShape(level, pos).isEmpty() || want.getBlock() instanceof DoorBlock) return null;
-        return pits.shutsIn(p, pos, level.getServer().getTickCount(), other -> members.stream().anyMatch(m -> m.body == other
+        int now = level.getServer().getTickCount();
+        // Somebody on the way up beside it needs the room for the head.
+        for (var m : members) if (m.body != null && m.body != p && !m.ended && m.climb != null && m.child == m.climb
+                && now - m.climbBegan < CLIMB_ROOM && pos.getY() >= m.body.getBlockY() && pos.getY() <= m.body.getBlockY() + 4
+                && Math.abs(pos.getX() - m.body.getBlockX()) + Math.abs(pos.getZ() - m.body.getBlockZ()) <= 2) return m.body;
+        return pits.shutsIn(p, pos, now, other -> members.stream().anyMatch(m -> m.body == other
                 && (m.pillarTop != null || m.child instanceof SchematicPillar)));
     }
 
@@ -1461,6 +1470,10 @@ final class SchematicBuild extends ConstructionJob {
         private int stuckDefers, peeks, retryYardAt;
         /** Jobs put off since the last block, wherever this worker went meanwhile. */
         private int fruitless, retryLook, retryPeek;
+        private BlockPos lookedFrom;
+        private int climbBegan;
+        /** Since when this worker has let somebody else climb out first. */
+        private int yielded = Integer.MIN_VALUE / 2;
         private int approaches, contributions, descents;
         private int boards;
         /** The pillar being climbed is a lookout over unseen work. Pause on top so the view rays sweep it. */
@@ -1473,6 +1486,10 @@ final class SchematicBuild extends ConstructionJob {
         private HoleExit climb, timed;
         private int climbWork, climbSince;
         private Skill judged;
+        /** Where the present walk began, and how many blocks it has gone since. */
+        private BlockPos judgedFrom;
+        private Vec3 lastStep;
+        private double paced;
         private int climbFailures, retryClimb, partWay;
         /** A block that waits until this worker has stepped out, and how long it waits. */
         private BlockPos wayOut;
@@ -1611,9 +1628,11 @@ final class SchematicBuild extends ConstructionJob {
                     || pillarTop != null || !p.onGround() || !entry.isEmpty()) return false;
             nextAhead = now + 100;
             if (away(p.blockPosition()) == 0 || pits.confined(p, now)) return false;
-            looksAhead++;
             var ground = SiteSteps.built(ground(), c -> planned(new BlockPos(c.x(), c.y(), c.z())));
             var outside = SiteSteps.area(ground, cell(p.blockPosition()), p.getY(), true, 600);
+            // Too little of the yard is known yet to tell a ditch from a dark corner.
+            if (outside.size() < SitePocket.ROOM) return false;
+            looksAhead++;
             var seen = new HashSet<>(outside);
             int rooms = 0;
             for (int x = 0; x < plan.width(); x++) for (int z = 0; z < plan.length(); z++) {
@@ -1628,7 +1647,6 @@ final class SchematicBuild extends ConstructionJob {
                     entry.add(new BlockPos(at.x(), at.y(), at.z()));
                 if (entry.isEmpty()) continue;
                 Olympus.LOG.info("event=schematic_entry_ahead agent={} blocks={} at={}", agent.alias(), entry.size(), entry.peek().toShortString());
-                looksAhead = LOOKS_AHEAD;
                 release(job);
                 return nextStep(p);
             }
@@ -1642,8 +1660,9 @@ final class SchematicBuild extends ConstructionJob {
             var held = SchematicSupply.held(p);
             String material = scaffoldFor(p, held, 1);
             int now = level.getServer().getTickCount();
-            if (material == null && (pits.confined(p, now) || shunned.getOrDefault("dirt", 0) > now)) {
-                // Shut in, and no earth in here. A board does, too. It goes back into the pack at the end.
+            if (material == null && (shunned.getOrDefault("dirt", 0) > now
+                    || members.stream().anyMatch(m -> m.body != null && !m.ended && pits.held(m.body, now)))) {
+                // Somebody is shut in, and there is no earth at hand. A board does, too. It goes back into the pack at the end.
                 material = held.keySet().stream().filter(id -> id.endsWith("_planks"))
                         .max(Comparator.comparingInt(id -> held.get(id) - remaining.getOrDefault(id, 0))).orElse(null);
                 if (material != null) timberSteps.add(cell);
@@ -1901,17 +1920,35 @@ final class SchematicBuild extends ConstructionJob {
                     child = hop(p, heading);
                 }
             }
+            if (lastStep != null) paced += lastStep.subtract(p.position()).horizontalDistance();
+            lastStep = p.position();
             // At the start of every walk, and now and then on the way: the walls of a hole take a moment to look at.
             if (child != null && (child != judged || (level.getServer().getTickCount() + p.getId()) % 20 == 0)) {
-                judged = child;
-                var out = p.onGround() && pillarTop == null && !(child instanceof SchematicPillar || child instanceof SchematicBreak
-                        || child instanceof SchematicCraft || child instanceof Peek || child instanceof Follow || child == climb)
+                int now = level.getServer().getTickCount();
+                if (child != judged) {
+                    judged = child;
+                    paced = 0;
+                    judgedFrom = p.blockPosition();
+                }
+                boolean going = p.onGround() && pillarTop == null && !(child instanceof SchematicPillar || child instanceof SchematicBreak
+                        || child instanceof SchematicCraft || child instanceof Peek || child instanceof Follow || child == climb);
+                var out = going
                         ? climbOut(p, child instanceof Hop hop ? hop.feet : heading) : null;
                 if (out != null) {
                     child.stop(p);
                     child = judged = out;
                     heading = null;
                     fetching = false;
+                } else if (going && (sunken(p, child instanceof Hop hop ? hop.feet : heading, now)
+                        || paced > PACES && pits.room(p, now, false).cells().contains(cell(judgedFrom)))) {
+                    // Up and down in a small place whose way on lies out of view. No walk stops to look round the corner,
+                    // and none goes down into the ditch before the door.
+                    var walk = child;
+                    paced = 0;
+                    if (lookOut(p, now)) {
+                        walk.stop(p);
+                        fetching = false;
+                    }
                 }
             }
             if (child != null) {
@@ -2115,6 +2152,7 @@ final class SchematicBuild extends ConstructionJob {
                             reason = "stepping out of the work";
                             return Outcome.RUNNING;
                         }
+                        if (offWall(p)) return Outcome.RUNNING;
                     }
                     // Free the remaining stances for the workers finishing a tight room.
                     if (openWork <= members.size() && scaffold.isEmpty() && pillarTop == null && p.onGround()
@@ -2147,7 +2185,7 @@ final class SchematicBuild extends ConstructionJob {
             int now = level.getServer().getTickCount();
             if (now < retryClimb || !inSite(p.blockPosition())) return null;
             var room = pits.room(p, now, false);
-            if (room.open()) {
+            if (room.open() && !(fruitless >= FRUITLESS && shallow(p, room))) {
                 trapped = null;
                 climbFailures = 0;
                 return null;
@@ -2159,9 +2197,57 @@ final class SchematicBuild extends ConstructionJob {
             if (trapped == null) Olympus.LOG.info("event=schematic_pocket agent={} at={} places={} goal={}", agent.alias(),
                     p.blockPosition().toShortString(), room.cells().size(), goal == null ? "-" : goal.toShortString());
             trapped = room;
+            var ditch = beforeDoor(p, room);
+            if (ditch == null) ditch = afterMate(p, room, now);
+            if (ditch != null) return ditch;
             reason = "climbing out of a hole";
+            climbBegan = now;
             return climb = new HoleExit(tasks.claims(), new WayOut(p, climbFailures > 0), goal == null ? null : Vec3.atCenterOf(goal))
                     .room(SitePocket.ROOM);
+        }
+
+        /** A ditch of two blocks whose ends are out of view. One is up from it before one has walked along it. */
+        private boolean shallow(EntityPlayerMPFake p, SitePocket.Room room) {
+            return p.getBlockY() < origin.getY() && p.getBlockY() >= origin.getY() - 2 && room.edge() != null
+                    && room.edge().y() <= p.getBlockY() && room.cells().size() <= RIM;
+        }
+
+        /** Two in one hole who both want a block under their feet keep each other from it. One goes first and leaves a step. */
+        private Skill afterMate(EntityPlayerMPFake p, SitePocket.Room room, int now) {
+            Worker first = null;
+            for (var m : members) if (m != this && m.body != null && !m.ended && m.climb != null && m.child == m.climb
+                    && Math.abs(m.body.getY() - p.getY()) < 3 && room.touches(cell(m.body.blockPosition()))) first = m;
+            if (first == null) return null;
+            if (now - yielded > 400) yielded = now;
+            if (now - yielded > 80) return null;
+            var other = first.body.blockPosition();
+            reason = "letting a teammate climb first";
+            if (Math.abs(other.getX() - p.getBlockX()) + Math.abs(other.getZ() - p.getBlockZ()) > 1) return new Stand();
+            return room.cells().stream().map(at -> new BlockPos(at.x(), at.y(), at.z()))
+                    .filter(at -> Math.abs(at.getY() - p.getBlockY()) <= 1 && !Place.occupied(p, at)
+                            && Math.abs(other.getX() - at.getX()) + Math.abs(other.getZ() - at.getZ()) > 1)
+                    .min(Comparator.comparingDouble(at -> at.distSqr(p.blockPosition())))
+                    .<Skill>map(at -> new Hop(at)).orElse(null);
+        }
+
+        /** The walk leads out of the known places here, and out of those there is at most a way at the bottom of a hole. */
+        private boolean sunken(EntityPlayerMPFake p, BlockPos goal, int now) {
+            var room = pits.room(p, now, false);
+            return room.sunken(p.getBlockY()) && (goal == null || !room.cells().contains(cell(goal)));
+        }
+
+        /** The door leads out into a ditch. From down there it is a short climb, and the walls stay whole. */
+        private Skill beforeDoor(EntityPlayerMPFake p, SitePocket.Room room) {
+            if (away(p.blockPosition()) > 0 || p.getHealth() < 12) return null;
+            for (var at : room.cells()) {
+                var feet = new BlockPos(at.x(), at.y(), at.z());
+                if (away(feet) == 0 || Place.occupied(p, feet)) continue;
+                var path = route(p, feet, ROUTE_EXPANSIONS);
+                if (path.size() < 2) return null;
+                reason = "going out into the ditch";
+                return new Follow(path);
+            }
+            return null;
         }
 
         /** The floor ends at a ditch nobody has looked into, before the only door for example, and unseen that counts as
@@ -2171,20 +2257,24 @@ final class SchematicBuild extends ConstructionJob {
             var look = pits.unseen(p, now);
             if (look == null) return false;
             boolean there = look[0].equals(p.blockPosition());
-            // At the bottom of a gully it helps to go on to the next bend. There is only a wall to lean against.
-            if (there && p.getBlockY() < origin.getY()) return false;
-            if (now < (there ? retryPeek : retryLook) || !there && Place.occupied(p, look[0])) return false;
+            if (now < (there ? retryPeek : look[0].equals(lookedFrom) ? retryLook : 0) || !there && Place.occupied(p, look[0])) return false;
+            // The side of a ditch under one's own sill shows only from down in it. A walk refuses that step, and this is its reason.
+            var path = there || p.getHealth() < 12 ? List.<SchematicRoute.Step>of() : route(p, look[0], ROUTE_EXPANSIONS);
             if (there) retryPeek = now + 400;
-            else retryLook = now + 100;
+            else {
+                retryLook = now + 100;
+                lookedFrom = look[0];
+            }
             heading = null;
-            child = there ? new Peek(look[0], Direction.getApproximateNearest(look[1].getX() - look[0].getX(), 0, look[1].getZ() - look[0].getZ()),
-                    () -> looked(p, look[1])) : hop(p, look[0]);
+            child = path.size() > 1 ? new Follow(path) : there ? new Peek(look[0], Direction.getApproximateNearest(look[1].getX() - look[0].getX(), 0, look[1].getZ() - look[0].getZ()),
+                    p.getBlockY() < origin.getY() ? 30 : 100, () -> looked(p, look[1])) : hop(p, look[0]);
             reason = there ? "looking down over the edge" : "going to look over the edge";
             return true;
         }
 
         /** This column is seen. With more to look at, go on right away. */
         private boolean looked(EntityPlayerMPFake p, BlockPos beyond) {
+            sight.glance(p, beyond);
             var next = pits.unseen(p, level.getServer().getTickCount());
             if (next != null && next[1].equals(beyond)) return false;
             retryPeek = 0;
@@ -2228,7 +2318,8 @@ final class SchematicBuild extends ConstructionJob {
                 climbWork = worked;
                 climbSince = now;
             }
-            return now - climbSince > 400;
+            // Cut after cut without an end to it is no way out, either.
+            return now - climbSince > 400 || now - climbBegan > CLIMB_LIMIT;
         }
 
         /** Others get this worker's work. It tries again soon, and keeps to what it can reach from where it is. */
@@ -2480,13 +2571,14 @@ final class SchematicBuild extends ConstructionJob {
                 park(job.target(), alternate ? 20 : ticks, why);
             } else {
                 claimedFix.remove(job.pos());
+                boolean steps = job.kind() == Kind.TEMP && job.target() < 0 && job.temp() < 0;
                 // A face we never managed to place used no material. Preserve the support
                 // budget and try a different side once the room or upper floor opens.
                 if (job.kind() == Kind.TEMP && job.temp() < 0 && helperOf.remove(job.pos(), job.target()))
                     helpers[job.target()]--;
                 if (job.kind() == Kind.REMOVE) postponeRemoval(job.pos(), ticks);
                 else if (members.size() > 1 || TreeRest.grown(level.getBlockState(job.pos())))
-                    avoid.put(job.pos(), level.getServer().getTickCount() + (job.kind() == Kind.FILL ? 200 : 1200));
+                    avoid.put(job.pos(), level.getServer().getTickCount() + (job.kind() == Kind.FILL || steps ? 200 : 1200));
                 // Alone, too, there is other work while one block is out of reach.
                 else if (job.kind() == Kind.CLEAR) avoid.put(job.pos(), level.getServer().getTickCount() + 200);
                 if (job.kind() == Kind.CLEAR) {
@@ -3833,19 +3925,21 @@ final class SchematicBuild extends ConstructionJob {
         private final Vec3 edge;
         private final String detail;
         private final java.util.function.BooleanSupplier seen;
+        private final int patience;
         private int ticks;
 
-        Peek(BlockPos feet, Direction side) { this(feet, side, () -> false); }
+        Peek(BlockPos feet, Direction side) { this(feet, side, 100, () -> false); }
 
         /** @param seen whether there is nothing left to look at */
-        Peek(BlockPos feet, Direction side, java.util.function.BooleanSupplier seen) {
+        Peek(BlockPos feet, Direction side, int patience, java.util.function.BooleanSupplier seen) {
+            this.patience = patience;
             this.seen = seen;
             edge = Vec3.atBottomCenterOf(feet).add(side.getStepX() * 0.4, 0, side.getStepZ() * 0.4);
             detail = "looking down over the edge toward " + feet.relative(side).toShortString();
         }
 
         @Override public Outcome tick(EntityPlayerMPFake p) {
-            if (++ticks > 100 || !p.isAlive() || p.isInLiquid() || ticks % 10 == 0 && seen.getAsBoolean()) return Outcome.SUCCESS;
+            if (++ticks > patience || !p.isAlive() || p.isInLiquid() || ticks % 5 == 0 && seen.getAsBoolean()) return Outcome.SUCCESS;
             Survival.inputs(p).setSneaking(true);
             var gap = edge.subtract(p.position());
             var flat = new Vec3(gap.x, 0, gap.z);
@@ -3861,6 +3955,13 @@ final class SchematicBuild extends ConstructionJob {
         @Override public String detail() { return detail; }
         @Override public boolean yieldForRetreat(EntityPlayerMPFake p) { release(p); return true; }
         @Override public void stop(EntityPlayerMPFake p) { release(p); }
+    }
+
+    private static final class Stand implements Skill {
+        private int ticks;
+        @Override public Outcome tick(EntityPlayerMPFake p) { return ++ticks > 10 ? Outcome.SUCCESS : Outcome.RUNNING; }
+        @Override public String detail() { return "letting a teammate climb first"; }
+        @Override public void stop(EntityPlayerMPFake p) {}
     }
 
     /** Walk a yard route one cell at a time. The navigator still checks and performs every step. */

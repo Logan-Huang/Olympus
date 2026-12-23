@@ -158,6 +158,18 @@ class SitePocketTest {
         room = room(plot, 0, 1, 1);
         assertFalse(room.open());
         assertEquals(5, room.cells().size());
+        assertFalse(room.sunken(1));
+        // The side of the ditch right under the sill shows from nowhere in the house. Somebody has to go down for that.
+        plot.unseen.addAll(Set.of(new Cell(0, -2, 0), new Cell(0, -1, 0)));
+        room = room(plot, 0, 1, 1);
+        assertTrue(room.open());
+        assertEquals(new Cell(0, -2, -1), room.edge());
+        assertTrue(room.sunken(1));
+        // A gap in the wall is nearer to hand.
+        plot.unseen.addAll(Set.of(new Cell(1, 1, 1), new Cell(1, 2, 1)));
+        assertEquals(new Cell(0, 1, 1), room(plot, 0, 1, 1).edge());
+        assertFalse(room(plot, 0, 1, 1).sunken(1));
+        plot.unseen.clear();
         // A fall seen to the end needs no look, and neither does open ground.
         for (int x = -1; x <= 1; x++) plot.hole(x, -1, 7);
         assertEquals(new SitePocket.Room(Set.of(new Cell(0, 1, 1), new Cell(0, 1, 0)), true), room(plot, 0, 1, 1));

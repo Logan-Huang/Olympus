@@ -59,6 +59,12 @@ final class SitePits {
 
     boolean confined(Player p, int now) { return !room(p, now, false).open(); }
 
+    /** The same, or the only way that may be one starts at the bottom of a hole. */
+    boolean held(Player p, int now) {
+        var room = room(p, now, false);
+        return !room.open() || room.sunken(p.getBlockY());
+    }
+
     /** Somebody a full block here would shut in, or null. Counts everybody on the site, also people who only visit. */
     Player shutsIn(Player builder, BlockPos block, int now, Predicate<Player> except) {
         var box = new AABB(block).inflate(NEAR, HEIGHT, NEAR);
