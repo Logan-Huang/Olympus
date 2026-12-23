@@ -121,6 +121,9 @@ final class SchematicBuild extends ConstructionJob {
     /** Limbs of those trees outside the plan, which nothing would clear otherwise, and until when the crew tries. */
     private final Map<BlockPos, Integer> limbs = new HashMap<>();
     private static final int LIMB_TIME = 6000;
+    /** With the house done the crew tries once more for the limbs it gave up on, for this long. */
+    private static final int LAST_TRY = 600;
+    private int lastTry;
     /** Columns of the crew's own logs, climbed to reach a crown and taken down again. */
     private final Set<BlockPos> timberSteps = new HashSet<>();
     private TreeRest trees;
@@ -480,6 +483,7 @@ final class SchematicBuild extends ConstructionJob {
             if (!scannedAll) scan();
             else rescan();
         }
+        if (trees != null && Math.floorMod(now + p.getId(), 8) == 0) hanging(trees.glance(p));
     }
 
     /** Bounded scan of the site: count cells already correct, queue obstructions and missing foundation. */
@@ -560,12 +564,42 @@ final class SchematicBuild extends ConstructionJob {
     private void felled(EntityPlayerMPFake p, SchematicBreak cut) {
         timber.remove(cut.position());
         if (trees == null) trees = new TreeRest(tasks.claims(), this);
-        for (var log : trees.cut(p, cut.position(), cut.broken())) {
+        hanging(trees.cut(p, cut.position(), cut.broken()));
+    }
+
+    private void hanging(List<BlockPos> found) {
+        for (var log : found) {
             sight.learn(log);
             if (scaffold.contains(log) || outstanding.contains(log) || claimedFix.contains(log) || !timber.add(log)) continue;
             if (!area().contains(Vec3.atCenterOf(log))) limbs.put(log, level.getServer().getTickCount() + LIMB_TIME);
             obstructions.add(log);
         }
+    }
+
+    /**
+     * Logs nobody could get at. Standing on a finished floor, without the scaffold, somebody may. Whatever still hangs after
+     * that goes on the list of whoever tried last.
+     */
+    private boolean limbsWait(EntityPlayerMPFake p, int now) {
+        timber.removeIf(pos -> sight.known(pos) && !TreeRest.wood(level.getBlockState(pos)));
+        var open = timber.stream().filter(pos -> obstructions.contains(pos) || claimedFix.contains(pos)).toList();
+        if (open.isEmpty()) return false;
+        if (lastTry == 0) {
+            lastTry = now + LAST_TRY;
+            for (var m : members) m.avoid.keySet().removeAll(open);
+            for (var pos : open) limbs.put(pos, lastTry);
+        }
+        if (now < lastTry + LAST_TRY) return true;
+        for (var pos : open) leaveLimb(p, pos, "nobody got there in time");
+        return false;
+    }
+
+    private void leaveLimb(EntityPlayerMPFake p, BlockPos limb, String why) {
+        limbs.remove(limb);
+        timber.remove(limb);
+        obstructions.remove(limb);
+        if (trees != null) trees.leave(p, limb);
+        Olympus.LOG.info("event=schematic_limb_left at={} reason=\"{}\"", limb.toShortString(), why);
     }
 
     /** The highest log this worker has not failed at yet. */
@@ -2163,6 +2197,10 @@ final class SchematicBuild extends ConstructionJob {
                             && scaffold.stream().allMatch(claimedFix::contains)) {
                         if (members.stream().allMatch(m -> m == this || m.job == null && m.pillarTop == null && m.child == null)
                                 && outstanding.isEmpty() && scaffold.isEmpty()) {
+                            if (limbsWait(p, now)) {
+                                reason = "waiting for the last limb of a tree";
+                                return Outcome.RUNNING;
+                            }
                             reason = "finished " + n + "/" + n + " targets and removed temporary blocks";
                             return Outcome.SUCCESS;
                         }
@@ -2612,17 +2650,13 @@ final class SchematicBuild extends ConstructionJob {
                     helpers[job.target()]--;
                 if (job.kind() == Kind.REMOVE) postponeRemoval(job.pos(), ticks);
                 else if (members.size() > 1 || TreeRest.grown(level.getBlockState(job.pos())))
-                    avoid.put(job.pos(), level.getServer().getTickCount() + (job.kind() == Kind.FILL || steps ? 200 : 1200));
+                    avoid.put(job.pos(), level.getServer().getTickCount() + (job.kind() == Kind.FILL || steps ? 200 : frontier >= n ? 160 : 1200));
                 // Alone, too, there is other work while one block is out of reach.
                 else if (job.kind() == Kind.CLEAR) avoid.put(job.pos(), level.getServer().getTickCount() + 200);
                 if (job.kind() == Kind.CLEAR) {
                     // One limb nobody can get at must not keep the crew. It is not in the way of the plan.
-                    if (limbs.getOrDefault(job.pos(), Integer.MAX_VALUE) <= level.getServer().getTickCount()) {
-                        limbs.remove(job.pos());
-                        timber.remove(job.pos());
-                        trees.leave(p, job.pos());
-                        Olympus.LOG.info("event=schematic_limb_left at={} reason=\"{}\"", job.pos().toShortString(), why);
-                    } else obstructions.addLast(job.pos());
+                    if (limbs.getOrDefault(job.pos(), Integer.MAX_VALUE) <= level.getServer().getTickCount()) leaveLimb(p, job.pos(), why);
+                    else obstructions.addLast(job.pos());
                 }
                 if (job.kind() == Kind.FILL) {
                     // One hole nobody can close must not hold up the house. The floor above spans it.
@@ -2829,6 +2863,16 @@ final class SchematicBuild extends ConstructionJob {
                 if (level.getBlockState(pos).isAir() || job.kind() == Kind.CLEAR && inside >= 0
                         && (done.get(inside) || complete(plan.targets.get(inside), level.getBlockState(pos)))) {
                     if (job.kind() == Kind.REMOVE) { outstanding.remove(pos); scaffold.remove(pos); helperOf.remove(pos); }
+                    claimedFix.remove(pos);
+                    job = null;
+                    return Outcome.RUNNING;
+                }
+                // From below a limb may turn out to be a beam with boards on it.
+                if (job.kind() == Kind.CLEAR && trees != null && !area().contains(Vec3.atCenterOf(pos)) && TreeRest.wood(level.getBlockState(pos))
+                        && trees.built(p, pos)) {
+                    Olympus.LOG.info("event=schematic_beam_spared agent={} at={}", agent.alias(), pos.toShortString());
+                    limbs.remove(pos);
+                    timber.remove(pos);
                     claimedFix.remove(pos);
                     job = null;
                     return Outcome.RUNNING;

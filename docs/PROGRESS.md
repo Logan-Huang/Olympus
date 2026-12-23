@@ -31,8 +31,20 @@ A fed worker without a weapon now takes on up to three weak mobs, whether they h
 | Savanna wood orders, ticks spent stuck, seed 100 | 13,774 and 8,471 | 6,265 |
 | The same, seed 791 | about the same | 6,225 |
 
+**Building sites.** A builder no longer digs, fills or takes down scaffolding where that would shut somebody in, and whoever is shut in gets out by the same rules as anywhere else.
+
+| Benchmark | Before | After |
+| --- | --- | --- |
+| `smokeSiteHoles`, 42 holes on and beside a plot | most never got out | all 42, in 19 to 264 ticks, about 500 for bare hands in rock |
+| A guest shut in on somebody else's plot | never | 10 of 10 in 84 to 94 ticks, house exact |
+
+In natural house orders the time spent shut in did not go down (265 ticks after against 60 before on seed 791, and 1,225 on the default seed, mostly miners below ground).
+
+**Two faults the combined tests found in the tree work.** `761ceb0`: a worker who came down onto the bare end of a trunk seven blocks up took it for the ground and stood there. One shelter on seed 1 took 5,776 ticks for that reason. Four runs since took 1,767 to 2,326. The other is a crew tidying a felled tree. It left limbs hanging in 4 of 17 runs of `smokeSchematic -PschematicHands=trees`, and one version of the code cut a beam with boards on it in 4 of 14. Limbs out of view from the cut were never looked for again, and a beam seen from one side looked like a limb. The crew now looks again as it moves about, wants to see both ends of a level log, and tries once more for what is left when the floor is done. 20 of 20 runs passed.
+
 Not solved:
 
+- Somebody with an empty pack who stands on another crew's ground plan can still be held there. The Studio cottage on seed 791 stays unfinished within the time of the test (109 of 2,227), because about 2,400 natural blocks stand where the house goes.
 - Water hidden in the walls floods the hole in all six `seep` cases, and one worker drowned. The pocket under a lake fails in about half of its cases.
 - About a quarter of the natural places stay closed for the whole four minutes of the benchmark.
 - `orionFlood`, `fieldCellar`, `hadesBank` and `artemisBank` fail now and then or always. They did before.

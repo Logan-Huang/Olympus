@@ -28,11 +28,16 @@ final class TreeRest {
     /** As for a lumberjack: a level log this close to the foot of a tree is a bench or a beam, not a limb. */
     private static final int LOW = 3;
     private static final int SPREAD = 5, RISE = 34;
+    /** Cells beside the cuts of one tree to look at again, and how many of them somebody looks at in one go. */
+    private static final int HIDDEN = 64, GLANCE = 8;
 
     private final Claims claims;
     private final ConstructionJob site;
     private final Survey survey = new Survey();
     private final List<Tree> trees = new ArrayList<>();
+    /** Level logs that turned out to carry boards. Not every place shows them. */
+    private final Set<BlockPos> spared = new HashSet<>();
+    private int turn;
 
     private static final class Tree {
         final Block wood;
@@ -40,6 +45,8 @@ final class TreeRest {
         final Map<BlockPos, BlockState> left = new LinkedHashMap<>();
         /** Beside a cut, but what is under them was out of view. A look from further down tells. */
         final Set<BlockPos> unsure = new LinkedHashSet<>();
+        /** Beside a cut and out of view from where it was made. The next log of a limb is often behind the one before it. */
+        final Set<BlockPos> hidden = new LinkedHashSet<>();
         BlockPos foot, stance;
 
         Tree(Block wood, BlockPos foot) {
@@ -84,24 +91,76 @@ final class TreeRest {
         if (pos.getY() < tree.foot.getY()) tree.foot = pos;
         tree.stance = p.blockPosition().immutable();
         tree.unsure.remove(pos);
+        tree.hidden.remove(pos);
         var found = new ArrayList<BlockPos>();
         // The trunk goes on below the cut, and everything else that hung on it is beside or above.
         var below = pos.below();
-        if (open(p, tree, below) && upright(p, below)) add(p, tree, below, found);
+        if (open(p, tree, below)) {
+            if (upright(p, below)) add(p, tree, below, found);
+        } else hide(p, tree, below);
         for (int up = 1; up >= 0; up--) for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
             var next = pos.offset(x, up, z);
-            if ((up > 0 || x != 0 || z != 0) && open(p, tree, next)) tree.unsure.add(next);
+            if (up == 0 && x == 0 && z == 0) continue;
+            if (open(p, tree, next)) tree.unsure.add(next);
+            else hide(p, tree, next);
         }
-        look(p, tree, found);
+        look(p, tree, found, Integer.MAX_VALUE);
         return found;
+    }
+
+    /**
+     * Somebody of a crew looks round again, from wherever the work has led. A few cells at a time. Returns the logs of the
+     * same trees that have come into view.
+     */
+    List<BlockPos> glance(EntityPlayerMPFake p) {
+        if (trees.isEmpty()) return List.of();
+        var tree = trees.get(Math.floorMod(turn++, trees.size()));
+        var found = new ArrayList<BlockPos>();
+        uncover(p, tree, GLANCE);
+        look(p, tree, found, GLANCE);
+        return found;
+    }
+
+    private void hide(EntityPlayerMPFake p, Tree tree, BlockPos cell) {
+        if (tree.hidden.size() < HIDDEN && near(tree, cell) && !tree.cut.contains(cell) && !tree.left.containsKey(cell) && !known(p, cell))
+            tree.hidden.add(cell.immutable());
+    }
+
+    private void uncover(EntityPlayerMPFake p, Tree tree, int most) {
+        for (var cell : tree.hidden.stream().limit(most).toList()) {
+            tree.hidden.remove(cell);
+            if (open(p, tree, cell)) tree.unsure.add(cell);
+            else if (!known(p, cell)) tree.hidden.add(cell);
+        }
+    }
+
+    /** The eyes reach the middle of this cell, or the block in it. */
+    private static boolean known(EntityPlayerMPFake p, BlockPos cell) {
+        var hit = Sight.throughLeaves(p, Vec3.atCenterOf(cell));
+        return hit != null && (hit.getType() == HitResult.Type.MISS || Sight.hits(hit, cell));
+    }
+
+    private static boolean near(Tree tree, BlockPos next) {
+        return next.getY() <= tree.foot.getY() + RISE && Math.abs(next.getX() - tree.foot.getX()) <= SPREAD
+                && Math.abs(next.getZ() - tree.foot.getZ()) <= SPREAD;
     }
 
     /** One more log of the same wood in view, near enough and nobody's work. */
     private boolean open(EntityPlayerMPFake p, Tree tree, BlockPos next) {
         return tree.cut.size() + tree.left.size() + tree.unsure.size() < TimberCut.TREE_LIMIT
-                && !tree.cut.contains(next) && !tree.left.containsKey(next)
-                && next.getY() <= tree.foot.getY() + RISE && Math.abs(next.getX() - tree.foot.getX()) <= SPREAD
-                && Math.abs(next.getZ() - tree.foot.getZ()) <= SPREAD && !closed(p, next) && limb(p, tree, next);
+                && !tree.cut.contains(next) && !tree.left.containsKey(next) && !spared.contains(next)
+                && near(tree, next) && !closed(p, next) && limb(p, tree, next);
+    }
+
+    /** Whether this log shows from here that somebody built with it. Then it is left alone for good. */
+    boolean built(EntityPlayerMPFake p, BlockPos log) {
+        if (!spared.contains(log) && !survey.joinery(p, log)) return false;
+        spared.add(log.immutable());
+        for (var tree : trees) {
+            tree.left.remove(log);
+            tree.unsure.remove(log);
+        }
+        return true;
     }
 
     private boolean limb(EntityPlayerMPFake p, Tree tree, BlockPos next) {
@@ -118,13 +177,37 @@ final class TreeRest {
     }
 
     /** A log that hangs on nothing but this tree belongs to it. */
-    private void look(EntityPlayerMPFake p, Tree tree, List<BlockPos> found) {
-        for (var log : List.copyOf(tree.unsure)) {
-            if (!limb(p, tree, log) || !upright(p, log) && log.getY() < tree.foot.getY() + LOW
-                    || !tree.cut.contains(log.below()) && !tree.left.containsKey(log.below()) && !hangs(p, log)) continue;
+    private void look(EntityPlayerMPFake p, Tree tree, List<BlockPos> found, int most) {
+        for (var log : tree.unsure.stream().limit(most).toList()) {
+            // Whatever is not settled now goes to the end of the line.
             tree.unsure.remove(log);
+            if (!Treetops.Tree.visible(p, log)) {
+                tree.unsure.add(log);
+                continue;
+            }
+            if (!p.level().getBlockState(log).is(tree.wood) || built(p, log)) continue;
+            if (upright(p, log) ? !tree.cut.contains(log.above()) && !tree.cut.contains(log.below()) && !tree.left.containsKey(log.below()) && !hangs(p, log)
+                    : log.getY() < tree.foot.getY() + LOW || site != null && !ends(p, tree, log)
+                            || !tree.cut.contains(log.below()) && !tree.left.containsKey(log.below()) && !hangs(p, log)) {
+                tree.unsure.add(log);
+                continue;
+            }
             add(p, tree, log, found);
         }
+    }
+
+    /**
+     * What is at both ends of a level log. A beam carries its boards there, and a crew cuts at once what it takes for a limb.
+     * With an end out of view it waits.
+     */
+    private static boolean ends(EntityPlayerMPFake p, Tree tree, BlockPos log) {
+        var axis = p.level().getBlockState(log).getOptionalValue(BlockStateProperties.AXIS).orElse(null);
+        if (axis == null) return true;
+        for (var way : Direction.AxisDirection.values()) {
+            var end = log.relative(Direction.fromAxisAndDirection(axis, way));
+            if (!tree.cut.contains(end) && !tree.left.containsKey(end) && !known(p, end)) return false;
+        }
+        return true;
     }
 
     /** Nothing but air or grown leaves in view under it. A log that stands on something is a tree of its own. */
@@ -157,7 +240,8 @@ final class TreeRest {
     /** The job is over. What it left standing goes on the worker's own list of unfinished trees. */
     void handOn(EntityPlayerMPFake p) {
         for (var tree : trees) {
-            look(p, tree, new ArrayList<>());
+            uncover(p, tree, HIDDEN);
+            look(p, tree, new ArrayList<>(), Integer.MAX_VALUE);
             // From down here a beam may show the boards it carries.
             tree.left.keySet().removeIf(log -> survey.joinery(p, log));
             remember(p, tree, tree.left);
