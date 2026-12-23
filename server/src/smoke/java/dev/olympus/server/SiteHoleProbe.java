@@ -110,6 +110,12 @@ public final class SiteHoleProbe {
                 List.of(new Hand(new BlockPos(-1, -2, 3), NONE)), BUDGET));
         all.add(new Case("trench-boards", Plan.HUT, (level, at) -> dig(level, at.offset(-1, 0, 0), 1, 2, 7),
                 List.of(new Hand(new BlockPos(-1, -2, 3), BOARDS)), BUDGET));
+        // No hole at all: a gully beside the plot, five blocks below the floor, with steps out at its far end.
+        Ground gully = (level, at) -> {
+            for (int z = 2; z <= 7; z++) dig(level, at.offset(-4, 0, z), 1, Math.min(5, 8 - z), 1);
+        };
+        all.add(new Case("gully-bare", Plan.HUT, gully, List.of(new Hand(new BlockPos(-4, -5, 2), NONE)), BUDGET));
+        all.add(new Case("gully-boards", Plan.HUT, gully, List.of(new Hand(new BlockPos(-4, -5, 2), BOARDS)), BUDGET));
         // A chamber under the floor with one cell open above it.
         Ground cave = (level, at) -> {
             fill(level, at.offset(2, -5, 2), at.offset(4, -3, 4), Blocks.AIR.defaultBlockState());
@@ -276,6 +282,11 @@ public final class SiteHoleProbe {
     }
 
     /** True while this case still runs. */
+    /** In a pocket, or still at the bottom of the gully. */
+    private boolean stuck(Run run, Agent agent, EntityPlayerMPFake p) {
+        return holes.trapped(run.key(agent)) || run.work.name.startsWith("gully") && p.getBlockY() < run.origin.getY() - 2;
+    }
+
     private boolean advance(MinecraftServer server, ServerLevel level, Run run) {
         run.age++;
         if (run.age == -20) {
@@ -309,7 +320,7 @@ public final class SiteHoleProbe {
             check(p != null && p.isAlive(), "Lost " + run.key(agent));
             p.getFoodData().setFoodLevel(20);
             holes.tick(level, run.key(agent), p, run.age, tasks.state(agent));
-            if (holes.trapped(run.key(agent))) {
+            if (stuck(run, agent, p)) {
                 run.longest.merge(agent, run.age - run.since.computeIfAbsent(agent, a -> run.age), Math::max);
                 run.outAt.remove(agent);
             } else {
@@ -359,7 +370,7 @@ public final class SiteHoleProbe {
         var times = new ArrayList<String>();
         for (var agent : run.crew) {
             var p = player(server, agent);
-            boolean stuck = holes.trapped(run.key(agent));
+            boolean stuck = stuck(run, agent, p);
             out &= !stuck;
             worst = Math.max(worst, run.longest.getOrDefault(agent, 0));
             pit += holes.pit(run.key(agent));

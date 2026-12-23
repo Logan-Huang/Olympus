@@ -1047,7 +1047,9 @@ final class SchematicBuild extends ConstructionJob {
     }
 
     private List<SchematicRoute.Step> route(BlockPos from, double standing, BlockPos to, int limit) {
-        return SchematicRoute.find(ground(), cell(from), standing, cell(to), cell(origin.offset(-MARGIN, -3, -MARGIN)),
+        // From a gully beside the plot the way is found by whoever stands in it. Nobody else looks for one down there.
+        int low = Math.min(origin.getY() - 3, Math.min(from.getY(), to.getY()) - 1);
+        return SchematicRoute.find(ground(), cell(from), standing, cell(to), cell(origin.offset(-MARGIN, 0, -MARGIN).atY(low)),
                 cell(origin.offset(plan.width() + MARGIN - 1, plan.height() + 1, plan.length() + MARGIN - 1)), limit);
     }
 
@@ -2044,7 +2046,9 @@ final class SchematicBuild extends ConstructionJob {
                 }
                 // A crew ordered from a distance, "build a house near me" from up a hill for example, first walks
                 // to the site. Its ground is planned only from what the crew has seen, within 16 blocks.
-                if (pillarTop == null && (away(p.blockPosition()) > 10 || p.getBlockY() < origin.getY() - 5)) {
+                // From a gully beside the plot nothing can be reached, either.
+                if (pillarTop == null && (away(p.blockPosition()) > 10 || p.getBlockY() < origin.getY() - 5
+                        || fruitless >= FRUITLESS && p.getBlockY() < origin.getY() - 2)) {
                     if (!p.onGround()) return Outcome.RUNNING;
                     if (++approaches > 3) {
                         SchematicBuild.this.approaches.failed(agent, now);
@@ -2163,19 +2167,27 @@ final class SchematicBuild extends ConstructionJob {
         /** The floor ends at a ditch nobody has looked into, before the only door for example, and unseen that counts as
          * open ground. Go there and lean over. */
         private boolean lookOut(EntityPlayerMPFake p, int now) {
-            // From the bottom of a hole there is only its wall to lean against.
-            if (p.getBlockY() < origin.getY() || p.getBlockY() > origin.getY() + 1 || !inSite(p.blockPosition())) return false;
+            if (p.getBlockY() > origin.getY() + 1 || !inSite(p.blockPosition())) return false;
             var look = pits.unseen(p, now);
             if (look == null) return false;
             boolean there = look[0].equals(p.blockPosition());
+            // At the bottom of a gully it helps to go on to the next bend. There is only a wall to lean against.
+            if (there && p.getBlockY() < origin.getY()) return false;
             if (now < (there ? retryPeek : retryLook) || !there && Place.occupied(p, look[0])) return false;
             if (there) retryPeek = now + 400;
             else retryLook = now + 100;
             heading = null;
             child = there ? new Peek(look[0], Direction.getApproximateNearest(look[1].getX() - look[0].getX(), 0, look[1].getZ() - look[0].getZ()),
-                    () -> pits.unseen(p, level.getServer().getTickCount()) == null)
-                    : hop(p, look[0]);
+                    () -> looked(p, look[1])) : hop(p, look[0]);
             reason = there ? "looking down over the edge" : "going to look over the edge";
+            return true;
+        }
+
+        /** This column is seen. With more to look at, go on right away. */
+        private boolean looked(EntityPlayerMPFake p, BlockPos beyond) {
+            var next = pits.unseen(p, level.getServer().getTickCount());
+            if (next != null && next[1].equals(beyond)) return false;
+            retryPeek = 0;
             return true;
         }
 

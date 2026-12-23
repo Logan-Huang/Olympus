@@ -58,8 +58,8 @@ final class PocketWatch {
 
     private static final class Body {
         Trap trap;
-        int free, pit, perch, seen, patch, still;
-        BlockPos anchor;
+        int free, pit, perch, seen, patch, still, longest;
+        BlockPos anchor, stay;
     }
 
     private final int low, high;
@@ -92,6 +92,10 @@ final class PocketWatch {
             body.still = 0;
         } else if (++body.still == PATCH) body.patch += PATCH;
         else if (body.still > PATCH) body.patch++;
+        if (body.still > body.longest) {
+            body.longest = body.still;
+            body.stay = body.anchor;
+        }
         if (body.trap != null) body.trap.ticks++;
         if ((tick + who.hashCode()) % EVERY != 0 || !p.onGround() && !p.isInWater()) return;
         // Somebody who leans over a hole stands on its rim, not at its bottom.
@@ -133,8 +137,8 @@ final class PocketWatch {
             total += b.pit;
             seen += b.seen;
             patch += b.patch;
-            LOG.info("HOLES agent={} when={} ticks={} trapped={} perched={} patch={} pockets={}", e.getKey(), when, b.seen, b.pit,
-                    b.perch, b.patch, traps.stream().filter(t -> t.who.equals(e.getKey())).count());
+            LOG.info("HOLES agent={} when={} ticks={} trapped={} perched={} patch={} longestStay={}@{} pockets={}", e.getKey(), when, b.seen, b.pit,
+                    b.perch, b.patch, b.longest, b.stay == null ? "-" : b.stay.toShortString(), traps.stream().filter(t -> t.who.equals(e.getKey())).count());
         }
         var causes = new TreeMap<String, Integer>();
         for (var t : traps) {
