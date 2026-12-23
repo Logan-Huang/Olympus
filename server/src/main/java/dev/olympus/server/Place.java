@@ -275,6 +275,19 @@ final class Place implements Skill {
                 && Protection.permits(player, pos.above());
     }
 
+    /**
+     * The narrow top of a fence or a pane in the window below. A board or log can be set on it like on any face, but the
+     * column beside it is usually there first and gives a wider one.
+     */
+    private BlockHitResult windowTop(EntityPlayerMPFake player) {
+        var window = target.below();
+        if (!Protection.permits(player, target) || !player.isWithinBlockInteractionRange(target, 0)
+                || !player.level().getBlockState(target).isAir()) return null;
+        var state = player.level().getBlockState(window);
+        if (!state.is(BlockTags.FENCES) && !(state.getBlock() instanceof net.minecraft.world.level.block.IronBarsBlock)) return null;
+        return face(player, window, Vec3.atCenterOf(target).add(0, -0.501, 0), Direction.DOWN);
+    }
+
     /** A neighboring door can occlude the center without obscuring the rest of a solid face. */
     private static BlockHitResult face(EntityPlayerMPFake player, BlockPos support, Vec3 center, Direction toward) {
         var visible = toward.getOpposite();
@@ -336,6 +349,7 @@ final class Place implements Skill {
                     leaf.getZ() - target.getZ(), Direction.DOWN);
             hit = face(player, leaf, Vec3.atCenterOf(target).add(toward.getUnitVec3().scale(0.501)), toward);
         }
+        if (hit == null && timber && !pillar && !door && !slab && slope == null && backing == null) hit = windowTop(player);
         if (hit != null && !pillar && jumpTicks == 0) {
             // A settled player can overlap the next post even from the correct
             // adjacent cell. Re-center before spending anything or cutting cover.
