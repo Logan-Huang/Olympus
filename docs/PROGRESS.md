@@ -9,6 +9,7 @@ Not installed on a running server. Everything ran in disposable worlds, with no 
 - A bot without a job in a new world waited for others to bring wood. It had no axe, no pickaxe and no weapon meanwhile.
 - After the diamond pickaxe every further diamond went into armor. Nobody made a diamond sword or axe in the three baseline runs.
 - Several miners stood in one place for thousands of ticks, so they never reached the diamonds.
+- Five scenarios for tools and the way home had been failing for a while, on `0c49620` as well: `smokeSparePick`, `smokeCaveAscent` and `smokeLoadedReturn` with `hadesBank`, `artemisBank` and `siteHaul`. The full mining list had not been run since `9fd085d`. The two bank cases pass there 8 of 8 times and fail on both lines that were merged afterwards (`870e22b` and `d11a805`). `siteHaul` was a fault of the test: a slow login made it skip laying its own ground.
 
 **What changed**
 
@@ -17,6 +18,9 @@ Not installed on a running server. Everything ran in disposable worlds, with no 
 - A bot leaves a standoff after a limit instead of standing in it: a creeper that never comes closer (`CreeperDefense`), an archer across a gap (`ArcherTruce`, half a minute without a mark on either side), and a haul home that is repeated without getting there (`HaulRounds`).
 - Water plugs of the crew may be cut again, also by somebody standing in running water. A bot without a pickaxe makes one from the wood it carries.
 - A miner that keeps meeting sculk, or backs up five times without getting deeper, goes a long way back and digs somewhere else. Before, it went six to eighteen steps back into the same cave.
+- A loaded miner on a ledge that leads nowhere steps back down once and lifts itself out along the bank (`LoadedReturn`, `event=haul_ledge`). Better walking had begun to take it up there, and the old rescue only knew miners who had slipped down again.
+- A mine entrance under open sky needs no stair up to daylight. `MineTrail` remembers that, and `MiningReserve` no longer sends the owner of a worn iron pick home with the stone, sticks and boards for the next pick in the pack.
+- Somebody underground does not wait for company in the first 200 ticks. A bot that has set up its bench on a stair goes back to that stair (`CaveAscent`), and waits while sand or gravel is still falling onto the next tread.
 - Craters far below all homes are left alone. A trip for wood that starts in a tunnel comes back to the open air and not into the tunnel.
 
 **Before and after.** `smokeNights -PnightsCrew=10 -PnightsTicks=48000`, ten players without any items, one run for each seed. "Before" is `0c49620`.

@@ -6,6 +6,7 @@
 - Bare hands come first in `SupplyWork.firstKit`: three logs, an axe, a pickaxe. The owner does not want a larger system of fixed jobs.
 - `ArcherTruce` and `CreeperDefense.standoff` let a worker go on with its job beside a mob that cannot reach it. A fresh hit or a hissing creeper ends that at once.
 - `MineTrail` backs up 32 and then 96 treads once five tries have led no deeper. `leaveDark` does the same for sculk.
+- After every change to walking or to holes run `smokeMining`, `smokeLoadedReturn` with its returns, `smokeSparePick` and `smokeCaveAscent`. Five of these cases had been failing unnoticed. Two of them broke on December 22.
 - Next: food and a shield for miners before they go into caves. Look for `event=hole_shut` when a bot stays in one place, and for `event=archer_truce`, `mine_retraced` and `deep_dark_left` to see whether the limits fire too often.
 
 **December 23 · Tree, fight, hole, site and gear work merged with `232282c` and pushed to main.** No install, live read, restart or world change. Read the [merge results](PROGRESS.md) first, then the integration notes further down. Ship server, controller and desktop from the same commit when an update is approved.
