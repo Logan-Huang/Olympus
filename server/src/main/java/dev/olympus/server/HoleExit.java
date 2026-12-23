@@ -71,8 +71,9 @@ final class HoleExit implements Skill {
     private boolean floating;
     private Skill work;
     private BlockPos working, start, exit;
-    private int ticks, moving, waiting, mistakes, stock, afloat;
+    private int ticks, moving, waiting, mistakes, stock, afloat, aimless;
     private int cuts, placed;
+    private final HolePlan.Headway headway = new HolePlan.Headway();
     private boolean through, open;
     /** The next cell, or the one it is in, has a deep side. */
     private boolean careful, over;
@@ -179,6 +180,10 @@ final class HoleExit implements Skill {
         var plan = new HolePlan(doors ? sight : new Shut(sight), HoleSight.supply(p, rules::maySpend), HoleSight.worth(p, slot), dx, dz).find(HoleSight.at(feet), pocket);
         if (plan == null || plan.steps().isEmpty()) return fail(p, "no way out of here that is mine to open");
         var first = plan.first();
+        if (!headway.made(HoleSight.at(feet), cuts + placed, ticks)) {
+            String why = "to and fro in the hole";
+            return ++aimless > 1 ? fail(p, why) : again(p, HoleSight.pos(first.to()), why);
+        }
         stock = HoleSight.supply(p, rules::maySpend);
         int rises = (int) plan.steps().stream().takeWhile(s -> s.act() == Act.PILLAR).count();
         if (rises > 0 && pocket.cells().size() > 1) stair(p, sight, feet, pocket, rises, slot);

@@ -36,6 +36,8 @@ public final class WildHoleProbe {
             "Ares", "Hermes", "Poseidon", "Iris", "Daedalus", "Persephone", "Orion", "Hestia");
     private static final List<String> PACKS = List.of("empty", "dirt", "pick");
 
+    /** How far a named place may be moved. */
+    private static final int NEAR = 14;
     private record Place(BlockPos feet, String kind) {}
 
     private static final class Run {
@@ -81,7 +83,10 @@ public final class WildHoleProbe {
             for (var alias : NAMES.subList(1, CREW)) command.accept("spawn " + alias);
             for (var text : PLACES.split(";")) if (!text.isBlank()) {
                 int[] at = Arrays.stream(text.split(",")).mapToInt(s -> Integer.parseInt(s.trim())).toArray();
-                named.add(new Place(hollow(level, new BlockPos(at[0], at[1], at[2])), "named"));
+                var asked = new BlockPos(at[0], at[1], at[2]);
+                var feet = hollow(level, asked);
+                if (feet != null) named.add(new Place(feet, "named"));
+                else LoggerFactory.getLogger("olympus-test").info("WILD_SKIPPED asked={} no floor within {} blocks in a fresh world", asked.toShortString(), NEAR);
             }
             return false;
         }
@@ -122,13 +127,13 @@ public final class WildHoleProbe {
 
     /**
      * Some were dug by whoever was stuck there and are solid rock in a fresh world. Then the nearest hollow counts, or, with
-     * none near by, the nearest floor.
+     * none near by, the nearest floor. Null when there is neither: nobody can be put there.
      */
     private static BlockPos hollow(ServerLevel level, BlockPos asked) {
         level.getChunk(asked);
         if (PatchWatch.stands(level, asked)) return asked;
         BlockPos floor = null, best = null;
-        for (var near : BlockPos.withinManhattan(asked, 10)) {
+        for (var near : BlockPos.withinManhattan(asked, NEAR)) {
             if (!PatchWatch.stands(level, near) || !level.getFluidState(near).isEmpty()) continue;
             if (floor == null) floor = near.immutable();
             if (PatchWatch.reach(level, near, SMALL) < SMALL && !brink(level, near)) {
@@ -136,7 +141,8 @@ public final class WildHoleProbe {
                 break;
             }
         }
-        var chosen = best != null ? best : floor != null ? floor : asked;
+        var chosen = best != null ? best : floor;
+        if (chosen == null) return null;
         LoggerFactory.getLogger("olympus-test").info("WILD_MOVED asked={} to={} hollow={}", asked.toShortString(), chosen.toShortString(), best != null);
         return chosen;
     }
