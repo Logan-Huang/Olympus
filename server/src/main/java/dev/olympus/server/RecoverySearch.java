@@ -70,11 +70,7 @@ final class RecoverySearch {
     boolean busy(int now) { return hole != null && now - dugAt <= 200 || action != null; }
 
     private boolean canDig(EntityPlayerMPFake p, Claims claims, Settlement town, int now) {
-        if (now < nextHole || !NightHole.wanted(p, claims) || CaveAscent.underBank(p)) return false;
-        for (var home : town.completed())
-            if (new BlockPos(home.x() + home.width() / 2, p.getBlockY(), home.z() + home.depth() / 2)
-                    .distSqr(p.blockPosition()) <= 32 * 32) return false;
-        return true;
+        return now >= nextHole && NightHole.wanted(p, claims) && !CaveAscent.underBank(p) && !NightDuty.homeNear(p, town);
     }
 
     /**

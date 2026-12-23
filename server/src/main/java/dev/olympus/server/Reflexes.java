@@ -393,7 +393,7 @@ final class Reflexes {
                     && MealPolicy.frail(level, player.getHealth(), Provisions.any(player))
                     && (response == Response.RECOVER ? search.busy(now) || now - started < 60
                     // Whoever is already on the way to a meal goes on. Starting over forgets everywhere they have looked.
-                    : now % 20 == 0 && !MEAL_JOBS.contains(tasks.skill(agent)) && search.canHelp(player, tasks.claims(), town, now, now - lowSince)
+                    : now % 20 == 0 && !MEAL_JOBS.contains(tasks.skill(agent)) && !tasks.skill(agent).equals("nighthole") && search.canHelp(player, tasks.claims(), town, now, now - lowSince)
                     && (!tasks.busy(agent) || tasks.yieldForRetreat(agent, player) != null));
             boolean sheltered = !guarded && search.sheltered(player, now);
             if (sheltered && !critical && !frail) search.wake();

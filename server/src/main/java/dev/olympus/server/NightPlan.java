@@ -13,6 +13,14 @@ final class NightPlan {
 
     private NightPlan() {}
 
+    /**
+     * Who stays out of the dark until there is a house. A shield or good armor is enough to go on. A miner with a weapon
+     * is soon under the ground.
+     */
+    static boolean digsIn(boolean armed, boolean shield, int armor, boolean miner) {
+        return !shield && armor < 10 && (!armed || !miner);
+    }
+
     static boolean evening(long dayTime) { return dayTime >= DUSK && dayTime < DAWN; }
 
     /** Why an agent keeps going tonight. */

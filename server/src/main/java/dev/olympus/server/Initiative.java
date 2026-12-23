@@ -475,6 +475,15 @@ final class Initiative implements AutoCloseable {
                 }
             }
         }
+        if (mode(agent).equals("civilization") && priority(agent).equals("balanced") && !onExpedition(agent)
+                && !requests.containsKey(agent)) {
+            var night = NightDuty.plan(agent, player, tasks, settlement, failures.getOrDefault(agent, 0));
+            if (night != null) {
+                goals.put(agent, night.goal());
+                obstacles.remove(agent);
+                return night.action();
+            }
+        }
         if (independent(agent) && !onExpedition(agent)) {
             var pickup = tasks.claims().timberDrops.plan(player, tasks.claims());
             if (pickup != null) {
