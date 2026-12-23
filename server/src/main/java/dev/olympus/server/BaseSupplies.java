@@ -99,7 +99,8 @@ final class BaseSupplies extends JobSteps {
         masonry = finishes;
     }
     private int floorBoards;
-    private int axeStops, hunts, shields;
+    private int axeStops, axeTries, hunts, shields;
+    private net.minecraft.world.phys.Vec3 crowded;
     private int shovels;
     void floor(int count) { floorBoards = count; }
 
@@ -127,6 +128,13 @@ final class BaseSupplies extends JobSteps {
             // and let the actual crafting menu report any remaining shortage.
             if (millDoors.isEmpty() || p.getInventory().getFreeSlot() >= 0) millVisits = 4;
             return Farm.ready(p) && p.containerMenu == p.inventoryMenu;
+        }
+        if (failed instanceof Armory) {
+            // Dense trees leave no block for the workbench. Try again at the next stop somewhere else.
+            crowded = p.position();
+            if (++axeTries < 3) axeStops = 1;
+            Olympus.LOG.info("event=first_axe_failed agent={} at={} try={} reason={}", p.getScoreboardName(),
+                    crowded, axeTries, failed.detail());
         }
         // The axe and the meal are conveniences. COUNT prices the real bag again and Gather can cut by hand.
         if (failed instanceof Armory || failed instanceof Hunt || failed instanceof ShieldKit) return Farm.ready(p) && p.onGround() && p.containerMenu == p.inventoryMenu;
@@ -514,6 +522,7 @@ final class BaseSupplies extends JobSteps {
     /** Every builder's first tree pays for an axe, before the long order. A trip of a few logs needs none. */
     private Skill firstAxe(EntityPlayerMPFake player, java.util.List<CraftPlan.Stack> bag) {
         if (axeStops >= 2 || timber.logs() < FirstAxe.TRIP || Armory.armed(player)) return null;
+        if (crowded != null && player.position().distanceToSqr(crowded) < 36) return null;
         var axe = Armory.axe(tasks, player);
         if (axe != null) {
             axeStops = 2;
