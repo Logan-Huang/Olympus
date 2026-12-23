@@ -40,6 +40,9 @@ public final class MineStoreProbe {
             ? new PantryProbe() : null;
     private final FieldRationsProbe rations = "rations".equals(System.getProperty("olympus.test.mineBay"))
             ? new FieldRationsProbe() : null;
+    private final WarmKilnProbe warmKiln = "kiln".equals(System.getProperty("olympus.test.mineBay")) ? new WarmKilnProbe() : null;
+    private final MineHuntProbe mineHunt = List.of("hunt", "herd").contains(System.getProperty("olympus.test.mineBay", ""))
+            ? new MineHuntProbe("herd".equals(System.getProperty("olympus.test.mineBay"))) : null;
     private final SharedStairProbe stair = "stairs".equals(System.getProperty("olympus.test.mineBay"))
             ? new SharedStairProbe() : null;
     private final LateShiftProbe late = List.of("lateStair", "ironTurn").contains(System.getProperty("olympus.test.mineBay", ""))
@@ -68,6 +71,8 @@ public final class MineStoreProbe {
         if (exitBay != null) return exitBay.tick(server, command);
         if (pantry != null) return pantry.tick(server, command);
         if (rations != null) return rations.tick(server, command);
+        if (warmKiln != null) return warmKiln.tick(server, command);
+        if (mineHunt != null) return mineHunt.tick(server, command);
         if (branch != null) return branch.tick(server, command);
         if (stair != null) return stair.tick(server, command);
         if (late != null) return late.tick(server, command);

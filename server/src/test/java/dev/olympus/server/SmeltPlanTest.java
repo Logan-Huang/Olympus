@@ -79,6 +79,16 @@ final class SmeltPlanTest {
         assertEquals(List.of(1), SmeltPlan.prepare("copper_ingot", 7, spare).orElseThrow().fuels());
         var scarce = List.of(ore, new Stock(COAL, 1), boards);
         assertEquals(List.of(2, 2, 2, 2, 2), SmeltPlan.prepare("copper_ingot", 7, scarce).orElseThrow().fuels());
+        // A single ingot, or a steak, with the last boards in the pack: coal, even if most of its heat is lost.
+        for (var pair : List.of(java.util.Map.entry(RAW_IRON, "iron_ingot"), java.util.Map.entry(BEEF, "cooked_beef"))) {
+            var last = List.of(new Stock(pair.getKey(), 1), new Stock(COAL, 5), new Stock(PLANK, 2));
+            assertEquals(List.of(1), SmeltPlan.prepare(pair.getValue(), 1, last).orElseThrow().fuels());
+            // The only piece of coal is for torches, and with plenty of wood a board does.
+            assertEquals(List.of(2), SmeltPlan.prepare(pair.getValue(), 1,
+                    List.of(new Stock(pair.getKey(), 1), new Stock(COAL, 1), new Stock(PLANK, 2))).orElseThrow().fuels());
+            assertEquals(List.of(2), SmeltPlan.prepare(pair.getValue(), 1,
+                    List.of(new Stock(pair.getKey(), 1), new Stock(COAL, 5), new Stock(PLANK, 30))).orElseThrow().fuels());
+        }
     }
 
     @Test void exactFuelAndInputBounds() {

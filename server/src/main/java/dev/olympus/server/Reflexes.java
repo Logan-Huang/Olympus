@@ -135,7 +135,7 @@ final class Reflexes {
         private boolean requestsFood;
         private int nextMeal;
         private int lavaUntil;
-        private int lowSince;
+        private int lowSince, soreSince;
         private int nextRetreat;
         private int nextReport;
         private int nextCheck;
@@ -364,17 +364,21 @@ final class Reflexes {
             boolean low = civic && MealPolicy.low(level, player.getHealth());
             if (!low) lowSince = 0;
             else if (lowSince == 0) lowSince = now;
+            // The wait is for the wound and not for each bite. It ends when the wound has closed.
+            if (!civic || player.getHealth() > MealPolicy.SORE) soreSince = 0;
+            else if (soreSince == 0 && MealPolicy.sore(level, player.getHealth())) soreSince = now;
+            boolean wound = soreSince > 0 && MealPolicy.endured(now - soreSince);
             if (now >= nextMeal && (level <= 16 || (level < 18 && player.getHealth() < player.getMaxHealth()))
                     && (!tasks.busy(agent) || critical || level <= 6 || low || cover.active(now) || fighter.recovering(now)
-                    || guarded && level <= 14 || player.getHealth() <= (level < 18 ? WOUNDED : 8))) {
+                    || guarded && level <= 14 || wound || player.getHealth() <= (level < 18 ? WOUNDED : 8))) {
                 nextMeal = now + 20;
                 // Give a teammate and the local food search time to supply a safe meal.
                 boolean desperate = civic && !cover.active(now) && !search.preparing(now)
                         && (critical && response == Response.RECOVER && now - started >= (level <= 6 ? 20 : 200)
                         || !critical && !guarded && !tasks.skill(agent).equals("foodtrip")
                         && MealPolicy.stranded(level, player.getHealth(), now - lowSince));
-                if (eat(agent, player, tasks, desperate, low && !critical
-                        && (level <= 6 || now - lowSince >= 240))) return true;
+                if (eat(agent, player, tasks, desperate, !critical && low && (level <= 6 || now - lowSince >= 240), wound))
+                    return true;
             }
             if (!guarded && cover.active(now)) {
                 takeOver(Response.COVER, agent, player, tasks);
@@ -642,18 +646,18 @@ final class Reflexes {
             if (!player.isUsingItem()) use(player, hand);
         }
 
-        private boolean eat(Agent agent, EntityPlayerMPFake player, Tasks tasks, boolean desperate, boolean hungry) {
+        private boolean eat(Agent agent, EntityPlayerMPFake player, Tasks tasks, boolean desperate, boolean hungry, boolean wound) {
             var inventory = player.getInventory();
             int lastResort = -1;
             for (int slot = 0; slot < Inventory.INVENTORY_SIZE; ++slot) {
                 var stack = inventory.getItem(slot);
                 if (edible(stack)) return consume(agent, player, tasks, slot);
-                if (desperate && stack.is(Items.ROTTEN_FLESH) && stack.getComponentsPatch().isEmpty()) {
+                if ((desperate || wound) && stack.is(Items.ROTTEN_FLESH) && stack.getComponentsPatch().isEmpty()) {
                     lastResort = slot;
                 }
             }
             // A food trip is carrying its catch to a fire. Raw meat is only for a real emergency.
-            if (desperate || hungry && !tasks.skill(agent).equals("foodtrip")) {
+            if (desperate || (hungry || wound) && !tasks.skill(agent).equals("foodtrip")) {
                 int raw = Provisions.emergencySlot(player);
                 if (raw >= 0) return consume(agent, player, tasks, raw);
             }

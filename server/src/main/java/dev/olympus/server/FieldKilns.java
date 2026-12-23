@@ -132,7 +132,8 @@ final class FieldKilns {
                 requested.remove(at);
                 if (!UseBlock.open(p,at,Blocks.FURNACE)) return Outcome.FAILED;
                 try {
-                    if (!(p.containerMenu instanceof FurnaceMenu menu) || menu.isLit() || menu.getBurnProgress()!=0
+                    // A fire nobody cooks on any more is no reason to leave the furnace behind.
+                    if (!(p.containerMenu instanceof FurnaceMenu menu) || menu.getBurnProgress()!=0
                             || menu.getSlot(INGREDIENT_SLOT).hasItem() || menu.getSlot(FUEL_SLOT).hasItem()
                             || menu.getResultSlot().hasItem()) return Outcome.FAILED;
                 } finally { p.closeContainer(); }

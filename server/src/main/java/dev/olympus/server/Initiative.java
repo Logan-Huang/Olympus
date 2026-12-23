@@ -39,6 +39,7 @@ final class Initiative implements AutoCloseable {
     private final Porch porch = new Porch();
     private final CourtyardWork courtyard = new CourtyardWork();
     private final Hunt.Supplies game = new Hunt.Supplies();
+    private final FieldMeal fieldMeal = new FieldMeal();
     private final Commons commons = new Commons();
     private final Endgame endgame = new Endgame();
     private final Map<UUID, Home> homes = new HashMap<>();
@@ -672,6 +673,12 @@ final class Initiative implements AutoCloseable {
                 goals.put(agent, ready.goal());
                 obstacles.remove(agent);
                 return ready.action();
+            }
+            var meal = retries == 0 ? fieldMeal.plan(agent, player, tasks, trail, Civilization.heading(agent, bearing)) : null;
+            if (meal != null) {
+                goals.put(agent, meal.goal());
+                obstacles.remove(agent);
+                return meal.action();
             }
             if (trail.shouldBank(player)) {
                 boolean begins = !trail.returning();

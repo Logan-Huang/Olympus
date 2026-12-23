@@ -1,5 +1,17 @@
 # Session handoff · December 23, 2026
 
+**December 23 · Food and shields for miners.** On the session branch only. No install, live read, restart or world change. Results are not in PROGRESS yet.
+
+- Miners hunt now (`Hunt.forMine`), but only from a herd with more than two adults in sight. `HerdWalk` goes back to a herd out of `HerdMemory`. That memory only gives a place to walk to, and `Hunt` checks the animal from scratch there.
+- `Navigator` refuses goals beyond 32 blocks. A job that may go farther needs a `Walk` or a `Trek` first. `Hunt.approach` is the example.
+- `MealPolicy.sore` and `endured` decide when a wound is worth raw meat or rotten flesh. The clock belongs to the wound and runs until health is above 16, so do not reset it after a bite.
+- `FieldMeal` puts down a furnace for a carried catch only when somebody is hurt. It counts its steps and stops after six in 2,400 ticks.
+- `SmeltPlan` burns coal and not the last boards when there are two or more. `Smelt` accepts a furnace that is still hot, and `FieldKilns` packs one. Both still refuse a furnace with anything in it.
+- `FieldKit.shieldWood` is part of the kit for the first descent. `MineTrail.fourthIron` gives a miner 1,800 ticks, once, to find the iron for the shield.
+- Run the food list after every change to eating, hunting or furnaces: `smokeLastResort` with all `hungerHunt` cases, `smokeMining -PmineStore=1` with `hunt`, `herd`, `kiln`, `rations` and `pantry`, `smokeFoodTrip`, `smokeMealRun`, `smokeFieldRelief` and `smokeSalvage -PfieldKilns=true`. It was not part of the last rounds.
+- Work in progress. The long runs and the regression round of this version are not finished. The first comparison ran without the rotten flesh rule and the search for a fourth iron. It showed no clear gain in food: 24 meals before and 25 after on three maps.
+- Next: finish those runs, then write the results into PROGRESS.
+
 **December 23 · First tools and diamond gear.** Pushed to main. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
 
 - `GemPlan` is the only place that decides what a diamond is for. `FieldKit`, `ArmorSupply` and `ArmorShare` ask it. A test that expects armor right after the diamond pickaxe is out of date.
@@ -11,7 +23,7 @@
 - After every change to walking or to holes run `smokeMining`, `smokeLoadedReturn` with its returns, `smokeSparePick` and `smokeCaveAscent`. Five of these cases had been failing unnoticed. Two of them broke on December 22.
 - `Place.underfoot` cuts the grass a builder stands in. Look for `event=support_missing` when a house stops at one block. The line names what the builder saw.
 - `OrionFloodProbe` holds the hole watch while it fills the pit. Before, the bot climbed out by itself in about half of all runs, on `0c49620` as well.
-- Next: food and a shield for miners before they go into caves. Look for `event=hole_shut` when a bot stays in one place, and for `event=archer_truce`, `mine_retraced` and `deep_dark_left` to see whether the limits fire too often.
+- Food and a shield for miners came next, see the entry above. Look for `event=hole_shut` when a bot stays in one place, and for `event=archer_truce`, `mine_retraced` and `deep_dark_left` to see whether the limits fire too often.
 
 **December 23 · Tree, fight, hole, site and gear work merged with `232282c` and pushed to main.** No install, live read, restart or world change. Read the [merge results](PROGRESS.md) first, then the integration notes further down. Ship server, controller and desktop from the same commit when an update is approved.
 

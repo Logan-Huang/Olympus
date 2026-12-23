@@ -29,6 +29,8 @@ final class Smelt implements Skill {
     private Stack input = Stack.EMPTY;
     private Stack fuel = Stack.EMPTY;
     private int fuelUsed;
+    /** The last job left the fire burning. It cooks the first of this batch, and whatever fuel it saves goes back in the pack. */
+    private boolean warm;
     private int completed;
     private int waiting;
     private Outcome outcome = Outcome.RUNNING;
@@ -65,7 +67,12 @@ final class Smelt implements Skill {
         expected = observed;
         if (++waiting > SmeltPlan.COOK_TICKS + 60) return fail("Furnace stalled");
         if (completed == times) {
-            if (!fuel.equals(Stack.EMPTY) || fuelUsed != plan.fuels().size()
+            if (warm && fuel.count() > 0) {
+                if (!take(player, menu.getSlot(FUEL_SLOT), fuel)) return fail("Spare fuel not returned");
+                fuel = Stack.EMPTY;
+                expected = inventory(player);
+            }
+            if (!fuel.equals(Stack.EMPTY) || !warm && fuelUsed != plan.fuels().size()
                     || !take(player, menu.getResultSlot(), new Stack(recipe, times))) {
                 return fail("Smelting output not confirmed");
             }
@@ -111,10 +118,11 @@ final class Smelt implements Skill {
         if (!UseBlock.open(player, furnace, Blocks.FURNACE)
                 || !(player.containerMenu instanceof FurnaceMenu opened)) return fail("Cannot open furnace");
         menu = opened;
-        if (menu.isLit() || menu.getBurnProgress() != 0 || menu.getSlot(INGREDIENT_SLOT).hasItem()
+        if (menu.getBurnProgress() != 0 || menu.getSlot(INGREDIENT_SLOT).hasItem()
                 || menu.getSlot(FUEL_SLOT).hasItem() || menu.getResultSlot().hasItem()) {
             return fail("Furnace in use");
         }
+        warm = menu.isLit();
         plan = batch.get();
         return outcome;
     }
@@ -181,7 +189,7 @@ final class Smelt implements Skill {
         var actualOutput = read(menu.getResultSlot().getItem());
         boolean cooked = !input.equals(Stack.EMPTY) && actualInput.equals(Stack.EMPTY);
         int count = completed + (cooked ? 1 : 0);
-        if (fuelUsed == 0 && menu.isLit()) return false;
+        if (fuelUsed == 0 && menu.isLit() && !warm) return false;
         if (cooked && (!menu.isLit() || menu.getBurnProgress() != 0)) return false;
         if (!cooked && !actualInput.equals(input)) return false;
         if (!actualOutput.equals(count == 0 ? Stack.EMPTY : new Stack(recipe, count))) return false;

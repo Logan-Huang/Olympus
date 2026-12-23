@@ -31,6 +31,15 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
     private static final int COAL_TICKS = 1600;
     private static final int PLANK_TICKS = 300;
 
+    /** With this many in the pack one of them pays for a batch while wood is short. */
+    static final int SPARE_COAL = 2;
+    private static final java.util.Set<Material> MEAT = java.util.EnumSet.of(Material.BEEF, Material.MUTTON, Material.PORKCHOP,
+            Material.CHICKEN, Material.RABBIT, Material.COD, Material.SALMON);
+
+    private static int count(List<Stock> stock, Material material) {
+        return stock.stream().filter(s -> s.material() == material).mapToInt(Stock::count).sum();
+    }
+
     enum Material {
         LOG, RAW_IRON, IRON_INGOT, RAW_COPPER, COPPER_INGOT, COBBLESTONE, STONE, SAND, GLASS,
         COD, COOKED_COD, SALMON, COOKED_SALMON, BEEF, COOKED_BEEF, MUTTON, COOKED_MUTTON, PORKCHOP, COOKED_PORKCHOP,
@@ -62,10 +71,11 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
         if (inputs.size() < times) return Optional.empty();
 
         // A stranded miner can replace handles and workbenches only with timber. Spend one of
-        // multiple coals on an ore batch before burning the last few planks in the pack.
-        if ((ingredient == Material.RAW_COPPER || ingredient == Material.RAW_IRON) && times >= 3 && times <= 8
-                && coals.size() >= 2 && stock.stream().filter(s -> s.material() == Material.PLANK)
-                .mapToInt(Stock::count).sum() - Math.ceilDiv(2 * times, 3) < 8)
+        // multiple coals on an ore batch before burning the last few planks in the pack. A single ingot or steak counts too:
+        // one plank was all a miner with eleven iron was short of for the handle of its pickaxe.
+        if ((ingredient == Material.RAW_COPPER || ingredient == Material.RAW_IRON || MEAT.contains(ingredient)) && times <= 8
+                && count(stock, Material.COAL) + count(stock, Material.CHARCOAL) >= SPARE_COAL
+                && count(stock, Material.PLANK) - Math.ceilDiv(2 * times, 3) < 8)
             return Optional.of(new SmeltPlan(List.copyOf(inputs), List.of(coals.getFirst())));
 
         // Minimize the unused burn time. Break ties in favor of fewer fuel items.

@@ -109,6 +109,14 @@ final class FieldKit {
         return boards >= (bench ? 6 : 10);
     }
 
+    /**
+     * Six boards for a shield and the fuel for its ingot, until there is one. The iron turns up on the way to the diamonds,
+     * long after the handles of the stone picks have used up whatever wood was over.
+     */
+    static int shieldWood(EntityPlayerMPFake p) {
+        return p.getOffhandItem().isEmpty() && p.getInventory().countItem(Items.SHIELD) == 0 ? 8 : 0;
+    }
+
     static EnumSet<Part> missing(EntityPlayerMPFake p, boolean diamond) {
         var slots = EnumSet.noneOf(Part.class);
         for (var part : Part.values()) {
@@ -163,7 +171,8 @@ final class FieldKit {
         if (combat && available > reserve && (available != 3 || !miner || advancedPick(p)) && p.getOffhandItem().isEmpty()
                 && p.getInventory().countItem(Items.SHIELD) == 0
                 && (planks >= 6 || CraftPlan.prepare("planks", Math.ceilDiv(6 - planks, 4), 2, stock).isPresent()))
-            return new Order("shield", "iron_ingot", ingots == 0 ? 1 : 0, 0);
+            // The ingots for the ore pick come out of the same fire. Lighting it twice takes longer and burns twice the fuel.
+            return new Order("shield", "iron_ingot", ingots > 0 ? 0 : reserve > 0 ? Math.min(raw, reserve + 1) : 1, 0);
         var need = missing(p, false);
         order = ArmorPlan.armor(need, "iron", ingots, raw, reserve);
         if (order != null && reserve == 0) return order;
@@ -210,9 +219,10 @@ final class FieldKit {
             needed += Math.ceilDiv(2 * order.ore(), 3);
         if (trail.active() && mining) {
             var reserve = reserve(p, trail);
-            // The furnace may choose planks even with coal in the pack. Budget its worst
+            // The furnace burns planks unless there is coal to spare. Budget its worst
             // debit and keep the last table and handles for a replacement pick.
-            int spend = (order.recipe().equals("shield") ? 6 : 0) + Math.ceilDiv(2 * order.ore(), 3);
+            boolean coal = count(stock, "coal") + count(stock, "charcoal") >= SmeltPlan.SPARE_COAL && order.ore() <= 8;
+            int spend = (order.recipe().equals("shield") ? 6 : 0) + (coal ? 0 : Math.ceilDiv(2 * order.ore(), 3));
             // A paid diamond upgrade replenishes the mining reserve itself.
             // Holding back those handles can force a whole ascent with a full recipe.
             // A paid suit uses neither handles nor fuel. With a table in the
