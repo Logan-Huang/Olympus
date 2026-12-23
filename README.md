@@ -8,7 +8,7 @@ A private Minecraft Java survival server for playing alongside 25 persistent sim
 
 Open **Design studio** before or after setting up the server. Select an architect and try “An enchanted forest manor with twin turrets and a stained glass rose window”. Generate, rotate the result, inspect materials and export a Sponge v3 schematic. A player’s assigned local model selects the open parts of the brief. Manual settings and seed controls work offline. **Fit terrain** adapts the stone base to a live or saved Overworld survey and marks estimated ground.
 
-Open **Projects → Open Design studio** to scale Hearth, Tide or Briar into a survival cottage, gallery or manor. Choose **Preview in Projects**, then review the materials and authorize **Build preview**. With a [connected ChatGPT profile](docs/PROVIDERS.md#interactive-chatgpt-plan) you can generate a house with Astra before starting a server. On startup you can enable automatic Astra designs for all 25 residents. [Studio and survival](docs/SCHEMATICS.md) describes what carries over from full estate exports and how the crew verifies its work.
+Open **Design studio** and describe the house. Attach an explored plot to give GPT-6.3 Astra relative terrain and material observations. A [connected ChatGPT profile](docs/PROVIDERS.md#interactive-chatgpt-plan) also works before starting a server. Choose **Preview in Projects**, review the materials and authorize **Build preview**. Enable Astra at server startup for automatic houses. Without a design grant, new automatic houses wait. See [Studio and survival](docs/SCHEMATICS.md) for how the crew verifies the drawing.
 
 ## Play with a crew
 
@@ -35,7 +35,7 @@ Use one launcher at a time. The packaged app has a separate data directory and i
 
 ## Run locally
 
-Use a **JDK 25** on your PATH and in `JAVA_HOME`. Use a licensed Minecraft Java Edition **26.4** client for human play. The standalone server requires neither Node nor extra accounts for agents. The wrapper downloads Gradle, the official server and server-side dependencies on first use. The server reserves up to 2 GiB of Java heap. See [version pins and rationale](docs/DECISIONS/0001-server.md).
+Use a **JDK 25** on your PATH and in `JAVA_HOME`. Use a licensed Minecraft Java Edition **26.4** client for human play. The standalone server requires neither Node nor extra accounts for agents. The wrapper downloads Gradle, the official server and server-side dependencies on first use. Normal launches allow up to 4 GiB of Java heap. New servers default to ten chunks of view distance and five of simulation distance. Existing server properties take precedence. See [version pins and rationale](docs/DECISIONS/0001-server.md).
 
 From the repository root on macOS or Linux, run the following. On Windows use `.\gradlew.bat` in place of `./gradlew`.
 

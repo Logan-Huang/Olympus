@@ -67,6 +67,10 @@ final class AgentManager {
     private BaseProject project;
     private SchematicBuild schematic;
     private SchematicArchive schematics;
+    private AstraHouse drawing;
+    private BlueprintLibrary drawn;
+    private int nextDrawing;
+    private int drawingFailures;
     // The settlement project keeps its own recovery state. Owner commissions run alongside it.
     private final List<ConstructionJob> commissions = new ArrayList<>();
     private ConstructionJob latestCommission;
@@ -241,6 +245,9 @@ final class AgentManager {
     private final Map<Agent, Integer> stoneCooldown = new LinkedHashMap<>();
     private final Map<Agent, Integer> meetingTrips = new LinkedHashMap<>();
     private final Map<Agent, UUID> independentForage = new LinkedHashMap<>();
+    private final SupplyRoster supplyRoster = new SupplyRoster();
+    int independentTimber() { return supplyRoster.count(SupplyRoster.Duty.TIMBER); }
+    int supportWorkers() { return supplyRoster.supporting(); }
     // Requests: jobs the agent chose for itself in the decision loop. A player's supply order may preempt these.
     private final Map<Agent, UUID> autonomous = new LinkedHashMap<>();
     private Agent returningBuilder;
@@ -279,7 +286,7 @@ final class AgentManager {
         this.controller = ControllerLink.open(server);
         this.initiative = new Initiative(server);
         this.live = new LiveSnapshot(server, roster, initiative, performance, journal.settlement());
-        this.conversations = new Conversations(server, controller, library, this::team, this::answerQuestion, live.palette());
+        this.conversations = new Conversations(server, controller, library, this::team, this::answerQuestion, live);
         conversations.technical(technical);
         this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()), initiative.landmarks(),
                 new PortalBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
@@ -453,6 +460,9 @@ final class AgentManager {
                     initiative.observe(agent, player, tasks);
                     if (initiative.mode(agent).equals("civilization"))
                         reliefScout.observe(player, tasks.claims(), journal.settlement());
+                    if (planningEnabled && (server.getTickCount() + agent.id().hashCode()) % 10 == 0
+                            && initiative.mode(agent).equals("civilization"))
+                        tasks.scoutStop(agent, independentForage.get(agent), player);
                     tasks.tick(agent, player);
                     // A confirmed click can leave a single tick between construction jobs.
                     // Take a pending repair here even when the next planning turn is later.
@@ -470,6 +480,7 @@ final class AgentManager {
         }
         commissions.removeIf(site -> !site.active());
         if (!stopped) maintainConstruction();
+        if (!stopped && drawing != null) pollDrawing();
         if (!stopped) supplies.tick(server.getTickCount(), this::carrier);
         conversations.tick();
         if (server.getTickCount() % 20 == 0) {
@@ -806,6 +817,36 @@ final class AgentManager {
         return false;
     }
 
+    /** Both residents must be between jobs. Always let an active construction delivery go first. */
+    private boolean shareStarterTimber(Agent receiver, EntityPlayerMPFake p) {
+        if (tasks.busy(receiver) || !freeForGear(receiver) || !Farm.ready(p)
+                || p.getInventory().getFreeSlot() < 0 || SupplyWork.boards(p) >= 4) return false;
+        for (var donor : active.keySet()) {
+            if (donor.equals(receiver) || paused.contains(donor) || tasks.busy(donor)
+                    || !reflexes.state(donor).isEmpty() || !freeForGear(donor) || requestsFood(donor)) continue;
+            var helper = online(donor);
+            var pair = SupplyWork.starter(helper, p);
+            if (pair == null) continue;
+            initiative.supplyGoal(receiver, "Collect timber from " + donor.alias(), pair.take().detail());
+            initiative.supplyGoal(donor, "Share timber with " + receiver.alias(), pair.give().detail());
+            startTransfer(receiver, p, pair.take());
+            startTransfer(donor, helper, pair.give());
+            return true;
+        }
+        return false;
+    }
+
+    private void startTransfer(Agent agent, EntityPlayerMPFake p, Skill action) {
+        UUID id = UUID.randomUUID();
+        autonomous.put(agent, id);
+        tasks.start(agent, p, id, action, result -> {
+            supplyRoster.finish(agent, id);
+            autonomous.remove(agent, id);
+            initiative.nextDecision(agent, server.getTickCount());
+        });
+        supplyRoster.start(agent, id, SupplyRoster.Duty.STOCK);
+    }
+
     /** Only after the normal trip home and storage check could not find a usable chest. */
     private boolean shareStone(Agent miner, EntityPlayerMPFake donor, Settlement town, int tick) {
         if (!Civilization.miner(miner) || !initiative.mode(miner).equals("civilization")
@@ -1084,6 +1125,23 @@ final class AgentManager {
         return false;
     }
 
+    private SupplyRoster.Needs shortages(int residents) {
+        int boards = 0, meals = 0, hungry = 0, stone = 0;
+        for (var agent : active.keySet()) {
+            var p = online(agent);
+            if (paused.contains(agent) || !p.isAlive() || p.level() != server.overworld()
+                    || !initiative.mode(agent).equals("civilization")) continue;
+            if (requestsFood(agent)) hungry++;
+            // A miner's travel kit and the crew's earmarked supplies cannot fund another job.
+            if (projectMember(agent) || !initiative.canShare(agent)) continue;
+            boards += Math.min(48, SupplyWork.boards(p));
+            meals += MealRun.portions(p);
+            stone += Math.min(64, Prospect.stone(p));
+        }
+        return new SupplyRoster.Needs(residents, boards, meals, hungry, stone,
+                project == null ? 0 : project.timberWorkers(), project != null && project.coordinatingTimber());
+    }
+
     private void plan() {
         if (!planningEnabled) return;
         int tick = server.getTickCount();
@@ -1214,18 +1272,22 @@ final class AgentManager {
         // first chest is temporarily inaccessible. Never supersede an explicit plan or an unfinished site.
         boolean established = project == null && journal.latest() != null && journal.latest().state().equals("built")
                 || (autoProject || houseSurvey) && project != null && project.built();
-        boolean checkGrowth = established && !building() && residents >= 3 && tick >= nextDistrict
+        int drawnHomes = schematics == null ? 0 : (int) schematics.sites().stream()
+                .filter(s -> s.complete() && AstraHouse.authored(s.name())).count();
+        boolean checkGrowth = (established || AstraHouse.ENABLED && drawnHomes > 0)
+                && !building() && drawing == null && residents >= 3 && tick >= nextDistrict
                 && !ownerExpansion && districtAttempts < 3 && settlement.pending() == 0
-                && !settlement.completed().isEmpty() && library.status() == null && !library.loading();
+                && (drawnHomes > 0 || !settlement.completed().isEmpty()) && library.status() == null && !library.loading();
         boolean full = checkGrowth && !available.isEmpty() && tasks.furnishings.needsSpace(online(available.getFirst()), tasks);
         if (checkGrowth && (full || residents >= 6 && (initiative.provisioned() || tick >= nextDistrict + 1800))
-                && settlement.completed().size() < Settlement.homesFor(residents, full)) {
+                && settlement.completed().size() + drawnHomes < Settlement.homesFor(residents, full)) {
             autoProject = false;
             settlement.expand(1);
             live.event(null, full ? "Storage is full. Surveying a new house for beds and supplies."
                     : "The next households need space. The crew will survey a new house.", "started");
         }
-        boolean pendingHouse = !roofing && (ownerExpansion || tick >= nextSurvey) && settlement.pending() > 0
+        boolean pendingHouse = !roofing && drawing == null && tick >= nextDrawing
+                && (ownerExpansion || tick >= nextSurvey) && settlement.pending() > 0
                 && !building() && library.status() == null && !library.loading();
         if (pendingHouse && !settlement.completed().isEmpty()) {
             var home = settlement.completed().getFirst();
@@ -1239,8 +1301,12 @@ final class AgentManager {
         if (pendingHouse && crew.isEmpty() && regroup(available, settlement)) return;
         if (pendingHouse && crew.size() == 3) {
             try {
+                if (AstraHouse.ENABLED) {
+                    requestDrawing(crew, online(crew.getFirst()).blockPosition(), true, false, false);
+                    return;
+                }
                 var order = TownDesign.next(settlement, ownerExpansion, missedPlots);
-                var plan = StudioHouses.commission(order.selection(), live.palette().choices().woods());
+                var plan = localHouse(crew, null, order.selection());
                 releaseScouts(crew);
                 startProject(crew.get(0), crew.get(1), crew.get(2), null, plan);
                 if (order.allowStyleVote()) project.allowSettlementStyle();
@@ -1262,10 +1328,18 @@ final class AgentManager {
             return;
         }
         // A saved Studio house continues to take priority after a restart.
-        if (tick >= nextSurvey && !ownerHouse && !building() && project == null && journal.latest() == null && library.status() == null && crew.size() == 3) {
+        if (tick >= nextSurvey && tick >= nextDrawing && drawing == null && drawnHomes == 0
+                && !ownerHouse && !building() && project == null && journal.latest() == null
+                && settlement.pending() == 0 && library.status() == null && crew.size() == 3
+                && (schematics == null || schematics.sites().stream().noneMatch(s -> AstraHouse.authored(s.name())))) {
             try {
-                var firstHome = StudioHouses.commission(TownDesign.founding(foundingStyle, residents, surveyRotation),
-                        live.palette().choices().woods());
+                if (AstraHouse.ENABLED) {
+                    requestDrawing(crew, founding == null ? online(crew.getFirst()).blockPosition() : founding.point(),
+                            false, false, false);
+                    return;
+                }
+                var firstHome = localHouse(crew, founding == null ? null : founding.point(),
+                        TownDesign.founding(foundingStyle, residents, surveyRotation));
                 releaseScouts(crew);
                 startProject(crew.get(0), crew.get(1), crew.get(2), null, firstHome, founding);
                 project.allowSettlementStyle();
@@ -1280,6 +1354,7 @@ final class AgentManager {
         // Keep coordinated work and controller consultations exclusive. Multiple local
         // tasks can start together, so a large crew needn't queue for a full round each.
         int launches = DecisionTurns.personal(active.size(), performance.active(), priorityStarted, helping);
+        SupplyRoster.Needs needs = null;
         for (var agent : turns.order(roster.members(), idle)) {
             if (tasks.busy(agent) && !routine.onShift(agent) || projectMember(agent)) continue;
             // Allow group login to settle. A missing third player must not suspend work indefinitely.
@@ -1298,9 +1373,13 @@ final class AgentManager {
             if (skill == null && initiative.mode(agent).equals("civilization") && !requestsFood(agent))
                 skill = tasks.claims().kilns.collect(tasks, player);
             if (skill == null && shareArmor(agent, player, tick)) return;
-            if (skill == null) skill = initiative.choose(agent, player, tasks, settlement, reflexes.combat(agent),
-                    residents >= 12 && !needsCrew && !building() && settlement.pending() == 0
-                            && !settlement.completed().isEmpty());
+            boolean shared = initiative.canShare(agent) && player.level() == server.overworld();
+            if (shared && needs == null) needs = shortages(residents);
+            boolean timberCovered = shared && !supplyRoster.open(needs, SupplyRoster.Duty.TIMBER);
+            if (skill == null) skill = tasks.personalChoice(agent, timberCovered, () ->
+                    initiative.choose(agent, player, tasks, settlement, reflexes.combat(agent),
+                            residents >= 12 && !needsCrew && !building() && settlement.pending() == 0
+                                    && !settlement.completed().isEmpty()));
             if (skill == null) {
                 if (shareStone(agent, player, settlement, tick)) return;
                 if (controller == null || !controller.canReason(agent) || performance.active() == Performance.ECO) continue;
@@ -1314,21 +1393,128 @@ final class AgentManager {
                     live.event(agent, "Controller unavailable for review", "deferred");
                 }
             } else {
+                SupplyRoster.Duty duty = null;
+                if (shared && SupplyWork.request(skill)) {
+                    if (!timberCovered) {
+                        duty = SupplyRoster.Duty.TIMBER;
+                    } else {
+                        boolean check = supplyRoster.check(agent, tick);
+                        if (check && needs.boards() >= 24 && supplyRoster.count(SupplyRoster.Duty.STOCK) == 0
+                                && shareStarterTimber(agent, player)) return;
+                        var other = check ? SupplyWork.alternative(agent, player, tasks, initiative, supplyRoster, needs) : null;
+                        if (other == null) {
+                            initiative.supplyGoal(agent, "Check settlement supplies", "Timber crew dispatched");
+                            continue;
+                        }
+                        duty = other.duty();
+                        skill = other.work();
+                        initiative.supplyGoal(agent, other.goal(), skill.detail());
+                    }
+                }
                 String kind = skill.skillName();
                 UUID id = UUID.randomUUID();
                 if (skill instanceof Gather || skill instanceof Relocate || skill instanceof SurveyTrip || kind.equals("forage"))
                     independentForage.put(agent, id);
                 autonomous.put(agent, id);
                 tasks.start(agent, player, id, skill, result -> {
+                    supplyRoster.finish(agent, id);
                     independentForage.remove(agent, id);
                     autonomous.remove(agent, id);
                     initiative.outcome(result, server.getTickCount());
                     peers.observed(kind, result);
                 });
+                if (duty != null) {
+                    supplyRoster.start(agent, id, duty);
+                    Olympus.LOG.info("event=supply_shift agent={} duty={} scouts={} support={} boards={} meals={} stone={}",
+                            agent.alias(), duty, independentTimber(), supportWorkers(), needs.boards(), needs.meals(), needs.stone());
+                }
             }
             turns.dispatched(agent);
             if (skill == null || --launches == 0) return;
         }
+    }
+
+    private void requestDrawing(List<Agent> crew, BlockPos near, boolean expansion, boolean ordered, boolean portal) {
+        if (drawing != null || stopped) throw new IllegalStateException("Astra is busy or Olympus is stopped");
+        if (AstraHouse.waitingForGrant()) {
+            nextDrawing = server.getTickCount() + 1200;
+            throw new IllegalStateException("New house designs need a GPT-6.3 Astra grant");
+        }
+        nextDrawing = server.getTickCount() + 200;
+        var stand = levelGround(near, 11, ordered ? 12 : 24, List.of());
+        if (stand == null) throw new IllegalStateException("Waiting for mapped, buildable ground for Astra");
+        int homes = journal.settlement().completed().size();
+        if (schematics != null) for (var s : schematics.sites())
+            if (s.complete() && AstraHouse.authored(s.name())) homes++;
+        drawing = new AstraHouse(controller, crew, crew.stream().map(this::ready).toList(), live, stand.below(),
+                homes, expansion, ordered, portal);
+        live.event(null, "GPT-6.3 Astra is drawing a house from the local survey", "started");
+    }
+
+    private void cancelDrawing() {
+        if (drawing != null) drawing.finish("cancelled", "House request cancelled");
+        drawing = null;
+        if (drawn != null) drawn.close();
+        drawn = null;
+    }
+
+    private void pollDrawing() {
+        var request = drawing;
+        try {
+            if (drawn == null) {
+                var reply = request.poll();
+                if (reply == null) return;
+                drawn = new BlueprintLibrary(blueprints());
+                drawn.recipes(SchematicRecipes.capture(server));
+                drawn.drawing(reply, request.survey);
+                return;
+            }
+            if (drawn.loading() && drawn.poll() == null) return;
+            var plan = drawn.schematic();
+            if (plan == null) throw new IllegalStateException("Astra drawing did not pass the survival check");
+            if (!request.ordered && (building() || library.hasPlan() || siteOrder != null || library.loading())) {
+                cancelDrawing();
+                return;
+            }
+            var center = request.center;
+            var workers = request.crew.stream().filter(a -> active.containsKey(a) && !paused.contains(a)
+                    && !projectMember(a) && !conversations.pending(a) && reflexes.state(a).isEmpty()
+                    && online(a).isAlive() && online(a).level() == server.overworld()
+                    && (request.ordered || initiative.mode(a).equals("civilization")
+                    && (!tasks.busy(a) || tasks.current(a, autonomous.get(a)) || routine.onShift(a)))).toList();
+            if (workers.size() < CrewOrder.MIN) {
+                if (server.getTickCount() % 40 != 0) return;
+                workers = recruit(center, 3, true);
+                if (workers.size() < CrewOrder.MIN) return;
+            }
+            launchSchematic(priorityCrew(workers, center), center, true, drawn);
+            if (request.expansion) journal.settlement().assigned();
+            if (request.ordered) {
+                ownerHouse = true;
+                schematicArchive().selectHouse(plan.fingerprint);
+            }
+            askPortal(request.survey.portal());
+            request.finish("succeeded", "Validated and started exact survival drawing");
+            Olympus.LOG.info("event=astra_house source=chatgpt file={} blocks={} materials={} homes={}",
+                    plan.name, plan.targets.size(), request.survey.materials(), request.survey.homes());
+            live.event(null, "Building the validated GPT-6.3 Astra drawing", "started");
+            drawingFailures = 0;
+            nextDistrict = server.getTickCount() + 1400;
+        } catch (IllegalArgumentException | IllegalStateException unavailable) {
+            request.finish("failed", "House unavailable or rejected");
+            nextDrawing = server.getTickCount() + (400 << Math.min(4, drawingFailures++));
+            live.event(null, unavailable.getMessage(), "deferred");
+            Olympus.LOG.info("event=astra_house status=deferred reason={}", unavailable.getMessage());
+        }
+        cancelDrawing();
+    }
+
+    private BlueprintLibrary.Selection localHouse(List<Agent> crew, BlockPos site, BlueprintLibrary.Selection preference) {
+        var players = crew.stream().map(this::online).toList();
+        var materials = live.materials(site == null ? players.getFirst().blockPosition() : site, players);
+        var home = materials.commission(preference, live.palette().choices().woods());
+        Olympus.LOG.info("event=local_house observations={} design={}", materials, home == null ? "starter" : home.name());
+        return home;
     }
 
     String profile(String name) {
@@ -1445,10 +1631,17 @@ final class AgentManager {
     }
 
     String design(int width, int depth, String wood, int turns) {
+        requireLegacyPreview();
         return library.design(width, depth, wood, turns);
     }
 
+    private static void requireLegacyPreview() {
+        if (AstraHouse.ENABLED)
+            throw new IllegalStateException("Use Generate house in Design studio for a new Astra drawing, or import a saved blueprint");
+    }
+
     String house(String style, int width, int depth, String wood, int turns) {
+        requireLegacyPreview();
         return library.house(style, width, depth, wood, turns);
     }
 
@@ -1456,6 +1649,7 @@ final class AgentManager {
         return house(style, width, depth, wood, turns, panel, tile, null);
     }
     String house(String style, int width, int depth, String wood, int turns, int panel, int tile, Protocol.StudioDecor decor) {
+        requireLegacyPreview();
         if (!StudioHouses.accepts(style,width,depth) && !CustomHouse.accepts(style,width,depth,wood,turns))
             throw new IllegalArgumentException("Choose a Studio edition or a north-facing 7–64 block rectangle");
         return library.house(style,width,depth,wood,turns,null,live.palette().select(panel,tile),decor);
@@ -1500,6 +1694,10 @@ final class AgentManager {
     }
 
     String base(Agent leader, Agent left, Agent right, ServerPlayer sender) {
+        if (AstraHouse.ENABLED) {
+            requestDrawing(List.of(leader, left, right), ready(leader).blockPosition(), false, true, false);
+            return "Astra is drawing the crew's shelter";
+        }
         return startProject(leader, left, right, sender, null);
     }
 
@@ -1927,8 +2125,14 @@ final class AgentManager {
         if (library.hasPlan()) throw new IllegalStateException("Review the selected blueprint first");
         if (library.loading() || siteOrder != null) throw new IllegalStateException("Wait for the current plan to finish loading");
         admitRequest(requester);
-        ownerHouse = true;
         var owner = server.getPlayerList().getPlayer(requester);
+        if (AstraHouse.ENABLED) {
+            if (drawing != null) throw new IllegalStateException("Astra is already drawing a house");
+            var near = stand.relative(facing, 8);
+            requestDrawing(orderCrew(near, 3), near, false, true, portal);
+            return "Astra is drawing a new survival house for the ground near you." + (portal ? PORTAL_AFTER : "");
+        }
+        ownerHouse = true;
         var design = simple ? null : StudioDesigns.newest(blueprints());
         if (design != null) {
             library.recipes(SchematicRecipes.capture(server));
@@ -1940,8 +2144,7 @@ final class AgentManager {
         }
         String style = NEAR_HOMES.get(Math.floorMod(journal.settlement().completed().size() + nearHomes++, NEAR_HOMES.size()));
         String title = Character.toUpperCase(style.charAt(0)) + style.substring(1) + " house";
-        var choice = StudioHouses.commission(new BlueprintLibrary.Selection(title, Blueprint.cottage(style, 7, 7, "oak", -1)),
-                live.palette().choices().woods());
+        var preferred = new BlueprintLibrary.Selection(title, Blueprint.cottage(style, 7, 7, "oak", -1));
         // The crew meets on the ground there, not at the owner's height above or inside a slope.
         var ahead = ground(stand.relative(facing, 8), 8, 8);
         var at = ahead == null ? stand : ahead;
@@ -1951,6 +2154,8 @@ final class AgentManager {
         // The crew's own home, while it has no block yet, makes way. Two crews would only compete for the same timber.
         if (autoProject && project != null && project.active() && project.placed() == 0) standDown(project);
         var crew = orderCrew(at, 3);
+        var choice = localHouse(crew, at, preferred);
+        title = choice.name();
         if (library.hasPlan()) library.clear();
         Olympus.LOG.info("event=house_near design={} at={}", title, at.toShortString());
         String status = startProject(crew.get(0), crew.get(1), crew.get(2), owner, choice, new FoundingSite(at.getX(), at.getY(), at.getZ()));
@@ -2047,6 +2252,8 @@ final class AgentManager {
     private List<StudioSite.Area> builtUp() {
         var areas = new ArrayList<StudioSite.Area>();
         for (var b : journal.settlement().buildings()) areas.add(new StudioSite.Area(b.x(), b.z(), b.width(), b.depth()));
+        if (schematics != null) for (var b : schematics.sites())
+            areas.add(new StudioSite.Area(b.x(), b.z(), b.width(), b.length()));
         for (var site : construction()) {
             var view = site.snapshot();
             if (view.x() != null && view.z() != null) areas.add(new StudioSite.Area(view.x(), view.z(), site.width(), site.depth()));
@@ -2309,6 +2516,7 @@ final class AgentManager {
     }
 
     String expand(int count) {
+        if (count == 0 && drawing != null && drawing.expansion) cancelDrawing();
         if (count > 0 && stopped) throw new IllegalStateException("Resume Olympus before scheduling work");
         String result = journal.settlement().expand(count);
         clearMeeting();
@@ -3032,6 +3240,7 @@ final class AgentManager {
         tasks.claims().kilns.cancelRequests();
         interruptedGallery = null;
         stopped = true;
+        cancelDrawing();
         supplies.clear();
         rallies.clear();
         journal.settlement().expand(0);

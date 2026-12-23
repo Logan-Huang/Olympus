@@ -64,7 +64,10 @@ export function surroundings(surface:MapSurface|undefined, x:number,z:number, si
   const center=samples[84];
   const near:[number,number,number]|undefined=center&&center.y<319&&
     !['water','lava','leaves','log','ice'].includes(center.block)?[x,center.y+1,z]:undefined;
-  return { near, observed:seen.length, rows:Array.from({length:13},(_,i)=>cells.slice(i*13,i*13+13).join('')) };
+  const resources={sand:seen.filter(p=>p.block==='sand').length,
+    rock:seen.filter(p=>p.block==='stone'||p.block==='deepslate').length,
+    trees:seen.filter(p=>p.block==='leaves'||p.block==='log').length};
+  return { near, observed:seen.length, resources, rows:Array.from({length:13},(_,i)=>cells.slice(i*13,i*13+13).join('')) };
 }
 
 // Only surface pixels from the chosen plot inform the local foundation.

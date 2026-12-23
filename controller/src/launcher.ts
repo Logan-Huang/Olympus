@@ -123,6 +123,7 @@ export async function launch(mode: Mode, extra: string[], plan?: ChatPlan): Prom
           && (profile.autonomy === 'autonomous' || profile.autonomy === 'civilization'))
         .map(([id]) => id).join(',');
       env['OLYMPUS_BRIDGE_PORT'] = String(bridge.port);
+      if (mode === 'dev') env['OLYMPUS_ASTRA_HOUSES'] = plan?.designOnly ? '1' : 'waiting';
       env['OLYMPUS_BRIDGE_TOKEN'] = bridge.token;
       // The server forwards unanswered public chat only with this grant and a usable local model.
       if (engine.chatTriageActive) env['OLYMPUS_CHAT_TRIAGE'] = '1';

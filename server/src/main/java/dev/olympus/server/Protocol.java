@@ -29,7 +29,14 @@ final class Protocol {
                 && java.util.List.of("planks", "sticks", "crafting_table").contains(item.recipe());
     }
 
-    sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech, Design, DistrictVote, Technical {}
+    sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech, Design, DistrictVote, Technical, Drawing {}
+    record Drawing(int width, int depth, java.util.List<String> strokes) implements Action {
+        Drawing { strokes = java.util.List.copyOf(strokes); }
+        String receipt() {
+            return "Astra " + new com.google.gson.Gson().toJson(java.util.Map.of(
+                    "type", "drawing", "width", width, "depth", depth, "strokes", strokes));
+        }
+    }
     /** A closed technical build code (TechBuild grammar). The server generates the plan; it never builds from text. */
     record Technical(String build) implements Action {
         public Technical {
@@ -172,6 +179,7 @@ final class Protocol {
                 fields(proposal, "requestId", "worldId", "agentId", "source", "action");
                 var source = string(proposal, "source");
                 require(Set.of("deterministic", "ollama", "api", "chatgpt", "fallback").contains(source));
+                if ("drawing".equals(string(nested(proposal, "action"), "type"))) require(source.equals("chatgpt"));
                 yield new Proposal(id(proposal, "requestId"), id(proposal, "worldId"), id(proposal, "agentId"),
                         action(nested(proposal, "action")), source);
             }
@@ -203,6 +211,13 @@ final class Protocol {
                 fields(data, "type", "item", "x", "y", "z");
                 yield new Placement(item(data, "item"), number(data, "x", -29999984, 29999984),
                         number(data, "y", -64, 319), number(data, "z", -29999984, 29999984));
+            }
+            case "drawing" -> {
+                fields(data, "type", "width", "depth", "strokes");
+                require(data.get("strokes").isJsonArray() && data.getAsJsonArray("strokes").size() >= 4);
+                var strokes = new java.util.ArrayList<String>();
+                for (var value : data.getAsJsonArray("strokes")) strokes.add(value.getAsString());
+                yield new Drawing(number(data, "width", 5, 64), number(data, "depth", 5, 64), strokes);
             }
             case "design" -> {
                 // A concept rides only on a Studio decor reply, optionally with its finish.
@@ -312,10 +327,18 @@ final class Protocol {
             require(!result.has(key) && result.size() < (depth == 3 ? 3 : depth == 2 ? 9 : 6));
             switch (reader.peek()) {
                 case BEGIN_ARRAY -> {
-                    require(depth == 2 && key.equals("district"));
+                    boolean strokes = key.equals("strokes");
+                    require(depth == 2 && (strokes || key.equals("district")));
                     var order = new com.google.gson.JsonArray();
                     reader.beginArray();
                     while (reader.hasNext()) {
+                        if (strokes) {
+                            require(order.size() < 96 && reader.peek() == JsonToken.STRING);
+                            var stroke = reader.nextString();
+                            require(AstraDrawing.STROKE.matcher(stroke).matches());
+                            order.add(stroke);
+                            continue;
+                        }
                         require(order.size() < 12 && reader.peek() == JsonToken.NUMBER);
                         var token = reader.nextString();
                         require(token.matches("0|[1-9][0-9]?"));

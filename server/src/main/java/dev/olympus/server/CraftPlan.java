@@ -43,7 +43,7 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
             "golden_helmet", "golden_chestplate", "golden_leggings", "golden_boots", "cobbled_deepslate_stairs", "cobbled_deepslate_slab",
             "bone_meal", "sandstone", "red_sandstone", "sandstone_stairs", "sandstone_slab",
             "red_sandstone_stairs", "red_sandstone_slab", "blaze_powder", "ender_eye",
-            "coal_block", "redstone_block", "lapis_block", "unpack_coal", "unpack_redstone", "unpack_lapis");
+            "coal_block", "redstone_block", "lapis_block", "unpack_coal", "unpack_redstone", "unpack_lapis", "unpack_hay");
 
     /** Enchanting and brewing stations and ingredients, outside the model vocabulary. */
     private static final Set<String> ALCHEMY = Set.of("enchanting_table", "brewing_stand", "glass_bottle",
@@ -152,6 +152,7 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
         RECIPES.put("beacon", List.of(new Shape("beacon", 1, "glass", "obsidian", "nether_star",
                 new String[]{"XXX", "XZX", "YYY"})));
         ADVERTISED = List.copyOf(RECIPES.keySet());
+        RECIPES.put("unpack_hay", List.of(new Shape("wheat", 9, "hay_block", "", new String[]{"X"})));
         add("coal_block", 1, "coal", "XXX", "XXX", "XXX");
         add("redstone_block", 1, "redstone", "XXX", "XXX", "XXX");
         add("lapis_block", 1, "lapis_lazuli", "XXX", "XXX", "XXX");

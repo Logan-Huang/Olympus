@@ -13,6 +13,9 @@ final class ForageMap {
     private static final List<String> MOSS = List.of("moss_block", "moss_carpet", "azalea", "flowering_azalea",
             "azalea_leaves", "flowering_azalea_leaves");
     private static final List<String> TULIPS = List.of("red_tulip", "pink_tulip", "white_tulip", "orange_tulip");
+    private static final List<String> TIMBER = CraftPlan.woods().stream()
+            .filter(wood -> StudioTimber.log(wood).endsWith("_log"))
+            .flatMap(wood -> java.util.stream.Stream.of(wood + "_log", wood + "_leaves")).toList();
     private static final List<String> BADLANDS = List.of("terracotta", "orange_terracotta", "yellow_terracotta",
             "red_terracotta", "white_terracotta", "light_gray_terracotta", "brown_terracotta", "red_sand");
     private final Map<String, LinkedHashMap<Long, Patch>> seen = new HashMap<>();
@@ -33,6 +36,7 @@ final class ForageMap {
     }
 
     private static List<String> area(String item) {
+        if (item.equals("timber")) return TIMBER;
         if (MOSS.contains(item)) return MOSS;
         if (TULIPS.contains(item)) return TULIPS;
         if (BADLANDS.contains(item)) return BADLANDS;
@@ -59,6 +63,8 @@ final class ForageMap {
                 if (score < lowest) { best = p; lowest = score; }
             }
         }
+        // Send one general scout per witnessed patch. Exact-species requests have independent leads.
+        if (best != null && item.equals("timber")) checked(item, best, tick);
         return best;
     }
 

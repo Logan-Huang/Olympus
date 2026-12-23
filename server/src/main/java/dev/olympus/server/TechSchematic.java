@@ -46,6 +46,11 @@ final class TechSchematic {
             if (state != null && TechPlan.flowing(state)) state = "minecraft:air";
             cells[index] = state == null ? 0 : palette.computeIfAbsent(state, ignored -> palette.size());
         }
+        return encode(w, h, l, plan.title(), plan.code(), palette, cells);
+    }
+
+    static byte[] encode(int w, int h, int l, String title, String code,
+                         LinkedHashMap<String, Integer> palette, int[] cells) throws IOException {
         var data = new ByteArrayOutputStream(cells.length + 16);
         for (int value : cells) {
             while ((value & ~0x7f) != 0) {
@@ -67,8 +72,8 @@ final class TechSchematic {
             tag(out, 2, "Length"); out.writeShort(l);
             tag(out, 11, "Offset"); out.writeInt(3); out.writeInt(0); out.writeInt(0); out.writeInt(0);
             tag(out, 10, "Metadata");
-            tag(out, 8, "Name"); out.writeUTF(plan.title());
-            tag(out, 8, "Olympus"); out.writeUTF(plan.code());
+            tag(out, 8, "Name"); out.writeUTF(title);
+            tag(out, 8, "Olympus"); out.writeUTF(code);
             out.writeByte(0);
             tag(out, 10, "Blocks");
             tag(out, 10, "Palette");

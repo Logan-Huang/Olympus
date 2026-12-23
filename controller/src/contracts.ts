@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { slots } from './profiles.js';
 import { ConceptCode } from './concept.js';
+import { buildingBlock, strokePattern } from './house-drawing.js';
 import { Technical } from './technical.js';
 
 export const IdSchema = z.uuid().regex(/^[0-9a-f-]+$/);
@@ -77,7 +78,11 @@ export const Gameplay = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('place'), ...Placement.shape }),
   Speak,
 ]);
-export const ActionSchema = z.discriminatedUnion('type', [...Gameplay.options, Design, Technical]);
+export const DrawingAction = z.strictObject({
+  type:z.literal('drawing'), width:Design.shape.width, depth:Design.shape.depth,
+  strokes:z.array(z.string().regex(strokePattern)).min(4).max(96),
+});
+export const ActionSchema = z.discriminatedUnion('type', [...Gameplay.options, Design, Technical, DrawingAction]);
 export type Action = z.infer<typeof ActionSchema>;
 export const PlanSchema = z.strictObject({ action: ActionSchema });
 export const GameplayPlan = z.strictObject({ action: Gameplay });
@@ -132,6 +137,10 @@ export const Site = z.strictObject({
   styles: z.array(HouseStyle).min(1).max(6),
   stage: z.enum(['early', 'middle', 'late']), earth: stock, boards: stock, stone: stock,
   district: z.boolean(), plots: z.array(plot).min(1).max(4),
+  resources: z.strictObject({
+    columns: stock, sand: stock, redSand: stock, rock: stock, trees: stock, timber: Wood.optional(),
+  }).refine(r => r.sand + r.redSand + r.rock + r.trees <= r.columns).optional(),
+  shell: z.enum(['sandstone', 'red_sandstone']).optional(),
   surroundings: z.array(z.string().length(13).regex(/^[0-9a-zWLT?]{13}$/u)).length(13).optional(),
   // Present only when the crew could also put a Nether portal beside this house.
   portal: z.literal(true).optional(),
@@ -140,6 +149,14 @@ export const Site = z.strictObject({
   p.rows.length === s.depth + 3 && p.rows.every((row, i) => row.length === s.width
     && (i === 0 || !row.includes('?')) && (i >= 3 || !row.includes('T')))));
 export type Site = z.infer<typeof Site>;
+export const HouseSurvey = z.strictObject({
+  resources: Site.shape.resources.unwrap().refine(r=>r.columns>0), surroundings: Site.shape.surroundings.unwrap(),
+  materials:z.array(z.string().regex(buildingBlock)).min(1).max(32),
+  gatherable:z.array(z.string().regex(buildingBlock)).max(32),
+  stock:z.record(z.string().regex(buildingBlock),stock),
+  homes:stock, portal:z.boolean(),
+});
+export type HouseSurvey = z.infer<typeof HouseSurvey>;
 
 // Only surveyed segments relative to the requested center. Group membership comes from Java.
 const horizontal = z.int().min(-96).max(96);
@@ -162,14 +179,15 @@ const StudioSlot = z.strictObject({ ...Scope, alias: Alias, studioOnly: z.litera
 export type StudioSlot = z.output<typeof StudioSlot>;
 export const ArchitectureCommand = CommandSchema.extend({
   observation: z.union([ObservationSchema, StudioSlot]),
-  site: Site.optional(), palette: MaterialChoices.optional(), district: District.optional(),
-}).refine(c => !c.district || (!c.site && !c.palette));
+  site: Site.optional(), palette: MaterialChoices.optional(), district: District.optional(), house: HouseSurvey.optional(),
+  preview:z.literal(true).optional(),
+}).refine(c => (!c.district || (!c.site && !c.palette)) && (!(c.house || c.preview) || (!c.site && !c.district && !c.palette)));
 
 export const ProposalSchema = z.strictObject({
   ...Reference,
   action: ActionSchema,
   source: z.enum(['deterministic', 'ollama', 'api', 'chatgpt', 'fallback']),
-}).refine(p => p.action.type !== 'design' || !p.action.district || p.source === 'chatgpt');
+}).refine(p => p.source === 'chatgpt' || p.action.type !== 'drawing' && (p.action.type !== 'design' || !p.action.district));
 export type Proposal = z.infer<typeof ProposalSchema>;
 
 export const OutcomeSchema = z.strictObject({

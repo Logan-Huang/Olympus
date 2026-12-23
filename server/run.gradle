@@ -38,6 +38,9 @@ def registerServer = { String name, int phase ->
             jvmArgs '-XX:CompileCommand=quiet', '-XX:CompileCommand=exclude,dev.olympus.server.PickupRoute::approach'
         if (phase) {
             dependsOn smokeMod
+            // Run the roster check while a production launch waits for a design grant, without inference.
+            if (phase == 255 && providers.gradleProperty('awaitDesign').getOrElse('false').toBoolean())
+                environment 'OLYMPUS_ASTRA_HOUSES', '0'
             if (phase == 90 && providers.gradleProperty('customHall').getOrElse('false').toBoolean()) {
                 systemProperty 'olympus.test.customHall', 'true'
                 timeout = Duration.ofMinutes(10)
@@ -374,7 +377,7 @@ def registerServer = { String name, int phase ->
         workingDir directory
         classpath = configurations.launcher + configurations.minecraft
         mainClass = 'net.fabricmc.loader.impl.launch.knot.KnotServer'
-        maxHeapSize = '2G'
+        maxHeapSize = phase ? '2G' : '4G'
         args 'nogui'
         doFirst {
             if (!phase && new File(installation, '.olympus-replacement').exists()) {
@@ -433,7 +436,7 @@ def registerServer = { String name, int phase ->
             if (!settings.exists()) {
                 def defaults = new Properties()
                 defaults.putAll(required)
-                defaults.putAll(['server-port': phase ? '0' : '25565', 'view-distance':'6',
+                defaults.putAll(['server-port': phase ? '0' : '25565', 'view-distance': phase ? '6' : '10',
                     'simulation-distance':'5', 'max-players':'30', 'motd':'Olympus', 'pause-when-empty-seconds':'-1'])
                 if (phase == 12 || phase == 27) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('8675309'), 'difficulty':'normal'])
                 else if (phase >= 225 && phase <= 229) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal'])
@@ -454,6 +457,11 @@ def registerServer = { String name, int phase ->
                 else if (phase == 191) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 else if (phase == 200 && providers.gradleProperty('naturalCrystals').getOrElse('false').toBoolean())
                     defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
+                else if (phase == 255) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
+                    'generate-structures':'false', 'difficulty':'normal',
+                    'generator-settings':groovy.json.JsonOutput.toJson([
+                        biome:'minecraft:desert', layers:[[block:'minecraft:bedrock', height:1],
+                            [block:'minecraft:sandstone', height:2], [block:'minecraft:sand', height:1]]])])
                 else if (phase) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
                     'generate-structures':'false', 'difficulty':'normal',
                     'generator-settings':groovy.json.JsonOutput.toJson([
@@ -631,6 +639,13 @@ registerServer('smokeOrdinaryStudio', 247)
 registerServer('smokeOrdinarySave', 245)
 registerServer('smokeOrdinaryReturn', 245)
 registerServer('smokeHousePortal', 248)
+registerServer('smokeVillage', 249)
+registerServer('smokePortalLoot', 250)
+registerServer('smokeTimberRange', 251)
+registerServer('smokePyramid', 252)
+registerServer('smokeTreasure', 253)
+registerServer('smokeDiscovery', 254)
+registerServer('smokeCoordination', 255)
 registerServer('smokeNetherPortal', 180)
 registerServer('smokeBlazeRods', 181)
 registerServer('smokeNetherSearch', 182)

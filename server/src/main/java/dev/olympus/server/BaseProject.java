@@ -126,6 +126,8 @@ final class BaseProject extends ConstructionJob {
     private BuildLayout layout;
     private java.util.Map<Blueprint.Block,String> masonry = java.util.Map.of();
     private final boolean studio;
+    private final boolean sandHouse;
+    private final SandCrew sandCrew;
     private StudioFloor floor;
     private final List<Blueprint.Block> placed = new ArrayList<>();
     private Blueprint blueprint;
@@ -249,6 +251,8 @@ final class BaseProject extends ConstructionJob {
         this.studio = selected != null && StudioMasonry.edition(name) && !selected.plan().imported();
         this.requestedRoof = selected == null || studio ? null : selected.roof();
         this.blueprint = selected == null ? Blueprint.starter("oak") : studio ? selected.preview() : selected.plan();
+        this.sandHouse = SandHouse.shell(blueprint) != null;
+        this.sandCrew = sandHouse ? new SandCrew(SandHouse.shell(blueprint), () -> phase == Phase.SUPPLY) : null;
         this.layout = new BuildLayout(blueprint, selected != null && !blueprint.house(),
                 StudioMasonry.edition(name) || selected != null && selected.lockedWood());
         if (!layout.supported()) throw new IllegalArgumentException("Unsupported work layout. See the preview rules.");
@@ -429,32 +433,93 @@ final class BaseProject extends ConstructionJob {
 
     boolean seekingTimber() { return phase == Phase.SUPPLY; }
 
+    boolean coordinatingTimber() { return sandHouse && active(); }
+    int timberWorkers() {
+        if (phase != Phase.SUPPLY) return 0;
+        int count = scouts.size() + timberHands.size();
+        for (var worker : members)
+            if (worker != null && worker.supplies != null && worker.supplies.ranging()) count++;
+        return count;
+    }
+    private final java.util.Set<net.minecraft.core.Direction> scouts = new java.util.HashSet<>();
+    private int nextBearing;
+
+    /** Keep the masons on sand and send only a pair of residents beyond the settlement. */
+    private Skill scoutTimber(Agent helper, EntityPlayerMPFake p) {
+        if (WoodPool.rank(p) > 0) return offerWood(p);
+        if (scouts.size() >= 2 || !TimberRange.forHouse(p, null)
+                || java.util.Arrays.stream(members).noneMatch(m -> m != null && !m.ready && !m.done
+                && m.supplies != null && m.supplies.logsMissing() > 0)) return null;
+        int[] bearings = {0, 2, 1, 3};
+        net.minecraft.core.Direction direction;
+        do {
+            direction = net.minecraft.core.Direction.from2DDataValue(bearings[nextBearing++ % 4]);
+        } while (!scouts.add(direction));
+        var trip = MaterialTrip.timber(tasks.claims(), p, 4, direction);
+        Olympus.LOG.info("event=house_scout agent={} bearing={} scouts={}", helper.alias(), direction, scouts.size());
+        return new JobSteps() {
+            int step;
+            @Override String name() { return "scouting for house timber"; }
+            @Override public String skillName() { return "build"; }
+            @Override public boolean canResumeAway() { return step == 1 && trip.canResumeAway(); }
+            @Override Skill next(EntityPlayerMPFake actor) {
+                if (step++ == 0) return trip;
+                if (step == 2 && WoodPool.rank(actor) > 0) reports.supplied();
+                return step == 2 ? offerWood(actor) : null;
+            }
+            @Override public void stop(EntityPlayerMPFake actor) {
+                super.stop(actor);
+                scouts.remove(trip.heading());
+            }
+        };
+    }
+
     private Agent framer;
     private final java.util.Set<Integer> timberHands = new java.util.HashSet<>();
+    private final java.util.Set<Integer> distantHands = new java.util.HashSet<>();
 
-    /** One short matching harvest per short-handed builder. A trip reserves
+    /** One matching harvest per short-handed builder. A trip reserves
      * no cells, and only a real handoff or placement can pay the bill. */
     Skill offerHarvest(Agent helper, EntityPlayerMPFake p) {
         if (phase != Phase.SUPPLY || origin == null || !layout.house() || layout.exact() || crew.contains(helper)
                 || p.blockPosition().distSqr(origin) > 64 * 64 || p.getHealth() < 12
                 || MenuActions.inventory(p).stream().filter(s -> s.count() == 0).limit(3).count() < 3) return null;
+        if (sandHouse) {
+            var job = scoutTimber(helper, p);
+            return job != null ? job : sandCrew.offer(tasks, p, origin);
+        }
         for (var worker : members) {
             if (worker == null || worker.ready || worker.done || worker.relievedBy >= 0 || worker.supplies == null
-                    || worker.supplies.logsMissing() < 8 || timberHands.contains(worker.index)) continue;
+                    || worker.supplies.logsMissing() <= 0 || worker.supplies.ranging() || timberHands.contains(worker.index)) continue;
             String wood = worker.supplies.missingSpecies();
             if (WoodPool.rank(p, wood) > 0) continue;
+            int missed = tasks.claims().timberFailures(p);
+            // A stalled crew may still need just one post. Keep one recipient available
+            // while the volunteer follows a continuous bearing beyond the local grove.
+            boolean distant = (missed >= 2 || worker.supplyTicks >= 300 || worker.supplyRestarts > 0)
+                    && TimberRange.forHouse(p, wood);
+            if (!distant && worker.supplies.logsMissing() < 8) continue;
             timberHands.add(worker.index);
             var yard = SiteSurvey.at(origin, layout, layout.center(), 0, -4);
-            var gather = new Gather(tasks.claims(), 4, null, 40).ofWood(wood).search(GroveMemory.bearing(helper.slot(), 1));
+            Skill gather;
+            if (distant) {
+                distantHands.add(worker.index);
+                // WoodGift reserves the courier's last log, even when just one post is missing.
+                gather = TimberRange.supply(tasks.claims(), helper, p, worker.supplies.logsMissing() + 1, wood);
+            } else {
+                gather = new Gather(tasks.claims(), 4, null, 40).ofWood(wood).search(GroveMemory.bearing(helper.slot(), 1));
+            }
             Olympus.LOG.info("event=timber_volunteer agent={} worker={} species={} missing={}", helper.alias(),
                     crew.get(worker.index).alias(), wood == null ? "any" : wood, worker.supplies.logsMissing());
             return new JobSteps() {
                 private int stage;
                 @Override String name() { return "bringing timber to the builders"; }
                 @Override public String skillName() { return "build"; }
+                @Override public boolean canResumeAway() { return stage == 1 && gather.canResumeAway(); }
                 @Override Skill next(EntityPlayerMPFake player) {
                     if (phase != Phase.SUPPLY) return null;
                     if (stage++ == 0) return gather;
+                    if (stage == 2 && distant && WoodPool.rank(player, wood) > 0) reports.supplied();
                     if (stage == 2 && player.blockPosition().distSqr(yard) > 8 * 8)
                         return ForestReturn.homeward(tasks, player, yard, 6);
                     if (stage <= 3) {
@@ -465,12 +530,13 @@ final class BaseProject extends ConstructionJob {
                 }
                 @Override public Outcome tick(EntityPlayerMPFake player) {
                     if (stage == 1 && (phase != Phase.SUPPLY || worker.ready || worker.done)
-                            && gather.canRegroup()) return Outcome.FAILED;
+                            && gather instanceof Gather shortTrip && shortTrip.canRegroup()) return Outcome.FAILED;
                     return super.tick(player);
                 }
                 @Override public void stop(EntityPlayerMPFake player) {
                     super.stop(player);
                     timberHands.remove(worker.index);
+                    distantHands.remove(worker.index);
                 }
             };
         }
@@ -639,6 +705,13 @@ final class BaseProject extends ConstructionJob {
 
     /** Ticks in which nobody on a house found wood, finished a kit, levelled a cell or laid a block. */
     private static final int QUIET = 7200;
+
+    private boolean awaitingTimber() {
+        if (!scouts.isEmpty() || !distantHands.isEmpty()) return true;
+        for (var worker : members)
+            if (worker != null && worker.supplies != null && worker.supplies.ranging()) return true;
+        return false;
+    }
 
     private final class Worker implements Skill {
         private final int index;
@@ -811,13 +884,15 @@ final class BaseProject extends ConstructionJob {
             ++ticks;
             // Time spent gathering does not expire paid work as the last wall goes up.
             // Only a real pickup, completed kit or verified placement extends the shift.
-            int progress = reports.timberRevision() + supplied + placed.size() + (grade == null ? 0 : grade.graded());
+            int progress = reports.supplyRevision() + supplied + placed.size() + (grade == null ? 0 : grade.graded());
             if (progress != lastProgress) {
                 lastProgress = progress;
                 progressAt = ticks;
             }
             // Another crew takes over a house, so this one need not wait out most of an hour for its last log.
             int quiet = layout.house() ? Math.min(QUIET, deadline) : deadline;
+            if (phase == Phase.SUPPLY && ticks - progressAt > quiet && awaitingTimber())
+                quiet = Math.max(quiet, 12000);
             if (ticks - progressAt > quiet || ticks > 3 * deadline)
                 return fail((phase == Phase.SUPPLY ? "timed out gathering materials." + shortages()
                         : "timed out during " + phase.name().toLowerCase(Locale.ROOT) + "."));
@@ -1206,6 +1281,8 @@ final class BaseProject extends ConstructionJob {
                             ? new BaseSupplies(tasks, origin, layout, coverage, reports, 0, -1, requestedRoof)
                             : new BaseSupplies(tasks, origin, layout, index, reports, extraPlanks, coverage, requestedRoof);
                     supplies.frame(frame);
+                    if (sandHouse) supplies.assist(sandCrew, () -> !scouts.isEmpty());
+                    else if (layout.house()) supplies.assist(null, () -> distantHands.contains(index));
                     if (rebuilt && frame == null) supplies.remaining(b -> built(b) == null, ladders(coverage < 0 ? index : coverage));
                     if (studio) supplies.masonry(masonry);
                     if (index == 0 && floor != null && !floor.done()) supplies.floor(floor.size());
@@ -1220,7 +1297,8 @@ final class BaseProject extends ConstructionJob {
                         supplyTicks = 0;
                         return Outcome.RUNNING;
                     }
-                    if (phase == Phase.SUPPLY && supplies.seekingWood() && (result == Outcome.FAILED || supplyTicks > 1350 && emptyWood(player))
+                    if (phase == Phase.SUPPLY && supplies.seekingWood() && !supplies.ranging() && !distantHands.contains(index)
+                            && (result == Outcome.FAILED || supplyTicks > 1350 && emptyWood(player))
                             && reassign(player)) return Outcome.RUNNING;
                     if (result == Outcome.FAILED && supplies.seekingWood() && layout.house()
                             && !layout.local().tower() && index > 0 && !reassigned
@@ -1601,7 +1679,7 @@ final class BaseProject extends ConstructionJob {
             if (preparationTrip != null && !preparationTrip.yieldForRetreat(player)) return false;
             if (phase == Phase.GRADE && grader == index && grade != null && !grade.yieldForRetreat(player)) return false;
             if (provisioning() && !ready && supplies != null) {
-                if (supplies.harvesting()) {
+                if (supplies.harvesting() && !supplies.ranging()) {
                     supplies.stop(player);
                     supplies = null;
                 } else if (!supplies.yieldForRetreat(player)) return false;

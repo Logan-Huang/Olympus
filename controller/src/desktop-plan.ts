@@ -6,6 +6,7 @@ import { accessToken, signIn, signOut } from './plan-identity.js';
 import type { Account, PlanStore } from './plan-storage.js';
 import { slotId, slots } from './profiles.js';
 import { parseBrief } from './design.js';
+import { drawingDraft } from './house-drawing.js';
 import { OlympusEngine } from './engine.js';
 
 const id = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -22,14 +23,15 @@ export const planLaunch = z.strictObject({
 }).refine(o => o.designOnly ? o.model === 'gpt-6.3-astra' && o.slots.length === slots.length : o.cap > 0);
 
 export const draftOptions = z.strictObject({
-  id, consent: z.literal(true), instruction: z.string().max(512).refine(s => !!parseBrief(s)?.concept),
+  id, consent: z.literal(true), instruction: z.string().max(512).refine(s => !!drawingDraft(s) || !!parseBrief(s)?.concept),
 });
 
 /** A single, owner-requested concept. No launcher, gameplay channels or persistent memory. */
 export async function studioDraft(plan: ChatPlan, instruction: string) {
-  const brief = parseBrief(instruction);
-  if (!brief?.concept || !plan.designOnly) throw new Error('Expected an Astra concept draft');
-  const { wood, finish } = brief.fixed;
+  const draft = drawingDraft(instruction);
+  const brief = draft ? undefined : parseBrief(instruction);
+  if (!(brief?.concept || draft) || !plan.designOnly) throw new Error('Expected an Astra concept draft');
+  const { wood, finish } = brief?.fixed ?? {};
   const engine = new OlympusEngine({ database: ':memory:', ownerIds: [consoleId] }, undefined, plan);
   try {
     const proposal = await engine.designArchitecture({
@@ -39,6 +41,8 @@ export async function studioDraft(plan: ChatPlan, instruction: string) {
         tiles: finish.tile ? [finish.tile] : [], woods: wood ? [wood] : [] } }),
     });
     const a = proposal.action;
+    if (proposal.source === 'chatgpt' && a.type === 'drawing' && drawingDraft(instruction))
+      return 'Astra ' + JSON.stringify(a);
     if (proposal.source !== 'chatgpt' || a.type !== 'design' || !a.studio || !a.concept)
       throw new Error('No approved concept');
     // Use the same closed receipt as the live Studio path. Never return raw model text.

@@ -44,6 +44,22 @@ final class BlockCut implements Skill {
         return new BlockCut(pos, Vec3.atCenterOf(pos).add(0, 0.499, 0));
     }
 
+    /** An individually reserved, visible village bale. Never add hay to general terrain cuts. */
+    static BlockCut bale(BlockPos pos) {
+        var cut = new BlockCut(pos, Vec3.atCenterOf(pos));
+        cut.bale = true;
+        return cut;
+    }
+    private boolean bale;
+
+    /** Only the visible masonry on a reserved stair around a confirmed pyramid mosaic. */
+    static BlockCut pyramid(BlockPos pos, Vec3 point) {
+        var cut = new BlockCut(pos, point);
+        cut.pyramid = true;
+        return cut;
+    }
+    private boolean pyramid;
+
     /** Wild leaves, trunks and loose ground cover only, for someone climbing down out of a tree or digging in. */
     static BlockCut foliage(BlockPos pos, Vec3 point, Claims claims) {
         var cut = new BlockCut(pos, point);
@@ -138,7 +154,9 @@ final class BlockCut implements Skill {
                 || player.isPassenger() || !Protection.permits(player, pos)) return fail("unsafe cut");
         var current = player.level().getBlockState(pos);
         if (seen == null) {
-            if (foliage != null ? !wild(player, pos, current, foliage) : !cuttable(player, pos, current)) return fail("not a block to cut at " + pos.toShortString());
+            boolean valid = pyramid ? PyramidTrip.masonry(current) : bale ? current.is(Blocks.HAY_BLOCK)
+                    : foliage != null ? wild(player, pos, current, foliage) : cuttable(player, pos, current);
+            if (!valid) return fail("not a block to cut at " + pos.toShortString());
             seen = current;
         }
         var hit = Sight.aim(player, pos, point);

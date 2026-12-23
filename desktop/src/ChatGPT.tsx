@@ -131,7 +131,7 @@ export function ChatGPT({monitor:m}:{monitor:Monitor}) {
         : dialog==='logout'?<><p>Revoke access for {account?.email} and clear the saved tokens on this computer?</p>
           <button disabled={disabled} onClick={()=>void run({type:'logout',id})}>Sign out</button></>
         : <><p>{account?.email} · {model} · {slots.map(nameOf).join(', ')}</p>
-          {designOnly ? <p>Design previews send the brief and agent alias to OpenAI. Attached Studio plots include a relative map of explored ground. Automatic houses send relative ground heights, foundation options, house details and material counts. A displaced scout may request a second design after a new survey. Chat and absolute coordinates stay local. Without Astra, crews use the surveyed default and new agent previews pause.</p>
+          {designOnly ? <p>Astra draws each new house from scratch. Studio sends your brief, designer alias and any attached terrain survey to OpenAI. Crews send relative heights, hazards, local resources and building stock. Automatic designs may retry after a failed review. Chat and world coordinates stay local. Without an Astra grant, new automatic houses wait.</p>
             : <p>For Talk and Design in Messages, Olympus sends your instruction and the agent’s alias to OpenAI. Talk also includes team aliases and current tasks.
             Minecraft player chat and independent work stay local.</p>}
           <p>{designOnly?'This profile will also be used for designs on future starts with no Olympus request cap. ChatGPT limits apply.':

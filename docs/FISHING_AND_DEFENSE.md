@@ -1,5 +1,13 @@
 # Fishing, taming and defense
 
+## Village supplies
+
+Free residents on balanced Civilization duty check recent village sightings within 32 blocks. A visible villager, bell or unopened village chest marks nearby hay as a food source. Residents cut a bale, pick it up and turn it into nine wheat. A visible or carried workbench lets them bake three loaves. Protect private hay stacks near villages with a protected area. A bale has no visible record of who placed it.
+
+Only visible, unnamed single chests with an original Minecraft village loot table qualify. The worker checks the table again at the chest and looks at items only through the opened menu. Valuable stacks go first. Opened chests, double chests, protected areas and registered construction sites are excluded.
+
+With combat enabled, a healthy, fed resident with an axe can challenge a visible village iron golem. A worker needs three dirt blocks or enough cobblestone, cobbled deepslate and dirt with a usable pickaxe. The worker jumps and places three blocks underfoot, strikes from the top with a charged axe, removes the paid blocks and collects the iron. Uneven ground, lost sight or an interruption can end the attempt. Stopping combat immediately cancels this job and may leave part of the pillar. Player-built, named and leashed golems are excluded. Ordinary defense still treats golems as protected bystanders.
+
 ## Food and wool
 
 A balanced Civilization player with melee defense enabled and a usable axe may take a short daytime hunt for food or wool. The player approaches one visible adult sheep, cow or pig, waits for a charged swing and jumps for a descending strike when there is clearance. The server decides damage. The worker checks for real drops, leaves babies and named, leashed or visibly penned animals alone, and can cook meat at a visible furnace with fuel. A fence out of sight is an unreliable ownership signal. Mark animal pens as protected. Disabling defense cancels an active hunt.

@@ -121,6 +121,7 @@ final class Consultation implements Skill {
         try {
             switch (proposal.action()) {
                 case Protocol.Design ignored -> { return fail("preview requires an architecture request"); }
+                case Protocol.Drawing ignored -> { return fail("drawing requires an architecture request"); }
                 case Protocol.DistrictVote ignored -> { return fail("district requires a surveyed area"); }
                 case Protocol.Technical ignored -> { return fail("technical builds require an architecture request"); }
                 case Protocol.Wait ignored -> {

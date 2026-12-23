@@ -162,7 +162,7 @@ export class ProviderRouter {
   enabled(task: Task, agentId: string) { return this.order(task, agentId).length > 0; }
 
   async generateStructuredPlan(task: Task, input: ReasoningInput, signal: AbortSignal, agentId?: string): Promise<Decision> {
-    if (input.district && (task !== 'architecture' || !this.designOnly || !agentId || !this.interactive.has(agentId)))
+    if ((input.district || input.house || input.drawing) && (task !== 'architecture' || !this.designOnly || !agentId || !this.interactive.has(agentId)))
       throw new InferenceError('unavailable');
     let failure = new InferenceError('unavailable');
     let paidAttempt = false;

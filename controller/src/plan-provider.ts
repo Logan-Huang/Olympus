@@ -108,6 +108,8 @@ export class ChatPlan {
       getUsageStatus: () => ({ ...usage, ...(Number.isFinite(this.remaining) && { requestsRemaining: this.remaining }),
         cooldownMs: Math.max(0, Math.ceil(this.next - performance.now())) }),
       generateStructuredPlan: async (input, signal) => {
+        if ((input.house || input.drawing) && (!this.designOnly || model !== 'gpt-6.3-astra'
+            || input.house && input.remoteContext !== JSON.stringify(input.house))) throw new InferenceError('unavailable');
         if (input.district && (!this.designOnly || model !== 'gpt-6.3-astra'
             || input.remoteContext !== districtContext(input.district))) throw new InferenceError('unavailable');
         if (input.task !== 'architecture' && (this.designOnly || input.task !== 'dialogue')) throw new InferenceError('unavailable');

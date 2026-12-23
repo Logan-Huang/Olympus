@@ -23,6 +23,8 @@ public final class TownDesignProbe {
     private static final List<String> CREW = List.of("Atlas", "Athena", "Apollo", "Demeter", "Persephone", "Hermes");
     private static final int[] START = {0, -8, 8, -12, 12, 16};
     private int joins, ticks;
+    private final boolean desert = "desert".equals(System.getProperty("olympus.test.galleryStyle"));
+    private int peak;
     private ProjectJournal.Entry first;
 
     // Both ServerScenario and ClearingProbe construct a gallery probe. Register the world fixture once.
@@ -51,6 +53,19 @@ public final class TownDesignProbe {
             return false;
         if (++ticks == 1) {
             server.tickRateManager().setTickRate(100);
+            if (desert) {
+                for (int x = -48; x <= 48; x++) for (int z = -48; z <= 48; z++)
+                    level.setBlockAndUpdate(new BlockPos(x, -61, z), Blocks.SAND.defaultBlockState());
+                for (int z : new int[]{-40, 40}) for (int x = -16; x <= 16; x += 8) {
+                    var base = new BlockPos(x, -60, z);
+                    for (int y = 0; y < 5; y++) level.setBlockAndUpdate(base.above(y), Blocks.BIRCH_LOG.defaultBlockState());
+                    level.setBlockAndUpdate(base.above(5), Blocks.BIRCH_LEAVES.defaultBlockState()
+                            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.DISTANCE, 1));
+                }
+                if (players.getPlayers().stream().anyMatch(p -> !p.getInventory().isEmpty())) throw new AssertionError("Expected empty packs");
+                command.accept("group mode civilization");
+                return false;
+            }
             SiteNotesProbe.checkMarker(players.getPlayerByName("AI.Atlas"));
             for (var player : players.getPlayers()) {
                 var bag = player.getInventory();
@@ -61,6 +76,26 @@ public final class TownDesignProbe {
             command.accept("group mode civilization");
         }
         var built = StockProbe.tasks().settlement.completed();
+        if (desert) {
+            var tasks = StockProbe.tasks();
+            var jobs = CREW.stream().map(n -> tasks.state(new Agent(n, n))).toList();
+            int scouts = (int) jobs.stream().filter(s -> s.contains("scouting for house timber")).count();
+            peak = Math.max(peak, scouts);
+            if (ticks % 400 == 0) Olympus.LOG.info("DESERT_WORK tick={} jobs={}", ticks, jobs);
+            if (peak > 2 || ticks > 16000) throw new AssertionError("Desert jobs " + jobs);
+            if (built.isEmpty()) return false;
+            var home = built.getFirst();
+            long shell = home.cells().stream().filter(b -> b.item().equals("sandstone")).count();
+            if (peak != 2 || shell != 95 || home.cells().size() != 96 || home.verified().size() != 96
+                    || !home.state().equals("built")) throw new AssertionError("Shell " + shell + " peak " + peak);
+            for (var b : home.cells()) {
+                var at = new BlockPos(home.x()+b.x(), home.y()+b.y(), home.z()+b.z());
+                if (!level.getBlockState(at).is(b.role() == Blueprint.Role.DOOR ? Blocks.BIRCH_DOOR : Blocks.SANDSTONE))
+                    throw new AssertionError("Unpaid or wrong block " + at);
+            }
+            Olympus.LOG.info("DESERT_HOUSE ticks={} sandstone={} peakScouts={} receipts={}", ticks, shell, peak, home.verified().size());
+            return true;
+        }
         if (built.isEmpty()) return false;
         if (first == null) {
             first = built.getFirst();

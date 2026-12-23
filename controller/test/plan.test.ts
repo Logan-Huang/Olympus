@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { OlympusEngine, type OwnerCommand } from '../src/index.js';
 import { Site, StudioStyle } from '../src/contracts.js';
-import { manageAccount, planLaunch } from '../src/desktop-plan.js';
+import { manageAccount, planLaunch, studioDraft } from '../src/desktop-plan.js';
 import { consoleId } from '../src/launcher.js';
 import { accessToken, signIn, signOut } from '../src/plan-identity.js';
 import { issuer, resource } from '../src/plan-login.js';
@@ -260,10 +260,26 @@ test('largest site and its optional surface chart fit the existing request budge
     })),
   };
   assert.ok(Site.safeParse(site).success);
-  const review = Site.parse({ ...site, portal: true, surroundings: Array<string>(13).fill('0WLT?1234az9h') });
+  const review = Site.parse({ ...site, portal: true, surroundings: Array<string>(13).fill('0WLT?1234az9h'),
+    resources: { columns: 4096, sand: 1100, redSand: 1200, rock: 1200, trees: 596, timber: 'mangrove' } });
   assert.ok(Buffer.byteLength(JSON.stringify(review)) <= 4096);
   assert.ok(!Site.safeParse({ ...review, x: 10, z: -10 }).success);
   assert.ok(!Site.safeParse({ ...review, portal: false }).success);
+});
+
+test('desert reviews describe measured sources and constrain both designs to a sandstone shell', () => {
+  const resources = { columns: 82, sand: 74, redSand: 0, rock: 2, trees: 0 };
+  const site = Site.parse({ width: 7, depth: 7, turns: 0, wood: 'oak', styles: ['modern', 'greek'], stage: 'early',
+    boards: 0, stone: 0, earth: 0, district: false, resources, shell: 'sandstone',
+    plots: [{ east: 0, up: 0, south: 0, effort: 12, overlap: 0, blocks: 96, rows: Array<string>(10).fill('.......') }] });
+  const input: ReasoningInput = { task: 'architecture', context: JSON.stringify(site), memories: [], site };
+  assert.match(prompt(input).system, /sandstone crafted from four/);
+  const vote = { type: 'design', width: 7, depth: 7, wood: 'oak', turns: 0, style: 'greek', plot: 0 };
+  assert.deepEqual(parsePlan(input, { action: vote }), vote);
+  assert.throws(() => parsePlan(input, { action: { ...vote, style: 'rustic' } }), /invalid_response/);
+  for (const extra of [{ sand: -1 }, { trees: 10 }, { x: 10 }, { timber: 'unknown' }])
+    assert.ok(!Site.safeParse({ ...site, resources: { ...resources, ...extra } }).success);
+  assert.ok(!Site.safeParse({ ...site, shell: 'diamond_block' }).success);
 });
 
 test('a portal beside the house is only voted on when the survey offers one', () => {
@@ -287,6 +303,49 @@ test('a portal beside the house is only voted on when the survey offers one', ()
   assert.throws(() => parsePlan({ task: 'architecture', context: '{}', memories: [] }, { action: { ...plotless, portal: true } }), /invalid_response/);
 });
 
+test('Astra authors the blocks for both surveyed houses and standalone Studio with no template fallback', async t => {
+  const model='gpt-6.3-astra';
+  const grant=()=>new ChatPlan(consoleId,new Map(slots.map(s=>[s,model])),10,async ()=>'fixture',undefined,true);
+  const opts={database:':memory:',ownerIds:[consoleId],queue:{minIntervalMs:0,retries:0}};
+  const engine=new OlympusEngine(opts,undefined,grant());
+  const local=new OlympusEngine(opts);
+  t.after(()=>{ engine.close(); local.close(); });
+  const house={resources:{columns:40,sand:35,redSand:0,rock:0,trees:0},stock:{},homes:0,portal:false,
+    materials:['sandstone'],gatherable:['sandstone'],surroundings:Array<string>(13).fill('01234W6L89a?T')};
+  const draw=()=>({...request('Athena'),instruction:'Draw a survival house',house});
+  const plan={type:'drawing',width:7,depth:7,strokes:['sandstone 0 0 0 6 3 6','air 1 1 1 5 2 5',
+    'air 2 1 0 2 2 0','sandstone 0 4 1 1 4 4']};
+  const brief='Studio draft Custom 7x7 · Build a sandstone home · Drawing';
+  const replies=[plan,plan,{...plan,strokes:[...plan.strokes,'oak_log 4 4 4 4 4 4']},
+    {type:'design',style:'rustic',width:7,depth:7,wood:'oak',turns:-1},plan,plan];
+  const sent:unknown[]=[];
+  t.mock.method(globalThis,'fetch',async(_:string,req:RequestInit)=>{
+    const body=JSON.parse(String(req.body));
+    sent.push({model:body.model,input:JSON.parse(body.input[0].content),instructions:body.instructions});
+    return completed(replies.shift());
+  });
+  await assert.rejects(local.designArchitecture(draw()));
+  await assert.rejects(engine.designArchitecture({...draw(),ownerName:'Human'}));
+  const withCoordinate={...house,x:90};
+  await assert.rejects(engine.designArchitecture({...draw(),house:withCoordinate}));
+  await assert.rejects(engine.designArchitecture({...draw(),house:{...house,surroundings:[]}}));
+  assert.deepEqual((await engine.designArchitecture(draw())).action,plan);
+  const preview={...draw(),preview:true as const,instruction:'Make a desert house'};
+  assert.deepEqual((await engine.designArchitecture(preview)).action,plan);
+  for(let i=0;i<2;i++) assert.equal((await engine.designArchitecture(draw())).action.type,'wait');
+  assert.equal((await engine.designArchitecture({...draw(),house:{...house,gatherable:[],stock:{sandstone:3}}})).action.type,'wait');
+  const receipt=await studioDraft(grant(),brief);
+  assert.deepEqual(JSON.parse(receipt.slice(6)),plan);
+  assert.equal(sent.length,6);
+  for(const [index,data] of sent.entries()) {
+    const request=data as {model:string;input:unknown;instructions:string};
+    assert.equal(request.model,model);
+    assert.match(request.instructions,/from scratch/);
+    if(index===1) assert.deepEqual(request.input,{...house,brief:preview.instruction});
+    else if(index<4) assert.deepEqual(request.input,house);
+  }
+});
+
 test('only the all-Astra design launch can review anonymous plots, within cap and current offers', async t => {
   const model = 'gpt-6.3-astra';
   const plot = { east: 0, up: 0, south: 0, effort: 12, overlap: 1, blocks: 181,
@@ -294,6 +353,7 @@ test('only the all-Astra design launch can review anonymous plots, within cap an
   const vote = { type: 'design', width: 7, depth: 7, wood: 'oak', turns: 0, style: 'rustic', plot: 1 };
   const surroundings = Array<string>(13).fill('01234W6L89a?T');
   const site = { width: 7, depth: 7, turns: 0, wood: 'oak', styles: ['medieval', 'rustic'], stage: 'early', surroundings,
+    resources: { columns: 131, sand: 14, redSand: 0, rock: 10, trees: 32, timber: 'oak' },
     boards: 2, stone: 7, earth: 1, district: false, plots: [plot, { ...plot, east: 1 }] } as const;
   const review = () => ({ ...request('Athena'), instruction: 'Review surveyed house site',
     site: { ...site, styles: [...site.styles], plots: [...site.plots] } });
@@ -307,6 +367,7 @@ test('only the all-Astra design launch can review anonymous plots, within cap an
     const data = JSON.parse(String(req.body));
     assert.equal(data.model, model);
     assert.deepEqual(JSON.parse(data.input[0].content), site);
+    assert.match(data.instructions, /observed surface columns/);
     assert.match(data.instructions, /zero-based plot/);
     return completed(responses.shift());
   });

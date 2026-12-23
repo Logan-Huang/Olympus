@@ -57,6 +57,10 @@ final class Claims {
         groves.missed(player.getUUID(), player.level().getServer().getTickCount());
     }
 
+    void missedTimber(ServerPlayer player, int previousMisses) {
+        groves.missed(player.getUUID(), player.level().getServer().getTickCount(), previousMisses);
+    }
+
     String trees(ServerPlayer player) {
         if (player.level() != player.level().getServer().overworld()) return "Our tree map covers the Overworld.";
         return chart.directions(player.getBlockX(), player.getBlockY(), player.getBlockZ(),

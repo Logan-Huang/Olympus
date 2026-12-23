@@ -44,6 +44,11 @@ final class Blueprint {
         return turns > 0 ? plan.rotate(turns) : plan;
     }
 
+    static Blueprint sandHouse(List<Block> cells, int turns) {
+        var plan = new Blueprint(7, 7, cells, true, turns == -1);
+        return turns > 0 ? plan.rotate(turns) : plan;
+    }
+
     static Blueprint cottage(String style, int width, int depth, String wood, int turns) {
         if (!Cottage.supported(style, width, depth)) return house(style, width, depth, wood, turns);
         if (!HouseStyle.accepts(style, width, depth, wood, turns))
@@ -170,12 +175,16 @@ final class Blueprint {
         var counts = new TreeMap<String, Integer>();
         Block entrance = null;
         Block torch = null;
+        String shell = null;
         for (var b : requested) {
             if (b.x < 0 || b.x >= width || b.z < 0 || b.z >= depth || b.y < (house ? -1 : 0) || b.y > (lodge || bay ? MAX_ESTATE_TOP : house && !imported && width == 7 && depth == 7 ? 6 : house ? 5 : 2)) {
                 throw new IllegalArgumentException("Block outside local bounds");
             }
             int edges = (b.x == 0 || b.x == width - 1 ? 1 : 0) + (b.z == 0 || b.z == depth - 1 ? 1 : 0);
-            boolean valid = lodge || bay || loft || (house ? HouseEnvelope.valid(b, edges, entrance == null) : switch (b.role) {
+            boolean stoneCorner = house && !imported && width == 7 && depth == 7 && edges == 2
+                    && b.y >= 0 && b.y < 2 && b.role == Role.POST && SandHouse.stone(b.item);
+            if (stoneCorner) shell = b.item;
+            boolean valid = lodge || bay || loft || stoneCorner || (house ? HouseEnvelope.valid(b, edges, entrance == null) : switch (b.role) {
                 case DOOR -> entrance == null && b.y == 0 && edges == 1 && isWood(b.item, "_door");
                 case WALL -> b.y < 2 && edges > 0 && isWood(b.item, "_planks");
                 case LIGHT -> torch == null && b.y == 0 && edges == 0 && b.item.equals("torch");
@@ -194,6 +203,11 @@ final class Blueprint {
         // Each admitted cell belongs to the perimeter, roof or one optional interior light.
         int required = width * depth + 2 * (2 * width + 2 * depth - 4);
         if (house) {
+            // A sandstone post identifies a single-material bill, including on journal restore.
+            if (shell != null) for (var b : requested) {
+                if (b.role != Role.FOUNDATION && b.role != Role.DOOR && !shell.equals(b.item))
+                    throw new IllegalArgumentException("Mixed sandstone house materials");
+            }
             if (lodge && entrance != null) ForestLodge.check(width, depth, requested, entrance);
             else if ((bay || loft) && entrance != null) BayHouse.check(width, depth, requested, entrance);
             else HouseEnvelope.check(width, depth, requested, entrance);

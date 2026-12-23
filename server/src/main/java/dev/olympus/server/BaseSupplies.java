@@ -18,6 +18,16 @@ final class BaseSupplies extends JobSteps {
     private final String requestedRoof;
     private java.util.Map<Blueprint.Block, String> masonry = java.util.Map.of();
     private boolean studio;
+    private final String shell;
+    private boolean metCrew;
+    private java.util.function.BooleanSupplier scouts = () -> false;
+    private SandCrew sandCrew;
+    private boolean offered;
+    private int lastOffered;
+    void assist(SandCrew crew, java.util.function.BooleanSupplier active) {
+        sandCrew = crew;
+        scouts = active;
+    }
     private String finishShortage;
     private int finishAttempts;
     private boolean searched;
@@ -59,6 +69,7 @@ final class BaseSupplies extends JobSteps {
         this.leader = index == 0 && coverage < 0;
         this.layout = layout;
         this.needed = layout.plankCount(index) + extraPlanks;
+        this.shell = SandHouse.shell(layout.local());
     }
 
     @Override String name() {
@@ -70,6 +81,8 @@ final class BaseSupplies extends JobSteps {
     boolean seekingWood() { return harvesting() && !layout.exact() && finishShortage == null; }
 
     private SupplyTrip trip;
+    private Skill expedition;
+    boolean ranging() { return expedition != null; }
     boolean canHandOff() {
         return trip != null && trip.request != null && !trip.stopped && !trip.paused
                 && !trip.request.holding() && !trip.request.delivered()
@@ -120,6 +133,18 @@ final class BaseSupplies extends JobSteps {
     String wood() { return wood; }
 
     @Override boolean recover(EntityPlayerMPFake p, Skill failed) {
+        // A small crew may have no volunteers. Only leave once the local search and
+        // reported alternatives are exhausted and there is no pending delivery.
+        if (failed instanceof SupplyTrip dry && layout.house() && !layout.exact() && dry.stopped
+                && dry.logs == 0 && !scouts.getAsBoolean() && p.onGround() && Farm.ready(p)
+                && TimberRange.forHouse(p, dry.species)) {
+            var builder = tasks.assignedBuilder(p);
+            if (builder != null) {
+                stage = Stage.COUNT;
+                expedition = TimberRange.supply(tasks.claims(), builder, p, dry.requested, dry.species);
+                return true;
+            }
+        }
         if (failed == millDeposit) {
             Olympus.LOG.info("event=mill_stow_failed agent={} reason={}", p.getScoreboardName(), failed.detail());
             // Storage is optional. Recount after a closed or changed chest,
@@ -170,10 +195,18 @@ final class BaseSupplies extends JobSteps {
     }
 
     @Override void completed(EntityPlayerMPFake p, Skill child) {
+        if (child == expedition) {
+            expedition = null;
+            timberVisits.clear();
+            if (shell == null) reports.supplied();
+        }
         if (child == millDeposit) millDoors.clear();
+        if (shell != null && (child instanceof MaterialTrip || child instanceof Craft || child instanceof SupplyTrip))
+            reports.supplied();
     }
 
     @Override Skill next(EntityPlayerMPFake player) {
+        if (expedition != null) return expedition;
         if (!checkedCanopy && !layout.house()) {
             checkedCanopy = true;
             if (StarterDescent.stranded(player, tasks.claims()))
@@ -258,7 +291,7 @@ final class BaseSupplies extends JobSteps {
                         if (studio) {
                             var task = priceMasonry(player, inventory, columns);
                             if (task != null || finishShortage != null) return task;
-                        } else stone = BayHouse.stone(layout.local(), columns, inventory);
+                        } else if (shell == null) stone = BayHouse.stone(layout.local(), columns, inventory);
                         stone = stone.entrySet().stream().filter(e -> owed.test(e.getKey()) && (frame == null || !frame.paid(e.getKey())))
                                 .collect(java.util.stream.Collectors.toUnmodifiableMap(java.util.Map.Entry::getKey, java.util.Map.Entry::getValue));
                         if (requestedRoof != null) {
@@ -275,6 +308,32 @@ final class BaseSupplies extends JobSteps {
                             cost.merge(StudioTimber.log(layout.wood()), 2, Integer::sum);
                         }
                         timber = layout.reserve(cost, inventory, leader);
+                        if (shell != null) {
+                            // Request the few logs first so the foreman can receive deliveries in the yard.
+                            finishShortage = null;
+                            if (!metCrew) {
+                                metCrew = true;
+                                if (SandCrew.needsYard(player, yard))
+                                    return new WorkYard(tasks, origin, layout, 1.5);
+                            }
+                            if (timber.logs() == 0) {
+                                int missing = cost.getOrDefault(shell, 0) - Procure.stock(player, shell);
+                                if (sandCrew != null) sandCrew.need(index, missing);
+                                if (missing > 0) {
+                                    String grain = FieldMaterials.substitute(shell);
+                                    int loose = Procure.stock(player, grain);
+                                    finishShortage = missing + " " + shell;
+                                    if (loose >= 4) return tasks.craft(shell, Math.min(missing, loose / 4));
+                                    if (sandCrew != null && (!offered || missing < lastOffered) && Procure.stock(player, shell) > 0) {
+                                        lastOffered = missing;
+                                        offered = true;
+                                        return sandCrew.receive(player, missing);
+                                    }
+                                    offered = false;
+                                    return MaterialTrip.sand(tasks.claims(), player, grain, Math.min(64, 4 * missing - loose), origin);
+                                }
+                            }
+                        }
                         if (timber.logs() > 0) {
                             var need = timber.exact() == null
                                     ? new StockRun.Need(timber.logs(), timber.boardShortage(cost, inventory), "", 0)
@@ -306,7 +365,7 @@ final class BaseSupplies extends JobSteps {
                             return new SupplyTrip(Math.min(64, missing), contract.needs().getOrDefault(species + "_planks",0),
                                     inventory, species);
                         }
-                        stage = timber.logs() > 64 ? Stage.COUNT : Stage.PLANKS;
+                        stage = timber.logs() > 64 || shell != null && timber.logs() > 0 ? Stage.COUNT : Stage.PLANKS;
                         if (timber.logs() > 0) return new SupplyTrip(Math.min(64, timber.logs()), batches * 4, inventory);
                         continue;
                     }
@@ -444,6 +503,7 @@ final class BaseSupplies extends JobSteps {
     }
 
     @Override public void stop(EntityPlayerMPFake player) {
+        if (sandCrew != null) sandCrew.need(index, 0);
         reports.leaveYard(index);
         super.stop(player);
     }
@@ -571,6 +631,7 @@ final class BaseSupplies extends JobSteps {
         private BlockPos lastFooting;
         private BlockPos report;
         private int waiting;
+        private int scoutWait;
         private int logs;
         private boolean stopped;
         private int settled;
@@ -659,6 +720,11 @@ final class BaseSupplies extends JobSteps {
                 }
             }
             if (!stopped) {
+                if ((scouts.getAsBoolean() || shell != null && ++scoutWait <= 60) && logs == 0
+                        && harvest instanceof Gather gather && gather.canReceiveWood() && gather.yieldForRetreat(player)) {
+                    request.post(requested, boards, true);
+                    return Outcome.RUNNING;
+                }
                 var result = harvest.tick(player);
                 if (harvest instanceof Gather gathering)
                     request.post(requested - gathering.collected(), boards, result == Outcome.RUNNING && gathering.canReceiveWood());
@@ -763,6 +829,7 @@ final class BaseSupplies extends JobSteps {
 
         @Override public String detail() {
             if (escape != null) return escape.detail();
+            if (scouts.getAsBoolean() && !paused && logs == 0) return "waiting for the timber scouts";
             if (paused) return "waiting for the crew's wood delivery";
             if (gathered != null) return "checking collected supplies";
             if (walk != null) return "following a wood report " + walk.detail();

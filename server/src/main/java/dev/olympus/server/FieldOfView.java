@@ -20,6 +20,9 @@ import net.minecraft.core.registries.BuiltInRegistries;
  * Direct queries through Sight are available immediately, even between background samples. */
 final class FieldOfView {
     final ForageMap forage = new ForageMap();
+    final VillageFinds villages = new VillageFinds();
+    final PyramidFinds pyramids = new PyramidFinds();
+    final TreasureFinds treasure = new TreasureFinds();
     private record Seen(BlockState state, int tick) {}
     private final Map<UUID, View> observers = new LinkedHashMap<>();
     private final Map<BlockPos, UUID> incoming = new java.util.HashMap<>();
@@ -98,6 +101,7 @@ final class FieldOfView {
         finishes.revisit(p);
         int now = p.level().getServer().getTickCount();
         int turn = view.pass++;
+        boolean checkedShore = false;
         // Interleave all quadrants while walking. Do not rotate the player's head.
         for (int i = 0; i < 24; i++) {
             Vec3 end;
@@ -128,6 +132,13 @@ final class FieldOfView {
             var state = p.level().getBlockState(pos);
             finishes.seen(pos,state);
             fieldSource(state, pos, now);
+            villages.seen(p, pos, state, now);
+            pyramids.seen(p, pos, state, hit.getDirection(), now);
+            treasure.seen(p, pos, state, now);
+            if (!checkedShore && TreasureFinds.shore(state) && p.blockPosition().distSqr(pos) <= 12 * 12) {
+                treasure.lookForWater(p, pos, turn, now);
+                checkedShore = true;
+            }
             view.remember(pos,state,now,palette);
             KnownSpawners.seen(p, pos, state);
         }
@@ -313,7 +324,8 @@ final class FieldOfView {
         for (var entry : view.cells.reversed().entrySet()) {
             if (budget-- == 0 || now - entry.getValue().tick() > 200) break;
             var state = entry.getValue().state();
-            if (!state.is(BlockTags.DIRT) && !state.is(net.minecraft.world.level.block.Blocks.STONE)) continue;
+            if (!state.is(BlockTags.DIRT) && !state.is(BlockTags.SAND)
+                    && !state.is(net.minecraft.world.level.block.Blocks.STONE)) continue;
             var pos = entry.getKey().above();
             double d = pos.distSqr(p.blockPosition());
             int dy = pos.getY() - p.getBlockY();
