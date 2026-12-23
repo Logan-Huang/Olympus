@@ -1,6 +1,7 @@
 package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.tags.EntityTypeTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
@@ -13,9 +14,14 @@ import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 
 /** One short, bounded look independent of the current opponent or weapon. A shot never grants a target. */
-record IncomingShot(Vec3 source, boolean splash, CombatPlan.Approach path) {
+record IncomingShot(Vec3 source, boolean splash, CombatPlan.Approach path, Projectile body) {
     private static final EntityTypeTest<Entity, Projectile> SHOTS = EntityTypeTest.forClass(Projectile.class);
     private static final int LIMIT = 6;
+
+    /** A ghast's fireball or a breeze's wind charge can be hit back the way it came. */
+    boolean returnable() {
+        return body.typeHolder().is(EntityTypeTags.REDIRECTABLE_PROJECTILE);
+    }
 
     static IncomingShot observe(EntityPlayerMPFake player) {
         var flying = new ArrayList<Projectile>(LIMIT);
@@ -35,7 +41,7 @@ record IncomingShot(Vec3 source, boolean splash, CombatPlan.Approach path) {
             var path = CombatPlan.closest(shot.getX(), shot.getY(), shot.getZ(), v.x, v.y, v.z, shot.getGravity(),
                     drag, body.x, body.y, body.z, 16);
             if (CombatPlan.incoming(path, v.length()) && CombatPlan.earlier(path, first == null ? null : first.path()))
-                first = new IncomingShot(shot.position(), splash, path);
+                first = new IncomingShot(shot.position(), splash, path, shot);
         }
         return first;
     }

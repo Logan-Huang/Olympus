@@ -133,6 +133,11 @@ final class Navigator {
         return tick(player, goal, 0.6, true, true);
     }
 
+    /** Closing with an archer. A hurt fighter still runs, since walking in only lengthens the time under fire. */
+    Result charge(EntityPlayerMPFake player, Vec3 goal, double radius) {
+        return tick(player, goal, radius, true, true);
+    }
+
     /** A hurt survivor can still walk to a reported meal or shelter. Never sprint or drop down a chute. */
     Result recover(EntityPlayerMPFake player, Vec3 goal, double radius) {
         return tick(player, goal, radius, true, false);

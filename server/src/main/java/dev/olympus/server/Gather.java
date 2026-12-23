@@ -481,7 +481,7 @@ final class Gather implements Skill {
         if (root == null) return false;
         if (tree == null && (!Sight.spots(p, target) || claims.building(target) || claims.inYard(target)
                 || !p.level().getBlockState(target).is(BlockTags.OVERWORLD_NATURAL_LOGS)
-                || !requestedWood(p.level().getBlockState(target)) || survey.joinery(p, root))) return false;
+                || !requestedWood(p.level().getBlockState(target)) || survey.post(p, root))) return false;
         opener(p, target);
         if (tunnel.untangle(p)) {
             navigator.stop(p);
@@ -538,7 +538,7 @@ final class Gather implements Skill {
     /** Commit to the tree standing on this log, unless it is taken, protected or joined to a building. */
     private boolean begin(EntityPlayerMPFake player, BlockPos pos) {
         if (skipped.contains(pos) || scout.rejected(pos) || claims.building(pos) || claims.inYard(pos)
-                || survey.joinery(player, pos) || !claims.tree(player, pos, this)) return false;
+                || survey.post(player, pos) || !claims.tree(player, pos, this)) return false;
         target = pos;
         column = pos.immutable();
         reachedOverLip = false;
@@ -854,7 +854,7 @@ final class Gather implements Skill {
         var lower = column.below();
         if (skipped.contains(lower) || occupiedByWorker(p, lower) || claims.inYard(lower) || claims.building(lower)
                 || !Protection.permits(p, lower) || !Treetops.Tree.visible(p, lower)
-                || p.level().getBlockState(lower) != expected || survey.joinery(p, lower)
+                || p.level().getBlockState(lower) != expected || survey.post(p, lower)
                 || !claims.tree(p, lower, this)) return false;
         column = target = lower;
         if (cut.keepStump(p.getBlockY(), lower.getY(), survey.tall(lower)) && outstanding == 0

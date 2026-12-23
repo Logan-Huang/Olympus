@@ -23,6 +23,16 @@ JDK 25 offline build and smoke compilation passed with 873 Java tests passed and
 
 Next measure sustained 25-player tick cost and long approaches on a large furnished build. Check escape from a full-height narrow pocket and real combat while placing high trim. Verify the new terrain outline against varied generated slopes. Studio portal frames need lighting and rare project items can still require supplies.
 
+## December 22 · Whole trees: integration notes
+
+Local only, not pushed or installed. Results and limits are in [progress](PROGRESS.md), the decision in [ADR 0037](DECISIONS/0037-whole-trees.md).
+
+- One new file in the world folder, `olympus-trees.json`. No conversion. A damaged file is left alone.
+- `Treetops`, `TreeBook`, `TreeShape`, `Crown`, `TreeRest` and `LeafShake` are new or rewritten. `Gather` keeps its entry points. A job that cuts a log on the way should hand the rest to `TreeRest`.
+- `Survey.joinery` protects woodwork that touches a log. `Survey.post` also looks at what the whole column carries. Use `post` before the first cut into a column.
+- `AgentManager.TREE_TIME` is how long a crew waits for a worker in the middle of a tree.
+- Repeat the savanna comparison with `smokeTimberField` at 60 ticks/s. At 140 on a busy machine the server falls behind and stops itself after a minute.
+
 ## December 22 · Merge with 9bcc7a8: integration notes
 
 This branch now contains main at 9bcc7a8. The remote branch was published at `d11a805`. These notes describe the branch before local integration. Results are in [progress](PROGRESS.md), decisions in [ADR 0034](DECISIONS/0034-nether-from-ordinary-play.md) and [ADR 0035](DECISIONS/0035-houses-that-keep-going.md).

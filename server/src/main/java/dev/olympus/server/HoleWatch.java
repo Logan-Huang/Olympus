@@ -38,7 +38,7 @@ final class HoleWatch {
         /** Walks refused inside such a square, how far apart they count, and over how long. A refused walk takes no time. */
         static final int REFUSALS = 4, APART = 10, BALKED = 200;
         private int minX, maxX, minZ, maxZ, paced;
-        private int refusals, firstRefusal, lastRefusal;
+        private int refusals, firstRefusal, lastRefusal, jobs;
         private int atX, atZ;
         private boolean roams;
         private final Set<Long> columns = new HashSet<>();
@@ -55,7 +55,7 @@ final class HoleWatch {
             if (!roams || now - last > 40 || Math.max(maxX, x) - Math.min(minX, x) >= WIDE || Math.max(maxZ, z) - Math.min(minZ, z) >= WIDE) {
                 minX = maxX = x;
                 minZ = maxZ = z;
-                paced = refusals = 0;
+                paced = refusals = jobs = 0;
                 roams = true;
             }
             minX = Math.min(minX, x);
@@ -93,8 +93,11 @@ final class HoleWatch {
             lastRefusal = now;
         }
 
+        /** Not one walk of a job that goes on, as a builder's up on a scaffold, but the jobs themselves. */
+        boolean hopeless(int now) { return balked(now) && jobs >= REFUSALS; }
+
         /** A walk got there: it is no bad place to start from. */
-        void arrived() { refusals = 0; }
+        void arrived() { refusals = jobs = 0; }
 
         /** One try after the other, with a pause each time, and none gets away from here. */
         boolean balked(int now) {
@@ -103,9 +106,13 @@ final class HoleWatch {
 
         boolean pacing(int now) { return paced >= PACING && now - lastWish <= RECENT; }
 
+        /** The same where nothing holds the body. A walk that feels its way round a wall takes that long and gets there. */
+        boolean lost(int now) { return paced >= 2 * PACING && now - lastWish <= RECENT; }
+
         /** Job after job that ends here is no better than walk after walk. */
         void failed(int now) {
             failed = now;
+            jobs++;
             refused(now);
         }
 
@@ -160,6 +167,8 @@ final class HoleWatch {
         int content = Integer.MIN_VALUE / 2;
         /** It has tried and found no way. The same for that. */
         int beaten = Integer.MIN_VALUE / 2;
+        /** When a reflex last had the controls instead of the job. */
+        int taken = Integer.MIN_VALUE / 2;
         int pinned = Integer.MIN_VALUE / 2, looked = Integer.MIN_VALUE / 2, pins, patience;
         /** What takes it out: {@link HoleExit}, or {@link TreeDescent} from a crown nobody walks off. */
         Skill exit;
@@ -200,6 +209,8 @@ final class HoleWatch {
         if (goal.subtract(p.position()).horizontalDistanceSqr() < 4) return;
         var body = body(p);
         int now = now(p);
+        // The steps of a fight or a flight say nothing about the job. It has its turn only after the watch.
+        if (body.watched != now) return;
         if (body.goalTick == now && body.goal != null && body.goal.distanceToSqr(p.position()) >= goal.distanceToSqr(p.position())) return;
         body.goal = goal;
         body.goalTick = now;
@@ -305,6 +316,8 @@ final class HoleWatch {
     /** Ways out begun in one place without an end to any of them. */
     private static final int STARTS = 6;
     private static final int AIR = 120;
+    /** Ticks without a reflex before a climb begins. */
+    private static final int CALM = 20;
 
     enum Turn { NONE, START, BUSY, OUT, AGAIN }
 
@@ -315,6 +328,7 @@ final class HoleWatch {
     Turn tick(EntityPlayerMPFake p, boolean busy) {
         var body = body(p);
         int now = now(p);
+        if (now - body.watched > 1) body.taken = now;
         body.watched = now;
         if (body.exit != null) {
             var result = body.exit.tick(p);
@@ -333,6 +347,8 @@ final class HoleWatch {
         if (!body.urgent && !idle && !pacing && !balked && !body.stay.vain(now)) return Turn.NONE;
         boolean rests = !balked && now < body.content && body.content - now < 10_000 || now < body.beaten && body.beaten - now < 10_000;
         if (idle && rests && now - body.goalTick > Stay.FAILED) return Turn.NONE;
+        // Between two blows a fight lets go for a moment. Nobody climbs then, unless the reflex itself has asked for it.
+        if (now - body.taken < CALM && now >= body.taken && now != body.pinned) return Turn.NONE;
         // The job climbs out by itself.
         if (now >= body.leaves && now - body.leaves <= 5) return Turn.NONE;
         if (p.isSleeping() || p.isPassenger() || p.containerMenu != p.inventoryMenu || p.isUsingItem() || !p.onGround() && !p.isInWater()) return Turn.NONE;
@@ -345,11 +361,11 @@ final class HoleWatch {
         boolean errand = now - body.goalTick <= Stay.FAILED && body.goal != null;
         boolean here = errand && !urgent && busy && near(pocket, body.goal);
         // With nothing to do and something out of view, look around first.
-        boolean vain = errand && (pacing || balked || body.stay.futile(now));
+        boolean vain = errand && (body.stay.lost(now) || balked || body.stay.futile(now));
         // A way on that is out of view counts, unless a good while of walking about in here has not found it.
         boolean hole = pacing || balked ? !pocket.room() : pocket.hole();
         boolean free = !hole && vain, crown = !here && vain && !pocket.room() && TreeDescent.stranded(p);
-        if (!crown && (!free && !hole || here || (!free || balked) && perch(p, pocket) || idle && !balked && pocket.doubt() && body.stay.length(now) < Stay.UNSURE)) {
+        if (!crown && (!free && !hole || here || (!free || balked) && !body.stay.hopeless(now) && perch(p, pocket) || idle && !balked && pocket.doubt() && body.stay.length(now) < Stay.UNSURE)) {
             body.quiet = now + 20;
             return Turn.NONE;
         }
@@ -372,7 +388,9 @@ final class HoleWatch {
         body.holeTick = body.began = now;
         var way = new HoleExit(claims, errand ? body.goal : null).avoiding(Map.copyOf(body.exits)).room(room);
         body.held = !crown && !free;
-        body.exit = crown ? new TreeDescent(claims) : free ? way.stroll() : way;
+        // The careful way down has not worked from here. Next time the last resort is allowed too.
+        var descent = body.rounds.count > 0 ? new TreeDescent(claims).bold() : new TreeDescent(claims);
+        body.exit = crown ? descent : free ? way.stroll() : way;
         Olympus.LOG.info("event={} agent={} at={} cells={} busy={} waited={} again={}", crown ? "crown_found" : free ? "stuck_found" : "hole_found", p.getScoreboardName(), feet.toShortString(),
                 pocket.cells().size(), busy, body.stay.length(now), body.rounds.count);
         return Turn.START;
