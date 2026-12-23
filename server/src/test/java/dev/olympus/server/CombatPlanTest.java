@@ -352,6 +352,12 @@ final class CombatPlanTest {
         }
     }
 
+    @Test void theWoundedLetAnAttackerCome() {
+        assertTrue(CombatPlan.frail(6.5, 3), "a zombie needs three blows");
+        assertFalse(CombatPlan.frail(6.5, 1.5), "in armor it takes five");
+        assertFalse(CombatPlan.frail(10, 13), "an axe kills at any health, so distance is no help to wait for");
+    }
+
     @Test void helpAndPursuitStayLocal() {
         assertTrue(CombatPlan.assist(24, 20, 18, true, false));
         assertFalse(CombatPlan.assist(30, 20, 18, true, false), "too far from own work");

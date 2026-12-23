@@ -146,6 +146,11 @@ final class CombatPlan {
         return raw * (1 - held / 25);
     }
 
+    /** Too hurt to step up to an attacker: it lets the other come, and strikes as it does. */
+    static boolean frail(double health, double blow) {
+        return health < 8 && health < 3 * blow;
+    }
+
     /** Health below which a worker stops trading blows and retreats. A crowd raises the floor. */
     static double retreatHealth(int hostiles) {
         return hostiles > 1 ? 10 : 8;

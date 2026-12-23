@@ -245,6 +245,7 @@ final class Combat {
     private int pairedAt = -100;
     private Claims claims;
     private int leavingUntil;
+    private int partingAt = -100;
     private String leaving = "";
     private Vec3 lane;
     private int laneAt;
@@ -1731,7 +1732,8 @@ final class Combat {
         double edge = horizontal(p, front) - front.getBbWidth() / 2;
         // A tap forward at the last moment turns the blow into a sprint hit, which throws it twice as far.
         // A sweeping blow does more against a clump, and vanilla gives one or the other.
-        boolean tap = edge < 3.5 && p.getFoodData().getFoodLevel() > 6 && !(clumped(front) && held.is(ItemTags.SWORDS));
+        boolean frail = CombatPlan.frail(p.getHealth(), hardest(p, front));
+        boolean tap = !frail && edge < 3.5 && p.getFoodData().getFoodLevel() > 6 && !(clumped(front) && held.is(ItemTags.SWORDS));
         var toward = front.position().subtract(p.position()).horizontal();
         if (tap && toward.lengthSqr() > 1e-6 && MeleeDefense.footing(p, toward.normalize())) {
             if (routed) stopApproach(p);
@@ -1739,7 +1741,7 @@ final class Combat {
             return true;
         }
         // It comes by itself. Go to it only when it does not, or when it is still far off.
-        if (nearest < 4.5 && (closing > 0.03 || front != target || now - waitedAt < 15)) {
+        if (nearest < 4.5 && (frail || closing > 0.03 || front != target || now - waitedAt < 15)) {
             if (closing > 0.03) waitedAt = now;
             if (routed) stopApproach(p);
             ground.stand(p);
@@ -1815,8 +1817,8 @@ final class Combat {
     }
 
     /**
-     * Leave a fight: run from all of them at once, toward an armed teammate if there is one, and stop once they are far
-     * enough behind to eat and heal. In a passage, close it behind with what is carried. With nowhere left to run,
+     * Leave a fight: push back whoever is at arm's length with a last blow, run from all of them at once, toward an armed
+     * teammate if there is one, and stop once they are far enough behind to eat and heal. In a passage, close it behind with what is carried. With nowhere left to run,
      * turn and hold them off, which is still better than being hit in the back.
      */
     private boolean leave(EntityPlayerMPFake p, int now, Tasks tasks) {
@@ -1828,6 +1830,7 @@ final class Combat {
             return true;
         }
         if (now < corneredUntil) return hold(p, now);
+        if (parting(p, now)) return true;
         if (barricade.tick(p, near.position(), tasks.claims(), now, () -> lower(p))) {
             stopApproach(p);
             detail = "closing the way behind me";
@@ -1840,6 +1843,41 @@ final class Combat {
         lane = null;
         corneredUntil = now + 20;
         return hold(p, now);
+    }
+
+    /**
+     * A weapon that is ready buys a head start: a blow throws the mob back and stops it for a moment. Only with time
+     * to turn round before anyone comes within reach, so a pursuer on the heels does not turn a run into a brawl.
+     */
+    private boolean parting(EntityPlayerMPFake p, int now) {
+        var held = p.getMainHandItem();
+        double cooldown = 20 / Math.max(0.05, p.getAttributeValue(Attributes.ATTACK_SPEED));
+        if (!p.onGround() || p.cannotAttackWithItem(held, 0) || CombatPlan.ticksToCharge(p.getAttackStrengthScale(0), cooldown) > 0) return false;
+        Mob victim = null;
+        double first = Double.MAX_VALUE;
+        for (int i = -1; i < brawlers.size(); i++) {
+            var mob = i < 0 ? target : brawlers.get(i);
+            if (i >= 0 && mob == target || !brawler(mob) || !mob.isAlive() || mob.isRemoved() || mob.hurtTime > 0) continue;
+            double gap = foe(p, mob).gap();
+            if (gap >= first || !p.isWithinAttackRange(held, mob.getBoundingBox(), 0) || mob != target && !open(p, mob)) continue;
+            first = gap;
+            victim = mob;
+        }
+        if (victim == null) return false;
+        var center = victim.getBoundingBox().getCenter();
+        float yaw = (float) Math.toDegrees(Math.atan2(p.getX() - center.x, center.z - p.getZ()));
+        double turn = Math.ceil(Math.abs(Heading.difference(yaw, p.getYRot())) / 60);
+        for (var mob : brawlers) if (mob.isAlive() && !mob.isRemoved() && foe(p, mob).gap() < (turn + 1) * Hostiles.pace(mob)) return false;
+        // One try at a time. A blow that something is in the way of does not hold up the run.
+        if (now - partingAt >= 20) partingAt = now;
+        else if (now - partingAt > 4) return false;
+        if (victim != target) swap(p, victim, now);
+        if (routed) stopApproach(p);
+        lower(p);
+        detail = "pushing back a " + name(victim);
+        int before = hits;
+        strike(p, now, center, false);
+        return hits > before || turn > 1;
     }
 
     /** One tick of running from every mob close by, the nearest first. False with nowhere to run. */

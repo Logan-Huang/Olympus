@@ -38,6 +38,8 @@ final class CreeperDefense {
     private boolean watching;
     private boolean separating;
     private boolean breaking;
+    /** Getting out from between two of them. No blow until that is done, unless the way out is blocked. */
+    private boolean slipping;
     private boolean crowded;
     private final ArrayList<Vec3> nearby = new ArrayList<>(LIMIT);
     private final ArrayList<Creeper> pack = new ArrayList<>(LIMIT);
@@ -87,7 +89,7 @@ final class CreeperDefense {
             if (!breaking || nearest == null || nearby.size() < 2) {
                 if (seen != null && breaking) clear(p, nearest == null ? "lost" : "other");
                 escape = null;
-                separating = false;
+                separating = slipping = false;
                 breaking = false;
             }
             seen = nearest;
@@ -119,7 +121,7 @@ final class CreeperDefense {
             if (!watching) {
                 clear(p, "watch");
                 watching = true;
-                separating = breaking = false;
+                separating = breaking = slipping = false;
                 escape = null;
                 braced = 0;
             }
@@ -128,7 +130,7 @@ final class CreeperDefense {
         // An armed worker turns to meet it again as soon as the fuse is out and there is room to do so.
         if (separating && !unsafe && seen.getSwelling(1) <= 0 && distance >= (breaking ? BREAK : 4.5)) {
             if (breaking) clear(p, "outran");
-            separating = false;
+            separating = slipping = false;
             breaking = false;
             escape = null;
         }
@@ -171,8 +173,14 @@ final class CreeperDefense {
         int slot = fair ? MeleeDefense.defenseWeapon(p, c) : -1;
         boolean armed = slot >= 0 && !p.getInventory().getItem(slot).isEmpty();
         boolean cornered = blockedSince >= 0;
+        if (!slipping && !cornered && between(p)) {
+            part(p);
+            slipping = breaking = true;
+            Olympus.LOG.info("event=creeper_break player={} distance={} health={} between=true", p.getScoreboardName(),
+                    Math.round(distance * 10) / 10.0, p.getHealth());
+        }
         // A fist keeps a creeper off a worker with nowhere to go. It is no reason to stay otherwise.
-        if (slot >= 0 && (armed || cornered || distance < 3.6)) {
+        if (slot >= 0 && (cornered || !slipping && (armed || distance < 3.6))) {
             if (slot != p.getInventory().getSelectedSlot()) Craft.select(p, slot);
             if (slot == p.getInventory().getSelectedSlot() && hit(p, c, distance, armed || cornered)) {
                 navigator.stop(p);
@@ -238,6 +246,16 @@ final class CreeperDefense {
         return !c.hasCustomName() && !c.isPassenger() && !c.isVehicle() && !c.isLeashed() && !c.isPersistenceRequired()
                 && p.canAttack(c) && c.isPickable() && EntityReach.permitted(p, c)
                 && p.level().getWorldBorder().isWithinBounds(c.getBoundingBox());
+    }
+
+    /** Two within fuse range on either side. A blow throws back only one of them, and both go off together. */
+    private boolean between(EntityPlayerMPFake p) {
+        for (int i = 0; i < pack.size(); i++) for (int j = i + 1; j < pack.size(); j++) {
+            var one = pack.get(i).position().subtract(p.position()).horizontal();
+            var two = pack.get(j).position().subtract(p.position()).horizontal();
+            if (Math.max(one.length(), two.length()) <= 3.3 && one.normalize().dot(two.normalize()) < -.25) return true;
+        }
+        return false;
     }
 
     private static boolean armed(EntityPlayerMPFake p, Creeper c) {
