@@ -113,6 +113,23 @@ final class HolePlan {
         this.dz = length < 0.01 ? 0 : dz / length;
     }
 
+    /** Whether a way out gets anywhere: feet where they had not been, or a block cut or placed. Each plan alone looks fine. */
+    static final class Headway {
+        /** Longer than any walk across a pocket, and a cut counts once it is through. */
+        static final int TICKS = 300;
+        private final java.util.Set<At> stood = new java.util.HashSet<>();
+        private int blocks, since;
+
+        /** @return false after a long time to and fro. Then the time starts again. */
+        boolean made(At feet, int blocks, int now) {
+            boolean gain = stood.add(feet) | blocks != this.blocks;
+            boolean lost = !gain && now - since > TICKS;
+            this.blocks = blocks;
+            if (gain || lost) since = now;
+            return !lost;
+        }
+    }
+
     static Pocket pocket(Ground ground, At start) { return pocket(ground, start, ROOM); }
 
     /** @param room columns a hole has at most */

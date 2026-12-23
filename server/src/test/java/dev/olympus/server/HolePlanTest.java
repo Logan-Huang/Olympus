@@ -290,4 +290,15 @@ class HolePlanTest {
         }
         assertFalse(stay.balked(10));
     }
+
+    @Test void walkingToAndFroInsideTheHoleIsNoHeadway() {
+        var headway = new HolePlan.Headway();
+        int now = 0, lost = 0;
+        for (; now <= 600; now += 10) if (!headway.made(new At(now / 10 % 2, 0, 0), 0, now)) lost++;
+        assertEquals(1, lost, "once in each 300 ticks, counted from the last new cell");
+        assertTrue(headway.made(new At(0, 0, 0), 1, 700), "a block was cut");
+        assertTrue(headway.made(new At(0, 0, 0), 1, 1000), "not longer than 300 ticks");
+        assertFalse(headway.made(new At(0, 0, 0), 1, 1001));
+        assertTrue(headway.made(new At(5, 0, 0), 1, 1400), "a cell further on");
+    }
 }
