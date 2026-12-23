@@ -1,6 +1,6 @@
 # Session handoff · December 23, 2026
 
-**December 23 · First tools and diamond gear.** On `claude/modest-knuth-7nkgm4`, not on main. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
+**December 23 · First tools and diamond gear.** Pushed to main. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
 
 - `GemPlan` is the only place that decides what a diamond is for. `FieldKit`, `ArmorSupply` and `ArmorShare` ask it. A test that expects armor right after the diamond pickaxe is out of date.
 - `CrewGems` decides who gives diamonds away and when: three for each living bot without a diamond pickaxe, nine for one trip at most. `MineTrail.owed` is fixed when a miner sets out, so nobody climbs up and down for single diamonds.
