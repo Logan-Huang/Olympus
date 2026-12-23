@@ -1364,7 +1364,8 @@ final class AgentManager {
         for (var agent : turns.order(roster.members(), idle)) {
             if (tasks.busy(agent) && !routine.onShift(agent) || projectMember(agent)) continue;
             // Allow group login to settle. A missing third player must not suspend work indefinitely.
-            if (tick < 200 && initiative.priority(agent).equals("balanced")
+            // Somebody under rock has a way out to find first, with what is in the pack.
+            if (tick < 200 && online(agent).level().canSeeSky(online(agent).blockPosition()) && initiative.priority(agent).equals("balanced")
                     && initiative.mode(agent).equals("civilization") && !Civilization.miner(agent) && !agent.slot().equals("Demeter")
                     && project == null && journal.latest() == null && active.keySet().stream()
                     .filter(a -> initiative.mode(a).equals("civilization")).count() < 3) {

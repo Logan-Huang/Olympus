@@ -281,7 +281,7 @@ final class Landmarks implements AutoCloseable {
                 }
                 stage = 2;
                 if (report.kind().entrance()) {
-                    trail.record(from);
+                    trail.record(p, from);
                     trail.departure(p.getInventory().countItem(Items.DIAMOND));
                     return new Walk(target, 0.32, true);
                 }

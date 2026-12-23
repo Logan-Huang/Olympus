@@ -63,6 +63,9 @@ final class CaveAscent extends JobSteps {
     private int backSteps;
     private BlockPos oreLanding;
     private BlockPos opening;
+    /** Where it stood to set up its bench, and the foot of the tread there. The table may drop down, and the stair goes on from here. */
+    private BlockPos bench, foot;
+    private boolean regaining;
     private Place patch;
     private final Set<BlockPos> lavaFaces = new HashSet<>();
     private final Set<BlockPos> blockedSteps = new HashSet<>();
@@ -398,6 +401,11 @@ final class CaveAscent extends JobSteps {
         return state.is(Blocks.SCULK) || state.is(Blocks.SCULK_VEIN);
     }
 
+    private static boolean falling(EntityPlayerMPFake p, BlockPos base) {
+        return !p.level().getEntities(p, new net.minecraft.world.phys.AABB(base).expandTowards(0, 6, 0),
+                e -> e instanceof net.minecraft.world.entity.item.FallingBlockEntity && p.hasLineOfSight(e)).isEmpty();
+    }
+
     private Walk step(BlockPos destination) {
         return rescue ? Walk.climbToSafety(destination) : new Walk(destination, 0.28, true);
     }
@@ -502,6 +510,9 @@ final class CaveAscent extends JobSteps {
 
     @Override String name() { return "returning to the surface, " + steps + " steps"; }
 
+    /** Back to the stair it has begun is out of the hole. */
+    @Override public boolean leavesHoles() { return regaining; }
+
     // A full pack can reject a seam or an unstable face before the first
     // swing. Turn on this landing instead of losing the approach and walking
     // right back to the same cut. Overhead cuts need a separate way around.
@@ -594,6 +605,16 @@ final class CaveAscent extends JobSteps {
             if (!here.equals(checked.above())) return fail("missed rescue support");
             steps = Math.max(steps, here.getY() - startY);
         }
+        regaining = false;
+        if (bench != null && here.getY() < bench.getY()) {
+            bench = null;
+            // From further off the opening over the first tread does not show.
+            if (foot != null && here.getY() == foot.getY() && !here.equals(foot) && here.distSqr(foot) <= 4) {
+                regaining = true;
+                landing = foot.getY();
+                return step(foot);
+            }
+        } else if (bench != null && here.getY() > bench.getY()) bench = null;
         int descentLimit = steps == 0 ? Math.max(1, backSteps) : 1;
         if (!(rescue ? escapeReady(p, tasks) : safe(p))
                 || ++actions > (bank ? 58 : 4 * (miner ? MAX_MINER_RISE : MAX_RISE) + 30)
@@ -670,13 +691,15 @@ final class CaveAscent extends JobSteps {
             // A stopped player can stand across the lip of the previous
             // stair. Recover only onto a witnessed dry tread touching the
             // feet. The normal movement checks still own the step.
-            if (rescue && current != NavigationRoute.Surface.DANGER && lipRetries++ < 2) {
+            // Whoever has just picked up the bench on a stair of its own can have slid that far, too.
+            if ((rescue || bench != null) && current != NavigationRoute.Surface.DANGER && lipRetries++ < 2) {
                 for (var dir : Direction.Plane.HORIZONTAL) {
                     var back = here.relative(dir);
                     if (!p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(back))
                             || !Protection.permits(p, back) || tasks.claims().building(back)) continue;
                     var tread = terrain.at(new NavigationRoute.Cell(back.getX(), back.getZ()));
                     if (!tread.level(p.getY())) continue;
+                    regaining = true;
                     landing = here.getY();
                     return Walk.climbToSafety(back, 0.20);
                 }
@@ -714,7 +737,12 @@ final class CaveAscent extends JobSteps {
             }
             if (surface.level(here.getY() + 1) && !blockedSteps.contains(base) && Protection.permits(p, base.above())
                     && terrain.clear(base.getX() + 0.5, base.getY() + 3.06, base.getZ() + 0.5)) {
-                takeoff = here.immutable();
+                // A cut below sand or gravel brings it down on whoever jumps in at once.
+                if (falling(p, base)) {
+                    actions--;
+                    return new BuildRow.Settle();
+                }
+                foot = takeoff = here.immutable();
                 heading = dir;
                 landing = base.getY() + 1;
                 return step(base.above());
@@ -814,6 +842,7 @@ final class CaveAscent extends JobSteps {
                     .mapToInt(s -> s.getCount()).sum();
             if (boards < need) return tasks.craft("planks", (need - boards + 3) / 4);
             if (inv.countItem(Items.STICK) < 2) return tasks.craft("sticks", 1);
+            bench = here.immutable();
             return Workshop.craft(tasks, p, heading, stone ? "stone_pickaxe" : "wooden_pickaxe", 1);
         }
         // Leave the supporting block in place, clear only the exposed side ahead.

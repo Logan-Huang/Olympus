@@ -39,6 +39,15 @@ final class MiningReserveTest {
         assertEquals(15 + 120 * 3, MiningReserve.returnCuts(-64, 9, 0));
     }
 
+    @Test void nobodyCutsStairsUpFromAnEntranceInTheOpen() {
+        int low = MiningReserve.returnCuts(-60, 9, 0, 0, true);
+        assertEquals(15, low);
+        assertEquals(15 + 4, MiningReserve.returnCuts(-60, 9, 2, 0, true));
+        assertEquals(15 + 120 * 3, MiningReserve.returnCuts(-60, 9, 0, 0, false));
+        // The last uses of an iron pick, three stones, two sticks and four boards.
+        assertTrue(new MiningReserve(low, 64, 64, 0, 4, 2, false).needsRockPick());
+    }
+
     @Test void aCarriedWorkshopCanRenewToolsWithoutAbandoningTheNinthTread() {
         int artemis = MiningReserve.returnCuts(11, 9, 0, 1);
         assertEquals(63, artemis);

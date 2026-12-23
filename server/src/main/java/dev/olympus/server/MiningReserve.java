@@ -10,10 +10,15 @@ record MiningReserve(int returnCuts, int cuts, int gemCuts, int stoneCuts, int t
     }
 
     static int returnCuts(int entranceY, int treads, int spans, int kits) {
+        return returnCuts(entranceY, treads, spans, kits, false);
+    }
+
+    /** @param daylight the entrance is known to lie in the open, however low the ground there is */
+    static int returnCuts(int entranceY, int treads, int spans, int kits, boolean daylight) {
         // The existing stair normally costs nothing. Leave room for a blocked landing every
         // twelve treads, bridge work and a side alcove. An entrance below daylight may still
         // need a whole three-cut stair. Permit one short local survey on a newly lost trail.
-        int rise = Math.clamp(64 - entranceY, 0, treads <= 8 ? 24 : 120);
+        int rise = daylight ? 0 : Math.clamp(64 - entranceY, 0, treads <= 8 ? 24 : 120);
         // After a cave drop the known stair may start underground. Keep the
         // full price of retracing it and at least 16 levels of emergency cuts.
         // Only discount the hypothetical extension to daylight. Each complete

@@ -235,7 +235,7 @@ final class Prospect extends JobSteps {
         if (fleeing != null) return fail(threat + " beside the face at " + fleeing.toShortString());
         if (!p.onGround() || p.isInLiquid() || p.getHealth() <= 6) return fail("need footing and health");
         if (found.test(p)) {
-            trail.record(p.blockPosition());
+            trail.record(p, p.blockPosition());
             return null;
         }
         // Only close the dry hole this job just dug, using an actual
@@ -264,7 +264,7 @@ final class Prospect extends JobSteps {
             if (back != null) return back;
             return fail("lava beside the face at " + lava.toShortString());
         }
-        trail.record(p.blockPosition());
+        trail.record(p, p.blockPosition());
         trail.departure(firstDiamonds);
         trail.miningOre(goal != Goal.STONE);
         // The player can feel a shrieker's Darkness through a tunnel roof.

@@ -165,6 +165,14 @@ final class MineTrail {
         else if (path.getLast().distSqr(here) > 9) reset();
     }
 
+    /** The first tread lies under open sky. Nobody has to cut a way up from there. */
+    private boolean daylight;
+
+    void record(EntityPlayerMPFake p, BlockPos pos) {
+        record(pos);
+        if (path.size() == 1) daylight = p.level().canSeeSky(pos);
+    }
+
     void record(BlockPos pos) {
         if (lowest == Integer.MAX_VALUE || pos.getY() <= lowest - 4) {
             lowest = pos.getY();
@@ -175,9 +183,13 @@ final class MineTrail {
         int previous = path.lastIndexOf(pos);
         if (previous >= 0) path.subList(previous + 1, path.size()).clear();
         else {
-            if (path.size() >= FieldNotes.TRAIL_LIMIT) path.removeFirst();
+            if (path.size() >= FieldNotes.TRAIL_LIMIT) {
+                path.removeFirst();
+                daylight = false;
+            }
             path.add(pos.immutable());
         }
+        if (path.size() == 1) daylight = false;
     }
 
     boolean active() { return !path.isEmpty(); }
@@ -243,7 +255,7 @@ final class MineTrail {
         // A long branch follows a tunnel the miner already cleared. Budget
         // repairs for the descent and bridges without pricing every flat
         // section as another staircase. Keep the full path for the walk.
-        return MiningReserve.returnCuts(path.isEmpty() ? currentY : path.getFirst().getY(), Math.min(length(), 216), spans, kits);
+        return MiningReserve.returnCuts(path.isEmpty() ? currentY : path.getFirst().getY(), Math.min(length(), 216), spans, kits, daylight && active());
     }
 
     // Packing a table can leave the miner one step back along the tunnel. Resume from

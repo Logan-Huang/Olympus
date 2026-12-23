@@ -167,7 +167,7 @@ final class MineRoutes {
                     return new Walk(way.steps.get(index), 0.28).surfaceTrip(here);
             }
             if (!here.equals(way.steps.get(index))) return fail("missed shared step");
-            trail.record(here);
+            trail.record(p, here);
             trail.departure(p.getInventory().countItem(Items.DIAMOND));
             if (index == way.steps.size() - 1 || here.getY() <= target) {
                 Olympus.LOG.info("event=mine_reused agent={} shared={} feet={} treads={}", p.getScoreboardName(),

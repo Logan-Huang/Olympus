@@ -76,6 +76,8 @@ final class LoadedReturn extends JobSteps {
     // Keep junctions on the current level until an actual step up succeeds.
     private final java.util.ArrayDeque<BlockPos> junctions = new java.util.ArrayDeque<>();
     private BlockPos blocked, detour, previous;
+    /** Where it stood before, and where from it came up to the highest landing so far. */
+    private BlockPos last, below;
     private final Set<Integer> searchedLevels = new HashSet<>();
     private java.util.ArrayDeque<BlockPos> reported;
     private BlockPos reportedFrom, reportedTo;
@@ -222,7 +224,9 @@ final class LoadedReturn extends JobSteps {
         approaching = false;
         var here = p.blockPosition();
         if (highest == Integer.MIN_VALUE) startY = here.getY();
+        else if (here.getY() > highest) below = last;
         highest = Math.max(highest, here.getY());
+        last = here.immutable();
         if (detour != null) return nextTread(here, detour);
         // The surface walker cannot use a three-high mining staircase. Follow
         // each witnessed tread, including corners leading temporarily away from
@@ -335,12 +339,20 @@ final class LoadedReturn extends JobSteps {
             // Use the checked escape before starvation or a broken last
             // pick leaves a wounded miner stranded with a full load.
             boolean critical = p.getHealth() <= 12 || p.getFoodData().getFoodLevel() <= 6;
+            // Up on a ledge that leads nowhere, with nothing beside it to build along. The bank is where it came up.
+            boolean liftable = drift <= 8 * 8 && stock.cobblestone() + stock.deepslate() >= 128
+                    && (critical && roof && Prospect.packHeavy(p) || stock.atRim(failedWalks, drift));
+            if (liftable && below != null && here.getY() == highest && below.distSqr(here) <= 3
+                    && below.getY() > 50 && home.getY() - below.getY() >= Evidence.MIN_RISE) {
+                var foot = below;
+                below = null;
+                Olympus.LOG.info("event=haul_ledge agent={} from={} to={}", p.getScoreboardName(), here.toShortString(), foot.toShortString());
+                return new Walk(foot, 0.28, true);
+            }
             // Both routes have just led us back down from a real higher
             // landing. Use the visible bank to raise our footing instead
             // of asking the same jump to fix the return route again.
-            if (highest > here.getY() && here.getY() > 50 && home.getY() - here.getY() >= Evidence.MIN_RISE
-                    && drift <= 8 * 8 && stock.cobblestone() + stock.deepslate() >= 128
-                    && (critical && roof && Prospect.packHeavy(p) || stock.atRim(failedWalks, drift))) {
+            if (liftable && highest > here.getY() && here.getY() > 50 && home.getY() - here.getY() >= Evidence.MIN_RISE) {
                 var lift = CaveAscent.slipped(p, tasks, steps, home);
                 if (lift != null) {
                     Olympus.LOG.info("event=haul_lift agent={} from={} highest={}", p.getScoreboardName(),
