@@ -416,7 +416,7 @@ public final class SchematicProbe {
             var p = (carpet.patches.EntityPlayerMPFake) list.getPlayer(crew.get(i).id());
             if (escapes[i] != null) {
                 if (ticks == 2) check(SchematicBuild.enclosedStep(p), "Builder is outside the pocket");
-                var outcome = escapes[i].tick(p);
+                var outcome = Solo.tick(escapes[i], p);
                 check(outcome != Skill.Outcome.FAILED, "Shared lift failed: " + escapes[i].detail());
                 if (outcome == Skill.Outcome.SUCCESS) {
                     escapes[i].stop(p);
@@ -449,7 +449,7 @@ public final class SchematicProbe {
                 foot, foot.above(2), "dirt");
         if (!p.onGround() && !airborne) takeoffs++;
         airborne = !p.onGround();
-        var result = climb.tick(p);
+        var result = Solo.tick(climb, p);
         if (result == Skill.Outcome.RUNNING) return false;
         climb.stop(p);
         if (phase == 0) {

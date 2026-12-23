@@ -91,7 +91,7 @@ final class BorrowSoil implements Skill {
             var finished = child;
             child = null;
             finished.stop(p);
-            if (finished instanceof Excavate) {
+            if (finished instanceof CaveLid) {
                 if (result == Outcome.SUCCESS) {
                     dug.add(last);
                     digs++;
@@ -137,7 +137,7 @@ final class BorrowSoil implements Skill {
         if (pitY == Integer.MIN_VALUE) pitY = next.getY();
         last = next;
         detail = "digging dirt outside town";
-        child = new Excavate(claims, next, level.getBlockState(next), Vec3.atBottomCenterOf(next).add(0, 0.99, 0));
+        child = new CaveLid(claims, new Excavate(claims, next, level.getBlockState(next), Vec3.atBottomCenterOf(next).add(0, 0.99, 0)), next);
         return Outcome.RUNNING;
     }
 

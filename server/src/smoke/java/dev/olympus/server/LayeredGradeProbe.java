@@ -46,7 +46,7 @@ final class LayeredGradeProbe {
             retried = true;
             grade = new Grade(StockProbe.tasks(), cuts);
         }
-        var result = grade.tick(p);
+        var result = Solo.tick(grade, p);
         if (result == Skill.Outcome.RUNNING && ticks < 6000) return false;
         grade.stop(p);
         if (!retried || result != Skill.Outcome.SUCCESS) throw new AssertionError(grade.detail());

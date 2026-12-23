@@ -218,15 +218,20 @@ final class SchematicSupply {
             // Never undermine a block above or open a hole into liquid.
             var above = level.getBlockState(at.above());
             if (!above.isAir() && !above.canBeReplaced() || !above.getFluidState().isEmpty()) continue;
-            if (!Protection.permits(p, at) || tasks.claims().building(at) || tasks.claims().inYard(at)
+            if (CaveLid.hollow(p, at) || !Protection.permits(p, at) || tasks.claims().building(at) || tasks.claims().inYard(at)
                     || !p.isWithinBlockInteractionRange(at, 0) || Place.occupied(p, at.above())) continue;
+            // Nobody falls into a pit this leaves behind.
+            if (!ShallowCut.leavesAWayOut(new SchematicRoute.Cell(at.getX(), at.getY(), at.getZ()), cell -> {
+                var pos = new BlockPos(cell.x(), cell.y(), cell.z());
+                return level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+            }, cell -> seesTop(p, new BlockPos(cell.x(), cell.y(), cell.z())))) continue;
             choices.add(at);
         }
         choices.sort(java.util.Comparator.comparingDouble(at -> eye.distanceToSqr(top(at))));
         for (var at : choices) {
             if (!tasks.claims().salvage.safePath(p, top(at))) continue;
             var cut = new Excavate(tasks.claims(), at, level.getBlockState(at), top(at));
-            if (tasks.claims().acquire(p, at, cut)) return new FieldCut(tasks.claims(), cut, p, Items.DIRT);
+            if (tasks.claims().acquire(p, at, cut)) return new CaveLid(tasks.claims(), new FieldCut(tasks.claims(), cut, p, Items.DIRT), at);
         }
         // Nothing to dig from here. Walk out past the site edge.
         return from == null ? null : away(p, from, to, 5);

@@ -9,6 +9,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.stats.Stats;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.level.block.Blocks;
@@ -32,6 +33,7 @@ import java.util.UUID;
  * from a point the owner could stand on. Finding that point reads the heightmap, for the test's owner only.
  * With {@code houseBoot} the first server of a pair stops at half a house, and the second must finish that house.
  * The probe logs what every resident is doing at intervals, so a stall names its reason.
+ * {@link PocketWatch} counts how long each resident stood in a pocket without a way out on foot.
  * {@link TreeAudit} counts the trees the crew left half cut. {@code houseAfter} keeps the world running that many
  * ticks after the house stands, as an owner does, so that trees the crew still finishes do not count as left behind.
  */
@@ -59,6 +61,7 @@ public final class OrdinaryHouseProbe {
     private final Map<String, Integer> deaths = new HashMap<>();
     private int finishedAt = -1;
     private TreeAudit audit;
+    private final PocketWatch holes = new PocketWatch(40, 130);
     private AgentManager manager;
     private Tasks tasks;
     private Initiative initiative;
@@ -103,6 +106,7 @@ public final class OrdinaryHouseProbe {
             int dead = p.getStats().getValue(Stats.CUSTOM, Stats.DEATHS);
             Integer before = deaths.put(slot, dead);
             if (before != null && dead > before) LOG.info("ORDINARY death agent={} tick={}", slot, ticks);
+            holes.tick(world, slot, p, ticks, tasks.state(new Agent(slot, slot)));
         }
         events();
         if (PHASE != 245 && !ordered && ticks >= askAt && (ticks - askAt) % 1200 == 0) order();
@@ -160,14 +164,24 @@ public final class OrdinaryHouseProbe {
             LOG.info("ORDINARY_PASS phase={} seed={} crew={} projects={} site={} firstBlock={} built={} status={}", PHASE,
                     world.getSeed(), crew, projects, siteTick, firstBlock, ticks, status);
             audit.report(server, "built");
+            holes.report("built");
+            map(world);
             finishedAt = ticks;
             return after == 0;
         }
         if (ticks < budget) return false;
         report(server);
         audit.report(server, "unfinished");
+        holes.report("unfinished");
+        map(world);
         throw new AssertionError("No finished house after " + ticks + " ticks. projects=" + projects + " site=" + siteTick
                 + " firstBlock=" + firstBlock + " status=" + status);
+    }
+
+    /** The pockets on a blueprint's site and a few blocks around it, before the crew came and now. */
+    private void map(ServerLevel world) {
+        SchematicBuild schematic = field(manager, "schematic");
+        if (schematic != null) holes.map(world, schematic.area().inflate(6, 5, 6));
     }
 
     private void begin(MinecraftServer server, ServerLevel world) {
@@ -269,9 +283,27 @@ public final class OrdinaryHouseProbe {
         if (!history.isEmpty()) lastEvent = history.getLast();
     }
 
+    /** How much of a blueprint's own room is still ground and trees, by height over the floor. Tells a slow crew from a stuck one. */
+    private void ground(ServerLevel world) {
+        SchematicBuild schematic = field(manager, "schematic");
+        if (schematic == null) return;
+        var box = schematic.area();
+        var layers = new java.util.TreeMap<Integer, Integer>();
+        int all = 0;
+        for (var at : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ), BlockPos.containing(box.maxX - 1, box.maxY - 1, box.maxZ - 1))) {
+            var state = world.getBlockState(at);
+            if (!(state.is(BlockTags.DIRT) || state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) || state.is(BlockTags.BASE_STONE_OVERWORLD)
+                    || state.is(BlockTags.LOGS) || state.is(BlockTags.LEAVES))) continue;
+            all++;
+            layers.merge(at.getY() - (int) box.minY, 1, Integer::sum);
+        }
+        LOG.info("ORDINARY ground tick={} left={} layers={}", ticks, all, layers);
+    }
+
     private void report(MinecraftServer server) {
         LOG.info("ORDINARY progress tick={} day={} tps={} status={}", ticks, server.overworld().getOverworldClockTime(),
                 String.format(Locale.ROOT, "%.0f", ticks / Math.max(0.001, (System.nanoTime() - started) / 1e9)), manager.projectStatus());
+        ground(server.overworld());
         for (var slot : crew()) {
             var agent = new Agent(slot, slot);
             var p = server.getPlayerList().getPlayer(agent.id());

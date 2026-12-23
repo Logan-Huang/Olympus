@@ -407,7 +407,14 @@ final class NavigationTerrain {
                 && !dangerous(state) && state.getCollisionShape(level, pos).isEmpty()
                 || state.is(BlockTags.WOODEN_DOORS) && state.getValue(net.minecraft.world.level.block.DoorBlock.OPEN)
                 || (state.is(BlockTags.SLABS) && pos.getY() + 0.5 <= y)
-                || bedUnderfoot(pos,state) && y >= player.getY();
+                || bedUnderfoot(pos,state) && y >= player.getY() || rung(pos, state);
+    }
+
+    // A builder who is called off the way up to a roof stands in the cell of the ladder. Let the body step
+    // out of its own column only. No route leads through another ladder and nobody builds in its cell.
+    private boolean rung(BlockPos pos, BlockState state) {
+        return passing && !survey && state.is(Blocks.LADDER) && state.getFluidState().isEmpty()
+                && pos.getX() == player.getBlockX() && pos.getZ() == player.getBlockZ();
     }
 
     // A player can step sideways onto a mattress while fitting furniture.

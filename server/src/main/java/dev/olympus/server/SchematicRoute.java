@@ -23,6 +23,8 @@ final class SchematicRoute {
     interface Ground {
         double stand(Cell feet);
         boolean clear(Cell cell);
+        /** Whether anybody on the crew has seen this cell. */
+        default boolean known(Cell cell) { return true; }
         /** Only an observed, complete, dry rung on a verified backing. */
         default Facing rung(Cell cell) { return null; }
         default boolean plannedRung(Cell cell) { return false; }
@@ -130,7 +132,7 @@ final class SchematicRoute {
         return to.ladder == null && ground.stand(to.feet) == to.y && canStep(ground, from.feet, from.y, to.feet, to.y);
     }
 
-    private static boolean canStep(Ground ground, Cell from, double standing, Cell next, double y) {
+    static boolean canStep(Ground ground, Cell from, double standing, Cell next, double y) {
         double rise = y - standing;
         if (!Double.isFinite(rise) || rise > 1.01 || rise < -MAX_DROP) return false;
         if (rise > 0.6) return ground.clear(from.offset(0, 2, 0))

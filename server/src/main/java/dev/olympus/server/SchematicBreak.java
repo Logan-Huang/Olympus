@@ -20,6 +20,7 @@ import net.minecraft.world.phys.Vec3;
 final class SchematicBreak implements Skill {
     private final Claims claims;
     private final BlockPos pos;
+    private final java.util.function.Predicate<BlockPos> hole;
     private BlockState seen;
     private Direction side;
     private ItemStack tool;
@@ -28,8 +29,12 @@ final class SchematicBreak implements Skill {
     private Navigator route;
     private String detail;
 
-    SchematicBreak(Claims claims, BlockPos pos) {
+    SchematicBreak(Claims claims, BlockPos pos) { this(claims, pos, at -> false); }
+
+    /** {@code hole} knows places without a way back up. */
+    SchematicBreak(Claims claims, BlockPos pos, java.util.function.Predicate<BlockPos> hole) {
         this.claims = claims;
+        this.hole = hole;
         this.pos = pos.immutable();
         detail = "clearing " + pos.toShortString();
     }
@@ -128,6 +133,8 @@ final class SchematicBreak implements Skill {
                 && e.getAge() < 400);
         if (drops.isEmpty()) return collecting < 50 ? done(p) : Outcome.RUNNING;
         var near = drops.stream().min(java.util.Comparator.comparingDouble(p::distanceToSqr)).orElseThrow();
+        // A drop at the bottom of a hole stays there. Whoever fills the hole needs no digger in it.
+        if (near.getBlockY() < p.getBlockY() - 1 && hole.test(near.blockPosition())) return done(p);
         if (p.distanceToSqr(near) < 1.2) return Outcome.RUNNING;
         if (route == null) route = new Navigator();
         var result = route.tick(p, near.position(), 0.6);

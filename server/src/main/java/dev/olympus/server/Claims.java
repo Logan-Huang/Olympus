@@ -225,6 +225,26 @@ final class Claims {
         return !yards.isEmpty() || job != null && !job.state().equals("built") && job.workers().contains(agent.alias());
     }
     boolean inYard(BlockPos pos) { for (var yard : yards.values()) if (yard.contains(pos)) return true; return false; }
+    /** In a yard where this player does not work. */
+    boolean foreignYard(BlockPos pos, java.util.UUID player) {
+        for (var e : yards.entrySet()) if (e.getValue().contains(pos) && (e.getKey() == null || !e.getKey().digs(player))) return true;
+        return false;
+    }
+    /** On the ground plan of a house where this player does not work. A hole in the path round it may be filled by anybody. */
+    boolean foreignPlot(BlockPos pos, java.util.UUID player) {
+        for (var e : yards.entrySet()) {
+            var plot = e.getValue().bounds;
+            if (e.getValue().contains(pos) && pos.getX() >= plot.minX && pos.getX() <= plot.maxX && pos.getZ() >= plot.minZ && pos.getZ() <= plot.maxZ
+                    && (e.getKey() == null || !e.getKey().digs(player))) return true;
+        }
+        return false;
+    }
+    /** Bare ground of the path round a house where this player does not work: not its ground plan, and no step or column of its crew. */
+    boolean foreignPath(BlockPos pos, java.util.UUID player) {
+        if (!foreignYard(pos, player) || foreignPlot(pos, player)) return false;
+        for (var e : yards.entrySet()) if (e.getKey() != null && e.getValue().contains(pos) && e.getKey().laid(pos)) return false;
+        return true;
+    }
     /** In the yard of another project than this one. */
     boolean inYard(BlockPos pos, ConstructionJob own) {
         for (var e : yards.entrySet()) if (e.getKey() != own && e.getValue().contains(pos)) return true;
