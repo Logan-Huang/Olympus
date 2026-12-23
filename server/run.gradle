@@ -218,6 +218,7 @@ def registerServer = { String name, int phase ->
             if (phase == 82) systemProperty 'olympus.test.hillside', providers.gradleProperty('hillside').getOrElse('false')
             if (phase == 82) systemProperty 'olympus.test.orePocket', providers.gradleProperty('orePocket').getOrElse('false')
             if (phase == 82) systemProperty 'olympus.test.fieldKilns', providers.gradleProperty('fieldKilns').getOrElse('false')
+            if (phase == 82) systemProperty 'olympus.test.windowTop', providers.gradleProperty('windowTop').getOrElse('false')
             if (phase == 90) systemProperty 'olympus.test.customHands', providers.gradleProperty('customHands').getOrElse('false')
             if (phase == 90) systemProperty 'olympus.test.supplyRequests', providers.gradleProperty('supplyRequests').getOrElse('false')
             if (phase == 90) systemProperty 'olympus.test.customSolo', providers.gradleProperty('customSolo').getOrElse('false')
