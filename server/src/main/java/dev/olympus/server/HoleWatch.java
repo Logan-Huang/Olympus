@@ -39,12 +39,17 @@ final class HoleWatch {
         static final int REFUSALS = 4, APART = 10, BALKED = 200;
         private int minX, maxX, minZ, maxZ, paced;
         private int refusals, firstRefusal, lastRefusal;
+        private int atX, atZ;
         private boolean roams;
         private final Set<Long> columns = new HashSet<>();
         private int since, wished, lastWish = Integer.MIN_VALUE / 2, failed = Integer.MIN_VALUE / 2, idle, last = Integer.MIN_VALUE / 2;
 
         void feet(int x, int z, int now) {
             long column = ((long) x << 32) | (z & 0xffffffffL);
+            // Nobody walks that far in a tick. After a respawn or a portal nothing from before counts.
+            if (!columns.isEmpty() && Math.max(Math.abs(x - atX), Math.abs(z - atZ)) >= WIDE) settle(now);
+            atX = x;
+            atZ = z;
             // A gap in the watch, as after a fight or a night, starts it afresh.
             if (now < last || now - last > 40 || !columns.contains(column) && columns.size() >= COLUMNS) reset(now);
             if (!roams || now - last > 40 || Math.max(maxX, x) - Math.min(minX, x) >= WIDE || Math.max(maxZ, z) - Math.min(minZ, z) >= WIDE) {

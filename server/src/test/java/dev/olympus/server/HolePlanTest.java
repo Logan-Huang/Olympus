@@ -301,4 +301,17 @@ class HolePlanTest {
         assertFalse(headway.made(new At(0, 0, 0), 1, 1001));
         assertTrue(headway.made(new At(5, 0, 0), 1, 1400), "a cell further on");
     }
+
+    @Test void vainWalkingDoesNotCountAfterARespawnElsewhere() {
+        var stay = new HoleWatch.Stay();
+        for (int now = 0; now < 240; now++) {
+            stay.feet(36, 2, now);
+            stay.wish(now);
+            stay.refused(now);
+        }
+        assertTrue(stay.vain(240) && stay.futile(240) && stay.balked(240));
+        stay.feet(55, 3, 240);
+        assertFalse(stay.vain(240) || stay.futile(240) || stay.balked(240) || stay.pacing(240));
+        assertEquals(0, stay.length(240));
+    }
 }
