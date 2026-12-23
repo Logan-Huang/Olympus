@@ -228,7 +228,6 @@ final class Initiative implements AutoCloseable {
         next.remove(a);
     }
 
-    java.util.List<BlockPos> tunnel(Agent a) { return trails.containsKey(a) ? trails.get(a).witnessedSteps() : java.util.List.of(); }
     boolean onExpedition(Agent a) { return trails.containsKey(a) && trails.get(a).active(); }
     void observe(Agent agent, EntityPlayerMPFake player, Tasks tasks) {
         if (player.getBlockY() <= 64 && player.onGround() && !player.isInLiquid() && !player.isPassenger()

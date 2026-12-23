@@ -6,17 +6,6 @@ final class DropPriority {
     static boolean interruptsMining(String item, boolean meal) {
         return value(item, meal) >= 5;
     }
-    /** Gear that takes a mine to replace, unlike wood, stone and food. */
-    static boolean hardWon(String item) {
-        return item.startsWith("iron_") || item.equals("raw_iron") || item.equals("shield") || value(item, false) >= 12
-                || value(item, false) == 10 && !item.startsWith("wooden_") && !item.startsWith("stone_");
-    }
-
-    /** Whether to go back for the drops now. Close by it is always worth it, in the dark only with a guard up or for good gear. */
-    static boolean setOut(boolean dark, boolean guarded, boolean hardWon, double distance) {
-        return !dark || guarded || hardWon || distance <= 24;
-    }
-
     static int value(String item, boolean meal) {
         if (item.startsWith("netherite_") || item.startsWith("diamond") || item.equals("ancient_debris")
                 || item.equals("elytra") || item.equals("totem_of_undying")) return 12;

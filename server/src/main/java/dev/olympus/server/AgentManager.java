@@ -422,7 +422,6 @@ final class AgentManager {
                 var recovery = tasks.claims().salvage.witness(player, initiative.mode(agent).equals("civilization"), tasks.claims());
                 boolean onShift = !stopped && (houseSurvey || autoProject) && !ownerExpansion && project != null
                         && project.working(agent) && initiative.mode(agent).equals("civilization");
-                recovery.through(initiative.tunnel(agent));
                 initiative.respawn(agent);
                 if (onShift) project.teammateLost(agent);
                 for (var job : commissions) if (job.working(agent)) {
@@ -451,8 +450,7 @@ final class AgentManager {
                 var replacement = (EntityPlayerMPFake) listener.player;
                 entry.setValue(session.replace(replacement));
                 listener.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
-                if (!stopped && !paused.contains(agent) && Survival.allowed(agent, replacement)
-                        && recovery.available(replacement) && recovery.worthwhile(replacement)) {
+                if (!stopped && !paused.contains(agent) && Survival.allowed(agent, replacement) && recovery.available(replacement)) {
                     tasks.start(agent, replacement, UUID.randomUUID(), recovery, ignored -> {});
                 }
                 Olympus.LOG.info("event=respawned agent={}", agent.alias());

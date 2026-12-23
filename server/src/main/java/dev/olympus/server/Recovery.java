@@ -50,7 +50,6 @@ final class Recovery implements Skill {
     private final boolean acrossCountry;
     private Equipment dressing;
     private Walk approach;
-    private TunnelReturn tunnel;
     private Skill detour;
     private BlockPos stair;
     private int stairs, lastLooks;
@@ -94,11 +93,6 @@ final class Recovery implements Skill {
         retry = when + 40;
     }
 
-    /** The steps this miner cut and walked before dying. Without them nobody finds back into a mine. */
-    void through(java.util.List<BlockPos> steps) {
-        if (acrossCountry) tunnel = TunnelReturn.to(steps, BlockPos.containing(site));
-    }
-
     boolean witnessed() { return total > 0; }
     boolean expired(long tick) { return tick < when || tick - when >= 5800 || recovered == total; }
     boolean personal(EntityPlayerMPFake p) { return owner.equals(p.getUUID()); }
@@ -131,7 +125,7 @@ final class Recovery implements Skill {
     }
 
     boolean retry(EntityPlayerMPFake p) {
-        if (retries >= 3 || !available(p) || !worthwhile(p) || expired(p.level().getGameTime())
+        if (retries >= 3 || !available(p) || expired(p.level().getGameTime())
                 || p.level().getGameTime() < retry || p.getInventory().getFreeSlot() < 0) return false;
         ++retries;
         arrived = false;
@@ -144,17 +138,9 @@ final class Recovery implements Skill {
         return true;
     }
 
-    /** A new life starts without a weapon. Not even a full pack of timber is worth a walk through the night like that. */
-    boolean worthwhile(EntityPlayerMPFake p) {
-        if (!acrossCountry) return true;
-        boolean gear = missing.entrySet().stream().anyMatch(e -> e.getValue() > 0 && DropPriority.hardWon(FieldTools.id(e.getKey().getDefaultInstance())));
-        return DropPriority.setOut(TrekPlan.dark(Math.floorMod(p.level().getOverworldClockTime(), 24000L)),
-                p.getOffhandItem().is(net.minecraft.world.item.Items.SHIELD) && Armory.armed(p), gear, p.position().distanceTo(site));
-    }
-
     boolean available(EntityPlayerMPFake player) {
         double distance = player.position().distanceToSqr(site);
-        boolean extended = acrossCountry && Math.abs(player.getY() - site.y) <= (tunnel == null ? 32 : 100);
+        boolean extended = acrossCountry && Math.abs(player.getY() - site.y) <= 32;
         return total > 0 && owner.equals(player.getUUID()) && player.isAlive()
                 && world == player.level().dimension() && distance <= (extended ? 128 * 128 : 24 * 24)
                 && player.level().getGameTime() - when < (extended ? 5400 : 600)
@@ -228,15 +214,6 @@ final class Recovery implements Skill {
             if (player.onGround() && player.level().getGameTime() % 10 == 0
                     && !Combat.readyForArrows(player) && !salvage.safePath(player, site))
                 return fail("drop approach temporarily unsafe");
-            if (tunnel != null) {
-                var way = tunnel.tick(player);
-                if (way == Outcome.RUNNING) return way;
-                Olympus.LOG.info("event=recovery_tunnel agent={} outcome={} at={} detail={}", player.getScoreboardName(), way,
-                        player.blockPosition().toShortString(), tunnel.detail());
-                tunnel.stop(player);
-                tunnel = null;
-                if (!available(player)) return fail("the way into the mine is gone");
-            }
             if (distance + 0.75 < closestApproach) {
                 closestApproach = distance;
                 stagnant = 0;
@@ -573,7 +550,6 @@ final class Recovery implements Skill {
         nearbyAt = -100;
         retry = player.level().getGameTime() + 40L * (retries + 1);
         if (approach != null) approach.stop(player);
-        if (tunnel != null) tunnel.stop(player);
         if (detour != null) detour.stop(player);
         if (sweep != null) sweep.stop(player);
         if (dressing != null) dressing.stop(player);

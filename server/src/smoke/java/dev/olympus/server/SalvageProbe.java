@@ -36,7 +36,6 @@ public final class SalvageProbe {
     private final WindowTopProbe window = Boolean.getBoolean("olympus.test.windowTop") ? new WindowTopProbe() : null;
     private ItemEntity toolDrop;
     private int blindTicks;
-    private final MineDropsProbe mine = System.getProperty("olympus.test.gearRecovery", "").equals("mine") ? new MineDropsProbe() : null;
     private final CampedDropsProbe camp = switch (System.getProperty("olympus.test.gearRecovery", "")) {
         case "camp" -> new CampedDropsProbe(false);
         case "horse" -> new CampedDropsProbe(true);
@@ -47,7 +46,6 @@ public final class SalvageProbe {
         var atlas = server.getPlayerList().getPlayerByName("AI.Atlas");
         if (atlas == null) return false;
         if (window != null) return window.tick((carpet.patches.EntityPlayerMPFake) atlas, StockProbe.tasks());
-        if (mine != null) return mine.tick((carpet.patches.EntityPlayerMPFake) atlas, command);
         if (camp != null) return camp.tick((carpet.patches.EntityPlayerMPFake) atlas, command);
         if (Boolean.getBoolean("olympus.test.gearRecovery")) return gearRecovery(atlas, command);
         if (steps != null) return steps.tick((carpet.patches.EntityPlayerMPFake)atlas, StockProbe.tasks());

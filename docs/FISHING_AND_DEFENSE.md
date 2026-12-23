@@ -121,8 +121,6 @@ A Civilization player with defense enabled makes a wooden axe from the first thr
 
 A builder who has been away for 2,400 ticks with a wound and nothing to eat gives up the place on the crew. The limit is 6,000 ticks with at least half the boards that the wing still needs in the pack. The next free resident takes it over.
 
-After a death a player without a shield and a weapon does not walk more than 24 blocks through the dark for wood, stone or food. It goes at once for iron and better gear. A dead miner remembers the steps from the entrance and follows them back to the drops. If a step is missing, the trip ends.
-
 ## When a retreat is blocked
 
 The worker checks visible side steps and stairs if moving directly away from a mob fails. They avoid moving closer, reversing onto recently tried steps and dropping more than one block on a detour. The activity display identifies the observed threat and whether the worker is retreating, sidestepping or cornered. A calm enderman no longer triggers flight.
