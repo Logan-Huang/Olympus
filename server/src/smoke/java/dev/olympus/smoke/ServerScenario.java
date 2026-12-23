@@ -112,6 +112,8 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private final SpacingProbe spacing = new SpacingProbe();
     private final CombatProbe combatProbe = new CombatProbe();
     private final CombatLoadProbe combatLoad = new CombatLoadProbe();
+    private final MeleeDuelProbe meleeDuels = new MeleeDuelProbe();
+    private final RangedDuelProbe rangedDuels = new RangedDuelProbe();
     private final LastResortProbe lastResort = new LastResortProbe();
     private final ClearingProbe clearing = new ClearingProbe();
     private final LedgeProbe ledgeProbe = new LedgeProbe();
@@ -165,7 +167,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
 
     @Override
     public void onInitializeServer() {
-        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 248) || (phase >= 180 && phase <= 183) || phase == 220 || phase == 262 || phase == 263 || (phase >= 190 && phase <= 194) || phase == 200 || (phase >= 210 && phase <= 214) || phase == 264 || phase == 260 || phase == 274, "Missing test phase");
+        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 248) || (phase >= 180 && phase <= 183) || phase == 220 || phase == 262 || phase == 263 || (phase >= 190 && phase <= 194) || phase == 200 || (phase >= 210 && phase <= 214) || phase == 264 || phase == 260 || phase == 270 || phase == 272 || phase == 274, "Missing test phase");
         if (phase == 78)
             net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(entrance::prepare);
         if (phase == 79)
@@ -174,7 +176,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             if (finished) return;
             server = current;
             try {
-                check(++ticks < (phase == 274 ? dev.olympus.server.NightsProbe.budget() + 6000 : phase == 260 ? dev.olympus.server.TreeFellingProbe.limit() : phase == 182 ? dev.olympus.server.NetherSearchProbe.limit() : phase >= 245 && phase <= 247 ? dev.olympus.server.OrdinaryHouseProbe.limit() : phase == 220 ? dev.olympus.server.TimberFieldProbe.limit() : phase >= 225 && phase <= 229 ? Integer.getInteger("olympus.test.realTicks", 12000) + 6000 : phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase >= 240 && phase <= 248 ? dev.olympus.server.HouseProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 190 && phase <= 194 ? 150000 : phase >= 210 && phase <= 214 ? 30000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? MiningProbe.limit() : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : phase == 32 ? provisions.limit() : 3200), "Timeout at step " + step);
+                check(++ticks < (phase == 274 ? dev.olympus.server.NightsProbe.budget() + 6000 : phase == 272 ? MeleeDuelProbe.limit() : phase == 270 ? RangedDuelProbe.limit() : phase == 260 ? dev.olympus.server.TreeFellingProbe.limit() : phase == 182 ? dev.olympus.server.NetherSearchProbe.limit() : phase >= 245 && phase <= 247 ? dev.olympus.server.OrdinaryHouseProbe.limit() : phase == 220 ? dev.olympus.server.TimberFieldProbe.limit() : phase >= 225 && phase <= 229 ? Integer.getInteger("olympus.test.realTicks", 12000) + 6000 : phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase >= 240 && phase <= 248 ? dev.olympus.server.HouseProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 190 && phase <= 194 ? 150000 : phase >= 210 && phase <= 214 ? 30000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? MiningProbe.limit() : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : phase == 32 ? provisions.limit() : 3200), "Timeout at step " + step);
                 advance();
             } catch (Exception | AssertionError failure) {
                 LOG.error("SMOKE FAILED phase={} step={}", phase, step, failure);
@@ -238,6 +240,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     case 120 -> human.tick(server, this::command);
                     case 130 -> drops.tick(server, this::command);
                     case 140 -> combatLoad.tick(server, this::command);
+                    case 270 -> rangedDuels.tick(server, this::command);
                     case 160 -> creeperFarm.tick(server, this::command);
                     case 161 -> spawnerFarm.tick(server, this::command);
                     case 162 -> caneFarm.tick(server, this::command);
@@ -262,6 +265,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                             : unfinishedTrees.tick(server, this::command, phase == 263);
                     case 264 -> treeRest.tick(server);
                     case 260 -> treeFelling.tick(server, this::command);
+                    case 272 -> meleeDuels.tick(server, this::command);
                     case 274 -> nights.tick(server);
                     default -> throw new AssertionError("Invalid work scenario");
                 };

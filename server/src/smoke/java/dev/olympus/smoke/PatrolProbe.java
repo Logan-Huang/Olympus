@@ -2,6 +2,7 @@ package dev.olympus.smoke;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
@@ -76,6 +77,8 @@ final class PatrolProbe {
             if (stage != Stage.QUIET && stage != Stage.ARROW) archer.setChargingCrossbow(true);
             check(level.addFreshEntity(archer) && p.hasLineOfSight(archer), "Hidden archer");
             if (stage == Stage.ARROW) {
+                // A worker with room beside it steps out of this arrow. The wound is what is being measured.
+                wall(level, p.blockPosition(), Blocks.STONE);
                 log = p.blockPosition().west(6);
                 level.setBlockAndUpdate(log, Blocks.OAK_LOG.defaultBlockState());
                 level.setBlockAndUpdate(log.above(), Blocks.OAK_LEAVES.defaultBlockState()
@@ -99,8 +102,9 @@ final class PatrolProbe {
                     injury = p.getMaxHealth() - p.getHealth();
             }
             if (stage == Stage.ARROW && ticks < 44 && ticks % 3 == 0)
-                LoggerFactory.getLogger("olympus-test").info("PATROL_STEP tick={} distance={} grounded={} health={} charged={}",
-                        ticks, p.distanceTo(archer), p.onGround(), p.getHealth(), p.getAttackStrengthScale(0));
+                LoggerFactory.getLogger("olympus-test").info("PATROL_STEP tick={} distance={} aside={} arrow={} grounded={} health={} charged={}",
+                        ticks, p.distanceTo(archer), p.getX() - start.x, arrow.position().subtract(start), p.onGround(), p.getHealth(),
+                        p.getAttackStrengthScale(0));
             check(ticks < 95, "Missed " + stage + " at " + p.position() + " damage=" + injury);
             if (archer.getHealth() == archer.getMaxHealth()) return false;
             var hit = archer.getLastDamageSource(1);
@@ -113,8 +117,14 @@ final class PatrolProbe {
             }
         }
         archer.discard();
+        if (stage == Stage.ARROW) wall(level, BlockPos.containing(start), Blocks.AIR);
         stage = Stage.values()[stage.ordinal() + 1];
         ticks = 0;
         return false;
+    }
+
+    private static void wall(ServerLevel level, BlockPos at, net.minecraft.world.level.block.Block block) {
+        for (int z = -1; z <= 4; z++) for (int y = 0; y <= 1; y++) for (int x = -1; x <= 1; x += 2)
+            level.setBlockAndUpdate(at.offset(x, y, z), block.defaultBlockState());
     }
 }

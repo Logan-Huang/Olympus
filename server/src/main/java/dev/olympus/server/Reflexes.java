@@ -252,7 +252,7 @@ final class Reflexes {
                     || NetherSafety.guarded(tasks.skill(agent), player));
             if (guarded && response != Response.NONE && response != Response.EAT) release(player);
             var creeper = combat && !guarded ? creepers.observe(player, now) : null;
-            if (creeper != null && fighter.holds(player, creeper)) creeper = null;
+            if (creeper != null && fighter.holds(player, creeper, now, tasks.busy(agent))) creeper = null;
             var shot = combat && !guarded && creeper == null ? IncomingShot.observe(player) : null;
             if (potions.drinking(player, now)) {
                 if (creeper == null && shot == null) return true;

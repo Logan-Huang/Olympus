@@ -23,6 +23,8 @@ final class Survey {
     // Steering evidence belongs to one sweep. Older foliage can still identify
     // a crown we walked under, but must never pull us back to yesterday's stump.
     private final LinkedHashMap<BlockPos, Boolean> leads = new LinkedHashMap<>();
+    /** A room is rarely higher than this many logs. */
+    private static final int POST = 6;
     private int yaw;
     private static final int[] HORIZON = {-24, -12, -6, -3, 0, 4, 8, 13, 19, 31};
     private int glimpse;
@@ -230,7 +232,7 @@ final class Survey {
 
     /** A post on a deck or tied into a visible frame is not a wild tree, even next to natural leaves. */
     boolean joinery(EntityPlayerMPFake player, BlockPos root) {
-        if (made(player, root.below())) return true;
+        if (made(player, root.below()) || roof(player, root.above())) return true;
         for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
             var adjacent = root.relative(dir);
             if (made(player, adjacent) || made(player, adjacent.above(2))) return true;
@@ -238,12 +240,68 @@ final class Survey {
         return false;
     }
 
+    /** The posts of a village house stand on bare ground like a trunk. What they carry gives them away. */
+    boolean post(EntityPlayerMPFake player, BlockPos root) {
+        if (joinery(player, root)) return true;
+        // Something in front may hide a piece of the trunk. The highest log in view counts.
+        var top = root.above();
+        for (int i = 1; i <= POST; i++) {
+            var pos = root.above(i);
+            if (!seen(player, pos)) continue;
+            if (!trunk(player.level().getBlockState(pos))) break;
+            top = pos.above();
+        }
+        if (roof(player, top)) return true;
+        for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) if (made(player, top.relative(dir))) return true;
+        // Eaves hide what lies on the post itself. Then they are what the eyes meet right in front of it. A trunk that
+        // bends away and goes on above them only stands behind some boards.
+        var hit = Sight.throughLeaves(player, Vec3.atCenterOf(top));
+        if (hit == null || hit.getType() != HitResult.Type.BLOCK || hit.getBlockPos().getY() < top.getY()
+                || hit.getBlockPos().distManhattan(top) > 3) return false;
+        var front = player.level().getBlockState(hit.getBlockPos());
+        if (!joined(front) && !beam(front)) return false;
+        for (var pos : BlockPos.betweenClosed(top.offset(-1, 0, -1), top.offset(1, 1, 1)))
+            if (trunk(player.level().getBlockState(pos)) && seen(player, pos)) return false;
+        return true;
+    }
+
+    private static boolean seen(EntityPlayerMPFake player, BlockPos pos) { return Sight.sees(player, pos) || Sight.spots(player, pos); }
+
     private static boolean made(EntityPlayerMPFake player, BlockPos pos) {
-        if (!Sight.sees(player,pos) && !Sight.spots(player,pos)) return false;
+        return seen(player, pos) && joined(player.level().getBlockState(pos));
+    }
+
+    private static boolean roof(EntityPlayerMPFake player, BlockPos pos) {
+        if (!seen(player, pos)) return false;
         var state = player.level().getBlockState(pos);
-        return state.is(BlockTags.PLANKS) || state.is(BlockTags.WOODEN_FENCES) || state.is(BlockTags.WOODEN_STAIRS)
-                || state.is(BlockTags.WOODEN_SLABS) || state.is(BlockTags.DOORS) || state.is(Blocks.CHEST)
+        return carried(state) || beam(state);
+    }
+
+    /** These trees grow every log upright. One that lies across the top was laid there. */
+    private static boolean beam(net.minecraft.world.level.block.state.BlockState state) {
+        return (state.is(Blocks.SPRUCE_LOG) || state.is(Blocks.BIRCH_LOG) || state.is(Blocks.JUNGLE_LOG) || state.is(Blocks.ACACIA_LOG)
+                || state.is(Blocks.DARK_OAK_LOG) || state.is(Blocks.PALE_OAK_LOG)) && !trunk(state);
+    }
+
+    /** Somebody put this here, whatever it stands beside. */
+    static boolean joined(net.minecraft.world.level.block.state.BlockState state) {
+        return state.is(BlockTags.PLANKS) || state.is(BlockTags.FENCES) || state.is(BlockTags.FENCE_GATES) || state.is(BlockTags.STAIRS)
+                || state.is(BlockTags.SLABS) || state.is(BlockTags.WALLS) || state.is(BlockTags.DOORS) || state.is(BlockTags.TRAPDOORS)
+                || state.is(BlockTags.BEDS) || state.is(BlockTags.BANNERS) || state.is(BlockTags.IMPERMEABLE)
+                || state.getBlock() instanceof net.minecraft.world.level.block.IronBarsBlock || state.is(Blocks.CHEST)
                 || state.is(BlockTags.LEAVES) && state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(false);
+    }
+
+    /**
+     * No tree grows with a block of stone or clay on its head. Soil, snow and a bee nest can end up there. So can the
+     * rubble a climbing worker stood on.
+     */
+    static boolean carried(net.minecraft.world.level.block.state.BlockState state) {
+        return joined(state) || state.canOcclude() && !state.is(BlockTags.LOGS) && !state.is(BlockTags.LEAVES) && !state.is(BlockTags.DIRT)
+                && !state.is(BlockTags.SNOW) && !state.is(BlockTags.BEEHIVES) && !state.is(BlockTags.WART_BLOCKS)
+                && !state.is(Blocks.MOSS_BLOCK) && !state.is(Blocks.PALE_MOSS_BLOCK) && !state.is(Blocks.CREAKING_HEART)
+                && !state.is(Blocks.COBBLESTONE) && !state.is(Blocks.COBBLED_DEEPSLATE)
+                && !state.canBeReplaced();
     }
 
     List<BlockPos> trees(EntityPlayerMPFake player, Claims claims) {
