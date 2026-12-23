@@ -106,6 +106,9 @@ final class HoleWatch {
 
         boolean pacing(int now) { return paced >= PACING && now - lastWish <= RECENT; }
 
+        /** The same where nothing holds the body. A walk that feels its way round a wall takes that long and gets there. */
+        boolean lost(int now) { return paced >= 2 * PACING && now - lastWish <= RECENT; }
+
         /** Job after job that ends here is no better than walk after walk. */
         void failed(int now) {
             failed = now;
@@ -349,7 +352,7 @@ final class HoleWatch {
         boolean errand = now - body.goalTick <= Stay.FAILED && body.goal != null;
         boolean here = errand && !urgent && busy && near(pocket, body.goal);
         // With nothing to do and something out of view, look around first.
-        boolean vain = errand && (pacing || balked || body.stay.futile(now));
+        boolean vain = errand && (body.stay.lost(now) || balked || body.stay.futile(now));
         // A way on that is out of view counts, unless a good while of walking about in here has not found it.
         boolean hole = pacing || balked ? !pocket.room() : pocket.hole();
         boolean free = !hole && vain, crown = !here && vain && !pocket.room() && TreeDescent.stranded(p);

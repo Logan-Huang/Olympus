@@ -229,6 +229,13 @@ class HolePlanTest {
             stay.wish(now);
         }
         assertTrue(stay.pacing(now));
+        // In the open it may still be a walk that feels its way round a wall.
+        assertFalse(stay.lost(now));
+        for (int i = 0; i < 290; i++, now++) {
+            stay.feet(i / 5 % 8, 0, now);
+            stay.wish(now);
+        }
+        assertTrue(stay.lost(now));
         // Somebody who gets on is left alone.
         for (int i = 0; i < 40; i++, now++) {
             stay.feet(i / 4, 0, now);
