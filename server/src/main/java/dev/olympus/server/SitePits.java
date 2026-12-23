@@ -51,13 +51,10 @@ final class SitePits {
         return SitePocket.ledge(ground.get(), cell(p.blockPosition()), p.getY(), most).stream().map(SitePits::pos).toList();
     }
 
-    /** Nobody knows of a way from here to the rest of the site and back. */
-    boolean boxed(Player p) { return !SitePocket.floor(ground.get(), cell(p.blockPosition()), p.getY()).isEmpty(); }
-
-    /** The last place this player can walk to before a ditch nobody has looked into, and the column over it, or null. */
-    BlockPos[] ditch(Player p) {
-        var found = SitePocket.ditch(ground.get(), cell(p.blockPosition()), p.getY());
-        return found == null ? null : new BlockPos[]{pos(found[0]), pos(found[1])};
+    /** The last place this player can walk to and the column behind it nobody has looked into, or null. */
+    BlockPos[] unseen(Player p, int now) {
+        var room = room(p, now, true);
+        return room.edge() == null ? null : new BlockPos[]{pos(room.edge()), pos(room.beyond())};
     }
 
     boolean confined(Player p, int now) { return !room(p, now, false).open(); }

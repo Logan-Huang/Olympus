@@ -18,8 +18,13 @@ final class SitePocket {
     static final int ROOM = 48;
     private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
 
-    /** The places found, nearest first, and whether they lead out. */
-    record Room(Set<Cell> cells, boolean open) {
+    /**
+     * The places found, nearest first, and whether they lead out. Where that is only because nobody has seen the ground
+     * beyond, {@code edge} is the last place on this side and {@code beyond} the column to look into. Otherwise both are null.
+     */
+    record Room(Set<Cell> cells, boolean open, Cell edge, Cell beyond) {
+        Room(Set<Cell> cells, boolean open) { this(cells, open, null, null); }
+
         /** Whether a block in this cell touches the room: in it, over it or beside it, up to the rim of its walls. */
         boolean touches(Cell cell) {
             for (var at : cells) if (Math.abs(at.x() - cell.x()) + Math.abs(at.z() - cell.z()) <= 1
@@ -42,37 +47,6 @@ final class SitePocket {
     static Set<Cell> ledge(Ground ground, Cell feet, double standing, int most) {
         var room = flood(ground, feet, standing, most + 1, false);
         return room.open() ? Set.of() : room.cells();
-    }
-
-    /** As far as anybody knows, only a few places can be walked to from here and back. */
-    static Set<Cell> floor(Ground ground, Cell feet, double standing) {
-        var floor = SiteSteps.area(ground, feet, standing, true, ROOM);
-        return floor.size() < ROOM ? floor : Set.of();
-    }
-
-    /**
-     * The last place on a small floor before a drop whose bottom is not all in sight, and the column of the drop, or null.
-     * A ditch before the only door is one: unseen it counts as open ground, and nobody notices that the house has no way
-     * out. What lies over a wall does not count, since leaning against the wall shows none of it.
-     */
-    static Cell[] ditch(Ground ground, Cell feet, double standing) {
-        for (var at : floor(ground, feet, standing)) for (var side : SIDES) {
-            var column = at.offset(side[0], 0, side[1]);
-            if (ground.clear(column) && ground.clear(column.offset(0, 1, 0)) && ground.clear(column.offset(0, -1, 0))
-                    && unseen(ground, column)) return new Cell[]{at, column};
-        }
-        return null;
-    }
-
-    private static boolean unseen(Ground ground, Cell column) {
-        for (int dy = -2; dy >= -5; dy--) {
-            var cell = column.offset(0, dy, 0);
-            if (!ground.known(cell)) return true;
-            if (ground.clear(cell)) continue;
-            for (var side : SIDES) if (!ground.known(cell.offset(side[0], 1, side[1]))) return true;
-            return false;
-        }
-        return false;
     }
 
     private static Room flood(Ground ground, Cell feet, double standing, int most, boolean falls) {
@@ -99,7 +73,8 @@ final class SitePocket {
                     if (y - here >= -SchematicRoute.MAX_DROP && SchematicRoute.canStep(ground, at, here, cell, y)) next = cell;
                 }
                 if (next == null) {
-                    if (falls && leads(ground, at, column)) return new Room(found, true);
+                    if (falls && leads(ground, at, column))
+                        return unseen(ground, column) ? new Room(found, true, at, column) : new Room(found, true);
                 } else if (found.add(next)) {
                     if (found.size() >= most) return new Room(found, true);
                     queue.add(next);
@@ -118,6 +93,16 @@ final class SitePocket {
         boolean up = !wall(ground, head) && !wall(ground, over) && !wall(ground, at.offset(0, 2, 0));
         // A low wall that nobody can stand on, a fence for example, is still a wall.
         return level || up && !ground.known(head) || up && !ground.known(over);
+    }
+
+    /** Whether part of a column down to a hard fall has not been looked at yet. */
+    private static boolean unseen(Ground ground, Cell column) {
+        for (int dy = 1; dy >= -5; dy--) {
+            var cell = column.offset(0, dy, 0);
+            if (!ground.known(cell)) return true;
+            if (dy < 1 && wall(ground, cell)) return false;
+        }
+        return false;
     }
 
     private static boolean wall(Ground ground, Cell cell) { return ground.known(cell) && !ground.clear(cell); }

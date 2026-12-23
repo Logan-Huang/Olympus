@@ -1,9 +1,7 @@
 package dev.olympus.server;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashSet;
@@ -144,42 +142,25 @@ class SitePocketTest {
     }
 
     @Test
-    void aDitchBeforeTheOnlyDoorIsAPlaceToLookInto() {
-        // A floor of two places with walls round it, and a ditch three below it before the door.
+    void aDitchNobodyHasLookedIntoIsPlaceToLook() {
+        // A floor of two places with walls round it, and a ditch three below it before the only door.
         var plot = new Plot();
-        for (int z = 0; z <= 2; z++) for (int x = -1; x <= 1; x++) for (int y = 0; y <= 3; y++)
+        for (int z = -1; z <= 2; z++) for (int x = -1; x <= 1; x++) for (int y = 0; y <= 3; y++)
             if (y == 0 || x != 0 || z == 2) plot.blocks.add(new Cell(x, y, z));
+        for (int x = -1; x <= 1; x++) for (int y = 0; y <= 3; y++) plot.blocks.remove(new Cell(x, y, -1));
         for (int x = -1; x <= 1; x++) plot.hole(x, -1, 2);
         plot.unseen.add(new Cell(0, -2, -1));
-        // Something else is out of sight, too, but nobody sees it from in here.
-        plot.unseen.add(new Cell(1, 2, 1));
-        var inside = new Cell(0, 1, 1);
-        assertTrue(room(plot, 0, 1, 1).open(), "Nothing is concluded from hidden terrain");
-        assertArrayEquals(new Cell[]{new Cell(0, 1, 0), new Cell(0, 1, -1)}, SitePocket.ditch(plot, inside, 1));
+        var room = room(plot, 0, 1, 1);
+        assertTrue(room.open(), "Nothing is concluded from hidden terrain");
+        assertEquals(new Cell(0, 1, 0), room.edge());
+        assertEquals(new Cell(0, 1, -1), room.beyond());
         plot.unseen.clear();
-        // Its bottom below the door is known, and what lies beside that is not.
-        plot.unseen.add(new Cell(1, -2, -1));
-        assertTrue(room(plot, 0, 1, 1).open());
-        assertArrayEquals(new Cell[]{new Cell(0, 1, 0), new Cell(0, 1, -1)}, SitePocket.ditch(plot, inside, 1));
-        assertEquals(Set.of(inside, new Cell(0, 1, 0)), SitePocket.floor(plot, inside, 1));
-        assertTrue(SitePocket.floor(plot, new Cell(5, 0, 5), 0).isEmpty());
-        plot.unseen.clear();
-        assertNull(SitePocket.ditch(plot, inside, 1));
-        assertFalse(room(plot, 0, 1, 1).open());
-        assertEquals(5, room(plot, 0, 1, 1).cells().size());
-        // Open ground needs no look, and neither does a fall seen to the end.
-        assertNull(SitePocket.ditch(plot, new Cell(5, 0, 5), 0));
+        room = room(plot, 0, 1, 1);
+        assertFalse(room.open());
+        assertEquals(5, room.cells().size());
+        // A fall seen to the end needs no look, and neither does open ground.
         for (int x = -1; x <= 1; x++) plot.hole(x, -1, 7);
-        assertNull(SitePocket.ditch(plot, inside, 1));
-    }
-
-    @Test
-    void nobodyLeansAgainstTheWallOfAHole() {
-        var plot = new Plot();
-        plot.hole(0, 0, 1);
-        plot.unseen.add(new Cell(1, 1, 0));
-        assertTrue(room(plot, 0, -1, 0).open());
-        for (int[] side : new int[][]{{-1, 0}, {0, 1}, {0, -1}}) plot.blocks.add(new Cell(side[0], 0, side[1]));
-        assertNull(SitePocket.ditch(plot, new Cell(0, -1, 0), -1));
+        assertEquals(new SitePocket.Room(Set.of(new Cell(0, 1, 1), new Cell(0, 1, 0)), true), room(plot, 0, 1, 1));
+        assertEquals(null, room(plot, 5, 0, 5).edge());
     }
 }
