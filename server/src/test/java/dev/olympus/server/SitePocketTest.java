@@ -108,6 +108,26 @@ class SitePocketTest {
     }
 
     @Test
+    void aColumnInAHoleStaysUnderTheFeetAndOneBesideItComesDown() {
+        var plot = new Plot();
+        plot.hole(0, 0, 3);
+        for (int y = -3; y < 2; y++) plot.blocks.add(new Cell(0, y, 0));
+        var top = new Cell(0, 1, 0);
+        // Down to a step below the rim, and no further.
+        assertFalse(SitePocket.sinks(plot, room(plot, 0, 2, 0), top));
+        plot.blocks.remove(top);
+        plot.blocks.remove(new Cell(0, 0, 0));
+        assertFalse(SitePocket.sinks(plot, room(plot, 0, 0, 0), new Cell(0, -1, 0)));
+        plot.blocks.remove(new Cell(0, -1, 0));
+        assertTrue(SitePocket.sinks(plot, room(plot, 0, -1, 0), new Cell(0, -2, 0)));
+        // A hollow with a step out holds nobody.
+        plot.hole(1, 0, 3);
+        plot.hole(2, 0, 2);
+        plot.hole(3, 0, 1);
+        assertFalse(SitePocket.sinks(plot, room(plot, 0, -1, 0), new Cell(0, -2, 0)));
+    }
+
+    @Test
     void aFloorGoesOverAHoleButForItsLastOpening() {
         for (int deep : new int[]{3, 5}) {
             var plot = new Plot();

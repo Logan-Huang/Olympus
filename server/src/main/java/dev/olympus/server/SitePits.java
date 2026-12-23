@@ -21,8 +21,6 @@ final class SitePits {
     /** A minute. The ground on a site changes, so a hole is looked at again. */
     private static final int REMEMBER = 1200;
     private static final int FRESH = 10;
-    /** Places in the widest hole. More of them are a room. */
-    private static final int HOLE = 12;
     private static final double NEAR = 12, HEIGHT = 8;
 
     private record Look(BlockPos feet, int tick, SitePocket.Room room) {}
@@ -86,6 +84,11 @@ final class SitePits {
         return null;
     }
 
+    /** Whether this player drops into a small hole with the block under the feet gone. */
+    boolean sinks(Player p, BlockPos under, int now) {
+        return SitePocket.sinks(ground.get(), room(p, now, true), cell(under));
+    }
+
     /** Whether somebody working from this footing cuts away their own way out with this block. */
     boolean strands(BlockPos stance, double standing, BlockPos block) {
         var view = ground.get();
@@ -112,7 +115,7 @@ final class SitePits {
     /** Nobody goes down into these places for a while. A whole house is open again with one step before its door. */
     void mark(SitePocket.Room room, int now) {
         if (marks.size() > 4096) marks.values().removeIf(until -> until <= now);
-        int until = now + (room.cells().size() > HOLE ? 2 * FRESH : REMEMBER);
+        int until = now + (room.cells().size() > SitePocket.HOLE ? 2 * FRESH : REMEMBER);
         for (var at : room.cells()) marks.put(pos(at), until);
     }
 

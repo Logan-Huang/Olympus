@@ -180,6 +180,23 @@ final class SitePocket {
         return before.open() && !room(without(ground, block), feet, standing).open();
     }
 
+    /** Places in the widest hole. More of them are a hollow, where a crew comes and goes over its own columns. */
+    static final int HOLE = 12;
+
+    /** Whether a body that takes away the block under its own feet lands in a hole without a way out. */
+    static boolean sinks(Ground ground, Room before, Cell under) {
+        if (!before.open()) return false;
+        var later = without(ground, under);
+        var foot = under;
+        while (Double.isNaN(later.stand(foot))) {
+            // Further down nobody lands on purpose, and what is there has not been seen.
+            if (under.y() - foot.y() >= 4) return false;
+            foot = foot.offset(0, -1, 0);
+        }
+        var room = room(later, foot, later.stand(foot));
+        return !room.open() && room.cells().size() <= HOLE;
+    }
+
     /** The nearest place that stays open once this block is in, or null. For a body that has to step out first. */
     static Cell out(Ground ground, Room before, Cell feet, double standing, Cell block) {
         var later = with(ground, block);
