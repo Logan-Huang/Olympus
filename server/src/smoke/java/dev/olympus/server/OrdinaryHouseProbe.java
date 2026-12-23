@@ -9,6 +9,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.stats.Stats;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.level.block.Blocks;
@@ -282,9 +283,27 @@ public final class OrdinaryHouseProbe {
         if (!history.isEmpty()) lastEvent = history.getLast();
     }
 
+    /** How much of a blueprint's own room is still ground and trees, by height over the floor. Tells a slow crew from a stuck one. */
+    private void ground(ServerLevel world) {
+        SchematicBuild schematic = field(manager, "schematic");
+        if (schematic == null) return;
+        var box = schematic.area();
+        var layers = new java.util.TreeMap<Integer, Integer>();
+        int all = 0;
+        for (var at : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ), BlockPos.containing(box.maxX - 1, box.maxY - 1, box.maxZ - 1))) {
+            var state = world.getBlockState(at);
+            if (!(state.is(BlockTags.DIRT) || state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) || state.is(BlockTags.BASE_STONE_OVERWORLD)
+                    || state.is(BlockTags.LOGS) || state.is(BlockTags.LEAVES))) continue;
+            all++;
+            layers.merge(at.getY() - (int) box.minY, 1, Integer::sum);
+        }
+        LOG.info("ORDINARY ground tick={} left={} layers={}", ticks, all, layers);
+    }
+
     private void report(MinecraftServer server) {
         LOG.info("ORDINARY progress tick={} day={} tps={} status={}", ticks, server.overworld().getOverworldClockTime(),
                 String.format(Locale.ROOT, "%.0f", ticks / Math.max(0.001, (System.nanoTime() - started) / 1e9)), manager.projectStatus());
+        ground(server.overworld());
         for (var slot : crew()) {
             var agent = new Agent(slot, slot);
             var p = server.getPlayerList().getPlayer(agent.id());
