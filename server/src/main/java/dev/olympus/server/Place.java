@@ -416,7 +416,13 @@ final class Place implements Skill {
             detail = "moving closer to place " + item;
             return Outcome.RUNNING;
         }
-        if (hit == null) return fail("no accessible support at " + target.toShortString() + " from " + player.blockPosition().toShortString());
+        if (hit == null) {
+            if (timber) Olympus.LOG.info("event=support_missing agent={} target={} holds={} around={} eye={}", player.getScoreboardName(),
+                    target.toShortString(), BuiltInRegistries.BLOCK.getKey(player.level().getBlockState(target).getBlock()).getPath(),
+                    java.util.Arrays.stream(Direction.values()).map(side -> side.getName() + "=" + BuiltInRegistries.BLOCK.getKey(
+                            player.level().getBlockState(target.relative(side)).getBlock()).getPath()).toList(), player.getEyePosition());
+            return fail("no accessible support at " + target.toShortString() + " from " + player.blockPosition().toShortString());
+        }
         if (southEntry) {
             // A center click is ambiguous after the aim vector is rounded to player angles.
             hit = Sight.aim(player, target.below(), Vec3.atBottomCenterOf(target).add(0.25,-0.001,0));
