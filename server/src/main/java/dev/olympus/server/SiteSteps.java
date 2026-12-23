@@ -10,6 +10,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -47,6 +48,31 @@ final class SiteSteps {
             }
         }
         return found;
+    }
+
+    /**
+     * The ground as it will be with the building finished.
+     *
+     * @param plan true for a cell that gets a block, false for one that stays or becomes empty, null for ground as it is
+     */
+    static Ground built(Ground ground, Function<Cell, Boolean> plan) {
+        return new Ground() {
+            @Override public boolean known(Cell cell) { return plan.apply(cell) != null || ground.known(cell); }
+            @Override public boolean clear(Cell cell) {
+                var full = plan.apply(cell);
+                return full == null ? ground.clear(cell) : !full;
+            }
+            @Override public double stand(Cell feet) {
+                var below = feet.offset(0, -1, 0);
+                if (plan.apply(feet) == null && plan.apply(below) == null) {
+                    double y = ground.stand(feet);
+                    if (Double.isNaN(y) || plan.apply(feet.offset(0, 1, 0)) == null) return y;
+                }
+                if (!clear(feet) || !clear(feet.offset(0, 1, 0))) return Double.NaN;
+                var full = plan.apply(below);
+                return full != null ? full ? feet.y() : Double.NaN : known(below) && !ground.clear(below) ? feet.y() : Double.NaN;
+            }
+        };
     }
 
     /**

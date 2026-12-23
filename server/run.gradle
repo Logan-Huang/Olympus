@@ -107,7 +107,7 @@ def registerServer = { String name, int phase ->
             if (phase == 278) {
                 // Builders in and around holes on small sites (SiteHoleProbe).
                 timeout = Duration.ofMinutes(30)
-                ['holeCases':'', 'holeReport':'false', 'holeTicks':'1200', 'holeLimit':'200', 'holeRate':'80'].each { key, value ->
+                ['holeCases':'', 'holeReport':'false', 'holeTicks':'1200', 'holeLimit':'200', 'holeRate':'80', 'holeCopies':'1'].each { key, value ->
                     systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
                 }
             }

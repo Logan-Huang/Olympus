@@ -80,6 +80,14 @@ final class SitePits {
         return null;
     }
 
+    /** Whether somebody working from this footing cuts away their own way out with this block. */
+    boolean strands(BlockPos stance, double standing, BlockPos block) {
+        var view = ground.get();
+        var at = cell(stance);
+        double y = Double.isNaN(view.stand(at)) ? standing : view.stand(at);
+        return SitePocket.strands(view, SitePocket.room(view, at, y), at, y, cell(block));
+    }
+
     /** Whether somebody working from this footing shuts themselves in with this block. */
     boolean shutsIn(BlockPos stance, BlockPos block) {
         if (stance.distManhattan(block) > 6) return false;

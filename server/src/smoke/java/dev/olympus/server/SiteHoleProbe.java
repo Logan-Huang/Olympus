@@ -72,13 +72,14 @@ public final class SiteHoleProbe {
     private final ArrayDeque<Agent> free = new ArrayDeque<>();
     private final Map<Plan, SchematicPlan> plans = new HashMap<>();
     private final List<String> trapped = new ArrayList<>();
+    private final List<String> unfinished = new ArrayList<>();
     private final Map<String, String> lines = new LinkedHashMap<>();
     private List<SchematicMaterials.Recipe> recipes;
     private SchematicArchive archive;
     private Tasks tasks;
     private int ticks, plots;
 
-    public static int limit() { return 80_000; }
+    public static int limit() { return 80_000 * Integer.getInteger("olympus.test.holeCopies", 1); }
 
     private static List<Case> cases() {
         var all = new ArrayList<Case>();
@@ -159,9 +160,14 @@ public final class SiteHoleProbe {
         // Stone in the way and no pickaxe, but wood to make one.
         all.add(new Case("stone-logs", Plan.HUT, (level, at) -> fill(level, at.offset(2, 0, 2), at.offset(3, 1, 3), Blocks.STONE.defaultBlockState()),
                 List.of(new Hand(new BlockPos(1, 0, -4), Map.of("oak_planks", 192, "dirt", 8, "oak_log", 4))), 2 * BUDGET));
-        if (ONLY.isEmpty()) return all;
         var names = List.of(ONLY.split(","));
-        return all.stream().filter(c -> names.stream().anyMatch(c.name::startsWith)).toList();
+        var some = ONLY.isEmpty() ? all : all.stream().filter(c -> names.stream().anyMatch(c.name::startsWith)).toList();
+        // A crew never works the same way twice. What happens once in twenty houses shows only in many of them.
+        int copies = Integer.getInteger("olympus.test.holeCopies", 1);
+        if (copies < 2) return some;
+        var many = new ArrayList<Case>();
+        for (int i = 1; i <= copies; i++) for (var c : some) many.add(new Case(c.name + "#" + i, c.plan, c.ground, c.hands, c.budget));
+        return many;
     }
 
     public boolean tick(MinecraftServer server, Consumer<String> command) {
@@ -201,7 +207,7 @@ public final class SiteHoleProbe {
         }
         if (!running.isEmpty() || !waiting.isEmpty() || (ONLY.isEmpty() || ONLY.contains("yard")) && !yards(server, level)) return false;
         lines.values().forEach(LOG::info);
-        LOG.info("SITE_HOLES cases={} stuck={} names={}", lines.size(), trapped.size(), trapped);
+        LOG.info("SITE_HOLES cases={} stuck={} names={} unfinished={}", lines.size(), trapped.size(), trapped, unfinished);
         check(REPORT || trapped.isEmpty(), "Builders stood too long in a pocket (limit " + LIMIT + " ticks, more for deep ones and rock): " + trapped);
         return true;
     }
@@ -340,10 +346,10 @@ public final class SiteHoleProbe {
         });
     }
 
-    /** Five blocks up without a block in the pack take five cuts of soil. A hand needs 150 ticks for one block of stone.
-     * From inside a house the way leads to the door, over the edge and through the ditch. */
-    private static int limit(String name) {
-        return name.startsWith("rock-") && name.endsWith("-bare") ? 4 * LIMIT : name.equals("cave-bare") ? 3 * LIMIT : name.contains("-5-") || name.startsWith("door") ? 2 * LIMIT : LIMIT;
+    /** Five blocks up without a block in the pack take five cuts of soil. A hand needs 150 ticks for one block of stone. */
+    private static int limit(String copy) {
+        String name = copy.replaceAll("#.*", "");
+        return name.startsWith("rock-") && name.endsWith("-bare") ? 4 * LIMIT : name.equals("cave-bare") ? 3 * LIMIT : name.contains("-5-") ? 2 * LIMIT : LIMIT;
     }
 
     private void finish(MinecraftServer server, ServerLevel level, Run run) {
@@ -374,6 +380,8 @@ public final class SiteHoleProbe {
         boolean perched = run.work.plan != Plan.HUT && !run.build.built()
                 && run.crew.stream().anyMatch(a -> player(server, a).getBlockY() > run.origin.getY() + 1);
         if (worst > limit(run.work.name) || !out || perched) trapped.add(run.work.name);
+        // Every crew has all it needs. One alone may be out of boards or time.
+        if (run.crew.size() > 1 && !run.build.built()) unfinished.add(run.work.name);
         run.build.pause();
         for (var agent : run.crew) tasks.cancel(agent, player(server, agent));
         for (var item : level.getEntitiesOfClass(ItemEntity.class, new AABB(run.origin).inflate(24))) item.discard();
