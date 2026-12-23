@@ -77,7 +77,7 @@ function readCompletion(text: string) {
   return { value: parseJson(messages[0].content[0].text), usage: result.response.usage };
 }
 
-/** One account, one confirmed per-launch cap across all assigned models. Never used by automation. */
+/** Zero is reserved for an uncapped, architecture-only Astra grant. Provider limits still apply. */
 export class ChatPlan {
   readonly assignments = new Map<string, string>();
   private readonly providers = new Map<string, ReasoningProvider>();
@@ -90,7 +90,7 @@ export class ChatPlan {
     if (designOnly && (assignments.size !== slots.length || [...assignments.values()].some(m => m !== 'gpt-6.3-astra'))) {
       throw new Error('All designers must use GPT-6.3 Astra');
     }
-    this.remaining = z.int().min(1).max(100).parse(maxRequests);
+    this.remaining = designOnly && maxRequests === 0 ? Infinity : z.int().min(1).max(100).parse(maxRequests);
     if (!assignments.size) throw new Error('Choose at least one player');
     for (const [slot, name] of assignments) {
       if (!slots.some(s => s === slot)) throw new Error('Unknown player slot');
@@ -105,9 +105,11 @@ export class ChatPlan {
     const usage: ProviderUsage = { model, requests: 0, completed: 0, inputTokens: 0, outputTokens: 0, health: 'unknown' };
     const provider: ReasoningProvider = {
       checkAvailability: async () => this.remaining > 0 && this.next <= performance.now(),
-      getUsageStatus: () => ({ ...usage, requestsRemaining: this.remaining,
+      getUsageStatus: () => ({ ...usage, ...(Number.isFinite(this.remaining) && { requestsRemaining: this.remaining }),
         cooldownMs: Math.max(0, Math.ceil(this.next - performance.now())) }),
       generateStructuredPlan: async (input, signal) => {
+        if ((input.house || input.drawing) && (!this.designOnly || model !== 'gpt-6.3-astra'
+            || input.house && input.remoteContext !== JSON.stringify(input.house))) throw new InferenceError('unavailable');
         if (input.district && (!this.designOnly || model !== 'gpt-6.3-astra'
             || input.remoteContext !== districtContext(input.district))) throw new InferenceError('unavailable');
         if (input.task !== 'architecture' && (this.designOnly || input.task !== 'dialogue')) throw new InferenceError('unavailable');

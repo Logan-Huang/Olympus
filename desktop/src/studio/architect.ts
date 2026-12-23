@@ -9,6 +9,7 @@ import type { PlotFit, StudioBrief } from './types.ts';
 
 type StudioSession = {
   host: {plan?: {model:string; slots:string[]} | null} | null;
+  profile?: {id:string} | undefined;
   agents: Profile[];
   canSend: boolean;
   data: {controller?:string; stopped:boolean} | null;
@@ -19,10 +20,13 @@ type StudioSession = {
 // The launch grants a slot permission to design. A Minecraft login is only needed to play.
 export function studioDesigners(m:StudioSession, preferred:string|undefined) {
   const plan=m.host?.plan;
+  // A running grant owns the vault exclusively. Never open a second session to bypass its limits.
+  const standalone = m.host && !plan ? m.profile?.id : undefined;
   const granted=plan?.model==='gpt-6.3-astra';
   const assigned=m.agents.filter(a=>granted && plan.slots.includes(a.slot) && a.state!=='stopped');
   const designer=assigned.find(a=>a.slot===preferred)??assigned[0];
-  const reason=!granted?'Start the server with a GPT-6.3 Astra grant to use Astra.'
+  const reason=standalone?'':!granted?(plan?'The active ChatGPT grant does not include Astra.':
+    'Choose a connected profile in AI providers to grant Studio access to Astra.')
     :m.data?.stopped?'Resume Olympus to use Astra.'
     :!m.canSend?'Waiting for a live connection to the managed server.'
     :m.data?.controller!=='ready'?'Waiting for the Olympus controller.'
@@ -31,7 +35,7 @@ export function studioDesigners(m:StudioSession, preferred:string|undefined) {
     :m.memory?.providers?.chatgpt_1?.requestsRemaining===0?'This launch has used all its Astra requests.'
     :m.inbox.notes.some(n=>pending(n)&&(n.purpose==='design'||n.alias===designer.alias))?'Waiting for the previous request to finish.'
     :'';
-  return {assigned,designer,reason,granted};
+  return {assigned,designer,reason,granted:granted||!!standalone,standalone};
 }
 
 // Send only a small, relative view of the map the owner has already seen.
@@ -60,7 +64,10 @@ export function surroundings(surface:MapSurface|undefined, x:number,z:number, si
   const center=samples[84];
   const near:[number,number,number]|undefined=center&&center.y<319&&
     !['water','lava','leaves','log','ice'].includes(center.block)?[x,center.y+1,z]:undefined;
-  return { near, observed:seen.length, rows:Array.from({length:13},(_,i)=>cells.slice(i*13,i*13+13).join('')) };
+  const resources={sand:seen.filter(p=>p.block==='sand').length,
+    rock:seen.filter(p=>p.block==='stone'||p.block==='deepslate').length,
+    trees:seen.filter(p=>p.block==='leaves'||p.block==='log').length};
+  return { near, observed:seen.length, resources, rows:Array.from({length:13},(_,i)=>cells.slice(i*13,i*13+13).join('')) };
 }
 
 // Only surface pixels from the chosen plot inform the local foundation.

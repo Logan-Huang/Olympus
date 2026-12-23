@@ -129,6 +129,8 @@ final class Walk implements Skill {
         return (int) goal.subtract(Vec3.atBottomCenterOf(from)).horizontalDistance();
     }
 
+    void conserveFood() { navigator.conserveFood(); }
+
     /** Harvest trips and eye expeditions can open a witnessed natural leaf step. */
     Walk timberTrip(BlockPos from, Claims claims) {
         clearing = new CanopyStep(claims);

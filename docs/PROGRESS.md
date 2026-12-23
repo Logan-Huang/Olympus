@@ -1,8 +1,37 @@
 # Progress · December 23, 2026
 
+## December 23 · Merge with 232282c
+
+The tree, fight, hole, site and gear work now sits on top of the Astra houses, the shared supply roster, the long timber trips and the village, pyramid and treasure loot (`b64f722`, `232282c`). Nothing is installed or restarted. A running server keeps its old code until it is updated.
+
+Four places needed a decision. Everything else took both sides unchanged.
+
+- A bot stuck in a hole on a side trip (a pyramid, a buried chest, a scouting stop) now drops the side trip first and then climbs out. The way down into a pyramid and a treasure dig are not mistaken for a trap.
+- Nobody steps on a stone pressure plate to get out of a hole.
+- `BlockCut` accepts pyramid masonry and hay only for those two jobs, before the rules for trees and sites apply.
+- Three decision notes had the same numbers on both sides. Whole trees, fights and holes are now 0041 to 0043.
+
+Checks on the merged code, all in disposable worlds: 1,116 Java tests, the controller and desktop suites, the offline Astra bridge as an order and as the first automatic house, and every scenario from the last full check below together with the new ones for timber, desert and town houses, portal loot, pyramid, treasure and discovery. `smokeBase` took 1,671 ticks, `smokeWilderness` on seed 1 took 1,741 and 1,492. Deaths in fights stayed where they were: 1 of 888 in `smokeMeleeDuels`, 0 of 880 in `smokeRangedDuels`. An ordinary house order finished on both seeds, at tick 12,235 on the default one (9,085 before the merge, one run each) and at 12,043 on 791. The native host was not built here. Its code is the same as in `232282c`.
+
+Two scenarios fail now and then, with the same messages on `232282c` alone:
+
+- `smokeCoordination` counts on a machine that keeps up. Alone on the machine it passed 6 of 6, with and without `-PawaitDesign=true`. Beside two other servers it failed in 4 of 9 runs, and in 2 of 7 on `232282c`.
+- `smokeVillage` loses the golem before the first hit. It failed in 4 of 14 runs, and in 2 of 14 on `232282c`. That is too few runs to tell the two apart.
+
+**The opening of a new world.** `smokeNights`, ten empty players, one run each, first 24,000 ticks:
+
+| | Before, without the roster | `232282c` alone | Merged |
+| --- | --- | --- | --- |
+| Bots without a job until tick 3,000 | 0 | 5 of 10 | 5 of 10 |
+| Fifth bot with a weapon, default seed | 2,880 | 11,690 | 7,015 |
+| The same, seed 791 | not measured alone | 9,540 | 4,235 |
+| Deaths, default seed and 791 | 1 and not measured alone | 2 and 4 | 1 and 1 |
+
+The roster sends two of ten on their own wood trips. The others apparently find no wood stock, food, stone or lookout to work on in a new world, and wait. That was meant to stop everybody from chasing the same shortage, and it does. It also costs the crew part of the early weapons. Single runs, so read the direction and not the size.
+
 ## December 23 · Fights and holes
 
-Merged locally, not pushed or installed. The decisions are in [ADR 0038](DECISIONS/0038-fights.md) and [ADR 0039](DECISIONS/0039-out-of-holes.md). Everything ran in disposable worlds. The arenas are flat or small, so the numbers say how a single fight or climb goes, not how long a crew of 25 lives.
+Not installed on a running server. The decisions are in [ADR 0042](DECISIONS/0042-fights.md) and [ADR 0043](DECISIONS/0043-out-of-holes.md). Everything ran in disposable worlds. The arenas are flat or small, so the numbers say how a single fight or climb goes, not how long a crew of 25 lives.
 
 **Fights.** Deaths out of fights, before and after:
 
@@ -71,7 +100,7 @@ Not solved:
 
 ## December 22 · Whole trees
 
-Three parallel changes, merged locally on top of `c00f44d`. Workers now cut a tree to its last log even when their order is full, remember trees they had to leave, and go back to finish them. Site clearing and climbing down follow the same rules. [ADR 0037](DECISIONS/0037-whole-trees.md) has the decision. Everything below ran in disposable worlds.
+Three parallel changes, merged locally on top of `c00f44d`. Workers now cut a tree to its last log even when their order is full, remember trees they had to leave, and go back to finish them. Site clearing and climbing down follow the same rules. [ADR 0041](DECISIONS/0041-whole-trees.md) has the decision. Everything below ran in disposable worlds.
 
 The measure is the share of touched trees that still had logs standing at the end of the run.
 
@@ -101,6 +130,72 @@ Not solved:
 - A new Studio site can still call a worker away from a tree. It goes on the list and depends on somebody being idle in daylight.
 - The Studio cottage at seed 791 stops near 2% before and after this change (51 and 55 of 2,227), with builders shut in a pit on the site.
 - A crew of 25, and trees inside spawn protection, were not tried.
+
+## December 22 · Shared supply work, landmark searches and deeper treasure
+
+The first 25-resident desert check exposed a gap. A sandstone survey suppressed every independent timber scout before the builders had sent anyone for wood. The scheduler now accounts for actual crew searches and carried reserves. It redirects duplicate timber proposals to nearby exchanges, credited stock, food, stone or surveys where possible. [ADR 0040](DECISIONS/0040-shared-supply-work.md) also covers landmark investigations and shoreline recovery.
+
+The Java build and smoke compilation passed. **998 tests passed, one skipped.** All 15 policy tests in the six focused classes passed. Ten [disposable server runs](TESTING.md#timber-expeditions-and-structure-loot) passed across nine scenarios. No external AI, live saves or live changes were involved.
+
+| Scenario | Observed results |
+|---|---|
+| 25 residents, treeless flat desert at normal speed | With a sandstone survey, two simultaneous independent wood jobs and up to three other surveyors. While waiting for a design grant, four wood jobs and up to three surveyors. Timber and support overlapped for 445 and 426 ticks respectively. Both runs started empty, preserved a manual order, verified a separate two-log handoff from a stocked pair, then released all jobs on stop. |
+| Ruined portal and exposed supply | At a requested 80 TPS, ignored plain obsidian, investigated after seeing netherrack, walked around the frame 38 blocks away and then followed a visible report 40 blocks away. Both chests emptied in 510 work ticks total. The separate portal detour preserved private storage, one free slot and the original job. |
+| Pyramid and village | At a requested 80 TPS the pyramid worker recognized both facade cues, emptied four chests and returned at full health in 769 work ticks with the plate and TNT intact. The village run produced three bread and four iron, preserving the private chest. |
+| Shoreline | Seven cases in 635 work ticks at a requested 80 TPS. Three Hearts of the Sea across shallow dry, three-layer dry and shallow submerged digs. A deep miss used four inventory blocks to restore the shaft and side step. The wet miss retained water and the protected boundary stayed intact. |
+| Timber and shelter regressions | At a requested 100 TPS, four logs returned from 424 blocks away in 4,522 work ticks. A second trip turned back after 24 blocks when food dropped to 12. The three empty residents completed 32/32 placements with a torch in the flat shelter check and 31/31 without lighting on generated seed 1, both before nightfall. |
+
+The desert tests measure early task assignment. The handoff uses an isolated stocked pair. Sustained supply, naturally finding a structure and delivering distant timber to a waiting house in a generated desert remain open.
+
+## December 22 · Timber beyond the local search and structure loot
+
+The running desert settlement showed the Rustic house in supply at 0/181, with repeated short timber searches. The updated search escalates after repeated misses, shares observed leads and budgets the return walk. Legacy projects can send a volunteer for even one missing post or release a builder when local supply fails. Healthy independent scouts can stop for supplies and resume the same route. See [ADR 0039](DECISIONS/0039-timber-and-structure-scouts.md).
+
+Java build and smoke compilation passed with **990 tests passed, one skipped**. The seven focused tests also passed. All server measurements below came from [disposable worlds](TESTING.md#timber-expeditions-and-structure-loot).
+
+- Iris started empty after six simulated misses, reached a tree 424 blocks away and returned with four oak logs and 20 food in 4,518 work ticks at a requested 100 TPS. With food lowered to 12 after 24 blocks on another trip, Iris turned back and kept the logs. That trip took 260 ticks.
+- At a requested 80 TPS the ruined portal probe took 203 ticks across two visits. The scout waited for a clear view, ignored private storage, returned to its route and reserved the final inventory slot on the second visit. The shore probe refilled a miss and obtained the Heart of the Sea in 86 ticks.
+- A first pyramid run escaped but immediately proposed another visit. Ignoring the reverse sighting of the same lintel fixed that. A vanilla pyramid on a raised platform took 794 ticks with a stone pickaxe at a requested 80 TPS. Four chests emptied, the pressure plate and all nine TNT remained intact, and the agent returned at 20 health without rebooking the site.
+- The village regression initially failed after the golem wandered out of reach. A worker can now retry from a new position after safely recovering the pillar before any hit. The next run passed in 552 ticks with three loaves, four iron and full health. The frequency of wandering failures is unknown.
+- Three empty workers completed the 33-block shelter in 1,632 work ticks. At normal speed on generated seed 1, Atlas spawned at (164.5, 70, 166.5) and the crew completed the enclosed, lit shelter at (168, 70, 155) in 2,100 work ticks before nightfall.
+
+The tree and shoreline were arranged for testing. Natural discovery rates, rough-terrain travel and delivery to a running desert house remain unmeasured. No deployment or change to the running world occurred.
+
+## December 22 · Astra authors new houses
+
+The founding survey previously sent one rustic option and asked for a vote. [ADR 0038](DECISIONS/0038-astra-house-drawings.md) replaces that path with explicit, bounded block drawings for founding, growth, orders and previews. Automatic houses send a relative survey, gatherable materials and crew stock. Unsupported or over-budget plans defer. Studio uses the connected account with or without a running world and can attach a measured plot. Automatic houses wait for the design grant on ordinary launches. Existing orders and imports retain their geometry.
+
+Java build and smoke compilation passed with 983 tests passing and one skipped. Controller passed 109 and desktop passed 197 including their type checks. The desktop production build passed with a bundle-size warning.
+
+The [disposable drawing tests](TESTING.md#astra-house-drawings) used three supplied survival players in flat worlds and no real provider. Direct export and reopen finished in 798 work ticks. The order through the authenticated bridge took 744 work ticks, 789 scenario ticks. The unprompted civilization crew took 849 work ticks, 900 scenario ticks. Each bridge run required one simulated GPT-6.3 Astra request and 97 paid clicks, checked all 97 occupied and 53 air cells, and removed temporary blocks. The separate historical empty-inventory shelter passed in 1,644 work ticks and generated seed 1 finished by tick 2,100. Those runs exercise the offline survival builders.
+
+Next measure real Astra acceptance, actual material collection, time to shelter and expansion across varied terrain. The supplied fixture cannot establish any of those rates.
+
+## December 22 · Village food, loot and iron
+
+Balanced Civilization residents can collect visible [village supplies](FISHING_AND_DEFENSE.md#village-supplies) between jobs. They share recent sightings and reserve a bale, chest or golem before acting. The golem hunt uses physical jumps, three carried blocks and charged axe attacks. Switching off combat cancels it. Hay conversion is an internal recipe. No new model command or general permission to fight neutral mobs was added.
+
+The final [disposable village test](TESTING.md#december-22--village-supplies-and-server-settings) took 539 work ticks at a target of 80 TPS. Atlas made three loaves, recovered ten stacks from a village toolsmith chest, left a private chest alone, defeated a golem in twelve axe hits, dismantled the pillar and collected four iron at 20 health. An earlier run exposed a weak first hit after switching items. The worker now waits for the weapon attributes to update. The test also checks cancellation and refuses named and player-created golems.
+
+The Java build and smoke compilation passed with 978 tests passed and one skipped. The native suite passed 56 with five ignored. Combat passed in 3,484 ticks, the lit empty-inventory shelter in 1,670, and generated seed 1 at normal speed in 2,058. The latter verified an unlit enclosure at (159, 71, 153) before nightfall. No model or live world participated.
+
+The normal launch now allows a 4 GiB heap. Desktop and server creation defaults agree on ten view chunks. The current installation's view setting was changed from six to ten. A Gradle configuration check confirmed those settings, simulation distance five and a separate 2 GiB fixture heap. The running game has not restarted.
+
+## December 22 · Building with local sand
+
+The desert crew's first review offered timber designs. The site report described ground height and the surveyor's inventory but omitted nearby material counts. New automatic plans and plain house requests use observed surfaces around the crew or requested site. [Astra receives the counts and available wall material](DECISIONS/0037-astra-studio.md). With plentiful sand and few trees, it can choose a flat sandstone roof or a raised parapet. The crew can also use red sand. Two scouts can search different directions for logs while masons gather sand, craft four into one sandstone and share verified deliveries. Locked designs and existing receipts stay intact.
+
+In a fresh world generated from seed 709948640653146752 with normal difficulty, spawn protection and empty inventories, the initial automatic run stalled at 10/96 while gathering near a flooded bank. Sand trips now stay near the height of the yard and confirmed supply work counts toward crew progress. In the repeat, 71 of 72 sampled columns showed sand. Two scouts left in opposite directions and one delivered three oak logs. With 25 residents the first placement came at work tick 6,809 and all 96 were verified at 13,342, after dusk. The ten-resident plain order on a separate world finished at 11,019, before nightfall. Both houses lacked lighting. The requested rate was 100 ticks/s. These are single runs with local fallback and no live save data.
+
+The [desert fixture](TESTING.md#astra-designs) verified 95 sandstone and a birch door with six empty packs and two scouts at 7,235 and 6,961 work ticks. The final run verified a three-log handoff and two deliveries of 11 sandstone each. The shelter, generated seed 1, two-house town and shared timber checks passed. The Java build and smoke compilation passed with 977 tests passed and one skipped. All 108 controller tests passed with simulated provider responses. No live design, restart or replacement order was issued.
+
+## December 22 · Astra house design and a fresh world
+
+The owner approved pushing the replacement-builder and tall-grass fixes, another reset and restart. Remote main reached `c00f44d`. The local server, controller and dashboard then received [Astra design changes](DECISIONS/0037-astra-studio.md). The dashboard discovers existing profiles and remembers the selected account. Design-only launches cover all 25 slots without an Olympus count limit. Provider limits remain. Standalone Studio uses one validated draft per click through a temporary in-memory controller.
+
+The Java build and smoke compilation passed with 974 tests passed and one skipped. The controller passed 107 tests, the desktop passed 195, and the native host passed 56 with five ignored. Both desktop builds succeeded. [Astra regression checks](TESTING.md#astra-designs) used simulated provider responses. The three-resident shelter passed at 1,678 ticks and the normal-speed seed 1 shelter at 1,625. The stocked town run at a requested 100 ticks/s verified 309 and 181 placements at tick 7,845. All three disposable runs used no external model.
+
+On the approved restart the previous world went to the Windows Recycle Bin without creating a backup. The stopped dashboard offered Astra in Studio. No live draft was submitted there. The normal start dialog selected the saved profile, the running mod matched the tested jar, and all 25 residents joined in civilization mode with combat enabled. At 10:10 Eastern the first automatic house received one successful Astra response. The server accepted the rustic style on the measured plot. At 10:13 the crew was gathering supplies at 0/181. The exported map contained no log or leaf pixels in 286 observed tiles. This confirms live design routing and leaves desert timber acquisition open.
 
 ## December 22 · Replacement builders and grass blocking posts
 

@@ -9,6 +9,20 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SiteReviewTest {
+    @Test void automaticDesignsRespectTheSurveyAndCommission() {
+        assertEquals(List.of("hearthwest"), SiteReview.styles("hearthwest", 7, 7, SiteReview.Scope.COMMISSION));
+        assertEquals(List.of("hearthwest", "hearth"), SiteReview.styles("hearthwest", 7, 7, SiteReview.Scope.TOWN));
+        assertEquals(List.of("tide", "tidewest"), SiteReview.styles("tide", 15, 9, SiteReview.Scope.TOWN));
+        assertEquals(List.of("japanese"), SiteReview.styles("japanese", 11, 7, SiteReview.Scope.TOWN));
+        for (String style : List.of("hearth", "briarwest", "japanese", "rustic", "greek", "gothic")) {
+            var options = SiteReview.styles(style, 7, 7, SiteReview.Scope.SETTLEMENT);
+            assertEquals(style, options.getFirst());
+            assertTrue(options.size() > 1 && options.size() <= 6);
+            assertEquals(options.size(), new HashSet<>(options).size());
+            assertTrue(options.stream().allMatch(s -> HouseStyle.accepts(s, 7, 7, "oak", 0)));
+        }
+    }
+
     @Test void surroundingsUseOnlyKnownChartPixelsAcrossChunkEdges() {
         int centerX = -9, centerZ = 7;
         var requested = new HashSet<String>();

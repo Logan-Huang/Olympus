@@ -44,6 +44,10 @@ final class MealPolicy {
         return exhausted && seeds <= GardenLayout.SEEDS / 2 ? seeds : 0;
     }
 
+    static boolean timberReady(float health, int food) {
+        return health >= 12 && food >= 14 && !low(food, health);
+    }
+
     static boolean low(int level, float health) {
         return level <= 12 || level < 18 && health <= 12;
     }

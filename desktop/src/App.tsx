@@ -19,8 +19,8 @@ import { Projects } from './Projects';
 import { Setup } from './Setup';
 import { More, Mountain, ServerState } from './ui';
 import logo from './olympus.svg';
-import { initialBook } from './studio/brief';
-import { planHouse } from './studio/plotBrief';
+import { initialBook, description, rememberView } from './studio/brief';
+import { studioDesigners } from './studio/architect';
 
 const Studio = lazy(() => import('./studio/Studio'));
 
@@ -82,6 +82,7 @@ export function App() {
     setPlanning(false);
   }
   const [book, edit] = useState(initialBook);
+  const houseRequest = useRef(false);
   const studio = page === 'Design studio';
   const [who, inspect] = useState('');
   const [chat, select] = useState<{ who: string; purpose: Purpose }>({ who: '', purpose: 'talk' });
@@ -99,9 +100,13 @@ export function App() {
   const editPlot = (plot:StudioPlot) => setTarget({scope:mapKey,plot});
   const openStudio = () => { go('Design studio'); document.querySelector('main')?.scrollTo(0,0); };
   function designHouse(text:string) {
-    const design = planHouse(text, book, plot, d?.surface?.choices, d?.surface);
-    edit(design.book);
-    editPlot(design.plot);
+    const brief=description.safeParse(text);
+    if (!brief.success) throw Error('Write a plain brief of up to 512 characters.');
+    const {reason}=studioDesigners(m,book.slot);
+    if (reason) throw Error(reason);
+    edit({...rememberView(book,plot.span),text:brief.data});
+    editPlot({...plot,span:plot.span??plot.anchor?.size??suggestedSize});
+    houseRequest.current=true;
     openStudio();
   }
   const canResume = m.canSend && d?.stopped;
@@ -158,7 +163,7 @@ export function App() {
           </div>
         </header>}
         {studio && <Suspense fallback={<h1>Design studio</h1>}>
-          <Studio monitor={m} book={book} edit={edit} go={go} plot={plot}
+          <Studio monitor={m} book={book} edit={edit} go={go} plot={plot} houseRequest={houseRequest}
             areas={()=>{go('World');setPlanning(true);document.querySelector('main')?.scrollTo(0,0);}}
             editPlot={editPlot}
             build={file=>{sendStudio(file);go('Projects');document.querySelector('main')?.scrollTo(0,0);}}

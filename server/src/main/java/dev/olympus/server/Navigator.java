@@ -88,6 +88,9 @@ final class Navigator {
     private int elapsed;
     private boolean centering;
     private boolean sprint;
+    private boolean conserveFood;
+
+    void conserveFood() { conserveFood = true; }
     private boolean detour;
     private boolean onward;
     private boolean passing;
@@ -246,7 +249,7 @@ final class Navigator {
     private boolean canSprint(EntityPlayerMPFake player, Vec3 delta, boolean fleeing) {
         // When escaping a live attack, allow a short sprint even if hurt. Still reserve
         // one hunger point above the vanilla cutoff and check the full stopping distance.
-        return !mineStairs && player.getFoodData().getFoodLevel() >= (fleeing ? 8 : 10)
+        return (!conserveFood || fleeing) && !mineStairs && player.getFoodData().getFoodLevel() >= (fleeing ? 8 : 10)
                 && (fleeing || player.getHealth() >= 12)
                 && !player.isUsingItem() && !player.isCrouching() && !player.horizontalCollision
                 && !player.isInLiquid() && player.onGround()

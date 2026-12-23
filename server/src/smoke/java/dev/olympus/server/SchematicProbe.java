@@ -43,6 +43,7 @@ public final class SchematicProbe {
     private static final int PHASE = Integer.getInteger("olympus.test.phase", 0);
     private static final String BOOT = System.getProperty("olympus.test.schematicBoot", "");
     private static final String STUDIO = System.getProperty("olympus.test.studioFixture", "");
+    private static final boolean ASTRA = PHASE == 93 && "astra".equals(System.getProperty("olympus.test.schematicHands"));
     // The larger furnished export bills 117 oak logs plus 39 stripped oak
     // wood. A 16-tree grove cannot even cover those two lines.
     private static final boolean ESTATE_GROVE = "estate".equals(System.getProperty("olympus.test.studioJoinery"));
@@ -123,6 +124,8 @@ public final class SchematicProbe {
         if (list.getPlayerCount() != crew.size() || ticks == 0 && list.getPlayers().stream().anyMatch(p -> !p.onGround()))
             return false;
         if (SHARED) return sharedEscape(world, list);
+        if (PHASE == 93 && "astraBridge".equals(System.getProperty("olympus.test.schematicHands")))
+            return drawingBridge(world, list, command);
         if (PHASE == 93 && "pillar".equals(System.getProperty("olympus.test.schematicHands"))) {
             ticks++;
             return pillar((carpet.patches.EntityPlayerMPFake) list.getPlayer(crew.getFirst().id()));
@@ -615,7 +618,15 @@ public final class SchematicProbe {
         };
         var folder = FabricLoader.getInstance().getConfigDir().resolve("olympus-blueprints");
         try {
-            if (!STUDIO.isEmpty()) {
+            if (ASTRA) {
+                var drawing = new Protocol.Drawing(6, 5, List.of("sandstone 0 0 0 5 3 4", "air 1 1 1 4 2 3",
+                        "air 1 1 0 1 2 0", "glass 3 2 0 4 2 0", "sandstone 0 4 2 2 4 2"));
+                var survey = new AstraHouse.Survey(new SiteMaterials(50, 48, 0, 2, 0, null), List.of(),
+                        List.of("sandstone", "glass"), List.of("sandstone", "glass"), Map.of(), 0, false);
+                var generated = AstraDrawing.prepare(folder.getParent(), drawing, survey,
+                        SchematicRecipes.capture(server));
+                spec = new Spec(generated.name.replace(".schem", ""), 6, 5, 5, Map.of());
+            } else if (!STUDIO.isEmpty()) {
                 var file = Path.of(STUDIO);
                 var model = SchematicFile.read(file);
                 spec = new Spec("Studio-cottage", model.width(), model.height(), model.length(), Map.of());
@@ -674,6 +685,9 @@ public final class SchematicProbe {
                 check(r.materials().stream().anyMatch(line -> line.item().equals("stripped_oak_wood")
                         && line.tier().equals("buildable")), "No axe route for stripped oak wood");
             }
+        } else if (ASTRA) {
+            check(crew.size() >= 3 && r.skipped().isEmpty() && r.supplied() == 0 && plan.targets.size() == 97,
+                    "Astra drawing must reopen with all 97 targets sourceable");
         } else if (PACK || WALL) {
             check(crew.size() == 1 && r.skipped().isEmpty() && plan.targets.size() == (PACK ? 20 : 33),
                     "Use one builder and the exact craft or wall fixture");
@@ -849,6 +863,48 @@ public final class SchematicProbe {
         }
     }
 
+    /** The isolated bridge supplies a deterministic reply. Use the real request and placement path. */
+    private boolean drawingBridge(ServerLevel world, net.minecraft.server.players.PlayerList list, Consumer<String> command) {
+        boolean founding = "founding".equals(System.getenv("OLYMPUS_TEST_DRAWING"));
+        check(founding || "mock".equals(System.getenv("OLYMPUS_TEST_DRAWING")), "Use the offline Astra bridge fixture");
+        if (++ticks == 1) {
+            try {
+                var field = Olympus.class.getDeclaredField("manager");
+                field.setAccessible(true);
+                manager = (AgentManager) field.get(null);
+            } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+            for (var a : crew) {
+                var player = list.getPlayer(a.id());
+                give(player, "sandstone", 40);
+                give(player, "glass", 2);
+                give(player, "stone_pickaxe", 1);
+                give(player, "stone_shovel", 1);
+                give(player, "dirt", 16);
+            }
+            if (founding) command.accept("group mode civilization");
+        }
+        if (!founding && started == 0 && ticks % 40 == 0) {
+            try {
+                manager.base(crew.get(0), crew.get(1), crew.get(2), null);
+                started = ticks;
+            } catch (IllegalStateException e) {
+                check(ticks < 1000, e.getMessage());
+            }
+        }
+        var job = manager.schematicBuild();
+        check(ticks < 8000, "Astra did not finish. " + manager.projectStatus());
+        if (job == null || !job.built()) return false;
+        check(job.verified() == 97, "Drawing changed");
+        for (int y = 0; y < 5; y++) for (int z = 0; z < 5; z++) for (int x = 0; x < 6; x++) {
+            boolean hollow = (y == 1 || y == 2) && (x > 0 && x < 5 && z > 0 && z < 4 || x == 1 && z == 0);
+            var expected = hollow || y == 4 && (x > 2 || z != 2) ? Blocks.AIR
+                    : z == 0 && y == 2 && (x == 3 || x == 4) ? Blocks.GLASS : Blocks.SANDSTONE;
+            check(world.getBlockState(job.origin.offset(x,y,z)).is(expected), "Drawing mismatch");
+        }
+        LOG.info("ASTRA_BRIDGE founding={} exact=97 air=53 ticks={}", founding, ticks);
+        return true;
+    }
+
     private void give(net.minecraft.server.level.ServerPlayer p, String id, int count) {
         var item = item(id);
         int left = count;
@@ -1008,7 +1064,7 @@ public final class SchematicProbe {
                 LOG.info("STUDIO_JOINERY harvestedSpruce={} minimumBoards={} surplus={}", spruceLogs, boards, surplus);
             }
         }
-        if (!STUDIO.isEmpty()) {
+        if (!STUDIO.isEmpty() || ASTRA) {
             // Include all bed/door partners, empty room space and every neighbour-derived state.
             // No tolerated or skipped differences in this reference export.
             int blocks = 0;

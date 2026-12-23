@@ -17,9 +17,10 @@ export const Body = z.string().trim().min(1).max(512).refine(text =>
 const reply = z.object({
   nonce: z.uuid(), alias: z.string().regex(/^[a-zA-Z0-9_]{1,13}$/), purpose: z.enum(['design', 'talk']),
   status: z.enum(['pending', 'succeeded', 'failed', 'cancelled']), elapsedMs: z.int().min(0).max(120_000),
-  text: z.string().max(320).refine(text => !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text)),
+  text: z.string().max(4608).refine(text => !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text)),
   timestamp: z.int().nonnegative(), source: z.enum(['ollama', 'chatgpt', 'api', 'server', 'deterministic', 'fallback']),
-});
+}).refine(r=>r.text.length<=320||r.purpose==='design'&&r.status==='succeeded'&&r.source==='chatgpt'
+  &&r.text.startsWith('Astra {'));
 export type Reply = z.infer<typeof reply>;
 const savedNote = z.strictObject({
   slot:z.string().regex(/^[a-zA-Z0-9_]{1,13}$/), alias:reply.shape.alias, nonce:z.uuid(), purpose:reply.shape.purpose,

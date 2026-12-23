@@ -45,6 +45,22 @@ final class BlockCut implements Skill {
         return new BlockCut(pos, Vec3.atCenterOf(pos).add(0, 0.499, 0));
     }
 
+    /** An individually reserved, visible village bale. Never add hay to general terrain cuts. */
+    static BlockCut bale(BlockPos pos) {
+        var cut = new BlockCut(pos, Vec3.atCenterOf(pos));
+        cut.bale = true;
+        return cut;
+    }
+    private boolean bale;
+
+    /** Only the visible masonry on a reserved stair around a confirmed pyramid mosaic. */
+    static BlockCut pyramid(BlockPos pos, Vec3 point) {
+        var cut = new BlockCut(pos, point);
+        cut.pyramid = true;
+        return cut;
+    }
+    private boolean pyramid;
+
     /** Wild leaves, trunks and loose ground cover only, for someone climbing down out of a tree or digging in. */
     static BlockCut foliage(BlockPos pos, Vec3 point, Claims claims) {
         var cut = new BlockCut(pos, point);
@@ -71,6 +87,8 @@ final class BlockCut implements Skill {
     }
 
     private boolean allowed(EntityPlayerMPFake p, BlockState state) {
+        if (pyramid) return PyramidTrip.masonry(state);
+        if (bale) return state.is(Blocks.HAY_BLOCK);
         return bare != null ? bare.test(pos, state) : foliage != null ? wild(p, pos, state, foliage) : cuttable(p, pos, state);
     }
 

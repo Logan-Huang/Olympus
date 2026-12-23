@@ -1,4 +1,4 @@
-# 0037 · Whole trees, and a list of the unfinished ones
+# 0041 · Whole trees, and a list of the unfinished ones
 
 December 22, 2026 · Implemented locally
 

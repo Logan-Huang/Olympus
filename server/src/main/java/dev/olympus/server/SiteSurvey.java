@@ -384,7 +384,10 @@ final class SiteSurvey implements Skill {
         var plan = site.ground();
         if (newStyle != null) {
             int turns = List.of("north", "east", "south", "west").indexOf(decision().facing());
-            var design = Blueprint.cottage(newStyle, width, layout.local().depth(), wood, turns);
+            var shell = SandHouse.shell(layout.local());
+            if (shell != null && (finish != null || !SandHouse.STYLES.contains(newStyle))) return false;
+            var design = shell == null ? Blueprint.cottage(newStyle, width, layout.local().depth(), wood, turns)
+                    : SandHouse.plan(newStyle, shell, wood, turns);
             // A style vote may change the silhouette. Preserve the commissioned timber palette.
             if (StudioHouses.STYLES.contains(newStyle) && layout.local().blocks().stream()
                     .noneMatch(b -> HouseEnvelope.family(b.item(), "_planks") && !b.item().equals(wood + "_planks")))

@@ -74,11 +74,12 @@ final class CrewReports {
         }
     }
 
-    private int timberRevision;
-    int timberRevision() { return timberRevision; }
+    private int supplyRevision;
+    int supplyRevision() { return supplyRevision; }
+    void supplied() { supplyRevision++; }
 
     void pickup(int index, BlockPos position) {
-        timberRevision++;
+        supplied();
         harvests.put(index, new Source(index, position.immutable(), server.getTickCount()));
     }
 

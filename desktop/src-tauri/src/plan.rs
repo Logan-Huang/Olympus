@@ -25,6 +25,14 @@ pub enum Action {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Draft {
+    id: String,
+    consent: bool,
+    instruction: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Launch {
     id: String,
     model: String,
@@ -74,7 +82,8 @@ fn configure(cmd: &mut Command, op: &str, options: &impl Serialize) -> Result<()
 impl Launch {
     pub fn apply(self, cmd: &mut Command) -> Result<Active> {
         if !self.consent
-            || !(1..=100).contains(&self.cap)
+            || self.cap > 100
+            || (!self.design_only && self.cap == 0)
             || !(1..=SLOTS.len()).contains(&self.slots.len())
             || self
                 .slots
@@ -98,6 +107,26 @@ impl Launch {
 
 pub fn account(mut cmd: Command, action: Action, closing: impl Fn() -> bool) -> Result<Summary> {
     configure(&mut cmd, "account", &action)?;
+    request(cmd, closing, 220)
+}
+
+pub fn draft(mut cmd: Command, input: Draft, closing: impl Fn() -> bool) -> Result<String> {
+    if !input.consent
+        || !input.instruction.starts_with("Studio draft ")
+        || input.instruction.encode_utf16().count() > 512
+        || input.instruction.chars().any(char::is_control)
+    {
+        return Err("Invalid Studio draft");
+    }
+    configure(&mut cmd, "draft", &input)?;
+    request(cmd, closing, 60)
+}
+
+fn request<T: serde::de::DeserializeOwned>(
+    mut cmd: Command,
+    closing: impl Fn() -> bool,
+    timeout: u64,
+) -> Result<T> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -118,7 +147,7 @@ pub fn account(mut cmd: Command, action: Action, closing: impl Fn() -> bool) -> 
                     "ChatGPT request failed. Check browser approval, account access and the OS vault. Close any other plan session.",
                 );
             }
-            Ok(None) if !closing() && started.elapsed() < Duration::from_secs(220) => {
+            Ok(None) if !closing() && started.elapsed() < Duration::from_secs(timeout) => {
                 std::thread::sleep(Duration::from_millis(120))
             }
             _ => {
@@ -152,6 +181,13 @@ mod tests {
         };
         let slots = SLOTS.map(String::from).to_vec();
         let mut cmd = Command::new("node");
+        let mut unlimited = grant(slots.clone());
+        unlimited.cap = 0;
+        assert!(unlimited.apply(&mut cmd).is_ok());
+        let mut chat = grant(slots.clone());
+        chat.design_only = false;
+        chat.cap = 0;
+        assert!(chat.apply(&mut cmd).is_err());
         assert!(grant(slots.clone()).apply(&mut cmd).is_ok());
         assert!(grant(slots[..10].to_vec()).apply(&mut cmd).is_err());
         let mut invalid = slots;

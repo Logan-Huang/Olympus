@@ -47,8 +47,14 @@ final class Tasks {
         final BlockPos work;
         final int since;
         Walk back;
+        Skill detour;
         int ticks;
         Checkpoint(BlockPos work, int since) { this.work = work; this.since = since; }
+        void endDetour(EntityPlayerMPFake player) {
+            var visit = detour;
+            detour = null;
+            if (visit != null) visit.stop(player);
+        }
     }
     private final Map<Agent, Checkpoint> interrupted = new HashMap<>();
     private final Map<Agent, String> last = new HashMap<>();
@@ -61,9 +67,19 @@ final class Tasks {
 
     Skill nearbyWood(int count) { return new Gather(claims, count, null, 16); }
 
+    // Looking up a shared grove reserves a scout's place there. When that job would be
+    // reassigned, keep the proposal local and leave the sighting for a departing worker.
+    private Agent deferTimber;
+    Skill personalChoice(Agent agent, boolean timberCovered, java.util.function.Supplier<Skill> choose) {
+        if (!timberCovered) return choose.get();
+        deferTimber = agent;
+        try { return choose.get(); }
+        finally { deferTimber = null; }
+    }
+
     Skill forage(Agent agent, EntityPlayerMPFake player, int count, int failures) {
         var server = player.level().getServer();
-        if (player.level() != server.overworld()) return nearbyWood(count);
+        if (player.level() != server.overworld() || agent.equals(deferTimber)) return nearbyWood(count);
         int missed = claims.timberFailures(player);
         int range = missed >= 3 ? GroveChart.RANGE : GroveMemory.radius(agent.slot(), Math.max(missed, failures));
         int bearing = GroveMemory.bearing(agent.slot(), missed > 0 ? missed : failures);
@@ -79,6 +95,8 @@ final class Tasks {
             if (tip != null) Olympus.LOG.info("event=forest_revisit agent={} x={} z={} misses={}",
                     player.getScoreboardName(), tip.x(), tip.z(), missed);
         }
+        if (tip == null && TimberRange.ready(player, missed, failures))
+            return TimberRange.search(claims, agent, player, count, missed, failures);
         var home = player.blockPosition().immutable();
         var goal = tip == null ? null : new BlockPos(tip.x(), tip.y(), tip.z());
         var trip = new Gather(claims, leg, null, goal == null ? range : 16);
@@ -346,6 +364,7 @@ final class Tasks {
         var job = jobs.get(agent);
         if (job == null) return "idle";
         var checkpoint = interrupted.get(agent);
+        if (checkpoint != null && checkpoint.detour != null) return checkpoint.detour.detail();
         return checkpoint == null ? job.skill().detail() : "returning to " + job.skill().detail();
     }
 
@@ -376,14 +395,17 @@ final class Tasks {
      * @return whether that took this tick
      */
     private boolean escape(Agent agent, EntityPlayerMPFake player, Job job) {
-        if (Protection.blocked(player.level(), player.blockPosition())
-                || job != null && job.skill().leavesHoles() && !holes.leaving(agent.id())) return false;
         var point = interrupted.get(agent);
+        var work = point != null && point.detour != null ? point.detour : job == null ? null : job.skill();
+        if (Protection.blocked(player.level(), player.blockPosition())
+                || work != null && work.leavesHoles() && !holes.leaving(agent.id())) return false;
         var turn = holes.tick(player, job != null && (point != null || !job.skill().loitering()));
         switch (turn) {
             case NONE -> { return false; }
             case START -> {
                 if (point != null) {
+                    // A visit for supplies is only a bonus. Out of the hole the way goes on.
+                    point.endDetour(player);
                     if (point.back != null) point.back.stop(player);
                     point.back = null;
                 } else if (job != null) job.skill().yieldForRetreat(player);
@@ -407,6 +429,43 @@ final class Tasks {
     /** See {@link HoleWatch#pinned}. For the reflexes, which keep the job from its turn. */
     boolean pinned(EntityPlayerMPFake player, int patience) { return holes.pinned(player, patience); }
 
+    boolean onSupplyStop(EntityPlayerMPFake player) {
+        for (var entry : interrupted.entrySet())
+            if (entry.getValue().detour != null && entry.getKey().id().equals(player.getUUID())) return true;
+        return false;
+    }
+
+    /** Only independent scouts may pause their route. Keep at least one slot for logs. */
+    void scoutStop(Agent agent, UUID independent, EntityPlayerMPFake player) {
+        if (!current(agent, independent) || interrupted.containsKey(agent) || !player.onGround()
+                || player.isUsingItem() || player.level() != player.level().getServer().overworld()) return;
+        var job = jobs.get(agent);
+        if (!surveyingTimber(agent, independent) && !(job.skill().skillName().equals("forage")
+                && job.skill().canResumeAway())) return;
+        if (!VillageSupplies.roomForLoot(player)) return;
+        var visit = claims.vision.villages.nearby(player, this, 9);
+        if (visit == null && job.skill() instanceof MaterialTrip trip && trip.canExplore()
+                && MealPolicy.timberReady(player.getHealth(), player.getFoodData().getFoodLevel())) {
+            visit = claims.vision.pyramids.plan(player, this, 24);
+            if (visit == null) visit = claims.vision.villages.investigate(player, this, 24);
+            if (visit == null) visit = claims.vision.treasure.plan(player, this);
+        }
+        if (visit == null) return;
+        if (!job.skill().yieldForRetreat(player)) {
+            visit.stop(player);
+            return;
+        }
+        Survival.inputs(player).stopAll();
+        if ((visit instanceof PyramidTrip || visit instanceof TreasureDig || visit instanceof SupplySurvey)
+                && job.skill() instanceof MaterialTrip trip)
+            trip.explored();
+        var pause = new Checkpoint(player.blockPosition().immutable(), player.level().getServer().getTickCount());
+        pause.detour = visit;
+        interrupted.put(agent, pause);
+        live.event(agent, visit.detail(), "started");
+        Olympus.LOG.info("event=scout_stop agent={} id={} task={}", agent.alias(), job.id(), visit.detail());
+    }
+
     void tick(Agent agent, EntityPlayerMPFake player) {
         var job = currentJob(agent,player);
         if ((job == null || job.dimension() == player.level().dimension()) && escape(agent, player, job) || job == null) return;
@@ -418,6 +477,13 @@ final class Tasks {
             var point = interrupted.get(agent);
             if (point != null) {
                 int away = player.level().getServer().getTickCount() - point.since;
+                if (point.detour != null) {
+                    int limit = point.detour instanceof PyramidTrip ? 2400 : point.detour instanceof SupplySurvey ? 720
+                            : point.detour instanceof TreasureDig ? 480 : 240;
+                    if (away >= limit || point.detour.tick(player) != Skill.Outcome.RUNNING)
+                        point.endDetour(player);
+                    return;
+                }
                 if (++point.ticks > 800) {
                     if (point.back != null) point.back.stop(player);
                     if (job.skill().displaced(player)) {
@@ -475,6 +541,7 @@ final class Tasks {
         if (job == null || job.dimension() != player.level().dimension()) return null;
         var paused = interrupted.get(agent);
         if (paused != null) {
+            paused.endDetour(player);
             if (paused.back != null) paused.back.stop(player);
             paused.back = null;
             return job.id();
@@ -513,6 +580,7 @@ final class Tasks {
     private void end(Agent agent, EntityPlayerMPFake player, String status, String detail) {
         var job = jobs.remove(agent);
         var point = interrupted.remove(agent);
+        if (point != null) point.endDetour(player);
         if (point != null && point.back != null) point.back.stop(player);
         if (job == null) return;
         try {

@@ -1,4 +1,4 @@
-# 0038 · Fights by rhythm and distance
+# 0042 · Fights by rhythm and distance
 
 December 23, 2026 · Implemented locally
 

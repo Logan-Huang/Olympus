@@ -1,10 +1,13 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { consoleId } from './launcher.js';
 import { ChatPlan, catalog, slug } from './plan-provider.js';
 import { accessToken, signIn, signOut } from './plan-identity.js';
 import type { Account, PlanStore } from './plan-storage.js';
-import { slots } from './profiles.js';
+import { slotId, slots } from './profiles.js';
+import { parseBrief } from './design.js';
+import { drawingDraft } from './house-drawing.js';
+import { OlympusEngine } from './engine.js';
 
 const id = z.string().regex(/^[a-f0-9]{64}$/u);
 export const accountAction = z.discriminatedUnion('type', [
@@ -15,9 +18,39 @@ export const accountAction = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('models'), id }),
 ]);
 export const planLaunch = z.strictObject({
-  id, consent: z.literal(true), designOnly: z.boolean().optional(), cap: z.int().min(1).max(100), model: slug,
+  id, consent: z.literal(true), designOnly: z.boolean().optional(), cap: z.int().min(0).max(100), model: slug,
   slots: z.array(z.enum(slots)).min(1).max(slots.length).refine(list => new Set(list).size === list.length),
-}).refine(o => !o.designOnly || (o.model === 'gpt-6.3-astra' && o.slots.length === slots.length));
+}).refine(o => o.designOnly ? o.model === 'gpt-6.3-astra' && o.slots.length === slots.length : o.cap > 0);
+
+export const draftOptions = z.strictObject({
+  id, consent: z.literal(true), instruction: z.string().max(512).refine(s => !!drawingDraft(s) || !!parseBrief(s)?.concept),
+});
+
+/** A single, owner-requested concept. No launcher, gameplay channels or persistent memory. */
+export async function studioDraft(plan: ChatPlan, instruction: string) {
+  const draft = drawingDraft(instruction);
+  const brief = draft ? undefined : parseBrief(instruction);
+  if (!(brief?.concept || draft) || !plan.designOnly) throw new Error('Expected an Astra concept draft');
+  const { wood, finish } = brief?.fixed ?? {};
+  const engine = new OlympusEngine({ database: ':memory:', ownerIds: [consoleId] }, undefined, plan);
+  try {
+    const proposal = await engine.designArchitecture({
+      requestId: randomUUID(), ownerId: consoleId, instruction,
+      observation: { worldId: randomUUID(), agentId: slotId(slots[0]!), alias: 'Studio', studioOnly: true },
+      ...(finish && { palette: { panels: finish.panel ? [finish.panel] : [],
+        tiles: finish.tile ? [finish.tile] : [], woods: wood ? [wood] : [] } }),
+    });
+    const a = proposal.action;
+    if (proposal.source === 'chatgpt' && a.type === 'drawing' && drawingDraft(instruction))
+      return 'Astra ' + JSON.stringify(a);
+    if (proposal.source !== 'chatgpt' || a.type !== 'design' || !a.studio || !a.concept)
+      throw new Error('No approved concept');
+    // Use the same closed receipt as the live Studio path. Never return raw model text.
+    return ['Studio', a.style, a.width + ' × ' + a.depth, a.wood, a.studio.facade, a.studio.skyline,
+      a.studio.garden, ...(a.finish ? [a.finish.panel, a.finish.tile] : []),
+      'concept ' + a.concept].join(' · ') + '. Draft only in Design studio.';
+  } finally { engine.close(); }
+}
 
 function handle(store: PlanStore, row: Account) {
   return createHash('sha256').update(JSON.stringify([store.data.host, row.clientId, row.sub])).digest('hex');
@@ -55,11 +88,11 @@ export async function manageAccount(store: PlanStore, input: unknown, browser?: 
   };
 }
 
-export async function desktopPlan(store: PlanStore, input: unknown) {
+export async function desktopPlan(store: PlanStore, input: unknown, alert = (reason: string) => console.info('Olympus plan ' + reason)) {
   const options = planLaunch.parse(input);
   const account = select(store, options.id);
   const token = accessToken(store, account);
   if (!(await catalog(token)).some(m => m.slug === options.model)) throw new Error('Model unavailable');
   return new ChatPlan(consoleId, new Map(options.slots.map(s => [s, options.model])), options.cap, token,
-    reason => console.info('Olympus plan ' + reason), options.designOnly);
+    alert, options.designOnly);
 }

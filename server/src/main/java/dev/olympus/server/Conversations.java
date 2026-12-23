@@ -14,13 +14,17 @@ import java.util.UUID;
 /** Feedback never owns movement or menu inputs. A design is a preview and cannot start any work. */
 final class Conversations implements AutoCloseable {
     private record Pending(Agent agent, UUID id, UUID owner, boolean desktop, boolean playerChat, String purpose,
-                           ControllerLink.Ticket ticket, long start, long revision, boolean draft, UUID chat) {}
+                           ControllerLink.Ticket ticket, long start, long revision, boolean draft, UUID chat,
+                           AstraHouse.Survey survey) {}
 
     private final java.util.function.BiFunction<Agent, String, String> workReport;
     private final MinecraftServer server;
     private final ControllerLink link;
     private final BlueprintLibrary library;
     private final StudioPalette palette;
+    private final LiveSnapshot live;
+    private record PreviewRequest(UUID requestId, UUID ownerId, String ownerName, String instruction,
+                                  Consultation.Observation observation, boolean preview, AstraHouse.Survey house) {}
     private record StudioSlot(UUID worldId, UUID agentId, String alias, boolean studioOnly) {}
     private record StudioRequest<T>(UUID requestId, UUID ownerId, String ownerName, String instruction,
                                     T observation, StudioPalette.Choices palette) {}
@@ -35,8 +39,9 @@ final class Conversations implements AutoCloseable {
 
     Conversations(MinecraftServer server, ControllerLink link, BlueprintLibrary library,
                   java.util.function.Supplier<List<Consultation.Teammate>> team,
-                  java.util.function.BiFunction<Agent, String, String> workReport, StudioPalette palette) {
-        this.palette = palette;
+                  java.util.function.BiFunction<Agent, String, String> workReport, LiveSnapshot live) {
+        this.live = live;
+        this.palette = live.palette();
         this.workReport = workReport;
         this.team = team;
         this.server = server;
@@ -107,6 +112,7 @@ final class Conversations implements AutoCloseable {
         UUID owner = sender == null ? Consultation.CONSOLE : sender.getUUID();
         UUID id = message.nonce();
         String ownerName = sender == null ? null : sender.getGameProfile().name();
+        AstraHouse.Survey survey = null;
         Object request;
         if (studioOnly) {
             var slot = new StudioSlot(link.world(), agent.id(), agent.alias(), true);
@@ -115,14 +121,18 @@ final class Conversations implements AutoCloseable {
             var view = Consultation.observe(link.world(), agent, player,
                     design ? List.of("design", "wait") : List.of("speak", "wait"));
             if (!design) view = view.withTeam(team.get());
-            request = design && message.body().startsWith("Studio ")
+            if (design && AstraHouse.ENABLED && !message.studioDraft()) {
+                if (!AstraHouse.waitingForGrant() && player.level() == server.overworld())
+                    survey = AstraHouse.survey(live, player.blockPosition(), List.of(player), 0, false);
+                request = new PreviewRequest(id, owner, ownerName, message.body(), view, true, survey);
+            } else request = design && message.body().startsWith("Studio ")
                     ? new StudioRequest<>(id,owner,ownerName,message.body(),view,palette.choices())
                     : new Consultation.Request(id,owner,ownerName,message.body(),view);
         }
         var ticket = link.request(id, agent.id(), playerChat ? "playerChat" : design ? "architecture" : "dialogue", request);
         pending.put(agent, new Pending(agent, id, owner, desktop, playerChat, message.purpose(), ticket,
                 System.nanoTime(), library.revision(), desktop && message.studioDraft(),
-                desktop || sender == null ? null : triage.attach()));
+                desktop || sender == null ? null : triage.attach(), survey));
     }
 
     private record Reply(ServerPlayer recipient, String line, int due) {}
@@ -165,12 +175,33 @@ final class Conversations implements AutoCloseable {
     }
 
     private void resolve(Pending p, Protocol.Proposal proposal) {
+        if (!proposal.requestId().equals(p.id()) || !proposal.agentId().equals(p.agent().id())
+                || !proposal.worldId().equals(link.world())) {
+            finish(p, "failed", "Response did not match the current request", "server");
+            return;
+        }
         var action = proposal.action();
         if (p.purpose().equals("talk") && action instanceof Protocol.Speech speech) {
             finish(p, "succeeded", speech.text(), proposal.source());
             return;
         }
+        if (p.purpose().equals("design") && action instanceof Protocol.Drawing drawing
+                && proposal.source().equals("chatgpt")) {
+            if (p.draft()) finish(p, "succeeded", drawing.receipt(), proposal.source());
+            else if (p.survey() == null || library.revision() != p.revision() || library.loading())
+                finish(p, "cancelled", "The survey or preview changed while designing", "server");
+            else {
+                library.recipes(SchematicRecipes.capture(server));
+                library.drawing(drawing, p.survey());
+                finish(p, "succeeded", "Astra returned a new drawing. Check Projects for the survival review.", proposal.source());
+            }
+            return;
+        }
         if (p.purpose().equals("design") && action instanceof Protocol.Design design && design.plot() == null) {
+            if (AstraHouse.ENABLED) {
+                finish(p, "failed", "A full Astra drawing is required. Try Generate house in Design studio.", "server");
+                return;
+            }
             if (p.draft() && design.studio() == null) {
                 finish(p, "failed", "Expected a Studio draft", "server");
                 return;

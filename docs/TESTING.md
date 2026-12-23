@@ -13,6 +13,14 @@ Start with a focused test that reproduces the change. Run the full suite of ever
 
 Use the checked-in wrapper with JDK 25. Substitute `gradlew.bat` on Windows. For a bare task in the catalog, prepend `./gradlew :server:`. Avoid routine `clean` and forced cache misses. Check active sessions before launching a fixture. Use private build directories, test worlds and app data. Never point a fixture at an owner's save or credentials. Keep extended swarm, endurance, multi-seed and large-building runs for milestones that exercise those behaviors.
 
+### Astra designs
+
+Use the controller concept and plan tests and the desktop architect tests for focused work. They exercise a serverless draft with simulated responses, 101 design calls, rejected chat, account selection, signed-out profiles and shared grant enforcement. The native plan tests check slot coverage and the cap boundary. Use the package commands above. No test needs a real ChatGPT profile.
+
+For automatic design changes also run the town variant of `smokeBayHouse` and both shelter fixtures. The stocked town fixture verifies local construction and fallback, including the original house after expansion. Only an approved play session with a logged `event=site_review source=chatgpt` establishes live model acceptance. A profile label or a successful local build alone cannot establish this.
+
+For local material choices use `SiteMaterialsTest`, `SiteReviewTest` and the controller plan tests. Check sparse observations, a wooded site, both sand colors, both roofs, pricing, restore and an incompatible vote. For the generated desert case use the ordinary house task below with `-PwildernessSeed=709948640653146752 -PhouseCrew=25 -PhouseTicks=22000 -PhouseLog=800`. Use the ordinary order variant with ten residents for a plain owner request. Check `event=local_house`, separate `event=house_scout` bearings, verified wood delivery and `ORDINARY_PASS`.
+
 ### Seed one shelter
 
 Use `:server:smokeWilderness -PwildernessSeed=1` at normal speed for the generated shelter. Record spawn, work ticks, enclosure and lighting. Keep [the accelerated variant](#check-wilderness) distinct when comparing results. An earlier accelerated timber search failed before a normal-speed pass. Do not discard either observation.
@@ -25,6 +33,27 @@ Use `:server:smokeWilderness -PwildernessSeed=1` at normal speed for the generat
 - When a command is already listed, link to it and add the new observations. Keep variants with different flags, seeds, permissions, interruptions or controller involvement separate.
 
 Historical local runs took roughly 10 seconds for Java unit tests, 3 seconds for controller tests, 16 seconds for desktop tests and 6–9 minutes for integrated server runs. These timings guide test selection. They are not timeouts.
+
+## Timber expeditions and structure loot
+
+Use `SupplyRosterTest`, `SupplyHintsTest`, `TimberRangeTest`, `StructureLootTest`, `PyramidTripTest` and `TreasureFindsTest` for the policy and geometry cases. Run the affected Gradle tasks below in disposable worlds. Each task starts a separate server. Keep the [empty-inventory and generated shelter checks](#check-base) for movement and supply changes.
+
+| Task | Fixture and evidence |
+|---|---|
+| `:server:smokePortalLoot` (250) | At 80 TPS, hide the unopened portal chest behind a wall, then expose it. Verify the private chest stays intact and the scout returns to its job. Repeat with a moving timber scout with two free slots. It must keep one for wood and continue along its route. |
+| `:server:smokeTimberRange` (251) | At 100 TPS, record six misses, start empty and place a single tree 424 blocks south without reporting its position. Verify four logs and return within three blocks. Lower food to 12 on a second leg after 24 blocks and verify turnback and retained logs. |
+| `:server:smokePyramid` (252) | At 80 TPS, generate a vanilla desert pyramid on a raised flat platform. Start outside with a stone pickaxe. Check the orange jamb and the tower band separately, then verify four emptied chests, intact plate and TNT, health, ascent and no immediate repeat. |
+| `:server:smokeTreasure` (253) | At 80 TPS, check hits and misses on a shallow dry shore, a three-layer beach and a shallow submerged bed. Test sight, water, exclusive dig, cooldown, three Hearts of the Sea, step restoration, four paid replacements on a deep miss and a separate protected boundary. |
+| `:server:smokeDiscovery` (254) | At 80 TPS, ignore plain obsidian for 60 ticks, then detect nearby netherrack through ordinary field sampling. Verify only one investigator approaches the frame 38 blocks away, sees the hidden chest before opening it and honors the cooldown. Follow a second verified chest report from 40 blocks away. |
+| `:server:smokeCoordination` (255) | At normal speed, start 25 empty residents on a flat treeless desert. Count actual jobs and assignments for 400 ticks. Require a timber search overlapping other support for at least 40 ticks and at most two independent timber workers during the sandstone house survey. Add `-PawaitDesign=true` to check the four-worker limit while waiting for a design grant without calling a provider. Both variants preserve a manual gather order, isolate a stocked pair for a two-log transfer and release every job on stop. |
+
+These controlled scenarios leave natural discovery rates and end-to-end delivery to a house on generated terrain unmeasured. See [ADR 0039](DECISIONS/0039-timber-and-structure-scouts.md) and [ADR 0040](DECISIONS/0040-shared-supply-work.md).
+
+## December 22 · Village supplies and server settings
+
+Use `CraftPlanTest` for hay conversion, then `:server:smokeVillage` (249). The disposable flat fixture calls the village planner with real sight sampling, one manual player, a 3-block supply of dirt, a stone axe and a golem with AI enabled. It checks unrelated hay and private storage, hay pickup, three loaves, an emptied village chest, combat cancellation, golem ownership and name, exclusive claims, charged hits from three blocks up, pillar removal, full health and an inventory increase in iron. The fixture targets 80 TPS. This tests an encounter after arrival. It does not measure travel to generated villages.
+
+Normal launches use a 4 GiB heap cap and new servers default to ten view chunks. Isolated runs retain the 2 GiB limit and six view chunks for comparability. Both default to five simulation chunks. Use the native rules tests for fresh and existing server properties.
 
 ## December 22 · Houses in ordinary play
 
@@ -54,6 +83,7 @@ Use disposable flat worlds on seed 20261217, normal difficulty and JDK 25. These
 | Task after the wrapper | What to verify |
 | --- | --- |
 | `:server:smokeBayHouse -PgalleryStyle=town` | Six stocked residents, fixed test identity and 100 TPS target. Switch to Civilization mode without a build or expansion order. Require the marker to remain clear, the earlier receipt to survive and both Japanese shells to match all 309 and 181 placements. A blocked front lane should allow a step back along the same surveyed approach. The combined run finished in 7,992 work ticks with an unlit second shell. |
+| `:server:smokeBayHouse -PgalleryStyle=desert` | Six empty inventories, a sand terrace, birches 40 blocks north and south, target 100 TPS. Enable Civilization without a house order. Require two concurrent timber scouts at peak, 96 receipts and in-world verification of 95 sandstone blocks and one birch door within 16,000 work ticks. |
 | `:server:smokeCombat -PswarmDefense=intercept -PspawnDefense=true` | At 20 TPS, check a packed shield at idle and a side shot during a bow draw. Observe shield input on tick 1, active blocking on tick 5 and a blocked hit on tick 8 with shield wear and 20 health. Check resumed work, retaliation and splash avoidance. |
 | [Flanked by creepers](#check-flanked) | Require escape from two primed creepers at unchanged health. Also retain the [skeleton duels](#check-skeletons) and [ordinary combat arena](#check-combat). |
 | <a id="check-duels"></a>`:server:smokeRangedDuels` (270) | Counts instead of judging. One worker meets live skeletons, a pillager or a witch in each of 44 cases: open ground at 8 and 16 blocks, two and three archers, uphill, a ledge, a lava cut, a wall nearby and a tunnel, with shield and sword, sword, stone axe, empty hands or bow, at 20 and 10 health. `RANGED_DUEL` gives wins, deaths, fights left, damage taken, ticks, shots, blocks and hits per case, and `duels.csv` in the world folder lists every duel. Options: `-PduelCount=20` duels per case, `-PduelFrom=0`, `-PduelSeed=1`, `-PduelCases=standard`, `extra`, `all` or names such as `two16:sword,flat16:sword:10`, `-PduelArenas=12` (up to 15 at once), `-PduelDifficulty=normal`, `-PduelRate=100` ticks per second (more can trip the watchdog on a busy machine), `-PduelTrace=true` for one line per tick. A number and seed fix the start and the mob's own random stream. Vanilla seeds the scatter of each arrow from the clock, so compare counts, not single duels. |
@@ -197,6 +227,18 @@ Run each selected variant separately with the Gradle wrapper and JDK 25 in a dis
 ## December 20 · Spare builders, storage and tunnel work
 
 Run each selected row separately on a disposable server with JDK 25 and the Gradle wrapper. Inventories, prepared rooms and mine tunnels belong to the smoke fixtures only.
+
+### Astra house drawings
+
+Run the controller and desktop tests for the request, provider and preview contracts. The server checks below use disposable worlds and supplied materials. Keep the normal shelter checks in [Choosing tests](#choosing-tests) for survival and crew changes. Those historical scenarios run their original offline builders and do not exercise a provider.
+
+| Command from the disposable checkout root | What to verify |
+|---|---|
+| `:server:smokeSchematic -PschematicHands=astra` | Run this Gradle task for changes to drawing conversion and exact schematic reopening. Check the asymmetric entry, windows, roof and air. |
+| `node controller/test/fixtures/astra-bridge.mjs` | After the controller suite has compiled the helper dependencies, exercise a shelter order over the authenticated loopback bridge. The helper runs Gradle itself. |
+| `node controller/test/fixtures/astra-bridge.mjs --founding` | Start the three residents in civilization mode and let them initiate the first house without an order. |
+
+Both bridge cases intercept the provider in the Node process, use a synthetic account and in-memory database, and require exactly one model request. Check the model ID, local inventory and relative map, then all 97 solid blocks and 53 air cells after cleanup. Use an absolute path to the compiled checkout's helper if the disposable Gradle checkout contains only the server. Never pass a real account or instance directory.
 
 ### Approved schematics and Frostridge Hall supply trials
 

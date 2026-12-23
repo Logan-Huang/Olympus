@@ -44,6 +44,7 @@ final class WoodPool {
     final class Request {
         private final EntityPlayerMPFake builder;
         private final String species;
+        private String shell;
         private final int since;
         private int logs, boards, seen, attempts;
         private Delivery courier;
@@ -83,6 +84,17 @@ final class WoodPool {
             seen = builder.level().getServer().getTickCount();
             if (checkpoint && !delivered && missing > 0 && attempts < MAX_ATTEMPTS && builder.onGround()) waiting.add(this);
             else waiting.remove(this);
+        }
+
+        void stone(String block, int missing) {
+            if (!SandHouse.stone(block)) throw new IllegalArgumentException("Not a sand house material");
+            shell = block;
+            post(missing, 0, true);
+        }
+
+        int amount(String id, int stock) {
+            if (shell != null) return id.equals(shell) ? Math.min(16, Math.min(stock, logs)) : 0;
+            return StudioTimber.accepts(id, species) ? WoodGift.amount(id, stock, logs, boards) : 0;
         }
 
         boolean delivered() { return delivered; }
@@ -129,8 +141,7 @@ final class WoodPool {
             int value = 0;
             for (int slot = 0; slot < stock.size(); slot++) {
                 var stack = stock.get(slot);
-                if (!StudioTimber.accepts(stack.id(), need.species)) continue;
-                int count = WoodGift.amount(stack.id(), stack.count(), need.logs, need.boards);
+                int count = need.amount(stack.id(), stack.count());
                 int worth = stack.id().endsWith("_log") ? 4 * count : count;
                 if (worth <= value || !MenuActions.hasRoom(builder, helper.getInventory().getItem(slot).copyWithCount(count)))
                     continue;
@@ -190,7 +201,8 @@ final class WoodPool {
             if (sent == gift.count()) {
                 if (recipient.countItem(item) != received + sent) return ticks - thrown > 85 ? Outcome.FAILED : Outcome.RUNNING;
                 need.delivered = true;
-                Olympus.LOG.info("event=wood_delivery donor={} recipient={} count={} item={} verified=true",
+                Olympus.LOG.info("event={} donor={} recipient={} count={} item={} verified=true",
+                        need.shell == null ? "wood_delivery" : "sandstone_delivery",
                         p.getScoreboardName(), builder.getScoreboardName(), sent, item);
                 return Outcome.SUCCESS;
             }
@@ -223,7 +235,7 @@ final class WoodPool {
                     && drop.getOwner() != p)).isEmpty()) return Outcome.FAILED;
             if (sent == 0) {
                 var stack = inv.getItem(gift.slot());
-                if (!stack.is(item) || WoodGift.amount(MenuActions.read(stack).id(), stack.getCount(), need.logs, need.boards) < gift.count()
+                if (!stack.is(item) || need.amount(MenuActions.read(stack).id(), stack.getCount()) < gift.count()
                         || !MenuActions.hasRoom(builder, stack.copyWithCount(gift.count())) || !Craft.select(p, gift.slot()))
                     return Outcome.FAILED;
                 given = inv.countItem(item);
@@ -240,6 +252,7 @@ final class WoodPool {
         }
 
         @Override public String detail() {
+            if (need.shell != null) return "delivering " + need.shell + " to " + need.builder.getScoreboardName();
             return "delivering " + (need.species == null ? "" : need.species.replace('_', ' ') + " ")
                     + "timber to " + need.builder.getScoreboardName();
         }

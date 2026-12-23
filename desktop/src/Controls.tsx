@@ -4,6 +4,7 @@ import type { Control, Monitor } from './monitor';
 import { activeProject, BlueprintFile, dateTime, HouseSchema, humanize, ModeSchema, modelFor, previewSignature, PrioritySchema,
   Expansion, ShelterSchema, slotLabel, studioStyles, Styles, Woods, worldScope } from './data';
 import { Mark, Modal } from './ui';
+import { UsageLink } from './ChatGPT';
 import { SiteWork } from './SiteWork';
 import { isJob, jobs, type Job } from './jobRequest';
 import { LodgeMark } from './LodgeMark';
@@ -237,6 +238,13 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
   return <Modal title={labels[request.type]} busy={m.busy} close={close}>
     <form onSubmit={event => void submit(event)}>
       <p>{description[request.type]}</p>
+      {request.type === 'startServer' && (m.profile ? <div className="stack">
+        <label className="row"><input type="checkbox" checked={m.autoAstra} onChange={e=>m.enableAstra(e.target.checked)}/>
+          Use GPT-6.3 Astra for designs on startup · {m.profile.email}</label>
+        {m.autoAstra && <small>All agents can send briefs, relative terrain and material counts for house designs,
+          including automatic builds. Chat stays local. No Olympus request cap. Uses ChatGPT plan usage or credits.
+          {' '}<UsageLink/></small>}
+      </div> : <small>Local launch. Select a connected profile in AI providers to enable automatic Astra designs.</small>)}
       {request.type === 'startServer' && m.host?.upgradePending && <div className="alert">
         This runtime has changed. Before launch, Olympus saves and verifies an upgrade backup of the world and all controller memories.
         If backup fails, the server stays stopped.
@@ -414,7 +422,8 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
           || !!interruption && interruption !== acceptedRisk
           || request.type==='hallCrew' && (team.length<3 || shortage>0 || useArea&&!near)
           || (request.type === 'join' && !team.length)} type="submit">
-          {m.busy ? 'Working…' : labels[request.type]}<ArrowRight size={14} /></button></div>
+          {m.busy ? 'Working…' : request.type==='startServer'&&m.profile&&m.autoAstra ?
+            'Start server with Astra' : labels[request.type]}<ArrowRight size={14} /></button></div>
     </form>
   </Modal>;
 }

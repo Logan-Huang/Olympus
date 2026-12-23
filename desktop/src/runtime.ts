@@ -76,6 +76,8 @@ export type Accounts = {
   accounts:{ id:string; email:string; connected:boolean }[]; models:string[]; selected:string|null; revoked:boolean|null; welcome:boolean
 }
 export const planAccount = (action:AccountAction):Promise<Accounts> => invoke('plan_account',{action})
+export const studioDraft = (id:string,instruction:string):Promise<string> =>
+  invoke('studio_draft',{draft:{id,instruction,consent:true}})
 
 export interface ServerStatus {
   requireAstra?: boolean

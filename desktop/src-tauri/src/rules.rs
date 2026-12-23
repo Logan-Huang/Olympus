@@ -55,7 +55,7 @@ fn parse(data: &str, fresh: bool) -> Option<Rules> {
     }
     Some(Rules {
         revision: URL_SAFE_NO_PAD.encode(Sha256::digest(data.as_bytes())),
-        view_distance: prop("view-distance", "6").parse().ok()?,
+        view_distance: prop("view-distance", "10").parse().ok()?,
         simulation_distance: prop("simulation-distance", "5").parse().ok()?,
         max_players: prop("max-players", "30").parse().ok()?,
         seed: fresh.then(|| seed.to_owned()),
@@ -131,6 +131,7 @@ mod tests {
         let run = dir.path();
         let path = run.join("server.properties");
         let mut rules = load(run).unwrap();
+        assert_eq!(rules.view_distance, 10);
         rules.seed = Some("1\nserver-ip=0.0.0.0".into());
         assert_eq!(rules.save(run), Err(INVALID));
         assert!(!path.exists());

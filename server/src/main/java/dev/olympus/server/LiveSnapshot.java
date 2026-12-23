@@ -1,6 +1,9 @@
 package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -155,6 +158,29 @@ final class LiveSnapshot implements AutoCloseable {
     private TechnicalDesk.View technical;
     void technical(TechnicalDesk.View view) { technical = view; }
     List<String> surroundings(int centerX, int centerZ) { return surface.surroundings(centerX, centerZ); }
+    SiteMaterials materials(BlockPos center, List<EntityPlayerMPFake> crew) {
+        var columns = new HashMap<Long, String>();
+        // Sample remembered ground within 24 blocks of this site, never the whole world's palette.
+        for (int x = -24; x <= 24; x += 2) for (int z = -24; z <= 24; z += 2) {
+            var cell = seen(center.getX() + x, center.getZ() + z);
+            if (cell != null && Math.abs(cell.y() - center.getY()) <= 12)
+                columns.put(BlockPos.asLong(cell.x(), 0, cell.z()), cell.block());
+        }
+        // At first login the surface map may still be empty. Look at the ground from the crew's eyes.
+        for (var p : crew) {
+            if (p.level() != p.level().getServer().overworld() || p.blockPosition().distSqr(center) > 20 * 20) continue;
+            for (int x = -2; x <= 2; x += 2) for (int z = -2; z <= 2; z += 2) {
+                var hit = Sight.soil(p, Vec3.atCenterOf(p.blockPosition().offset(x, -1, z)));
+                if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
+                var at = hit.getBlockPos();
+                var id = BuiltInRegistries.BLOCK.getKey(p.level().getBlockState(at).getBlock());
+                if (id.getNamespace().equals("minecraft"))
+                    columns.put(BlockPos.asLong(at.getX(), 0, at.getZ()), id.getPath());
+            }
+        }
+        return SiteMaterials.count(columns.values());
+    }
+
     LiveTerrain.Cell seen(int x, int z) { return terrain.seen(x,z); }
     private final ArrayDeque<Event> history = new ArrayDeque<>();
     private final LiveSnapshotWriter<Frame> writer;

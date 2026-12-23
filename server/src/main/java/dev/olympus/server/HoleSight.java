@@ -131,7 +131,9 @@ final class HoleSight implements HolePlan.Ground {
         if (state == null) return HolePlan.Kind.UNKNOWN;
         if (state.is(Blocks.WATER)) return HolePlan.Kind.WET;
         if (!state.getFluidState().isEmpty() || state.is(BlockTags.FIRE) || state.is(Blocks.POWDER_SNOW) || state.is(Blocks.COBWEB)
-                || state.is(Blocks.CACTUS) || state.is(Blocks.SWEET_BERRY_BUSH) || state.is(Blocks.MAGMA_BLOCK)) return HolePlan.Kind.BAD;
+                || state.is(Blocks.CACTUS) || state.is(Blocks.SWEET_BERRY_BUSH) || state.is(Blocks.MAGMA_BLOCK)
+                // The plate of a trap. Nobody has to step on it to get out.
+                || state.is(Blocks.STONE_PRESSURE_PLATE)) return HolePlan.Kind.BAD;
         if (state.is(BlockTags.WOODEN_DOORS)) return state.getValue(DoorBlock.OPEN) ? HolePlan.Kind.OPEN : HolePlan.Kind.DOOR;
         if (state.is(BlockTags.FENCE_GATES)) return state.getValue(FenceGateBlock.OPEN) ? HolePlan.Kind.OPEN : HolePlan.Kind.DOOR;
         var shape = state.getCollisionShape(level, pos);

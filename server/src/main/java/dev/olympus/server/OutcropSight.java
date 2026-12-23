@@ -17,13 +17,23 @@ final class OutcropSight {
 
     private final Claims claims;
     private final String wanted;
+    private final boolean anyTimber;
     private final boolean plant;
     private final boolean flower;
     private final BlockPos from, to;
     private final Set<BlockPos> missed = new HashSet<>();
     private int index;
+    private int bankFloor = Integer.MIN_VALUE;
+
+    // Stay on the surveyed terrace. A coastal cut below it can flood and take the next drop.
+    void bank(int yardY) { bankFloor = yardY - 2; }
 
     OutcropSight(Claims claims, String wanted, BlockPos from, BlockPos to) {
+        this(claims, wanted, from, to, false);
+    }
+
+    OutcropSight(Claims claims, String wanted, BlockPos from, BlockPos to, boolean anyTimber) {
+        this.anyTimber = anyTimber;
         this.claims = claims;
         this.wanted = wanted.equals("clay_ball") ? "clay" : wanted;
         plant = StudioHarvest.supports(wanted);
@@ -97,15 +107,17 @@ final class OutcropSight {
     private Find inspect(EntityPlayerMPFake p, BlockHitResult hit) {
         if (hit == null || hit.getType() != HitResult.Type.BLOCK) return null;
         var pos = hit.getBlockPos();
-        if (missed.contains(pos) || pos.equals(p.blockPosition().below())) return null;
+        if (pos.getY() < bankFloor || missed.contains(pos) || pos.equals(p.blockPosition().below())) return null;
         var state = p.level().getBlockState(pos);
         var id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
         if (Protection.permits(p, pos)) claims.vision.fieldSource(state, pos, p.level().getServer().getTickCount());
         // A natural crown announces an exact timber source. Gather will independently find and verify its trunk.
-        boolean crown = wanted.endsWith("_log") && id.equals(StudioTimber.species(wanted) + "_leaves")
+        boolean naturalWood = anyTimber && id.endsWith("_log") && HouseEnvelope.log(id);
+        boolean crown = wanted.endsWith("_log") && (id.equals(StudioTimber.species(wanted) + "_leaves")
+                || anyTimber && id.endsWith("_leaves") && CraftPlan.woods().contains(id.substring(0, id.length() - 7)))
                 && !state.getOptionalValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.PERSISTENT)
                 .orElse(true);
-        if (!wanted.equals(id) && !crown && !(wanted.equals("terracotta") && id.equals("clay"))
+        if (!wanted.equals(id) && !naturalWood && !crown && !(wanted.equals("terracotta") && id.equals("clay"))
                 && !FieldMaterials.substitute(wanted).equals(id)) return null;
         if (from != null && to != null && pos.getX() >= from.getX() - 4 && pos.getX() <= to.getX() + 4
                 && pos.getZ() >= from.getZ() - 4 && pos.getZ() <= to.getZ() + 4) return null;

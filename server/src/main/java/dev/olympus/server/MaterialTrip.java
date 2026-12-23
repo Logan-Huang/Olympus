@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -16,14 +17,20 @@ final class MaterialTrip implements Skill {
     private final Claims claims;
     private final Settlement town;
     private final boolean animal, timber;
+    private final boolean anyTimber;
+    private boolean localSand;
     private final OutcropSight sight;
     private final BlockPos home;
     private final Direction bearing;
+    private final float yaw;
+    private final Vec3 axis;
     private final String item;
     private final int due, start;
+    private final int previousMisses;
     private final List<BlockPos> path = new ArrayList<>();
     private int ticks, stalls, distance, failures, settle, nearby, cuts, eatAfter, settleWait;
     private boolean returning, departed, fertilized;
+    private boolean explored;
     private OutcropSight.Find seed;
     private ForageMap.Patch lead;
     private int reports, nextReport;
@@ -39,24 +46,57 @@ final class MaterialTrip implements Skill {
     }
 
     MaterialTrip(Claims claims, EntityPlayerMPFake p, String item, int due, BlockPos from, BlockPos to, Settlement town) {
+        this(claims, p, item, due, from, to, town, null);
+    }
+
+    static MaterialTrip timber(Claims claims, EntityPlayerMPFake p, int count, Direction direction) {
+        return timber(claims, p, count, direction.toYRot());
+    }
+
+    static MaterialTrip timber(Claims claims, EntityPlayerMPFake p, int count, float bearing) {
+        return new MaterialTrip(claims, p, "oak_log", count, null, null, null, bearing);
+    }
+
+    static MaterialTrip sand(Claims claims, EntityPlayerMPFake p, String grain, int count, BlockPos origin) {
+        var trip = new MaterialTrip(claims, p, grain, count, origin, origin.offset(6, 0, 6));
+        trip.localSand = true;
+        trip.sight.bank(origin.getY());
+        return trip;
+    }
+
+    private MaterialTrip(Claims claims, EntityPlayerMPFake p, String item, int due, BlockPos from, BlockPos to,
+                         Settlement town, Float timberDirection) {
+        anyTimber = timberDirection != null;
+        previousMisses = anyTimber ? claims.timberFailures(p) : 0;
         animal = item.equals("leather") || item.equals("white_wool");
         timber = HouseEnvelope.log(item) && item.endsWith("_log");
         if (!timber && !FieldMaterials.source(item) && !StudioHarvest.supports(item) || animal && town == null)
             throw new IllegalArgumentException("Not a field material");
         this.town = town;
         this.claims = claims;
-        this.item = item;
+        this.item = anyTimber ? "timber" : item;
         this.due = Math.clamp(due, 1, 64);
-        sight = new OutcropSight(claims, item, from, to);
+        sight = new OutcropSight(claims, item, from, to, anyTimber);
         home = p.blockPosition().immutable();
         path.add(home);
-        bearing = Direction.from2DDataValue(claims.vision.forage.heading(item, p.getUUID().hashCode() ^ item.hashCode()));
+        bearing = anyTimber ? Direction.from2DDataValue(Math.round(timberDirection / 90f))
+                : Direction.from2DDataValue(claims.vision.forage.heading(item, p.getUUID().hashCode() ^ item.hashCode()));
+        yaw = anyTimber ? timberDirection : bearing.toYRot();
+        axis = Vec3.directionFromRotation(0, yaw);
         start = stock(p);
-        detail = "scouting " + bearing.getName() + " for " + item;
+        detail = "scouting " + bearing.getName() + " for " + this.item;
     }
 
     Direction heading() { return bearing; }
+    // Keep delivery legs and an actual tree approach intact. Budget one longer
+    // exploration stop per outbound independent scout, even along a long coast.
+    boolean canExplore() {
+        return anyTimber && !returning && !explored && step == Step.OUT && child instanceof Walk;
+    }
+    void explored() { explored = true; }
     String item() { return item; }
+    @Override public String skillName() { return anyTimber ? "forage" : Skill.super.skillName(); }
+    @Override public boolean canResumeAway() { return timber && (child == null || child instanceof Walk); }
     @Override public String detail() {
         if (step == Step.TIMBER && child != null) return item + " · " + child.detail();
         return (step == Step.ANIMAL || step == Step.GROW) && child != null ? child.detail() : detail;
@@ -71,19 +111,23 @@ final class MaterialTrip implements Skill {
     }
 
     private int stock(EntityPlayerMPFake p) {
+        if (anyTimber) return MenuActions.inventory(p).stream().filter(s -> HouseEnvelope.log(s.id()))
+                .mapToInt(CraftPlan.Stack::count).sum();
         int have = Procure.stock(p, item);
         String ingredient = FieldMaterials.substitute(item);
         return ingredient.isEmpty() ? have : have + Procure.stock(p, ingredient) / 4;
     }
 
     private Outcome run(Step next, Skill action) {
+        // Walking burns no sprint exhaustion. Reserve the food budget for slopes and the journey home.
+        if (timber && action instanceof Walk walk) walk.conserveFood();
         step = next;
         child = action;
         return Outcome.RUNNING;
     }
 
     private int forward(BlockPos at) {
-        return (at.getX() - home.getX()) * bearing.getStepX() + (at.getZ() - home.getZ()) * bearing.getStepZ();
+        return (int) Math.round((at.getX() - home.getX()) * axis.x + (at.getZ() - home.getZ()) * axis.z);
     }
 
     private boolean supplied(EntityPlayerMPFake p) {
@@ -103,9 +147,29 @@ final class MaterialTrip implements Skill {
             return fail("interrupted while fetching " + item);
         var feet = p.blockPosition();
         boolean steady = p.onGround() && !p.isInLiquid();
+        int food = p.getFoodData().getFoodLevel();
+        boolean needMeal = timber && MealPolicy.low(food, p.getHealth());
         if (steady && !returning && path.size() < 512 && path.getLast().distSqr(feet) >= 16 * 16)
             path.add(feet.immutable());
         if (child != null) {
+            // Stop for a meal or turn back at a reversible checkpoint. Never leave a pending cut or drop.
+            if (needMeal && !returning && steady
+                    && (child instanceof Walk || child instanceof Gather g && g.canReceiveWood())) {
+                stop(p);
+                return Outcome.RUNNING;
+            }
+            // Gather verifies its own trunk. Do not try to walk into the crown that revealed it.
+            if (timber && step == Step.APPROACH && steady && feet.distSqr(target.pos()) <= 10 * 10) {
+                stop(p);
+                return Outcome.RUNNING;
+            }
+            // Incidental pickups can finish a scout's load before the current tree work ends.
+            if (anyTimber && step == Step.TIMBER && child instanceof Gather g && g.canReceiveWood()
+                    && stock(p) - start >= due) {
+                stop(p);
+                returning = true;
+                return Outcome.RUNNING;
+            }
             if (step == Step.OUT && steady && ticks % 2 == 0) {
                 if (animal && ticks % 20 == 0) {
                     var order = herd(p);
@@ -115,7 +179,7 @@ final class MaterialTrip implements Skill {
                     }
                 }
                 if (!animal && lead != null && ticks % 10 == 0) target = sight.recheck(p, lead);
-                if (!animal && target == null) target = sight.sweep(p, bearing.toYRot());
+                if (!animal && target == null) target = sight.sweep(p, yaw);
                 if (target != null || feet.atY(leg.getY()).distSqr(leg) <= 9 || p.getHealth() <= 10) {
                     stalls = 0;
                     stop(p);
@@ -133,11 +197,12 @@ final class MaterialTrip implements Skill {
         if (settle-- > 0) return Outcome.RUNNING;
         if (!steady) return ++settleWait > 120 ? fail("no safe footing while fetching " + item) : Outcome.RUNNING;
         settleWait = 0;
-        int food = p.getFoodData().getFoodLevel();
         int load = stock(p) - start;
-        if (food <= 14 && Meal.slot(p) >= 0 && ticks >= eatAfter) return run(Step.EAT, new Meal());
-        if (load >= due || food <= 11 || p.getHealth() <= 10 || p.getInventory().getFreeSlot() < 0
-                || failures >= 16 || cuts >= 80 || ticks >= 40000 || home.distSqr(feet) >= RANGE * RANGE
+        if ((food <= 14 || needMeal) && Meal.slot(p) >= 0 && ticks >= eatAfter) return run(Step.EAT, new Meal());
+        int radius = anyTimber ? TimberRange.RADIUS : RANGE;
+        if (load >= due || needMeal || food <= 11 || p.getHealth() <= 10 || p.getInventory().getFreeSlot() < 0
+                || failures >= 16 || cuts >= 80 || ticks >= 40000 || home.distSqr(feet) >= radius * radius
+                || localSand && (home.distSqr(feet) > 96 * 96 || ticks > 3200)
                 || !supplied(p)) returning = true;
         if (returning) return homeward(p, load);
         if (animal) {
@@ -150,7 +215,7 @@ final class MaterialTrip implements Skill {
         if (target != null) {
             if (timber && feet.distSqr(target.pos()) <= 16 * 16) {
                 return run(Step.TIMBER, new Gather(claims, Math.clamp(due - load, 1, 16), null, 24)
-                        .ofWood(StudioTimber.species(item)).forCrew());
+                        .ofWood(anyTimber ? null : StudioTimber.species(item)).forCrew());
             }
             if (p.getEyePosition().distanceTo(target.point()) <= 4.25) {
                 if (!fertilized && item.equals("moss_block") && due - load > 1) {
@@ -178,17 +243,19 @@ final class MaterialTrip implements Skill {
             return run(Step.APPROACH, new Walk(target.pos().atY(feet.getY()), 1.8).surfaceTrip(feet));
         }
         if (load > 0 || stalls >= 6) return homeward(p, load);
-        if (lead != null || reports < 4 && ticks >= nextReport) {
+        if (!localSand && (lead != null || reports < 4 && ticks >= nextReport)) {
             var guide = followReport(p, feet);
             if (guide != null) return guide;
         }
         distance = forward(feet);
         int drift = switch (stalls) { case 1 -> 12; case 2 -> -12; case 3 -> 20; case 4 -> -20; default -> 0; };
-        leg = feet.relative(bearing, stalls < 3 ? 28 : 12).relative(bearing.getClockWise(), drift);
+        int span = stalls < 3 ? 28 : 12;
+        leg = feet.offset((int) Math.round(axis.x * span - axis.z * drift), 0,
+                (int) Math.round(axis.z * span + axis.x * drift));
         if (!p.level().getWorldBorder().isWithinBounds(leg)) return homeward(p, load);
         if (!departed) {
             departed = true;
-            claims.vision.forage.departed(item, bearing.get2DDataValue());
+            if (!anyTimber) claims.vision.forage.departed(item, bearing.get2DDataValue());
         }
         detail = "scouting " + bearing.getName() + " for " + item + " · " + Math.max(0, distance) + " blocks";
         return run(Step.OUT, new Walk(leg, 3).timberTrip(feet, claims));
@@ -199,7 +266,8 @@ final class MaterialTrip implements Skill {
         var map = claims.vision.forage;
         int now = p.level().getServer().getTickCount();
         if (lead == null) {
-            lead = map.lead(item, feet.getX(), feet.getZ(), home.getX(), home.getZ(), RANGE, now);
+            lead = map.lead(item, feet.getX(), feet.getZ(), home.getX(), home.getZ(),
+                    anyTimber ? TimberRange.RADIUS : RANGE, now);
             if (lead == null) { nextReport = ticks + 400; return null; }
             reports++;
             stalls = 0;
@@ -293,7 +361,10 @@ final class MaterialTrip implements Skill {
         var feet = p.blockPosition();
         while (path.size() > 1 && path.getLast().distSqr(feet) <= 16) path.removeLast();
         if (home.distSqr(feet) <= 9) {
-            if (load <= 0) return fail("returned without " + item + " from " + bearing.getName());
+            if (load <= 0) {
+                if (anyTimber) claims.missedTimber(p, previousMisses);
+                return fail("returned without " + item + " from " + bearing.getName());
+            }
             detail = "returned with " + load + " toward " + item;
             return Outcome.SUCCESS;
         }

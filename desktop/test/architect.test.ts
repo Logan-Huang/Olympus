@@ -4,6 +4,28 @@ import {designRequest,projectCenter,studioDesigners,studioReceipt,surroundings} 
 import {initialBook} from '../src/studio/brief.ts';
 import {generate} from '../src/studio/generate.ts';
 import {spans} from '../src/studio/survival.ts';
+import {designGrant,designProfile} from '../src/astra.ts';
+
+test('saved Astra profile supports standalone Studio and a full design-only startup grant',()=>{
+  const primary={id:'first',email:'first@example.test',connected:true};
+  const secondary={...primary,id:'second'};
+  const accounts=[primary,secondary];
+  assert.equal(designProfile(accounts,null),primary);
+  assert.equal(designProfile(accounts,secondary.id),secondary);
+  assert.equal(designProfile([primary,{...secondary,connected:false}],secondary.id),undefined);
+  const grant=designGrant(primary.id);
+  assert.equal(grant.designOnly,true);
+  assert.equal(grant.cap,0);
+  assert.equal(new Set(grant.slots).size,25);
+  const idle={agents:[],canSend:false,data:null,inbox:{ready:false,notes:[]},host:{plan:null},memory:null,profile:primary};
+  const standalone=studioDesigners(idle,undefined);
+  assert.equal(standalone.granted,true);
+  assert.equal(standalone.standalone,primary.id);
+  assert.equal(standalone.reason,'');
+  const running=studioDesigners({...idle,host:{plan:grant}},undefined);
+  assert.equal(running.standalone,undefined);
+  assert.ok(running.reason);
+});
 
 test('Studio uses the launch grant before any resident joins and reports actual blockers',()=>{
   const agents=['Athena','Atlas','Hermes'].map(slot=>({slot,alias:slot,online:false,state:'offline'}));

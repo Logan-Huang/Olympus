@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks';
 import { parseBrief, type Brief } from './design.js';
 import { parseTechnicalBrief, type TechnicalBrief } from './technical.js';
 import { districtContext } from './district.js';
+import { drawingDraft } from './house-drawing.js';
 import type { ChatPlan } from './plan-provider.js';
 import {
   ActionSchema, ArchitectureCommand, CommandError, CommandSchema, IdSchema, ObservationSchema, type Action, type MemoryInput,
@@ -214,6 +215,32 @@ export class OlympusEngine {
     const command = ArchitectureCommand.parse(input);
     if (!this.options.ownerIds.includes(command.ownerId)) throw new CommandError('unauthorized');
     const { requestId, observation, instruction, ownerName } = command;
+    const draft=drawingDraft(instruction);
+    if (!('studioOnly' in observation) && !command.site && !command.district
+        && (command.preview || !command.house && !draft)) {
+      // Technical builds retain their own validated parameter codes and local resolver.
+      const technical = parseTechnicalBrief(instruction);
+      if (technical) {
+        const model = !technical.exact && this.provider?.enabled('architecture', observation.agentId);
+        return this.decide('architecture', requestId, observation, command, { instruction, ownerName, technical },
+          model ? undefined : technical.local, 6, signal);
+      }
+    }
+    if (command.house || command.preview) {
+      if ('studioOnly' in observation || !this.plan?.designOnly || command.ownerId !== consoleId
+          || this.plan.ownerId !== consoleId || ownerName !== undefined || !command.house
+          || (!command.preview && instruction !== 'Draw a survival house')
+          || this.plan.assignments.get(observation.agentId) !== 'gpt-6.3-astra') throw new CommandError('unauthorized');
+      const house=command.preview ? {...command.house,brief:instruction} : command.house;
+      return this.decide('architecture', requestId, observation, command,
+        { instruction, house }, undefined, 6, signal);
+    }
+    if (draft) {
+      if (!this.plan?.designOnly || command.ownerId !== consoleId || this.plan.ownerId !== consoleId
+          || ownerName !== undefined || command.site || command.district
+          || this.plan.assignments.get(observation.agentId) !== 'gpt-6.3-astra') throw new CommandError('unauthorized');
+      return this.decide('architecture', requestId, observation, command, {instruction,draft}, undefined, 6, signal);
+    }
     if ('studioOnly' in observation) {
       const brief = parseBrief(instruction);
       if (command.ownerId !== consoleId || ownerName !== undefined || command.site || command.district
@@ -234,13 +261,6 @@ export class OlympusEngine {
         { instruction, district: command.district }, undefined, 6, signal);
       return this.decide('architecture', requestId, observation, command, { instruction, site: command.site, palette: command.palette },
         undefined, 6, signal);
-    }
-    const technical = parseTechnicalBrief(instruction);
-    if (technical) {
-      // An exact code or a brief without a model resolves locally. The parametric default is always safe.
-      const model = !technical.exact && this.provider?.enabled('architecture', observation.agentId);
-      return this.decide('architecture', requestId, observation, command, { instruction, ownerName, technical },
-        model ? undefined : technical.local, 6, signal);
     }
     const brief = parseBrief(instruction);
     const strict = this.options.requireAstra || this.plan?.designOnly;
@@ -268,8 +288,8 @@ export class OlympusEngine {
   private async decide(
     task: Task, requestId: string, state: ValidatedObservation | StudioSlot, input: object, objective: {
       instruction: string; ownerName?: string | undefined; trigger?: string;
-      site?: Site | undefined; district?: District; palette?: ReasoningInput['palette'];
-      technical?: TechnicalBrief;
+      site?: Site | undefined; district?: District; palette?: ReasoningInput['palette']; house?: ReasoningInput['house'];
+      technical?: TechnicalBrief; draft?: {width:number;depth:number};
     },
     direct: Action | null | undefined, priority: number, signal?: AbortSignal, design?: Brief, playerChat = false,
   ): Promise<Proposal> {
@@ -312,7 +332,7 @@ export class OlympusEngine {
         source = 'deterministic';
       } else if (direct === undefined && provider?.enabled(task, agentId)
           && (player ? player.health > 0 && player.allowedActions.some(kind => kind !== 'wait')
-            : task === 'architecture' && design?.studio)) {
+            : task === 'architecture' && (design?.studio || objective.draft))) {
         const { alias } = state;
         const { health, food, inventory = {}, visiblePlayers, recipes, placements, allowedActions, team } = player ?? {};
         const brief = task === 'architecture' || task === 'dialogue';
@@ -327,10 +347,12 @@ export class OlympusEngine {
           : task === 'architecture' ? { ...facts, specialty: profile?.specialty } : { ...facts, profile, mood });
         const site = objective.site;
         const district = objective.district;
-        const survey = district && districtContext(district);
+        const survey = objective.house ? JSON.stringify(objective.house) : district && districtContext(district);
         const request: ReasoningInput = { task, context: survey ?? context, remoteContext: survey ?? JSON.stringify(site ?? facts), memories,
           ...(task === 'dialogue' && { chat: { alias, latest: objective.instruction, prior: history ?? [] } }),
           ...(district && { district }),
+          ...(objective.house && {house:objective.house}),
+          ...(objective.draft && {drawing:true, studio:true, fixed:objective.draft}),
           ...(site && { site }),
           ...(objective.palette && { palette: objective.palette }),
           ...(design && { fixed: design.fixed }), ...(design?.studio && { studio: true }), ...(design?.concept && { concept: true }),
@@ -390,7 +412,7 @@ export class OlympusEngine {
 
   /** Extractive summary with provenance. The provider trims whole records to its actual budget. */
   summarizeMemory(input: MemoryQuery): string[] {
-    return this.recall(input).filter(m => !m.source.startsWith('server:') || !/^\{"type":"(?:speak|design|technical)"/u.test(m.text))
+    return this.recall(input).filter(m => !m.source.startsWith('server:') || !/^\{"type":"(?:speak|design|drawing|technical)"/u.test(m.text))
       .map(({ category, text, confidence, source }) =>
       JSON.stringify({ category, text: [...text].slice(0, 256).join(''), confidence, source }));
   }

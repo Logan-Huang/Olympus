@@ -261,6 +261,45 @@ final class Initiative implements AutoCloseable {
         obstacles.remove(agent);
     }
 
+    void supplyGoal(Agent agent, String title, String detail) {
+        goals.put(agent, new Civilization.Goal(title, List.of(title), 0, detail, ""));
+        obstacles.remove(agent);
+    }
+
+    // While a site is still being surveyed the starting point must stay fixed. Re-centering
+    // each patrol on the previous destination would let a resident walk indefinitely.
+    BlockPos surveyCenter(Agent agent, EntityPlayerMPFake player, Tasks tasks) {
+        var yard = tasks.claims().meetingPoint();
+        if (yard != null) return yard;
+        var home = home(agent);
+        if (home != null && home.dimension().equals(player.level().dimension().identifier().toString()))
+            return home.position();
+        if (!tasks.settlement.completed().isEmpty()) {
+            var building = tasks.settlement.completed().getFirst();
+            return new BlockPos(building.x() + building.width() / 2, building.y(), building.z() + building.depth() / 2);
+        }
+        return assembly.computeIfAbsent(agent, key -> player.blockPosition().immutable());
+    }
+
+    Skill foodShift(Agent agent, EntityPlayerMPFake player, Tasks tasks) {
+        var work = MealRequests.bake(tasks, player);
+        if (work == null) work = MealRequests.cooking(tasks, player, 3);
+        if (work == null) work = village.helpFields(agent, player, tasks);
+        if (work == null && Provisions.count(player) < 3)
+            work = Provisions.berries(player, tasks.claims());
+        if (work != null) return work;
+        // An empty-handed grower can save seeds while another resident brings the first logs.
+        if (!VillageWork.grower(agent) || player.getInventory().countItem(Items.WHEAT) >= 3
+                || RiversideGarden.seeds(player) >= GardenLayout.SEEDS
+                || village.gardenFor(agent).site() != null) return null;
+        for (String type : List.of("short_grass", "tall_grass")) {
+            var tuft = tasks.claims().vision.locate(player, type, tasks.claims());
+            if (tuft != null && tuft.distSqr(player.blockPosition()) <= 9 && Sight.sees(player, tuft))
+                return village.gardenFor(agent).plan(agent, player, tasks, turns.getOrDefault(agent, 0)).action();
+        }
+        return null;
+    }
+
     void packRock(Agent miner, String detail) {
         goals.put(miner, new Civilization.Goal("Make room in the pack",
                 List.of("Pack materials at home", "Check for a free slot"), 0, detail, ""));
@@ -518,6 +557,18 @@ final class Initiative implements AutoCloseable {
                 return new Provisions(tasks.claims(), false);
             }
             var trail = trails.computeIfAbsent(agent, a -> restore(a, player.blockPosition()));
+            if (!trail.active() && !requests.containsKey(agent)) {
+                var reports = tasks.claims().vision;
+                var visit = reports.villages.plan(player, tasks, defense);
+                if (visit == null) visit = reports.pyramids.plan(player, tasks);
+                if (visit == null) visit = reports.treasure.plan(player, tasks);
+                if (visit != null) {
+                    goals.put(agent, new Civilization.Goal("Collect nearby supplies", List.of(visit.detail()),
+                            0, "Checking a reported source", ""));
+                    obstacles.remove(agent);
+                    return visit;
+                }
+            }
             // A woodcutting trip can end up on the same underground landing as an ore haul.
             // Take the visible stairs first. Never authorize a quarry cut for this trip.
             if (!trail.active() && !settlement.completed().isEmpty() && player.onGround() && Farm.ready(player)

@@ -28,6 +28,10 @@ final class Pillar implements Skill {
         this(start, rises, null, null);
     }
 
+    static Pillar dirt(BlockPos start, int rises) {
+        return new Pillar(start, rises, null, "dirt");
+    }
+
     private Pillar(BlockPos start, int rises, Claims claims, String board) {
         if (rises < 1 || rises > 4) throw new IllegalArgumentException("Pillar 1 to 4 blocks.");
         this.start = start.immutable();

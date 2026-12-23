@@ -135,6 +135,19 @@ final class BlueprintLibrary implements AutoCloseable {
         return selected.status();
     }
 
+    void drawing(Protocol.Drawing drawing, AstraHouse.Survey survey) {
+        if (pending != null) throw new IllegalStateException("A preview is still loading");
+        revision++;
+        var book = recipes;
+        pending = CompletableFuture.supplyAsync(() -> {
+            try {
+                return new Load(null, null, null, AstraDrawing.prepare(config, drawing, survey, book));
+            } catch (IOException | RuntimeException | LinkageError rejected) {
+                return new Load(null, "Astra drawing failed survival validation or could not be saved");
+            }
+        }, worker);
+    }
+
     String preview(String name) {
         begin();
         validate(name);
@@ -143,7 +156,11 @@ final class BlueprintLibrary implements AutoCloseable {
         var swaps = java.util.Map.copyOf(substitutes);
         pending = CompletableFuture.supplyAsync(() -> {
             try {
-                return new Load(new Selection(name, read(config, name)), null);
+                // An authored house always reopens as exact cells, even if it happens to resemble a gallery.
+                if (!AstraHouse.authored(name) && !name.startsWith("Studio-Astra-House"))
+                    return new Load(new Selection(name, read(config, name)), null);
+                var model = SchematicFile.read(locate(config, name));
+                return new Load(null, null, null, SchematicPlan.analyze(name, model, book, swaps));
             } catch (IOException | RuntimeException rejected) {
                 String strict = rejected instanceof IOException io ? explain(io) : "Blueprint rejected. Check the file type and block list.";
                 if (name.endsWith(".json")) return new Load(null, strict);
@@ -166,9 +183,14 @@ final class BlueprintLibrary implements AutoCloseable {
     String poll() {
         if (pending == null || !pending.isDone()) return null;
         var loaded = pending.join();
+        if (loaded.error() != null && hasPlan()) {
+            pending = null;
+            return loaded.error();
+        }
         selected = loaded.plan();
         custom = loaded.custom();
         schematic = loaded.schematic();
+        if (schematic != null) last = schematic.name;
         error = loaded.error();
         pending = null;
         return status();

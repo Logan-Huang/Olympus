@@ -96,7 +96,7 @@ function Planner({design}: {design:(text:string)=>void}) {
       <button type="submit" className="primary" disabled={!text.trim()}><Sparkles size={15}/>Generate house</button>
     </div>
     <small id="house-hint">{error ? <span role="alert" className="danger">{error}</span>
-      : 'Opens a local 3D preview in Design studio. No construction will start.'}</small>
+      : 'Asks GPT-6.3 Astra for a Studio preview using your brief and any selected terrain and material samples. May use ChatGPT credits. Construction requires a separate order.'}</small>
   </form>;
 }
 

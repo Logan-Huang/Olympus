@@ -19,7 +19,7 @@ export const description = z.string().transform(text=>text.replace(/[\r\n\t]+/gu
 export type Choices = z.infer<typeof Palette>;
 /** `concept` composes a preview-only plot design. `frame` shows the survival frame the crew can build instead. */
 export type Edition = { brief:StudioBrief; mountain?:boolean; source:string; detail?:string; wood?:string;
-  concept?:Concept; frame?:boolean };
+  concept?:Concept; frame?:boolean; drawing?:StudioPlan };
 type SavedView = { text:string; span:StudioSize|undefined };
 export type Book = { editions:(Edition & {view?:SavedView})[]; index:number; slot:string; text:string };
 export const initialBook: Book = {

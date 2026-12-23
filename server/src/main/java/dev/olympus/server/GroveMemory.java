@@ -56,7 +56,12 @@ final class GroveMemory {
     }
 
     void missed(java.util.UUID worker, int tick) {
-        dry.put(worker, new Miss(failures(worker,tick) + 1,tick));
+        missed(worker, tick, 0);
+    }
+
+    /** A long round trip can outlast the ordinary idle expiry. Preserve its starting sector. */
+    void missed(java.util.UUID worker, int tick, int prior) {
+        dry.put(worker, new Miss(Math.max(prior, failures(worker, tick)) + 1, tick));
     }
     private final java.util.Map<Visit, java.util.Set<java.util.UUID>> dispatched = new java.util.HashMap<>();
 

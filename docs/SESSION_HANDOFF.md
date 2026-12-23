@@ -1,8 +1,36 @@
-# Session handoff · December 22, 2026
+# Session handoff · December 23, 2026
 
-**09:35 Eastern · The approved rollout and reset are complete.** Main reached `04c2d61`. The new world had bot1 through bot25 online and a ready controller. Keep this world and its residents. The one-time reset discarded the old order. Do not issue another order or reset the seed again.
+**December 23 · Tree, fight, hole, site and gear work merged with `232282c` and pushed to main.** No install, live read, restart or world change. Read the [merge results](PROGRESS.md) first, then the integration notes further down. Ship server, controller and desktop from the same commit when an update is approved.
 
-The new Japanese house stalled at 29/181. A post could not reach support through double grass, then replacement builders repeatedly read a missing kit. See [progress](PROGRESS.md) for the separate server fixes and disposable reproductions. Check for a rise above 29 on the existing site, renewed `task_error` events and repeated post retries after any approved update. The owner requested approval before another push to main or live restart.
+- `Tasks.escape` ends a side trip (`Checkpoint.endDetour`) before `HoleExit` takes over. A new side trip that goes underground on purpose has to say so in `leavesHoles`.
+- `smokeCoordination` and `smokeVillage` fail now and then on `232282c` alone as well. Run the first one with no other server beside it.
+- Next: give the bots who wait for the first wood something to do, and measure it with `smokeNights`. Five of ten stand idle until about tick 3,000. The owner did not want a larger system of fixed jobs.
+
+**19:57 Eastern · Resource coordination, discovery and treasure verified locally.** See [ADR 0040](DECISIONS/0040-shared-supply-work.md), [results](PROGRESS.md) and [fixture guide](TESTING.md#timber-expeditions-and-structure-loot). Preserve the new supply classes, tests and probes alongside the earlier timber, village and Astra work. The Java build, smoke compilation and ten disposable runs passed. No live read, restart, deployment or publication occurred in this increment.
+
+The two 25-resident starts measured a peak of two independent wood searches during the sandstone survey and four while awaiting design authorization. The roster throttles new personal work, leaving active trips and player assignments intact. The handoff was measured separately. A dry shoreline search can now reach three layers using a removable side step. Shallow submerged searches require dry footing. These limits supersede the dry-only notes below.
+
+Next, measure a full day on a generated desert seed. Check `event=supply_shift` alongside actual timber returns and inventory changes, then confirm a waiting builder receives the materials and makes progress. Measure hunger, idle time and naturally encountered landmarks separately. Keep the distinction between a real discovery and a controlled fixture with a known structure.
+
+**12:16 Eastern · Timber and structure work verified locally.** Read [ADR 0039](DECISIONS/0039-timber-and-structure-scouts.md), [measurements](PROGRESS.md) and [fixture notes](TESTING.md#timber-expeditions-and-structure-loot). Java build, smoke compilation, all four scout fixtures, village supplies and both baseline shelters passed. Preserve the new source, smoke and unit files along with the earlier house and village work. The running installation still used its earlier code and showed Rustic house supply at 0/181. No live update or publication occurred.
+
+Next, measure an unassisted generated desert start with distant trees, scout return and actual handoff to a waiting house. Watch `event=timber_volunteer`, `event=scout_stop`, `event=structure_loot` and `event=pyramid_return`. Verify logs reach the builder and construction advances. Check difficult terrain, blocked temples and supply stops during danger. Shore searches currently cover dry sand up to two blocks deep. No hidden structure lookup is available.
+
+**11:51 Eastern · New house generation verified locally.** Read [ADR 0038](DECISIONS/0038-astra-house-drawings.md) and [the measurements](PROGRESS.md). A simulated Astra reply completed both an ordinary order and the first automatic house without a template. Earlier site voting evidence describes the previous implementation. Preserve the local village and desert work below. No live update, new world, profile usage or publication was part of this change.
+
+Check for `event=astra_house` and the exact schematic count when validating a new launch. A missing design grant leaves new automatic houses waiting. Old saves and imported projects continue through their existing paths. The next milestone is a generated desert start with an authorized Astra session, no supplied kit and a second independently drawn expansion. Check that observed materials stay obtainable through the entire build and that restart reopens the same drawing.
+
+**11:06 Eastern · Village work verified locally.** The existing installation now has ten view chunks on disk, and the next normal Gradle launch allows a 4 GiB heap. The live process, save, residents and projects were left running. The server and native changes are local. Preserve the desert changes below.
+
+The [village checks](PROGRESS.md) used the production encounter planner in a disposable flat world. Next measure discovery and approaches to occupied houses in a generated village with a full crew. Private hay near a village needs area protection. The test proved safe handling of an ordinary private chest, an unopened village chest and a moving golem on level ground. Long-distance exploration and a crowded or sloped fight remain unmeasured.
+
+**10:47 Eastern · Desert construction verified locally.** See [progress](PROGRESS.md) for both generated runs. The live snapshot still showed the original Rustic house gathering supplies at 0/181. The old journal cannot reliably distinguish an automatic order from an explicit choice. Keep the existing order and save intact. New plans use nearby observations, a constrained Astra review and up to two wood scouts. Ship server and controller together when approved.
+
+Next check a live sandstone review on an approved new plan, with `event=local_house`, `event=site_review source=chatgpt`, the two scout bearings and verified deliveries. Test lighting and crowded handoffs next. The 25-resident run confirmed only one block transferred between sandstone workers. Red sandstone and the raised parapet have unit coverage. The generated completions used flat roofs.
+
+**10:13 Eastern · The second approved reset is complete.** The replacement-builder and double-grass fixes are on remote main at `c00f44d`. The local server, controller and desktop include [Astra designs](DECISIONS/0037-astra-studio.md). All 25 numbered residents are online. The prior Japanese house and the older Oakbrook order are no longer current. Preserve the new world and its residents. Leave the separate Oakbrook ladder work isolated.
+
+The controller counted one successful Astra design and Minecraft logged `event=site_review source=chatgpt` for the automatic Rustic house. The crew was searching for timber in a desert at 0/181. Check explored canopy, timber leads and the first placements before drawing conclusions about building speed. See [progress](PROGRESS.md) for the verification details. No second house order was issued.
 
 **08:54 Eastern · Integrated locally.** The [merged checks](PROGRESS.md) passed on `3a96a18` with parents `870e22b` and `d11a805`. Both older portal patches are superseded. Keep the ordinary and supply portal implementations separate. The offline skill benchmark remains separate too.
 
@@ -25,7 +53,7 @@ Next measure sustained 25-player tick cost and long approaches on a large furnis
 
 ## December 23 · Fights, holes, sites and gear: integration notes
 
-Local only, not pushed or installed. Results and limits are in [progress](PROGRESS.md), the decisions in [ADR 0038](DECISIONS/0038-fights.md) and [ADR 0039](DECISIONS/0039-out-of-holes.md). No new save format.
+Not installed on a running server. Results and limits are in [progress](PROGRESS.md), the decisions in [ADR 0042](DECISIONS/0042-fights.md) and [ADR 0043](DECISIONS/0043-out-of-holes.md). No new save format.
 
 - `Combat` is mostly rewritten and split up: `CombatPlan`, `Footwork`, `FightGround`, `EscapeLane` and `ArcherWatch`. `Combat.struck` is the only place that decides who hit a worker, and it ignores everything before a stop. Keep new reactions behind it.
 - A fed worker without a weapon now attacks up to three weak mobs. A test that puts an idle worker beside a zombie sees a fight.
@@ -38,7 +66,7 @@ Local only, not pushed or installed. Results and limits are in [progress](PROGRE
 
 ## December 22 · Whole trees: integration notes
 
-Local only, not pushed or installed. Results and limits are in [progress](PROGRESS.md), the decision in [ADR 0037](DECISIONS/0037-whole-trees.md).
+Not installed on a running server. Results and limits are in [progress](PROGRESS.md), the decision in [ADR 0041](DECISIONS/0041-whole-trees.md).
 
 - One new file in the world folder, `olympus-trees.json`. No conversion. A damaged file is left alone.
 - `Treetops`, `TreeBook`, `TreeShape`, `Crown`, `TreeRest` and `LeafShake` are new or rewritten. `Gather` keeps its entry points. A job that cuts a log on the way should hand the rest to `TreeRest`.

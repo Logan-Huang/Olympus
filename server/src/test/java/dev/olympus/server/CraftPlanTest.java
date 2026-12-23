@@ -12,6 +12,20 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CraftPlanTest {
+    @Test void oneVillageBaleMakesNineWheatThenThreeLoavesAtABench() {
+        var bale = List.of(new Stack("hay_block", 1));
+        assertTrue(CraftPlan.kitRecipe("unpack_hay"));
+        assertFalse(CraftPlan.recipes().contains("unpack_hay"));
+        assertTrue(CraftPlan.prepare("unpack_hay", 2, 2, bale).isEmpty());
+        var wheat = CraftPlan.prepare("unpack_hay", 1, 2, bale).orElseThrow().getFirst();
+        assertEquals("wheat", wheat.output());
+        assertEquals(9, wheat.amount());
+        var loose = List.of(new Stack(wheat.output(), wheat.amount()));
+        assertTrue(CraftPlan.prepare("bread", 3, 2, loose).isEmpty());
+        assertEquals(3, CraftPlan.prepare("bread", 3, 3, loose).orElseThrow().size());
+        assertTrue(CraftPlan.prepare("bread", 4, 3, loose).isEmpty());
+    }
+
     @ParameterizedTest
     @CsvSource({"coal,coal", "redstone,redstone", "lapis,lapis_lazuli"})
     void reversibleMineralBlocksUseNineOrdinaryItems(String block, String loose) {
