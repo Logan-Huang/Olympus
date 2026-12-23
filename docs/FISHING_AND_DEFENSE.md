@@ -108,7 +108,7 @@ A player at 10 health or less, below 18 hunger and with nothing to eat cannot he
 
 Until a finished house stands within 32 blocks, a helper with neither a shield nor 10 armor points, and anybody without a weapon, digs in for the night in the same way when standing under the open sky. Armed miners, the builders of the house and players on an owner's order or an expedition go on. A vacancy on the building crew waits 60 seconds after dark for somebody with a weapon. After that anyone who is free takes it, and the nearest helper in a dugout is called out. Once the house stands, the same residents keep furnishing, crafting and repairing near it after dark. Instead of leaving for timber, seeds or the fields, or keeping watch outside, they dig in.
 
-A builder who only waits for the others brings a ration to someone hurt within 48 blocks, if the donor has at least 16 health and 18 hunger. A builder who has been away for 2,400 ticks with a wound and nothing to eat gives up the place on the crew. The limit is 6,000 ticks with at least half the timber of a wing in the pack. The next free resident takes it over.
+A builder who only waits for the others brings a ration to someone hurt within 48 blocks, if the donor has at least 16 health and 18 hunger. A builder who has been away for 2,400 ticks with a wound and nothing to eat gives up the place on the crew. The limit is 6,000 ticks with at least half the boards that the wing still needs in the pack. The next free resident takes it over.
 
 A player who has started to run from a melee mob keeps running while it gains ground. It turns to fight only if it is stopped or still gets hit after a second.
 
