@@ -176,7 +176,7 @@ final class AgentManager {
             for (var next : rankedBuilders(center == null ? BlockPos.ZERO : center)) {
                 if (projectMember(next) || !b.accepts(prior, next) || !b.approaches.ready(next, now)
                         || !reflexes.state(next).isEmpty() || conversations.pending(next) || initiative.onExpedition(next)
-                        || !free(next) && !routine.onShift(next) || NightDuty.unfit(next, online(next), tasks, journal.settlement())
+                        || !free(next) && !routine.onShift(next) || NightDuty.unfit(next, online(next), tasks, journal.settlement(), now - b.vacancies.get(prior))
                         // Someone halfway through a tree finishes it first. The site can wait that long, not longer.
                         || now < b.vacancies.get(prior) + TREE_TIME && tasks.felling(next)) continue;
                 var p = online(next);
@@ -192,6 +192,7 @@ final class AgentManager {
                 Olympus.LOG.info("event=construction_backfill worker={} replaces={}", next.alias(), prior.alias());
                 break;
             }
+            if (b.vacancies.containsKey(prior)) NightDuty.call(rankedBuilders(center == null ? BlockPos.ZERO : center), tasks, now - b.vacancies.get(prior));
         }
         if (loadingSite != null) {
             if (reopening.poll() == null) return;

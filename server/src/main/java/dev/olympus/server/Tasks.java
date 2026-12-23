@@ -351,6 +351,12 @@ final class Tasks {
         return job == null ? "idle" : job.skill().skillName();
     }
 
+    /** Call somebody out of a dugout before dawn. */
+    void wake(Agent agent) {
+        var job = jobs.get(agent);
+        if (job != null && job.skill() instanceof NightHole hole) hole.wake();
+    }
+
     String state(Agent agent) {
         var job = jobs.get(agent);
         if (job == null) return "idle";

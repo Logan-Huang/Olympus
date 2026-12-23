@@ -278,8 +278,9 @@ final class BaseSupplies extends JobSteps {
                             cost.merge(StudioTimber.log(layout.wood()), 2, Integer::sum);
                         }
                         timber = layout.reserve(cost, inventory, leader);
-                        // Six boards behind an arrow are worth more than in a wall. The next count buys them again.
-                        var guard = shields >= 3 ? null : ShieldKit.plan(tasks, player);
+                        // Boards for a shield come out of a long order among the trees. A kit that is nearly complete
+                        // stays complete, because two logs more can mean another walk to the forest.
+                        var guard = shields >= 3 || timber.logs() < FirstAxe.TRIP ? null : ShieldKit.plan(tasks, player);
                         if (guard != null) {
                             shields++;
                             return guard;
@@ -348,11 +349,6 @@ final class BaseSupplies extends JobSteps {
                     stage = Stage.COUNT;
                 }
                 case PLANKS -> {
-                    // Iron that arrived while the last logs were cut is worth another count.
-                    if (layout.house() && !layout.exact() && shields < 3 && ShieldKit.plan(tasks, player) != null) {
-                        stage = Stage.COUNT;
-                        continue;
-                    }
                     stage = Stage.MILL;
                     // The last loose log or a falling sapling can change inventory during a craft.
                     if (leader && layout.house()) return new WorkYard(tasks, origin, layout, 0.6);
@@ -517,13 +513,13 @@ final class BaseSupplies extends JobSteps {
 
     /** Every builder's first tree pays for an axe, before the long order. A trip of a few logs needs none. */
     private Skill firstAxe(EntityPlayerMPFake player, java.util.List<CraftPlan.Stack> bag) {
-        if (axeStops >= 2 || Armory.armed(player)) return null;
+        if (axeStops >= 2 || timber.logs() < FirstAxe.TRIP || Armory.armed(player)) return null;
         var axe = Armory.axe(tasks, player);
         if (axe != null) {
             axeStops = 2;
             return axe;
         }
-        if (timber.logs() < FirstAxe.TRIP || axeStops++ > 0 || !bag.contains(CraftPlan.Stack.EMPTY)) return null;
+        if (axeStops++ > 0 || !bag.contains(CraftPlan.Stack.EMPTY)) return null;
         var contract = timber.exact();
         String species = contract == null ? null : contract.missing();
         int due = species == null ? timber.logs() : contract.needs().get(StudioTimber.log(species));

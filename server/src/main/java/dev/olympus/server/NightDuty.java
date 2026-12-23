@@ -13,6 +13,8 @@ import java.util.List;
  * helper who only fetches timber and anybody with bare hands digs in until dawn.
  */
 final class NightDuty {
+    private static final int PATIENCE = 1_200;
+
     private NightDuty() {}
 
     static Civilization.Decision plan(Agent agent, EntityPlayerMPFake p, Tasks tasks, Settlement town, int retries) {
@@ -31,10 +33,15 @@ final class NightDuty {
                 && NightHole.wanted(p, claims) && p.level().getBrightness(LightLayer.SKY, p.blockPosition()) >= 8 && !CaveAscent.underBank(p) && !homeNear(p, town);
     }
 
-    /** A vacancy on the walls waits for morning rather than for someone who respawned with nothing. */
-    static boolean unfit(Agent agent, EntityPlayerMPFake p, Tasks tasks, Settlement town) {
-        return tasks.skill(agent).equals("nighthole")
-                || !Armory.armed(p) && p.getInventory().countItem(Items.IRON_INGOT) == 0 && stays(agent, p, tasks.claims(), town);
+    /** A vacancy on the walls waits a minute for somebody with a weapon. After that bare hands lay boards too. */
+    static boolean unfit(Agent agent, EntityPlayerMPFake p, Tasks tasks, Settlement town, int waited) {
+        return tasks.skill(agent).equals("nighthole") || waited <= PATIENCE && !Armory.armed(p)
+                && p.getInventory().countItem(Items.IRON_INGOT) == 0 && stays(agent, p, tasks.claims(), town);
+    }
+
+    /** Nobody took the place within that minute. The house comes first, so the nearest one in a dugout is called out. */
+    static void call(List<Agent> nearest, Tasks tasks, int waited) {
+        if (waited > PATIENCE) nearest.stream().filter(a -> tasks.skill(a).equals("nighthole")).findFirst().ifPresent(tasks::wake);
     }
 
     static boolean homeNear(EntityPlayerMPFake p, Settlement town) {
