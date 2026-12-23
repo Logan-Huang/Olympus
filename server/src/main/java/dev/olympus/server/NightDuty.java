@@ -35,7 +35,9 @@ final class NightDuty {
     /** The job the scheduler chose for somebody at home. Null unless it leads out into the dark. */
     static Civilization.Decision instead(Agent agent, EntityPlayerMPFake p, Tasks tasks, Skill job) {
         boolean outing = job instanceof Gather || job instanceof SurveyTrip || NightPlan.outing(job.skillName());
-        if (!outing || !Farm.ready(p) || !exposed(agent, p, tasks.claims())) return null;
+        // Fields and seeds can wait for the sun even behind a shield. One died among four skeletons on the way to a field.
+        boolean shield = Combat.ownsShield(p) && !NightPlan.waitsForSun(job.skillName());
+        if (!outing || !Farm.ready(p) || !exposed(agent, p, tasks.claims(), shield)) return null;
         Olympus.LOG.info("event=night_duty agent={} at={} armed={} health={} instead={}", agent.alias(),
                 p.blockPosition().toShortString(), Armory.armed(p), p.getHealth(), job.skillName());
         return digIn(tasks);
@@ -46,8 +48,10 @@ final class NightDuty {
         return exposed(agent, p, claims) && !homeNear(p, town);
     }
 
-    static boolean exposed(Agent agent, EntityPlayerMPFake p, Claims claims) {
-        return NightPlan.digsIn(Armory.armed(p), Combat.ownsShield(p), p.getArmorValue(), Civilization.miner(agent))
+    static boolean exposed(Agent agent, EntityPlayerMPFake p, Claims claims) { return exposed(agent, p, claims, Combat.ownsShield(p)); }
+
+    private static boolean exposed(Agent agent, EntityPlayerMPFake p, Claims claims, boolean shield) {
+        return NightPlan.digsIn(Armory.armed(p), shield, p.getArmorValue(), Civilization.miner(agent))
                 && NightHole.wanted(p, claims) && p.level().getBrightness(LightLayer.SKY, p.blockPosition()) >= 8 && !CaveAscent.underBank(p);
     }
 

@@ -55,7 +55,10 @@ final class NightPlan {
     static boolean nightJob(String skill) { return skill.equals("foodtrip"); }
 
     /** Timber far off, seeds and fields: work in the open, away from the walls. */
-    static boolean outing(String skill) { return skill.equals("gather") || skill.equals("forage") || skill.equals("garden"); }
+    static boolean outing(String skill) { return skill.equals("gather") || skill.equals("forage") || waitsForSun(skill); }
+
+    /** Nothing grows faster for somebody who stands beside it all night. */
+    static boolean waitsForSun(String skill) { return skill.equals("garden"); }
 
     /** The same count vanilla uses in {@code SleepStatus.sleepersNeeded}. */
     static int needed(int players, int percentage) { return Math.max(1, (int) Math.ceil(players * percentage / 100f)); }
