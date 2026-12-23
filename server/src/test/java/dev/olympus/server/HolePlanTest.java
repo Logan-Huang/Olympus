@@ -314,4 +314,22 @@ class HolePlanTest {
         assertFalse(stay.vain(240) || stay.futile(240) || stay.balked(240) || stay.pacing(240));
         assertEquals(0, stay.length(240));
     }
+
+    @Test void jobsThatAllEndInTheSamePlaceCountLikeWalks() {
+        var stay = new HoleWatch.Stay();
+        for (int now = 0; now <= 240; now++) {
+            stay.feet(0, 0, now);
+            boolean ends = now % 40 == 0;
+            stay.job(ends);
+            if (ends) stay.failed(now);
+            if (now == 160) assertFalse(stay.balked(now), "five of them, not long enough");
+        }
+        assertTrue(stay.balked(240));
+        // One that failed says nothing about the place. Whoever rests until morning goes on doing so.
+        stay = new HoleWatch.Stay();
+        stay.feet(0, 0, 0);
+        stay.failed(0);
+        for (int now = 1; now < 400; now++) stay.feet(0, 0, now);
+        assertFalse(stay.balked(399));
+    }
 }
