@@ -104,6 +104,14 @@ def registerServer = { String name, int phase ->
                     systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
                 }
             }
+            if (phase == 272) {
+                // Close fights against live mobs, many independent ones per case (MeleeDuelProbe).
+                timeout = Duration.ofMinutes(40)
+                ['duelFoes':'solo,creepers', 'duelKits':'', 'duelHealth':'', 'duelGround':'', 'duelRounds':'3', 'duelSeed':'1',
+                 'duelRate':'100', 'duelTrace':'false'].each { key, value ->
+                    systemProperty "olympus.test.${key}", providers.gradleProperty(key).getOrElse(value)
+                }
+            }
             if (phase == 270) {
                 // Duels with live ranged mobs, several arenas at once (RangedDuelProbe).
                 timeout = Duration.ofMinutes(30)
@@ -486,6 +494,8 @@ def registerServer = { String name, int phase ->
                     defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 else if (phase) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
                     'generate-structures':'false', 'difficulty':'normal',
+                    // Fifteen arenas at 200 TPS fall behind the clock on a busy machine. The watchdog takes that for one long tick.
+                    'max-tick-time': phase == 272 ? '-1' : '60000',
                     'generator-settings':groovy.json.JsonOutput.toJson([
                         biome:'minecraft:plains', layers:[[block:'minecraft:bedrock', height:1],
                             [block:'minecraft:dirt', height:2], [block:'minecraft:grass_block', height:1]]])])
@@ -672,4 +682,5 @@ registerServer('smokeUnfinishedTrees', 262)
 registerServer('smokeUnfinishedReturn', 263)
 registerServer('smokeTreeRest', 264)
 registerServer('smokeTreeFelling', 260)
+registerServer('smokeMeleeDuels', 272)
 registerServer('smokeRangedDuels', 270)
