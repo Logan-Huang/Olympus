@@ -56,6 +56,7 @@ def registerServer = { String name, int phase ->
                 }
             } else if (phase >= 240 && phase <= 244 || phase == 248) {
                 if (phase == 243) systemProperty 'olympus.test.bankReplay', providers.gradleProperty('bankReplay').getOrElse('false')
+                if (phase == 243) systemProperty 'olympus.test.hollowSite', providers.gradleProperty('hollowSite').getOrElse('false')
                 if (phase == 244) systemProperty 'olympus.test.supplyDanger', providers.gradleProperty('supplyDanger').getOrElse('false')
                 if (phase == 244) systemProperty 'olympus.test.roofShortage', providers.gradleProperty('roofShortage').getOrElse('false')
                 if (phase == 240) {

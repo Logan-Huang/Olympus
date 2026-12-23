@@ -64,6 +64,35 @@ final class BaseProject extends ConstructionJob {
         for (var worker : members) if (worker != null) worker.startOver = true;
     }
 
+    // The plan as it was before the first survey fitted it to a site, and how many sites have been given up.
+    private Blueprint asked;
+    private BuildLayout askedLayout;
+    private int lostSites;
+
+    /**
+     * The ground is not what the survey saw: a cave under the soil, stone behind it, a shaft somebody dug since. Every
+     * other builder would stop at the same block. Nothing stands yet, so the crew looks again at the ground as it is
+     * now, and after a second disappointment somewhere else.
+     */
+    private void surveyAgain(String reason) {
+        Olympus.LOG.info("event=site_given_up origin={} graded={} tries={} reason={}", origin.toShortString(), grade.graded(),
+                ++lostSites, reason);
+        given.add(new StudioSite.Origin(origin.getX(), origin.getY(), origin.getZ()));
+        tasks.claims().releaseYard(this);
+        blueprint = asked;
+        layout = askedLayout;
+        origin = null;
+        terrain = null;
+        grade = null;
+        floor = null;
+        masonry = java.util.Map.of();
+        phase = Phase.SURVEY;
+        noRoom = lostSites > 1;
+        exhaustedSurveys = 0;
+        lastSiteCheck = server.getTickCount();
+        for (var worker : members) if (worker != null) worker.startOver = true;
+    }
+
     /** This member is doing its part, and not still walking in from far away. */
     boolean onSite(Agent agent, Skill job) {
         int index = crew.indexOf(agent);
@@ -583,6 +612,8 @@ final class BaseProject extends ConstructionJob {
                 if (exhaustedSurveys >= crew.size()) noRoom = true;
                 else if (meeting != null) strays.add(result.agent());
             }
+            if (phase == Phase.GRADE && worker != null && worker.index == grader && result.status().equals("failed"))
+                surveyAgain(result.detail());
             if (worker != null) worker.releaseKit();
             vacancies.put(result.agent(), server.getTickCount() + 80);
             report = "reassigning " + result.agent().alias() + " after " + result.detail();
@@ -904,6 +935,9 @@ final class BaseProject extends ConstructionJob {
                 startOver = exhausted = false;
                 if (approach != null) approach.stop(player);
                 approach = null;
+                if (preparationTrip != null) preparationTrip.stop(player);
+                preparationTrip = null;
+                preparedTrip = false;
                 survey.stop(player);
                 cancelReview(index);
                 survey = new SiteSurvey(layout, neighborhood, siteNotes);
@@ -981,6 +1015,8 @@ final class BaseProject extends ConstructionJob {
                         choosePortal(review.portal());
                         review = null;
                     } else choosePortal(null);
+                    asked = blueprint;
+                    askedLayout = layout;
                     origin = survey.origin();
                     terrain = survey.decision();
                     if (layout.house()) {

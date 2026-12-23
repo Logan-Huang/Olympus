@@ -34,6 +34,7 @@ import java.util.function.Consumer;
  * spawn point, a heightmap read for that point, and supplied kits. Everything else is the shipped path.
  * 240 Hearth house, three workers. 243 the same from the second live site. 241 the owner's newest Studio export via "build a house near me".
  * 248 a Hearth house ordered with a Nether portal, which one resident must then build beside it unasked.
+ * 243 with -PhollowSite=true opens a shaft under one of the cuts, as when a cave lies there. The crew has to look for another site.
  * 242 a Hearth house stopped part way ("Replace") and resumed from its receipts ("finish the house").
  * 244 simulate a restart while supplying the graded house, then explicitly approve the recorded empty site.
  */
@@ -61,6 +62,8 @@ public final class HouseProbe {
     private boolean ordered, stopped, resumed;
     private final LayeredGradeProbe bank = PHASE == 243 && Boolean.getBoolean("olympus.test.bankReplay")
             ? new LayeredGradeProbe() : null;
+    private static final boolean HOLLOW = PHASE == 243 && Boolean.getBoolean("olympus.test.hollowSite");
+    private BlockPos hollow;
     private Agent shortWorker;
     private boolean milled;
     private int receipts;
@@ -182,7 +185,29 @@ public final class HouseProbe {
                 if (worker == shortWorker && stock.countItem(boards) > 0) milled = true;
             }
         }
+        if (HOLLOW && hollow == null) hollow = hollow(world);
         return PHASE == 241 ? studio(world, list) : house(world, list);
+    }
+
+    /** Once grading has begun, take away the ground under the last cut of the plan. Null while there is no such cut. */
+    private BlockPos hollow(ServerLevel world) {
+        try {
+            var field = BaseProject.class.getDeclaredField("grade");
+            field.setAccessible(true);
+            var grade = (Grade) field.get(house);
+            if (grade == null || grade.graded() < 1) return null;
+            var planned = Grade.class.getDeclaredField("changes");
+            planned.setAccessible(true);
+            @SuppressWarnings("unchecked") var changes = (List<Grade.Change>) planned.get(grade);
+            var last = changes.stream().skip(grade.graded() + 1).filter(Grade.Change::cut).reduce((a, b) -> b).orElse(null);
+            if (last == null) return null;
+            for (int depth = 1; depth <= 7; depth++)
+                world.setBlockAndUpdate(last.feet().below(depth), Blocks.AIR.defaultBlockState());
+            LOG.info("HOUSE_HOLLOW under={} graded={} of={}", last.feet().toShortString(), grade.graded(), changes.size());
+            return last.feet();
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
     }
 
     private static BlockPos surface(ServerLevel world, int x, int z) {
@@ -231,6 +256,11 @@ public final class HouseProbe {
         var site = PHASE == 243 ? surface(server.overworld(), -6, 28) : surface(server.overworld(), SITE_X, SITE_Z);
         LOG.info("HOUSE_START {}", manager.buildNear(crew.get(0), crew.get(1), crew.get(2), null, site));
         house = field("project");
+        if (HOLLOW) {
+            // The way a settlement's own house is run: a builder who fails is replaced, and the house goes on.
+            house.commissioned = true;
+            for (var agent : crew) command.accept("mode " + agent.alias() + " civilization");
+        }
         // What "build a house with a nether portal" sets once its crew has started.
         if (PHASE == 248) try {
             var ask = AgentManager.class.getDeclaredMethod("askPortal", boolean.class);
@@ -352,7 +382,8 @@ public final class HouseProbe {
         LOG.info("HOUSE_SITE {}", site);
         // On this slope the site needs cuts, fills or support piers. Flat ground would not test the fix.
         var terrain = java.util.regex.Pattern.compile("cuts=(\\d+) fills=(\\d+) supports=(\\d+)").matcher(site);
-        check(PHASE == 242 || terrain.find() && Integer.parseInt(terrain.group(1)) + Integer.parseInt(terrain.group(2))
+        if (HOLLOW) check(hollow != null && log.contains("event=site_given_up "), "Nobody noticed the hole under " + hollow);
+        check(PHASE == 242 || HOLLOW || terrain.find() && Integer.parseInt(terrain.group(1)) + Integer.parseInt(terrain.group(2))
                 + Integer.parseInt(terrain.group(3)) > 0, "The hillside fixture chose level ground: " + site);
         if (PHASE == 248) {
             planPortal(world, list, entry);
