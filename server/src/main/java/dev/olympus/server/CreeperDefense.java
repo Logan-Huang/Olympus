@@ -179,8 +179,9 @@ final class CreeperDefense {
             Olympus.LOG.info("event=creeper_break player={} distance={} health={} between=true", p.getScoreboardName(),
                     Math.round(distance * 10) / 10.0, p.getHealth());
         }
-        // A fist keeps a creeper off a worker with nowhere to go. It is no reason to stay otherwise.
-        if (slot >= 0 && (cornered || !slipping && (armed || distance < 3.6))) {
+        // A fist keeps a creeper off a worker with nowhere to go, or off one whose run has not shaken it by the time the
+        // fuse is a third burned. It is no reason to stay otherwise.
+        if (slot >= 0 && (cornered || !slipping && (armed || distance < 3.6 && c.getSwelling(1) > .35f))) {
             if (slot != p.getInventory().getSelectedSlot()) Craft.select(p, slot);
             if (slot == p.getInventory().getSelectedSlot() && hit(p, c, distance, armed || cornered)) {
                 navigator.stop(p);
@@ -263,6 +264,8 @@ final class CreeperDefense {
         return slot >= 0 && !p.getInventory().getItem(slot).isEmpty();
     }
 
+    /** How far to back off from a creeper while the weapon recharges. */
+    private static final double APART = 6.5;
     /** Ticks a worker waits for a creeper that comes no closer, such as one across a fence. */
     private static final int BRACE = 18;
 
@@ -309,7 +312,10 @@ final class CreeperDefense {
                 return;
             }
         }
-        if (distance - Hostiles.pace(c) * charge > 3.3) ground.stand(p);
+        // The recharge is worth its full length in distance where there is room for it. A second creeper, a stumble or a
+        // blow that something was in the way of then still leaves time to get clear.
+        if (charge > 2 && distance < APART) give(p, c, charge + 2, 4.2);
+        else if (distance - Hostiles.pace(c) * charge > 3.3) ground.stand(p);
         else give(p, c, charge + 2, 3.1);
     }
 
