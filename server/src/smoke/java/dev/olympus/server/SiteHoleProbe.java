@@ -147,6 +147,12 @@ public final class SiteHoleProbe {
         };
         all.add(new Case("riddled-kit", Plan.HUT, riddled, outside.stream().map(at -> new Hand(at, KIT)).toList(), 3 * BUDGET));
         all.add(new Case("riddled-boards", Plan.HUT, riddled, outside.stream().map(at -> new Hand(at, BOARDS)).toList(), 3 * BUDGET));
+        // Both builders are in the house, there is a ditch before the only door, and what is missing can only be laid from outside.
+        all.add(new Case("door-boards", Plan.HUT, (level, at) -> {
+            for (var b : hut().keySet()) if ((b.getX() < 6 || b.getY() == 0 || b.getY() == 1 && b.getZ() < 6 || b.getY() == 2) && (b.getZ() < 6 || b.getY() < 3))
+                level.setBlock(at.offset(b), planks(), 2);
+            dig(level, at.offset(1, 0, -1), 5, 2, 1);
+        }, List.of(new Hand(new BlockPos(2, 1, 2), BOARDS), new Hand(new BlockPos(4, 1, 4), BOARDS)), 2 * BUDGET));
         // One of two is at the bottom with empty hands. The other has the whole kit.
         all.add(new Case("mate", Plan.HUT, (level, at) -> dig(level, at.offset(3, 0, 3), 2, 3, 1),
                 List.of(new Hand(new BlockPos(3, -3, 3), NONE), new Hand(new BlockPos(1, 0, -4), KIT)), 2 * BUDGET));
