@@ -123,6 +123,8 @@ public final class DouseProbe {
             return false;
         }
         wet |= p.isInWater();
+        // This is about the dam. Climbing out of the shaft is what the watch for holes would do next.
+        HoleWatch.clear();
         if (flood < 400) return false;
         int stones = 16 - p.getInventory().countItem(Items.COBBLESTONE);
         LoggerFactory.getLogger("olympus-test").info("FLOODED wet={} still={} stones={} health={}", wet, p.isInWater(), stones, p.getHealth());
@@ -138,7 +140,7 @@ public final class DouseProbe {
             p.getInventory().add(new ItemStack(Items.IRON_PICKAXE));
             skill = new SideCut(new Claims(new ProjectJournal(java.nio.file.Path.of("aside", "project.json"))));
         }
-        var result = skill.tick((carpet.patches.EntityPlayerMPFake) p);
+        var result = Solo.tick(skill, (carpet.patches.EntityPlayerMPFake) p);
         if (result == Skill.Outcome.RUNNING && side < 900) return false;
         LoggerFactory.getLogger("olympus-test").info("ASIDE result={} ticks={} at={} health={}", result, side,
                 p.blockPosition().subtract(start), p.getHealth());
@@ -166,7 +168,7 @@ public final class DouseProbe {
             skill = Foothold.needed(fake);
             require(skill != null, "The overhang was not noticed at " + p.position());
         }
-        var result = skill.tick(fake);
+        var result = Solo.tick(skill, fake);
         if (result == Skill.Outcome.RUNNING && foot < 200) return false;
         skill.stop(fake);
         LoggerFactory.getLogger("olympus-test").info("FOOTED result={} ticks={} at={} health={}", result, foot, p.position(), p.getHealth());
@@ -250,7 +252,7 @@ public final class DouseProbe {
             return false;
         }
         if (crowd < 5) return false;
-        var result = skill.tick(fake);
+        var result = Solo.tick(skill, fake);
         require(result != Skill.Outcome.FAILED && crowd < 300, "Kept from the table: " + skill.detail() + " at " + p.position());
         if (result != Skill.Outcome.SUCCESS) return false;
         skill.stop(fake);
@@ -282,7 +284,7 @@ public final class DouseProbe {
             return false;
         }
         if (perch < 10) return false;
-        var result = descent.tick((carpet.patches.EntityPlayerMPFake) p);
+        var result = Solo.tick(descent, (carpet.patches.EntityPlayerMPFake) p);
         if (result == Skill.Outcome.RUNNING && perch < 600) return false;
         LoggerFactory.getLogger("olympus-test").info("PERCHED result={} ticks={} at={} health={}", result, perch,
                 p.blockPosition().subtract(start), p.getHealth());
@@ -305,7 +307,7 @@ public final class DouseProbe {
             return false;
         }
         if (drop < 10) return false;
-        var result = descent.tick((carpet.patches.EntityPlayerMPFake) p);
+        var result = Solo.tick(descent, (carpet.patches.EntityPlayerMPFake) p);
         if (result == Skill.Outcome.RUNNING && drop < 600) return false;
         LoggerFactory.getLogger("olympus-test").info("DROPPED result={} ticks={} at={} health={}", result, drop,
                 p.blockPosition().subtract(start), p.getHealth());
@@ -334,7 +336,7 @@ public final class DouseProbe {
             return false;
         }
         if (tall < 10) return false;
-        var result = descent.tick((carpet.patches.EntityPlayerMPFake) p);
+        var result = Solo.tick(descent, (carpet.patches.EntityPlayerMPFake) p);
         if (result == Skill.Outcome.RUNNING && tall < 4000) return false;
         LoggerFactory.getLogger("olympus-test").info("TRUNK result={} ticks={} at={} health={}", result, tall,
                 p.blockPosition().subtract(start), p.getHealth());
