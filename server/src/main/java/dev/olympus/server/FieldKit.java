@@ -205,33 +205,19 @@ final class FieldKit {
             }
             return step(label, 0, tasks.craft("planks", batches));
         }
-        if (order.ore() > 0) return smelt(label, p, tasks, side, trail, stock, order.heat(), order.ore());
+        if (order.ore() > 0) {
+            var furnace = Workshop.visible(p, Blocks.FURNACE);
+            if (furnace == null) {
+                if (count(stock, "furnace") > 0) return step(label, 0, Workshop.furnace(tasks, p, side, trail));
+                if (CraftPlan.prepare("furnace", 1, 3, stock).isEmpty()) return null;
+                return step(label, 0, Workshop.craft(tasks, p, side, "furnace", 1, trail));
+            }
+            if (p.level().getBlockState(furnace).getValue(net.minecraft.world.level.block.AbstractFurnaceBlock.LIT))
+                return null;
+            return step(label, 1, tasks.smelt(order.heat(), order.ore(), furnace));
+        }
         if (sticks) return step(label, 0, tasks.craft("sticks", 1));
         return step(label, 2, Workshop.craft(tasks, p, side, order.recipe(), 1, trail));
-    }
-
-    private static Civilization.Decision smelt(String label, EntityPlayerMPFake p, Tasks tasks, Direction side,
-                                               MineTrail trail, List<CraftPlan.Stack> stock, String heat, int ore) {
-        var furnace = Workshop.visible(p, Blocks.FURNACE);
-        if (furnace == null) {
-            if (count(stock, "furnace") > 0) return step(label, 0, Workshop.furnace(tasks, p, side, trail));
-            if (CraftPlan.prepare("furnace", 1, 3, stock).isEmpty()) return null;
-            return step(label, 0, Workshop.craft(tasks, p, side, "furnace", 1, trail));
-        }
-        if (p.level().getBlockState(furnace).getValue(net.minecraft.world.level.block.AbstractFurnaceBlock.LIT))
-            return null;
-        return step(label, 1, tasks.smelt(heat, ore, furnace));
-    }
-
-    /** Ingots for somebody else's kit, paid from the same fuel and the same reserve for the way home. */
-    static Civilization.Decision smeltIron(String label, EntityPlayerMPFake p, Tasks tasks, Direction side, MineTrail trail, int ore) {
-        if (p.getInventory().getFreeSlot() < 0) return null;
-        var stock = MenuActions.inventory(p);
-        int fuel = Math.ceilDiv(2 * ore, 3), boards = 0;
-        for (var s : stock) if (s.id().endsWith("_planks") && !s.id().contains(":")) boards += s.count();
-        if (boards < fuel && count(stock, "coal") + count(stock, "charcoal") == 0) return null;
-        if (trail.active() && !reserve(p, trail).canSpend(fuel, 0)) return null;
-        return smelt(label, p, tasks, side, trail, stock, "iron_ingot", ore);
     }
 
     private static Civilization.Decision step(String label, int step, Skill skill) {

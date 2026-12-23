@@ -26,8 +26,6 @@ final class MealRun implements Skill {
     private int ticks, sent, received, waitingForSpace;
     private boolean closed;
     private net.minecraft.world.item.Item item;
-    private java.util.function.Consumer<Boolean> closing;
-    private boolean delivered;
 
     MealRun(EntityPlayerMPFake teammate, BooleanSupplier requested) {
         this(teammate, requested, false);
@@ -46,12 +44,6 @@ final class MealRun implements Skill {
 
     static MealRun emergency(EntityPlayerMPFake patient, BooleanSupplier requested) {
         return new MealRun(patient, requested, false, true);
-    }
-
-    /** For a run inside another job, which never reaches the ordinary completion callback. */
-    MealRun closing(java.util.function.Consumer<Boolean> closing) {
-        this.closing = closing;
-        return this;
     }
 
     RationMeeting coordinate() {
@@ -116,7 +108,6 @@ final class MealRun implements Skill {
             if (teammate.getInventory().countItem(item) == received + 1) {
                 Olympus.LOG.info("event=ration_delivery donor={} recipient={} item={} verified=true",
                         p.getScoreboardName(), teammate.getScoreboardName(), item);
-                delivered = true;
                 return Outcome.SUCCESS;
             }
             if (giveSpace != null) {
@@ -251,7 +242,5 @@ final class MealRun implements Skill {
         if (rim != null) rim.stop(p);
         if (approach != null) approach.stop(p);
         navigator.stop(p);
-        if (closing != null) closing.accept(delivered);
-        closing = null;
     }
 }

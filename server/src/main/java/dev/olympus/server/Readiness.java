@@ -3,7 +3,7 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.Direction;
 
-/** Food, a weapon and shields for the crew come before the next piece of work. One question for the scheduler. */
+/** Food and a weapon come before the next piece of work. One question for the scheduler. */
 final class Readiness {
     private Readiness() {}
 
@@ -23,8 +23,6 @@ final class Readiness {
                 }
             }
         }
-        var shields = ShieldRun.plan(agent, p, tasks, side, trail, combat, failures);
-        if (shields != null) return shields;
         // Three seconds a log with bare hands, and nothing to meet the first skeleton with.
         return combat && failures == 0 && !trail.active() ? Armory.firstAxe(p, tasks) : null;
     }

@@ -24,7 +24,6 @@ record FrameKit(List<Batch> batches, String shortage) {
                     case "planks" -> output.equals(CraftPlan.logFamily(stack.id()) + "_planks");
                     case "stone_bricks" -> stack.id().equals("stone");
                     case "glass_pane" -> stack.id().equals("glass");
-                    case "shield" -> stack.id().equals("iron_ingot") || stack.id().equals(planks);
                     default -> stack.id().equals("stick") || stack.id().equals(planks == null ? boards(output) : planks);
                 };
                 usable.add(!match || stack.count() == held ? Stack.EMPTY : new Stack(stack.id(), stack.count() - held));

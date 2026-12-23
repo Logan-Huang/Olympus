@@ -99,7 +99,7 @@ final class BaseSupplies extends JobSteps {
         masonry = finishes;
     }
     private int floorBoards;
-    private int axeStops, axeTries, hunts, shields;
+    private int axeStops, axeTries, hunts;
     private net.minecraft.world.phys.Vec3 crowded;
     private int shovels;
     void floor(int count) { floorBoards = count; }
@@ -137,7 +137,7 @@ final class BaseSupplies extends JobSteps {
                     crowded, axeTries, failed.detail());
         }
         // The axe and the meal are conveniences. COUNT prices the real bag again and Gather can cut by hand.
-        if (failed instanceof Armory || failed instanceof Hunt || failed instanceof ShieldKit) return Farm.ready(p) && p.onGround() && p.containerMenu == p.inventoryMenu;
+        if (failed instanceof Armory || failed instanceof Hunt) return Farm.ready(p) && p.onGround() && p.containerMenu == p.inventoryMenu;
         if (failed instanceof StarterDescent)
             Olympus.LOG.info("event=starter_canopy_failed agent={} at={} reason={}", p.getScoreboardName(), p.position(), failed.detail());
         return failed instanceof StarterDescent && Farm.ready(p) && p.onGround();
@@ -286,13 +286,6 @@ final class BaseSupplies extends JobSteps {
                             cost.merge(StudioTimber.log(layout.wood()), 2, Integer::sum);
                         }
                         timber = layout.reserve(cost, inventory, leader);
-                        // Boards for a shield come out of a long order among the trees. A kit that is nearly complete
-                        // stays complete, because two logs more can mean another walk to the forest.
-                        var guard = shields >= 3 || timber.logs() < FirstAxe.TRIP ? null : ShieldKit.plan(tasks, player);
-                        if (guard != null) {
-                            shields++;
-                            return guard;
-                        }
                         if (timber.logs() > 0) {
                             var need = timber.exact() == null
                                     ? new StockRun.Need(timber.logs(), timber.boardShortage(cost, inventory), "", 0)

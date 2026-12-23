@@ -55,12 +55,6 @@ final class HandOver implements Skill {
         return armor.isEmpty() ? MenuActions.read(stack).id().equals(id) : ItemStack.matches(armor, stack);
     }
 
-    /** Where to look so that a dropped stack lands in reach of the other. */
-    static net.minecraft.world.phys.Vec3 aim(ServerPlayer p, ServerPlayer recipient) {
-        double range = recipient.position().subtract(p.position()).horizontalDistance();
-        return recipient.position().with(Direction.Axis.Y, p.getEyeY() - range * 0.46);
-    }
-
     boolean thrown() { return sent > 0; }
     int confirmed() { return picked; }
     private Outcome fail(String why) { reason=why; return Outcome.FAILED; }
@@ -83,7 +77,7 @@ final class HandOver implements Skill {
         // Aiming at feet from a block away lands inside the donor's pickup box.
         double range=recipient.position().subtract(p.position()).horizontalDistance();
         if(range<0.85) return fail("take a step back for the handoff");
-        var target=aim(p,recipient);
+        var target=recipient.position().with(net.minecraft.core.Direction.Axis.Y,p.getEyeY()-range*0.46);
         if (!p.onGround() || !recipient.onGround() || p.distanceToSqr(recipient)>4.84
                 || Math.abs(p.getY()-recipient.getY())>0.55 || recipient.getDeltaMovement().horizontalDistance()>0.06
                 || p.getDeltaMovement().horizontalDistance()>0.05 || !p.hasLineOfSight(recipient)

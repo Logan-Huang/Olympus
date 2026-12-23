@@ -297,9 +297,6 @@ final class AgentManager {
         this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()), initiative.landmarks(),
                 new PortalBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
         tasks.hunters = reflexes::combat;
-        tasks.errands = this::mealErrand;
-        tasks.crew = () -> active.keySet().stream().filter(a -> !Civilization.miner(a) && !paused.contains(a)
-                && initiative.mode(a).equals("civilization") && reflexes.combat(a)).map(this::online).filter(java.util.Objects::nonNull).toList();
         tasks.claims().treetops.open(new TreeBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
         Craters.track(server.overworld(), journal, tasks.claims(), founding);
         // Requests: a registered job (for example "diamonds") can obtain an item before the hand-over.
@@ -786,32 +783,6 @@ final class AgentManager {
             if (urgent || available) meals.ask(patient, recipient, null, live, tick);
         }
         return false;
-    }
-
-    /** A builder who only waits for the others brings a meal to someone hurt nearby. One portion is enough from a full stomach. */
-    private Skill mealErrand(EntityPlayerMPFake donor) {
-        if (donor.getHealth() < 16 || donor.getFoodData().getFoodLevel() < 18 || MealRun.portions(donor) == 0
-                || !Farm.ready(donor)) return null;
-        int tick = server.getTickCount();
-        var helper = active.keySet().stream().filter(a -> online(a) == donor).findFirst().orElse(null);
-        if (helper == null) return null;
-        for (var patient : active.keySet()) {
-            var recipient = online(patient);
-            if (recipient == donor || !reflexes.requestsFood(patient) || !meals.ready(patient, tick, true)
-                    || !meals.canBring(helper, patient, tick) || recipient.level() != donor.level()
-                    || donor.distanceToSqr(recipient) > 48 * 48 || Math.abs(donor.getY() - recipient.getY()) > 10
-                    || recipient.isInvisibleTo(donor) || MealRun.portions(recipient) > 0) continue;
-            var delivery = new MealRun(recipient, () -> requestsFood(patient) && online(patient) == recipient, true)
-                    .closing(fed -> {
-                        reflexes.meeting(patient, null);
-                        meals.finish(patient, helper, server.getTickCount(), fed);
-                    });
-            meals.start(patient);
-            reflexes.meeting(patient, donor, delivery.coordinate());
-            meals.ask(patient, recipient, helper, live, tick);
-            return delivery;
-        }
-        return null;
     }
 
     private final Map<Agent, Integer> nextArmorShare = new LinkedHashMap<>();
@@ -1928,7 +1899,7 @@ final class AgentManager {
         for (var agent : active.keySet()) {
             if (paused.contains(agent) || conversations.pending(agent) || !reflexes.state(agent).isEmpty()
                     || initiative.onExpedition(agent) || projectMember(agent)
-                    || tasks.skill(agent).equals("shieldrun") || tasks.skill(agent).equals("nighthole")) continue;
+                    || tasks.skill(agent).equals("nighthole")) continue;
             var p = online(agent);
             if (p.level() != server.overworld() || !p.onGround() || p.isInLiquid() || p.getHealth() <= 6
                     || p.blockPosition().distSqr(center) > 90 * 90 || Protection.blocked(p.level(), p.blockPosition())) continue;
