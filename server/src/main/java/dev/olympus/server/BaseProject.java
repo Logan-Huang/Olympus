@@ -1578,7 +1578,9 @@ final class BaseProject extends ConstructionJob {
         }
 
         private Outcome onErrand(EntityPlayerMPFake player) {
-            if (errand.tick(player) == Outcome.RUNNING) return Outcome.RUNNING;
+            var result = errand.tick(player);
+            if (result == Outcome.RUNNING) return result;
+            Olympus.LOG.info("event=crew_errand_end agent={} result={} detail={}", crew.get(index).alias(), result, errand.detail());
             endErrand(player);
             nextErrand = ticks + 400;
             returned = false;
