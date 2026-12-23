@@ -2330,10 +2330,18 @@ final class SchematicBuild extends ConstructionJob {
             fixWait.put(pos, now + (members.size() > 1 ? Math.min(ticks, 20) : ticks));
         }
 
+        /** A porch roof or the top of a wall with a deep fall beside it: walking up and down there is no new place. */
+        private boolean ledge(EntityPlayerMPFake p, BlockPos before) {
+            return before != null && p.onGround() && p.getBlockY() >= origin.getY() + 4 && pits.ledge(p, before, RIM);
+        }
+
         private void defer(EntityPlayerMPFake p, int ticks, String why) {
             if (job == null) return;
             var here = p.blockPosition();
-            if (!here.equals(stuckAt)) { stuckAt = here.immutable(); stuckDefers = 0; peeks = 0; }
+            if (!here.equals(stuckAt)) {
+                if (!ledge(p, stuckAt)) stuckDefers = peeks = 0;
+                stuckAt = here.immutable();
+            }
             stuckDefers++;
             if (job.kind() == Kind.PLACE) {
                 tries[job.target()]++;
@@ -2535,6 +2543,7 @@ final class SchematicBuild extends ConstructionJob {
 
         private void confirm(Target target) {
             markDone(job.target());
+            stuckDefers = 0;
             if (volunteer && ++contributions % 64 == 1)
                 Olympus.LOG.info("event=schematic_contribution agent={} paid={} item={} at={}",
                         agent.alias(), contributions, target.item(), job.pos().toShortString());

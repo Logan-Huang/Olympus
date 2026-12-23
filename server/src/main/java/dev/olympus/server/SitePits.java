@@ -43,6 +43,11 @@ final class SitePits {
         return room;
     }
 
+    /** Whether two places are on the same narrow ledge, with the player on it. */
+    boolean ledge(Player p, BlockPos other, int most) {
+        return SitePocket.ledge(ground.get(), cell(p.blockPosition()), p.getY(), most).contains(cell(other));
+    }
+
     boolean confined(Player p, int now) { return !room(p, now, false).open(); }
 
     /** Somebody a full block here would shut in, or null. Counts everybody on the site, also people who only visit. */

@@ -121,4 +121,23 @@ class SitePocketTest {
             assertTrue(closes(plot, new Cell(1, -deep, 1), new Cell(0, -1, 0)), "Also from another corner of it");
         }
     }
+
+    @Test
+    void aPorchRoofIsALedgeAndGroundIsNot() {
+        var plot = new Plot();
+        for (int x = 0; x < 7; x++) {
+            plot.blocks.add(new Cell(x, 3, 0));
+            // The roof behind it is two higher.
+            for (int y = 0; y < 6; y++) plot.blocks.add(new Cell(x, y, 1));
+        }
+        var feet = new Cell(2, 4, 0);
+        assertTrue(SitePocket.room(plot, feet, 4).open(), "A fall is no wall");
+        assertEquals(7, SitePocket.ledge(plot, feet, 4, 12).size());
+        assertTrue(SitePocket.ledge(plot, feet, 4, 6).isEmpty());
+        assertTrue(SitePocket.ledge(plot, new Cell(0, 0, -3), 0, 12).isEmpty());
+        // With steps down it leads somewhere.
+        plot.blocks.add(new Cell(7, 0, 0));
+        plot.blocks.add(new Cell(7, 1, 0));
+        assertTrue(SitePocket.ledge(plot, feet, 4, 12).isEmpty());
+    }
 }

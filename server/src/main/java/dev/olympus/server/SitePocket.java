@@ -36,7 +36,15 @@ final class SitePocket {
 
     private SitePocket() {}
 
-    static Room room(Ground ground, Cell feet, double standing) {
+    static Room room(Ground ground, Cell feet, double standing) { return flood(ground, feet, standing, ROOM, true); }
+
+    /** A few places with deep falls or walls on every side, a porch roof for example, or nothing where there are more. */
+    static Set<Cell> ledge(Ground ground, Cell feet, double standing, int most) {
+        var room = flood(ground, feet, standing, most + 1, false);
+        return room.open() ? Set.of() : room.cells();
+    }
+
+    private static Room flood(Ground ground, Cell feet, double standing, int most, boolean falls) {
         var found = new LinkedHashSet<Cell>();
         var queue = new ArrayDeque<Cell>();
         double start = ground.stand(feet);
@@ -60,9 +68,9 @@ final class SitePocket {
                     if (y - here >= -SchematicRoute.MAX_DROP && SchematicRoute.canStep(ground, at, here, cell, y)) next = cell;
                 }
                 if (next == null) {
-                    if (leads(ground, at, column)) return new Room(found, true);
+                    if (falls && leads(ground, at, column)) return new Room(found, true);
                 } else if (found.add(next)) {
-                    if (found.size() >= ROOM) return new Room(found, true);
+                    if (found.size() >= most) return new Room(found, true);
                     queue.add(next);
                 }
             }
