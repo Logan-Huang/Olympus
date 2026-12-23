@@ -23,6 +23,19 @@ JDK 25 offline build and smoke compilation passed with 873 Java tests passed and
 
 Next measure sustained 25-player tick cost and long approaches on a large furnished build. Check escape from a full-height narrow pocket and real combat while placing high trim. Verify the new terrain outline against varied generated slopes. Studio portal frames need lighting and rare project items can still require supplies.
 
+## December 23 · Fights, holes, sites and gear: integration notes
+
+Local only, not pushed or installed. Results and limits are in [progress](PROGRESS.md), the decisions in [ADR 0038](DECISIONS/0038-fights.md) and [ADR 0039](DECISIONS/0039-out-of-holes.md). No new save format.
+
+- `Combat` is mostly rewritten and split up: `CombatPlan`, `Footwork`, `FightGround`, `EscapeLane` and `ArcherWatch`. `Combat.struck` is the only place that decides who hit a worker, and it ignores everything before a stop. Keep new reactions behind it.
+- A fed worker without a weapon now attacks up to three weak mobs. A test that puts an idle worker beside a zombie sees a fight.
+- `HoleWatch` watches every body, also one without a job, and takes it out with `HoleExit`. A smoke test that moves an idle worker by a skill of its own has to use `Solo.tick`, or two steer one body.
+- A job that digs or lays blocks in a yard tells the others through `ConstructionJob.laid` and `digs`. `Claims.foreignPath`, `foreignYard` and `foreignPlot` say what somebody shut in may open.
+- `SchematicBuild` changed most: `SitePits`, `SitePocket`, `SiteSteps`, `SiteTools` and `CaveLid` belong to it. Look there first after concurrent edits.
+- `TreeRest.glance` finds limbs later than the cut that freed them. `TreeRest.built` is the last check before a crew cuts a log outside its plan.
+- `FirstAxe` has a worker with bare hands stop after three logs and make an axe. `Armory.upgrade` has the order of tools and weapons. `BaseProject.surveyAgain` gives a hollow site up and looks for another.
+- `PROGRESS.md` lists what still fails. Water behind the walls of a hole and natural pockets nobody gets out of come first.
+
 ## December 22 · Whole trees: integration notes
 
 Local only, not pushed or installed. Results and limits are in [progress](PROGRESS.md), the decision in [ADR 0037](DECISIONS/0037-whole-trees.md).

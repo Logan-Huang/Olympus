@@ -8,14 +8,14 @@ Merged locally, not pushed or installed. The decisions are in [ADR 0038](DECISIO
 
 | Benchmark | Before | After |
 | --- | --- | --- |
-| `smokeRangedDuels`, archers, pillagers and witches | 51 of 880 | 0 of 880, twice |
-| `smokeMeleeDuels`, solo and creepers | 44 of 888 | 0, 0 and 3 of 888 |
+| `smokeRangedDuels`, archers, pillagers and witches | 51 of 880 | 0, 0 and 1 of 880 |
+| `smokeMeleeDuels`, solo and creepers | 44 of 888 | 0, 0, 3 and 1 of 888 |
 | The same with spiders, brutes, slimes and other special mobs | 27 of 504 | 0 of 504 |
 | Rough ground | 49 of 288 | 2 of 288 (3 to 5 in later runs) |
 | Two to four workers against six and twelve mobs | 4 workers, 16 of 36 fights won | 0 workers, 28 of 36 won |
 | A melee mob and a skeleton together | 56 of 256 | 14 of 256 |
 
-The three deaths in the last solo run were all bare hands against two spiders. That case has cost between none and three of 18 in every version since, so read the row as a few in a thousand, not as zero.
+The three deaths in one solo run were all bare hands against two spiders. That case has cost between none and three of 18 in every version since, so read the row as a few in a thousand, not as zero.
 
 A fed worker without a weapon now takes on up to three weak mobs, whether they have hit it or not. It used to leave them.
 
@@ -25,8 +25,8 @@ A fed worker without a weapon now takes on up to three weak mobs, whether they h
 
 | Benchmark | Before | After |
 | --- | --- | --- |
-| Small holes on a flat world: got out and did the job | 9 of 188 | 227 to 230 of 234, median 93 ticks to get out |
-| Natural hollows and cave pockets, seed 100 | 7 of 63 | 47 of 63 and 46 of 60 |
+| Small holes on a flat world: got out and did the job | 9 of 188 | 227 to 231 of 234, median 93 ticks to get out |
+| Natural hollows and cave pockets, seed 100 | 7 of 63 | 47 of 63, 46 of 60 and 44 of 60 |
 | The same, seed 791 | not measured | 14 of 20 |
 | Savanna wood orders, ticks spent stuck, seed 100 | 13,774 and 8,471 | 6,265 |
 | The same, seed 791 | about the same | 6,225 |
@@ -40,11 +40,30 @@ A fed worker without a weapon now takes on up to three weak mobs, whether they h
 
 In natural house orders the time spent shut in did not go down (265 ticks after against 60 before on seed 791, and 1,225 on the default seed, mostly miners below ground).
 
+**Last check of everything together** (`1463941`, three servers at a time). The build with 1,091 unit tests passed. So did 37 of 38 smoke runs: `smokeTest` plain, distant and meal, `smokeBase` (1,682 ticks), `smokeWilderness` on seed 1 twice (1,599 and 2,293), `smokeCombat`, `smokeCombatLoad`, both duel benchmarks, all three hole benchmarks, `smokeOrdinaryOrder` on the default seed (181/181 at tick 9,085) and on 791 (12,743), `smokeSchematic` plain, near, wall and trees, `smokeSchematicResume`, `smokeHillHouse` plain, hollow and rock, `smokeCraters`, `smokeNavBench` (21 of 21), `smokeTreeRest`, `smokeTreeFelling` (40 of 40 acacias whole), `smokeTimberField` seed 100 (15 of 16 trees whole, one still being cut), `smokeDouse`, `smokeMining`, `smokeFoodTrip`, the window case and `smokeNights`. In that night run one of ten workers died and no house was finished within 24,000 ticks, as in 5 of the 18 runs below.
+
+`smokeForestry` failed. Repeated, it passed 8 of 8 on the same code and 7 of 8 without the gear work. Both failures stop at the same place: Hermes gets two of three spruce logs and gives up with "drop not recovered". In both, and in only two of the 16 passing runs, Atlas had just come to pick up loose dirt beside that tree. The third log probably went into his pack. The test does not look there, so this is not confirmed.
+
+**Gear and nights.** `smokeNights` lets ten empty players live 24,000 ticks in a natural world with natural spawning. Three runs each on seeds 7028296076307901882, 791 and 100, the new fighting code on both sides:
+
+| | Without the gear changes | With them |
+| --- | --- | --- |
+| First weapon in the crew, median tick | 3,575 | 940 |
+| First iron pickaxe, median tick | 10,475 | 8,205 |
+| First shield held, median tick | 11,868 | 8,270 (could be chance) |
+| Deaths in nine runs | 10 | 9 |
+| First house finished | 6 of 9 | 7 of 9 |
+
+So crews arm themselves sooner, but neither deaths nor houses changed measurably. A worker with bare hands stops after three logs to make an axe. A crew that cannot level its site gives it up and looks for another. The code before leveled one such site for the rest of a run (88 of 151 cuts on seed 100). Walls can go on over the top of a window and behind tall grass. An errand for shields, rules for the night, for feeding and for relieving wounded builders brought nothing measurable and were taken out again.
+
 **Two faults the combined tests found in the tree work.** `761ceb0`: a worker who came down onto the bare end of a trunk seven blocks up took it for the ground and stood there. One shelter on seed 1 took 5,776 ticks for that reason. Four runs since took 1,767 to 2,326. The other is a crew tidying a felled tree. It left limbs hanging in 4 of 17 runs of `smokeSchematic -PschematicHands=trees`, and one version of the code cut a beam with boards on it in 4 of 14. Limbs out of view from the cut were never looked for again, and a beam seen from one side looked like a limb. The crew now looks again as it moves about, wants to see both ends of a level log, and tries once more for what is left when the floor is done. 20 of 20 runs passed.
 
 Not solved:
 
 - Somebody with an empty pack who stands on another crew's ground plan can still be held there. The Studio cottage on seed 791 stays unfinished within the time of the test (109 of 2,227), because about 2,400 natural blocks stand where the house goes.
+- Shields. In 25 night runs single skeletons killed 8 of 92 fighters without a shield and none of 58 with one. Most crews still get one late.
+- After dark a respawned player walks back to the site without gear, and one died four more times to the same zombies. A witch killed three wounded builders in a row. Two miners drowned while trying to surface.
+- `smokeCombat` fails now and then because a log of Atlas's chopping job lies in Apollo's pack. It did before.
 - Water hidden in the walls floods the hole in all six `seep` cases, and one worker drowned. The pocket under a lake fails in about half of its cases.
 - About a quarter of the natural places stay closed for the whole four minutes of the benchmark.
 - `orionFlood`, `fieldCellar`, `hadesBank` and `artemisBank` fail now and then or always. They did before.
