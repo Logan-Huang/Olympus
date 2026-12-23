@@ -276,9 +276,6 @@ final class Combat {
                 || p.distanceTo(target) <= 6);
     }
 
-    /** Nothing but an arrow in the air: no target, nobody to help and no armor half on. */
-    boolean onlyArrow() { return incoming != null && !incoming.splash() && target == null && assist == null && dressing == null; }
-
     /** A close enemy just seen by the retreat reflex can have rounded a previously occluding corner. */
     void nearby(Mob mob, int now) {
         int id = mob == null ? -1 : mob.getId();

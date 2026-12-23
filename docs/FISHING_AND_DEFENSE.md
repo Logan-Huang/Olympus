@@ -127,8 +127,6 @@ Until a finished house stands within 32 blocks, a helper with neither a shield n
 
 A builder who has been away for 2,400 ticks with a wound and nothing to eat gives up the place on the crew. The limit is 6,000 ticks with at least half the boards that the wing still needs in the pack. The next free resident takes it over.
 
-A player who has started to run from a melee mob keeps running while it gains ground. It turns to fight only if it is stopped or still gets hit after a second.
-
 After a death a player without a shield and a weapon does not walk more than 24 blocks through the dark for wood, stone or food. It goes at once for iron and better gear. A dead miner remembers the steps from the entrance and follows them back to the drops. If a step is missing, the trip ends.
 
 ## When a retreat is blocked
