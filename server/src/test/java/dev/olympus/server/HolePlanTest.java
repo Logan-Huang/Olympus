@@ -342,11 +342,20 @@ class HolePlanTest {
             if (now == 160) assertFalse(stay.balked(now), "five of them, not long enough");
         }
         assertTrue(stay.balked(240));
+        assertTrue(stay.hopeless(240));
         // One that failed says nothing about the place. Whoever rests until morning goes on doing so.
         stay = new HoleWatch.Stay();
         stay.feet(0, 0, 0);
         stay.failed(0);
         for (int now = 1; now < 400; now++) stay.feet(0, 0, now);
         assertFalse(stay.balked(399));
+        // A builder on a scaffold whose walks for supplies are refused still has the one job.
+        stay = new HoleWatch.Stay();
+        for (int now = 0; now <= 240; now++) {
+            stay.feet(0, 0, now);
+            if (now % 40 == 0) stay.refused(now);
+        }
+        assertTrue(stay.balked(240));
+        assertFalse(stay.hopeless(240));
     }
 }

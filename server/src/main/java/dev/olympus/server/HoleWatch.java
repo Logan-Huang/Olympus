@@ -38,7 +38,7 @@ final class HoleWatch {
         /** Walks refused inside such a square, how far apart they count, and over how long. A refused walk takes no time. */
         static final int REFUSALS = 4, APART = 10, BALKED = 200;
         private int minX, maxX, minZ, maxZ, paced;
-        private int refusals, firstRefusal, lastRefusal;
+        private int refusals, firstRefusal, lastRefusal, jobs;
         private int atX, atZ;
         private boolean roams;
         private final Set<Long> columns = new HashSet<>();
@@ -55,7 +55,7 @@ final class HoleWatch {
             if (!roams || now - last > 40 || Math.max(maxX, x) - Math.min(minX, x) >= WIDE || Math.max(maxZ, z) - Math.min(minZ, z) >= WIDE) {
                 minX = maxX = x;
                 minZ = maxZ = z;
-                paced = refusals = 0;
+                paced = refusals = jobs = 0;
                 roams = true;
             }
             minX = Math.min(minX, x);
@@ -93,8 +93,11 @@ final class HoleWatch {
             lastRefusal = now;
         }
 
+        /** Not one walk of a job that goes on, as a builder's up on a scaffold, but the jobs themselves. */
+        boolean hopeless(int now) { return balked(now) && jobs >= REFUSALS; }
+
         /** A walk got there: it is no bad place to start from. */
-        void arrived() { refusals = 0; }
+        void arrived() { refusals = jobs = 0; }
 
         /** One try after the other, with a pause each time, and none gets away from here. */
         boolean balked(int now) {
@@ -106,6 +109,7 @@ final class HoleWatch {
         /** Job after job that ends here is no better than walk after walk. */
         void failed(int now) {
             failed = now;
+            jobs++;
             refused(now);
         }
 
@@ -349,7 +353,7 @@ final class HoleWatch {
         // A way on that is out of view counts, unless a good while of walking about in here has not found it.
         boolean hole = pacing || balked ? !pocket.room() : pocket.hole();
         boolean free = !hole && vain, crown = !here && vain && !pocket.room() && TreeDescent.stranded(p);
-        if (!crown && (!free && !hole || here || (!free || balked) && perch(p, pocket) || idle && !balked && pocket.doubt() && body.stay.length(now) < Stay.UNSURE)) {
+        if (!crown && (!free && !hole || here || (!free || balked) && !body.stay.hopeless(now) && perch(p, pocket) || idle && !balked && pocket.doubt() && body.stay.length(now) < Stay.UNSURE)) {
             body.quiet = now + 20;
             return Turn.NONE;
         }
@@ -372,7 +376,9 @@ final class HoleWatch {
         body.holeTick = body.began = now;
         var way = new HoleExit(claims, errand ? body.goal : null).avoiding(Map.copyOf(body.exits)).room(room);
         body.held = !crown && !free;
-        body.exit = crown ? new TreeDescent(claims) : free ? way.stroll() : way;
+        // The careful way down has not worked from here. Next time the last resort is allowed too.
+        var descent = body.rounds.count > 0 ? new TreeDescent(claims).bold() : new TreeDescent(claims);
+        body.exit = crown ? descent : free ? way.stroll() : way;
         Olympus.LOG.info("event={} agent={} at={} cells={} busy={} waited={} again={}", crown ? "crown_found" : free ? "stuck_found" : "hole_found", p.getScoreboardName(), feet.toShortString(),
                 pocket.cells().size(), busy, body.stay.length(now), body.rounds.count);
         return Turn.START;

@@ -178,6 +178,20 @@ public final class HoleProbe {
             for (int x = -3; x <= 3; x++) for (int z = -3; z <= 3; z++) cells.add(new int[]{x, z});
             pit.dig(3, cells.toArray(int[][]::new));
         });
+        // On one's own log in a notch halfway up a cliff, as somebody ends who has climbed out of a cleft there.
+        SHAPES.put("notch", pit -> {
+            pit.fill(1, 0, -6, 9, 9, 6, Blocks.DIRT.defaultBlockState());
+            pit.fill(0, 0, -1, 0, 4, 1, Blocks.DIRT.defaultBlockState());
+            pit.dig(0, new int[]{0, -1}, new int[]{0, 0}, new int[]{0, 1});
+            pit.set(0, 5, 0, Blocks.OAK_LOG.defaultBlockState());
+            pit.start = pit.origin.above(6);
+        });
+        // The last leaf of a crown, ten blocks up. Falling costs seven of twenty health and nothing else leads down.
+        SHAPES.put("leaf", pit -> {
+            pit.dig(0, ONE);
+            pit.set(0, 9, 0, Blocks.ACACIA_LEAVES.defaultBlockState().setValue(LeavesBlock.DISTANCE, 1));
+            pit.start = pit.origin.above(10);
+        });
         // The way out of either leads past the other.
         SHAPES.put("twin", pit -> pit.dig(2, new int[]{0, 0}, new int[]{0, 1}, new int[]{5, 0}, new int[]{5, 1}));
         // No hole at all, only a long dead end between walls somebody built: the way on is behind the back.
@@ -205,13 +219,13 @@ public final class HoleProbe {
         boolean stays() { return job.equals("smelt") || job.equals("quarry") || job.equals("nighthole"); }
         boolean night() { return job.startsWith("night"); }
         /** Getting out is all there is to it. */
-        boolean only() { return job.equals("idle") || job.equals("nightfail"); }
+        boolean only() { return job.equals("idle") || job.endsWith("fail"); }
         boolean pair() { return job.equals("follow"); }
     }
 
     private static List<Case> cases() {
         var list = new ArrayList<Case>();
-        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
+        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin", "notch", "leaf").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
             list.add(new Case(shape, pack, "walk", 1200));
         for (var shape : List.of("1x1d2", "2x1d2", "2x1d3", "2x2d3")) for (var pack : List.of("empty", "dirt"))
             list.add(new Case(shape, pack, "gather", 1800));
@@ -224,6 +238,8 @@ public final class HoleProbe {
         for (var pack : List.of("empty", "dirt", "pick")) list.add(new Case("hall", pack, "retry", 1200));
         for (var shape : List.of("2x1d3", "stone2")) for (var pack : List.of("empty", "dirt")) list.add(new Case(shape, pack, "nightfail", 1200));
         for (var pack : List.of("empty", "dirt")) list.add(new Case("twin", pack, "shuttle", 2400));
+        for (var pack : List.of("empty", "logs")) list.add(new Case("notch", pack, "fail", 1800));
+        for (var pack : List.of("empty", "dirt")) list.add(new Case("leaf", pack, "walk", 1800));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
         list.add(new Case("workface", "pick", "quarry", 1500));
         list.add(new Case("2x1d1", "pick", "nighthole", 1500));
@@ -547,8 +563,8 @@ public final class HoleProbe {
             var origin = run.pit.origin;
             Skill skill = switch (run.test.job) {
                 case "walk", "fight" -> new Walk(origin.offset(14, 0, 0), 1);
-                // At night, and every job ends at once without a walk that leads anywhere.
-                case "nightfail" -> new Dud();
+                // Every job ends at once without a walk that leads anywhere, by day or at night.
+                case "fail", "nightfail" -> new Dud();
                 // So near that the walk does not explore, and over the rim.
                 case "retry" -> new Retry(origin.offset(5, 0, 0));
                 case "shuttle" -> new Shuttle(origin);
