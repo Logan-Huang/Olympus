@@ -18,9 +18,12 @@ final class ForageMap {
             .flatMap(wood -> java.util.stream.Stream.of(wood + "_log", wood + "_leaves")).toList();
     private static final List<String> BADLANDS = List.of("terracotta", "orange_terracotta", "yellow_terracotta",
             "red_terracotta", "white_terracotta", "light_gray_terracotta", "brown_terracotta", "red_sand");
+    static final int FIRST_ROUND = 256;
     private final Map<String, LinkedHashMap<Long, Patch>> seen = new HashMap<>();
     private final Map<String, LinkedHashMap<Long, Integer>> missed = new HashMap<>();
     private final Map<String, Integer> bearings = new HashMap<>();
+    /** Scouts that have set out for an item since somebody last came back with it. */
+    private final Map<String, Integer> departures = new HashMap<>();
 
     private static long region(int x, int z) {
         return (long) (x >> 3) << 32 | Integer.toUnsignedLong(z >> 3);
@@ -40,15 +43,19 @@ final class ForageMap {
         if (MOSS.contains(item)) return MOSS;
         if (TULIPS.contains(item)) return TULIPS;
         if (BADLANDS.contains(item)) return BADLANDS;
-        if (item.endsWith("_leaves")) return List.of(item, item.replace("_leaves", "_log"));
+        if (item.endsWith("_leaves") && !item.endsWith("_poplar_leaves")) return List.of(item, item.replace("_leaves", "_log"));
         if (item.endsWith("_log")) return List.of(item, item.replace("_log", "_leaves"));
         if (item.equals("clay_ball")) return List.of(item, "sand");
-        return List.of(item);
+        var source = WildSource.of(item);
+        return source == null || source.blocks().isEmpty() ? List.of(item) : source.blocks();
     }
+
+    /** Has anybody of the crew seen some of this not too far from here? */
+    boolean sighted(String item, int x, int z, int limit, int tick) { return lead(item, x, z, x, z, limit, tick) != null; }
 
     Patch lead(String item, int x, int z, int homeX, int homeZ, int limit, int tick) {
         var checked = missed.get(item);
-        int keep = item.equals("white_wool") || item.equals("leather") ? 3600 : 36000;
+        int keep = item.endsWith("_wool") || item.equals("leather") || item.equals("ink_sac") ? 3600 : 36000;
         Patch best = null;
         double lowest = Double.POSITIVE_INFINITY;
         for (var name : area(item)) {
@@ -77,5 +84,13 @@ final class ForageMap {
     int heading(String item, int initial) { return bearings.getOrDefault(item, Math.floorMod(initial, 4)); }
 
     /** Reserve the next direction only once the scout really departs. Cancelled plans spend no bearings. */
-    void departed(String item, int heading) { bearings.put(item, Math.floorMod(heading + 1, 4)); }
+    void departed(String item, int heading) {
+        bearings.put(item, Math.floorMod(heading + 1, 4));
+        departures.merge(item, 1, Integer::sum);
+    }
+
+    /** How far a crew's scout walks into country without a report: once in all four directions before anybody goes twice as far. */
+    int reach(String item) { return FIRST_ROUND << Math.min(4, departures.getOrDefault(item, 0) / 4); }
+
+    void found(String item) { departures.remove(item); }
 }

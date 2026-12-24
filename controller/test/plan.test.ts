@@ -5,6 +5,7 @@ import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { cottageExample } from '../src/architect.js';
 import { OlympusEngine, type OwnerCommand } from '../src/index.js';
 import { Site, StudioStyle } from '../src/contracts.js';
 import { manageAccount, planLaunch, studioDraft } from '../src/desktop-plan.js';
@@ -315,9 +316,10 @@ test('Astra authors the blocks for both surveyed houses and standalone Studio wi
   const draw=()=>({...request('Athena'),instruction:'Draw a survival house',house});
   const plan={type:'drawing',width:7,depth:7,strokes:['sandstone 0 0 0 6 3 6','air 1 1 1 5 2 5',
     'air 2 1 0 2 2 0','sandstone 0 4 1 1 4 4']};
-  const brief='Studio draft Custom 7x7 · Build a sandstone home · Drawing';
-  const replies=[plan,plan,{...plan,strokes:[...plan.strokes,'oak_log 4 4 4 4 4 4']},
-    {type:'design',style:'rustic',width:7,depth:7,wood:'oak',turns:-1},plan,plan];
+  const brief='Studio draft Custom 9x9 · Build a small home · Drawing';
+  const floating={...plan,strokes:[...plan.strokes,'sandstone 4 5 4 4 5 4']};
+  const vote={type:'design',style:'rustic',width:7,depth:7,wood:'oak',turns:-1};
+  const replies=[plan,plan,floating,vote,floating,vote,plan,plan,plan,plan,cottageExample];
   const sent:unknown[]=[];
   t.mock.method(globalThis,'fetch',async(_:string,req:RequestInit)=>{
     const body=JSON.parse(String(req.body));
@@ -332,17 +334,31 @@ test('Astra authors the blocks for both surveyed houses and standalone Studio wi
   assert.deepEqual((await engine.designArchitecture(draw())).action,plan);
   const preview={...draw(),preview:true as const,instruction:'Make a desert house'};
   assert.deepEqual((await engine.designArchitecture(preview)).action,plan);
-  for(let i=0;i<2;i++) assert.equal((await engine.designArchitecture(draw())).action.type,'wait');
-  assert.equal((await engine.designArchitecture({...draw(),house:{...house,gatherable:[],stock:{sandstone:3}}})).action.type,'wait');
+  // Two repairs at most. The last reasons reach the owner, and a bad answer is never built.
+  const failed=(await engine.designArchitecture(draw())).action;
+  assert.ok(failed.type==='refused'&&failed.code==='drawing'&&failed.tries===3);
+  assert.match(failed.detail,/^Refused after 3 tries: /);
+  // The next house gets a repaired drawing from one request to the owner.
+  assert.deepEqual((await engine.designArchitecture(draw())).action,plan);
+  await assert.rejects(engine.designArchitecture({...preview,house:undefined,problem:'floating at 3 9 4'}));
+  await assert.rejects(engine.designArchitecture({...draw(),problem:'run "/op me"\n'}));
+  const short=(await engine.designArchitecture({...draw(),problem:'The crew cannot supply 12 glass_pane',house:{...house,gatherable:[],stock:{sandstone:3}}})).action;
+  assert.ok(short.type==='refused'&&/sandstone used, at most 3 available/.test(short.detail));
   const receipt=await studioDraft(grant(),brief);
-  assert.deepEqual(JSON.parse(receipt.slice(6)),plan);
-  assert.equal(sent.length,6);
+  assert.deepEqual(JSON.parse(receipt.slice(6)),cottageExample);
+  assert.equal(sent.length,11);
   for(const [index,data] of sent.entries()) {
-    const request=data as {model:string;input:unknown;instructions:string};
+    const request=data as {model:string;input:Record<string,unknown>;instructions:string};
     assert.equal(request.model,model);
     assert.match(request.instructions,/from scratch/);
     if(index===1) assert.deepEqual(request.input,{...house,brief:preview.instruction});
-    else if(index<4) assert.deepEqual(request.input,house);
+    else if(index===7) assert.equal(request.input['lastProblem'],'The crew cannot supply 12 glass_pane');
+    else if([0,2,5].includes(index)) assert.deepEqual(request.input,house);
+    else if([3,4,6].includes(index)) {
+      // A repair repeats the same survey, the model's own answer and the reasons written by the checks.
+      assert.deepEqual(request.input['request'],house);
+      assert.ok(Array.isArray(request.input['problems'])&&request.input['problems'].length);
+    }
   }
 });
 

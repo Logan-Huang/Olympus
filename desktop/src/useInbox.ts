@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Body, pending, restoreThread, updateThread, type Note, type Purpose } from './inboxData';
+import { Body, bodyLimit, pending, restoreThread, updateThread, type Note, type Purpose } from './inboxData';
 import { readHistory, saveHistory } from './messageStore';
 import { readInbox, sendAction } from './runtime';
 
@@ -56,7 +56,8 @@ export function useInbox(world: string | undefined, session: number | null | und
     if (thread.key!==key || !enabled || !world || !session) throw new Error('Wait for a fresh controller connection.');
     if (sending.current || notes.some(n => n.alias === alias && pending(n))) throw new Error('Wait for a reply before sending again.');
     const parsed = Body.safeParse(input);
-    if (!parsed.success) throw new Error('Use a plain message of up to 512 characters. Slash commands and formatting codes are disabled.');
+    if (!parsed.success || parsed.data.length > bodyLimit(purpose))
+      throw new Error('Use a plain message of up to ' + bodyLimit(purpose).toLocaleString('en') + ' characters. Slash commands and formatting codes are disabled.');
     const note: Note = { slot, alias, text: parsed.data, nonce: nonce(), purpose, sentAt: Date.now() };
     sending.current = true;
     try {

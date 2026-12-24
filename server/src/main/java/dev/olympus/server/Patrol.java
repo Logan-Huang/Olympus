@@ -71,6 +71,14 @@ final class Patrol implements Skill {
     @Override public String detail() { return "keeping watch near home " + done + "/" + legs; }
     @Override public String skillName() { return "patrol"; }
 
+    /** A guard leaves the round at once for what comes near, and goes on from wherever that ended. */
+    @Override public boolean yieldForRetreat(EntityPlayerMPFake player) {
+        stop(player);
+        return true;
+    }
+
+    @Override public boolean canResumeAway() { return true; }
+
     @Override
     public void stop(EntityPlayerMPFake player) {
         if (walk != null) walk.stop(player);

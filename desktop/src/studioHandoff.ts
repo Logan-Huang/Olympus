@@ -1,4 +1,5 @@
 import { type Project } from './data.ts';
+import { countBlocks, gridPlan } from './studio/grid.ts';
 import type { StudioPlan } from './studio/types.ts';
 import type { PreviewArea } from './houseSize.ts';
 
@@ -12,14 +13,13 @@ export function reviewedShape(project:Project): StudioPlan | undefined {
   if(!r?.drawing || r.width>128 || r.height>128 || r.length>128) return;
   const {cells,palette}=r.drawing;
   if(cells.length!==2*r.blocks || !cells.length) return;
-  const blocks:StudioPlan['blocks']=[];
+  const grid=new Uint16Array(r.width*r.height*r.length).fill(1);
   for(let i=0;i<cells.length;i+=2) {
-    const pos=cells[i]!,state=palette[cells[i+1]!];
-    if(!state || pos>=r.width*r.length*r.height || i>0 && pos<=cells[i-2]!) return;
-    blocks.push({x:pos%r.width,z:Math.floor(pos/r.width)%r.length,y:Math.floor(pos/(r.width*r.length)),
-      state,role:'detail'});
+    const pos=cells[i]!,state=cells[i+1]!;
+    if(!palette[state] || pos>=grid.length || i>0 && pos<=cells[i-2]!) return;
+    grid[pos]=state+2;
   }
-  return {name:project.name,width:r.width,height:r.height,depth:r.length,blocks};
+  return gridPlan(project.name,{width:r.width,height:r.height,depth:r.length},{palette:['structure_void','air',...palette],cells:grid,blocks:r.blocks});
 }
 
 export function matchingReview(review: StudioReview | undefined, project: Project | null | undefined,
@@ -27,9 +27,13 @@ export function matchingReview(review: StudioReview | undefined, project: Projec
   const report = project?.schematic;
   if (!review || !report || review.world !== world || review.session !== session ||
       report.name !== review.file || project?.name !== designTitle(review.file)) return;
-  const plan = review.plan;
-  if (report.width === plan.width && report.length === plan.depth && report.height === plan.height &&
-      report.blocks === plan.blocks.length) return review;
+  if (sameShape(review.plan, report)) return review;
+}
+
+/** Whether a local model has the size and number of blocks the server counted. */
+export function sameShape(plan: StudioPlan, report: NonNullable<Project['schematic']>) {
+  return report.width === plan.width && report.length === plan.depth && report.height === plan.height &&
+    report.blocks === countBlocks(plan);
 }
 
 /** "Studio-Emberridge-Cottage.schem" is "Emberridge Cottage", as the server names it in Projects. */

@@ -82,6 +82,10 @@ final class HolePlan {
         /** With this much ground in view and more of it hidden, as on a stair or behind trees, there is a way on. */
         private static final int SOME = 12;
         boolean hole() { return !room && !(doubt && cells.size() >= SOME); }
+        boolean reaches(int y) {
+            for (var cell : cells) if (cell.y() >= y) return true;
+            return false;
+        }
         boolean column(int x, int z) {
             for (var cell : cells) if (cell.x() == x && cell.z() == z) return true;
             return false;
@@ -160,6 +164,9 @@ final class HolePlan {
         return new Pocket(Set.copyOf(cells), false, doubt, brink);
     }
 
+    /** Whether somebody who lands there has more than a corner to stand in, as far as can be seen. Looks at three cells at most. */
+    static boolean wayOn(Ground ground, At landing) { return pocket(ground, landing, 2).room(); }
+
     /**
      * Some steps over open ground, for a body that gets nowhere although nothing holds it. To the furthest place within a
      * few yards, rather on the side of the job. Empty when there is none worth the name.
@@ -194,6 +201,31 @@ final class HolePlan {
         }
         return steps;
     }
+
+    /** Columns of a wide pit that are looked at, and sides of them with a wall two blocks high that make it one. */
+    static final int WIDE = 64, WALLS = 8;
+
+    /**
+     * Whether that is the floor of a pit, however wide, as a sand bed that a crew has dug out: walls beside it, and nowhere up
+     * in the part looked at. Asked for somebody whom walking about has led nowhere.
+     */
+    static boolean sunk(Ground ground, At feet, Pocket pocket) {
+        if (pocket.reaches(feet.y() + 2)) return false;
+        int walls = 0;
+        for (var cell : pocket.cells()) for (var side : Side.values()) {
+            var next = cell.relative(side);
+            if (ground.kind(next) == Kind.FIRM && ground.kind(next.above()) == Kind.FIRM) walls++;
+        }
+        return walls >= WALLS;
+    }
+
+    /** Only ground this high is out. The floor of a wide pit goes on beyond what has been looked at. */
+    HolePlan above(int y) {
+        least = y;
+        return this;
+    }
+
+    private int least = Integer.MIN_VALUE;
 
     private static final At UNSEEN = new At(0, Integer.MAX_VALUE, 0), BRINK = new At(0, Integer.MIN_VALUE, 0);
 
@@ -326,6 +358,7 @@ final class HolePlan {
     private boolean out(Step step, Pocket pocket) {
         var feet = step.to();
         if (step.act() == Act.GATHER || step.act() == Act.PILLAR || pocket.cells().contains(feet)) return false;
+        if (feet.y() < least) return false;
         if (step.act() == Act.DOOR) return true;
         // On top of a fence nobody walks on.
         if (ground.kind(feet.below()) == Kind.TALL || ground.inside(feet)) return false;

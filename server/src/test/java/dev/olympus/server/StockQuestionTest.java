@@ -12,7 +12,7 @@ class StockQuestionTest {
 
     private static StorageLedger.Chest box(String dimension, String kind, int x, boolean crew, boolean verified) {
         return new StorageLedger.Chest(dimension, x, 69, -7, 1200, kind, crew, true, verified,
-                Map.of("diamond", 9, "oak_log", 22), Map.of("oak_log", 6), Map.of("iron_axe", 1));
+                Map.of("diamond", 9, "oak_log", 22), Map.of("oak_log", 6), Map.of("iron_axe", 1), null, null);
     }
 
     @Test void factualQuestionsAreNotCommands() {

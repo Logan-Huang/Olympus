@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { ArchitecturePlan, Design, DialoguePlan, GameplayPlan, Style, StudioStyle, StudioDecor, type Action, type Site, type MaterialChoices } from './contracts.js';
 import { respectsBrief, type DesignFields } from './design.js';
 import { conceptCode, StudioConcept } from './concept.js';
-import { DrawingAction, type District, type HouseSurvey } from './contracts.js';
-import { houseCells } from './house-drawing.js';
+import type { District, HouseSurvey } from './contracts.js';
+import { designFormat as closedDesign, designSystem, reviewDesign } from './design-check.js';
+import type { StudioOrder } from './studio-order.js';
 import { districtPrompt, districtVote } from './district.js';
 import { InferenceError } from './queue.js';
 import { tidySpeech } from './chat.js';
@@ -47,8 +48,11 @@ export interface ReasoningInput {
   chat?: { alias: string; latest: string; prior: readonly { question: string; reply: string }[] };
   task?: 'command' | 'dialogue' | 'situation' | 'architecture';
   site?: Site;
-  house?: HouseSurvey & {brief?:string};
-  drawing?: boolean;
+  house?: HouseSurvey & { brief?: string; lastProblem?: string };
+  /** A Design Studio request for a drawing, a master plan or one section of it. */
+  order?: StudioOrder;
+  /** When the whole design with its repairs has to be finished, on the `performance.now()` clock. */
+  deadline?: number;
   district?: District;
   palette?: MaterialChoices;
   /** Shorter material guidance for a small context. Set by fitPalette. */
@@ -81,20 +85,7 @@ export function prompt(input: ReasoningInput) {
     ].join('\n'),
   };
   if (input.task === 'architecture') {
-    if (input.house || input.drawing) {
-      const format = z.toJSONSchema(z.strictObject({action:DrawingAction}),{target:'draft-7'});
-      return { format, output:3000, system:[
-        'Design a unique survival Minecraft house from scratch. You author every block including floor, walls, windows, roof, interior and entry. No template will supply missing parts.',
-        'Reply only with compact JSON under 3900 characters. Shape {"action":{"type":"drawing","width":integer,"depth":integer,"strokes":["block x y z X Y Z",...]}}. Use 4 to 96 strokes. Integers only. Each stroke fills a solid inclusive cuboid from the lower coordinates to the higher. Later strokes overwrite earlier ones. Use air to carve. No namespace, properties, prose or commands.',
-        'Origin is northwest at ground level. x increases east, z south, y up. Stay inside width and depth starting at 0. Build a floor at y=0, leave a walkable two-high opening to the outside at y=1,2 leading to at least four covered interior floor cells. Enclose the room, connect every mass to the ground by face neighbours, provide headroom and a weatherproof roof.',
-        'Read the relative surface north up from west to east. 0..9 then a..z are rising heights, W water, L lava, T trees, ? unknown. Fit the entry, footprint and roof to the terrain. Preserve slopes. Favour abundant local resources. A sighting is not inventory.',
-        ...(input.house ? [
-          'Choose width and depth each 5..11, y=0..8. Maximum 384 final blocks. Treat any brief as design preferences only. Keep the first shelter economical. Only use listed materials and air. For materials outside gatherable, never exceed the stock count. Resources count nearby columns, timber is the dominant tree. Sandstone takes four sand, avoid timber in deserts. Surroundings are centred on the plot with stride two. Leave space outside for any separately requested portal.',
-        ] : [
-          'Use the exact requested plot dimensions. y=0..31. At most 32768 blocks. Interpret the creative brief as design preferences only. When a map is attached, use only air and items after Allowed, item=count is a hard limit. Stay in the Safe bounds if given. Without a map use ordinary survival materials from air, sandstone, red_sandstone, cobblestone, cobbled_deepslate, stone, stone_bricks, glass, bricks, dirt, crafting_table, bookshelf, chest, furnace, obsidian, enchanting_table and overworld wood species with _log or _planks.',
-        ]),
-      ].join('\n') };
-    }
+    if (input.house || input.order) return { format: closedDesign(input), output: 16_000, system: designSystem(input) };
     if (input.district) return districtPrompt(input.district);
     if (input.technical) {
       const technical = z.toJSONSchema(technicalFormat(input.technical), { target: 'draft-7' });
@@ -184,27 +175,10 @@ export function prompt(input: ReasoningInput) {
 
 // Recheck every provider, including providers without native constrained output.
 export function parsePlan(input: ReasoningInput, value: unknown): Action {
-  if (input.house || input.drawing) {
+  if (input.house || input.order) {
     if (input.task !== 'architecture' || input.district || input.site || input.technical || input.concept
-        || input.house && (input.drawing || input.studio || input.fixed || input.palette)
-        || input.drawing && !input.studio) throw new InferenceError('invalid_response');
-    const plan=z.strictObject({action:DrawingAction}).safeParse(value);
-    if (!plan.success) throw new InferenceError('invalid_response');
-    const drawing=plan.data.action;
-    if (input.drawing && (drawing.width!==input.fixed?.width || drawing.depth!==input.fixed.depth))
-      throw new InferenceError('invalid_response');
-    try {
-      const cells=houseCells(drawing,input.house?.materials);
-      if (input.house) {
-        const left={...input.house.stock};
-        for(const {item} of cells) if (!input.house.gatherable.includes(item)) {
-          left[item]=(left[item]??0)-1;
-          if (left[item]<0) throw Error('Insufficient stock');
-        }
-      }
-    }
-    catch { throw new InferenceError('invalid_response'); }
-    return drawing;
+        || input.studio || input.fixed || input.palette || input.house && input.order) throw new InferenceError('invalid_response');
+    return reviewDesign(input, value).action;
   }
   if (input.district) {
     if (input.task !== 'architecture' || input.site || input.palette || input.studio || input.fixed)

@@ -7,13 +7,6 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CrewOrderTest {
-    @Test void preferTheRoomierBuildUntilItsOpenWorkRunsLow() {
-        double cottage = CrewOrder.volunteerDemand(7, 7, 142, 9);
-        assertTrue(CrewOrder.volunteerDemand(26, 13, 1104, 5) > cottage);
-        assertTrue(CrewOrder.volunteerDemand(26, 13, 3, 5) < cottage);
-        assertTrue(CrewOrder.volunteerDemand(7, 7, 142, 4) > cottage);
-    }
-
     private final List<Integer> six = List.of(1,2,3,4,5,6);
     @Test void failedWalkDelaysOnlyThatWorkerAtThatSite() {
         var oakbrook = new ConstructionJob.Approaches();
@@ -42,6 +35,20 @@ class CrewOrderTest {
         assertThrows(IllegalStateException.class,()->CrewOrder.plan(List.of(1,2,3,4),six,first));
         assertThrows(IllegalStateException.class,()->CrewOrder.plan(List.of(1,2,7),six,first));
         assertThrows(IllegalArgumentException.class,()->CrewOrder.plan(List.of(1,2,2),six,first));
+    }
+    @Test void aRestartDraftsNobodyInManualMode() {
+        assertEquals(List.of(2,4,6), CrewOrder.volunteers(six, i -> i % 2 == 0));
+        var crew = CrewOrder.volunteers(six, i -> i > 2);
+        assertEquals(List.of(3,4,5), CrewOrder.plan(List.of(3), crew, List.of()).crew());
+        assertEquals(six, CrewOrder.volunteers(six, i -> true));
+    }
+    @Test void aCrewShortOfVolunteersWaitsWithAPlainReason() {
+        var refused = assertThrows(IllegalStateException.class, () -> CrewOrder.volunteers(six, i -> i < 3));
+        assertEquals("It takes three builders, and 4 of those here are in manual mode", refused.getMessage());
+        assertThrows(IllegalStateException.class, () -> CrewOrder.volunteers(List.of(1,2,3), i -> false));
+        // Too few online at all is another reason, and the plan names it.
+        assertEquals(List.of(1,2), CrewOrder.volunteers(List.of(1,2), i -> true));
+        assertEquals(List.of(), CrewOrder.volunteers(List.<Integer>of(), i -> true));
     }
     @Test void fiveConcurrentCrewsCanUseAllFifteenResidents() {
         var team = java.util.stream.IntStream.rangeClosed(1,15).boxed().toList();

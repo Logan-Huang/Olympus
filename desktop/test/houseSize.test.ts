@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Area,bounds,readAreas,writeAreas} from '../src/areas.ts';
 import {HouseSchema,snapshot,worldScope,type Project} from '../src/data.ts';
-import {areaCenter,areaSize,containsPlot,dimensions,fieldsFor,footprint,matchingArea,modelSize,parseSize,
+import {areaCenter,areaSize,composedSide,containsPlot,dimensions,fieldsFor,footprint,matchingArea,modelSize,parseSize,
   previewBounds,selectPlot,studioSize,type PreviewArea} from '../src/houseSize.ts';
 import {designRequest,studioReceipt} from '../src/studio/architect.ts';
 import {placedBlocks,roomProgress} from '../src/roomProgress.ts';
@@ -38,8 +38,12 @@ test('saved districts preserve both axes of a custom house, including even spans
     assert.equal(HouseSchema.safeParse(order).success,true);
     assert.equal(HouseSchema.safeParse({...order,turns:-1}).success,false);
   }
+  // Astra draws up to 128 a side. Houses the server composes itself stay at 64.
+  assert.deepEqual(parseSize({width:'128',depth:'96'}),{width:128,depth:96});
+  assert.equal(parseSize({width:'128',depth:'96'},composedSide),undefined);
+  assert.equal(HouseSchema.safeParse({style:'tide',wood:'spruce',turns:0,width:128,depth:96}).success,false);
   for(const span of [7,11,15] as const)assert.equal(studioSize(dimensions(span)),span);
-  for(const invalid of ['6','65','-11','11.1','1e1','',' ']) {
+  for(const invalid of ['6','129','-11','11.1','1e1','',' ']) {
     assert.equal(parseSize({width:invalid,depth:'12'}),undefined);
     assert.equal(parseSize({width:'12',depth:invalid}),undefined);
   }

@@ -11,6 +11,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.PointedDripstoneBlock;
+import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.phys.AABB;
@@ -38,12 +39,29 @@ final class NavigationTerrain {
 
     // Only walking opts in. Building sites, sprint-jump lanes and emergency landings
     // still need ordinary traction. This view lasts for one movement decision.
-    private boolean allowIce;
+    private boolean allowIce, allowDrifts;
     private boolean sawIce;
 
     NavigationTerrain onFoot() {
         allowIce = true;
+        return overDrifts();
+    }
+
+    /** Thin snow carries a short step to a drop as well, also where ice stays closed. */
+    NavigationTerrain overDrifts() {
+        allowDrifts = true;
         return this;
+    }
+
+    /** Snow of two to five layers, at most half a block high. A walker steps on and off it without a jump, as the
+     * router of a building site expects. Deeper snow, building checks and drops keep asking for a full block. */
+    private boolean drift(BlockState state) {
+        return allowDrifts && passing && !survey && state.is(Blocks.SNOW) && state.getValue(SnowLayerBlock.LAYERS) >= 2
+                && state.getValue(SnowLayerBlock.LAYERS) <= 5;
+    }
+
+    private static double driftTop(BlockPos pos, BlockState state) {
+        return pos.getY() + (state.getValue(SnowLayerBlock.LAYERS) - 1) / 8.0;
     }
 
     boolean sawIce() { return sawIce; }
@@ -77,6 +95,23 @@ final class NavigationTerrain {
             }
         }
         return false;
+    }
+
+    private Boolean tilled;
+
+    /** Whoever works in a field walks on its wet earth. Everybody else goes round it, but one who stands on it already gets out again. */
+    NavigationTerrain overFields() {
+        tilled = true;
+        return this;
+    }
+
+    private boolean tilled() {
+        if (tilled == null) tilled = onField(player);
+        return tilled;
+    }
+
+    static boolean onField(EntityPlayerMPFake p) {
+        return p.onGround() && p.level().getBlockState(BlockPos.containing(p.getX(), p.getY() - 0.01, p.getZ())).is(Blocks.FARMLAND);
     }
 
     NavigationTerrain surfaceTrip() {
@@ -245,7 +280,14 @@ final class NavigationTerrain {
         }
         double x = cell.x() + 0.5;
         double z = cell.z() + 0.5;
-        for (double offset : descending ? DESCENDING : LEVELS) {
+        double[] levels = descending ? DESCENDING : LEVELS;
+        // At most two more looks for each cell: from a drift down to the ground it lies on, and at the top
+        // of a drift of which another look has met the side.
+        double ground = from > pos.getY() && drift(level.getBlockState(player.blockPosition())) ? pos.getY() - from : 0;
+        double crest = 0;
+        for (int i = 0; i < levels.length + 2; i++) {
+            double offset = i < levels.length ? levels[i] : i == levels.length ? ground : crest;
+            if (i >= levels.length && offset == 0) continue;
             // The near lip can hide the center of a lower landing. Look at its far edge first.
             double px = offset <= -2 ? x + Math.signum(cell.x() - player.getBlockX()) * 0.48 : x;
             double pz = offset <= -2 ? z + Math.signum(cell.z() - player.getBlockZ()) * 0.48 : z;
@@ -269,7 +311,10 @@ final class NavigationTerrain {
             var block = level.getBlockState(support);
             boolean ice = allowIce && solidIce(block);
             if (!ice && dangerous(block)) return Surface.DANGER;
-            if (hit.getDirection() != Direction.UP) continue;
+            if (hit.getDirection() != Direction.UP) {
+                if (drift(block)) crest = driftTop(support, block) - from;
+                continue;
+            }
             if (lip && (!support.equals(pos.below(2)) || !block.isCollisionShapeFullBlock(level, support))) {
                 return Surface.UNKNOWN;
             }
@@ -290,7 +335,8 @@ final class NavigationTerrain {
                 hit=high;
             }
             if (!tread && !block.isCollisionShapeFullBlock(level, support) && !block.is(BlockTags.SLABS)
-                    && !block.is(Blocks.DIRT_PATH) && !block.is(Blocks.SOUL_SAND) && !bedUnderfoot(support,block)) {
+                    && !block.is(Blocks.DIRT_PATH) && !block.is(Blocks.SOUL_SAND) && !bedUnderfoot(support,block)
+                    && !drift(block) && !(block.is(Blocks.FARMLAND) && tilled())) {
                 return Surface.UNKNOWN;
             }
             double y = hit.getLocation().y;
@@ -351,7 +397,10 @@ final class NavigationTerrain {
     boolean landing(BlockPos feet, Direction side) { return landing(feet, side, 6); }
 
     /** @param height how much of the column above has to be open and in view */
-    boolean landing(BlockPos feet, Direction side, int height) {
+    boolean landing(BlockPos feet, Direction side, int height) { return landing(feet, side, height, false); }
+
+    /** @param floor whether the floor of a house will do as well as natural ground */
+    boolean landing(BlockPos feet, Direction side, int height, boolean floor) {
         var support = feet.below();
         if (!loaded(level, player.blockPosition(), support) || !level.getWorldBorder().isWithinBounds(support)
                 || Protection.blocked(level, support)) return false;
@@ -360,8 +409,8 @@ final class NavigationTerrain {
         var hit = cast(px, feet.getY() - 0.005, pz);
         if (!Sight.hits(hit, support) || hit.getDirection() != Direction.UP) return false;
         var state = level.getBlockState(support);
-        if (!(state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT) || state.is(Blocks.STONE))
-                || dangerous(state)) return false;
+        if (!(state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.DIRT) || state.is(Blocks.STONE)
+                || floor && state.isCollisionShapeFullBlock(level, support)) || dangerous(state)) return false;
         for (int i = 0; i < height; i++) {
             if (!clear(px, feet.getY() + i + 0.4, pz)) return false;
         }
@@ -428,6 +477,7 @@ final class NavigationTerrain {
                 && !dangerous(state) && state.getCollisionShape(level, pos).isEmpty()
                 || state.is(BlockTags.WOODEN_DOORS) && state.getValue(net.minecraft.world.level.block.DoorBlock.OPEN)
                 || (state.is(BlockTags.SLABS) && pos.getY() + 0.5 <= y)
+                || drift(state) && driftTop(pos, state) <= y
                 || bedUnderfoot(pos,state) && y >= player.getY() || rung(pos, state);
     }
 

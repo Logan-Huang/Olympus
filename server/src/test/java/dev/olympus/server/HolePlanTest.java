@@ -58,6 +58,43 @@ class HolePlanTest {
         assertFalse(new Land().dig(2, TWO).dig(1, new int[]{1, 0}).hole(0, -2, 0));
     }
 
+    /** The sand bed of the 24th of December: two deep and longer than any hole, and six of a crew paced its floor for minutes. */
+    @Test void aWidePitIsLeftUpItsWall() {
+        var land = new Land();
+        for (int x = 0; x < 24; x++) for (int z = 0; z < 4; z++) land.dig(2, new int[]{x, z});
+        var start = new At(12, -2, 1);
+        var pocket = HolePlan.pocket(land, start, HolePlan.WIDE);
+        assertTrue(pocket.room() && !pocket.hole(), "too wide for a hole");
+        assertTrue(HolePlan.sunk(land, start, pocket));
+        for (int supply : new int[]{0, 4}) {
+            var plan = new HolePlan(land, supply, 0, 0, -1).above(0).find(start, pocket);
+            assertTrue(plan.open());
+            assertEquals(0, plan.steps().getLast().to().y(), "supply " + supply);
+            assertTrue(blocks(plan) <= 1);
+        }
+        // Forty columns are more than a hole has, too, and all of them are looked at.
+        var less = new Land();
+        for (int x = 0; x < 10; x++) for (int z = 0; z < 4; z++) less.dig(2, new int[]{x, z});
+        assertFalse(HolePlan.pocket(less, new At(5, -2, 1)).hole());
+        assertTrue(HolePlan.sunk(less, new At(5, -2, 1), HolePlan.pocket(less, new At(5, -2, 1), HolePlan.WIDE)));
+        // One low side within reach of the feet, and the walk finds it by itself.
+        land.dig(1, new int[]{12, -1});
+        assertFalse(HolePlan.sunk(land, start, HolePlan.pocket(land, start, HolePlan.WIDE)));
+    }
+
+    @Test void openGroundIsNoPit() {
+        var land = new Land();
+        assertFalse(HolePlan.sunk(land, new At(0, 0, 0), HolePlan.pocket(land, new At(0, 0, 0), HolePlan.WIDE)));
+        // Among trees nothing leads up either, and it stays with a few steps on.
+        for (int[] tree : new int[][]{{2, 2}, {-2, 1}, {0, -3}}) for (int y = 0; y < 5; y++) {
+            land.set(Kind.FIRM, tree[0], y, tree[1]);
+            land.kept.add(new At(tree[0], y, tree[1]));
+        }
+        var start = new At(0, 0, 0);
+        var plan = new HolePlan(land, 0, 0, 0, 0).above(2).find(start, HolePlan.pocket(land, start, HolePlan.WIDE));
+        assertTrue(plan == null || !plan.open());
+    }
+
     @Test void aStepUpNeedsRoomOverTheOwnHead() {
         assertTrue(new Land().dig(1, TWO).set(Kind.FIRM, 0, 1, 0).set(Kind.FIRM, 0, 1, 1).hole(0, -1, 0));
         assertFalse(new Land().dig(1, TWO).set(Kind.FIRM, 0, 1, 1).hole(0, -1, 0));
@@ -68,6 +105,19 @@ class HolePlanTest {
         var pocket = HolePlan.pocket(land, new At(0, -2, 0));
         assertTrue(pocket.hole() && pocket.doubt());
         assertFalse(HolePlan.pocket(new Land().dig(2, TWO), new At(0, -2, 0)).doubt());
+    }
+
+    /** Whoever steps off a wall sees the ground beyond the edge, not the foot of the wall itself. */
+    @Test void aLandingNeedsMoreThanACornerToStandIn() {
+        assertTrue(HolePlan.wayOn(new Land(), new At(0, 0, 0)));
+        assertTrue(HolePlan.wayOn(new Land().set(Kind.UNKNOWN, 0, 0, -1).set(Kind.UNKNOWN, 0, 1, -1), new At(0, 0, 0)));
+        assertFalse(HolePlan.wayOn(new Land().dig(6, new int[]{0, 0}), new At(0, -6, 0)));
+        assertFalse(HolePlan.wayOn(new Land().dig(6, TWO), new At(0, -6, 0)));
+        assertTrue(HolePlan.wayOn(new Land().dig(6, TWO).dig(6, new int[]{1, 1}), new At(0, -6, 0)));
+        // Nothing round it in view: no reason to believe in a way on.
+        var blind = new Land();
+        for (var side : HolePlan.Side.values()) blind.set(Kind.UNKNOWN, new At(0, 0, 0).relative(side).x(), 0, new At(0, 0, 0).relative(side).z());
+        assertFalse(HolePlan.wayOn(blind, new At(0, 0, 0)));
     }
 
     @Test void aLongPassageThatGoesOnOutOfViewIsNoHole() {

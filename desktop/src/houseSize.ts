@@ -4,7 +4,10 @@ import type { Bounds } from './areas.ts';
 import type { Point } from './mapMath.ts';
 import {depthOf,spans,tierName,type Span} from './studio/survival.ts';
 
-const side=z.int().min(7).max(64);
+export const longestSide=128;
+/** The houses the app and the server compose themselves. Larger ones are drawn by Astra. */
+export const composedSide=64;
+const side=z.int().min(7).max(longestSide);
 export const HouseSize=z.strictObject({width:side,depth:side});
 export type HouseSize=z.infer<typeof HouseSize>;
 export type StudioSize=Span|HouseSize;
@@ -29,10 +32,12 @@ export function fieldsFor(size:StudioSize):SizeFields {
   const {width,depth}=dimensions(size);
   return {width:String(width),depth:String(depth)};
 }
-export function parseSize(fields:SizeFields) {
-  if(![fields.width,fields.depth].every(v=>/^\d{1,2}$/.test(v))) return;
-  return HouseSize.safeParse({width:Number(fields.width),depth:Number(fields.depth)}).data;
+export function parseSize(fields:SizeFields,most=longestSide) {
+  if(![fields.width,fields.depth].every(v=>/^\d{1,3}$/.test(v))) return;
+  const size=HouseSize.safeParse({width:Number(fields.width),depth:Number(fields.depth)}).data;
+  return size&&composed(size,most)?size:undefined;
 }
+export const composed=(size:HouseSize,most=composedSide)=>Math.max(size.width,size.depth)<=most;
 export const sizeText=(size:HouseSize)=>size.width+' × '+size.depth;
 export const areaSize=({a,b}:Bounds)=>({width:b.x-a.x+1,depth:b.z-a.z+1});
 export const areaCenter=({a,b}:Bounds):Point=>({x:Math.floor((a.x+b.x)/2),z:Math.floor((a.z+b.z)/2)});

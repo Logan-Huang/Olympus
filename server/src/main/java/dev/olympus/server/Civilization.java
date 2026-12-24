@@ -216,6 +216,9 @@ final class Civilization {
                     && reserve.canSpend(sticks <= 2 ? 2 : 0, sticks <= 2 ? 0 : Math.min(4, sticks - 2))) {
                 action = sticks <= 2 ? tasks.craft("sticks", 1)
                         : tasks.craft("torch", Math.min(4, Math.min(fuel, sticks - 2)));
+            } else if (!trail.active() && Craters.homeGround(p.level(), p.blockPosition())) {
+                // Out of the village first. Beside a house all four headings are refused.
+                action = new Relocate(tasks.claims(), tasks.claims().prospect(p));
             } else {
                 var branch = trail.branch(p.blockPosition(), direction);
                 if (branch != null && ironPick && stage == 8 && p.getBlockY() <= -46 && landmarks != null

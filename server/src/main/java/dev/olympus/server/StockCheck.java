@@ -3,6 +3,7 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.Slot;
 
 /** Refresh the contents through an ordinary player open and close, without taking anything. */
@@ -28,23 +29,28 @@ final class StockCheck implements Skill {
             menu = opened;
             return Outcome.RUNNING;
         }
-        if (menu != p.containerMenu || menu.getRowCount() != 3) return Outcome.FAILED;
-        var slots = menu.slots.stream().filter(s -> s.container == menu.getContainer())
-                .map(s -> MenuActions.read(s.getItem())).toList();
-        if (slots.size() != 27 || !ledger.observe(p, pos, menu, slots, "", 0)) return Outcome.FAILED;
+        var box = menu != p.containerMenu ? null : BoxSlots.of(p, pos, menu);
+        if (box == null) return Outcome.FAILED;
+        var slots = BoxSlots.read(box.own());
+        if (!ledger.observe(p, pos, menu, slots, "", 0)) return Outcome.FAILED;
         if (storeGear) {
             int spare = FieldTools.spare(p);
-            var empty = menu.slots.stream().filter(s -> s.container == menu.getContainer() && !s.hasItem()).findFirst();
-            if (spare >= 0 && empty.isPresent()) {
+            int free = slots.indexOf(CraftPlan.Stack.EMPTY);
+            if (spare >= 0 && free >= 0) {
                 int from = menu.findSlot(p.getInventory(), spare).orElse(-1);
-                if (from < 0 || !menu.getSlot(from).mayPickup(p)) return Outcome.FAILED;
+                var target = box.own().get(free);
+                if (from < 0 || !menu.getSlot(from).mayPickup(p) || !target.mayPlace(p.getInventory().getItem(spare)))
+                    return Outcome.FAILED;
                 var tool = p.getInventory().getItem(spare).copy();
                 var before = ledger.remembered(p, pos);
-                // A shift click preserves durability, including on recovered tools.
-                MenuActions.click(p, from, 0, net.minecraft.world.inventory.ContainerInput.QUICK_MOVE);
+                // Two plain clicks keep the wear of a recovered tool. A shift click could put it into the other half
+                // of a double chest.
+                MenuActions.click(p, from, 0, ContainerInput.PICKUP);
+                MenuActions.click(p, target.index, 0, ContainerInput.PICKUP);
+                if (p.containerMenu == menu && !menu.getCarried().isEmpty()) MenuActions.click(p, from, 0, ContainerInput.PICKUP);
                 if (p.containerMenu != menu || !menu.getCarried().isEmpty() || menu.getSlot(from).hasItem()
-                        || !net.minecraft.world.item.ItemStack.matches(tool, empty.get().getItem())
-                        || !StorageProof.stowed(ledger, p, pos, menu, slots, before, empty.get().index)) return Outcome.FAILED;
+                        || !net.minecraft.world.item.ItemStack.matches(tool, target.getItem())
+                        || !StorageProof.stowed(ledger, p, pos, menu, slots, before, free)) return Outcome.FAILED;
                 Olympus.LOG.info("event=tool_stowed agent={} tool={} chest={}", p.getScoreboardName(),
                         FieldTools.id(tool), pos.toShortString());
                 return Outcome.RUNNING;

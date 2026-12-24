@@ -37,6 +37,9 @@ final class NightPlan {
         return Reason.FREE;
     }
 
+    /** Residents on watch at once: nobody in a small crew, one from eight awake, two from sixteen, three from twenty-four. */
+    static int watch(int awake) { return Math.clamp(awake / 8, 0, 3); }
+
     static boolean pausable(Reason reason) { return reason == Reason.FREE || reason == Reason.MINING; }
 
     /**

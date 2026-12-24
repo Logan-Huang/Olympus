@@ -35,16 +35,33 @@ final class StockArchive extends SavedData {
             Codec.BOOL.fieldOf("opened").forGetter(Entry::opened),
             COUNTS.fieldOf("items").forGetter(Entry::items),
             COUNTS.fieldOf("credited").forGetter(Entry::credited),
-            COUNTS.optionalFieldOf("reserved", Map.of()).forGetter(Entry::reserved)
+            COUNTS.optionalFieldOf("reserved", Map.of()).forGetter(Entry::reserved),
+            Codec.string(0, StorageLedger.NAME).optionalFieldOf("home", "").forGetter(Entry::home)
     ).apply(i, Entry::new));
-    private static final Codec<StockArchive> CODEC = RECORD.listOf(0, StorageLedger.LIMIT).fieldOf("boxes")
-            .xmap(StockArchive::new, archive -> archive.ledger.entries()).codec();
+    /** A box in a house that somebody else uses. */
+    record Left(Location at, String home) {}
+    private static final Codec<Left> LEFT = RecordCodecBuilder.create(i -> i.group(
+            AT.fieldOf("location").forGetter(Left::at),
+            Codec.string(1, StorageLedger.NAME).fieldOf("home").forGetter(Left::home)
+    ).apply(i, Left::new));
+    private static final Codec<StockArchive> CODEC = RecordCodecBuilder.create(i -> i.group(
+            RECORD.listOf(0, StorageLedger.LIMIT).fieldOf("boxes").forGetter(archive -> archive.ledger.entries()),
+            Codec.string(1, 128).listOf(0, StorageLedger.BUILDINGS).optionalFieldOf("surveyed", List.of())
+                    .forGetter(archive -> List.copyOf(archive.ledger.surveyed())),
+            LEFT.listOf(0, StorageLedger.BUILDINGS).optionalFieldOf("left", List.of()).forGetter(archive ->
+                    archive.ledger.left().entrySet().stream().map(e -> new Left(e.getKey(), e.getValue())).toList())
+    ).apply(i, StockArchive::new));
     static final SavedDataType<StockArchive> TYPE = new SavedDataType<>(
-            Identifier.fromNamespaceAndPath("olympus", "stock"), () -> new StockArchive(List.of()),
+            Identifier.fromNamespaceAndPath("olympus", "stock"), () -> new StockArchive(List.of(), List.of(), List.of()),
             CODEC, DataFixTypes.SAVED_DATA_COMMAND_STORAGE);
 
     final StorageLedger ledger;
-    private StockArchive(List<Entry> entries) { ledger = new StorageLedger(entries, this::setDirty); }
+    StockArchive(List<Entry> entries, List<String> surveyed, List<Left> left) {
+        ledger = new StorageLedger(entries, this::setDirty);
+        surveyed.forEach(ledger::surveyed);
+        left.forEach(box -> ledger.leave(box.at(), box.home()));
+        setDirty(false);
+    }
 
     static StorageLedger of(ServerLevel level) {
         return level.getServer().overworld().getDataStorage().computeIfAbsent(TYPE).ledger;

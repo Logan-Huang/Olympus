@@ -10,6 +10,9 @@ import java.util.List;
 final class EscapeLane {
     private EscapeLane() {}
 
+    /** A blast this far from a building leaves it standing. */
+    static final double WALLS = 12;
+
     /** The closest approach to any visible pursuer matters. Running
      * straight away from one can run straight into a second. */
     static double clearance(Vec3 heading, Vec3 away, List<Vec3> each) {
@@ -32,6 +35,11 @@ final class EscapeLane {
         double score = -100;
         // The pull toward a teammate or home never outweighs a blocked step, a yard or a building.
         double weight = toward == null ? 1 : 3;
+        // What follows goes off where it catches up. Away from the walls is worth a slower lane.
+        var walls = claims.precinct().nearest(p.level(), p.position(), WALLS);
+        // A room is a dead end, and what follows goes off inside it. Whoever is out stays out.
+        boolean outside = walls != null && !claims.building(p.blockPosition());
+        double gap = walls == null ? 0 : Math.sqrt(walls.distanceToSqr(p.position()));
         for (int degrees : new int[]{0, 45, -45, 80, -80, 90, -90}) {
             if (Math.abs(degrees) == 90 && each.size() < 2) break;
             var heading = away.yRot((float) Math.toRadians(degrees));
@@ -40,7 +48,7 @@ final class EscapeLane {
                 var feet = BlockPos.containing(p.position().add(heading.scale(ahead)));
                 var ground = terrain.at(new NavigationRoute.Cell(feet.getX(), feet.getZ()));
                 double step = ground.usable() ? Math.abs(ground.y() - p.getY()) : 9;
-                if (step > 1.05 || !Protection.canWalk(p, feet)) {
+                if (step > 1.05 || !Protection.canWalk(p, feet) || outside && claims.building(feet)) {
                     value -= 3 * weight;
                     break;
                 }
@@ -48,11 +56,17 @@ final class EscapeLane {
                 if (step > .1) value -= .15 * weight;
                 if (claims.inYard(feet) || claims.building(feet)) value -= weight;
             }
+            if (outside) for (int ahead = 5; ahead <= 8; ahead++)
+                if (claims.building(BlockPos.containing(p.position().add(heading.scale(ahead))))) {
+                    value -= weight;
+                    break;
+                }
+            if (walls != null) value += .22 * (Math.min(WALLS, Math.sqrt(walls.distanceToSqr(p.position().add(heading.scale(4))))) - gap);
             if (value > score) {
                 score = value;
                 best = heading;
             }
-            if (toward == null && value >= .999) break;
+            if (toward == null && walls == null && value >= .999) break;
         }
         return p.position().add(best.scale(8));
     }

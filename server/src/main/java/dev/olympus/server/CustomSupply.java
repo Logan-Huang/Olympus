@@ -156,6 +156,11 @@ final class CustomSupply {
     }
 
     private Skill craft(String recipe, int times, String input, int quantity) {
+        if (Craft.needsTable(recipe) && Workshop.visible(p, Blocks.CRAFTING_TABLE) == null) {
+            var shared = Workshop.shared(tasks.claims(), p, false);
+            if (shared != null) return shared;
+            if (Workshop.waiting(tasks.claims(), p, false)) return null;
+        }
         if (Craft.needsTable(recipe) && !bench()) return need("crafting_table", 1);
         // A partial batch is useful. Don't hold up a build for its entire cut list.
         for (int batch = Math.min(8, times); batch >= 1; --batch)
@@ -182,13 +187,17 @@ final class CustomSupply {
     }
 
     private BlockPos furnace() {
-        var oven = Workshop.visible(p, Blocks.FURNACE);
+        // A furnace that burns for a building site is no use to anybody else until the site has emptied it, nor is one
+        // that somebody is busy with.
+        java.util.function.Predicate<BlockPos> idle = pos -> !tasks.claims().loads.loaded(SiteKiln.cell(pos))
+                && Workshop.free(tasks.claims(), p, pos);
+        var oven = Workshop.visible(p, Blocks.FURNACE, idle);
         if (oven != null) return oven;
         // Reuse a partially visible furnace before gathering wood and stone for another.
         for (var pos : BlockPos.withinClippedManhattan(p.blockPosition(), 4, 0, 4)) {
             if (p.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos)) > 4.3 * 4.3
                     || !p.isWithinBlockInteractionRange(pos, 0) || !Protection.permits(p, pos)) continue;
-            if (UseBlock.seesFurnaceTop(p, pos) && p.level().getBlockState(pos).is(Blocks.FURNACE))
+            if (UseBlock.seesFurnaceTop(p, pos) && p.level().getBlockState(pos).is(Blocks.FURNACE) && idle.test(pos))
                 return pos.immutable();
         }
         return null;
@@ -197,6 +206,9 @@ final class CustomSupply {
     private Skill heat(String output, int due) {
         var oven = furnace();
         if (oven == null) {
+            var shared = Workshop.shared(tasks.claims(), p, true);
+            if (shared != null) return shared;
+            if (Workshop.waiting(tasks.claims(), p, true)) return null;
             if (count("furnace") < 1) return need("furnace", 1);
             return Workshop.furnace(tasks, p, p.getDirection(), null);
         }

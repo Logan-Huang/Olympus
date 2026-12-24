@@ -9,7 +9,7 @@ import { slots } from './profiles.js';
 async function main() {
   const options = process.env['OLYMPUS_DESKTOP_PLAN'];
   delete process.env['OLYMPUS_DESKTOP_PLAN'];
-  if (!options || options.length > 2048) return 2;
+  if (!options || Buffer.byteLength(options) > 24_576) return 2;
   const input: unknown = JSON.parse(options);
   if (process.argv[2] === 'account' && process.argv.length === 3) {
     const action = accountAction.parse(input);
@@ -22,9 +22,9 @@ async function main() {
     return 0;
   }
   if (process.argv[2] === 'draft' && process.argv.length === 3) {
-    const { id, instruction, consent } = draftOptions.parse(input);
+    const { id, instruction, consent, requests } = draftOptions.parse(input);
     await using store = await PlanStore.open();
-    const plan = await desktopPlan(store, { id, consent, designOnly: true, slots, model: 'gpt-6.3-astra', cap: 1 },
+    const plan = await desktopPlan(store, { id, consent, designOnly: true, slots, model: 'gpt-6.3-astra', cap: requests },
       () => {});
     console.info(JSON.stringify(await studioDraft(plan, instruction)));
     return 0;

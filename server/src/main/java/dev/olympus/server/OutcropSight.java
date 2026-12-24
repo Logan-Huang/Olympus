@@ -18,12 +18,18 @@ final class OutcropSight {
     private final Claims claims;
     private final String wanted;
     private final boolean anyTimber;
+    private final WildSource wild;
     private final boolean plant;
-    private final boolean flower;
+    private final boolean flower, crown, thin;
     private final BlockPos from, to;
     private final Set<BlockPos> missed = new HashSet<>();
     private int index;
     private int bankFloor = Integer.MIN_VALUE;
+
+    /** The grove felled last. From then on only trees of another one count, see {@link Groves}. */
+    private BlockPos felled;
+
+    void elsewhere(BlockPos grove) { felled = grove; }
 
     // Stay on the surveyed terrace. A coastal cut below it can flood and take the next drop.
     void bank(int yardY) { bankFloor = yardY - 2; }
@@ -36,8 +42,12 @@ final class OutcropSight {
         this.anyTimber = anyTimber;
         this.claims = claims;
         this.wanted = wanted.equals("clay_ball") ? "clay" : wanted;
-        plant = StudioHarvest.supports(wanted);
-        flower = plant && !wanted.endsWith("_leaves") && !wanted.endsWith("_block") && !wanted.equals("sugar_cane");
+        wild = WildSource.of(wanted);
+        plant = wild != null;
+        // Bamboo is as slender as a flower and as crooked. Cane fills its cell.
+        flower = plant && (wild.shape() == WildSource.Shape.LOW || wanted.equals("bamboo"));
+        crown = plant && wild.shape() == WildSource.Shape.CROWN;
+        thin = wanted.equals("snowball");
         this.from = from;
         this.to = to;
     }
@@ -61,17 +71,27 @@ final class OutcropSight {
         return null;
     }
 
-    int passes() { return wanted.endsWith("_log") ? 27 : flower ? 62 : wanted.endsWith("_leaves") ? 22 : 16; }
+    int passes() { return wanted.endsWith("_log") ? 27 : flower ? 62 : crown ? 22 : 16; }
 
     /** Reacquire a teammate's sighting from our own eyes. A stale report cannot authorize a swing. */
     Find recheck(EntityPlayerMPFake p, ForageMap.Patch report) {
         var at = new BlockPos(report.x(), report.y(), report.z());
         if (p.blockPosition().distSqr(at) > Sight.VIEW * Sight.VIEW) return null;
-        var center = Vec3.atBottomCenterOf(at).add(0, flower ? .25 : at.getY() < p.getBlockY() ? .98 : .5, 0);
+        var center = Vec3.atBottomCenterOf(at).add(0, thin ? .06 : flower ? .25 : at.getY() < p.getBlockY() ? .98 : .5, 0);
         for (int n = 0; n < (flower ? 4 : 1); n++) {
             var point = flower ? center.add((n & 1) == 0 ? -.14 : .14, 0, (n & 2) == 0 ? -.14 : .14) : center;
             var found = inspect(p, Sight.ray(p, point));
             if (found != null) return found;
+        }
+        return null;
+    }
+
+    /** The cut of a cell next to the last one, when the same material shows there and is in reach. Two rays for each cell. */
+    Excavate beside(EntityPlayerMPFake p, BlockPos at) {
+        for (double height : new double[] {.98, .5}) {
+            var find = inspect(p, Sight.soil(p, Vec3.atBottomCenterOf(at).add(0, height, 0)));
+            var cut = find == null || !find.pos().equals(at) ? null : cut(p, find);
+            if (cut != null) return cut;
         }
         return null;
     }
@@ -90,12 +110,12 @@ final class OutcropSight {
             }
             return null;
         }
-        int samples = flower ? 980 : wanted.endsWith("_leaves") ? 343 : 245;
+        int samples = flower ? 980 : crown ? 343 : 245;
         for (int n = pass * 16; n < (pass + 1) * 16 && n < samples; n++) {
             int i = flower ? n / 4 : n;
             var pos = p.blockPosition().offset(i % 7 - 3, i / 49 - 1, i / 7 % 7 - 3);
             // A ground ray skips the outline of grass, flowers, ferns and reeds.
-            double height = !flower && pos.getY() < p.getBlockY() ? .98 : plant ? .25 : .5;
+            double height = thin ? .06 : !flower && pos.getY() < p.getBlockY() ? .98 : plant ? .25 : .5;
             var point = Vec3.atBottomCenterOf(pos).add(0, height, 0);
             if (flower) point = point.add((n & 1) == 0 ? -0.14 : 0.14, 0, (n & 2) == 0 ? -0.14 : 0.14);
             var found = inspect(p, plant ? Sight.ray(p, point) : Sight.soil(p, point));
@@ -104,32 +124,47 @@ final class OutcropSight {
         return null;
     }
 
-    private Find inspect(EntityPlayerMPFake p, BlockHitResult hit) {
+    /** A look at the kind alone, before anything about its place. Not for timber. */
+    boolean wants(BlockState state) {
+        var id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+        return plant ? wild.on(id) : wanted.equals(id) || wanted.equals("terracotta") && id.equals("clay") || FieldMaterials.substitute(wanted).equals(id);
+    }
+
+    Find inspect(EntityPlayerMPFake p, BlockHitResult hit) {
         if (hit == null || hit.getType() != HitResult.Type.BLOCK) return null;
         var pos = hit.getBlockPos();
-        if (pos.getY() < bankFloor || missed.contains(pos) || pos.equals(p.blockPosition().below())) return null;
+        if (pos.getY() < bankFloor || missed.contains(pos) || pos.equals(p.blockPosition().below())
+                || felled != null && !Groves.next(pos.getX() - felled.getX(), pos.getZ() - felled.getZ())) return null;
         var state = p.level().getBlockState(pos);
         var id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
         if (Protection.permits(p, pos)) claims.vision.fieldSource(state, pos, p.level().getServer().getTickCount());
         // A natural crown announces an exact timber source. Gather will independently find and verify its trunk.
         boolean naturalWood = anyTimber && id.endsWith("_log") && HouseEnvelope.log(id);
-        boolean crown = wanted.endsWith("_log") && (id.equals(StudioTimber.species(wanted) + "_leaves")
+        boolean canopy = wanted.endsWith("_log") && (id.equals(StudioTimber.species(wanted) + "_leaves")
                 || anyTimber && id.endsWith("_leaves") && CraftPlan.woods().contains(id.substring(0, id.length() - 7)))
                 && !state.getOptionalValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.PERSISTENT)
                 .orElse(true);
-        if (!wanted.equals(id) && !naturalWood && !crown && !(wanted.equals("terracotta") && id.equals("clay"))
-                && !FieldMaterials.substitute(wanted).equals(id)) return null;
+        if (!wants(state) && !naturalWood && !canopy) return null;
         if (from != null && to != null && pos.getX() >= from.getX() - 4 && pos.getX() <= to.getX() + 4
                 && pos.getZ() >= from.getZ() - 4 && pos.getZ() <= to.getZ() + 4) return null;
         // A timber hint only starts Gather. That skill independently verifies a real tree, rejects
         // joinery, respects construction claims and never replants near homes.
         if (claims.inYard(pos) || claims.building(pos) || !wanted.endsWith("_log") && claims.nearSettlement(pos)
                 || !Protection.permits(p, pos)) return null;
-        if (plant && !(wanted.equals("sugar_cane") ? BookCane.upper(p, claims, pos) : StudioHarvest.wild(state)))
-            return null;
-        var aim = flower ? hit.getLocation().add(hit.getLocation().subtract(p.getEyePosition()).normalize().scale(0.01))
+        if (plant && !harvestable(p, pos, state)) return null;
+        // The middle of a cell lies above a layer of snow.
+        var aim = flower || thin ? hit.getLocation().add(hit.getLocation().subtract(p.getEyePosition()).normalize().scale(0.01))
                 : hit.getLocation().lerp(Vec3.atCenterOf(pos), 0.03);
         return BlockPos.containing(aim).equals(pos) ? new Find(pos.immutable(), state, aim) : null;
+    }
+
+    /** Cane and bamboo keep their root and grow back. A cactus comes off at the ground, where nothing is left that its pieces could fall on. */
+    private boolean harvestable(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
+        if (wanted.equals("sugar_cane")) return BookCane.upper(p, claims, pos);
+        if (!StudioHarvest.wild(state, wanted)) return false;
+        if (wild.shape() != WildSource.Shape.STALK) return true;
+        boolean standing = p.level().getBlockState(pos.below()).is(state.getBlock());
+        return wanted.equals("cactus") != standing;
     }
 
     Excavate cut(EntityPlayerMPFake p, Find target) {
@@ -140,10 +175,10 @@ final class OutcropSight {
         if (wanted.equals("sugar_cane"))
             return BookCane.upper(p, claims, pos) ? Excavate.reed(claims, pos, target.state()) : null;
         // An intact crown can have several layers of natural leaves above the one in reach.
-        if (!plant || wanted.equals("grass_block") || wanted.equals("moss_block")) {
+        if (!plant || wild.shape() == WildSource.Shape.BLOCK) {
             var clear = Sight.soil(p, Vec3.atCenterOf(pos.above()));
             if (clear == null || clear.getType() != HitResult.Type.MISS) return null;
         }
-        return Excavate.outcrop(claims, pos, target.state(), target.point());
+        return Excavate.outcrop(claims, pos, target.state(), target.point(), plant ? wanted : null);
     }
 }

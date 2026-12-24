@@ -9,7 +9,9 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -17,15 +19,18 @@ import java.util.Set;
  * as soon as the bottom is seen to be missing. May follow a cut of its own: then it ends with that cut when all is well.
  */
 final class CaveLid implements Skill {
-    private static final int TRIES = 5, MOST = 200;
+    private static final int TRIES = 5, MOST = 200, COLUMNS = 4096;
     /** Thin ground the crew has already gone through once. Nobody digs there again. */
     private static final Set<GlobalPos> HOLLOW = new LinkedHashSet<>();
+    /** Columns a block of soil came out of, and how high it lay. The oldest go first. */
+    private static final Map<GlobalPos, Integer> TAKEN = new LinkedHashMap<>();
     private final Claims claims;
     private final BlockPos gap;
     private final Set<BlockPos> tried = new HashSet<>();
     private Skill child;
     private boolean cutting;
     private int tries;
+    private String said = "closing a cave roof";
     private Outcome ended = Outcome.SUCCESS;
 
     /** @param cut takes the block in {@code gap} out first, or null when it is gone already */
@@ -37,6 +42,21 @@ final class CaveLid implements Skill {
     }
 
     static boolean hollow(EntityPlayerMPFake p, BlockPos pos) { return HOLLOW.contains(GlobalPos.of(p.level().dimension(), pos)); }
+
+    /**
+     * Below a block that somebody has already dug out of this column. Earth comes from one layer only, or the ground beside
+     * a site ends up full of pits. A column that is filled up again may give its top block once more.
+     */
+    static boolean taken(EntityPlayerMPFake p, BlockPos pos) {
+        return TAKEN.getOrDefault(GlobalPos.of(p.level().dimension(), pos.atY(0)), Integer.MIN_VALUE) > pos.getY();
+    }
+
+    private static void take(EntityPlayerMPFake p, BlockPos pos) {
+        var column = GlobalPos.of(p.level().dimension(), pos.atY(0));
+        TAKEN.remove(column);
+        TAKEN.put(column, pos.getY());
+        if (TAKEN.size() > COLUMNS) TAKEN.remove(TAKEN.keySet().iterator().next());
+    }
 
     /** An empty cell with nothing under it, seen from here. */
     static boolean open(EntityPlayerMPFake p, BlockPos gap) {
@@ -52,13 +72,17 @@ final class CaveLid implements Skill {
         if (child != null) {
             var result = child.tick(p);
             if (result == Outcome.RUNNING) return result;
-            if (!cutting) child.stop(p);
+            if (cutting) said = child.detail();
+            // A cut that walks to its drop leaves the feet moving. The builder would run on into the next block to dig.
+            child.stop(p);
             child = null;
             if (cutting) {
                 cutting = false;
+                if (p.level().getBlockState(gap).isAir()) take(p, gap);
                 // The drop may be down there, too.
                 if (!open(p, gap) || p.getInventory().countItem(Items.DIRT) == 0) return result;
                 ended = result;
+                said = "closing a cave roof";
                 HOLLOW.add(GlobalPos.of(p.level().dimension(), gap));
                 if (HOLLOW.size() > MOST) HOLLOW.remove(HOLLOW.iterator().next());
                 Olympus.LOG.info("event=cave_opened agent={} at={}", p.getScoreboardName(), gap.toShortString());
@@ -84,7 +108,8 @@ final class CaveLid implements Skill {
         return Outcome.FAILED;
     }
 
-    @Override public String detail() { return child != null && cutting ? child.detail() : "closing a cave roof"; }
+    BlockPos gap() { return gap; }
+    @Override public String detail() { return child != null && cutting ? child.detail() : said; }
     @Override public String skillName() { return cutting && child != null ? child.skillName() : "cave lid"; }
     @Override public boolean canResumeAway() { return child == null || child.canResumeAway(); }
     @Override public boolean yieldForRetreat(EntityPlayerMPFake p) { return child == null || child.yieldForRetreat(p); }

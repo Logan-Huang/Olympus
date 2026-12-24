@@ -37,6 +37,9 @@ record DeliveryChest(BlockPos at, BlockPos partner, boolean first,
         return nearest;
     }
 
+    /** The chest a repair has put back in this place. */
+    static DeliveryChest at(EntityPlayerMPFake p, BlockPos pos) { return visible(p, pos, false); }
+
     private static DeliveryChest visible(ServerPlayer p, BlockPos pos, boolean paired) {
         if (!p.isWithinBlockInteractionRange(pos,0) || !Protection.permits(p,pos) || !Sight.sees(p,pos)) return null;
         var state=p.level().getBlockState(pos);
@@ -68,6 +71,9 @@ record DeliveryChest(BlockPos at, BlockPos partner, boolean first,
         if (p.containerMenu!=menu || !menu.stillValid(p) || !available(p) || slots.size()!=54) return false;
         // Vanilla orders the RIGHT block before LEFT. Keep two 27-slot
         // observations so this cannot double the stock or grant withdrawal rights.
+        var here=first?slots.subList(0,27):slots.subList(27,54);
+        // Our own double chest keeps its receipts and gets the credit for this delivery.
+        if (ledger.remembered(p,at)!=null && ledger.remembered(p,partner)!=null) return ledger.observe(p,at,menu,here,item,delta);
         var dimension=p.level().dimension().identifier().toString();
         var a=first?at:partner;
         var b=first?partner:at;

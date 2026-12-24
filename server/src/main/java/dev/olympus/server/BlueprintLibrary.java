@@ -143,7 +143,10 @@ final class BlueprintLibrary implements AutoCloseable {
             try {
                 return new Load(null, null, null, AstraDrawing.prepare(config, drawing, survey, book));
             } catch (IOException | RuntimeException | LinkageError rejected) {
-                return new Load(null, "Astra drawing failed survival validation or could not be saved");
+                // The checks explain themselves in an IOException. Paths, bugs and missing classes have nothing to tell the architect.
+                var reason = rejected.getClass() == IOException.class ? rejected.getMessage() : null;
+                return new Load(null, reason != null && !reason.isBlank() && reason.length() <= 200 && Protocol.plain(reason)
+                        ? "Astra drawing refused: " + reason : "Astra drawing failed survival validation or could not be saved");
             }
         }, worker);
     }
@@ -171,6 +174,8 @@ final class BlueprintLibrary implements AutoCloseable {
                     return new Load(null, null, null, SchematicPlan.analyze(name, model, book, swaps));
                 } catch (IOException general) {
                     return new Load(null, explainGeneral(general));
+                } catch (MegabasePlan.Refused general) {
+                    return new Load(null, "Blueprint rejected. " + general.getMessage() + ".");
                 } catch (RuntimeException | LinkageError general) {
                     // An unexpected failure of the general reader keeps the strict reader's explanation.
                     return new Load(null, strict);
@@ -197,7 +202,7 @@ final class BlueprintLibrary implements AutoCloseable {
     }
 
     /** Never echo a parser message, local path, palette value or other untrusted text. */
-    private static String explain(IOException error) {
+    static String explain(IOException error) {
         String reason = switch (String.valueOf(error.getMessage())) {
             case "Unsupported shelter dimensions", "Unexpected empty top layer" ->
                     "Crop to a 3-high shelter or a timber frame 5 or 7 wide, 5–7 deep and 3–6 high.";
@@ -252,6 +257,8 @@ final class BlueprintLibrary implements AutoCloseable {
         return substitutes.isEmpty() ? "No substitutions" : String.join(", ", substitutes.entrySet().stream()
                 .map(e -> e.getKey() + " -> " + e.getValue()).toList());
     }
+
+    java.util.Map<String, String> swaps() { return java.util.Map.copyOf(substitutes); }
 
     void clearSubstitutions() { substitutes.clear(); }
 

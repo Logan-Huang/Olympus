@@ -1,6 +1,6 @@
 # 0038 · Astra draws houses from the survey
 
-Accepted December 22, 2026. Supersedes the house voting and generated Studio concept paths in [0037](0037-astra-studio.md) and [0015](0015-surveyed-house-design.md). Existing grants and launch consent still apply.
+Accepted December 22, 2026. Supersedes the house voting and generated Studio concept paths in [0037](0037-astra-studio.md) and [0015](0015-surveyed-house-design.md). Existing grants and launch consent still apply. [0048](0048-drawing-language.md) replaces the stroke form, limits and palette given below. They still hold for drawings that use only the old form.
 
 ## Decision
 

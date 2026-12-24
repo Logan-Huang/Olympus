@@ -27,6 +27,11 @@ final class FightGround {
     private int at;
     private int heading = -1;
 
+    private java.util.function.Predicate<BlockPos> closed = at -> false;
+
+    /** Ground that no lane leads onto, such as the rooms of a house in front of a creeper. Null for none. */
+    void keepOut(java.util.function.Predicate<BlockPos> of) { closed = of == null ? at -> false : of; }
+
     /** The heading walked on the last tick, or -1. */
     int heading() { return heading; }
 
@@ -142,6 +147,10 @@ final class FightGround {
                 int cellX = (int) Math.floor(p.getX() + ahead * x + side * HALF * z);
                 int cellZ = (int) Math.floor(p.getZ() + ahead * z - side * HALF * x);
                 if (cellX == p.getBlockX() && cellZ == p.getBlockZ()) continue;
+                if (closed.test(new BlockPos(cellX, p.getBlockY(), cellZ))) {
+                    ended = clear;
+                    return Math.max(0, clear - BRAKE);
+                }
                 var surface = terrain.at(new NavigationRoute.Cell(cellX, cellZ));
                 if (!surface.usable() || !Protection.canWalk(p, new BlockPos(cellX, p.getBlockY(), cellZ))) {
                     ended = clear;

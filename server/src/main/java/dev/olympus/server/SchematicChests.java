@@ -9,7 +9,10 @@ import net.minecraft.world.level.block.state.properties.ChestType;
 import java.util.HashMap;
 import java.util.Map;
 
-/** Resolve only isolated pairs of plain chests in a drawing. Never infer a pair from world neighbours. */
+/**
+ * Resolve only isolated pairs of plain chests in a drawing, and halves that the drawing itself joins. Never infer a pair from
+ * world neighbours. The first half of either kind goes in single: vanilla places no half of a double chest without the other.
+ */
 final class SchematicChests {
     record Half(int mate, Direction toward, Direction front) {
         BlockState placement(boolean join) {
@@ -35,8 +38,10 @@ final class SchematicChests {
             if (to == null || to != Direction.EAST && to != Direction.SOUTH) continue;
             int mate = adjacent(plan, cell, to);
             if (neighbour(plan, mate) != to.getOpposite()) continue;
+            var drawn = plan.entries[plan.model.cells()[cell]].state();
             var front = to == Direction.EAST ? Direction.NORTH : Direction.WEST;
-            if (space(plan, cell, mate, front) < space(plan, cell, mate, front.getOpposite())) front = front.getOpposite();
+            if (drawn.getValue(ChestBlock.TYPE) != ChestType.SINGLE) front = drawn.getValue(ChestBlock.FACING);
+            else if (space(plan, cell, mate, front) < space(plan, cell, mate, front.getOpposite())) front = front.getOpposite();
             pairs.put(cell, new Half(mate, to, front));
             pairs.put(mate, new Half(cell, to.getOpposite(), front));
         }
@@ -45,6 +50,15 @@ final class SchematicChests {
 
     private static Direction neighbour(SchematicPlan p, int cell) {
         var entry = p.entries[p.model.cells()[cell]];
+        var drawn = entry.state();
+        if (drawn != null && drawn.is(Blocks.CHEST) && drawn.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+            var to = ChestBlock.getConnectedDirection(drawn);
+            int other = adjacent(p, cell, to);
+            var mate = other < 0 || p.model.cells()[other] < 0 ? null : p.entries[p.model.cells()[other]].state();
+            return mate != null && mate.is(Blocks.CHEST) && !drawn.getValue(ChestBlock.WATERLOGGED)
+                    && !mate.getValue(ChestBlock.WATERLOGGED) && mate.getValue(ChestBlock.FACING) == drawn.getValue(ChestBlock.FACING)
+                    && mate.getValue(ChestBlock.TYPE) == drawn.getValue(ChestBlock.TYPE).getOpposite() ? to : null;
+        }
         if (!entry.text().equals("minecraft:chest") && !entry.text().equals("chest")) return null;
         Direction found = null;
         for (var side : Direction.Plane.HORIZONTAL) {

@@ -1,5 +1,6 @@
 package dev.olympus.server;
 
+import com.google.gson.JsonElement;
 import com.google.gson.Gson;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.core.BlockPos;
@@ -29,7 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** One outbound, mutually authenticated loopback connection. No game objects leave the server thread. */
 final class ControllerLink implements AutoCloseable {
     private static final Gson JSON = new Gson();
-    private static final int MAX_BYTES = 32768;
+    private static final int MAX_BYTES = Protocol.FRAME_BYTES;
     private static final SecureRandom RANDOM = new SecureRandom();
     private final UUID world;
     private final Thread worker;
@@ -120,13 +121,22 @@ final class ControllerLink implements AutoCloseable {
     Ticket request(UUID id, UUID agent, String purpose, Object request) {
         var session = current;
         if (session == null) throw new IllegalStateException("Controller disconnected");
+        var frame = frame(purpose, request);
         var ticket = new Ticket(id, agent, world, session);
         if (session.pending.putIfAbsent(id, ticket) != null) throw new IllegalStateException("Duplicate request");
-        if (!session.send(Map.of("type", purpose, "request", request))) {
+        if (!session.send(frame)) {
             session.pending.remove(id);
             throw new IllegalStateException("Controller overloaded");
         }
         return ticket;
+    }
+
+    /** An oversized frame would close the link and take every other conversation with it, so it is never sent. */
+    static JsonElement frame(String purpose, Object request) {
+        var frame = JSON.toJsonTree(Map.of("type", purpose, "request", request));
+        if (JSON.toJson(frame).getBytes(StandardCharsets.UTF_8).length > MAX_BYTES)
+            throw new IllegalStateException("The request is too long. Shorten the brief");
+        return frame;
     }
 
     private record Experience(UUID worldId, UUID agentId, UUID eventId, String skill, String status,

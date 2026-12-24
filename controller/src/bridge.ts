@@ -2,11 +2,12 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type Socket } from 'node:net';
 import { z } from 'zod';
-import { ArchitectureCommand, CommandError, CommandSchema, ExperienceSchema, IdSchema, OutcomeSchema, ReportConflict } from './contracts.js';
+import { ArchitectureCommand, CommandError, CommandSchema, designLimits, ExperienceSchema, IdSchema, OutcomeSchema, ReportConflict } from './contracts.js';
 import { EventSchema, type OlympusEngine } from './engine.js';
 import { UnansweredSchema } from './chat-triage.js';
 
-const maxBytes = 32_768;
+// One frame holds the largest design request or drawing. ControllerLink.java has the same number.
+const maxBytes = designLimits.frame;
 const maxRequests = 32;
 const hex = z.string().regex(/^[0-9a-f]{64}$/u);
 const hello = z.strictObject({ type: z.literal('hello'), version: z.literal(1), nonce: hex, proof: hex });

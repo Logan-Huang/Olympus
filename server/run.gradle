@@ -16,6 +16,7 @@ def readProperties = { File path ->
 def geometryWorld = new File(disposable.parentFile, UUID.randomUUID().toString())
 def galleryWorld = new File(disposable.parentFile, UUID.randomUUID().toString())
 def schematicWorld = new File(disposable.parentFile, UUID.randomUUID().toString())
+def twinWorld = new File(disposable.parentFile, UUID.randomUUID().toString())
 def houseWorld = new File(disposable.parentFile, UUID.randomUUID().toString())
 def treeWorld = new File(disposable.parentFile, UUID.randomUUID().toString())
 def samples = new File(disposable.parentFile, UUID.randomUUID().toString())
@@ -46,6 +47,12 @@ def registerServer = { String name, int phase ->
             if (phase == 90 && providers.gradleProperty('customHall').getOrElse('false').toBoolean()) {
                 systemProperty 'olympus.test.customHall', 'true'
                 timeout = Duration.ofMinutes(10)
+            } else if (phase >= 280 && phase <= 282) {
+                // Building crews on deep flat ground (SiteLab). Every -Ptwin... and -Plab... value reaches the scene.
+                timeout = Duration.ofMinutes(providers.gradleProperty('twinMinutes').getOrElse('40').toInteger())
+                if (phase == 282) systemProperty 'olympus.test.siteLab', providers.gradleProperty('siteLab').getOrElse('')
+                project.properties.findAll { key, value -> key ==~ /(twin|lab)[A-Z][A-Za-z]*/ && value instanceof String }
+                        .each { key, value -> systemProperty "olympus.test.${key}", value }
             } else if (phase >= 93 && phase <= 96) {
                 timeout = Duration.ofMinutes(phase == 95 ? 40 : 15)
                 systemProperty 'olympus.test.schematicCrew', providers.gradleProperty('schematicCrew').getOrElse('3')
@@ -422,6 +429,11 @@ def registerServer = { String name, int phase ->
         def houseReturn = name == 'smokeOrdinaryReturn'
         if (houseSave || houseReturn) systemProperty 'olympus.test.houseBoot', houseSave ? 'save' : 'return'
         if (houseReturn) dependsOn 'smokeOrdinarySave'
+        // Two orders under way, a server restart, and the same two orders finished by the second boot.
+        def twinSave = name == 'smokeTwinRestartSave'
+        def twinResume = name == 'smokeTwinRestart'
+        if (twinSave || twinResume) systemProperty 'olympus.test.twinBoot', twinSave ? 'save' : 'resume'
+        if (twinResume) dependsOn 'smokeTwinRestartSave'
         if (phase == 14 || phase == 100) dependsOn 'smokeGeometry'
         if (phase == 10 || phase == 58) dependsOn makeSamples
         if (phase == 2) dependsOn 'smokeFirst'
@@ -433,7 +445,7 @@ def registerServer = { String name, int phase ->
         }
         def installation = instance == null ? development : new File(instance, 'server/run')
         def acceptance = new File(installation, 'eula.txt')
-        def directory = gallerySave || galleryRestore ? galleryWorld : schematicSave || schematicResume ? schematicWorld : houseSave || houseReturn ? houseWorld : phase == 262 || phase == 263 ? treeWorld :
+        def directory = gallerySave || galleryRestore ? galleryWorld : schematicSave || schematicResume ? schematicWorld : houseSave || houseReturn ? houseWorld : twinSave || twinResume ? twinWorld : phase == 262 || phase == 263 ? treeWorld :
                 phase == 5 || phase == 14 || phase == 100 ? geometryWorld : phase >= 3 ? new File(disposable.parentFile, UUID.randomUUID().toString()) :
                 (phase ? disposable : installation)
         workingDir directory
@@ -482,7 +494,7 @@ def registerServer = { String name, int phase ->
                 // A natural world has no test floor to guard. A protected layer there only stops the miner from going down.
                 def wild = phase == 274 || phase == 182 && providers.gradleProperty('netherWild').getOrElse('false').toBoolean()
                 new File(configDir, 'olympus-protected.txt').text = wild ? 'minecraft:overworld -64 318 -64 64 318 64'
-                        : phase == 95 || phase == 182 || phase == 183 || phase == 264 || phase == 276 || phase == 278 ? 'minecraft:overworld -64 -20 -64 64 -20 64' : tallManor
+                        : phase == 95 || phase == 182 || phase == 183 || phase == 264 || phase == 276 || phase == 278 || phase >= 280 && phase <= 282 ? 'minecraft:overworld -64 -20 -64 64 -20 64' : tallManor
                         ? 'minecraft:overworld -64 -45 -64 64 -45 64'
                         : phase == 18 || phase == 20 || phase == 38 || phase == 46 || phase == 58 || phase == 62 || phase == 64 || phase == 66 || phase == 68 || phase == 78 || (phase == 82 && providers.gradleProperty('hillside').getOrElse('false').toBoolean())
                         ? 'minecraft:overworld -64 -50 -64 64 -50 64' : 'minecraft:overworld -64 -55 -64 64 -55 64'
@@ -524,7 +536,7 @@ def registerServer = { String name, int phase ->
                 else if (phase == 200 && providers.gradleProperty('naturalCrystals').getOrElse('false').toBoolean())
                     defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 // Nine blocks of rock and three of soil, deep enough for a pit of five.
-                else if (phase == 278) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
+                else if (phase == 278 || phase >= 280 && phase <= 282) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
                     'generate-structures':'false', 'difficulty':'normal', 'max-tick-time':'-1',
                     'generator-settings':groovy.json.JsonOutput.toJson([
                         biome:'minecraft:plains', layers:[[block:'minecraft:bedrock', height:1], [block:'minecraft:stone', height:8],
@@ -572,6 +584,8 @@ def registerServer = { String name, int phase ->
                         new File(directory, 'gallery-saved').toPath())
                 if (schematicSave) java.nio.file.Files.move(new File(directory, 'passed-96').toPath(),
                         new File(directory, 'schematic-saved').toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                if (twinSave) java.nio.file.Files.move(new File(directory, 'passed-281').toPath(),
+                        new File(directory, 'twin-saved').toPath())
                 if (houseSave) java.nio.file.Files.move(new File(directory, 'passed-245').toPath(),
                         new File(directory, 'house-saved').toPath())
             }
@@ -735,6 +749,10 @@ registerServer('smokeUnfinishedReturn', 263)
 registerServer('smokeTreeRest', 264)
 registerServer('smokeTreeFelling', 260)
 registerServer('smokeSiteHoles', 278)
+registerServer('smokeTwinSites', 280)
+registerServer('smokeTwinRestartSave', 281)
+registerServer('smokeTwinRestart', 281)
+registerServer('smokeSiteLab', 282)
 registerServer('smokeNights', 274)
 registerServer('smokeMeleeDuels', 272)
 registerServer('smokeRangedDuels', 270)

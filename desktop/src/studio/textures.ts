@@ -29,6 +29,32 @@ const palette: Record<string,number> = {
   red_tulip:0xfa1924, pink_tulip:0xff8db4, white_tulip:0xfff6f4, orange_tulip:0xff722b,
   dandelion:0xffd015, peony:0xf580a4, lilac:0xca79ff, rose_bush:0xe51f30, sunflower:0xffc417,
   azure_bluet:0xfeffed, lily_of_the_valley:0xf8fefa, pink_petals:0xf795be, torchflower:0xf77322,
+  smooth_stone:0xa1a1a3, diorite:0xc3c3c5, clear:0x68adc2, polished_blackstone:0x37323d, gilded_blackstone:0x4a3a30,
+  quartz_bricks:0xf1e6dc, quartz_pillar:0xf4eade, purpur_pillar:0xba75cb, polished_basalt:0x5a5961, smooth_basalt:0x4a4a52,
+  tuff_bricks:0x626b61, polished_tuff:0x636c66, polished_calcite:0xe6e4dd, polished_calcite_bricks:0xe0ded6, calcite_pillar:0xe8e5dc,
+  packed_mud:0x8e6b50, mud:0x3d3a3e, red_sand:0xbe6621, red_sandstone:0xba631d, cut_red_sandstone:0xbe6621, smooth_red_sandstone:0xb5601c,
+  snow:0xf9fefe, snow_block:0xf6fcfd, snow_bricks:0xe9f3f6, packed_ice:0x8fb4f7, packed_ice_bricks:0x86acef, blue_ice:0x74a7fd,
+  end_stone:0xdbdf9e, end_stone_bricks:0xdae0a2, netherrack:0x622626, soul_sand:0x513e32, soul_soil:0x4b392e, magma_block:0x8f3f1f,
+  nether_wart_block:0x730302, warped_wart_block:0x167879, crimson_nylium:0x831f1f, warped_nylium:0x2b7265, glowstone:0xf0c274,
+  sea_lantern:0xd6e8e0, ochre_froglight:0xfaf0c4, verdant_froglight:0xe1f5de, pearlescent_froglight:0xf5e7ee, end_rod:0xf4eee6, end_rod_light:0xfff3e4,
+  sulfur:0xd9cf62, polished_sulfur:0xe0d671, sulfur_bricks:0xd1c65a, cinnabar:0xa23a33, polished_cinnabar:0xb0433a, cinnabar_bricks:0x98352f,
+  resin_block:0xe06a16, resin_bricks:0xcf5a16, slime_block:0x70bf5b, honey_block:0xfbb934, dripstone_block:0x866c5c, bone_block:0xe5e1cf,
+  hay_block:0xc5a01b, straw_bed:0xd0ad3a, wheat:0xc9a94a, carrots:0xe58a24, potatoes:0x9bb04a, beetroots:0xa14a55, farmland:0x6f4a2b,
+  pumpkin:0xc87417, carved_pumpkin:0xc87417, jack_o_lantern:0xe8912a, melon:0x6f9a24, cactus:0x55822f, dried_kelp_block:0x333b25,
+  coal_block:0x141414, raw_iron_block:0xa6886c, raw_copper_block:0x9a6a4f, raw_gold_block:0xdda92f, redstone_block:0xb01a07, lapis_block:0x1f438c,
+  diamond_block:0x63ece4, obsidian:0x14101e, crying_obsidian:0x2b0f42, mycelium:0x706367, mushroom_block:0x95705a, brown_mushroom_block:0x95705a, red_mushroom_block:0xc82e2d,
+  mangrove_roots:0x4b3b26, muddy_mangrove_roots:0x443a33, bamboo_mosaic:0xc2ac54, pale_moss:0x6b7169, moss:0x659534,
+  copper:0xc1694f, exposed_copper:0xa27e68, weathered_copper:0x6d9471, oxidized_copper:0x53a486, copper_metal:0xc1694f,
+  loom:0xa98a63, smoker:0x57524a, blast_furnace:0x515052, fletching_table:0xc7b484, smithing_table:0x3b3c47, dispenser:0x7a7a7a, dropper:0x7a7a7a,
+  note_block:0x5b3a28, jukebox:0x5e3f2d, target:0xe5b3a4, redstone_lamp:0x7a4a2a, bee_nest:0xcaa04b, beehive:0xb48f58, chiseled_bookshelf:0xb1905a,
+  anvil:0x484848, hopper:0x45464a, cauldron:0x4a494a, lectern:0xad8a53, candle_wax:0xeadcb4, soul_flame:0x34edff, amethyst_cluster:0xa67fd0, spore_blossom:0xcf619e,
+  dead_tube_coral_block:0x827b78, dead_brain_coral_block:0x7c7572, dead_bubble_coral_block:0x837b78, dead_fire_coral_block:0x857d78, dead_horn_coral_block:0x867e79,
+  open_eyeblossom:0xe58a3f, closed_eyeblossom:0x8b8f8c, golden_dandelion:0xffc933, red_shrub:0xa8402f, bush:0x6f9a34, firefly_bush:0x5f7d3d,
+  pitcher_plant:0x7585c4, wildflowers:0xf3d94a, leaf_litter:0x9a5f33, dead_bush:0x8f6a35, short_dry_grass:0xb59a58, tall_dry_grass:0xb59a58, cactus_flower:0xe46fa0,
+  big_dripleaf:0x6f9133, small_dripleaf:0x6f9133, hanging_roots:0xa1735c, bamboo_leaves:0x6f9a34, large_fern:0x459135, tall_grass:0x72a543,
+  crimson_fungus:0xa52c25, crimson_roots:0x7e082b, warped_fungus:0x4a8a7a, warped_roots:0x149c8f, nether_sprouts:0x149c8f, shelf_mushroom:0xc98a55,
+  jungle_leaves:0x4f9a2b, acacia_leaves:0x6f9330, mangrove_leaves:0x5a8f2e, pale_oak_leaves:0x8b9487, red_poplar_leaves:0xb8432b, orange_poplar_leaves:0xd97b28,
+  yellow_poplar_leaves:0xe2b63a, composter:0x8a5f35, decorated_pot:0x9b5540, shulker_box:0x8b618b,
 };
 const dye:Record<string,number> = {
   white:0xfff6e6, light_gray:0xa49995, gray:0x625c67, black:0x272132,
@@ -50,12 +76,30 @@ const aliases:Record<string,string> = {
   weathered_copper:'weathered_cut_copper', moss_carpet:'moss_block', barrel:'spruce',
   crafting_table:'oak', composter:'spruce', chest:'oak', dark_oak_sign:'dark_oak', bamboo_block:'bamboo',
 };
+const shape=/_(stairs|slab|wall|planks|fence_gate|fence|trapdoor|door|log|wood|stem|hyphae|button|pressure_plate|shelf|wall_hanging_sign|hanging_sign|wall_sign|sign|sapling)$/;
+const paint=/_(wool|concrete_powder|concrete|wall_banner|banner|carpet|bed|glazed_terracotta|terracotta|candle|shulker_box)$/;
+const parts=/_(bars|chain|grate|bulb|chest|lantern|torch|wall_torch|lightning_rod)$/;
+function known(name:string):number|undefined {
+  const own=palette[name]??palette[aliases[name]??''];
+  if(own!==undefined||/^(?:stone|quartz)$/.test(name)) return own;
+  return dye[name.replace(paint,'')];
+}
+/** The base colour of generated artwork. Unknown names fall back step by step: the shape, the treatment,
+ * then the material itself, so a new variant looks like its family. */
 export function pigment(name:string) {
-  const key=name.replace(/^waxed_|^mossy_|^cracked_|^stripped_/,'').replace(/_(stairs|slab|wall|planks|fence_gate|fence|trapdoor|door|log|wood|stem|hyphae|button|pressure_plate)$/,'');
-  if (name.includes('glass')) return glass[name.split('_stained_')[0]!]??0x68adc2;
-  if (name.includes('lightning_rod')) return 0xb67542;
-  const color=key.replace(/_(wool|concrete|banner|carpet|bed|terracotta)$/,'');
-  return palette[name] ?? palette[aliases[key]??key] ?? dye[color] ?? 0x998078;
+  if(name.startsWith('potted_')) return palette.flower_pot!;
+  const key=name.replace(/^waxed_|^mossy_|^cracked_|^stripped_/,'').replace(shape,'');
+  if (name.includes('glass')) return glass[name.split('_stained_')[0]!]??(name==='tinted_glass'?0x2c2533:0x68adc2);
+  if (name==='lightning_rod'||name==='waxed_lightning_rod') return 0xb67542;
+  if (/^heavy_/.test(name)) return palette.iron_block!;
+  if (/^light_weighted/.test(name)) return palette.gold_block!;
+  const found=known(name)??known(key);
+  if(found!==undefined) return found;
+  const metal=/^(?:waxed_)?(?:(exposed|weathered|oxidized)_)?(?:chiseled_)?(?:copper|lightning_rod)(?:_|$)/.exec(name);
+  if(metal) return palette[metal[1]?metal[1]+'_copper':'copper']!;
+  if(/^(?:iron|soul_|redstone_|wall_torch|lever)/.test(name)) return palette[/torch/.test(name)?name.startsWith('soul')?'soul_lantern':'torch':'iron']!;
+  const base=key.replace(/^(?:chiseled|polished|smooth|cut)_/,'').replace(parts,'');
+  return known(base)??known(base+'s')??known(base+'_block')??known(base.replace(/_(?:bricks?|tiles?|pillar|block|carpet)$/,''))??0x998078;
 }
 export function hash(x:number,y:number,z=0) {
   let k=Math.imul(x,374761393)^Math.imul(y,668265263)^Math.imul(z,2246822519);
@@ -79,7 +123,7 @@ const cobbleRelief=Float32Array.from({length:256},(_,i)=>{
   }
   return shade*(second-nearest<2.8?.65:second-nearest<4.5?1.10:1);
 });
-export type Finish = 'face'|'top'|'side'|'bottom'|'lit'|'bark'|'end'|'wood'|'board'|'iron'|'flower'|'upper'|'lower'|'foliage'|'vine'|'grass'|'ground'|'glass'|'soil'|'flame'|'door'|'upperDoor'|'hatch';
+export type Finish = 'face'|'front'|'top'|'side'|'bottom'|'lit'|'bark'|'end'|'wood'|'board'|'iron'|'flower'|'upper'|'lower'|'foliage'|'vine'|'grass'|'ground'|'glass'|'soil'|'flame'|'door'|'upperDoor'|'hatch';
 export function texture(id:string,finish:Finish) {
   const installed=studioTile(id,finish);
   if(installed) return installed;
@@ -87,8 +131,9 @@ export function texture(id:string,finish:Finish) {
   if(upper) finish='door';
   const pixels=new Uint8ClampedArray(tileSize*tileSize*4);
   const base=pigment(id.replace(/^stripped_/,''));
+  const lamp=/froglight|sea_lantern|glowstone|redstone_lamp|_bulb$/.test(id);
   const stagger=/brick|tile|cut_copper|purpur|dark_prismarine/.test(id);
-  const mottled=/stone|cobble|dirt|gravel|andesite|calcite|deepslate|amethyst/.test(id);
+  const mottled=/stone|cobble|dirt|gravel|andesite|calcite|deepslate|amethyst|diorite|granite|tuff|mud|sulfur|cinnabar|nylium|netherrack|soul_|mycelium|podzol|obsidian|basalt/.test(id)&&!/^(?:smooth_stone|glowstone|redstone)/.test(id);
   const chunky=/cobble|gravel/.test(id);
   const plant=/peony|rose_bush|lilac|sunflower/.test(id);
   for(let v=0;v<32;v++) for(let u=0;u<32;u++){
@@ -137,7 +182,7 @@ export function texture(id:string,finish:Finish) {
         if(clear)alpha=(glint>3&&glint<6)||glint===10?148:74;
       }
     } else if(finish==='ground'||finish==='soil') {
-      if(finish==='ground')col=0x648434;
+      if(finish==='ground'&&id==='grass_block')col=0x648434;
       if(finish==='soil' && y<13-Math.round(hash(x,8)*3)) col=0x855132;
       light=1+noise*1.4+(b-.5)*.16;
       if(a>.93) light+=.12;
@@ -183,6 +228,27 @@ export function texture(id:string,finish:Finish) {
     } else if(id==='furnace') {
       if(x===0||x===15||y===0||y===15)light*=.65;
       if(finish==='face'&&x>=2&&x<=13&&((y>=2&&y<=6)||(y>=10&&y<=12)))col=0x251f24;
+    } else if(finish==='front'&&/^(?:carved_pumpkin|jack_o_lantern)$/.test(id)) {
+      const face=y>7&&y<12&&(x>2&&x<6||x>9&&x<13)||y>2&&y<6&&x>2&&x<13&&!(y===5&&x%4===3);
+      if(face)col=id==='jack_o_lantern'?0xfff09a:0x3b2208;else light*=x%5===0?.82:1;
+    } else if(lamp) {
+      const frame=x===0||y===0||x===15||y===15,ring=Math.max(Math.abs(x-7.5),Math.abs(y-7.5));
+      light=frame?.72:.95+(7-ring)*.03+noise;
+    } else if(/^(?:pumpkin|carved_pumpkin|jack_o_lantern|melon|hay_block|dried_kelp_block)$/.test(id)) {
+      light=(x%5===0?.8:1.02)+noise;
+      if(id==='hay_block'&&(y===4||y===11))col=0x9b3f26;
+    } else if(/_grate$/.test(id)) {
+      if((x%4===1||x%4===2)&&(y%4===1||y%4===2))alpha=0;else light=.95+noise+(x%4===0||y%4===0?-.14:0);
+    } else if(id==='mangrove_roots') {
+      if(b<.42&&a<.8)alpha=0;
+    } else if(/_shulker_box$|^shulker_box$|glazed_terracotta$/.test(id)) {
+      const ring=Math.max(Math.abs(x-7.5),Math.abs(y-7.5));
+      light=(ring>6.6?.78:id.includes('glazed')&&(x+y)%5<2?1.18:1)+noise;
+    } else if(/^chiseled_/.test(id)) {
+      const ring=Math.floor(Math.max(Math.abs(x-7.5),Math.abs(y-7.5)));
+      light=(ring===7||ring===4?.76:ring===5?1.08:1)+noise;
+    } else if(finish==='side'&&/_pillar$|^(?:polished_)?basalt$|^bone_block$/.test(id)) {
+      light=(x%4===0?.8:x%4===1?1.07:1)+noise;
     } else if (stagger) {
       const small=/deepslate_tile|nether_brick|^brick/.test(id);
       const copper=/copper|purpur|prismarine/.test(id);

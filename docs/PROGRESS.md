@@ -1,4 +1,57 @@
-# Progress · December 23, 2026
+# Progress · December 24, 2026
+
+## December 24 · Both houses get finished
+
+On `main`, not installed on a running server. Everything ran in disposable worlds, with no gifts of items during play, no external model and the shipped rate limits. The numbers were measured before the food and shield work was merged in, unless a line says otherwise. The reference is the snapshot that came with the [reproduction brief](CLAUDE_CONSTRUCTION_JOB.md).
+
+The [two orders](TESTING.md#two-orders-at-once-and-the-building-scenes) stood still because of many small things at once. Builders walked over the whole plot for each block and climbed a new pillar for every few. A teammate on a fruitless trip counted as supply for hours. A cell was given up because of snow nobody had looked at. Doors were drawn with a hinge the game never sets. After a restart old temporary blocks turned into obstacles. The change is described in [ADR 0046](DECISIONS/0046-building-crews.md).
+
+| Scene, seed 1, 25 residents | Before | Now |
+|---|---|---|
+| Lodge, undisturbed | 657 of 1,240 after 36,000 work ticks | finished, 16,856 |
+| Cottage, undisturbed | 136 of 142 after 36,000 | finished, 2,294 |
+| Longest pause of the lodge | 3,720 | 1,812 |
+| Clicks nobody could make, lodge | 5,587 | 5 |
+| Lodge with a raid | 654 after 36,000 | finished, 13,534 |
+| Cottage with a raid | 141 of 142 | finished, 2,241 |
+| Lodge over a restart | 613 after 36,000 | finished, 12,743 |
+| Cottage over a restart | 141 of 142 | finished, 2,644 |
+| Last twelve blocks of the cottage, three builders | 0 of 4 runs | 3 of 3 runs, 1,192 to 2,160 ticks |
+| Deaths | 0 | 0 |
+
+- **Speed with full packs.** One builder on the cottage 2,297 → 1,282 ticks, four builders on a small lodge 4,611 → 2,724. Sixteen builders finish the 1,240 blocks in 2,566 ticks where the old crew stood at 966 after 4,000. One run each. A timing of a real player does not exist, so there is no claim about human speed.
+- **Material.** Over the whole lodge about a third of the crew's time goes into fetching, a quarter into waiting, mostly for the course below, and a fifth to a quarter into walking. Laying blocks is one percent. Fetching and waiting are the next things to make faster.
+- **Hand-overs.** About a third of the hand-overs between builders succeed, as before. The longest one is shorter.
+
+**Together with the food and shield work.** One run each on the code that is on `main`:
+
+| Scene, seed 1 | Lodge | Cottage | Longest pause of the lodge |
+|---|---|---|---|
+| Undisturbed | finished, 16,051 | finished, 2,067 | 1,559 |
+| With a raid | finished, 18,246 | finished, 1,899 | 3,419 |
+| Over a restart | finished, 24,783 | finished, 2,704 | 6,923 |
+
+Nobody died and nothing was left over. Of two earlier restart runs on this merge one failed. Both houses stood, but a furnace and one block of dirt were left in the yard. The furnace is fixed: a builder waited on top of it, so nobody could take it away, and the rule for breaking blocks did not let a crew take a furnace from its own yard. `KilnTopProbe` shows both. **The dirt can still happen.** It was a step in a pit three deep beside the house, and the clean-up does not look below the ground beside the plot.
+
+On the same code `build` with 1,649 unit tests, `smokeBase`, `smokeWilderness` on seed 1, `smokeSchematicResume` and the wall and snow runs passed. `smokeCoordination` fails now and then, and did so before this work: with two servers on the machine it passed five of five here and five of six on the old `main`. In about one of twenty hand-overs the donor picks up its own logs and has to try again, which the scene counts as a failure. With more servers on the machine the split of work also comes too late for its 400 ticks.
+
+**Required checks.** On the final code `build` and all the checks the brief lists pass. `smokeSiteHoles`, which the testing guide asks for with changes like these, **fails** in two of 42 cases (`door-boards` 234 ticks in a pit with 200 allowed, `closet-bare` stays on a porch roof). It passed before.
+
+## December 24 · Materials, Astra and large bases
+
+- **One shared book of finds.** What one resident sees, holds or finds in a chest counts for all of them and is saved with the world. 57 families are to be found, six are known from the first day. Each material is unknown, discovered, obtainable or in stock ([ADR 0044](DECISIONS/0044-materials-and-drawing-language.md)). In the scene six families were in the record 64 ticks after three residents had found them, and all six were back after a real restart with only a newcomer on.
+- **The drawing language** has shapes, sections and repeats in place of 96 single strokes, and knows direction, halves and joints of a block ([ADR 0048](DECISIONS/0048-drawing-language.md)). Of the 1,311 blocks of the game 1,072 can be drawn, 56 can never be placed by a player and 183 are left out on purpose.
+- **Shapes in the world.** 810 stairs, doors, lamps, walls, beds and the like were ordered in small yards and compared with the drawing: 685 exact, 123 with a difference that does not matter such as a leaf's distance, one wrong, one never laid.
+- **From a drawing to a house.** A cottage of 622 blocks in the new language went through Studio, the owner's approval and the building site. Six residents laid 608 of its blocks in 16,721 ticks. The model's answer was a prepared stand-in, because no paid request was made.
+- **Large bases** are planned as one master plan with up to 64 sections ([ADR 0050](DECISIONS/0050-megabases.md)). A drawing of 268,800 blocks is analysed in 3.0 seconds outside the server thread. A castle of eight sections and 2,032 blocks was finished by twelve residents in 17,179 ticks, with nothing wrong and nothing forgotten. The blocks lay ready in a depot. Nothing larger was built.
+- **Late game.** One enchanted shovel after four looks at the table brought 12 mycelium and mushroom blocks home. Glowstone (30 dust) and blackstone (25) came home in 1,413 ticks from a staged cavern. Quartz comes home but slowly: 92 pieces in 19,115 ticks over all trips that returned with any, about 208 ticks each. A traveller died in a lava lake on the last run. The step that led there is removed, and no scene has run since. An order for 40 quartz blocks was still at 0 after 6,400 ticks. Residents leave alone what somebody built in the Nether, shown by unit tests only.
+
+## December 24 · Chests in the houses, and blasts
+
+- **Storage.** Chests in a finished building belong to the crew's storage. New chests go into a house, and those that stand about are emptied, taken down and carried in. In the scene with a real restart in between four chests outside became none after 2,022 ticks, 176 of 208 goods lay indoors and another resident had fetched the other 32. A full pack was unloaded in 130 ticks without a new chest outside, and a player's private chest was not touched. A full house, joined chests and `/olympus sharehouse` have not run in a scene.
+- **Damage record.** Every block that a blast destroys near a building is noted with its state: 241 of 241 in the scene, none wrong, and the same after a restart. Before nothing was noted. ([ADR 0051](DECISIONS/0051-damage-record.md))
+- **Repairs.** Damaged houses are usually rebuilt, with known gaps after a restart or a Stop. After three creepers at once 37 of 310 blocks were gone, the house was whole again after 6,980 ticks and the chest contents were back. The scene with a restart has not passed in five runs: twice the house was whole and only a furnace or the crew was late, three times one or two blocks stayed open or the run crashed on a fault that is fixed. After Stop and Start 9 of 39 blocks were still open. Residents sometimes use up iron they picked up from a broken chest. Craters in the yard are mostly filled (57 open cells to 21, 139 to 38) but not completely, because residents dug new stairs there. They no longer start a mine beside a building, which no full scene has confirmed yet.
+- **Creepers near the houses.** Over eight situations with six rounds each there were 31 blasts near a house before and 7 now, 73 house blocks lost and 33. Six of the 7 blasts are a lone player with no resident near, whom nobody protects. Without that case it is 25 to 1. The game rules, the spawning and what a creeper can destroy are unchanged, so zero is not promised.
 
 ## December 23 · Snow inside unfinished rooms and workshop access
 
@@ -54,6 +107,7 @@ Disposable runs with one empty-handed worker and no external model measured the 
 - [Three-worker shelters](TESTING.md#check-base) passed at normal speed. The empty-inventory base finished 32/32 with a torch. On seed 1, Atlas, Athena and Hermes spawned at (158, 71, 151), (162, 71, 155) and (151, 75, 154). The enclosure at (157, 71, 149) finished 31/31 before nightfall, unlit, at the 1,000-work-tick check.
 
 After the approved in-place restart, the running jar matched both test builds. The world ID, seed and all 25 agent identities, modes and priorities matched the pre-stop snapshot. During nine seconds of ordinary play the observed log counts for bot9, bot12 and bot22 rose from 2, 0 and 2 to 5, 4 and 5 spruce logs. The swimming measurements above come from disposable worlds.
+
 ## December 23 · Food and shields for miners
 
 Not installed on a running server. Everything ran in disposable worlds, with no gifts of items and no change to the terrain.

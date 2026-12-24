@@ -1,28 +1,21 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { Box, FolderOpen } from 'lucide-react';
 import { BlueprintFile } from './data';
 import { readLibrarySchematic } from './runtime';
+import { countBlocks } from './studio/grid';
 import type { StudioPlan } from './studio/types';
 import { Modal } from './ui';
 
 const StudioScene=lazy(async()=>({default:(await import('./studio/StudioScene')).StudioScene}));
 
-function Layers({plan}:{plan:StudioPlan}) {
-  const [top,setTop]=useState(plan.height);
-  const cut=top<plan.height;
-  const view=useMemo(()=>cut?{...plan,height:top,blocks:plan.blocks.filter(b=>b.y<top)}:plan,[plan,top,cut]);
+function Design({plan}:{plan:StudioPlan}) {
   return <>
     <div className="project-scene">
-      {!view.blocks.length ? <span>No blocks on these layers.</span> :
-        <Suspense fallback={<span role="status">Preparing the model…</span>}>
-          <StudioScene plan={view} front={0} custom cutaway={cut}/>
-        </Suspense>}
+      <Suspense fallback={<span role="status">Preparing the model…</span>}><StudioScene plan={plan} front={0} custom/></Suspense>
     </div>
     <div className="row spread wrap saved-caption">
-      <div><h3>{plan.name}</h3><small>{plan.width} × {plan.depth} × {plan.height} · {plan.blocks.length.toLocaleString()} blocks</small></div>
-      <label className="row">Through layer {top} / {plan.height}
-        <input type="range" min={1} max={plan.height} value={top} onChange={e=>setTop(e.currentTarget.valueAsNumber)}/>
-      </label>
+      <div><h3>{plan.name}</h3><small>{plan.width} × {plan.depth} × {plan.height} · {countBlocks(plan).toLocaleString()} blocks</small></div>
+      <small>Section opens single layers or cuts the building open from one side.</small>
     </div>
   </>;
 }
@@ -64,7 +57,7 @@ function Viewer({files,close}:{files:string[];close:()=>void}) {
       </div>
       {loading&&<p role="status">Reading blocks…</p>}
       {error&&<p role="alert" className="danger">{error}</p>}
-      {plan&&<Layers plan={plan}/>}
+      {plan&&<Design key={name} plan={plan}/>}
     </div>
   </Modal>;
 }

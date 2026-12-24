@@ -25,7 +25,7 @@ final class CaveRoute {
             var hit = Sight.soil(p, end);
             if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
             var face = hit.getBlockPos();
-            if (face.getY() <= lip.getY() - 4 && !claims.inYard(face) && !claims.building(face)
+            if (face.getY() <= lip.getY() - 4 && !claims.inYard(face) && !claims.building(face) && !Craters.homeGround(p.level(), face)
                     && Protection.permits(p, face) && natural(p.level().getBlockState(face))) return true;
         }
         return false;
@@ -48,7 +48,7 @@ final class CaveRoute {
             for (var along : new Direction[]{right, right.getOpposite()}) {
                 var bank = here.relative(along);
                 if (trail.avoidReturn(here, along) || trail.tread(bank.below()) || trail.tread(bank)
-                        || trail.tread(bank.below(2)) || claims.inYard(bank) || claims.building(bank)
+                        || trail.tread(bank.below(2)) || claims.inYard(bank) || claims.building(bank) || Craters.homeGround(p.level(), bank)
                         || !Protection.permits(p, bank)) continue;
                 // Each call only needs evidence of the next visible cut.
                 for (int dy = 1; dy >= -1; dy--) {
@@ -73,7 +73,7 @@ final class CaveRoute {
         Choice best = null;
         for (var dir : new Direction[]{preferred, preferred.getClockWise(), preferred.getCounterClockWise(), preferred.getOpposite()}) {
             var end = here.relative(dir);
-            if (trail.avoidReturn(here, dir) || claims.inYard(end) || claims.building(end)) continue;
+            if (trail.avoidReturn(here, dir) || claims.inYard(end) || claims.building(end) || Craters.homeGround(p.level(), end)) continue;
             var surface = terrain.at(new NavigationRoute.Cell(end.getX(), end.getZ()));
             if (!surface.reachableFrom(floor, surface.y()) || surface.y() != Math.rint(surface.y())
                     || Math.abs(here.getY() - surface.y()) > 1 || surface.y() < Prospect.DIAMOND_LEVEL) continue;

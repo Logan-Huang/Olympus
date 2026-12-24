@@ -21,12 +21,12 @@ test('local areas and progress are world-specific, normalized and validated on l
   assert.equal(widthOf(area),32);assert.equal(depthOf(area),20);
   assert.deepEqual(readAreas(writeAreas([area])),[area]);
   assert.deepEqual(readAreas(null),[]);
-  for(const invalid of [{...area,focus:{x:99,z:3}},{...area,name:''},{...area,b:{x:234,z:2}},
+  for(const invalid of [{...area,focus:{x:99,z:3}},{...area,name:''},{...area,b:{x:300,z:2}},
     {...area,trails:[{...path,checked:[-1]}]},{...area,trails:[{...path,points:[from,to]}]},
     {...area,trails:[{...path,action:'send'}]}]) {
     assert.throws(()=>readAreas(JSON.stringify([invalid])));
   }
-  assert.throws(()=>writeAreas([{...area,a:{x:0,z:0}}]));
+  assert.throws(()=>writeAreas([{...area,a:{x:-300,z:0}}]));
 });
 
 test('all four town gates stay open with no duplicate corners or gaps between wall orders',()=>{

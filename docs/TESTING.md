@@ -36,6 +36,83 @@ Use `:server:smokeWilderness -PwildernessSeed=1` at normal speed for the generat
 
 Historical local runs took roughly 10 seconds for Java unit tests, 3 seconds for controller tests, 16 seconds for desktop tests and 6–9 minutes for integrated server runs. These timings guide test selection. They are not timeouts.
 
+## Two orders at once and the building scenes
+
+These scenes answer one question: do crews finish what was ordered, and what holds them up if not. They run on deep flat ground without a world generator, accelerated, without any external model. Everything after the first work tick is the shipped crew with its production defaults. Nothing is handed out during play. Each run needs its own invocation and its own disposable world.
+
+| Task | Scene and evidence |
+|---|---|
+| `:server:smokeTwinSites` (280) | The spruce lodge at 476 of 1,240 and the sandstone cottage at 130 of 142, both resumed from their receipts, with 25 residents. Passes only when both orders are finished and the yards are clean. Budget 36,000 work ticks. |
+| `… -PtwinCase=tail` | The cottage alone, with three residents who already hold the twelve missing sandstone. Budget 6,000. The shortest way to reproduce a last block that never gets laid. |
+| `… -PtwinCase=hostile` | The full scene with one raid at work tick `-PtwinRaid`. |
+| `:server:smokeTwinRestart` (281) | The full scene over two starts of the server. The first start stops while a furnace burns and a temporary block stands. The second start only watches. `-PtwinCase=small` is a short workshop variant and `-PtwinStop=crash` resumes from receipts 200 ticks older, as after a power cut. Downtime is printed apart and never counted as work. |
+| `:server:smokeSiteLab -PsiteLab=Class` (282) | One of the smaller scenes below. `-PlabCase` picks the case, `-PlabTicks` the budget. |
+
+`-PtwinSeed` moves the snow, the clutter and the places of the crew, `-PtwinTicks` sets the budget, `-PtwinMinutes` the wall clock limit. The geometry, the packs and the budgets of the twin scene are frozen. Compare a change with the unchanged code on the same seed and the same budget, and do not touch the scene in the same commit.
+
+**How to read a run.** `TWIN site=…` every 200 ticks gives the blocks that stand, the longest gap without a verified block, the crew's time by kind of work, scaffold put up and taken down, and the reasons for waiting. `TWIN_TIME` at the end splits the time further and lists every kind of errand with its trips, empty trips and gain. A run that uses its budget up ends as `TIMED OUT` with the open cells, the missing material and what each worker did last. That is never a finished order. Flag any 1,200 work ticks in a row without a block and look for the reason in the log. Single runs of the same code differ by a tenth and more at the same tick, so repeat before crediting a change with a small gain.
+
+| Scene for `-PsiteLab` | What it isolates |
+|---|---|
+| `NearbyWorkProbe` | Walking between blocks, all material in the packs. |
+| `PaceProbe`, `CrewPaceProbe` | How fast one builder is, and what a fourth, an eighth and a sixteenth builder add to one house. |
+| `ClickProbe` | Cells that are hard to click: ridge ends, beams, hanging stairs, joined chests, doors, recessed glass. Starts with the single clicks of `AimProbe`. |
+| `ScaffoldProbe` | Pillars, ways up and ways out of pockets. |
+| `WorkshopProbe` | Table and furnace beside two overlapping snowy yards. |
+| `KilnProbe`, `KilnEdgeProbe` | Sand to glass and stone to bricks. The second one interrupts: two workers at one furnace, a full pack, a walled off worker, a restart. Every raw piece is followed and none may appear or vanish. |
+| `KilnTopProbe` | The last furnace of a finished site with a builder waiting on top of it. The builder has to make room, a teammate packs the furnace and the site ends. |
+| `CrewStockProbe` | The last material sits in one pack that cannot use it, is far away or is lost. |
+| `CrewBalanceProbe` | Who helps where when a large and a small order run at the same time. |
+| `FoundationProbe`, `FloorStartProbe` | Work under the floor: gaps below a lip, on a slope, over a hollow, in snow, and what an old receipt left behind. The second one asks how long it takes to the first plank when the only way in is on the far side. |
+| `EarthLoadProbe`, `SnowWalkProbe` | Earth for foundations and scaffold, and short walks over thin snow. |
+| `BlastHouseProbe` | A finished house in the snow, six residents and real creepers. `-PlabCase=one` tears open a wall, `three` also a corner and the roof, `human` puts glass into the hole, `mob` a zombie before it, `stop` has the owner stop for a while, `night` starts at dusk. `all` is three blasts at once, the glass, the contents of a broken chest and a second house that is hit while it is built. Every cell of the drawing, the ground and the chest are compared. With `:server:smokeTwinRestart -PtwinScene=BlastHouseProbe` the server restarts half way. |
+| `MaterialProbe` | One resident per bench gets the materials that only a skill of its own brings: stonecutter, dyes, concrete, stripped logs, honeycomb, mud, wheat, green copper and more. Case `site` lets three residents build a small pavilion from nine of them. Give `field` and `patina` `-PlabTicks=40000`, or the run only proves that the field was sown and the copper laid out. |
+| `SiteResumeProbe`, `SiteAuditProbe` | What a crew makes of its own receipt after a restart, and proof that the final audit can fail. |
+
+## Materials, the architect and megabases
+
+Run these after a change to discoveries, material planning, gathering, the drawing language, Studio or large bases. All of them run on disposable worlds with a stand-in for the model. None reaches a provider.
+
+| Task | Scene and evidence |
+|---|---|
+| `:server:smokeTwinRestart -PtwinScene=DiscoveryProbe` | Three residents each find something: a cherry tree, clay and tuff, one iron ore, a fortress. Require the families in the one shared record, in the offer that goes with a Studio request and, after a real restart, in the first snapshot of a world where only a newcomer is online. Also loads a copy of the world without the record. |
+| `:server:smokeSiteLab -PsiteLab=MaterialAccessProbe` | Quartz and gold on their way through unknown, discovered, obtainable and in stock, read as the desktop reads them. |
+| `… -PsiteLab=MaterialProbe -PlabCase=snow.flock` | One resident for each bench asks the shipped supply for one building material after another. A line for each gives count, ticks and steps. |
+| `… -PsiteLab=PaletteYardProbe -PlabCase=stairs,doors` | Pairs of residents build one yard for each family of shapes. The world is compared with the drawing: exact, tolerated, wrong or never placed. `-PlabReport=true` prints without failing. |
+| `… -PsiteLab=AstraFlowProbe -PlabCase=studio` | A drawing from the stand-in for Astra through repair, export, preview and approval to a standing building. The scene compares the world with the cells that the TypeScript side expanded, so two readings of the language cannot hide each other's faults. Start it through `controller/test/fixtures/astra-flow.mjs`. |
+| `… -PsiteLab=MegabaseProbe` | A store, a keep, a tower, a bridge, a road, a garden and lanterns, about 2,100 blocks from one approval. `-PlabCase=stop` stops, restarts and reorders. `-PlabCase=load -PlabFile=…` measures what any large drawing costs the server. |
+| `… -PsiteLab=MegabasePlanProbe -PlabCase=plan` | Analysis of drawings of up to a quarter of a million blocks, off the server thread, with nobody building. |
+| `… -PsiteLab=LateGameProbe` | Far hauls, enchanted tools for ice and leaves, and a building order that needs quartz, side by side.  `FarHaulProbe`, `SilkProbe`, `FarOrderProbe` and `EndStoneProbe` run its parts alone. |
+| `… -PsiteLab=SupplyPaceProbe -PlabCase=hall` | How fast a crew gets its material from raw land. |
+
+`-PsiteLab` always belongs to `:server:smokeSiteLab`. A resident that carries nothing but tools and bread has to earn everything else.
+
+### From a drawing to a standing building without a provider
+
+`controller/test/fixtures/astra-flow.mjs` plays Astra inside its own process: no profile, no account, no network provider. Every case first answers with a block that does not exist, so the repair round is part of the run. Compile the controller first (`npm test` in `controller`), then start it from a disposable checkout.
+
+| Command | What to verify |
+|---|---|
+| `node controller/test/fixtures/astra-flow.mjs studio cottage --check` | Request, repair, checked drawing and `.schem`, without a server. Any name from `controller/src/examples` works, or a path to another drawing. |
+| `node controller/test/fixtures/astra-flow.mjs plan aurelia --check` | One master plan, then one request and one repair for each of 14 sections, merged into one file. |
+| `node controller/test/fixtures/astra-flow.mjs house -PlabCrew=3` | An ordinary house order over the authenticated loopback bridge, drawn from the materials the server offers. |
+| `node controller/test/fixtures/astra-flow.mjs studio cottage -PlabCrew=6 -PlabRaw=andesite:12,gravel:24,moss_block:24,poppy:20,cornflower:16,dandelion:16,oxeye_daisy:16,short_grass:48,sheep:6 -PlabStock=shears:1,iron_ingot:8` | The desktop's file is previewed and approved, and residents with iron tools, bread, shears and eight iron ingots (the flat world has no ore) gather, craft and place the rest. |
+
+The scene compares every cell with what TypeScript read, not with the server's own reading, and fails for a wrong state, for an unwanted block in the air and for anything left in the yard. `LAB_PACE` prints blocks, longest gap and newly learned families every 1,000 ticks. `-PlabOut=FILE` writes the standing blocks for a picture beside the drawing. The flat test world stages raw materials before play, 32 blocks from the middle for a Studio order, because a crew leaves flowers, moss and sand within 28 blocks of a site alone. `OLYMPUS_TEST_GRADLE` names another way to start Gradle on a machine that queues its servers.
+
+The examples are test data for both languages. After changing one run `OLYMPUS_WRITE_VECTORS=1 node --test build/test/drawing.test.js` in `controller` and `OLYMPUS_WRITE_VECTORS=1 node --test test/exampleExport.test.ts` in `desktop`, read the difference and commit the results. `StudioFileTest` then reads the same files with the server's code and the game's registry. A block or state the game does not know fails there.
+
+## Blasts, creepers and damaged buildings
+
+Run these after a change to explosions, defence, repairs, craters or the record of finished buildings. The blasts are real ones in disposable worlds: a creeper, TNT, a fireball, a wither skull, an end crystal and a bed. The buildings are staged before the clock starts, so the scenes say nothing about how often a blast happens in play.
+
+| Task | Scene and evidence |
+|---|---|
+| `:server:smokeTwinRestart -PtwinScene=BlastRecordProbe` | Six finished buildings are hit by six kinds of explosion and a seventh was damaged before the record began. Nobody repairs. The record must name every missing cell and no other, also what fell or burnt afterwards, before and after a real restart. |
+| `:server:smokeSiteLab -PsiteLab=CreeperWallProbe` | Creepers right at the wall in eight situations, six rounds each: builders on pillars, on the way home, along the wall, with a stone sword, in a corner, a player with residents twenty blocks away, a player alone, asleep indoors. Compare `near8` and `lostHouse` with the unchanged code on the same seed. A player with no resident near is not protected. |
+| `… -PsiteLab=CreeperSiegeProbe` | A night at a small settlement with a building site. Creepers appear in the dark and at least 24 blocks from everybody. Look for the watch and its rounds, for doors shut behind people, for work ticks lost and for blasts near a building. |
+| `:server:smokeCraters`, `:server:smokeRepair -PblastRepair=true` | The older checks for craters near home and for the paid replacement of single blocks. Both have to stay green. |
+
 ## Timber expeditions and structure loot
 
 Use `SupplyRosterTest`, `SupplyHintsTest`, `TimberRangeTest`, `StructureLootTest`, `PyramidTripTest` and `TreasureFindsTest` for the policy and geometry cases. Run the affected Gradle tasks below in disposable worlds. Each task starts a separate server. Keep the [empty-inventory and generated shelter checks](#check-base) for movement and supply changes.
@@ -339,6 +416,8 @@ Use JDK 25 and the checked-in Gradle wrapper. Run each selected row separately i
 | Gradle task and flags | Expected evidence |
 |---|---|
 | `:server:smokeLandmarks` | Reject a one-wide descending shaft as a cave. Keep a surveyed stair usable, prefer a genuine nearby cave, reject a stale report on inspection and bring back the exposed diamond. |
+| `:server:smokeTwinRestart -PtwinScene=HomeStoreProbe` | Where the crew keeps its things, with a restart in the middle. Three residents finish a small house with a single chest, a double chest and a barrel while four crew chests and one private chest stand outside, beside a house from an earlier version with the same boxes. Require every crew chest gone from the open, all eight boxes on record, a full pack unloaded indoors, 32 diorite found by another resident, every counted item still there, the private chest and a player's things untouched and both doors shut. `-PlabReport=true` only measures. |
+| `:server:smokeSiteLab -PsiteLab=HomeEdgeProbe` | One resident and the awkward cases: a player's half joined to a crew chest, a player's things in it, an old house, a full house, a shut door, and a loaded furnace whose building site has ended. |
 | `:server:smokeForestry -PforestRevisit=true` | Atlas starts empty beside three trees on a flat world. Harvest two, return 128 blocks, record an unsuccessful local search, then find the same forest from the pickup history. Require all 12 logs back at departure after the second trip. One run finished in 3,114 ticks. Repeat with `-PchartGrove=true -PgroveSearch=true` separately for a bluff and a nearby patch of decaying foliage. |
 | `:server:smokeMining -PironRoute=ravine` | Hades witnesses the mouth. Hestia leaves a settlement with a stone pick, furnace, fuel, boards and table, collects raw iron in the open cut and returns with five ingots and no cobblestone. |
 | `:server:smokeMining -PironRoute=cavernBank` | Begin at Y 37 with a stone pick, seven blocks above a chamber. Cut the visible bank through cinnabar and sulfur, cross to exposed iron and physically return with raw iron at full health. Retain the lip and limit tool wear to 30. Keep the distinct `wall` bridge scenario. |

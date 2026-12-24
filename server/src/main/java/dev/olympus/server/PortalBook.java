@@ -48,7 +48,8 @@ final class PortalBook implements AutoCloseable {
         }
     }
 
-    private record Archive(int version, UUID world, List<Spot> spots, List<PortalCourt> courts, boolean wished) {}
+    private record Archive(int version, UUID world, List<Spot> spots, List<PortalCourt> courts, boolean wished,
+                           List<NetherNotes.Find> finds, List<NetherNotes.Miss> misses) {}
 
     private static final int COURTS = 8;
     private final List<Spot> spots = new ArrayList<>();
@@ -56,6 +57,8 @@ final class PortalBook implements AutoCloseable {
     private final List<PortalCourt> courts = new ArrayList<>();
     /** The house being built now should get one. */
     private boolean wished;
+    /** What earlier trips found and did not find. Older archives have none. */
+    private NetherNotes notes = new NetherNotes();
     private final UUID world;
     private final LiveSnapshotWriter<Archive> writer;
 
@@ -70,6 +73,7 @@ final class PortalBook implements AutoCloseable {
             spots.clear();
             courts.clear();
             wished = false;
+            notes = new NetherNotes();
             id = null;
             System.getLogger("olympus").log(System.Logger.Level.WARNING,
                     "event=portals_unavailable type=" + failure.getClass().getSimpleName());
@@ -79,7 +83,7 @@ final class PortalBook implements AutoCloseable {
     }
 
     private void load(Path file, UUID id) throws IOException {
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 65536)
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 131072)
             throw new IOException("Unexpected portal archive");
         var gson = new GsonBuilder().setStrictness(Strictness.STRICT).create();
         var archive = gson.fromJson(Files.readString(file), Archive.class);
@@ -93,9 +97,15 @@ final class PortalBook implements AutoCloseable {
         }
         courts.addAll(archive.courts);
         wished = archive.wished;
+        notes = new NetherNotes(archive.finds, archive.misses);
     }
 
     boolean wished() { return wished; }
+
+    NetherNotes notes() { return notes; }
+
+    /** After a trip changed the notes. */
+    void noted() { publish(); }
 
     void wish(boolean portal) {
         if (wished == portal) return;
@@ -164,6 +174,9 @@ final class PortalBook implements AutoCloseable {
         return best;
     }
 
+    /** Whether the crew knows a lit portal on the Overworld side. */
+    boolean lit() { return spots.stream().anyMatch(s -> s.kind() == Kind.PORTAL && s.dimension().equals(OVERWORLD)); }
+
     static String reply(Spot spot, Point here) {
         if (spot == null) return "We haven't seen a portal here yet. Say “go to the nether” and one of us will build one "
                 + "and go through, or “build a nether portal” to just build it.";
@@ -187,5 +200,6 @@ final class PortalBook implements AutoCloseable {
         if (writer != null) writer.finish(archive());
     }
 
-    private Archive archive() { return new Archive(1, world, List.copyOf(spots), List.copyOf(courts), wished); }
+    private Archive archive() { return new Archive(1, world, List.copyOf(spots), List.copyOf(courts), wished,
+            notes.finds(), notes.misses()); }
 }

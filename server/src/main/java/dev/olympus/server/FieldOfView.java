@@ -31,8 +31,14 @@ final class FieldOfView {
     private static final int MEMORY = 1200;
     private static final int FRONTIER = 1536;
     private static final Direction[] SIDES = Direction.values();
-    private StudioPalette palette;
-    void sharePalette(StudioPalette palette) { this.palette = palette; }
+    private Discoveries discoveries;
+    void share(Discoveries discoveries) { this.discoveries = discoveries; }
+    static Discoveries.Witness witness(net.minecraft.server.level.ServerPlayer viewer, BlockPos at) {
+        // A visitor's sight counts too, and stays anonymous.
+        var name = viewer instanceof EntityPlayerMPFake ? viewer.getGameProfile().name() : null;
+        return new Discoveries.Witness(name != null && name.startsWith("AI.") ? name.substring(3) : null,
+                new Discoveries.Spot(viewer.level().dimension().identifier().toString(), at.getX(), at.getY(), at.getZ()));
+    }
     private static final int[] PITCH = {0, -5, 7, -13, 15, -22, 28, -37, 48, -65, 72, -2};
     private static final class View {
         final LinkedHashMap<BlockPos, Seen> cells = new LinkedHashMap<>();
@@ -53,14 +59,12 @@ final class FieldOfView {
             ores.remove(pos);
         }
 
-        void remember(BlockPos pos, BlockState state, int tick, StudioPalette palette) {
+        void remember(BlockPos pos, BlockState state, int tick) {
             var previous = cells.get(pos);
             if (previous == null || previous.state() != state) {
                 if (previous != null) forget(pos);
                 String block = id(state);
                 byBlock.computeIfAbsent(block, ignored -> new LinkedHashSet<>()).add(pos);
-                if (palette != null && state.getBlock().asItem() instanceof net.minecraft.world.item.BlockItem)
-                    palette.observe(block);
                 if (state.is(BlockTags.OVERWORLD_NATURAL_LOGS)
                         && state.getOptionalValue(BlockStateProperties.AXIS).orElse(null) == Direction.Axis.Y)
                     trunks.add(pos);
@@ -82,10 +86,10 @@ final class FieldOfView {
 
     void fieldSource(BlockState state, BlockPos pos, int tick) {
         var item = id(state);
-        if (item.equals("grass_block") || item.equals("short_grass") || item.equals("white_wool")
+        if (item.equals("grass_block") || item.equals("short_grass")
                 || state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(false)) return;
         if (item.equals("clay")) item = "clay_ball";
-        if (StudioHarvest.supports(item) || FieldMaterials.source(item) || item.equals("moss_carpet")
+        if (!WildSource.at(item).isEmpty() || FieldMaterials.source(item) || item.equals("moss_carpet")
                 || item.endsWith("_log") && HouseEnvelope.log(item))
             forage.remember(item, pos.getX(), pos.getY(), pos.getZ(), tick);
     }
@@ -93,6 +97,7 @@ final class FieldOfView {
     void observe(EntityPlayerMPFake p) {
         if (p.level() != p.level().getServer().overworld()) {
             observers.remove(p.getUUID());
+            if (discoveries != null) glimpse(p);
             return;
         }
         var view = observers.computeIfAbsent(p.getUUID(), ignored -> new View());
@@ -139,11 +144,26 @@ final class FieldOfView {
                 treasure.lookForWater(p, pos, turn, now);
                 checkedShore = true;
             }
-            view.remember(pos,state,now,palette);
+            view.remember(pos,state,now);
+            if (discoveries != null) discoveries.seen(id(state), () -> witness(p, pos));
             KnownSpawners.seen(p, pos, state);
         }
         for (int i = 0; i < 32 && !view.cells.isEmpty() && now - view.cells.firstEntry().getValue().tick() > MEMORY; i++)
             view.forget(view.cells.firstEntry().getKey());
+    }
+
+    /** In the Nether and the End a few of the same rays teach the crew what is there. No place is remembered. */
+    private void glimpse(EntityPlayerMPFake p) {
+        if (!p.isAlive() || p.isSpectator() || p.isSleeping()) return;
+        int turn = p.level().getServer().getTickCount();
+        var eye = p.getEyePosition();
+        for (int i = 0; i < 8; i++) {
+            float yaw = (turn * 37L + i * 45) % 360, pitch = PITCH[(i + turn / 30) % PITCH.length];
+            var hit = Sight.ray(p, eye.add(Vec3.directionFromRotation(pitch, yaw).normalize().scale(Sight.VIEW)), Sight.VIEW, ClipContext.Fluid.ANY);
+            if (hit == null || hit.isInside() || hit.getType() != HitResult.Type.BLOCK) continue;
+            var pos = hit.getBlockPos().immutable();
+            if (Protection.permits(p, pos)) discoveries.seen(id(p.level().getBlockState(pos)), () -> witness(p, pos));
+        }
     }
 
     /** Answers refer to recent sightings, including reports from the rest of the crew. */
@@ -188,6 +208,26 @@ final class FieldOfView {
             }
         }
         return heads.stream().sorted(java.util.Comparator.comparingDouble(p.blockPosition()::distSqr)).toList();
+    }
+
+    /** The lower halves of wooden doors that anyone on the crew saw standing open lately, nearest first. */
+    java.util.List<BlockPos> openDoors(EntityPlayerMPFake p, int radius) {
+        if (p.level() != p.level().getServer().overworld()) return java.util.List.of();
+        int now = p.level().getServer().getTickCount();
+        var latest = new java.util.HashMap<BlockPos, Seen>();
+        for (var view : observers.values()) for (var entry : view.byBlock.entrySet()) {
+            if (!entry.getKey().endsWith("_door")) continue;
+            for (var pos : entry.getValue()) {
+                var seen = view.cells.get(pos);
+                if (seen == null || now - seen.tick() > MEMORY || !seen.state().is(BlockTags.WOODEN_DOORS)
+                        || pos.distSqr(p.blockPosition()) > (double) radius * radius || !Protection.permits(p, pos)) continue;
+                var foot = seen.state().getValue(net.minecraft.world.level.block.DoorBlock.HALF)
+                        == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER ? pos : pos.below();
+                latest.merge(foot, seen, (one, two) -> one.tick() >= two.tick() ? one : two);
+            }
+        }
+        latest.values().removeIf(seen -> !seen.state().getValue(net.minecraft.world.level.block.DoorBlock.OPEN));
+        return latest.keySet().stream().sorted(java.util.Comparator.comparingDouble(p.blockPosition()::distSqr)).toList();
     }
 
     /** Natural leaves and logs this worker saw overhead a moment ago, newest first. Directions to look, never terrain reads. */

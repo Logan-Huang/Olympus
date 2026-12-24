@@ -1,8 +1,10 @@
 import { z } from 'zod';
 import { delayFor } from './api.js';
-import type { Action } from './contracts.js';
+import { houseContext, orderContext, repairContext } from './architect.js';
+import { designLimits, type Action } from './contracts.js';
+import { designBudget, reviewDesign, type Verdict } from './design-check.js';
 import { districtContext } from './district.js';
-import { InferenceError } from './queue.js';
+import { DesignRefused, InferenceError } from './queue.js';
 import { prompt, parseJson, parsePlan, type ReasoningInput, type ReasoningProvider, type ProviderUsage } from './reasoning.js';
 import { slots, slotId } from './profiles.js';
 
@@ -18,7 +20,7 @@ const completion = z.object({
     output: z.array(z.discriminatedUnion('type', [
       z.object({ type: z.literal('reasoning') }),
       z.object({ type: z.literal('message'), role: z.literal('assistant'),
-        content: z.tuple([z.object({ type: z.literal('output_text'), text: z.string().min(1).max(4096) })]) }),
+        content: z.tuple([z.object({ type: z.literal('output_text'), text: z.string().min(1).max(designLimits.answer) })]) }),
     ])).max(8),
     usage: z.object({ input_tokens: z.int().nonnegative(), output_tokens: z.int().nonnegative() }).optional(),
   }),
@@ -56,8 +58,16 @@ export async function catalog(token: TokenSupplier) {
       && !/[\p{Cc}\p{Cf}]/u.test(row.display_name) && row.display_name.length <= 100);
 }
 
+/** Characters of context and answer, and bytes of the event stream around it. A stream repeats its text several times. */
+const plain = { context: 4096, answer: 4096, stream: 512 * 1024 };
+const design = { context: 98_304, answer: designLimits.answer, stream: 8 * 1024 * 1024 };
+/** One design: the first request and at most two that repair it. */
+const maxTries = 3;
+/** The least time worth starting a repair with. It takes about as long as the answer before it. */
+const repairTime = 25_000;
+
 // No intermediate deltas are displayed or executed. Only a completed, tool-free response is usable.
-function readCompletion(text: string) {
+function readCompletion(text: string, limit: number) {
   let result: z.infer<typeof completion> | undefined;
   for (const group of text.split(/\r?\n\r?\n/u)) {
     const data = group.split(/\r?\n/u).filter(line => line.startsWith('data:'))
@@ -74,7 +84,15 @@ function readCompletion(text: string) {
   }
   const messages = result?.response.output.filter(item => item.type === 'message');
   if (!result || messages?.length !== 1 || !messages[0]) throw new InferenceError('invalid_response');
-  return { value: parseJson(messages[0].content[0].text), usage: result.response.usage };
+  const answer = messages[0].content[0].text;
+  if (answer.length > limit) throw new InferenceError('invalid_response');
+  return { answer, usage: result.response.usage };
+}
+
+/** A design may come back inside a code fence. Anything else around it makes the answer unreadable. */
+function readDesign(answer: string): unknown {
+  try { return JSON.parse(/^\s*```(?:json)?\s*([^]*?)\s*```\s*$/u.exec(answer)?.[1] ?? answer); }
+  catch { throw new DesignRefused(['The answer was not one complete JSON object']); }
 }
 
 /** Zero is reserved for an uncapped, architecture-only Astra grant. Provider limits still apply. */
@@ -108,36 +126,95 @@ export class ChatPlan {
       getUsageStatus: () => ({ ...usage, ...(Number.isFinite(this.remaining) && { requestsRemaining: this.remaining }),
         cooldownMs: Math.max(0, Math.ceil(this.next - performance.now())) }),
       generateStructuredPlan: async (input, signal) => {
-        if ((input.house || input.drawing) && (!this.designOnly || model !== 'gpt-6.3-astra'
-            || input.house && input.remoteContext !== JSON.stringify(input.house))) throw new InferenceError('unavailable');
+        const drawing = !!(input.house || input.order);
+        if (drawing && (!this.designOnly || model !== 'gpt-6.3-astra' || !!input.house === !!input.order
+            || input.remoteContext !== (input.house ? houseContext(input.house) : orderContext(input.order!))))
+          throw new InferenceError('unavailable');
         if (input.district && (!this.designOnly || model !== 'gpt-6.3-astra'
             || input.remoteContext !== districtContext(input.district))) throw new InferenceError('unavailable');
         if (input.task !== 'architecture' && (this.designOnly || input.task !== 'dialogue')) throw new InferenceError('unavailable');
-        if (this.remaining <= 0) throw new InferenceError('budget');
-        if (this.next > performance.now()) throw new InferenceError('unavailable');
-        signal.throwIfAborted();
-        const start = performance.now();
-        this.remaining--;
-        if (this.remaining === 0) this.alert?.('cap');
-        usage.requests++;
+        if (drawing) return this.design(input, model, usage, signal);
         try {
-          const action = await this.request(input, model, usage, AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
+          const action = parsePlan(input, parseJson(await this.ask(input, input.remoteContext, model, usage, signal, 30_000, plain)));
           usage.completed++;
           usage.health = 'ready';
           return action;
-        } catch {
+        } catch (error) {
           signal.throwIfAborted();
           usage.health = 'error';
-          throw new InferenceError('unavailable');
-        } finally { usage.lastElapsedMs = performance.now() - start; }
+          throw error instanceof InferenceError && error.code === 'budget' ? error : new InferenceError('unavailable');
+        }
       },
     };
     this.providers.set(model, provider);
     return provider;
   }
 
-  private async request(input: ReasoningInput, model: string, usage: ProviderUsage, signal: AbortSignal): Promise<Action> {
-    if (!input.remoteContext || Buffer.byteLength(input.remoteContext) > 4096) throw new InferenceError('budget');
+  /**
+   * One design from request to accepted answer. A refused answer goes back with the reasons, a sound one that lacks
+   * something gets one chance to add it. The last sound design always survives a failed repair.
+   */
+  private async design(input: ReasoningInput, model: string, usage: ProviderUsage, signal: AbortSignal): Promise<Action> {
+    const end = input.deadline ?? performance.now() + designBudget(input);
+    let content = input.remoteContext;
+    let refusal: DesignRefused | undefined;
+    let sound: Verdict | undefined, spare: Action | undefined;
+    for (let tries = 1; ; tries++) {
+      try {
+        const text = await this.ask(input, content, model, usage, signal, end - performance.now(), design);
+        usage.health = 'ready';
+        const verdict = reviewDesign(input, readDesign(text));
+        usage.completed++;
+        // One request for something better, then the better of the two.
+        if (sound) return (verdict.score >= sound.score ? verdict : sound).action;
+        if (!verdict.advice.length) return verdict.action;
+        sound = verdict;
+        refusal = new DesignRefused(verdict.advice, JSON.stringify(verdict.action));
+      } catch (error) {
+        signal.throwIfAborted();
+        if (sound) return sound.action;
+        // A repair that never arrived leaves the reasons of the drawing before it.
+        if (!(error instanceof DesignRefused)) {
+          if (spare) return spare;
+          throw refusal ?? error;
+        }
+        refusal = error;
+        refusal.tries = tries;
+        spare = error.salvage ?? spare;
+      }
+      if (tries >= maxTries || this.remaining <= 0 || this.next > performance.now() 
+          || end - performance.now() < Math.max(repairTime, 0.8 * (usage.lastElapsedMs ?? 0))) {
+        const kept = sound?.action ?? spare;
+        if (kept) return kept;
+        throw refusal;
+      }
+      content = repairContext(input.remoteContext!, refusal.previous, refusal.reasons);
+    }
+  }
+
+  /** One request against the plan and its cap. Returns the completed text. */
+  private async ask(input: ReasoningInput, content: string | undefined, model: string, usage: ProviderUsage, signal: AbortSignal,
+      timeout: number, limits: typeof plain): Promise<string> {
+    if (this.remaining <= 0 || !content || Buffer.byteLength(content) > limits.context) throw new InferenceError('budget');
+    if (this.next > performance.now()) throw new InferenceError(this.next === Number.MAX_SAFE_INTEGER ? 'session' : 'limit');
+    signal.throwIfAborted();
+    const start = performance.now();
+    this.remaining--;
+    if (this.remaining === 0) this.alert?.('cap');
+    usage.requests++;
+    try {
+      return await this.request(input, content, model, usage,
+        AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.ceil(timeout)))]), limits);
+    } catch (error) {
+      signal.throwIfAborted();
+      usage.health = 'error';
+      if (error instanceof DOMException && error.name === 'TimeoutError') throw new InferenceError('deadline');
+      throw error instanceof InferenceError ? error : new InferenceError('unavailable');
+    } finally { usage.lastElapsedMs = performance.now() - start; }
+  }
+
+  private async request(input: ReasoningInput, content: string, model: string, usage: ProviderUsage,
+      signal: AbortSignal, limits: typeof plain): Promise<string> {
     const access = await this.token(signal);
     signal.throwIfAborted();
     const response = await fetch('https://api.openai.com/v1/responses', {
@@ -145,15 +222,19 @@ export class ChatPlan {
       headers: { authorization: 'Bearer ' + access, 'content-type': 'application/json', accept: 'text/event-stream' },
       body: JSON.stringify({
         model, stream: true, store: false, instructions: prompt(input).system,
-        input: [{ role: 'user', content: input.remoteContext }],
+        input: [{ role: 'user', content }],
       }),
     });
     if (response.status === 429) {
       this.next = Math.max(this.next, performance.now() + delayFor(response.headers.get('retry-after')));
       this.alert?.('limit');
+      await response.body?.cancel();
+      throw new InferenceError('limit');
     } else if (response.status === 401 || response.status === 403) {
       this.next = Number.MAX_SAFE_INTEGER;
       this.alert?.('session');
+      await response.body?.cancel();
+      throw new InferenceError('session');
     }
     // Some plan streams omit Content-Type. Accept only a bounded SSE envelope
     // at this fixed HTTPS endpoint and still require a single tool-free completion.
@@ -162,13 +243,13 @@ export class ChatPlan {
       await response.body?.cancel();
       throw new InferenceError('invalid_response');
     }
-    const stream = await limitedText(response);
+    const stream = await limitedText(response, limits.stream);
     if (media === undefined && !/^(?:event: *response\.|data: *\{)/u.test(stream.trimStart())) {
       throw new InferenceError('invalid_response');
     }
-    const data = readCompletion(stream);
+    const data = readCompletion(stream, limits.answer);
     usage.inputTokens += data.usage?.input_tokens ?? 0;
     usage.outputTokens += data.usage?.output_tokens ?? 0;
-    return parsePlan(input, data.value);
+    return data.answer;
   }
 }

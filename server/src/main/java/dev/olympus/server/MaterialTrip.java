@@ -3,6 +3,8 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
@@ -13,13 +15,32 @@ import java.util.List;
 /** Search along one bearing, mine a visible outcrop and follow actual footfalls home with the batch. */
 final class MaterialTrip implements Skill {
     static final int RANGE = 4096;
-    private enum Step { OUT, APPROACH, CUT, TIMBER, ANIMAL, GROW, EAT, BACK }
+    /** How far a crew goes for something that one of them has seen. */
+    static final int KNOWN = 768;
+    private enum Step { OUT, APPROACH, CUT, TIMBER, ANIMAL, GROW, EAT, ASIDE, BACK }
     private final Claims claims;
     private final Settlement town;
+    private final WildSource wild;
     private final boolean animal, timber;
     private final boolean anyTimber;
+    /** For a building site, where others can go instead. */
+    private final boolean crew;
+    /** Ticks within which a trip for a site has to be sixteen blocks away from where it began. */
+    private static final int SHUT = 1200;
+    /** Ticks without a single piece after which a trip for a site turns round, on the first round of the country. */
+    static final int PATIENCE = 1200;
+    /** The longest stop for something beside the way. */
+    private static final int STOP = 400;
+    private int vain;
+    private boolean spent;
+    /** What else the site needs, and the stop for it. Such a stop is a trip of its own that never leaves the place. */
+    private Wayside wayside;
+    private Wayside.Stop along;
+    private int taken;
+    private boolean aside;
     private boolean localSand;
     private final OutcropSight sight;
+    private final BlockPos from, to;
     private BlockPos home;
     /** The trip began in a tunnel or a shaft. Nobody carries logs back into that. */
     private boolean buried;
@@ -29,13 +50,23 @@ final class MaterialTrip implements Skill {
     private final String item;
     private final int due, start;
     private final int previousMisses;
+    /** How far from home this trip looks without a report to follow. */
+    private int reach;
+    /** For what only dresses the house. Nobody goes far for that, not even to a place that somebody has seen. */
+    private boolean dressing;
     private final List<BlockPos> path = new ArrayList<>();
-    private int ticks, stalls, distance, failures, settle, nearby, cuts, eatAfter, settleWait;
-    private boolean returning, departed, fertilized;
+    private int ticks, stalls, distance, failures, settle, nearby, cuts, eatAfter, settleWait, looks;
+    /** Ticks for one look all round, and how far from here more of a found material may lie. */
+    private static final int ROUND = 16, MORE = 24;
+    /** Groves felled for one load, and what was in the pack before the last of them. */
+    private int groves, before;
+    private boolean returning, departed, fertilized, recalled;
     private boolean explored;
     private OutcropSight.Find seed;
     private ForageMap.Patch lead;
     private int reports, nextReport;
+    /** It has got away from where it started. Until then a report it cannot follow says nothing about the place reported. */
+    private boolean outside;
     private double lastRange;
     private OutcropSight.Find target;
     private Skill child;
@@ -69,16 +100,20 @@ final class MaterialTrip implements Skill {
     private MaterialTrip(Claims claims, EntityPlayerMPFake p, String item, int due, BlockPos from, BlockPos to,
                          Settlement town, Float timberDirection) {
         anyTimber = timberDirection != null;
+        crew = from != null;
         previousMisses = anyTimber ? claims.timberFailures(p) : 0;
-        animal = item.equals("leather") || item.equals("white_wool");
+        wild = WildSource.of(item);
+        animal = wild != null && wild.shape() == WildSource.Shape.ANIMAL;
         timber = HouseEnvelope.log(item) && item.endsWith("_log");
-        if (!timber && !FieldMaterials.source(item) && !StudioHarvest.supports(item) || animal && town == null)
+        if (!timber && !FieldMaterials.source(item) && wild == null || animal && town == null)
             throw new IllegalArgumentException("Not a field material");
         this.town = town;
         this.claims = claims;
         this.item = anyTimber ? "timber" : item;
-        this.due = Math.clamp(due, 1, 64);
+        this.due = Math.clamp(due, 1, wild != null ? wild.load() : FieldMaterials.source(item) ? SupplyPlan.PACK : 64);
         sight = new OutcropSight(claims, item, from, to, anyTimber);
+        this.from = from;
+        this.to = to;
         home = p.blockPosition().immutable();
         path.add(home);
         buried = anyTimber && CaveAscent.underBank(p);
@@ -86,9 +121,36 @@ final class MaterialTrip implements Skill {
                 : Direction.from2DDataValue(claims.vision.forage.heading(item, p.getUUID().hashCode() ^ item.hashCode()));
         yaw = anyTimber ? timberDirection : bearing.toYRot();
         axis = Vec3.directionFromRotation(0, yaw);
+        reach = anyTimber ? TimberRange.RADIUS : from == null ? RANGE : claims.vision.forage.reach(item);
+        if (crew && Trim.late(item)) dressing();
         start = stock(p);
         detail = "scouting " + bearing.getName() + " for " + this.item;
     }
+
+    /** Nothing but flowers, lamps or beds is made of it. */
+    MaterialTrip dressing() {
+        dressing = true;
+        reach = Math.min(reach, Trim.FAR);
+        return this;
+    }
+
+    private int known() { return dressing ? Trim.FAR : KNOWN; }
+
+    /** The site needs these as well. Whatever of them shows beside the way comes along. */
+    MaterialTrip also(Wayside wayside) {
+        this.wayside = wayside;
+        return this;
+    }
+
+    private static MaterialTrip aside(Claims claims, EntityPlayerMPFake p, Wayside.Stop stop, BlockPos from, BlockPos to) {
+        var trip = new MaterialTrip(claims, p, stop.item(), stop.count(), from, to);
+        trip.aside = true;
+        trip.target = stop.find();
+        return trip;
+    }
+
+    /** A flower is worth one look around. For the walls the crew goes twice as far when it has been everywhere close by. */
+    private int patience() { return dressing ? PATIENCE : PATIENCE * Math.max(1, reach / ForageMap.FIRST_ROUND); }
 
     Direction heading() { return bearing; }
     // Keep delivery legs and an actual tree approach intact. Budget one longer
@@ -97,7 +159,16 @@ final class MaterialTrip implements Skill {
         return anyTimber && !returning && !explored && step == Step.OUT && child instanceof Walk;
     }
     void explored() { explored = true; }
+    /** The crew has the material meanwhile. Turn round at the next safe step, without a cut or a drop left behind. */
+    void recall() {
+        recalled = true;
+        if (child instanceof MaterialTrip side) side.recall();
+    }
+    /** It looked for the material somewhere else than where it started, and nobody called it back. */
+    boolean searched() { return (outside || spent) && !recalled; }
     String item() { return item; }
+    /** On the way home with what it has. */
+    boolean homebound() { return returning; }
     @Override public String skillName() { return anyTimber ? "forage" : Skill.super.skillName(); }
     @Override public boolean canResumeAway() { return timber && (child == null || child instanceof Walk); }
     @Override public String detail() {
@@ -121,6 +192,11 @@ final class MaterialTrip implements Skill {
         return ingredient.isEmpty() ? have : have + Procure.stock(p, ingredient) / 4;
     }
 
+    /** Gravel is flint one time in ten. That is picked up as well. */
+    private static java.util.Set<net.minecraft.world.item.Item> drops(net.minecraft.world.item.Item drop) {
+        return drop == Items.GRAVEL ? java.util.Set.of(drop, Items.FLINT) : java.util.Set.of(drop);
+    }
+
     private Outcome run(Step next, Skill action) {
         // Walking burns no sprint exhaustion. Reserve the food budget for slopes and the journey home.
         if (timber && action instanceof Walk walk) walk.conserveFood();
@@ -137,12 +213,14 @@ final class MaterialTrip implements Skill {
         if (timber) return true;
         if (item.equals("leather"))
             return Hunt.axe(p) && Math.floorMod(p.level().getOverworldClockTime(), 24000L) < 12000L;
-        if (StudioHarvest.supports(item)) return StudioHarvest.slot(p, item) >= 0;
+        if (item.equals("ink_sac")) return MeleeDefense.weapon(p, false) >= 0;
+        if (wild != null) return StudioHarvest.slot(p, item) >= 0;
         return FieldMaterials.BANK.contains(item) || FieldTools.level(p, "pickaxe") >= 1;
     }
 
     private Skill herd(EntityPlayerMPFake p) {
-        return item.equals("white_wool") ? StudioWool.find(p, claims, town) : Hunt.forRoom(p, claims, town, false);
+        if (item.equals("ink_sac")) return SquidPrey.find(p, claims);
+        return item.endsWith("_wool") ? StudioWool.find(p, claims, town, item) : Hunt.forRoom(p, claims, town, false);
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
@@ -157,6 +235,9 @@ final class MaterialTrip implements Skill {
             path.clear();
             path.add(home);
         }
+        // A place that somebody has seen is worth the way there. Nobody looks for ever for one that nobody has seen.
+        if (crew && !aside && !localSand && ticks % 20 == 0 && step != Step.ASIDE && !returning && (lead == null || dressing) && stock(p) <= start
+                && (vain += 20) > patience()) spent = true;
         int food = p.getFoodData().getFoodLevel();
         boolean needMeal = timber && MealPolicy.low(food, p.getHealth());
         if (steady && !returning && path.size() < 512 && path.getLast().distSqr(feet) >= 16 * 16)
@@ -166,6 +247,11 @@ final class MaterialTrip implements Skill {
             if (needMeal && !returning && steady
                     && (child instanceof Walk || child instanceof Gather g && g.canReceiveWood())) {
                 stop(p);
+                return Outcome.RUNNING;
+            }
+            if ((recalled || spent) && !returning && steady && (child instanceof Walk || child instanceof Gather g && g.canReceiveWood())) {
+                stop(p);
+                returning = true;
                 return Outcome.RUNNING;
             }
             // Gather verifies its own trunk. Do not try to walk into the crown that revealed it.
@@ -179,6 +265,15 @@ final class MaterialTrip implements Skill {
                 stop(p);
                 returning = true;
                 return Outcome.RUNNING;
+            }
+            if (wayside != null && ticks % 2 == 1 && steady && !recalled && (step == Step.OUT || step == Step.BACK) && child instanceof Walk) {
+                along = wayside.look(p, p.getYRot());
+                if (along != null) {
+                    stop(p);
+                    stalls = 0;
+                    detail = "taking " + along.item() + " along";
+                    return run(Step.ASIDE, aside(claims, p, along, from, to));
+                }
             }
             if (step == Step.OUT && steady && ticks % 2 == 0) {
                 if (animal && ticks % 20 == 0) {
@@ -201,6 +296,7 @@ final class MaterialTrip implements Skill {
             if (step == Step.GROW && result == Outcome.FAILED)
                 Olympus.LOG.info("event=field_growth_failed agent={} item={} reason={}",
                         p.getScoreboardName(), item, child.detail());
+            if (child instanceof MaterialTrip side) taken = side.stock(p) - side.start;
             stop(p);
             return finish(p, result);
         }
@@ -209,9 +305,9 @@ final class MaterialTrip implements Skill {
         settleWait = 0;
         int load = stock(p) - start;
         if ((food <= 14 || needMeal) && Meal.slot(p) >= 0 && ticks >= eatAfter) return run(Step.EAT, new Meal());
-        int radius = anyTimber ? TimberRange.RADIUS : RANGE;
-        if (load >= due || needMeal || food <= 11 || p.getHealth() <= 10 || p.getInventory().getFreeSlot() < 0
-                || failures >= 16 || cuts >= 80 || ticks >= 40000 || home.distSqr(feet) >= radius * radius
+        int radius = lead == null ? reach : Math.max(reach, known());
+        if (recalled || spent || aside && ticks > STOP || load >= due || needMeal || food <= 11 || p.getHealth() <= 10 || p.getInventory().getFreeSlot() < 0
+                || failures >= 16 || cuts >= (wild == null ? 80 : wild.chance() ? 200 : Math.max(80, wild.load())) || ticks >= 40000 || home.distSqr(feet) >= radius * radius
                 || localSand && (home.distSqr(feet) > 96 * 96 || ticks > 3200)
                 || !supplied(p)) returning = true;
         if (returning) return homeward(p, load);
@@ -224,7 +320,10 @@ final class MaterialTrip implements Skill {
         }
         if (target != null) {
             if (timber && feet.distSqr(target.pos()) <= 16 * 16) {
-                return run(Step.TIMBER, new Gather(claims, Math.clamp(due - load, 1, 16), null, 24)
+                // For a site the whole load is felled in one go. The way there and back costs as much as two trees.
+                before = load;
+                sight.elsewhere(feet.immutable());
+                return run(Step.TIMBER, new Gather(claims, Math.clamp(due - load, 1, crew ? 64 : 16), null, 24)
                         .ofWood(anyTimber ? null : StudioTimber.species(item)).forCrew());
             }
             if (p.getEyePosition().distanceTo(target.point()) <= 4.25) {
@@ -236,14 +335,26 @@ final class MaterialTrip implements Skill {
                         return run(Step.GROW, grow);
                     }
                 }
+                if (item.equals("honeycomb")) {
+                    detail = "taking honeycomb · " + load + "/" + due;
+                    return run(Step.CUT, new HoneyShear(claims, target));
+                }
                 var cut = sight.cut(p, target);
                 if (cut == null) {
                     reject();
                     return Outcome.RUNNING;
                 }
-                var drop = target.state().is(Blocks.CLAY) ? Items.CLAY_BALL : target.state().getBlock().asItem();
+                var drop = wild != null ? BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(item))
+                        : target.state().is(Blocks.CLAY) ? Items.CLAY_BALL : target.state().getBlock().asItem();
                 detail = "mining " + item + " · " + load + "/" + due;
-                return run(Step.CUT, new FieldCut(claims, cut, p, drop));
+                // Sand, clay and rock lie in beds. A person digs out what is in reach before the next step.
+                if (wild == null && FieldMaterials.source(item)) return run(Step.CUT, new Seam(claims, cut, Math.ceilDiv(due - load, drop == Items.CLAY_BALL ? 4 : 1), drops(drop),
+                        (body, at) -> sight.beside(body, at)));
+                var harvest = new FieldCut(claims, cut, p, drop);
+                if (wild != null && wild.shape() == WildSource.Shape.STALK && !item.equals("sugar_cane")) harvest.pieces();
+                // Gravel is flint one time in ten.
+                if (wild != null && wild.chance() || item.equals("gravel")) harvest.chance();
+                return run(Step.CUT, harvest);
             }
             if (Math.abs(feet.getY() - target.pos().getY()) > 10 || step == Step.APPROACH) {
                 reject();
@@ -252,7 +363,20 @@ final class MaterialTrip implements Skill {
             detail = "approaching visible " + item;
             return run(Step.APPROACH, new Walk(target.pos().atY(feet.getY()), 1.8).surfaceTrip(feet));
         }
-        if (load > 0 || stalls >= 6) return homeward(p, load);
+        // The place is found, so the whole load comes from here. One look round shows whether there is more of it close by.
+        if (load > 0 && load < due && !timber && !animal && looks < ROUND) {
+            looks++;
+            step = Step.OUT;
+            target = sight.sweep(p, yaw);
+            if (target != null && p.getEyePosition().distanceTo(target.point()) > MORE) target = null;
+            return Outcome.RUNNING;
+        }
+        // Steps to and fro on a roof are no way out. Somebody else has to go.
+        if (load > 0 || aside || stalls >= 6 || crew && !outside && path.size() == 1 && ticks > SHUT) return homeward(p, load);
+        if (!outside && path.size() > 1) {
+            outside = true;
+            reports = nextReport = 0;
+        }
         if (!localSand && (lead != null || reports < 4 && ticks >= nextReport)) {
             var guide = followReport(p, feet);
             if (guide != null) return guide;
@@ -277,7 +401,7 @@ final class MaterialTrip implements Skill {
         int now = p.level().getServer().getTickCount();
         if (lead == null) {
             lead = map.lead(item, feet.getX(), feet.getZ(), home.getX(), home.getZ(),
-                    anyTimber ? TimberRange.RADIUS : RANGE, now);
+                    Math.max(reach, known()), now);
             if (lead == null) { nextReport = ticks + 400; return null; }
             reports++;
             stalls = 0;
@@ -286,7 +410,9 @@ final class MaterialTrip implements Skill {
         var at = new BlockPos(lead.x(), lead.y(), lead.z());
         if (stalls >= 3 || !p.level().getWorldBorder().isWithinBounds(at) || Protection.blocked(p.level(), at)
                 || claims.building(at) || claims.inYard(at) || !timber && claims.nearSettlement(at)) {
-            map.checked(item, lead, now);
+            // No way out on that side. Leave by the other one first, and then see about the reports again.
+            if (!outside && stalls >= 3) reports = 4;
+            else map.checked(item, lead, now);
             lead = null;
             stalls = 0;
             return Outcome.RUNNING;
@@ -326,6 +452,11 @@ final class MaterialTrip implements Skill {
             }
             case APPROACH -> { if (result == Outcome.FAILED) reject(); }
             case EAT -> eatAfter = ticks + 100;
+            case ASIDE -> {
+                Olympus.LOG.info("event=wayside agent={} item={} got={} due={} on the way for {}", p.getScoreboardName(), along.item(), taken, along.count(), item);
+                wayside.left(along, taken);
+                settle = 3;
+            }
             case BACK -> {
                 if (result == Outcome.FAILED && ++stalls > 4) return fail("return route blocked while carrying " + item);
                 if (result == Outcome.SUCCESS) stalls = 0;
@@ -334,7 +465,7 @@ final class MaterialTrip implements Skill {
                 if (result == Outcome.FAILED) reject();
                 else {
                     cuts++;
-                    nearby = 0;
+                    nearby = looks = 0;
                     target = null;
                     settle = 3;
                 }
@@ -351,8 +482,14 @@ final class MaterialTrip implements Skill {
                 settle = 6;
             }
             case TIMBER -> {
-                if (stock(p) > start) returning = true;
-                else reject();
+                int load = stock(p) - start;
+                if (load <= 0) {
+                    sight.elsewhere(null);
+                    reject();
+                } else if (crew && !recalled && Groves.another(due, load, before, ++groves)) {
+                    target = null;
+                    nearby = 0;
+                } else returning = true;
                 settle = 5;
             }
         }
@@ -366,15 +503,22 @@ final class MaterialTrip implements Skill {
     }
 
     private Outcome homeward(EntityPlayerMPFake p, int load) {
+        // The trip that stopped here goes on by itself.
+        if (aside) return load > 0 ? Outcome.SUCCESS : fail("no more " + item + " here");
         if (!returning || step != Step.BACK && step != Step.EAT) stalls = 0;
         returning = true;
         var feet = p.blockPosition();
         while (path.size() > 1 && path.getLast().distSqr(feet) <= 16) path.removeLast();
         if (home.distSqr(feet) <= 9) {
             if (load <= 0) {
+                if (recalled) {
+                    detail = "called back from the search for " + item;
+                    return Outcome.SUCCESS;
+                }
                 if (anyTimber) claims.missedTimber(p, previousMisses);
-                return fail("returned without " + item + " from " + bearing.getName());
+                return fail("returned without " + item + " from " + bearing.getName() + (spent ? ", nothing in " + vain + " ticks" : ""));
             }
+            if (!anyTimber) claims.vision.forage.found(item);
             detail = "returned with " + load + " toward " + item;
             return Outcome.SUCCESS;
         }

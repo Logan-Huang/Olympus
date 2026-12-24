@@ -12,8 +12,23 @@ final class CraterPlan {
     /** Horizontal margin around a home footprint, and the elevation band, that counts as where the crew lives. */
     static final int RADIUS = 32;
     static final int RISE = 16;
-    /** Farthest a cell may be from its explosion. A creeper's blast radius is far smaller. */
-    static final int SPREAD = 12;
+    /** Farthest a cell may be from its center. One blast reaches far less, several in one another count as one crater. */
+    static final int SPREAD = 24;
+    /** So close to a building a hole is an eyesore. It is never forgotten, and holes the crew dug itself are put back. */
+    static final int YARD = 16;
+    /** Ground that belongs to the building itself. A ravine or a cave mouth may begin right behind it. */
+    static final int FRONT = 8;
+
+    /** How the ground got lost: a witnessed explosion, a resident who took loose earth, or a hole found beside a building. */
+    enum Kind {
+        BLAST, DUG, FOUND;
+
+        /** Saves from before there were kinds hold explosions only. */
+        static Kind of(String saved) {
+            for (var kind : values()) if (kind.name().equals(saved)) return kind;
+            return BLAST;
+        }
+    }
 
     private CraterPlan() {}
 
@@ -30,6 +45,15 @@ final class CraterPlan {
         return x >= home.x() - margin && x < home.x() + home.width() + margin
                 && z >= home.z() - margin && z < home.z() + home.depth() + margin
                 && Math.abs(y - home.y()) <= rise;
+    }
+
+    /** Ground nobody mines: beside and under a building, and an open crater with two blocks round it. A tunnel deep below a
+     * house does it no harm. Whoever stands in a crater sees rock and ore, but it is a wound to close and no way down. */
+    static boolean homeGround(Cell at, Iterable<Area> buildings, Predicate<Cell> crater) {
+        for (var home : buildings) if (near(at.x(), at.y(), at.z(), home, FRONT, RISE)) return true;
+        for (int dx = -2; dx <= 2; dx++) for (int dy = -2; dy <= 2; dy++) for (int dz = -2; dz <= 2; dz++)
+            if (crater.test(new Cell(at.x() + dx, at.y() + dy, at.z() + dz))) return true;
+        return false;
     }
 
     static boolean within(int x, int y, int z, int px, int py, int pz, int margin, int rise) {
@@ -109,8 +133,22 @@ final class CraterPlan {
 
     // A bounded, versioned save. Unknown fields and blocks are discarded rather than trusted.
     record SavedCell(int dx, int dy, int dz, String block) {}
-    record SavedCrater(int x, int y, int z, long time, List<SavedCell> cells) {}
-    record Saved(int version, List<SavedCrater> craters) {}
+    record SavedCrater(int x, int y, int z, long time, List<SavedCell> cells, String kind) {
+        SavedCrater(int x, int y, int z, long time, List<SavedCell> cells) { this(x, y, z, time, cells, null); }
+    }
+    /** A cell that stays as it is: dug by a human for good, or given up for a while. */
+    record SavedMark(int x, int y, int z, long time, boolean human) {}
+    record Saved(int version, List<SavedCrater> craters, List<SavedMark> marks) {
+        Saved(int version, List<SavedCrater> craters) { this(version, craters, List.of()); }
+    }
+
+    /** The newest marks, oldest first. A save from before there were any has none. */
+    static List<SavedMark> marks(Saved saved, long now, int most) {
+        if (saved == null || saved.marks() == null) return List.of();
+        var good = saved.marks().stream().filter(m -> m != null && m.time() <= now && Math.abs((long) m.x()) <= 30_000_000
+                && Math.abs((long) m.z()) <= 30_000_000 && Math.abs((long) m.y()) <= 2048).toList();
+        return good.subList(Math.max(0, good.size() - most), good.size());
+    }
 
     static List<SavedCrater> accept(Saved saved, long now, long lifetime, int craters, int cells) {
         if (saved == null || saved.version() != 1 || saved.craters() == null)
@@ -131,7 +169,7 @@ final class CraterPlan {
                 good.add(cell);
             }
             if (!good.isEmpty())
-                kept.add(new SavedCrater(crater.x(), crater.y(), crater.z(), crater.time(), List.copyOf(good)));
+                kept.add(new SavedCrater(crater.x(), crater.y(), crater.z(), crater.time(), List.copyOf(good), crater.kind()));
         }
         return List.copyOf(kept);
     }

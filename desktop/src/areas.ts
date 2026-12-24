@@ -14,7 +14,7 @@ const point = z.strictObject({x:axis,z:axis});
 const title = z.string().trim().min(1).max(64).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 const corners = z.strictObject({a:point, b:point});
 export type Bounds = z.infer<typeof corners>;
-export const sideLimit = 192;
+export const sideLimit = 256;
 export const widthOf = ({a,b}:Bounds) => b.x-a.x+1;
 export const depthOf = ({a,b}:Bounds) => b.z-a.z+1;
 export const bounds = (a:Point,b:Point):Bounds => ({

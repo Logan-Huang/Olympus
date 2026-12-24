@@ -13,7 +13,7 @@ import { type PlanLaunch, acceptEula, backupWorld, isNative, restoreWorld, saveL
   type Action, type Launch, type Maintenance, type Rules, type ServerStatus } from './runtime';
 
 export type Control = Action | { type: 'startServer' } | { type: 'stopServer' } | { type: 'backup' } | { type: 'restore'; id: string };
-export type Page = 'Overview' | 'Agents' | 'Messages' | 'World' | 'Projects' | 'Design studio' | 'AI providers' | 'Performance' | 'Settings';
+export type Page = 'Overview' | 'Agents' | 'Messages' | 'World' | 'Discoveries' | 'Projects' | 'Design studio' | 'AI providers' | 'Performance' | 'Settings';
 export type Monitor = ReturnType<typeof useMonitor>;
 const native = isNative();
 

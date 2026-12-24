@@ -4,11 +4,13 @@ import { performance } from 'node:perf_hooks';
 import { parseBrief, type Brief } from './design.js';
 import { parseTechnicalBrief, type TechnicalBrief } from './technical.js';
 import { districtContext } from './district.js';
-import { drawingDraft } from './house-drawing.js';
+import { houseContext, orderContext } from './architect.js';
+import { designBudget, designTime } from './design-check.js';
+import { studioOrder, type StudioOrder } from './studio-order.js';
 import type { ChatPlan } from './plan-provider.js';
 import {
   ActionSchema, ArchitectureCommand, CommandError, CommandSchema, IdSchema, ObservationSchema, type Action, type MemoryInput,
-  consoleId, type District, type Site, type StudioSlot,
+  consoleId, type District, type Refusal, type Site, type StudioSlot,
   type MemoryQuery, type Experience, type Outcome, type OwnerCommand, type Proposal, type ValidatedObservation,
 } from './contracts.js';
 import type { ReadCredential } from './api.js';
@@ -17,7 +19,7 @@ import type { ReasoningInput } from './reasoning.js';
 import { ModelsSchema, ProviderRouter, RoutingSchema, type Decision, type Task } from './router.js';
 import { smallTalk, tidySpeech } from './chat.js';
 import { directAction, permitted } from './policy.js';
-import { InferenceError, InferenceQueue, QueueOptionsSchema } from './queue.js';
+import { DesignRefused, InferenceError, InferenceQueue, QueueOptionsSchema } from './queue.js';
 import { Store, sha256 } from './store.js';
 import { ChatTriage, ChatTriageSettingsSchema, triageOff } from './chat-triage.js';
 
@@ -56,6 +58,26 @@ export const EventSchema = z.strictObject({
 });
 export type Situation = z.input<typeof EventSchema>;
 
+/** Why the owner has no drawing, in words written here. The reasons of a refusal come from the checks. */
+function refusal(error?: unknown): Refusal {
+  const plain = (code: Refusal['code'], detail: string, tries = 0): Refusal => ({ type: 'refused', code, tries, detail });
+  if (error instanceof DesignRefused) {
+    const count = error.reasons.length - 1;
+    return plain('drawing', `Refused after ${error.tries} ${error.tries === 1 ? 'try' : 'tries'}: ${error.reasons[0] ?? 'unreadable answer'
+      }${count > 0 ? ` and ${count} more` : ''}`.replace(/[^\p{L}\p{N}\p{P}\p{S} ]/gu, ' ').slice(0, 240).trim(), Math.min(3, error.tries));
+  }
+  const code = error instanceof InferenceError ? error.code : error instanceof DOMException && error.name === 'TimeoutError' ? 'deadline' : undefined;
+  switch (code) {
+    case 'limit': return plain('limit', 'The ChatGPT plan has reached its usage limit for now. Try again later');
+    case 'session': return plain('session', 'The ChatGPT session has ended. Connect the profile again in AI providers');
+    case 'budget': return plain('grant', 'This launch has used all its design requests, or the request is too long');
+    case 'deadline': return plain('timeout', 'Astra did not finish the design in time');
+    case 'capacity': return plain('unavailable', 'Too many designs are waiting. Try again in a minute');
+    case 'circuit_open': return plain('unavailable', 'ChatGPT failed several times. Olympus tries again in half a minute');
+    default: return plain('unavailable', error === undefined ? 'No Astra designer is available' : 'ChatGPT could not be reached or gave no usable answer');
+  }
+}
+
 interface SlotUsage {
   pending: number; completed: number; failures: number;
   lastElapsedMs?: number; lastQueueMs?: number; lastSource?: Proposal['source'];
@@ -65,6 +87,8 @@ export class OlympusEngine {
   private readonly options: z.output<typeof EngineOptionsSchema>;
   private readonly store: Store;
   private readonly queue: InferenceQueue<Decision>;
+  // A design with its repairs takes minutes. In its own lane it never keeps a conversation waiting.
+  private readonly designs: InferenceQueue<Decision>;
   private readonly provider: ProviderRouter | undefined;
   private readonly playerModels: ProviderRouter | undefined;
   private readonly pending = new Map<string, { hash: string; callers: number }>();
@@ -80,6 +104,7 @@ export class OlympusEngine {
     const profile = profiles[this.options.profile];
     const { concurrency, capacity, minIntervalMs, keepAliveSeconds, contextTokens } = profile;
     this.queue = new InferenceQueue({ concurrency, capacity, minIntervalMs, ...options.queue });
+    this.designs = new InferenceQueue({ capacity: 8, minIntervalMs, ...options.queue, concurrency: 3, timeoutMs: designTime.studio });
     if (options.ollama || options.models) {
       this.provider = ProviderRouter.local(options.ollama?.model, this.options.models ?? {},
         { keepAliveSeconds, contextTokens, ...options.ollama });
@@ -215,9 +240,11 @@ export class OlympusEngine {
     const command = ArchitectureCommand.parse(input);
     if (!this.options.ownerIds.includes(command.ownerId)) throw new CommandError('unauthorized');
     const { requestId, observation, instruction, ownerName } = command;
-    const draft=drawingDraft(instruction);
+    const order = studioOrder(instruction);
+    // The server knows what its crew has. Offers written into the text only count without it.
+    if (order && command.offer) order.offer = command.offer;
     if (!('studioOnly' in observation) && !command.site && !command.district
-        && (command.preview || !command.house && !draft)) {
+        && (command.preview || !command.house && !order)) {
       // Technical builds retain their own validated parameter codes and local resolver.
       const technical = parseTechnicalBrief(instruction);
       if (technical) {
@@ -231,15 +258,15 @@ export class OlympusEngine {
           || this.plan.ownerId !== consoleId || ownerName !== undefined || !command.house
           || (!command.preview && instruction !== 'Draw a survival house')
           || this.plan.assignments.get(observation.agentId) !== 'gpt-6.3-astra') throw new CommandError('unauthorized');
-      const house=command.preview ? {...command.house,brief:instruction} : command.house;
+      const house = { ...command.house, ...(command.preview && { brief: instruction }), ...(command.problem && { lastProblem: command.problem }) };
       return this.decide('architecture', requestId, observation, command,
         { instruction, house }, undefined, 6, signal);
     }
-    if (draft) {
+    if (order) {
       if (!this.plan?.designOnly || command.ownerId !== consoleId || this.plan.ownerId !== consoleId
           || ownerName !== undefined || command.site || command.district
           || this.plan.assignments.get(observation.agentId) !== 'gpt-6.3-astra') throw new CommandError('unauthorized');
-      return this.decide('architecture', requestId, observation, command, {instruction,draft}, undefined, 6, signal);
+      return this.decide('architecture', requestId, observation, command, {instruction,order}, undefined, order.kind === 'section' ? 5 : 6, signal);
     }
     if ('studioOnly' in observation) {
       const brief = parseBrief(instruction);
@@ -289,7 +316,7 @@ export class OlympusEngine {
     task: Task, requestId: string, state: ValidatedObservation | StudioSlot, input: object, objective: {
       instruction: string; ownerName?: string | undefined; trigger?: string;
       site?: Site | undefined; district?: District; palette?: ReasoningInput['palette']; house?: ReasoningInput['house'];
-      technical?: TechnicalBrief; draft?: {width:number;depth:number};
+      technical?: TechnicalBrief; order?: StudioOrder;
     },
     direct: Action | null | undefined, priority: number, signal?: AbortSignal, design?: Brief, playerChat = false,
   ): Promise<Proposal> {
@@ -317,8 +344,10 @@ export class OlympusEngine {
     if (this.options.agents[agentId]) this.slotUsage.set(agentId, usage);
     usage.pending++;
     let queued: number | undefined;
+    const { house, order } = objective;
+    const drawing = house || order;
     try {
-      let action: Action = { type: 'wait' };
+      let action: Action = drawing ? refusal() : { type: 'wait' };
       let source: Proposal['source'] = 'fallback';
       const prior = this.dialogue.get(conversation);
       const history = task === 'dialogue' && prior && started - prior.at < 900_000 ? prior.turns : undefined;
@@ -332,7 +361,7 @@ export class OlympusEngine {
         source = 'deterministic';
       } else if (direct === undefined && provider?.enabled(task, agentId)
           && (player ? player.health > 0 && player.allowedActions.some(kind => kind !== 'wait')
-            : task === 'architecture' && (design?.studio || objective.draft))) {
+            : task === 'architecture' && (design?.studio || objective.order))) {
         const { alias } = state;
         const { health, food, inventory = {}, visiblePlayers, recipes, placements, allowedActions, team } = player ?? {};
         const brief = task === 'architecture' || task === 'dialogue';
@@ -347,12 +376,11 @@ export class OlympusEngine {
           : task === 'architecture' ? { ...facts, specialty: profile?.specialty } : { ...facts, profile, mood });
         const site = objective.site;
         const district = objective.district;
-        const survey = objective.house ? JSON.stringify(objective.house) : district && districtContext(district);
+        const survey = house ? houseContext(house) : order ? orderContext(order) : district && districtContext(district);
         const request: ReasoningInput = { task, context: survey ?? context, remoteContext: survey ?? JSON.stringify(site ?? facts), memories,
           ...(task === 'dialogue' && { chat: { alias, latest: objective.instruction, prior: history ?? [] } }),
           ...(district && { district }),
-          ...(objective.house && {house:objective.house}),
-          ...(objective.draft && {drawing:true, studio:true, fixed:objective.draft}),
+          ...(house && { house }), ...(order && { order }),
           ...(site && { site }),
           ...(objective.palette && { palette: objective.palette }),
           ...(design && { fixed: design.fixed }), ...(design?.studio && { studio: true }), ...(design?.concept && { concept: true }),
@@ -364,11 +392,13 @@ export class OlympusEngine {
           : objective.technical ? objective.technical.local
           : this.options.requireAstra || this.plan?.designOnly ? undefined : design?.local;
         // A sleeping model needs time to load. Wait for it when the local line would only be small talk.
-        const budget = fallback ? known ? 8000 : task === 'dialogue' ? 20_000 : 16_000 : undefined;
+        const budget = fallback ? known ? 8000 : task === 'dialogue' ? 20_000 : 16_000 : drawing ? designBudget(request) : undefined;
+        // Leave the queue a moment to hand over a sound drawing whose repair ran out of time.
+        const deadline = drawing && budget ? started + budget - 2000 : undefined;
         try {
-          const candidate = await this.queue.submit(fingerprint, priority, token => {
+          const candidate = await (drawing ? this.designs : this.queue).submit(fingerprint, priority, token => {
             queued = Math.round(performance.now() - started);
-            return provider.generateStructuredPlan(task, request, token, agentId);
+            return provider.generateStructuredPlan(task, deadline ? { ...request, deadline } : request, token, agentId);
           }, signal, provider.assignment(agentId, task)?.name, budget);
           if ((!playerChat || candidate.action.type === 'speak') && permitted(candidate.action, state, task)) {
             action = ActionSchema.parse(candidate.action);
@@ -379,6 +409,7 @@ export class OlympusEngine {
           if (!(error instanceof InferenceError) && !(error instanceof DOMException && error.name === 'TimeoutError')) {
             throw error;
           }
+          if (drawing) action = refusal(error);
         }
         if (source === 'fallback' && fallback && permitted(fallback, state, task)) action = fallback;
       }
@@ -420,7 +451,7 @@ export class OlympusEngine {
   getCapabilities() { return this.provider?.getCapabilities() ?? []; }
 
   getUsageStatus() {
-    return { queue: this.queue.status(), providers: this.provider?.getUsageStatus() ?? {} };
+    return { queue: this.queue.status(), designs: this.designs.status(), providers: this.provider?.getUsageStatus() ?? {} };
   }
 
   async checkAvailability(signal?: AbortSignal): Promise<boolean> {
@@ -442,6 +473,7 @@ export class OlympusEngine {
     this.lines.clear();
     this.triage?.close();
     this.queue.close();
+    this.designs.close();
     this.store.close();
   }
 }

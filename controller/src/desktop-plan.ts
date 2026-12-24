@@ -6,7 +6,8 @@ import { accessToken, signIn, signOut } from './plan-identity.js';
 import type { Account, PlanStore } from './plan-storage.js';
 import { slotId, slots } from './profiles.js';
 import { parseBrief } from './design.js';
-import { drawingDraft } from './house-drawing.js';
+import { designLimits } from './contracts.js';
+import { studioOrder } from './studio-order.js';
 import { OlympusEngine } from './engine.js';
 
 const id = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -23,14 +24,17 @@ export const planLaunch = z.strictObject({
 }).refine(o => o.designOnly ? o.model === 'gpt-6.3-astra' && o.slots.length === slots.length : o.cap > 0);
 
 export const draftOptions = z.strictObject({
-  id, consent: z.literal(true), instruction: z.string().max(512).refine(s => !!drawingDraft(s) || !!parseBrief(s)?.concept),
+  id, consent: z.literal(true),
+  instruction: z.string().max(designLimits.request).refine(s => !!studioOrder(s) || s.length <= 512 && !!parseBrief(s)?.concept),
+  // One design may need repairs. More than one request only where the owner was told so when they agreed.
+  requests: z.int().min(1).max(3).default(1),
 });
 
-/** A single, owner-requested concept. No launcher, gameplay channels or persistent memory. */
+/** A single, owner-requested design. No launcher, gameplay channels or persistent memory. */
 export async function studioDraft(plan: ChatPlan, instruction: string) {
-  const draft = drawingDraft(instruction);
-  const brief = draft ? undefined : parseBrief(instruction);
-  if (!(brief?.concept || draft) || !plan.designOnly) throw new Error('Expected an Astra concept draft');
+  const order = studioOrder(instruction);
+  const brief = order ? undefined : parseBrief(instruction);
+  if (!(brief?.concept || order) || !plan.designOnly) throw new Error('Expected an Astra concept draft');
   const { wood, finish } = brief?.fixed ?? {};
   const engine = new OlympusEngine({ database: ':memory:', ownerIds: [consoleId] }, undefined, plan);
   try {
@@ -41,7 +45,8 @@ export async function studioDraft(plan: ChatPlan, instruction: string) {
         tiles: finish.tile ? [finish.tile] : [], woods: wood ? [wood] : [] } }),
     });
     const a = proposal.action;
-    if (proposal.source === 'chatgpt' && a.type === 'drawing' && drawingDraft(instruction))
+    if (order && a.type === 'refused') return 'Refused. ' + a.detail;
+    if (proposal.source === 'chatgpt' && (a.type === 'drawing' || a.type === 'masterplan') && order)
       return 'Astra ' + JSON.stringify(a);
     if (proposal.source !== 'chatgpt' || a.type !== 'design' || !a.studio || !a.concept)
       throw new Error('No approved concept');

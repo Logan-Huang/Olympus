@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { generate } from '../src/studio/generate.ts';
-import { mesh, stride } from '../src/studio/mesh.ts';
+import { mesh, vertexAt } from '../src/studio/mesh.ts';
 import { sculpt, type V3 } from '../src/studio/sculpt.ts';
 import { framing, home } from '../src/studio/studioRender.ts';
 import { pigment, texture } from '../src/studio/textures.ts';
@@ -19,12 +19,14 @@ test('the mesh drops internal faces and checks dimensions before allocating GPU 
     {x:1,y:3,z:0,state:'dark_oak_planks',role:'wall'},
   ]};
   const data=mesh(pair);
-  assert.equal(data.quads,10);
-  assert.equal(data.vertices.length,10*4*stride);
-  assert.equal(data.indices.length,10*6);
-  assert.equal(data.layers.length,1);
+  assert.equal(data.quads,6);
+  assert.equal(data.materials.length,1);
+  // The long sides of two evenly lit blocks form one quad with a repeating texture.
+  const [chunk]=data.chunks;
+  const uvs=Array.from({length:chunk!.quads*4},(_,i)=>vertexAt(chunk!,i).uv[0]);
+  assert.ok(Math.max(...uvs)>=2);
   assert.throws(()=>mesh({...pair,width:1}),/bounds/);
-  assert.throws(()=>mesh({...pair,height:256}),/bounds/);
+  assert.throws(()=>mesh({...pair,height:193}),/bounds/);
   assert.throws(()=>mesh({...pair,blocks:[]}),/bounds/);
 });
 
@@ -63,9 +65,14 @@ test('all three export samples produce bounded batches with finite vertices and 
   for(const brief of briefs){
     const plan=generate(brief);
     const data=mesh(plan);
-    assert.ok(data.vertices.every(Number.isFinite));
-    assert.ok(data.indices.every(v=>v<data.quads*4));
-    assert.ok(data.layers.length<256 && data.layers.length>15);
+    for(const chunk of data.chunks) {
+      assert.ok(chunk.solid<=chunk.quads);
+      for(let i=0;i<chunk.quads*4;i+=97) {
+        const {position,material}=vertexAt(chunk,i);
+        assert.ok(position.every((v,k)=>v>=chunk.lo[k]!-1&&v<=chunk.hi[k]!+1)&&material<data.materials.length);
+      }
+    }
+    assert.ok(data.materials.length<256 && data.materials.length>15);
     assert.ok(data.lamps.some(light=>light.power>=1));
     assert.ok(data.quads<plan.blocks.length*6);
     const fit=framing(plan);

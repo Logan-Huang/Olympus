@@ -17,10 +17,13 @@ final class EnchantSupply {
     record Order(String title, Skill action) {}
     private Stations.Spot shared;
     private boolean installing;
+    private int silkRetry;
     private final Map<Agent, Integer> retry = new HashMap<>();
 
     Order plan(Agent agent, EntityPlayerMPFake p, Tasks tasks, boolean suit) {
         int now = p.level().getServer().getTickCount();
+        var silk = silk(agent, p, tasks, now);
+        if (silk != null) return silk;
         if (p.level() != p.level().getServer().overworld() || now < retry.getOrDefault(agent, 0)
                 || p.getHealth() < 14 || p.getFoodData().getFoodLevel() < 12 || p.experienceLevel < 3
                 || p.getInventory().getNonEquipmentItems().stream().filter(s -> s.isEmpty()).limit(3).count() < 3
@@ -108,6 +111,18 @@ final class EnchantSupply {
                 setup.stop(actor);
             }
         });
+    }
+
+    /**
+     * One tool with Silk Touch for the whole crew, once somebody has levels to spare beside a table that somebody has seen.
+     * A table without enough bookshelves says so at the first look, which costs nothing, and is left alone for a day.
+     */
+    private Order silk(Agent agent, EntityPlayerMPFake p, Tasks tasks, int now) {
+        var table = Stations.visible(p, Blocks.ENCHANTING_TABLE);
+        if (table == null || now < silkRetry || !SilkEnchant.ready(p) || p.getHealth() < 14 || p.level() != p.level().getServer().overworld()
+                || p.level().getServer().getPlayerList().getPlayers().stream().anyMatch(q -> q instanceof EntityPlayerMPFake mate && SilkTouch.slot(mate) >= 0)) return null;
+        silkRetry = now + 24_000;
+        return new Order("Get a tool with Silk Touch", new SilkEnchant(tasks));
     }
 
     private static Order lapis(EntityPlayerMPFake p, Tasks tasks) {

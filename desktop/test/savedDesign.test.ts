@@ -4,7 +4,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import type { Project } from '../src/data.ts';
 import { installTiles, studioTile, tileKey } from '../src/localTiles.ts';
 import { customHouse, customScene } from '../src/studio/custom.ts';
-import { mesh } from '../src/studio/mesh.ts';
+import { assetsOf, mesh } from '../src/studio/mesh.ts';
 import { projectScene } from '../src/studio/projectPlan.ts';
 import { readSchematic } from '../src/studio/readSchematic.ts';
 import { schematicBytes } from '../src/studio/schematic.ts';
@@ -48,8 +48,8 @@ test('malformed, oversized and entity-bearing files fail before a model can be d
   await assert.rejects(load(bytes,'other.nbt'),/Choose a .schem/);
   await assert.rejects(load(bytes.slice(0,-1)));
   await assert.rejects(load(new Uint8Array(8*1024*1024+1)),/8 MiB/);
-  await assert.rejects(load(gzipSync(Buffer.alloc(4*1024*1024+1))),/4 MiB/);
-  await assert.rejects(load(await schematicBytes({...one,width:121})),/120/);
+  await assert.rejects(load(gzipSync(Buffer.alloc(20*1024*1024+1))),/20 MiB/);
+  await assert.rejects(load(await schematicBytes({...one,height:193})),/192 blocks in height/);
   const raw=gunzipSync(bytes);
   await assert.rejects(load(gzipSync(Buffer.concat([raw,Buffer.from([0])]))),/complete Sponge/);
   const start=raw.indexOf(Buffer.from([7,0,4,...Buffer.from('Data')]));
@@ -85,7 +85,7 @@ test('the texture report counts visible client layers and names generated surfac
   const sample:StudioPlan={name:'Test',width:7,height:3,depth:1,
     blocks:['furnace[facing=east,lit=true]','oak_leaves','water','barrel[facing=west]']
       .map((state,i)=>({x:i*2,y:2,z:0,state,role:'detail'}))};
-  const none=mesh(sample).assets;
+  const none=assetsOf(mesh(sample));
   assert.equal(none.fallback.length,none.total);
   const tile=Buffer.alloc(1024,255);
   tile[3]=93;
@@ -97,7 +97,7 @@ test('the texture report counts visible client layers and names generated surfac
   assert.equal(tileKey('cactus','top'),'cactus_top');
   assert.equal(tileKey('smoker','lit'),'smoker_front_on');
   assert.equal(tileKey('pink_carpet'),'pink_wool');
-  const {assets,palette}=mesh(sample);
+  const built=mesh(sample),assets=assetsOf(built),palette=built.materials.map(m=>m.id+':'+m.finish);
   assert.equal(assets.total-assets.fallback.length,4);
   assert.deepEqual(assets.simplified,['barrel']);
   assert.ok(assets.fallback.includes('water:face'));

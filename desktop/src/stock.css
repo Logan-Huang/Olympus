@@ -7,3 +7,5 @@
 .stock-lines summary small { float: right; }
 .stock-lines details[open] summary { margin-bottom: 8px; }
 .stock-lines .mono { margin-left: 6px; }
+.stock-lines summary .stock-place { float: none; margin-left: 8px; }
+.stock-lines summary .stock-place.amber { color: var(--amber); }

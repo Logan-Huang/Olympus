@@ -146,6 +146,7 @@ final class Combat {
     private final int baseline;
     private int lastStamp;
     private final Map<UUID, Post> board;
+    private final CreeperAlarm alarm;
     private final Navigator navigator = new Navigator().lavaMargin();
     private final Navigator stair = new Navigator(true).lavaMargin();
     private BlockPos rimCheck;
@@ -258,9 +259,10 @@ final class Combat {
     private Post assist;
     private String detail = "";
 
-    Combat(EntityPlayerMPFake player, String alias, Map<UUID, Post> board) {
+    Combat(EntityPlayerMPFake player, String alias, Map<UUID, Post> board, CreeperAlarm alarm) {
         this.alias = alias;
         this.board = board;
+        this.alarm = alarm;
         // A hit taken before a stop, resume or dimension change is not a fresh provocation.
         baseline = lastStamp = player.getLastHurtByMobTimestamp();
         // Spread a crew's scans over the interval so fifteen workers never all query on one tick.
@@ -677,6 +679,9 @@ final class Combat {
     private boolean assigned(EntityPlayerMPFake p, Mob mob, Hostiles.Profile kind, boolean armedNow, boolean busy,
                              double distance, boolean owner) {
         long time = p.level().getGameTime();
+        // One that comes near the houses has somebody going to meet it already.
+        if (mob instanceof Creeper && alarm.on(mob.getId(), p.getUUID())) return true;
+        if (mob instanceof Creeper && alarm.taken(mob.getId(), p.getUUID())) return false;
         double mine = CombatPlan.allocationKey(distance, armedNow, busy);
         boolean weak = Hostiles.weak(mob) || RangedCover.archer(mob);
         int engaged = 0, bare = 0, better = 0;
@@ -714,6 +719,7 @@ final class Combat {
 
     /** Two workers reached the same mob at once. The one better placed keeps it. */
     private boolean yields(EntityPlayerMPFake p, Mob mob, Hostiles.Profile kind, boolean armedNow, boolean busy, double distance) {
+        if (mob instanceof Creeper && alarm.on(mob.getId(), p.getUUID())) return false;
         long time = p.level().getGameTime();
         double mine = CombatPlan.allocationKey(distance, armedNow, busy);
         int engaged = 0;
@@ -973,10 +979,21 @@ final class Combat {
         return null;
     }
 
+    /** How fit somebody is to go out and meet a creeper, see {@link CreeperAlarm#fit}. */
+    private static double fitness(EntityPlayerMPFake p, CombatPlan.Weapon weapon, boolean launcher) {
+        return CreeperAlarm.fit(weapon == null ? 1 : weapon.damage(), launcher, ownsShield(p), p.getArmorValue(), p.getHealth(), p.getFoodData().getFoodLevel());
+    }
+
+    /** Somebody to put on the night watch. */
+    static boolean sentry(EntityPlayerMPFake p) { return fitness(p, bestMelee(p, null), launcherSlot(p) >= 0) > 0; }
+
     /** Tell the crew what this worker sees and does. Read by teammates on their own next scan. */
     private void publish(EntityPlayerMPFake p) {
-        boolean armedNow = bestMelee(p, null) instanceof CombatPlan.Weapon weapon && weapon.damage() >= 4
-                || launcherSlot(p) >= 0;
+        var weapon = bestMelee(p, null);
+        boolean launcher = launcherSlot(p) >= 0;
+        boolean armedNow = weapon != null && weapon.damage() >= 4 || launcher;
+        alarm.report(p.getUUID(), !CreeperAlarm.home(p.level()) ? null : new CreeperAlarm.Hand(p.getUUID(), alias, p.position(), avoid || target != null && !(target instanceof Creeper) ? 0
+                : fitness(p, weapon, launcher), launcher, busy, p.level().getGameTime() + 40));
         boolean ready = p.getHealth() > 12 && p.getFoodData().getFoodLevel() > 6 && !avoid;
         board.put(p.getUUID(), new Post(p.getUUID(), alias, p.level(), p.position(), p.level().getGameTime() + 20,
                 armedNow, ready, busy, target == null ? -1 : target.getId(), target != null && provoked,
@@ -1281,12 +1298,19 @@ final class Combat {
 
     /** Use ammunition from standoff range before walking up. CreeperDefense owns close approaches. */
     private boolean stalk(EntityPlayerMPFake p, int now) {
-        if (!(target instanceof Creeper creeper) || !stalkable(p, creeper) || crowd > 1) {
+        // Sent out to meet one of two or three. A teammate takes each of the others.
+        boolean sent = target instanceof Creeper && alarm.on(target.getId(), p.getUUID()) && crowd == brawlers.size()
+                && brawlers.stream().allMatch(Creeper.class::isInstance);
+        if (!(target instanceof Creeper creeper) || !stalkable(p, creeper) || crowd > (sent ? 3 : 1)) {
             end(p, now, "creeper", 100);
             return true;
         }
         if (canShootCreeper(p, creeper) && now >= rangedBlockedUntil) return shoot(p, now);
         if (using) standDown(p);
+        if (creeper.isPowered()) {
+            end(p, now, "charged", 100);
+            return true;
+        }
         detail = "closing on a creeper";
         int slot = MeleeDefense.defenseWeapon(p, creeper);
         if (slot < 0 || p.getInventory().getItem(slot).isEmpty()) return false;
@@ -1310,9 +1334,19 @@ final class Combat {
     private static boolean stalkable(EntityPlayerMPFake p, Creeper c) {
         int slot = MeleeDefense.defenseWeapon(p, c);
         return (slot >= 0 && !p.getInventory().getItem(slot).isEmpty() || canShootCreeper(p, c)) && p.getHealth() > 12
-                && p.getFoodData().getFoodLevel() >= 8 && CreeperDefense.calm(c)
-                && !c.isPersistenceRequired() && !c.isPassenger() && !c.isVehicle() && c.onGround()
-                && Math.abs(c.getY() - p.getY()) <= 1.1 && !c.isInWater();
+                && p.getFoodData().getFoodLevel() >= 8 && (CreeperDefense.calm(c) || charged(p, c) || !c.isPowered() && canShootCreeper(p, c))
+                && !c.isPersistenceRequired() && !c.isPassenger() && !c.isVehicle() && footing(p, c) && !c.isInWater();
+    }
+
+    /** On the same level. An arrow or a step up throws one into the air for a moment, and that is no reason to let it go. */
+    private static boolean footing(EntityPlayerMPFake p, Creeper c) {
+        double height = Math.abs(c.getY() - p.getY());
+        return c.onGround() ? height <= 1.1 : c.fallDistance < 1.5 && height <= 2.4;
+    }
+
+    /** A charged one tears twice as large a hole. It is shot from well outside its blast or left alone. */
+    private static boolean charged(EntityPlayerMPFake p, Creeper c) {
+        return c.isPowered() && !c.isIgnited() && c.getSwelling(1) <= 0 && p.distanceToSqr(c) >= 14 * 14 && canShootCreeper(p, c);
     }
 
     private static boolean canShootCreeper(EntityPlayerMPFake p, Creeper c) {
@@ -1413,6 +1447,8 @@ final class Combat {
             Olympus.LOG.info("event=combat_end agent={} target={} reason={} ticks={} hits={} health={}",
                     alias, name(target), why, now - engagedAt, hits, p.getHealth());
         }
+        // Whoever has been sent to meet this one looks again at once.
+        if (why.equals("creeper") && alarm.on(target.getId(), p.getUUID())) ignore = 10;
         if (ignore > 0) ignored.put(target.getId(), new Ignore(now + ignore, why.equals("health")));
         if (why.equals("stalled") && hits == 0 && RangedCover.archer(target)) {
             futile = unreached == target.getId() ? futile + 1 : 1;

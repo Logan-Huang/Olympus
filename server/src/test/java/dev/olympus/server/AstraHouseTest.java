@@ -1,9 +1,11 @@
 package dev.olympus.server;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -14,14 +16,58 @@ class AstraHouseTest {
     private static final List<String> STROKES = List.of("sandstone 0 0 0 5 3 4", "air 1 1 1 4 2 3",
             "air 1 1 0 1 2 0", "sandstone 0 4 2 2 4 2");
 
-    @Test void desertDoesNotInheritAnOakPalette() {
-        assertEquals(SAND, AstraHouse.materials(new SiteMaterials(22, 21, 0, 0, 0, null), Map.of()));
-        assertEquals(SAND, AstraHouse.materials(SiteMaterials.count(List.of("sand", "sandstone", "granite")), Map.of()));
-        var forest = AstraHouse.materials(new SiteMaterials(22, 0, 0, 0, 12, "spruce"), Map.of("glass", 2));
-        assertTrue(forest.containsAll(List.of("spruce_log", "spruce_planks", "spruce_slab", "spruce_fence", "glass")));
-        assertFalse(forest.contains("glass_pane"));
-        assertTrue(AstraHouse.materials(new SiteMaterials(22, 2, 0, 8, 12, "spruce"), Map.of()).contains("glass_pane"));
-        assertFalse(forest.contains("oak_log"));
+    /** The ground as "count block" pairs, one for each seen column. */
+    private static AstraHouse.Survey survey(String seen, Map<String, Integer> stock, String... families) {
+        var ground = new java.util.ArrayList<String>();
+        for (var pair : seen.split(", ")) ground.addAll(java.util.Collections.nCopies(Integer.parseInt(pair.split(" ")[0]), pair.split(" ")[1]));
+        return new AstraHouse.Survey(ground, List.of(), MaterialAccessTest.judge(MaterialAccessTest.known(families), stock, Map.of()), 0, false);
+    }
+
+    @Test void aYoungCrewDrawsWithWhatLiesBesideTheSite() {
+        var desert = survey("21 sand, 1 grass_block", Map.of(), "oak", "spruce");
+        assertTrue(desert.materials().containsAll(List.of("sandstone", "cut_sandstone", "sandstone_stairs", "glass")));
+        assertFalse(desert.materials().contains("oak_planks"), "a desert does not inherit an oak palette");
+        var forest = survey("10 grass_block, 12 spruce_leaves", Map.of("glass", 2), "oak", "spruce");
+        assertTrue(forest.materials().containsAll(List.of("spruce_log", "stripped_spruce_log", "spruce_planks", "spruce_slab",
+                "spruce_stairs", "spruce_fence", "spruce_door", "crafting_table", "torch", "glass")));
+        assertFalse(forest.materials().contains("glass_pane"));
+        // No rock in sight, yet the crew digs up a footing and a furnace. Smelted stone can wait.
+        assertEquals(64, forest.offer().stream().filter(l -> l.blocks().contains("cobblestone")).findFirst().orElseThrow().limit());
+        assertTrue(forest.materials().contains("furnace"));
+        assertFalse(forest.materials().contains("stone_bricks"));
+        assertFalse(forest.materials().contains("oak_log"));
+        assertTrue(survey("4 sand, 8 stone, 10 spruce_log", Map.of(), "spruce").materials().contains("glass_pane"));
+    }
+
+    @Test void theCheckFollowsTheOffer() {
+        var survey = survey("14 stone, 8 spruce_leaves", Map.of("purpur_block", 5, "gold_ingot", 20), "spruce", "quartz");
+        assertTrue(survey.covers(Map.of("spruce_planks", 300, "stone_bricks", 200, "purpur_block", 5)));
+        assertFalse(survey.covers(Map.of("purpur_block", 6)));
+        assertFalse(survey.covers(Map.of("oak_planks", 1)), "never offered");
+        assertFalse(survey.covers(Map.of("command_block", 1)));
+        for (var line : survey.offer()) for (var block : line.blocks())
+            assertTrue(survey.covers(Map.of(BlockFamilies.row(block).item(), line.limit() == null ? 384 : line.limit())), block);
+        // The judgement itself never leaves the server.
+        var wire = new com.google.gson.Gson().toJsonTree(survey).getAsJsonObject();
+        assertEquals(java.util.Set.of("resources", "surroundings", "materials", "gatherable", "stock", "homes", "portal", "offer"), wire.keySet());
+        assertTrue(wire.toString().length() < 40_000);
+    }
+
+    /** The whole way of an automatic house: the offer, the drawing and the crew's own plan. */
+    @Test void aQuartzRoofWaitsForThePortal(@TempDir Path config) throws IOException {
+        VanillaBook.blocks();
+        var drawing = new Protocol.Drawing(5, 5, List.of("cobblestone 0 0 0 4 0 4", "walls cobblestone 0 1 0 4 2 4", "air 2 1 0 2 2 0",
+                "quartz_block 0 3 0 4 3 4"));
+        var ground = java.util.Collections.nCopies(22, "grass_block");
+        var known = MaterialAccessTest.known("quartz");
+        var closed = new AstraHouse.Survey(ground, List.of(), MaterialAccessTest.judge(known, Map.of(), Map.of("quartz", "needs a Nether trip")), 0, false);
+        assertThrows(IOException.class, () -> AstraDrawing.prepare(config, drawing, closed, VanillaBook.RECIPES));
+        var lit = new AstraHouse.Survey(ground, List.of(), MaterialAccessTest.judge(known, Map.of(), Map.of()), 0, false);
+        assertEquals(25, AstraDrawing.prepare(config, drawing, lit, VanillaBook.RECIPES).bill.get("quartz_block"));
+        // Seven blocks in a chest are no roof while nobody can fetch more.
+        var few = new AstraHouse.Survey(ground, List.of(), MaterialAccessTest.judge(known, Map.of("quartz_block", 7), Map.of("quartz", "needs a Nether trip")), 0, false);
+        assertTrue(few.materials().contains("quartz_block"));
+        assertThrows(IOException.class, () -> AstraDrawing.prepare(config, drawing, few, VanillaBook.RECIPES));
     }
 
     @Test void stockOnlyMaterialsAreLimitedToTheCountInHand() {
@@ -64,7 +110,17 @@ class AstraHouseTest {
         assertEquals(new Protocol.Drawing(6, 5, STROKES), reply.action());
         assertThrows(IOException.class, () -> Protocol.decode(frame.replace("chatgpt", "fallback")));
         assertThrows(IOException.class, () -> Protocol.decode(frame.replace("sandstone", "/give")));
-        assertThrows(IOException.class, () -> Protocol.decode(frame.replace("0 0 0", "-1 0 0")));
+        assertThrows(IOException.class, () -> Protocol.decode(frame.replace("0 0 0", "0;0 0")));
+        // Version 2 has negative numbers for eaves and turned parts. What lies outside the plot is refused by the drawing itself.
+        var outside = (Protocol.Proposal) Protocol.decode(frame.replace("sandstone 0 0 0 5 3 4", "sandstone -9 0 0 -1 3 4"));
+        assertThrows(IOException.class, () -> AstraDrawing.encode((Protocol.Drawing) outside.action(), SAND));
         assertThrows(IOException.class, () -> Protocol.decode(frame.replace("\"width\"", "\"plot\":0,\"width\"")));
+    }
+
+    @Test void aRefusedHouseIsAskedForAgainLaterTheMoreItHasCost() {
+        assertEquals(20 * 20, AstraHouse.pause(1, 0));
+        assertEquals(60 * 20, AstraHouse.pause(3, 0));
+        assertEquals(16 * 60 * 20, AstraHouse.pause(3, 4));
+        assertEquals(AstraHouse.pause(3, 4), AstraHouse.pause(3, 90));
     }
 }

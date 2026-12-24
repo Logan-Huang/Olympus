@@ -1,5 +1,5 @@
 import { Woods, type MapSurface } from '../data.ts';
-import { containsPlot, dimensions, footprint, parseSize, sizeText, studioSize, suggestedSize, type StudioPlot } from '../houseSize.ts';
+import { containsPlot, dimensions, footprint, longestSide, parseSize, sizeText, studioSize, suggestedSize, type StudioPlot } from '../houseSize.ts';
 import { description, interpret, readPreferences, rememberView, reroll, revise, type Book, type Edition } from './brief.ts';
 import { terrainFit } from './architect.ts';
 import { timber } from './survival.ts';
@@ -14,7 +14,7 @@ export function plotDesign(text:string,edition:Edition,plot:StudioPlot,choices?:
   const prompt=text.toLowerCase().replaceAll(/[_-]/g,' ').replace(/\s+/g,' ');
   const match=pair.exec(prompt);
   const size=match?parseSize({width:match[1]!,depth:match[2]!}):plot.span&&dimensions(plot.span);
-  if(!size) throw Error('Choose a width and depth between 7 and 64 blocks.');
+  if(!size) throw Error('Choose a width and depth between 7 and '+longestSide+' blocks.');
   const anchor=plot.anchor;
   if(anchor && plot.center && !containsPlot(anchor.area,footprint({x:+plot.center.x,z:+plot.center.z},size)))
     throw Error('That footprint extends beyond '+anchor.name+'. Choose a smaller size or another area.');

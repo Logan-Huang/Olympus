@@ -67,7 +67,9 @@ final class SchematicRules {
             "attached", "disarmed", "occupied", "distance", "persistent", "snowy", "in_wall", "bottom", "moisture",
             "tilt", "thickness", "sculk_sensor_phase", "can_summon", "shrieking", "crafting", "instrument", "drag",
             "unstable", "trial_spawner_state", "vault_state", "ominous", "creaking_heart_state", "side_chain",
-            "copper_golem_pose", "level", "short", "lit", "signal_fire", "eye");
+            "copper_golem_pose", "level", "short", "lit", "signal_fire", "eye", "playlist_mode");
+    /** Open air turns unwaxed copper from one into the next. Nothing turns it back but an axe. */
+    private static final java.util.List<String> AGES = java.util.List.of("exposed_", "weathered_", "oxidized_");
 
     /** Obtainable in survival only by growing in place. The crew does not farm these yet. */
     private static final Map<String, String> GROWN_ONLY = Map.of(
@@ -94,6 +96,33 @@ final class SchematicRules {
                 && !id.startsWith("iron_") && !id.contains("copper");
     }
 
+    /** Whether the game has let the wanted copper age since it was placed. Waxed copper never does. */
+    static boolean aged(String wanted, String actual) {
+        int from = age(wanted), to = age(actual);
+        return to > from && metal(wanted, from).equals(metal(actual, to));
+    }
+    private static int age(String id) {
+        for (int i = 0; i < AGES.size(); i++) if (id.startsWith(AGES.get(i))) return i;
+        return -1;
+    }
+    /** The name without its age. The plain cube is copper_block when new and exposed_copper later. */
+    private static String metal(String id, int age) {
+        return age >= 0 ? id.substring(AGES.get(age).length()) : id.equals("copper_block") ? "copper" : id;
+    }
+
+    /** Planted bamboo is a shoot until it grows or gets a second joint on top. */
+    private static boolean sprout(String wanted, String actual) { return wanted.equals("bamboo") && actual.equals("bamboo_sapling"); }
+
+    /** Open dirt next to grass or mycelium is overgrown within minutes, and nobody digs that up again. */
+    static boolean overgrown(String wanted, String actual) {
+        return wanted.equals("dirt") && (actual.equals("grass_block") || actual.equals("mycelium"));
+    }
+
+    /** Leaves somebody placed stay. The same leaves grown by a tree fall off when the log goes. */
+    private static boolean decays(String property, String wanted, String actual) {
+        return property.equals("persistent") && wanted.equals("true") && "false".equals(actual);
+    }
+
     static Policy policy(String id, String property) {
         if (property.equals("waterlogged")) return Policy.WATER;
         if (STACKED.contains(property)) return Policy.STACK;
@@ -104,6 +133,8 @@ final class SchematicRules {
             case "open" -> { return woodenOpening(id) || id.contains("copper") && id.endsWith("door") ? Policy.CLICK : Policy.DERIVED; }
             case "powered" -> { return id.equals("lever") ? Policy.CLICK : Policy.DERIVED; }
             case "delay", "note", "inverted" -> { return Policy.CLICK; }
+            // A campfire burns as soon as it stands. A shovel puts it out.
+            case "lit" -> { return id.endsWith("campfire") ? Policy.CLICK : Policy.DERIVED; }
             case "mode" -> { return id.equals("comparator") ? Policy.CLICK : Policy.DERIVED; }
             case "shape" -> { return Policy.DERIVED; }
             case "north", "south", "east", "west", "up", "down" -> {
@@ -143,12 +174,16 @@ final class SchematicRules {
         String wanted = placedAs(target.id());
         boolean sameBlock = actual.id().equals(target.id()) || actual.id().equals(wanted)
                 || BODY.containsKey(actual.id()) && BODY.get(actual.id()).equals(wanted)
-                || emptied(target.id()) && actual.id().equals("cauldron");
+                || emptied(target.id()) && actual.id().equals("cauldron")
+                || aged(target.id(), actual.id()) || sprout(target.id(), actual.id()) || overgrown(target.id(), actual.id());
         if (!sameBlock) return Match.WRONG;
         boolean tolerated = !actual.id().equals(target.id());
         for (var e : target.properties().entrySet()) {
             String have = actual.properties().get(e.getKey());
             if (e.getValue().equals(have)) continue;
+            if (decays(e.getKey(), e.getValue(), have)) return Match.WRONG;
+            // A splash or a visitor put the fire out. No click of the crew undoes that.
+            if (e.getKey().equals("lit") && e.getValue().equals("true")) { tolerated = true; continue; }
             switch (policy(target.id(), e.getKey())) {
                 case PLACE, CLICK, STACK -> {
                     // A plant body and its tip have different property sets. Only a shared property can disagree.
@@ -172,12 +207,14 @@ final class SchematicRules {
      */
     static SchematicRules.Progress progress(State target, State actual) {
         String placed = placedAs(target.id());
+        if (sprout(target.id(), actual.id()) || overgrown(target.id(), actual.id())) return SchematicRules.Progress.COMPLETE;
         if (!actual.id().equals(target.id()) && !actual.id().equals(placed)) return SchematicRules.Progress.NONE;
         boolean partial = false;
         boolean faces = multiface(target.id());
         for (var e : target.properties().entrySet()) {
             String value = actual.properties().get(e.getKey());
             if (value == null || value.equals(e.getValue())) continue;
+            if (decays(e.getKey(), e.getValue(), value)) return SchematicRules.Progress.NONE;
             var rule = policy(target.id(), e.getKey());
             if (faces && rule == Policy.PLACE) {
                 if (value.equals("false") && e.getValue().equals("true")) { partial = true; continue; }
@@ -206,6 +243,7 @@ final class SchematicRules {
         if (current.equals(target)) return 0;
         switch (property) {
             case "open", "powered", "inverted" -> { return 1; }
+            case "lit" -> { return target.equals("false") ? 1 : 0; }
             case "mode" -> { return 1; }
             case "delay" -> {
                 int from = Integer.parseInt(current), to = Integer.parseInt(target);
@@ -217,6 +255,27 @@ final class SchematicRules {
             }
             default -> { return -1; }
         }
+    }
+
+    /** The kind of tool that click needs, or null for a bare use. */
+    static String tool(String property) { return property.equals("lit") ? "shovel" : null; }
+
+    /** Why no click of a crew brings about this value, or null. The builder accepts the block without it. */
+    static String unreachable(State target) {
+        for (var e : target.properties().entrySet()) {
+            boolean on = e.getValue().equals("true");
+            switch (e.getKey()) {
+                case "open" -> { if (on && policy(target.id(), "open") != Policy.CLICK) return "opens only with redstone"; }
+                case "lit" -> {
+                    if (!on || target.id().endsWith("campfire") || target.id().contains("redstone_torch") || target.id().contains("redstone_wall_torch")) continue;
+                    return target.id().endsWith("candle") || target.id().endsWith("candle_cake") ? "candles are lit with flint and steel, which no crew carries"
+                            : "lights up only while it works";
+                }
+                case "hanging" -> { if (on && target.id().equals("mangrove_propagule")) return "hangs only where it grew"; }
+                default -> {}
+            }
+        }
+        return null;
     }
 
     /** The number of identical items one cell consumes, such as two slabs for a double slab. */

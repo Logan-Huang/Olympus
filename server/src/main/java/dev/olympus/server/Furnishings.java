@@ -237,7 +237,26 @@ final class Furnishings {
                     : new HomeChest.Gift(gift.item(), Math.min(destination.capacity(gift.item()), gift.count()));
             return enter(agent, room, tasks, destination.box().deposit(agent, portion, tasks, true));
         }
-        return tasks.mineStore.exchange(p, tasks, Set.of(), null, gift);
+        var home = tasks.homes.put(agent, p, tasks, gift);
+        return home != null ? home : tasks.mineStore.exchange(p, tasks, Set.of(), null, gift);
+    }
+
+    /** Whether the plan of this house has a place for a chest. A shelter of one cell has none. */
+    boolean holdsChest(EntityPlayerMPFake p, ProjectJournal.Entry entry) {
+        var room = homes.computeIfAbsent(entry, h -> new Room(h, p.level().getServer().getTickCount()));
+        return !room.boxes.isEmpty();
+    }
+
+    /** Set up the first chest of a house from the pack, at its planned place. */
+    Skill chest(Agent agent, EntityPlayerMPFake p, Tasks tasks, ProjectJournal.Entry entry) {
+        if (!p.onGround() || !Farm.ready(p) || FurnitureStock.count(MenuActions.inventory(p), Kind.CHEST) == 0) return null;
+        var room = homes.computeIfAbsent(entry, h -> new Room(h, p.level().getServer().getTickCount()));
+        if (room.active || tasks.claims().inYard(room.layout.door())) return null;
+        var place = room.layout.pieces().stream().filter(q -> q.kind() == Kind.CHEST && !room.occupied.contains(q))
+                .map(q -> room.useNightstand ? room.nightstand : q).findFirst().orElse(null);
+        if (place == null || room.occupied.contains(place)) return null;
+        room.active = true;
+        return new FitOut(agent, room, tasks, List.of(place));
     }
 
     /** Reserve one accessible room for a material run. A remembered chest can
@@ -270,7 +289,8 @@ final class Furnishings {
                 return new StockRun(trip, pos);
             }
         }
-        return tasks.mineStore.exchange(p, tasks, tried, need, null);
+        var home = tasks.homes.fetch(agent, p, tasks, tried, need);
+        return home != null ? home : tasks.mineStore.exchange(p, tasks, tried, need, null);
     }
 
     /** Walk the bank before reserving the room. A safe crossing can take

@@ -4,7 +4,7 @@ import type { Action } from './contracts.js';
 import { OllamaOptionsSchema, OllamaProvider, type OllamaOptions } from './ollama.js';
 import { slots, slotId } from './profiles.js';
 import type { ChatPlan } from './plan-provider.js';
-import { InferenceError } from './queue.js';
+import { DesignRefused, InferenceError } from './queue.js';
 import type { ReasoningInput, ReasoningProvider } from './reasoning.js';
 
 const name = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u);
@@ -162,7 +162,7 @@ export class ProviderRouter {
   enabled(task: Task, agentId: string) { return this.order(task, agentId).length > 0; }
 
   async generateStructuredPlan(task: Task, input: ReasoningInput, signal: AbortSignal, agentId?: string): Promise<Decision> {
-    if ((input.district || input.house || input.drawing) && (task !== 'architecture' || !this.designOnly || !agentId || !this.interactive.has(agentId)))
+    if ((input.district || input.house || input.order) && (task !== 'architecture' || !this.designOnly || !agentId || !this.interactive.has(agentId)))
       throw new InferenceError('unavailable');
     let failure = new InferenceError('unavailable');
     let paidAttempt = false;
@@ -185,6 +185,6 @@ export class ProviderRouter {
       }
     }
     // Queue retries rerun this entire route. Never replay an API request.
-    throw paidAttempt ? new InferenceError(failure.code) : failure;
+    throw paidAttempt && !(failure instanceof DesignRefused) ? new InferenceError(failure.code) : failure;
   }
 }

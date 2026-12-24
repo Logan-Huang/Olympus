@@ -195,7 +195,7 @@ public final class SiteHoleProbe {
             archive = new SchematicArchive(Path.of("site-holes.json"));
             for (var plan : Plan.values()) plans.put(plan, analyze(plan));
             waiting.addAll(cases());
-            check(!waiting.isEmpty(), "No such case " + ONLY);
+            check(!waiting.isEmpty() || sills(), "No such case " + ONLY);
             return false;
         }
         if (ticks == 40) for (var name : CREW) {
@@ -220,12 +220,73 @@ public final class SiteHoleProbe {
             free.addAll(run.crew);
             it.remove();
         }
-        if (!running.isEmpty() || !waiting.isEmpty() || (ONLY.isEmpty() || ONLY.contains("yard")) && !yards(server, level)) return false;
+        if (!running.isEmpty() || !waiting.isEmpty() || (ONLY.isEmpty() || ONLY.contains("yard")) && !yards(server, level)
+                || sills() && !sill(server, level)) return false;
         lines.values().forEach(LOG::info);
         LOG.info("SITE_HOLES cases={} stuck={} names={} unfinished={}", lines.size(), trapped.size(), trapped, unfinished);
         check(REPORT || spoiled.isEmpty(), "A house with a guest beside it was not finished as planned: " + spoiled);
         check(REPORT || trapped.isEmpty(), "Builders stood too long in a pocket (limit " + LIMIT + " ticks, more for deep ones and rock): " + trapped);
         return true;
+    }
+
+    private static boolean sills() { return ONLY.isEmpty() || ONLY.contains("sill"); }
+
+    private static final int SILL_TIME = 1500;
+    private int sillAge;
+    private final List<Agent> sitters = new ArrayList<>();
+    private final Map<Agent, Integer> sillDown = new HashMap<>(), sillOut = new HashMap<>();
+    private final Map<Agent, Float> sillHurt = new HashMap<>();
+
+    /**
+     * In a window six blocks up, in no crew, with somewhere to go and nothing in the pack. The first has the ground outside
+     * below, the second a lintel before the head on that side and so only the floor of the house. Both step down by
+     * themselves. The third is hurt and stays.
+     */
+    private boolean sill(MinecraftServer server, ServerLevel level) {
+        sillAge++;
+        for (int i = 0; i < 3; i++) {
+            var corner = new BlockPos(200 + 64 * (plots + 4 + i), FLOOR, 0);
+            if (sillAge == 1) {
+                sitters.add(free.removeFirst());
+                put(player(server, sitters.get(i)), corner.offset(0, 0, -7));
+                continue;
+            }
+            var agent = sitters.get(i);
+            var p = player(server, agent);
+            if (sillAge == 40) {
+                tower(level, corner);
+                if (i == 1) level.setBlock(corner.offset(2, 7, -1), planks(), 2);
+                p.getInventory().clearContent();
+                p.setHealth(i == 2 ? 12 : p.getMaxHealth());
+                // Enough to step down and not enough to heal.
+                p.getFoodData().setFoodLevel(17);
+                put(p, corner.offset(2, 6, 0));
+            }
+            if (sillAge < 60) continue;
+            var goal = corner.offset(2, 0, -6);
+            if (p.onGround() && p.getBlockY() <= FLOOR + 1 && sillDown.putIfAbsent(agent, sillAge - 60) == null)
+                sillHurt.put(agent, p.getMaxHealth() - p.getHealth());
+            if (p.position().distanceTo(Vec3.atBottomCenterOf(goal)) < 2) sillOut.putIfAbsent(agent, sillAge - 60);
+            if (sillAge % 20 == 0 && !sillOut.containsKey(agent) && tasks.state(agent).equals("idle"))
+                tasks.start(agent, p, UUID.randomUUID(), new Walk(goal, 1), result -> {});
+            if (sillAge % 200 == 0) LOG.info("SITE_SILL progress age={} {} at={} hp={} {}", sillAge, agent.alias(),
+                    p.blockPosition().subtract(corner).toShortString(), p.getHealth(), tasks.state(agent));
+        }
+        if (sillAge < SILL_TIME) return false;
+        LOG.info("SITE_SILL down={} out={} hurt={}", sitters.stream().map(sillDown::get).toList(), sitters.stream().map(sillOut::get).toList(),
+                sitters.stream().map(sillHurt::get).toList());
+        check(sillOut.containsKey(sitters.get(0)) && sillOut.containsKey(sitters.get(1)), "Somebody stayed up in a window of a finished house");
+        check(!sillDown.containsKey(sitters.get(2)), "Somebody hurt stepped out of a window");
+        return true;
+    }
+
+    /** Four walls nine high with a floor, a roof, a doorway to the north and a window six blocks above it. */
+    private static void tower(ServerLevel level, BlockPos corner) {
+        for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++) for (int y = -1; y < 10; y++) {
+            boolean wall = x == 0 || x == 4 || z == 0 || z == 4;
+            boolean gap = x == 2 && z == 0 && (y == 0 || y == 1 || y == 6 || y == 7);
+            if (y == -1 || y == 9 || wall && !gap) level.setBlock(corner.offset(x, y, z), planks(), 2);
+        }
     }
 
     private int yardAge;

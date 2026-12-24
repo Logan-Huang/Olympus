@@ -4,7 +4,7 @@ import { ArrowUp, Box, LockKeyhole, MessageCircle, PenTool, UsersRound } from 'l
 import type { Monitor, Page } from './monitor';
 import { activityLabel, activeProject, humanize, timeOf } from './data';
 import {constructionCrew} from './district';
-import { pending, type Note, type Purpose } from './inboxData';
+import { noteText, pending, type Note, type Purpose } from './inboxData';
 import { Choices } from './Profiles';
 import { Empty, Mark, StateTag } from './ui';
 import { UsageLink } from './ChatGPT';
@@ -20,14 +20,14 @@ function Exchange({ note, projects }: { note: Note; projects: () => void }) {
   return <div className="exchange">
     <div className="sent">
       <small>{note.purpose === 'design' ? 'Design request' : 'You'} · <time>{timeOf(note.sentAt)}</time></small>
-      <p>{note.text}</p>
+      <p>{noteText(note.text)}</p>
     </div>
     <div className="received">
       <small>{note.alias}{response && !pending(note) && !note.unconfirmed &&
         <> · {humanize(response.source)} · {response.elapsedMs.toLocaleString()} ms</>}</small>
       {note.unconfirmed ? <p>Reply unconfirmed. Check the server before trying again.</p>
         : !response || pending(note) ? <p className="waiting">Waiting for {note.alias}…</p>
-        : <><p className={success ? '' : 'failed'}>{response.text || humanize(response.status)}</p>
+        : <><p className={success ? '' : 'failed'}>{noteText(response.text) || humanize(response.status)}</p>
           {success && note.purpose === 'design' &&
             <button onClick={projects}><Box size={14}/>See current plan</button>}</>}
     </div>

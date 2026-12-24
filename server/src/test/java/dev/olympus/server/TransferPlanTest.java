@@ -51,4 +51,12 @@ final class TransferPlanTest {
             assertTrue(TransferPlan.prepare("coal", amount, 64, stock, List.of(Stack.EMPTY)).isEmpty());
         }
     }
+
+    @Test void theCrewTakesEveryBuildingBlockOutOfItsOwnBoxes() {
+        for (var item : List.of("gravel", "lantern", "glass", "stone_bricks", "spruce_fence", "purpur_pillar", "sea_lantern")) {
+            assertTrue(TransferPlan.crewCargo(item), item);
+            assertTrue(TransferPlan.prepare(item, 3, 64, List.of(new Stack(item, 5)), List.of(Stack.EMPTY), true).isPresent(), item);
+        }
+        for (var item : List.of("reserved:lantern", "", "command_block", "bedrock")) assertFalse(TransferPlan.crewCargo(item), item);
+    }
 }

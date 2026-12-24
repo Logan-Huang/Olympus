@@ -31,7 +31,7 @@ import java.util.Set;
 
 /** Deterministic survival takes exclusive control of inputs before a task can act. */
 final class Reflexes {
-    private enum Response { NONE, SURFACE, ESCAPE_FIRE, SUFFOCATING, CREEPER, FIGHT, DEFEND, RETREAT, COVER, EAT, RECOVER, DRINK }
+    private enum Response { NONE, SURFACE, ESCAPE_FIRE, SUFFOCATING, CREEPER, SORTIE, FIGHT, DEFEND, RETREAT, COVER, EAT, RECOVER, DRINK }
     private static final EntityTypeTest<Entity, Mob> MOBS = EntityTypeTest.forClass(Mob.class);
     /** A hostile this close can strike before a meal under way ends. */
     private static final double MEAL_GUARD = 5;
@@ -42,6 +42,8 @@ final class Reflexes {
     private final Set<Agent> disabled = new HashSet<>();
     /** What each fighter last saw and did, keyed by player. Helpers still need their own sight. */
     private final Map<java.util.UUID, Combat.Post> calls = new HashMap<>();
+    /** Creepers near the houses, called out by whoever sees one. */
+    private final CreeperAlarm alarm = new CreeperAlarm();
 
     static boolean edible(net.minecraft.world.item.ItemStack stack) {
         return !stack.isEmpty() && stack.getComponentsPatch().isEmpty() && MealPolicy.READY.contains(LiveSnapshot.item(stack));
@@ -76,6 +78,7 @@ final class Reflexes {
         return "survival " + switch (state.response) {
             case COVER -> state.cover.description();
             case CREEPER -> state.creepers.detail();
+            case SORTIE -> "going out to meet a creeper";
             case FIGHT -> state.fighter.detail().isEmpty() ? "FIGHT" : state.fighter.detail();
             case RETREAT -> state.retreatStatus();
             case RECOVER -> state.search.detail().isEmpty() ? "RECOVER" : "RECOVER · " + state.search.detail();
@@ -90,6 +93,7 @@ final class Reflexes {
             state.release(player);
         }
         calls.remove(player.getUUID());
+        alarm.forget(player.getUUID());
     }
 
     boolean tick(Agent agent, EntityPlayerMPFake player, Tasks tasks, Initiative initiative, Settlement town) {
@@ -100,7 +104,7 @@ final class Reflexes {
         try {
             var previous = states.get(agent);
             if (previous != null && previous.level != player.level()) stop(agent, player);
-            return states.computeIfAbsent(agent, ignored -> new State(player, agent.alias(), calls))
+            return states.computeIfAbsent(agent, ignored -> new State(player, agent.alias(), calls, alarm))
                     .tick(agent, player, tasks, combat(agent), initiative, town);
         } catch (RuntimeException failure) {
             stop(agent, player);
@@ -115,6 +119,8 @@ final class Reflexes {
         private final MeleeDefense defense;
         private final Combat fighter;
         private final CreeperDefense creepers = new CreeperDefense();
+        private final CreeperAlarm alarm;
+        private final CreeperSortie sortie = new CreeperSortie();
         private final ThreatMemory danger = new ThreatMemory();
         private final RetreatPlan retreatPlan = new RetreatPlan();
         private final RangedCover cover = new RangedCover();
@@ -148,10 +154,11 @@ final class Reflexes {
         private boolean using;
         private AABB flame;
 
-        State(EntityPlayerMPFake player, String alias, Map<java.util.UUID, Combat.Post> calls) {
+        State(EntityPlayerMPFake player, String alias, Map<java.util.UUID, Combat.Post> calls, CreeperAlarm alarm) {
             level = player.level();
             defense = new MeleeDefense(player);
-            fighter = new Combat(player, alias, calls);
+            fighter = new Combat(player, alias, calls, alarm);
+            this.alarm = alarm;
         }
 
         private boolean buriedInPowder;
@@ -248,6 +255,7 @@ final class Reflexes {
             boolean guarded = tasks.busy(agent) && (EndCity.guarded(tasks.skill(agent), player)
                     || NetherSafety.guarded(tasks.skill(agent), player));
             if (guarded && response != Response.NONE && response != Response.EAT) release(player);
+            if (Math.floorMod(now + player.getId(), 10) == 0) alarm.look(player, tasks.job(agent) instanceof WatchRound ? WatchRound.SIGHT : Combat.SIGHT);
             var creeper = combat && !guarded ? creepers.observe(player, now) : null;
             if (creeper != null && fighter.holds(player, creeper, now, tasks.busy(agent))) creeper = null;
             var shot = combat && !guarded && creeper == null ? IncomingShot.observe(player) : null;
@@ -357,6 +365,7 @@ final class Reflexes {
                 seekCover(player, combat);
                 return true;
             }
+            if (combat && !guarded && !cover.active(now) && sortie(agent, player, tasks)) return true;
             boolean critical = player.getHealth() <= 6 || player.getFoodData().getFoodLevel() == 0;
             if (response == Response.RECOVER && !guarded && !cover.active(now) && search.packAfterBaking(player))
                 return true;
@@ -395,6 +404,19 @@ final class Reflexes {
                 return true;
             }
             release(player);
+            return false;
+        }
+
+        /** A creeper near the houses that somebody else has seen, and this one is the best placed to meet it. */
+        private boolean sortie(Agent agent, EntityPlayerMPFake player, Tasks tasks) {
+            if (response != Response.NONE && response != Response.SORTIE) return false;
+            var call = alarm.duty(player.level(), player.getUUID(), tasks.claims().precinct());
+            // A step that cannot be broken off is finished first.
+            if (call == null || !player.onGround() && response == Response.NONE
+                    || response == Response.NONE && tasks.busy(agent) && tasks.yieldForRetreat(agent, player) == null) return false;
+            takeOver(Response.SORTIE, agent, player, tasks);
+            if (sortie.tick(player, call)) return true;
+            alarm.decline(player.getUUID(), player.level().getGameTime() + 200);
             return false;
         }
 
@@ -719,6 +741,7 @@ final class Reflexes {
             nextRetreat = 0;
             retreatPlan.resetPath();
             search.stop(player);
+            sortie.stop(player);
             stopUse(player);
             navigator.stop(player);
             Survival.inputs(player).stopAll();

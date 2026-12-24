@@ -44,6 +44,7 @@ final class HoleExit implements Skill {
     /** For anybody passing: natural blocks only, and nothing in a building or in a yard, except where they build themselves. A block under the feet does no harm in the path round a house. */
     static Rules ordinary(Claims claims) {
         return new Rules() {
+            @Override public void placed(BlockPos pos) { claims.stepped(pos); }
             @Override public boolean mayCut(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
                 return (HoleSight.natural(p, pos, state) || claims.plugged(pos) && HoleSight.sound(state)) && !claims.foreignYard(pos, p.getUUID()) && !claims.building(pos);
             }
@@ -59,6 +60,7 @@ final class HoleExit implements Skill {
     static Rules pressed(Claims claims) {
         var strict = ordinary(claims);
         return new Rules() {
+            @Override public void placed(BlockPos pos) { strict.placed(pos); }
             @Override public boolean mayCut(EntityPlayerMPFake p, BlockPos pos, BlockState state) {
                 return strict.mayCut(p, pos, state) || claims.foreignPath(pos, p.getUUID()) && !claims.building(pos)
                         && HoleSight.natural(p, pos, state) && HoleSight.earth(p, pos, state);
@@ -75,7 +77,7 @@ final class HoleExit implements Skill {
     private final Vec3 toward;
     private final Rules rules;
     private Map<BlockPos, Integer> disliked = Map.of();
-    private boolean doors = true, stroll, strolled;
+    private boolean doors = true, stroll, strolled, wide;
     private int room = HolePlan.ROOM;
 
     private final Map<BlockPos, BlockState> remembered = new HashMap<>();
@@ -129,6 +131,23 @@ final class HoleExit implements Skill {
     HoleExit stroll() {
         stroll = true;
         return this;
+    }
+
+    /** The same on the floor of a wide pit: up the nearest wall, which leaves a step for all others. Without one a few steps on. */
+    HoleExit climb() {
+        wide = true;
+        return room(HolePlan.WIDE);
+    }
+
+    /** Up out of a wide pit. That leaves a step, so nobody has to keep out of it afterwards. */
+    boolean climbed() { return wide; }
+
+    /** Whether the feet are in a pit under the open sky, too wide for a hole. Call it seldom. */
+    static boolean sunk(EntityPlayerMPFake p) {
+        if (!p.level().canSeeSky(p.blockPosition())) return false;
+        var sight = new HoleSight(p);
+        var feet = HoleSight.at(HoleSight.feet(p));
+        return HolePlan.sunk(sight, feet, HolePlan.pocket(sight, feet, HolePlan.WIDE));
     }
 
     /** Whether the ground in view leaves the feet nowhere to go. Call it seldom: it takes a few hundred looks. */
@@ -199,7 +218,8 @@ final class HoleExit implements Skill {
             take(move(rest.remove()));
             return move(p);
         }
-        if (pocket.room() || !hole.isEmpty() && !hole.contains(feet) && !pocket.hole()) {
+        int rim = start.getY() + 2;
+        if (pocket.room() && (!wide || pocket.reaches(rim)) || !hole.isEmpty() && !hole.contains(feet) && !pocket.hole() && (!wide || feet.getY() >= rim)) {
             Survival.inputs(p).stopMovement();
             exit = feet;
             detail = "out of the hole";
@@ -209,7 +229,13 @@ final class HoleExit implements Skill {
         if (feet.getY() - start.getY() > CLIMB) return fail(p, "too deep to dig out of");
         int slot = HoleSight.plain(p, rules::maySpend);
         double dx = toward == null ? 0 : toward.x - p.getX(), dz = toward == null ? 0 : toward.z - p.getZ();
-        var plan = new HolePlan(doors ? sight : new Shut(sight), HoleSight.supply(p, rules::maySpend), HoleSight.worth(p, slot), dx, dz).find(HoleSight.at(feet), pocket);
+        var plan = new HolePlan(doors ? sight : new Shut(sight), HoleSight.supply(p, rules::maySpend), HoleSight.worth(p, slot), dx, dz)
+                .above(wide ? rim : Integer.MIN_VALUE).find(HoleSight.at(feet), pocket);
+        if (wide && feet.equals(start) && (plan == null || !plan.open())) {
+            wide = false;
+            hole.clear();
+            return stroll().onward(p, sight, HoleSight.at(feet));
+        }
         if (plan == null || plan.steps().isEmpty()) {
             // Whoever stands in running water already loses nothing when more of it comes in.
             if (soaked || !p.isInWater() || p.isUnderWater()) {
@@ -386,15 +412,12 @@ final class HoleExit implements Skill {
         if (result == Outcome.RUNNING) return result;
         String why = work.detail();
         boolean cut = work instanceof BlockCut, plug = work instanceof Place;
+        raised();
         work.stop(p);
         work = null;
         if (plug) return Outcome.RUNNING;
         if (result == Outcome.FAILED) return again(p, working, why);
         if (!cut) {
-            placed++;
-            // Taking it up again for another step would go round for ever.
-            refused.add(working.immutable());
-            rules.placed(working);
             step = null;
             return Outcome.RUNNING;
         }
@@ -520,7 +543,18 @@ final class HoleExit implements Skill {
 
     @Override public boolean canResumeAway() { return true; }
 
+    /** A block under the feet stands. It counts from then on, also when the climb is called off as soon as the body lands:
+     * whoever owns the ground has to know what to clear away. */
+    private void raised() {
+        if (!(work instanceof Pillar pillar) || pillar.placed() == 0) return;
+        placed++;
+        // Taking it up again for another step would go round for ever.
+        refused.add(working.immutable());
+        rules.placed(working);
+    }
+
     @Override public void stop(EntityPlayerMPFake p) {
+        raised();
         if (work != null) work.stop(p);
         work = null;
         step = null;

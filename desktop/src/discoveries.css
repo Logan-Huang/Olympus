@@ -1,0 +1,40 @@
+.metrics.finds { grid-template-columns: 1fr 1.2fr 2fr; margin-bottom: 0; border-bottom: 0; }
+.metrics.finds strong { overflow: hidden; text-overflow: ellipsis; }
+.finds-bar.bar.wide { margin: -4px 0 6px; }
+.next-finds { list-style: none; padding: 0; margin-top: 14px; display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line);
+  border-radius: 8px; overflow: hidden; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.next-finds li { background: var(--sunken); padding: 14px 16px; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.next-finds strong { font-size: 14px; }
+.next-finds p { font-size: 12px; margin: 0; color: var(--amber); }
+.next-finds .row { margin-top: auto; padding-top: 5px; }
+.finds-list .material-tools { margin: 14px 0 4px; }
+.finds-list > div > h3 { margin: 24px 0 10px; }
+.finds-list h3 small { margin-left: auto; font: 11px var(--mono); }
+.finds-grid { list-style: none; padding: 0; display: grid; gap: 8px; align-items: start; grid-template-columns: repeat(auto-fill, minmax(min(100%, 350px), 1fr)); }
+.find { border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); min-width: 0; }
+.find summary { display: flex; align-items: center; gap: 12px; padding: 11px 13px; cursor: pointer; list-style: none; border-radius: 8px; }
+.find summary::-webkit-details-marker { display: none; }
+.find summary:hover { background: #202125; }
+.find-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: #25272a; color: var(--muted); }
+.find.found .find-icon { background: #1f302b; color: var(--green); }
+.find.clue .find-icon { background: #302923; color: var(--amber); }
+.find-name { min-width: 0; flex: 1; display: grid; }
+.find-name strong { font-size: 12.5px; font-weight: 560; }
+.find-name small { line-height: 1.4; overflow-wrap: anywhere; }
+.find.clue .find-name small { color: var(--amber); }
+.find.open strong { color: var(--body); }
+.find-side { display: grid; justify-items: end; gap: 5px; }
+.find-blocks { display: inline-flex; align-items: center; gap: 2px; }
+.find-blocks small { font: 10px var(--mono); margin-left: 4px; }
+.find-open { border-top: 1px solid var(--line); padding: 10px 13px 12px; font-size: 12px; }
+.find-open p { font-size: 12px; margin-bottom: 8px; }
+.find-open ul { list-style: none; padding: 0; display: grid; gap: 2px 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); max-height: 340px; overflow: auto; }
+.find-open li { display: flex; align-items: center; gap: 8px; padding: 4px 0; min-width: 0; }
+.find-open li span { min-width: 0; overflow-wrap: anywhere; }
+.find-open li small { margin-left: auto; white-space: nowrap; }
+@media (max-width: 1100px) { .next-finds { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .next-finds { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 790px) {
+  .metrics.finds { display: grid; grid-template-columns: 1fr 1fr; }
+  .metrics.finds > div:nth-child(3) { grid-column: 1/-1; padding-left: 0; border-left: 0; margin-top: 12px; }
+}

@@ -230,6 +230,8 @@ final class ProjectJournal implements AutoCloseable {
     }
 
     Entry latest() { return last; }
+    /** The houses beside the settlement's own that are not finished. The same list until one of them changes. */
+    List<Entry> beside() { return extras.sites; }
     LiveSnapshot.Project restored() { return restored; }
 
     @Override public void close() {

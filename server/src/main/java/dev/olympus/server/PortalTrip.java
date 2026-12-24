@@ -30,9 +30,14 @@ final class PortalTrip implements Skill {
     private BlockPos exit;
     private BlockPos landed;
     private boolean unseen;
-    private int ticks, rays, entering, crossed, leaving, openings, leaning;
+    /** The portal cell to get to first, when no way leads out of this one. */
+    private BlockPos shift;
+    private int ticks, rays, entering, crossed, leaving, openings, leaning, shifts, shifting;
     private boolean turned;
     private Skill opening;
+    /** What stands around a Nether portal on the side it leads out to. From inside the portal nothing is to be seen. */
+    private Handiwork others;
+    private Direction facing;
     private boolean contact, inside;
     private String detail = "looking for a lit portal";
 
@@ -95,13 +100,14 @@ final class PortalTrip implements Skill {
         if (p.isOnPortalCooldown()) {
             detail = "waiting for portal cooldown";
             // It never runs out inside a portal. Step out first.
-            if ((exit != null || p.getInBlockState().is(Blocks.NETHER_PORTAL)) && aside(p) == Outcome.FAILED)
+            if ((exit != null || shift != null || opening != null || !clear(p)) && aside(p) == Outcome.FAILED)
                 return Outcome.FAILED;
             return Outcome.RUNNING;
         }
-        if (exit != null) {
+        if (exit != null || leaving > 0) {
             stop(p);
-            exit = null;
+            exit = shift = null;
+            leaving = shifts = 0;
         }
         if (portal == null) {
             if (!p.onGround()) return Outcome.RUNNING;
@@ -198,7 +204,7 @@ final class PortalTrip implements Skill {
 
     /** Step out of the portal onto the ground beside it. In a tight spot, open that side the way any player would. */
     private Outcome aside(EntityPlayerMPFake p) {
-        if (++leaving > (openings == 0 ? 100 : 700)) return fail("arrived but could not leave safely");
+        if (++leaving > (openings == 0 && others == null ? 100 : 700)) return fail("arrived but could not leave safely");
         if (opening != null) {
             detail = "making room beside the portal";
             var result = opening.tick(p);
@@ -208,25 +214,45 @@ final class PortalTrip implements Skill {
             if (result == Outcome.FAILED) turned = !turned;
             return Outcome.RUNNING;
         }
+        if (shift != null) {
+            var over = Vec3.atBottomCenterOf(shift).subtract(p.position());
+            if (over.horizontalDistance() > 0.15 && ++shifting < 40) {
+                Navigator.steer(p, over, true);
+                return Outcome.RUNNING;
+            }
+            Survival.inputs(p).stopMovement();
+            shift = null;
+            shifting = 0;
+            return Outcome.RUNNING;
+        }
         if (exit == null) {
             if (!p.onGround()) return Outcome.RUNNING;
             var state = p.getInBlockState();
             if (!state.is(Blocks.NETHER_PORTAL)) {
                 if (clear(p) || !Protection.permits(p, p.blockPosition())) return Outcome.SUCCESS;
-                exit = p.blockPosition().immutable();
+                // A shoulder still inside. Hanging over the edge there is no ground to go on to, so back in and out elsewhere.
+                var own = new NavigationTerrain(p).at(new NavigationRoute.Cell(p.getBlockX(), p.getBlockZ()));
+                if (own.usable() && Math.floor(own.y()) == p.getBlockY()) exit = p.blockPosition().immutable();
+                else shift = touching(p);
                 return Outcome.RUNNING;
             }
             landingGate = p.blockPosition().immutable();
             var normal = state.getValue(NetherPortalBlock.AXIS) == Direction.Axis.X ? Direction.SOUTH : Direction.EAST;
             var view = new NavigationTerrain(p);
             for (var dir : new Direction[]{normal, normal.getOpposite()}) {
-                var next = p.blockPosition().relative(dir);
-                var floor = view.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
-                if (!floor.usable() || floor.y() > p.getY() || p.getY() - floor.y() > 1) continue;
-                var landing = next.atY((int) Math.floor(floor.y()));
-                if (!Protection.permits(p, landing) || !claims.acquire(p, landing, this)) continue;
+                var landing = landing(p, view, p.blockPosition().relative(dir));
+                if (landing == null || !claims.acquire(p, landing, this)) continue;
                 exit = landing;
                 break;
+            }
+            // Rock or a drop on both sides of this column. The one beside it may lead out.
+            if (exit == null && shifts < 4) for (var way : new Direction[]{normal.getClockWise(), normal.getCounterClockWise()}) {
+                var beside = p.blockPosition().relative(way);
+                if (!p.level().getBlockState(beside).is(Blocks.NETHER_PORTAL) || landing(p, view, beside.relative(normal)) == null
+                        && landing(p, view, beside.relative(normal.getOpposite())) == null) continue;
+                shifts++;
+                shift = beside.immutable();
+                return Outcome.RUNNING;
             }
             if (exit == null) {
                 if (leaving > 20 && openings < 8) open(p, turned ? normal.getOpposite() : normal);
@@ -241,10 +267,30 @@ final class PortalTrip implements Skill {
             return Outcome.RUNNING;
         }
         var floor = new NavigationTerrain(p).at(new NavigationRoute.Cell(exit.getX(), exit.getZ()));
-        if (!floor.usable() || Math.floor(floor.y()) != exit.getY() || !Protection.permits(p, exit))
-            return fail("arrived but lost the landing");
+        if (!floor.usable() || Math.floor(floor.y()) != exit.getY() || !Protection.permits(p, exit)) {
+            // Something moved in or fell away. Choose again, as long as there is time.
+            Survival.inputs(p).stopMovement();
+            exit = null;
+            return Outcome.RUNNING;
+        }
         Navigator.steer(p, delta, true);
         return Outcome.RUNNING;
+    }
+
+    /** Safe ground to step down to in that column, or null. */
+    private static BlockPos landing(EntityPlayerMPFake p, NavigationTerrain view, BlockPos next) {
+        var floor = view.at(new NavigationRoute.Cell(next.getX(), next.getZ()));
+        if (!floor.usable() || floor.y() > p.getY() || p.getY() - floor.y() > 1) return null;
+        var landing = next.atY((int) Math.floor(floor.y()));
+        return Protection.permits(p, landing) ? landing : null;
+    }
+
+    private static BlockPos touching(EntityPlayerMPFake p) {
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var pos = p.blockPosition().relative(side);
+            if (p.level().getBlockState(pos).is(Blocks.NETHER_PORTAL) && p.getBoundingBox().inflate(0.03, 0, 0.03).intersects(new net.minecraft.world.phys.AABB(pos))) return pos.immutable();
+        }
+        return null;
     }
 
     /** Whether no part of the body is in a portal block any more. A shoulder left inside keeps the cooldown running. */
@@ -265,6 +311,15 @@ final class PortalTrip implements Skill {
         }
         inputs.stopMovement();
         if (p.getDeltaMovement().horizontalDistance() > 0.02) return;
+        if (dir != facing) {
+            facing = dir;
+            others = new Handiwork(3);
+        }
+        boolean nether = p.level().dimension() == Level.NETHER;
+        if (nether && !others.ready(p)) {
+            others.look(p);
+            return;
+        }
         inputs.setSneaking(false);
         leaning = 0;
         openings++;
@@ -273,11 +328,12 @@ final class PortalTrip implements Skill {
             var state = p.level().getBlockState(pos);
             var face = Vec3.atCenterOf(pos).subtract(dir.getUnitVec3().scale(0.499));
             if (!Sight.hits(Sight.ray(p, face), pos) || state.is(Blocks.OBSIDIAN) || !BlockCut.cuttable(p, pos, state)
-                    || !BlockCut.hasTool(p, state) || claims.building(pos) || claims.inYard(pos) || !Protection.permits(p, pos)) continue;
+                    || !BlockCut.hasTool(p, state) || claims.building(pos) || claims.inYard(pos) || !Protection.permits(p, pos)
+                    || (nether ? others.keeps(p, pos, state) : BlastDamage.owned(p.level(), pos))) continue;
             opening = new BlockCut(pos, face);
             return;
         }
-        String stone = NightHole.material(p);
+        String stone = NetherStep.filler(p);
         var view = new NavigationTerrain(p);
         if (stone != null && view.clear(next.getX() + 0.5, next.getY() + 0.5, next.getZ() + 0.5)
                 && view.clear(next.getX() + 0.5, next.getY() + 1.5, next.getZ() + 0.5)
@@ -305,7 +361,7 @@ final class PortalTrip implements Skill {
             inside = false;
         }
         stop(p);
-        exit = null;
+        exit = shift = null;
         return true;
     }
     @Override public boolean canResumeAway() { return true; }

@@ -20,7 +20,8 @@ import java.util.UUID;
 /** Version 1 has a closed, deliberately small set of replies. No text reaches a command interpreter. */
 final class Protocol {
     static boolean allowed(Action action, boolean automatic, boolean dialogue) {
-        if (action instanceof Design || action instanceof DistrictVote || action instanceof Technical) return false;
+        if (action instanceof Design || action instanceof DistrictVote || action instanceof Technical
+                || action instanceof Drawing || action instanceof MasterPlan || action instanceof Refused) return false;
         if (action instanceof Wait) return true;
         if (dialogue) return !automatic && action instanceof Speech;
         if (!automatic) return true;
@@ -29,7 +30,12 @@ final class Protocol {
                 && java.util.List.of("planks", "sticks", "crafting_table").contains(item.recipe());
     }
 
-    sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech, Design, DistrictVote, Technical, Drawing {}
+    sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech, Design, DistrictVote, Technical, Drawing,
+            MasterPlan, Refused {}
+    /** Bounds of one design on the wire. contracts.ts has the same numbers in designLimits. */
+    static final int FRAME_BYTES = 98_304, REQUEST_CHARS = 8000, DESIGN_CHARS = 48_000, STROKES = 512;
+    /** A design that never became a drawing. The controller writes the reason itself, from its own checks. */
+    record Refused(String code, String detail, int tries) implements Action {}
     record Drawing(int width, int depth, java.util.List<String> strokes) implements Action {
         Drawing { strokes = java.util.List.copyOf(strokes); }
         String receipt() {
@@ -179,7 +185,11 @@ final class Protocol {
                 fields(proposal, "requestId", "worldId", "agentId", "source", "action");
                 var source = string(proposal, "source");
                 require(Set.of("deterministic", "ollama", "api", "chatgpt", "fallback").contains(source));
-                if ("drawing".equals(string(nested(proposal, "action"), "type"))) require(source.equals("chatgpt"));
+                switch (string(nested(proposal, "action"), "type")) {
+                    case "drawing", "masterplan" -> require(source.equals("chatgpt"));
+                    case "refused" -> require(source.equals("fallback"));
+                    default -> { }
+                }
                 yield new Proposal(id(proposal, "requestId"), id(proposal, "worldId"), id(proposal, "agentId"),
                         action(nested(proposal, "action")), source);
             }
@@ -217,7 +227,15 @@ final class Protocol {
                 require(data.get("strokes").isJsonArray() && data.getAsJsonArray("strokes").size() >= 4);
                 var strokes = new java.util.ArrayList<String>();
                 for (var value : data.getAsJsonArray("strokes")) strokes.add(value.getAsString());
-                yield new Drawing(number(data, "width", 5, 64), number(data, "depth", 5, 64), strokes);
+                yield new Drawing(number(data, "width", 3, 128), number(data, "depth", 3, 128), strokes);
+            }
+            case "masterplan" -> MasterPlan.decode(data);
+            case "refused" -> {
+                fields(data, "type", "code", "detail", "tries");
+                String code = string(data, "code"), detail = string(data, "detail");
+                require(Set.of("drawing", "limit", "session", "grant", "timeout", "unavailable").contains(code)
+                        && !detail.isBlank() && detail.length() <= 240 && plain(detail));
+                yield new Refused(code, detail, number(data, "tries", 0, 3));
             }
             case "design" -> {
                 // A concept rides only on a Studio decor reply, optionally with its finish.
@@ -324,19 +342,33 @@ final class Protocol {
         reader.beginObject();
         while (reader.hasNext()) {
             var key = reader.nextName();
-            require(!result.has(key) && result.size() < (depth == 3 ? 3 : depth == 2 ? 9 : 6));
+            require(!result.has(key) && result.size() < (depth == 3 ? MasterPlan.FIELDS : depth == 2 ? 9 : 6));
             switch (reader.peek()) {
                 case BEGIN_ARRAY -> {
-                    boolean strokes = key.equals("strokes");
-                    require(depth == 2 && (strokes || key.equals("district")));
+                    boolean strokes = key.equals("strokes"), sections = key.equals("sections"), connects = key.equals("connects");
+                    boolean words = connects || key.equals("palette");
+                    require(depth == (connects ? 3 : 2) && (strokes || sections || words || key.equals("district")));
                     var order = new com.google.gson.JsonArray();
+                    int length = 0;
                     reader.beginArray();
                     while (reader.hasNext()) {
                         if (strokes) {
-                            require(order.size() < 96 && reader.peek() == JsonToken.STRING);
+                            require(order.size() < STROKES && reader.peek() == JsonToken.STRING);
                             var stroke = reader.nextString();
-                            require(AstraDrawing.STROKE.matcher(stroke).matches());
+                            require((length += stroke.length() + 3) <= DESIGN_CHARS && AstraDrawing.STROKE.matcher(stroke).matches());
                             order.add(stroke);
+                            continue;
+                        }
+                        if (sections) {
+                            require(order.size() < MasterPlan.SECTIONS);
+                            order.add(object(reader, depth + 1));
+                            continue;
+                        }
+                        if (words) {
+                            require(order.size() < 12 && reader.peek() == JsonToken.STRING);
+                            var name = reader.nextString();
+                            require(name.matches("[a-z][a-z0-9_]{0,63}"));
+                            order.add(name);
                             continue;
                         }
                         require(order.size() < 12 && reader.peek() == JsonToken.NUMBER);
@@ -368,7 +400,7 @@ final class Protocol {
         return result;
     }
 
-    private static void fields(JsonObject value, String... keys) throws IOException {
+    static void fields(JsonObject value, String... keys) throws IOException {
         require(value.keySet().equals(Set.of(keys)));
     }
 
@@ -377,13 +409,13 @@ final class Protocol {
         return value.getAsJsonObject(key);
     }
 
-    private static String string(JsonObject value, String key) throws IOException {
+    static String string(JsonObject value, String key) throws IOException {
         var element = value.get(key);
         require(element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isString());
         return element.getAsString();
     }
 
-    private static String item(JsonObject value, String key) throws IOException {
+    static String item(JsonObject value, String key) throws IOException {
         var name = string(value, key);
         require(name.matches("[a-z][a-z0-9_]{0,63}"));
         return name;
@@ -395,7 +427,7 @@ final class Protocol {
         return UUID.fromString(text);
     }
 
-    private static int number(JsonObject value, String key, int min, int max) throws IOException {
+    static int number(JsonObject value, String key, int min, int max) throws IOException {
         var element = value.get(key);
         require(element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber());
         int n = element.getAsInt();
@@ -404,5 +436,5 @@ final class Protocol {
     }
 
     private static IOException invalid() { return new IOException("Rejected controller frame"); }
-    private static void require(boolean condition) throws IOException { if (!condition) throw invalid(); }
+    static void require(boolean condition) throws IOException { if (!condition) throw invalid(); }
 }

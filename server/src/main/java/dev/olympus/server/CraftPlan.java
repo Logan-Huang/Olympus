@@ -233,6 +233,12 @@ record CraftPlan(String output, int amount, List<Transfer> transfers) {
 
     static String logFamily(String id) { return LOG_FAMILY.get(id); }
 
+    /** Whether a pack holds the four planks for a table, or a log for them. */
+    static boolean tableWood(Map<String, Integer> have) {
+        return have.entrySet().stream().anyMatch(e -> e.getValue() >= 4 && e.getKey().endsWith("_planks")
+                || e.getValue() > 0 && logFamily(e.getKey()) != null);
+    }
+
     /** Concrete inventory item IDs, excluding aliases such as "planks" and "sticks". */
     static List<String> materials() {
         var items = new TreeSet<>(LOG_FAMILY.keySet());

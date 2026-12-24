@@ -18,11 +18,13 @@ import java.util.UUID;
  * Never enters lava, a bubble column or protected water.
  */
 final class Swim implements Skill {
-    enum Mode { CROSS, DIVE }
+    enum Mode { CROSS, DIVE, CHASE }
     private static final Map<UUID, Integer> deliberate = new HashMap<>();
 
     private final Mode mode;
-    private final BlockPos target;
+    private BlockPos target;
+    /** What a chase is after. It moves, and so does the target. */
+    private SquidPrey prey;
     private BlockPos exit;
     private WaterCrossing.Exits exits;
     private Vec3 lastBreath;
@@ -41,6 +43,7 @@ final class Swim implements Skill {
         this.detail = switch (mode) {
             case CROSS -> "swimming to the bank at " + exit.toShortString();
             case DIVE -> "diving to " + target.toShortString();
+            case CHASE -> "swimming out";
         };
     }
 
@@ -52,6 +55,13 @@ final class Swim implements Skill {
     /** Dive to a visible block under water, touch it, surface and climb out at {@code exit}, or the nearest bank. */
     static Swim dive(BlockPos block, BlockPos exit) {
         return new Swim(Mode.DIVE, exit, block, 1600);
+    }
+
+    /** Swim after a squid near the bank, take its ink and climb out at the nearest bank. */
+    static Swim chase(SquidPrey prey, BlockPos at) {
+        var swim = new Swim(Mode.CHASE, null, at, 1600);
+        swim.prey = prey;
+        return swim;
     }
 
     /** A task is swimming on purpose. Reflexes leave the water to it while it keeps its air. */
@@ -90,6 +100,7 @@ final class Swim implements Skill {
                 if (++onLand < 4) return Outcome.RUNNING;
                 if (mode == Mode.DIVE && !reached) return fail("left the water before reaching " + target.toShortString());
                 double miss = exit == null ? 0 : Vec3.atBottomCenterOf(exit).subtract(player.position()).horizontalDistance();
+                if (mode == Mode.CHASE && prey.gained(player) < 1) return fail("the squid got away");
                 if (mode == Mode.CROSS && miss > 4) return fail("climbed out " + (int) miss + " blocks from the planned bank");
                 detail = String.format(Locale.ROOT, "out of the water at %s after %d ticks, lowest air %d",
                         player.blockPosition().toShortString(), ticks, lowestAir);
@@ -126,10 +137,16 @@ final class Swim implements Skill {
             Olympus.LOG.info("event=swim_breath agent={} air={} depth={}", player.getScoreboardName(), air,
                     String.format(Locale.ROOT, "%.1f", depth));
             surfacing = true;
-            if (mode == Mode.DIVE && !reached) refilling = true;
+            if (mode != Mode.CROSS && !reached) refilling = true;
         }
         if (!player.isUnderWater()) surfacing = false;
-        if (mode == Mode.DIVE && !reached) {
+        if (mode == Mode.CHASE && !reached) {
+            var next = prey.toward(player);
+            detail = prey.detail();
+            if (next != null) target = next;
+            else reached = true;
+        }
+        if (mode != Mode.CROSS && !reached) {
             if (refilling) {
                 // Back up for a full breath, then try again from the surface. Three breaths at most.
                 if (player.isUnderWater()) return rise(player);
@@ -138,12 +155,16 @@ final class Swim implements Skill {
                     return Outcome.RUNNING;
                 }
                 refilling = false;
-                if (++dives >= 3) return fail("couldn't reach " + target.toShortString() + " in three breaths");
+                if (++dives >= 3 && mode == Mode.CHASE) {
+                    reached = true;
+                    return Outcome.RUNNING;
+                }
+                if (dives >= 3) return fail("couldn't reach " + target.toShortString() + " in three breaths");
             }
             return descend(player);
         }
         // Diving back up, or out of breath: head for air. A surface swimmer whose head dips keeps stroking.
-        if (player.isUnderWater() && (surfacing || mode == Mode.DIVE)) return rise(player);
+        if (player.isUnderWater() && (surfacing || mode != Mode.CROSS)) return rise(player);
         if (exit == null) {
             if (exits == null) {
                 int water = WaterCrossing.waterTop(player);
@@ -220,8 +241,9 @@ final class Swim implements Skill {
     private Outcome descend(EntityPlayerMPFake player) {
         var center = Vec3.atCenterOf(target);
         var eye = player.getEyePosition();
+        if (prey != null) prey.strike(player);
         var hit = Sight.ray(player, center, 6);
-        if (eye.distanceTo(center) <= 3.2 && Sight.hits(hit, target)) {
+        if (prey == null && eye.distanceTo(center) <= 3.2 && Sight.hits(hit, target)) {
             Navigator.face(player, center, 30);
             Survival.inputs(player).setForward(0).setSprinting(false).start(ActionType.JUMP, null);
             if (++dwell >= SwimPlan.DWELL) {

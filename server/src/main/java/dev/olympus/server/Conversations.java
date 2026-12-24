@@ -17,6 +17,7 @@ final class Conversations implements AutoCloseable {
                            ControllerLink.Ticket ticket, long start, long revision, boolean draft, UUID chat,
                            AstraHouse.Survey survey) {}
 
+    private static final int DRAFTS = 2;
     private final java.util.function.BiFunction<Agent, String, String> workReport;
     private final MinecraftServer server;
     private final ControllerLink link;
@@ -27,7 +28,7 @@ final class Conversations implements AutoCloseable {
                                   Consultation.Observation observation, boolean preview, AstraHouse.Survey house) {}
     private record StudioSlot(UUID worldId, UUID agentId, String alias, boolean studioOnly) {}
     private record StudioRequest<T>(UUID requestId, UUID ownerId, String ownerName, String instruction,
-                                    T observation, StudioPalette.Choices palette) {}
+                                    T observation, StudioPalette.Choices palette, List<MaterialAccess.Line> offer) {}
     private final Inbox inbox;
     private final ChatTriage triage;
     private final java.util.function.Supplier<List<Consultation.Teammate>> team;
@@ -106,17 +107,24 @@ final class Conversations implements AutoCloseable {
         if (link == null || !link.ready()) throw new IllegalStateException("Controller unavailable");
         if (pending.containsKey(agent)) throw new IllegalStateException("Still answering a previous request");
         boolean design = message.purpose().equals("design");
-        if (design && (library.loading() || pending.values().stream().anyMatch(p -> p.purpose().equals("design")))) {
+        long designs = pending.values().stream().filter(p -> p.purpose().equals("design")).count();
+        long drafts = pending.values().stream().filter(Pending::draft).count();
+        // Drafts touch nothing in the world, so two sections of a megabase may be drawn side by side.
+        boolean sideBySide = desktop && message.studioDraft() && designs == drafts && drafts < DRAFTS;
+        if (design && !sideBySide && (library.loading() || designs > 0)) {
             throw new IllegalStateException("Another preview is in progress");
         }
         UUID owner = sender == null ? Consultation.CONSOLE : sender.getUUID();
         UUID id = message.nonce();
         String ownerName = sender == null ? null : sender.getGameProfile().name();
         AstraHouse.Survey survey = null;
+        // What the civilization knows, can get and holds. No finder, place or time goes with it.
+        var access = message.studioDraft() ? live.access.current() : null;
+        var offer = access == null ? null : access.offer(true);
         Object request;
         if (studioOnly) {
             var slot = new StudioSlot(link.world(), agent.id(), agent.alias(), true);
-            request = new StudioRequest<>(id, owner, null, message.body(), slot, palette.choices());
+            request = new StudioRequest<>(id, owner, null, message.body(), slot, palette.choices(), offer);
         } else {
             var view = Consultation.observe(link.world(), agent, player,
                     design ? List.of("design", "wait") : List.of("speak", "wait"));
@@ -126,7 +134,7 @@ final class Conversations implements AutoCloseable {
                     survey = AstraHouse.survey(live, player.blockPosition(), List.of(player), 0, false);
                 request = new PreviewRequest(id, owner, ownerName, message.body(), view, true, survey);
             } else request = design && message.body().startsWith("Studio ")
-                    ? new StudioRequest<>(id,owner,ownerName,message.body(),view,palette.choices())
+                    ? new StudioRequest<>(id,owner,ownerName,message.body(),view,palette.choices(),offer)
                     : new Consultation.Request(id,owner,ownerName,message.body(),view);
         }
         var ticket = link.request(id, agent.id(), playerChat ? "playerChat" : design ? "architecture" : "dialogue", request);
@@ -154,7 +162,8 @@ final class Conversations implements AutoCloseable {
         while (it.hasNext()) {
             Pending p = it.next();
             var reply = p.ticket().reply();
-            long timeout = p.draft() || p.survey() != null ? AstraHouse.DRAWING_TIMEOUT_NS : 45_000_000_000L;
+            long timeout = p.draft() ? AstraHouse.STUDIO_TIMEOUT_NS
+                    : p.survey() != null ? AstraHouse.DRAWING_TIMEOUT_NS : 45_000_000_000L;
             boolean expired = System.nanoTime() - p.start() > timeout;
             boolean connected = link.connected(p.ticket());
             if (connected && !expired && reply == null) continue;
@@ -184,6 +193,14 @@ final class Conversations implements AutoCloseable {
         var action = proposal.action();
         if (p.purpose().equals("talk") && action instanceof Protocol.Speech speech) {
             finish(p, "succeeded", speech.text(), proposal.source());
+            return;
+        }
+        if (p.purpose().equals("design") && action instanceof Protocol.Refused refused) {
+            finish(p, "failed", refused.detail(), proposal.source());
+            return;
+        }
+        if (p.draft() && action instanceof MasterPlan plan && proposal.source().equals("chatgpt")) {
+            finish(p, "succeeded", plan.receipt(), proposal.source());
             return;
         }
         if (p.purpose().equals("design") && action instanceof Protocol.Drawing drawing

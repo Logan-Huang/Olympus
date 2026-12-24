@@ -12,6 +12,8 @@ final class ShelfDescent implements Skill {
     private final BlockPos from, landing;
     private final Direction side;
     private boolean falling, peeking, crown;
+    /** From the top of a wall: a floor will do, and there has to be room for the head on the way over the edge. */
+    private boolean wall;
     private int ticks;
 
     private ShelfDescent(BlockPos from, Direction side, int drop) {
@@ -104,15 +106,26 @@ final class ShelfDescent implements Skill {
      * takes nearly full health to try.
      */
     static ShelfDescent offCrown(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int least, int most) {
+        return TreeDescent.stranded(p) ? over(p, tried, least, most, false) : null;
+    }
+
+    /**
+     * The same from the top of a wall or out of a window, into the house or out of it, onto whatever floor there is. For
+     * whoever has looked for another way and found none: four to nine blocks, by the rules for a crown.
+     */
+    static ShelfDescent offHouse(EntityPlayerMPFake p, java.util.Set<BlockPos> tried) { return over(p, tried, 4, 9, true); }
+
+    private static ShelfDescent over(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int least, int most, boolean wall) {
         if (most > DEEP && p.getHealth() < 19) return null;
-        if (!TreeDescent.stranded(p) || !Farm.ready(p) || p.isCrouching() || p.isUsingItem() || p.hurtTime > 0) return null;
+        if (!p.onGround() || !Farm.ready(p) || p.isCrouching() || p.isUsingItem() || p.hurtTime > 0) return null;
         var start = p.blockPosition().immutable();
         var terrain = new NavigationTerrain(p, true).surfaceTrip();
         for (int drop = least; drop <= most; drop++) for (var side : Direction.Plane.HORIZONTAL) {
             var step = new ShelfDescent(start, side, drop);
             if (tried.contains(step.landing) || !fit(p, drop)) continue;
             step.crown = true;
-            if (terrain.landing(step.landing, side, Math.max(6, drop))) return step;
+            step.wall = wall;
+            if (terrain.landing(step.landing, side, step.height(), wall)) return step;
             // From the middle of the leaf its own edge can hide the ground. Look from the lip, then decide.
             var ledge = Vec3.atCenterOf(start.relative(side)).add(side.getUnitVec3().scale(.45));
             if (!terrain.clear(ledge.x, ledge.y - 2, ledge.z) || !terrain.clear(ledge.x, ledge.y - 1, ledge.z)
@@ -124,6 +137,8 @@ final class ShelfDescent implements Skill {
     }
 
     BlockPos landing() { return landing; }
+
+    private int height() { return wall ? from.getY() - landing.getY() + 2 : Math.max(6, from.getY() - landing.getY()); }
 
     private static boolean atLip(EntityPlayerMPFake p, BlockPos start, Direction side) { return out(p, start, side) >= .20; }
 
@@ -185,7 +200,9 @@ final class ShelfDescent implements Skill {
                 if (p.getDeltaMovement().horizontalDistance() > .025) return Outcome.RUNNING;
                 peeking = false;
             }
-            if (!new NavigationTerrain(p, true).landing(landing, side, Math.max(6, from.getY() - landing.getY()))) return Outcome.FAILED;
+            if (!new NavigationTerrain(p, true).landing(landing, side, height(), wall)
+                    // Out of the window and into a shaft would be no gain. Seen from the lip, so only now.
+                    || wall && !HolePlan.wayOn(new HoleSight(p), HoleSight.at(landing))) return Outcome.FAILED;
             if (!crown) cooldown.put(p, p.level().getServer().getTickCount() + 1200);
         }
         // Walk off, never jump. Release before momentum carries us past the landing.

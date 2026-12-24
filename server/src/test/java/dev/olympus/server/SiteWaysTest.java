@@ -1,0 +1,104 @@
+package dev.olympus.server;
+
+import dev.olympus.server.SchematicRoute.Cell;
+import java.util.HashSet;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class SiteWaysTest {
+    private static final Cell MIN = new Cell(-6, -1, -6), MAX = new Cell(14, 14, 14);
+
+    /** Flat ground at y = 0 with a solid house on it, eight long, six wide and five high. */
+    private static final class Yard implements SchematicRoute.Ground, SiteWays.House {
+        final Set<Cell> solid = new HashSet<>(), planned = new HashSet<>(), unseen = new HashSet<>();
+        Yard() { for (int x = 0; x < 8; x++) for (int z = 0; z < 6; z++) for (int y = 0; y < 5; y++) solid.add(new Cell(x, y, z)); }
+        boolean solid(Cell c) { return c.y() < 0 || solid.contains(c); }
+        @Override public double stand(Cell feet) {
+            return known(feet) && solid(feet.offset(0, -1, 0)) && clear(feet) && clear(feet.offset(0, 1, 0)) ? feet.y() : Double.NaN;
+        }
+        @Override public boolean clear(Cell cell) { return known(cell) && !solid(cell); }
+        @Override public boolean known(Cell cell) { return !unseen.contains(cell); }
+        @Override public int top(int x, int z) { return x >= 0 && z >= 0 && x < 8 && z < 6 ? 5 : Integer.MIN_VALUE; }
+        @Override public boolean room(int x, int y, int z) { return clear(new Cell(x, y, z)) && !planned.contains(new Cell(x, y, z)); }
+    }
+
+    @Test void onePillarLeadsOntoTheWholeRoof() {
+        var yard = new Yard();
+        var ways = SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 8, MIN, MAX);
+        assertNull(ways.to(3, 0, -5).board());
+        assertEquals(2 * StationPlan.WALK, ways.to(3, 0, -5).ticks());
+        assertEquals(8, ways.to(3, 0, -5).climb());
+        for (int x = 0; x < 8; x++) for (int z = 0; z < 6; z++) {
+            var way = ways.to(x, 5, z);
+            assertNotNull(way.board());
+            assertEquals(0, way.climb());
+            assertEquals(5, way.board()[1].y() - way.board()[0].y());
+        }
+        assertEquals(new Cell(3, 0, -1), ways.to(3, 5, 0).board()[0]);
+    }
+
+    @Test void withoutMaterialOrRoomForThePillarNobodyGetsUp() {
+        var yard = new Yard();
+        assertTrue(SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 4, MIN, MAX).boarded().isEmpty());
+        for (int x = -1; x <= 8; x++) for (int z = -1; z <= 6; z++) yard.planned.add(new Cell(x, 3, z));
+        assertTrue(SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 8, MIN, MAX).boarded().isEmpty());
+    }
+
+    @Test void noPillarStartsInACellThatTakesNoBlock() {
+        var yard = new Yard();
+        // Two layers of snow: one can stand there, but a block goes on top of them and not into the cell.
+        yard.planned.add(new Cell(3, 0, -1));
+        var ways = SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 8, MIN, MAX);
+        assertNotNull(ways.to(3, 5, 0).board());
+        for (int x = 0; x < 8; x++) for (int z = 0; z < 6; z++) assertNotEquals(new Cell(3, 0, -1), ways.to(x, 5, z).board()[0]);
+    }
+
+    @Test void theCrewKnowsTheRoofItLaidEvenIfNobodyHasLookedOverIt() {
+        var yard = new Yard();
+        for (int x = 0; x < 8; x++) for (int z = 0; z < 6; z++) for (int y = 5; y < 8; y++) yard.unseen.add(new Cell(x, y, z));
+        var ways = SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 8, MIN, MAX);
+        assertNotNull(ways.to(4, 5, 3).board());
+        // From the top it sees for itself.
+        assertNull(SiteWays.perched(yard, new Cell(3, 5, -1), 5, new Cell(3, 0, -1), new Cell(3, 5, -1), 8, MIN, MAX).to(4, 5, 3));
+    }
+
+    @Test void fromAPillarTheGroundIsTheWayDownAndTheRoofIsNot() {
+        var yard = new Yard();
+        Cell foot = new Cell(3, 0, -1), top = new Cell(3, 5, -1);
+        for (int y = 0; y < 5; y++) yard.solid.add(new Cell(3, y, -1));
+        var ways = SiteWays.perched(yard, top, 5, foot, top, 4, MIN, MAX);
+        assertFalse(ways.to(3, 5, 4).down());
+        assertEquals(5 * StationPlan.WALK, ways.to(3, 5, 4).ticks());
+        assertEquals(0, ways.to(3, 5, 4).climb());
+        assertEquals(4, ways.to(3, 5, -1).climb());
+        assertTrue(ways.to(3, 0, -4).down());
+        assertTrue(ways.to(3, 0, -4).ticks() >= 5 * StationPlan.DOWN);
+        // From the far end of the roof it also has to walk back.
+        assertTrue(SiteWays.perched(yard, new Cell(3, 5, 5), 5, foot, top, 4, MIN, MAX).to(3, 0, -4).ticks()
+                > ways.to(3, 0, -4).ticks() + 5 * StationPlan.WALK);
+    }
+
+    /** A builder left on the roof leaves the door to the others, and the one below takes the roof over a pillar. */
+    @Test void fromTheRoofThereIsNoWayToTheDoor() {
+        var yard = new Yard();
+        var above = SiteWays.walking(yard, yard, new Cell(3, 5, 3), 5, 8, MIN, MAX);
+        assertTrue(above.whole());
+        assertEquals(48, above.places());
+        assertTrue(above.near(7, 6, 0));
+        assertFalse(above.near(7, 1, 0) || above.near(3, -1, -1));
+        var below = SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 8, MIN, MAX);
+        assertTrue(below.near(7, 0, 0) && below.near(3, 9, 3));
+        assertFalse(below.near(40, 0, 0));
+        // From its own pillar the ground is a way as well.
+        for (int y = 0; y < 5; y++) yard.solid.add(new Cell(3, y, -1));
+        assertTrue(SiteWays.perched(yard, new Cell(3, 5, -1), 5, new Cell(3, 0, -1), new Cell(3, 5, -1), 4, MIN, MAX).near(7, 0, 0));
+    }
+
+    @Test void aSearchThatStoppedAtItsLimitSaysNothingAboutTheRest() {
+        var yard = new Yard();
+        var ways = SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 8, new Cell(-40, -1, -40), new Cell(60, 14, 60));
+        assertFalse(ways.whole());
+    }
+}

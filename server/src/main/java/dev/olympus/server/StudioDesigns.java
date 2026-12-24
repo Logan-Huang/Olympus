@@ -24,6 +24,12 @@ final class StudioDesigns {
 
     /** The owner-facing name. "Studio-Emberridge-Cottage.schem" reads "Emberridge Cottage" in Projects. */
     static String title(String file) {
+        // One section of a large base: "Castle.schem#3 North tower".
+        int part = file.indexOf('#');
+        if (part > 0) {
+            int space = file.indexOf(' ', part);
+            return (space < 0 ? "Section" : file.substring(space + 1)) + " of " + title(file.substring(0, part));
+        }
         // Old drawings have only a storage key. Give that key a stable title even
         // when the only surviving record is a stopped order in the archive.
         if (AstraHouse.authored(file) || file.matches("Studio-Astra-House(?:-[0-9]+)?\\.schem")) {

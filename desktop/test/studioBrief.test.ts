@@ -29,7 +29,7 @@ test('local interpretation keeps unspecified details and treats conflicts as an 
   assert.equal(readPreferences('No clock please').facade,undefined);
   assert.equal(readPreferences('Please add a rose window.').garden,undefined);
   for(const bad of ['Seed 0','Seed #10000000','Seed -1','Seed 17.3']) assert.throws(()=>readPreferences(bad));
-  for(const bad of ['','\u202dhidden','a'.repeat(513)]) assert.throws(()=>description.parse(bad));
+  for(const bad of ['','\u202dhidden','a'.repeat(2001)]) assert.throws(()=>description.parse(bad));
 });
 
 test('materials combine orientation states and account for the full generated structure',()=>{

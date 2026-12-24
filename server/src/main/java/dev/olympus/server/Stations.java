@@ -42,6 +42,27 @@ final class Stations {
         if (spots != null) spots.remove(block);
     }
 
+    /** Stations that workers set down for the whole crew. A yard has one or two, and every use rechecks by sight. */
+    private static final Map<Block, java.util.List<Spot>> common = new HashMap<>();
+
+    static void share(EntityPlayerMPFake p, Block block, BlockPos pos) {
+        var spots = common.computeIfAbsent(block, b -> new java.util.ArrayList<>());
+        spots.removeIf(s -> s.pos().equals(pos));
+        spots.add(new Spot(p.level().dimension().identifier().toString(), pos.immutable(), p.blockPosition().immutable()));
+        if (spots.size() > 16) spots.removeFirst();
+    }
+
+    static Spot shared(EntityPlayerMPFake p, Block block, int range) {
+        String here = p.level().dimension().identifier().toString();
+        return common.getOrDefault(block, java.util.List.of()).stream()
+                .filter(s -> s.dimension().equals(here) && s.pos().distSqr(p.blockPosition()) <= (double) range * range)
+                .min(java.util.Comparator.comparingDouble(s -> s.pos().distSqr(p.blockPosition()))).orElse(null);
+    }
+
+    static void gone(Block block, BlockPos pos) {
+        common.getOrDefault(block, new java.util.ArrayList<>()).removeIf(s -> s.pos().equals(pos));
+    }
+
     private static final int[] PITCHES = {1, 10, 18, 30, 42};
 
     /** A station in plain sight: within reach first, then the first exposed block along rays out to nine blocks. */

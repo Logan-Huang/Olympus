@@ -51,7 +51,8 @@ final class SortItems implements Skill {
             if (!UseBlock.open(p, chest, household ? p.level().getBlockState(chest).getBlock() : Blocks.CHEST)
                     || !(p.containerMenu instanceof ChestMenu box)) return false;
             menu = box;
-            slots = box.slots.stream().filter(s -> s.container == box.getContainer()).toList();
+            var shown = household ? BoxSlots.of(p, chest, box) : null;
+            slots = shown != null ? shown.own() : box.slots.stream().filter(s -> s.container == box.getContainer()).toList();
             if (slots.size() != 27 || household && !ledger.observe(p, chest, box, snapshot(), "", 0)) return false;
         }
         expected = new ArrayList<>(snapshot());

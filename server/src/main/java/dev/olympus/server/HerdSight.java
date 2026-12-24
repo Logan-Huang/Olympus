@@ -56,8 +56,8 @@ final class HerdSight {
             if (!c.wild()) continue;
             var a = view.animals().get(i);
             if (a instanceof net.minecraft.world.entity.animal.sheep.Sheep sheep
-                    && sheep.getColor() == net.minecraft.world.item.DyeColor.WHITE && !sheep.isSheared())
-                claims.vision.forage.remember("white_wool", a.getBlockX(), a.getBlockY(), a.getBlockZ(),
+                    && !sheep.isSheared())
+                claims.vision.forage.remember(sheep.getColor().getName() + "_wool", a.getBlockX(), a.getBlockY(), a.getBlockZ(),
                         p.level().getServer().getTickCount());
             if (c.species().equals("cow")) claims.vision.forage.remember("leather", a.getBlockX(), a.getBlockY(),
                     a.getBlockZ(), p.level().getServer().getTickCount());
@@ -75,5 +75,6 @@ final class HerdSight {
     static void observe(EntityPlayerMPFake p, Claims claims, Settlement town) {
         if (p.level() != p.level().getServer().overworld() || !p.isAlive()) return;
         remember(p, claims, look(p, claims, town, RANGE, true, false));
+        SquidPrey.look(p, claims, RANGE);
     }
 }

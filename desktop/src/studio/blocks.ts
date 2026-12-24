@@ -1,4 +1,5 @@
 import type { StudioBlock, StudioBrief, StudioPlan } from './types.ts';
+import { blockInfo } from './catalog.ts';
 
 export type Role = StudioBlock['role'];
 export type Dir = 'north'|'south'|'west'|'east';
@@ -18,11 +19,18 @@ export const stairs = (material:string, dir:Dir, top=false) => material+'_stairs
 export const shutter = (material:string, dir:Dir) => material+'_trapdoor[facing='+dir+',open=true,half=bottom]';
 export const log = (wood:string,axis:'x'|'y'|'z'='y') => wood+'_log[axis='+axis+']';
 export const leaves = (wood:string) => wood+'_leaves[persistent=true]';
-export const id = (state:string) => state.split('[')[0]!;
+export const id = (state:string) => state.replace(/^minecraft:/,'').split('[')[0]!;
 const boundary = (x:number,y:number,z:number)=> x>=0&&x<53&&z>=0&&z<43&&y>=0&&y<56;
-const chain = (s:string)=> /(?:_fence|_pane|_wall|iron_bars)$/.test(s);
+const chain = (s:string)=> /(?:_fence|_pane|_wall|_bars)$/.test(s);
+/** The game never joins an arm to these although they look solid. */
+const loose = /^(?:carved_pumpkin|jack_o_lantern|melon|pumpkin|.*shulker_box|.*_leaves)$/;
 const plants = /^(?:allium|azure_bluet|blue_orchid|lily_of_the_valley|dandelion|pink_petals|wildflowers|short_grass|flower_pot)$/;
-const isSolid = (s:string)=> !!s && !plants.test(s) && !/(?:lantern|chain|torch|ladder|lightning_rod|campfire|_door|_trapdoor|_leaves|flower|daisy|tulip|lilac|tall_grass|fern|poppy|rose_bush|peony|water|vine|carpet|rail|_sapling|azalea|potted_.*|_bed|chest)$/.test(s);
+const isSolid = (s:string)=> {
+  const shape=blockInfo(s)?.shape;
+  if(shape) return s==='composter'||/^(?:cube|column)$/.test(shape)&&!loose.test(s);
+  return sturdy(s);
+};
+const sturdy = (s:string)=> !!s && !loose.test(s) && !plants.test(s) && !/(?:lantern|chain|torch|ladder|lightning_rod|campfire|_door|_trapdoor|_leaves|flower|daisy|tulip|lilac|tall_grass|fern|poppy|rose_bush|peony|water|vine|carpet|rail|_sapling|azalea|potted_.*|_bed|chest)$/.test(s);
 
 /** Rails and panes attach to the full side of a stair, never to a half slab.
  * Keep the preview and the exported block state on the same rules. */
@@ -30,13 +38,13 @@ export function connects(name:string, dir:Dir, state:string) {
   const other=id(state);
   if (other.endsWith('_stairs')) return state.includes('facing='+flip[dir]) && !state.includes('shape=outer');
   if (other.endsWith('_slab')) return state.includes('type=double');
-  if (other.endsWith('_fence_gate')) return !/(_pane|iron_bars)$/.test(name)
+  if (other.endsWith('_fence_gate')) return !/(_pane|_bars)$/.test(name)
     && (dir==='east'||dir==='west')===/facing=(north|south)/.test(state);
   if (!chain(other)) return isSolid(other);
-  if (name.endsWith('_wall')) return other.endsWith('_wall');
+  if (name.endsWith('_wall')) return /(?:_wall|_pane|_bars)$/.test(other);
   if (name.endsWith('_fence')) return other.endsWith('_fence')
     && (name==='nether_brick_fence')===(other==='nether_brick_fence');
-  return other.endsWith('_pane') || other==='iron_bars';
+  return /(?:_pane|_bars|_wall)$/.test(other);
 }
 
 export class Kit {

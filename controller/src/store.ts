@@ -192,6 +192,9 @@ export class Store {
       const summary = action.type === 'speak' ? (status === 'succeeded' ? 'Message delivered' : 'Message ' + status)
         : action.type === 'design' ? 'Architecture preview ' + status
         : action.type === 'technical' ? 'Technical preview ' + status
+        : action.type === 'drawing' ? `Drawing of ${action.width} by ${action.depth} blocks ${status}`
+        : action.type === 'masterplan' ? `Master plan with ${action.sections.length} sections ${status}`
+        : action.type === 'refused' ? 'Design request ' + status
         : `${JSON.stringify(action)} ${status}. ${detail}`;
       this.writeMemory({
         worldId, agentId, source: 'server:' + requestId, category: 'episodic',

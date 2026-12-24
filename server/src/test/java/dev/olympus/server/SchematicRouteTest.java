@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import dev.olympus.server.SchematicRoute.Cell;
@@ -246,6 +247,13 @@ class SchematicRouteTest {
         var yard = new Yard();
         assertEquals(69, SchematicRoute.find(yard, from, to, from, to, 69).size());
         assertTrue(SchematicRoute.find(yard, from, to, from, to, 68).isEmpty());
+    }
+
+    @Test
+    void refusesARouteFromOutsideItsBounds() {
+        var yard = new Yard();
+        assertTrue(SchematicRoute.find(yard, new Cell(-9, 0, 0), new Cell(0, 0, 0), MIN, MAX, 500).isEmpty());
+        assertFalse(SchematicRoute.find(yard, new Cell(-8, 0, 0), new Cell(0, 0, 0), MIN, MAX, 500).isEmpty());
     }
 
     @Test

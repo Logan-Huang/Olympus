@@ -1,4 +1,20 @@
-# Session handoff · December 23, 2026
+# Session handoff · December 24, 2026
+
+**December 24 · Construction, materials, storage and blasts.** On `main` together with the food and shield work and the server work of the snapshot. Nothing is installed or restarted. The before numbers belong to the snapshot of the [reproduction brief](CLAUDE_CONSTRUCTION_JOB.md). Read the [results and open points](PROGRESS.md) first. Both saved orders keep their files, coordinates and fingerprints, and the receipts of the old version are read.
+
+- Before the live server gets this, take a backup of the world. Then watch the two open orders for `schematic_stats` every 1,200 ticks. `gap` is the time since the last block, `reasons`, `waits` and `cells` say what the crew is stuck on.
+- `event=schematic_unseal` means that the crew took away its own block to get at a cell that was shut in. Once in a while is right. Often means that supports stay up too long.
+- `event=workshop_refused`, `kiln_missed` and `schematic_errand … brought=0` are the first places to look when a house waits for glass or bricks.
+- One order holds at most the crew that has something to do. Those who find nothing go back to their own work and are asked again. There is still no system of fixed jobs, as the owner wishes.
+- Only `SchematicBuild` decides what is laid next. `StationPlan`, `SupplyPlan`, `SupportPlan`, `NearbyWork` and `CrewBalance` are parts without state of the world. Change one of them with its unit test and then run [both orders at once](TESTING.md#two-orders-at-once-and-the-building-scenes).
+- `Discoveries` is the one record of materials. A new block family needs an entry in `controller/src/families.json` and, when it is not found lying about, a source in `WildSource` or `NetherMaterial`.
+- Studio and Astra may now ask for up to three model requests for one house and about 16 to 30 for a large base. The owner has to approve each of them as before. No paid request was made for this work.
+- `NightPlan.watch` returning 0 switches the night watch round the houses off. has unit tests, was never seen running in a scene.
+- `Craters.homeGround` keeps residents from starting a mine beside or under a building. A stone load near a house can therefore be a longer walk.
+- A part that fails while the server stops is logged as `event=close_failed` and no longer keeps the world from being saved.
+- A crew packs its furnaces out of its own yard, and whoever waits keeps the space round them free (`offTop` in `SchematicBuild`, `Kind.KILN` in `Excavate`). A step in a pit beside the plot can still be forgotten, because `raised` ignores everything below the ground of the order.
+- `smokeCoordination` fails about once in ten to twenty runs on old and new code, see [progress](PROGRESS.md). A donor that throws from a little further away would settle it.
+- Next: 1) the closed rooms upstairs, 2) repairs over a restart, 3) time spent on fetching and waiting for the course below, 4) the cost per server tick with 25 residents, 5) a Nether run on the lava fix before the trips are switched on.
 
 **19:03 Eastern · Snow and supply fix installed locally.** After a clean save and restart the runtime jar matched the tested build, the Astra controller reported ready, and the same world and 25 identities returned. Both original orders resumed at the same coordinates and fingerprints. Frostpine went from 476 to 477/1,240 and Northwind from 130 to 131/142. Both then went over a minute without advancing. Check legal workstation locations outside the two yards, repeated deferrals below the lodge and the last sandstone roof clicks. See the [ten-agent assignment](CLAUDE_CONSTRUCTION_JOB.md) and [measurements](PROGRESS.md). The [mixed floor](TESTING.md#check-snow-drift) and [winter workshop](TESTING.md#check-winter-workshop) passed on disposable servers. Verify indoor floors and roof snow during the next live storm. Snow clearing runs during active construction.
 
@@ -15,7 +31,8 @@ Next compare individual placement retries, supply trips and returns during dayli
 **16:43 Eastern · Server updated in place.** The local timber changes are running with the existing Astra design profile. The controller reconnected and all 25 original agents came back online in the same world. Confirmed new spruce pickups in live inventories. Changes remain uncommitted. Next check how often a distant timber scout returns logs to another worker across a mixed shoreline.
 
 **December 23 · Frozen shoreline and timber swims.** [Measurements](PROGRESS.md) cover bot8's original first-kit approach, a claimed tree across a channel and a distant grove across open water. [Frozen inlet](TESTING.md#check-ice-timber) and [swimming trials](TESTING.md#check-swim) reproduce them. Keep ice permission specific to travel. Site checks, long drops and sprint jumps still require normal traction. A swim needs full starting air and a visible exit. The gatherer retains its target and checks it again on landing. Watch for repeated `timber_skip` near banks and compare `swim_start` with `swim_end`. Multi-worker throughput on mixed shorelines remains unmeasured.
-**December 23 · Food and shields for miners.** On the session branch only. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
+
+**December 23 · Food and shields for miners.** On `main`. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
 
 - Miners hunt now (`Hunt.forMine`), but only from a herd with more than two adults in sight, and with bare hands while they have no axe. `HerdWalk` goes back to a herd out of `HerdMemory`. That memory only gives a place to walk to, and `Hunt` checks the animal from scratch there.
 - `Navigator` refuses goals beyond 32 blocks. A job that may go farther needs a `Walk` or a `Trek` first. `Hunt.approach` is the example.

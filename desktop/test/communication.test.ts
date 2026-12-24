@@ -51,7 +51,7 @@ test('architecture accepts only buildable sizes, known styles and valid orientat
 
 test('inbox only accepts plain single-line text and normalizes command prefixes for rejection', () => {
   assert.equal(Body.parse('  A 5 × 7 house in spruce  '), 'A 5 × 7 house in spruce');
-  for (const raw of [' ', 'a\nstop', '/stop', ' ／stop', '§2test', 'test\u202e', 'x'.repeat(513)]) {
+  for (const raw of [' ', 'a\nstop', '/stop', ' ／stop', '§2test', 'test\u202e', 'x'.repeat(8001)]) {
     assert.throws(() => Body.parse(raw));
   }
 });
@@ -61,7 +61,7 @@ test('private replies match world, player, intent, nonce and timestamps', () => 
   assert.deepEqual(apply(answer(response)).reply, response);
   assert.equal(pending(apply(answer(response))), false);
   for (const change of [{ alias:'Hermes' }, { purpose:'design' }, { nonce:world }, { timestamp:999 },
-    { elapsedMs:120001 }, { text:'bad\nvalue' }, { status:'unknown' }]) {
+    { elapsedMs:300001 }, { text:'bad\nvalue' }, { status:'unknown' }]) {
     assert.equal(apply(answer({ ...response, ...change })).reply, undefined);
   }
   assert.equal(apply(answer(response, note.nonce)).reply, undefined);

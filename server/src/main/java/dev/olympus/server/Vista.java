@@ -28,13 +28,25 @@ final class Vista implements Skill {
     private final PortalBook book;
     private final Claims claims;
     private final List<Sighting> found = new ArrayList<>();
+    private final float[] pitches;
+    private final int turns;
     private int cursor;
-    private BlockPos stance;
+    private BlockPos stance, frame;
 
-    Vista(Tasks tasks) {
+    Vista(Tasks tasks) { this(tasks, PITCHES, TURNS); }
+
+    private Vista(Tasks tasks, float[] pitches, int turns) {
         book = tasks.portals;
         claims = tasks.claims();
+        this.pitches = pitches;
+        this.turns = turns;
     }
+
+    /** Only for a portal, and fine enough for a frame that shows its narrow side sixty blocks away. */
+    static Vista horizon(Tasks tasks) { return new Vista(tasks, new float[]{0, 1.5F, -2}, 360); }
+
+    /** Obsidian standing on its own with nothing to be seen burning in it, the nearest one, or null. */
+    BlockPos frame() { return frame; }
 
     /** Sightings in the order they were made. At most a dozen of each kind. */
     List<Sighting> found() { return found; }
@@ -46,9 +58,22 @@ final class Vista implements Skill {
             stance = p.blockPosition().immutable();
             cursor = 0;
         }
-        for (int i = 0; i < PER_TICK && cursor < PITCHES.length * TURNS; i++, cursor++)
-            look(p, book, claims, cursor % TURNS * 360F / TURNS, PITCHES[cursor / TURNS], found);
-        return cursor < PITCHES.length * TURNS ? Outcome.RUNNING : Outcome.SUCCESS;
+        for (int i = 0; i < PER_TICK && cursor < pitches.length * turns; i++, cursor++) {
+            float yaw = cursor % turns * 360F / turns, pitch = pitches[cursor / turns];
+            if (turns > TURNS) frame(p, yaw, pitch);
+            else look(p, book, claims, yaw, pitch, found);
+        }
+        return cursor < pitches.length * turns ? Outcome.RUNNING : Outcome.SUCCESS;
+    }
+
+    private void frame(EntityPlayerMPFake p, float yaw, float pitch) {
+        var hit = Sight.ray(p, p.getEyePosition().add(Vec3.directionFromRotation(pitch, yaw).scale(Sight.VIEW - 1)), Sight.VIEW, ClipContext.Fluid.ANY);
+        if (hit == null || hit.getType() != HitResult.Type.BLOCK || !Protection.permits(p, hit.getBlockPos())) return;
+        var at = hit.getBlockPos().immutable();
+        var state = p.level().getBlockState(at);
+        if (state.is(Blocks.NETHER_PORTAL)) Portals.saw(book, p, PortalBook.Kind.PORTAL, at, p.blockPosition());
+        else if (state.is(Blocks.OBSIDIAN) && !lit(p, book, at) && !shore(p, at)
+                && (frame == null || at.distSqr(p.blockPosition()) < frame.distSqr(p.blockPosition()))) frame = at;
     }
 
     /** One ray to the horizon. Lava pools and portals also go in the shared book. */
@@ -63,6 +88,8 @@ final class Vista implements Skill {
                 : state.is(Blocks.GRAVEL) ? Kind.GRAVEL : state.is(Blocks.OBSIDIAN) ? Kind.OBSIDIAN
                 : state.is(Blocks.NETHER_PORTAL) ? Kind.PORTAL : null;
         if (kind == null || !Protection.permits(p, at)) return;
+        // From far off a frame is easier to hit than what burns in it.
+        if (kind == Kind.OBSIDIAN) lit(p, book, at);
         // Never dig up or drain what belongs to a building. A portal in the yard is there to be used.
         if (kind != Kind.PORTAL && (claims.building(at) || claims.inYard(at))) return;
         // Obsidian standing on its own is someone's work. Only what formed beside water or lava is worth a walk.
@@ -75,6 +102,17 @@ final class Vista implements Skill {
         if (into == null || into.stream().filter(s -> s.kind() == kind).count() >= KEEP
                 || into.stream().anyMatch(s -> s.kind() == kind && s.at().distSqr(at) < 9)) return;
         into.add(new Sighting(kind, at));
+    }
+
+    private static boolean lit(EntityPlayerMPFake p, PortalBook book, BlockPos frame) {
+        for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            var next = frame.relative(side);
+            if (!Sight.hits(Sight.ray(p, Vec3.atCenterOf(next), Sight.VIEW, ClipContext.Fluid.ANY), next)
+                    || !p.level().getBlockState(next).is(Blocks.NETHER_PORTAL)) continue;
+            Portals.saw(book, p, PortalBook.Kind.PORTAL, next.immutable(), p.blockPosition());
+            return true;
+        }
+        return false;
     }
 
     /** Another ray just past the first hit still meets lava: more than one cell of surface is in view. */

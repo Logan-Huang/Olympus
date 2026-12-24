@@ -1266,7 +1266,10 @@ public final class SchematicProbe {
 
     // ---- Fixtures written into this disposable world only ----
 
-    static void write(Path file, Spec spec) throws IOException {
+    static void write(Path file, Spec spec) throws IOException { write(file, spec, null); }
+
+    /** With the master plan of a large base in the metadata of the file. */
+    static void write(Path file, Spec spec, String sections) throws IOException {
         var palette = new LinkedHashMap<String, Integer>();
         palette.put("minecraft:air", 0);
         var data = new ByteArrayOutputStream();
@@ -1292,6 +1295,11 @@ public final class SchematicProbe {
         blocks.put("BlockEntities", new ListTag());
         var schematic = new CompoundTag();
         schematic.putInt("Version", 3);
+        if (sections != null) {
+            var metadata = new CompoundTag();
+            metadata.putString(SchematicFile.SECTIONS, sections);
+            schematic.put("Metadata", metadata);
+        }
         schematic.putInt("DataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
         schematic.putShort("Width", (short) spec.w());
         schematic.putShort("Height", (short) spec.h());

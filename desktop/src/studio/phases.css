@@ -1,0 +1,7 @@
+.phase-1 { --phase:#4b5b66; } .phase-2 { --phase:#5d6656; } .phase-3 { --phase:#7a6a44; } .phase-4 { --phase:#a07a3c; }
+.phase-5 { --phase:#c4914a; } .phase-6 { --phase:#e3b768; } .phase-7 { --phase:#7f9a63; }
+.base-row { display:flex;align-items:center;gap:11px;width:100%;padding:9px var(--pad,0);background:transparent;border:0;border-radius:0;box-shadow:none;text-align:left;justify-content:flex-start;white-space:normal; }
+.base-row > span:nth-child(2) { flex:1;min-width:0;overflow-wrap:anywhere;color:var(--text);font-size:12.5px; }
+.base-row small { display:block;margin-top:2px;font-weight:400; }
+.base-row > i { width:20px;height:20px;border-radius:6px;background:var(--phase);color:#fff;font:600 11px/20px var(--mono);text-align:center;flex:none;font-style:normal;text-shadow:0 1px 2px #0009; }
+.base-part { padding:2px var(--pad,0) 15px;display:grid;gap:9px; }

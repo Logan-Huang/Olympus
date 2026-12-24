@@ -131,6 +131,12 @@ final class Walk implements Skill {
 
     void conserveFood() { navigator.conserveFood(); }
 
+    /** Between the rows of a field that this worker looks after. */
+    Walk overFields() {
+        navigator.overFields();
+        return this;
+    }
+
     /** Harvest trips and eye expeditions can open a witnessed natural leaf step. */
     Walk timberTrip(BlockPos from, Claims claims) {
         clearing = new CanopyStep(claims);
@@ -754,6 +760,7 @@ final class Walk implements Skill {
             if (!mineStairs && !navigator.onRoof()) terrain.onFoot();
             if (!mineApproach && !recovery && floorLimit != Integer.MIN_VALUE) terrain.surfaceTrip();
             if (navigator.onRoof()) terrain.roofTrip();
+            if (navigator.onFields()) terrain.overFields();
             return terrain;
         }
 

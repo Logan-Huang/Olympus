@@ -7,15 +7,19 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.*;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+
+import java.util.List;
 
 /**
  * Vanilla-predicted placement. Before a click we ask the item what state vanilla would place for the
@@ -27,6 +31,11 @@ final class SchematicPlace {
 
     static final double REACH = 4.4;
     static final double EYE = 1.62;
+
+    /** Searches and clicks of every crew on this server. */
+    static final ClickStats stats = new ClickStats();
+    /** What the last search, or the last click that did not place, ran into. */
+    static ClickStats.Miss miss = ClickStats.Miss.NONE;
 
     /** Height of a slab, stair tread or carpet the feet stand on inside their own cell. */
     static double lift(net.minecraft.world.level.BlockGetter level, BlockPos feet) {
@@ -40,8 +49,6 @@ final class SchematicPlace {
 
     /** A planned click from a feet cell. support is the clicked block, face its clicked side. */
     record Aim(BlockPos stance, BlockPos support, Direction face, Vec3 point, boolean sneak) {}
-
-
 
     /** Whether a predicted or actual state is on the way to the target. Only placement properties count. */
     static SchematicRules.Progress progress(BlockState want, BlockState have) {
@@ -84,20 +91,8 @@ final class SchematicPlace {
                 || b instanceof FlowerBedBlock || b instanceof LeafLitterBlock;
     }
 
-    private static final double[] GRID = {0.5, 0.2, 0.8};
     private static final Direction[] SIDES = Direction.values();
     private static final boolean[] STANDING = {false}, CROUCHING = {true}, EITHER = {true, false};
-
-    /** Try the center first and allocate the remaining points only when needed. */
-    private static Vec3 point(BlockPos support, Direction face, double u, double v) {
-        double x = support.getX(), y = support.getY(), z = support.getZ();
-        double off = face.getAxisDirection() == Direction.AxisDirection.POSITIVE ? 1.0005 : -0.0005;
-        return switch (face.getAxis()) {
-            case X -> new Vec3(x + off, y + v, z + u);
-            case Y -> new Vec3(x + u, y + off, z + v);
-            case Z -> new Vec3(x + u, y + v, z + off);
-        };
-    }
 
     /**
      * The real crosshair ray stops at its aim point, so aim just behind the face that was hit.
@@ -127,13 +122,51 @@ final class SchematicPlace {
     /**
      * Search for one click from the stance that vanilla predicts will move the target toward its state.
      * Rotation is changed only for the duration of the check and restored before returning.
+     * At most six faces with nine points each, and never more rays than the budget.
      */
     static Aim plan(EntityPlayerMPFake p, BlockPos stance, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
+        int had = Math.max(0, budget[0]);
+        miss = ClickStats.Miss.NONE;
+        var aim = find(p, stance, target, want, stack, budget);
+        if (aim != null) miss = ClickStats.Miss.NONE;
+        stats.search(miss, had - Math.max(0, budget[0]));
+        return aim;
+    }
+
+    /** Keep what came closest. */
+    private static void miss(ClickStats.Miss reason) { if (reason.ordinal() > miss.ordinal()) miss = reason; }
+
+    /**
+     * Whether a click planned for another footing is still there, for one ray. Somebody may have built in front of it, or
+     * taken the support away, while the builder was busy or on the way.
+     */
+    static boolean holds(EntityPlayerMPFake p, Aim aim) {
+        var hit = ray(p, eye(p.level(), aim.stance()), aim.point());
+        if (hit != null && hit.getBlockPos().equals(aim.support()) && hit.getDirection() == aim.face()) return true;
+        miss = ClickStats.Miss.STALE;
+        stats.stale();
+        return false;
+    }
+
+    /** Somebody or something between the eye and the point, which a click would hit first. */
+    private static boolean mate(EntityPlayerMPFake p, Vec3 point) {
+        var eye = p.getEyePosition();
+        for (var other : p.level().getEntities(p, new AABB(eye, point).inflate(0.5), Entity::isPickable)) {
+            var bounds = other.getBoundingBox().inflate(other.getPickRadius());
+            if (bounds.contains(eye) || bounds.clip(eye, point).isPresent()) return true;
+        }
+        return false;
+    }
+
+    private static Aim find(EntityPlayerMPFake p, BlockPos stance, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
         boolean here = p.onGround() && stance.equals(p.blockPosition());
         var eye = here ? p.getEyePosition() : eye(p.level(), stance);
-        if (eye.distanceTo(Vec3.atCenterOf(target)) > REACH + 0.9) return null;
+        if (eye.distanceTo(Vec3.atCenterOf(target)) > REACH + 0.9) { miss(ClickStats.Miss.FAR); return null; }
         var level = p.level();
+        // The server would refuse both of these clicks. No ray is worth looking for one.
+        if (!Protection.permits(p, target)) { miss(ClickStats.Miss.FORBIDDEN); return null; }
         var current = level.getBlockState(target);
+        if (!current.canBeReplaced() && current.getBlock() != want.getBlock()) { miss(ClickStats.Miss.TAKEN); return null; }
         float yaw = p.getYRot(), pitch = p.getXRot(), head = p.getYHeadRot();
         boolean shift = p.isShiftKeyDown();
         try {
@@ -141,48 +174,51 @@ final class SchematicPlace {
             // Short grass and litter can intercept every ray aimed at the dirt underneath.
             // Try the plant itself too, subject to vanilla prediction and the real crosshair.
             boolean self = stacking || !current.isAir() && current.canBeReplaced() && current.getFluidState().isEmpty();
+            var useful = ClickSpots.turned(want) ? ClickSpots.sides(want) : List.of(SIDES);
             for (int pass = self ? 0 : 1; pass <= (stacking ? 0 : 1); pass++) for (var d : SIDES) {
                 var support = pass == 0 ? target : target.relative(d);
                 var face = pass == 0 ? d : d.getOpposite();
                 var clicked = pass == 0 ? current : level.getBlockState(support);
                 if (pass != 0 && (clicked.isAir() || !clicked.getFluidState().isEmpty()
-                        && clicked.getShape(level, support).isEmpty())) continue;
+                        && clicked.getShape(level, support).isEmpty())) { miss(ClickStats.Miss.BARE); continue; }
+                if (pass != 0 && !useful.contains(d)) { miss(ClickStats.Miss.STATE); continue; }
+                if (pass != 0 && !Protection.permits(p, support)) { miss(ClickStats.Miss.FORBIDDEN); continue; }
                 // Never stand where the click face points away from the eye.
-                // A thin layer intercepts the click on the ground below, but a ray aimed at
-                // the top of a full cube stops in midair. Aim at the actual snow surface.
-                double drop = face == Direction.UP && clicked.is(Blocks.SNOW)
-                        ? 1 - clicked.getShape(level, support).max(Direction.Axis.Y) : 0;
-                var faceCenter = Vec3.atCenterOf(support).add(face.getUnitVec3().scale(0.5)).subtract(0, drop, 0);
-                if (eye.subtract(faceCenter).dot(face.getUnitVec3()) <= 0.01) continue;
+                var outline = ClickSpots.outline(level, support, clicked);
+                if (eye.subtract(ClickSpots.spot(outline, support, face, 0.5, 0.5)).dot(face.getUnitVec3()) <= 0.01) { miss(ClickStats.Miss.AWAY); continue; }
                 boolean[] sneaks = support.equals(target) && grows(clicked) ? STANDING
                         : inert(clicked) ? EITHER : CROUCHING;
-                for (double u : GRID) for (double v : GRID) {
-                    if (budget[0]-- <= 0) return null;
-                    var point = point(support, face, u, v);
-                    var hit = ray(p, eye, drop == 0 ? point : point.subtract(0, drop, 0));
-                    if (hit == null || !hit.getBlockPos().equals(support) || hit.getDirection() != face) continue;
+                var rows = stacking ? ClickSpots.GRID : ClickSpots.rows(want, outline, face);
+                for (double u : ClickSpots.GRID) for (double v : rows) {
+                    if (budget[0]-- <= 0) { miss(ClickStats.Miss.RAYS); return null; }
+                    var hit = ray(p, eye, ClickSpots.spot(outline, support, face, u, v));
+                    if (hit == null) { miss(ClickStats.Miss.FAR); continue; }
+                    if (!hit.getBlockPos().equals(support) || hit.getDirection() != face) { miss(ClickStats.Miss.COVERED); continue; }
                     // Extend along the ray, not down into the face. On a recessed floor the
                     // latter can shift a grazing click onto the edge of an adjacent plank.
                     var aim = hit.getLocation().add(hit.getLocation().subtract(eye).normalize().scale(0.02));
                     if (here) {
                         // The geometry ray ignores other players. Try the rest of this
                         // face before sending a builder away from an in-reach placement.
-                        if (budget[0]-- <= 0) return null;
+                        if (budget[0]-- <= 0) { miss(ClickStats.Miss.RAYS); return null; }
                         hit = Sight.aim(p, support, aim);
-                        if (hit == null || hit.getDirection() != face) continue;
+                        if (hit == null || hit.getDirection() != face) {
+                            miss(hit == null && mate(p, aim) ? ClickStats.Miss.MATE : ClickStats.Miss.COVERED);
+                            continue;
+                        }
                     }
                     var angles = look(eye, hit.getLocation());
-                    p.setYRot(angles[0]);
-                    p.setXRot(angles[1]);
+                    turn(p, angles[0], angles[1]);
                     for (boolean sneak : sneaks) {
                         p.setShiftKeyDown(sneak);
                         var predicted = predict(p, stack, hit, target);
                         var outcome = progress(want, predicted);
-                        if (outcome == SchematicRules.Progress.NONE) continue;
+                        if (outcome == SchematicRules.Progress.NONE) { miss(ClickStats.Miss.STATE); continue; }
                         if (support.equals(target) && predicted == current) continue;
+                        if (!stacking && !ClickSpots.follows(want, predicted, eye, target)) { miss(ClickStats.Miss.STATE); continue; }
                         // The real crosshair comes from where the worker actually stands. Refuse knife-edge clicks
                         // such as a slab aimed at the middle of a face or a stair aimed along a diagonal.
-                        if (!robust(p, stack, hit, target, want, angles)) continue;
+                        if (!robust(p, stack, hit, target, want, angles)) { miss(ClickStats.Miss.EDGE); continue; }
                         return new Aim(stance.immutable(), support.immutable(), face, aim, sneak);
                     }
                 }
@@ -196,6 +232,13 @@ final class SchematicPlace {
         }
     }
 
+    /** The head goes along. A barrel, dispenser or observer turns by the head and not by the body. */
+    private static void turn(EntityPlayerMPFake p, float yaw, float pitch) {
+        p.setYRot(yaw);
+        p.setYHeadRot(yaw);
+        p.setXRot(pitch);
+    }
+
     private static final double NUDGE = 0.07;
     private static final float TURN = 7f;
 
@@ -203,7 +246,7 @@ final class SchematicPlace {
     static boolean robust(EntityPlayerMPFake p, ItemStack stack, BlockHitResult hit, BlockPos target, BlockState want, float[] angles) {
         var face = hit.getDirection();
         var at = hit.getLocation();
-        var box = new net.minecraft.world.phys.AABB(hit.getBlockPos()).inflate(1e-4);
+        var box = new AABB(hit.getBlockPos()).inflate(1e-4);
         try {
             for (int i = 0; i < 4; i++) {
                 double a = i == 0 ? NUDGE : i == 1 ? -NUDGE : 0, b = i == 2 ? NUDGE : i == 3 ? -NUDGE : 0;
@@ -217,14 +260,12 @@ final class SchematicPlace {
                 if (progress(want, predict(p, stack, shifted, target)) == SchematicRules.Progress.NONE) return false;
             }
             for (int i = 0; i < 4; i++) {
-                p.setYRot(angles[0] + (i == 0 ? TURN : i == 1 ? -TURN : 0));
-                p.setXRot(Math.clamp(angles[1] + (i == 2 ? TURN : i == 3 ? -TURN : 0), -90f, 90f));
+                turn(p, angles[0] + (i == 0 ? TURN : i == 1 ? -TURN : 0), Math.clamp(angles[1] + (i == 2 ? TURN : i == 3 ? -TURN : 0), -90f, 90f));
                 if (progress(want, predict(p, stack, hit, target)) == SchematicRules.Progress.NONE) return false;
             }
             return true;
         } finally {
-            p.setYRot(angles[0]);
-            p.setXRot(angles[1]);
+            turn(p, angles[0], angles[1]);
         }
     }
 
@@ -235,33 +276,51 @@ final class SchematicPlace {
 
     /** Aim for real, predict for the actual rotation, click once and recount the pack. */
     static Click click(EntityPlayerMPFake p, BlockPos target, BlockState want, int slot, Aim aim) {
+        miss = ClickStats.Miss.NONE;
+        // The aim below asks only for the block that is clicked. The new one goes into the cell in front of it.
+        if (!Protection.permits(p, target)) {
+            why = "the cell is protected";
+            miss = ClickStats.Miss.FORBIDDEN;
+            stats.click(miss);
+            return Click.REFUSED;
+        }
         var inputs = Survival.inputs(p);
         inputs.setSneaking(aim.sneak());
         try {
             var hit = Sight.aim(p, aim.support(), aim.point());
             if (hit == null || hit.getDirection() != aim.face()) {
                 why = hit == null ? "no sight of the support from " + p.position() : "hit " + hit.getDirection() + " not " + aim.face();
+                miss = hit != null ? ClickStats.Miss.STALE : !Protection.permits(p, aim.support()) ? ClickStats.Miss.FORBIDDEN
+                        : mate(p, aim.point()) ? ClickStats.Miss.MATE : ClickStats.Miss.STALE;
                 return Click.MISSED;
             }
-            if (!Craft.select(p, slot)) { why = "cannot hold the item"; return Click.REFUSED; }
+            if (!Craft.select(p, slot)) { why = "cannot hold the item"; miss = ClickStats.Miss.KEPT; return Click.REFUSED; }
             var stack = p.getMainHandItem();
             var predicted = predict(p, stack, hit, target);
             if (progress(want, predicted) == SchematicRules.Progress.NONE) {
                 why = "real aim predicts " + (predicted == null ? "nothing" : BlockStateParser.serialize(predicted));
+                miss = ClickStats.Miss.STATE;
                 return Click.MISSED;
             }
-            if (!p.mayUseItemAt(target, hit.getDirection(), stack)) { why = "may not use the item here"; return Click.REFUSED; }
+            if (!p.mayUseItemAt(target, hit.getDirection(), stack)) {
+                why = "may not use the item here";
+                miss = ClickStats.Miss.FORBIDDEN;
+                return Click.REFUSED;
+            }
             var item = stack.getItem();
             int before = p.getInventory().countItem(item);
             UseBlock.click(p, hit);
             var after = p.level().getBlockState(target);
             if (p.getInventory().countItem(item) != before - 1) {
                 why = "the server kept the item; cell now " + BlockStateParser.serialize(after);
+                miss = ClickStats.Miss.KEPT;
                 return Click.REFUSED;
             }
             var reached = progress(want, after);
+            if (reached == SchematicRules.Progress.NONE) miss = ClickStats.Miss.STATE;
             return reached == SchematicRules.Progress.COMPLETE ? Click.PLACED : reached == SchematicRules.Progress.PARTIAL ? Click.PARTIAL : Click.WRONG;
         } finally {
+            stats.click(miss);
             inputs.setSneaking(false);
         }
     }
@@ -280,7 +339,7 @@ final class SchematicPlace {
             hit = Sight.aim(p, target, point);
             if (hit != null) break;
         }
-        if (hit == null) return false;
+        if (hit == null || ClickSpots.turnsGate(state, p.getDirection())) return false;
         var before = state;
         if (strip) UseBlock.transform(p, hit);
         else UseBlock.click(p, hit);
@@ -307,9 +366,10 @@ final class SchematicPlace {
             var face = intoBlock ? d : d.getOpposite();
             var s = level.getBlockState(support);
             if (s.isAir() || !intoBlock && s.getBlock() instanceof SimpleWaterloggedBlock) continue;
-            for (double u : GRID) for (double v : GRID) {
+            var outline = ClickSpots.outline(level, support, s);
+            for (double u : ClickSpots.GRID) for (double v : ClickSpots.GRID) {
                 if (budget[0]-- <= 0) return null;
-                var hit = ray(p, eye, point(support, face, u, v));
+                var hit = ray(p, eye, ClickSpots.spot(outline, support, face, u, v));
                 if (hit != null && hit.getBlockPos().equals(support) && hit.getDirection() == face)
                     return new Aim(stance.immutable(), support.immutable(), face, inside(hit), false);
             }

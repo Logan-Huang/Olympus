@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.PriorityQueue;
 
 /**
@@ -55,7 +56,31 @@ final class SchematicRoute {
         double start = ground.stand(from), goal = ground.stand(to);
         if (Double.isNaN(start)) start = standing;
         if (Double.isNaN(start) || Double.isNaN(goal)) return List.of();
-        record Node(Cell feet, double y, double cost, double rank) {}
+        return search(ground, Map.of(from, 0.0), start, to, min, max, limit, false, null);
+    }
+
+    /** What it costs to walk to a place, and from which of the places the search began with. */
+    record Reach(double cost, Cell start) {}
+
+    /**
+     * The ways to all places round here, nearest first, for no more than {@code limit} of them. One look at the ground
+     * instead of a route to each place that comes into question.
+     *
+     * @param from the places to begin at and what it takes to get to each
+     * @param standing measured height for a start whose footing the rules do not predict, or NaN
+     * @param level only steps that can be walked both ways
+     */
+    static Map<Cell, Reach> reach(Ground ground, Map<Cell, Double> from, double standing, Cell min, Cell max, int limit, boolean level) {
+        var out = new HashMap<Cell, Reach>();
+        search(ground, from, standing, null, min, max, limit, level, out);
+        return out;
+    }
+
+    private record Node(Cell feet, double y, double cost, double rank) {}
+
+    /** Without a goal it goes on to the limit and leaves what it came to in {@code reached}. */
+    private static List<Step> search(Ground ground, Map<Cell, Double> from, double standing, Cell to, Cell min, Cell max, int limit,
+                                     boolean level, Map<Cell, Reach> reached) {
         // Flat floors have many equally short paths. Continue towards the goal
         // before expanding the entire rectangle between worker and destination.
         var open = new PriorityQueue<Node>((a, b) -> {
@@ -66,14 +91,22 @@ final class SchematicRoute {
         var came = new HashMap<Cell, Cell>();
         var climbs = new HashMap<Cell, Ladder>();
         var height = new HashMap<Cell, Double>();
-        open.add(new Node(from, start, 0, distance(from, to)));
-        best.put(from, 0.0);
-        height.put(from, start);
+        from.forEach((feet, cost) -> {
+            double y = ground.stand(feet);
+            if (Double.isNaN(y)) y = standing;
+            if (Double.isNaN(y) || !inside(feet, min, max)) return;
+            open.add(new Node(feet, y, cost, cost + distance(feet, to)));
+            best.put(feet, cost);
+            height.put(feet, y);
+        });
         int expanded = 0;
         while (!open.isEmpty() && expanded++ < limit) {
             var node = open.poll();
             if (node.cost > best.getOrDefault(node.feet, Double.MAX_VALUE)) continue;
-            if (node.feet.equals(to)) {
+            if (reached != null) {
+                var before = came.get(node.feet);
+                reached.put(node.feet, new Reach(node.cost, before == null ? node.feet : reached.get(before).start()));
+            } else if (node.feet.equals(to)) {
                 var out = new ArrayList<Step>();
                 for (var at = node.feet; at != null; at = came.get(at)) out.add(new Step(at, height.get(at), climbs.get(at)));
                 Collections.reverse(out);
@@ -104,11 +137,11 @@ final class SchematicRoute {
                         open.add(new Node(next, y, cost, cost + distance(next, to)));
                     }
                 }
-                for (int dy = 1; dy >= -4; dy--) {
+                for (int dy = 1; dy >= (level ? -1 : -4); dy--) {
                     var next = column.offset(0, dy, 0);
                     if (!inside(next, min, max)) continue;
                     double y = ground.stand(next);
-                    if (!canStep(ground, node.feet, node.y, next, y)) continue;
+                    if (!canStep(ground, node.feet, node.y, next, y) || level && y - node.y < -1.01) continue;
                     double rise = y - node.y;
                     // A drop past three blocks costs at most a heart of fall damage. Only a worker with no
                     // other way down takes it, for example off a finished roof.
@@ -182,6 +215,7 @@ final class SchematicRoute {
     }
 
     private static double distance(Cell a, Cell b) {
+        if (b == null) return 0;
         return Math.abs(a.x() - b.x()) + Math.abs(a.z() - b.z()) + Math.abs(a.y() - b.y()) * 0.5;
     }
 

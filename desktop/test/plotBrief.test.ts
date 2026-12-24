@@ -32,7 +32,7 @@ test('independent dimensions, exact materials and actionable unsupported prompt 
     assert.equal(design.edition.wood,'dark_oak');
   }
   assert.throws(()=>plotDesign('house 19x34',current,plot),/beyond Giant Stone House/);
-  assert.throws(()=>plotDesign('house 19x88',current,plot),/width and depth/);
+  assert.throws(()=>plotDesign('house 19x188',current,plot),/width and depth/);
   assert.throws(()=>plotDesign('roof of deepslate bricks',current,plot,choices),/unavailable/);
   assert.throws(()=>plotDesign('please just do it',current,plot),/Describe/);
   assert.match(plotDesign('A rose window with twin turrets',current,plot).message,/estate export/);

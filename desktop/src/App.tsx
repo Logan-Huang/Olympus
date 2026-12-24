@@ -1,5 +1,5 @@
 import { lazy, Suspense, useRef, useState } from 'react';
-import { Activity as Pulse, AlertCircle, ArrowUpRight, Bot, Box, ChartNoAxesCombined, ChevronRight, Clock3, Cpu,
+import { Activity as Pulse, AlertCircle, ArrowUpRight, Bot, Box, ChartNoAxesCombined, ChevronRight, Clock3, Compass, Cpu,
   FileJson2, FolderOpen, Gauge, Globe2, HardDrive, LayoutGrid, Map as MapIcon, MessageCircle, Moon, Network, OctagonX, Play,
   PenTool, Power, Server, Settings2, Sun, UsersRound, X, type LucideIcon } from 'lucide-react';
 import { Performance, Settings } from './Admin';
@@ -7,6 +7,7 @@ import { Providers } from './Providers';
 import { Activity, ProfileDrawer, Roster, Timeline } from './Agents';
 import { Atlas } from './Atlas';
 import { WorldMap } from './AreaPlanner';
+import { Discoveries } from './Discoveries';
 import { DistrictBoard } from './DistrictBoard';
 import { selectPlot, suggestedSize, type StudioPlot } from './houseSize';
 import { Controls, type Request } from './Controls';
@@ -19,14 +20,17 @@ import { Projects } from './Projects';
 import { Setup } from './Setup';
 import { More, Mountain, ServerState } from './ui';
 import logo from './olympus.svg';
-import { initialBook, description, rememberView } from './studio/brief';
+import { bookRecord, description, drawnSpan, initialBook, rememberView, restoreBook, revise } from './studio/brief';
+import { baseRecord, initialBase, restoreBase } from './studio/base';
+import { useDesk, useWork } from './studio/useDesk';
 import { studioDesigners } from './studio/architect';
 
 const Studio = lazy(() => import('./studio/Studio'));
+const BaseStudio = lazy(() => import('./studio/BaseStudio'));
 
 const navigation: [Page, LucideIcon][] = [
-  ['Overview', LayoutGrid], ['Agents', Bot], ['Messages', MessageCircle], ['World', MapIcon], ['Projects', Box],
-  ['Design studio', PenTool], ['AI providers', Network], ['Performance', ChartNoAxesCombined], ['Settings', Settings2],
+  ['Overview', LayoutGrid], ['Agents', Bot], ['Messages', MessageCircle], ['World', MapIcon], ['Discoveries', Compass],
+  ['Projects', Box], ['Design studio', PenTool], ['AI providers', Network], ['Performance', ChartNoAxesCombined], ['Settings', Settings2],
 ];
 
 function Metrics({ monitor: m }: { monitor: Monitor }) {
@@ -81,7 +85,9 @@ export function App() {
     navigate(next);
     setPlanning(false);
   }
-  const [book, edit] = useState(initialBook);
+  // The owner's own designs. They are saved on this computer and outlive a restart.
+  const [book, edit, kept] = useWork('book', initialBook, restoreBook, bookRecord);
+  const [base, editBase] = useWork('base', initialBase, restoreBase, baseRecord);
   const houseRequest = useRef(false);
   const studio = page === 'Design studio';
   const [who, inspect] = useState('');
@@ -96,17 +102,19 @@ export function App() {
   const open = () => input.current?.click();
   const d = m.data;
   const mapKey = worldScope(d) + (m.file ? '/' + m.file.timestamp : '/live');
-  const plot = target?.scope===mapKey ? target.plot : {span:suggestedSize};
+  const plot = target?.scope===mapKey ? target.plot : {span:drawnSpan(book)??suggestedSize};
   const editPlot = (plot:StudioPlot) => setTarget({scope:mapKey,plot});
+  const desk = useDesk(m,{book,edit,base,editBase,scale:span=>editPlot({...plot,span})});
   const openStudio = () => { go('Design studio'); document.querySelector('main')?.scrollTo(0,0); };
   function designHouse(text:string) {
     const brief=description.safeParse(text);
-    if (!brief.success) throw Error('Write a plain brief of up to 512 characters.');
+    if (!brief.success) throw Error('Write a plain brief of up to 2,000 characters.');
     const {reason}=studioDesigners(m,book.slot);
     if (reason) throw Error(reason);
     edit({...rememberView(book,plot.span),text:brief.data});
     editPlot({...plot,span:plot.span??plot.anchor?.size??suggestedSize});
     houseRequest.current=true;
+    if (base.open) editBase(({open:_,...rest})=>rest);
     openStudio();
   }
   const canResume = m.canSend && d?.stopped;
@@ -116,6 +124,9 @@ export function App() {
   const Clock = night ? Moon : Sun;
   const source = m.file ? 'Saved snapshot' : m.native ? 'Local server' : 'Local viewer';
   const setup = () => { go('Settings'); document.querySelector('main')?.scrollTo(0, 0); };
+  const planAreas = () => { go('World'); setPlanning(true); document.querySelector('main')?.scrollTo(0,0); };
+  const review = (file:string) => { sendStudio(file); go('Projects'); document.querySelector('main')?.scrollTo(0,0); };
+  const haltStudio = m.canHalt ? () => canResume ? ask({type:'resume'}) : m.emergency() : undefined;
   return <div className="shell">
     <input type="file" ref={input} accept=".json,application/json" hidden onChange={event => {
       const file = event.target.files?.[0];
@@ -163,11 +174,21 @@ export function App() {
           </div>
         </header>}
         {studio && <Suspense fallback={<h1>Design studio</h1>}>
-          <Studio monitor={m} book={book} edit={edit} go={go} plot={plot} houseRequest={houseRequest}
-            areas={()=>{go('World');setPlanning(true);document.querySelector('main')?.scrollTo(0,0);}}
-            editPlot={editPlot}
-            build={file=>{sendStudio(file);go('Projects');document.querySelector('main')?.scrollTo(0,0);}}
-            halt={m.canHalt ? () => canResume ? ask({type:'resume'}) : m.emergency() : undefined}/>
+          {base.open ? <BaseStudio monitor={m} book={base} edit={editBase} desk={desk} go={go} slot={book.slot}
+            choose={slot=>edit(old=>({...old,slot}))} warning={kept.warning||desk.warning}
+            areas={planAreas} build={review} halt={haltStudio}
+            pick={style=>{
+              if (style==='base') return;
+              editBase(({open:_,...rest})=>rest);
+              const current=book.editions[book.index]!;
+              if (style!=='plot') {
+                editPlot({...plot,span:undefined});
+                edit(old=>revise(old,{...current,mountain:style==='chalet'}));
+              } else if (!plot.span) editPlot({...plot,span:plot.anchor?.size??suggestedSize});
+            }}/>
+          : <Studio monitor={m} book={book} edit={edit} go={go} plot={plot} houseRequest={houseRequest} desk={desk}
+            openBase={()=>editBase(old=>({...old,open:true}))} warning={kept.warning||desk.warning}
+            areas={planAreas} editPlot={editPlot} build={review} halt={haltStudio}/>}
         </Suspense>}
         {m.fault && !m.file && <div role="alert" className="alert"><AlertCircle size={15}/>{m.fault}</div>}
         {page === 'Overview' && !m.file && m.host?.prerequisiteError &&
@@ -212,6 +233,7 @@ export function App() {
         {page === 'Messages' && <PublicChat key={'chat' + mapKey + m.host?.startedAt} monitor={m}/>}
         {page === 'World' && <WorldMap key={mapKey} m={m} inspect={inspect} ask={ask} initiallyOpen={planning}
           design={point=>{editPlot(selectPlot(point));openStudio();}}/>}
+        {page === 'Discoveries' && <Discoveries monitor={m} studio={openStudio}/>}
         {page === 'Projects' && <Projects monitor={m} inspect={inspect} ask={ask} design={designHouse}
           incoming={studioFile} received={()=>sendStudio(undefined)}
           areas={()=>{go('World');setPlanning(true);document.querySelector('main')?.scrollTo(0,0);}}

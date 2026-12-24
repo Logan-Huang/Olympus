@@ -16,6 +16,20 @@ class ForageMapTest {
         assertEquals(1, map.heading("pink_tulip", 3));
     }
 
+    @Test void nobodyGoesTwiceAsFarBeforeAllFourDirectionsWereEmpty() {
+        var map = new ForageMap();
+        for (int i = 0; i < 4; i++) {
+            assertEquals(256, map.reach("spruce_log"));
+            map.departed("spruce_log", i);
+        }
+        assertEquals(512, map.reach("spruce_log"));
+        assertEquals(256, map.reach("sand"));
+        for (int i = 0; i < 40; i++) map.departed("spruce_log", i);
+        assertEquals(MaterialTrip.RANGE, map.reach("spruce_log"));
+        map.found("spruce_log");
+        assertEquals(256, map.reach("spruce_log"));
+    }
+
     @Test void seekExactSpeciesFirstThenNearbyHabitatWithoutRevivingAnEmptyPatch() {
         var map = new ForageMap();
         map.remember("oak_leaves", 3, 70, 0, 100);

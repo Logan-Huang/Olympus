@@ -130,9 +130,9 @@ final class Smelt implements Skill {
     private Material material(ItemStack stack) {
         String id = read(stack).id();
         if (stack.isEmpty() || id.startsWith("reserved:")) return Material.OTHER;
-        if (FieldMaterials.GLAZED.contains(recipe)) {
-            if (id.equals(FieldMaterials.input(recipe))) return Material.COLORED;
-            if (id.equals(recipe)) return Material.GLAZED;
+        if (SmeltPlan.plain(recipe)) {
+            if (id.equals(FieldMaterials.input(recipe))) return Material.BLOCK;
+            if (id.equals(recipe)) return Material.FIRED;
         }
         if (stack.is(ItemTags.LOGS_THAT_BURN)) return Material.LOG;
         if (stack.is(ItemTags.PLANKS) && stack.has(DataComponents.COOKING_FUEL)) return Material.PLANK;

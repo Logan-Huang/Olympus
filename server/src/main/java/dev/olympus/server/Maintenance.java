@@ -22,6 +22,8 @@ final class Maintenance {
     private final Map<Agent, Attempt> lastRepair = new HashMap<>();
     private final Map<Agent, Integer> cursor = new HashMap<>();
     private final Map<Agent, Integer> next = new HashMap<>();
+    /** Cells of a building that a repair crew is working on. Whoever passes by leaves them to it. */
+    java.util.function.Predicate<BlockPos> taken = pos -> false;
 
     String set(Agent agent, boolean value) {
         if (value) {
@@ -94,7 +96,7 @@ final class Maintenance {
         if (unfinished != null) projects.add(unfinished);
         var last = lastRepair.get(agent);
         for (var pos : nearby) {
-            if (last != null && last.pos().equals(pos) && tick - last.tick() < 200) continue;
+            if (last != null && last.pos().equals(pos) && tick - last.tick() < 200 || taken.test(pos)) continue;
             var item = tasks.claims().halls().repairItem(pos);
             if (item != null && BlastDamage.matches(player.level(),pos,item))
                 candidates.add(new Gap(pos,item,BlastRepair.affordable(stock,item)));
@@ -105,7 +107,7 @@ final class Maintenance {
             for (int index : house.verified()) {
                 var block = house.cells().get(index);
                 var pos = origin.offset(block.x(), block.y(), block.z());
-                if (last != null && last.pos().equals(pos) && tick - last.tick() < 200) continue;
+                if (last != null && last.pos().equals(pos) && tick - last.tick() < 200 || taken.test(pos)) continue;
                 if (pos.closerThan(player.blockPosition(), 20) && BlastDamage.matches(player.level(), pos, block.item()))
                     candidates.add(new Gap(pos, block.item(), BlastRepair.affordable(stock, block.item())));
             }

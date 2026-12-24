@@ -3,7 +3,8 @@ import type { StudioPlan } from './types.ts'
 
 // world_version from the pinned Java 26.4 server's version.json. The registry check verifies this.
 const DATA_VERSION = 5136
-export const MAX_VOLUME = 1_048_576
+/** A merged megabase of 256 × 256 × 128 blocks. */
+export const MAX_VOLUME = 8_388_608
 export const MAX_PALETTE = 4096
 const AIR = 'minecraft:air'
 
@@ -65,16 +66,103 @@ export function vanilla(state: string): string {
   return state.startsWith('minecraft:') ? state : 'minecraft:' + state
 }
 
+const VOID = 'minecraft:structure_void'
+/** Cells of a plan as numbers of one palette, air first. */
+function numbered(plan: StudioPlan) {
+  return plan.grid ? fromGrid(plan, plan.grid) : fromBlocks(plan)
+}
+
+function fromGrid({ width, height, depth }: StudioPlan, grid: NonNullable<StudioPlan['grid']>) {
+  if (grid.cells.length !== width * height * depth) throw new Error('Invalid schematic size')
+  const palette = new Map<string, number>([[AIR, 0]])
+  const numbers = new Int32Array(grid.palette.length).fill(-1)
+  numbers[1] = 0
+  const cells = new Uint16Array(grid.cells.length)
+  for (let i = 0; i < cells.length; i++) {
+    const cell = grid.cells[i]!
+    let index = numbers[cell]
+    if (index === undefined) throw new Error('Invalid block state')
+    if (index < 0) {
+      const key = cell ? vanilla(grid.palette[cell]!) : VOID
+      const known = palette.get(key)
+      index = known ?? palette.size
+      if (known === undefined) {
+        if (palette.size >= MAX_PALETTE) throw new Error('Too many schematic block states')
+        palette.set(key, index)
+      }
+      numbers[cell] = index
+    }
+    cells[i] = index
+  }
+  if (palette.size === (palette.has(VOID) ? 2 : 1)) throw new Error('Empty schematic')
+  return { palette, cells }
+}
+
+const sectionName = /^[A-Za-z0-9][A-Za-z0-9 '-]{0,39}$/
+/** The parts of a base as one plain line in the metadata, within the limits of the server's reader. */
+function sectionText({ sections, width, height, depth, ground = 0 }: StudioPlan) {
+  if (!sections?.length) return
+  if (!Number.isInteger(ground) || ground < 0 || ground > 64 || ground >= height) throw new Error('Invalid ground layer')
+  if (sections.length > 64 || new Set(sections.map(s => s.name)).size !== sections.length
+      || !sections.every(s => sectionName.test(s.name) && s.x >= 0 && s.y >= 0 && s.z >= 0
+        && s.x + s.width <= width && s.y + s.height <= height && s.z + s.depth <= depth)) throw new Error('Invalid sections')
+  const text = JSON.stringify(sections)
+  if (text.length > 16_384) throw new Error('Too many sections')
+  return text
+}
+
 function encode(plan: StudioPlan): Uint8Array<ArrayBuffer> {
-  const { name, width, height, depth, blocks } = plan
+  const { name, width, height, depth } = plan
   if (typeof name !== 'string' || !name.trim() || name.length > 128 || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(name)) {
     throw new Error('Invalid schematic name')
   }
   const volume = width * height * depth
   if (![width, height, depth].every(n => Number.isInteger(n) && n >= 1 && n <= 256)
-      || volume > MAX_VOLUME || !Array.isArray(blocks) || !blocks.length || blocks.length > volume) {
+      || volume > MAX_VOLUME) {
     throw new Error('Invalid schematic size')
   }
+  const { palette, cells } = numbered(plan)
+  const sections = sectionText(plan)
+  // With at most 4096 entries a palette VarInt occupies one or two bytes.
+  const data = new Uint8Array(volume * 2)
+  let used = 0
+  for (let index of cells) {
+    if (index >= 128) { data[used++] = (index & 127) | 128; index >>>= 7 }
+    data[used++] = index
+  }
+  const nbt = new Nbt()
+  nbt.tag(10, '')
+  nbt.tag(10, 'Schematic')
+  nbt.tag(3, 'Version'); nbt.int(3)
+  nbt.tag(3, 'DataVersion'); nbt.int(DATA_VERSION)
+  nbt.tag(2, 'Width'); nbt.short(width)
+  nbt.tag(2, 'Height'); nbt.short(height)
+  nbt.tag(2, 'Length'); nbt.short(depth)
+  nbt.tag(11, 'Offset'); nbt.int(3); nbt.int(0); nbt.int(0); nbt.int(0)
+  nbt.tag(10, 'Metadata')
+  nbt.tag(8, 'Name'); nbt.text(name)
+  if (sections) {
+    nbt.tag(8, 'OlympusSections'); nbt.text(sections)
+    nbt.tag(3, 'OlympusGround'); nbt.int(plan.ground ?? 0)
+  }
+  nbt.byte(0)
+  nbt.tag(10, 'Blocks')
+  nbt.tag(10, 'Palette')
+  for (const [state, index] of palette) { nbt.tag(3, state); nbt.int(index) }
+  nbt.byte(0)
+  nbt.data(data.subarray(0, used))
+  nbt.emptyList('BlockEntities')
+  nbt.byte(0)
+  nbt.emptyList('Entities')
+  nbt.byte(0)
+  nbt.byte(0)
+  return nbt.finish()
+}
+
+function fromBlocks(plan: StudioPlan) {
+  const { width, height, depth, blocks } = plan
+  const volume = width * height * depth
+  if (!Array.isArray(blocks) || !blocks.length || blocks.length > volume) throw new Error('Invalid schematic size')
   const palette = new Map<string, number>([[AIR, 0]])
   const cells = new Uint16Array(volume)
   // Keep explicit air distinct from untouched cells while checking duplicates.
@@ -102,7 +190,7 @@ function encode(plan: StudioPlan): Uint8Array<ArrayBuffer> {
     const yard = new Set(plan.clearGround?.map(({x,z}) => x + width * z))
     for (let column = 0; column < stride; column++) {
       if (cells[column] || yard.has(column)) continue
-      const key = 'minecraft:structure_void'
+      const key = VOID
       if (!palette.has(key)) {
         if (palette.size >= MAX_PALETTE) throw new Error('Too many schematic block states')
         palette.set(key, palette.size)
@@ -111,37 +199,9 @@ function encode(plan: StudioPlan): Uint8Array<ArrayBuffer> {
       for (let i = column; i < volume && !cells[i]; i += stride) cells[i] = skip
     }
   }
-  // With at most 4096 entries a palette VarInt occupies one or two bytes.
-  const data = new Uint8Array(volume * 2)
-  let used = 0
-  for (const cell of cells) {
-    let index = cell ? cell - 1 : 0
-    while (index >= 128) { data[used++] = (index & 127) | 128; index >>>= 7 }
-    data[used++] = index
-  }
-  const nbt = new Nbt()
-  nbt.tag(10, '')
-  nbt.tag(10, 'Schematic')
-  nbt.tag(3, 'Version'); nbt.int(3)
-  nbt.tag(3, 'DataVersion'); nbt.int(DATA_VERSION)
-  nbt.tag(2, 'Width'); nbt.short(width)
-  nbt.tag(2, 'Height'); nbt.short(height)
-  nbt.tag(2, 'Length'); nbt.short(depth)
-  nbt.tag(11, 'Offset'); nbt.int(3); nbt.int(0); nbt.int(0); nbt.int(0)
-  nbt.tag(10, 'Metadata')
-  nbt.tag(8, 'Name'); nbt.text(name)
-  nbt.byte(0)
-  nbt.tag(10, 'Blocks')
-  nbt.tag(10, 'Palette')
-  for (const [state, index] of palette) { nbt.tag(3, state); nbt.int(index) }
-  nbt.byte(0)
-  nbt.data(data.subarray(0, used))
-  nbt.emptyList('BlockEntities')
-  nbt.byte(0)
-  nbt.emptyList('Entities')
-  nbt.byte(0)
-  nbt.byte(0)
-  return nbt.finish()
+  // Until here 0 meant untouched and the numbers started at one. In the file untouched cells are air as well.
+  for (let i = 0; i < volume; i++) if (cells[i]) cells[i]!--
+  return { palette, cells }
 }
 
 /** The blueprint library file for a Studio design: an ASCII name of at most 40 characters plus .schem. */

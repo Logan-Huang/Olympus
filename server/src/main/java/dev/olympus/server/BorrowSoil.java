@@ -10,21 +10,23 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
 
-/** Dig a shallow, tidy borrow trench of topsoil outside town. Never in the settlement, a yard,
- * a project, a remembered crater or the ground around home that the crater job looks after. */
+/** Take one level layer of topsoil outside town. Never in the settlement, a yard, a project, a remembered
+ * crater or the ground around home that the crater job looks after. No step it leaves is higher than one block. */
 final class BorrowSoil implements Skill {
     private enum Stage { OUT, DIG }
-    private static final int SEARCH = 96;
+    private static final int SEARCH = 96, LOAD = 128, WAYS = 16;
 
     private final Claims claims;
     private final ServerLevel level;
     private final BlockPos crater;
     private final BlockPos home;
-    private final int need;
+    private final int need, trip;
     private final Set<BlockPos> dug = new HashSet<>();
     private final Set<BlockPos> rejected = new HashSet<>();
     private final Set<UUID> chased = new HashSet<>();
@@ -34,12 +36,14 @@ final class BorrowSoil implements Skill {
     private int start = -1, ticks, digs, wait, pitY = Integer.MIN_VALUE, idle;
     private String detail = "looking for open ground to dig dirt";
 
-    BorrowSoil(Claims claims, ServerLevel level, BlockPos crater, BlockPos home, int need) {
+    /** @param trip 1 for the nearest open ground, 2 for the next best, when the first turned out to be water or rock */
+    BorrowSoil(Claims claims, ServerLevel level, BlockPos crater, BlockPos home, int need, int trip) {
         this.claims = claims;
         this.level = level;
         this.crater = crater.immutable();
         this.home = home.immutable();
-        this.need = Math.clamp(need, 1, 32);
+        this.need = Math.clamp(need, 1, LOAD);
+        this.trip = trip;
     }
 
     @Override public String skillName() { return "borrow soil"; }
@@ -52,29 +56,31 @@ final class BorrowSoil implements Skill {
                 && !claims.inYard(pos) && !Craters.recorded(level, pos);
     }
 
+    /** Out of town by the shortest way, in any direction. On a tie away from home past the crater. */
     private BlockPos destination(EntityPlayerMPFake p) {
-        double dx = crater.getX() - home.getX(), dz = crater.getZ() - home.getZ();
-        double length = Math.hypot(dx, dz);
-        if (length < 1) {
-            dx = p.getX() - home.getX();
-            dz = p.getZ() - home.getZ();
-            length = Math.hypot(dx, dz);
-        }
-        if (length < 1) {
-            dx = 1;
-            dz = 0;
-            length = 1;
-        }
-        dx /= length;
-        dz /= length;
-        for (int d = 8; d <= SEARCH; d += 4) {
-            var probe = BlockPos.containing(home.getX() + .5 + dx * d, p.getY(), home.getZ() + .5 + dz * d);
-            if (allowed(probe)) {
+        double out = Math.atan2(crater.getZ() - home.getZ(), crater.getX() - home.getX());
+        var found = new ArrayList<BlockPos>();
+        for (int way = 0; way < WAYS; way++) {
+            double angle = out + 2 * Math.PI * way / WAYS, dx = Math.cos(angle), dz = Math.sin(angle);
+            for (int d = 8; d <= SEARCH; d += 4) {
+                var probe = BlockPos.containing(crater.getX() + .5 + dx * d, p.getY(), crater.getZ() + .5 + dz * d);
+                if (!allowed(probe)) continue;
                 var beyond = BlockPos.containing(probe.getX() + .5 + dx * 6, p.getY(), probe.getZ() + .5 + dz * 6);
-                return allowed(beyond) ? beyond : probe;
+                found.add(allowed(beyond) ? beyond : probe);
+                break;
             }
         }
-        return null;
+        if (found.isEmpty()) return null;
+        found.sort(Comparator.comparingDouble(at -> at.distSqr(p.blockPosition())));
+        var nearest = found.getFirst();
+        // The next trip goes to another side, not to the spot next to the one that did not do.
+        for (int n = 1; n < trip; n++) {
+            var last = nearest;
+            found.removeIf(at -> at.distSqr(last) < 24 * 24);
+            if (found.isEmpty()) return last;
+            nearest = found.getFirst();
+        }
+        return nearest;
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
@@ -125,7 +131,14 @@ final class BorrowSoil implements Skill {
             child = new Walk(drop.blockPosition(), 0.6);
             return Outcome.RUNNING;
         }
+        snow = null;
         var next = next(p);
+        if (next == null && snow != null) {
+            detail = "clearing snow to dig dirt";
+            swept.add(snow);
+            child = new SchematicBreak(claims, snow).snowOnly();
+            return Outcome.RUNNING;
+        }
         if (next == null) {
             if (++idle > 3) return dirt(p) > start ? done(p) : fail("no diggable soil in sight");
             // Step along the trench line to see fresh ground.
@@ -142,6 +155,9 @@ final class BorrowSoil implements Skill {
     }
 
     private BlockPos last;
+    /** Snow over the next block of soil, and snow somebody has tried to clear. */
+    private BlockPos snow;
+    private final Set<BlockPos> swept = new HashSet<>();
     private String worker = "-";
 
     /** One of our own dirt drops, still loose next to the trench. */
@@ -177,7 +193,7 @@ final class BorrowSoil implements Skill {
             if (!above.canBeReplaced() || !above.getFluidState().isEmpty()) continue;
             boolean wet = false;
             for (var side : Direction.values()) if (side != Direction.DOWN && !level.getFluidState(pos.relative(side)).isEmpty()) wet = true;
-            if (wet) continue;
+            if (wet || step(pos)) continue;
             if (!level.getEntitiesOfClass(net.minecraft.world.entity.player.Player.class, new AABB(pos.above())).isEmpty()) continue;
             var top = Vec3.atBottomCenterOf(pos).add(0, 0.99, 0);
             if (top.distanceTo(eye) > 4.2) continue;
@@ -187,11 +203,21 @@ final class BorrowSoil implements Skill {
             if (score >= bestScore) continue;
             if (++rays > 12) break;
             var hit = Sight.ray(p, top);
+            if (above.is(Blocks.SNOW) && Sight.hits(hit, pos.above()) && snow == null && !swept.contains(pos.above())) snow = pos.above();
             if (!Sight.hits(hit, pos) || hit.getDirection() != Direction.UP) continue;
             best = pos;
             bestScore = score;
         }
         return best;
+    }
+
+    /** Ground beside it that is higher: taking this block would leave a step of two. */
+    private boolean step(BlockPos pos) {
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var beside = pos.relative(side).above();
+            if (level.getBlockState(beside).isCollisionShapeFullBlock(level, beside)) return true;
+        }
+        return false;
     }
 
     private Outcome done(EntityPlayerMPFake p) {

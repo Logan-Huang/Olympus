@@ -14,7 +14,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** The outdoor store at the starter base. Only the original, paid chest can receive donations. */
+/** The first shared store of the crew. It stands inside the starter base when there is a place for a chest in there.
+ * Beside a base that is too small it stands in the yard until a house can take it. Only the original, paid chest there
+ * can receive donations. */
 final class Commons {
     private static final List<String> STEPS = List.of("Return to the shelter", "Make a chest",
             "Set up shared storage", "Deliver four boards");
@@ -34,6 +36,7 @@ final class Commons {
         if (home == null) return null;
         var yard = new BlockPos(home.x() + 1, home.y(), home.z() - 2);
         boolean steward = agent.slot().equals("Hermes");
+        if (tasks.furnishings.holdsChest(p, home) || tasks.homes.takes(p, "oak_planks")) return indoors(agent, p, tasks, home, yard, steward);
         if (chest == null && (attempts >= 6 || (!steward && (journeys < 2 || yard.distSqr(p.blockPosition()) > 20 * 20))))
             return null;
         if (yard.distSqr(p.blockPosition()) > 96 * 96) return null;
@@ -82,7 +85,31 @@ final class Commons {
                 && Transfer.items().contains(s.id()) && s.count() >= 4).findFirst();
         if (boards.isEmpty()) return null;
         return goal(3, new Deposit(agent, new AtBlock(tasks.claims(), site,
-                new Transfer(boards.get().id(), 4, true, site, tasks.storage()).shared())));
+                new Transfer(boards.get().id(), 4, true, site, tasks.storage()).shared()), false));
+    }
+
+    private Civilization.Decision indoors(Agent agent, EntityPlayerMPFake p, Tasks tasks, ProjectJournal.Entry home,
+                                          BlockPos yard, boolean steward) {
+        boolean stocked = tasks.homes.takes(p, "oak_planks") || tasks.storage().entries().stream()
+                .anyMatch(e -> e.crew() && home.covers(e.at().x(), e.at().y(), e.at().z()));
+        if (!stocked && (attempts >= 6 || !steward && (journeys < 2 || yard.distSqr(p.blockPosition()) > 20 * 20))) return null;
+        if (yard.distSqr(p.blockPosition()) > 96 * 96 || trips.merge(agent, 1, Integer::sum) > 8) return null;
+        if (p.position().distanceToSqr(Vec3.atBottomCenterOf(yard)) > 2.5 * 2.5) {
+            if (!stocked) journeys++;
+            return goal(0, new Walk(yard, 1.1));
+        }
+        if (!stocked) {
+            attempts++;
+            if (p.getInventory().countItem(Items.CHEST) == 0) return goal(1, tasks.craft("chest", 1));
+            var fitting = tasks.furnishings.chest(agent, p, tasks, home);
+            return fitting == null ? null : goal(2, fitting);
+        }
+        var boards = MenuActions.inventory(p).stream().filter(s -> s.id().endsWith("_planks")
+                && Transfer.items().contains(s.id()) && s.count() >= 4).findFirst();
+        if (boards.isEmpty()) return null;
+        // Nobody has opened a new chest yet, so ask the way somebody does who will look into it first.
+        var delivery = tasks.furnishings.donate(agent, p, tasks, new HomeChest.Gift(boards.get().id(), 4), new HashSet<>());
+        return delivery == null ? null : goal(3, new Deposit(agent, delivery, true));
     }
 
     private Civilization.Decision goal(int stage, Skill work) {
@@ -109,7 +136,7 @@ final class Commons {
                     return switch (stage++) {
                         case 0 -> new Walk(yard, 0.4);
                         case 1 -> new AtBlock(tasks.claims(), pos,
-                                new Transfer(gift.item(), gift.count(), false, pos, tasks.storage()).shared());
+                                Transfer.take(gift.item(), gift.count(), pos, tasks.storage()));
                         default -> null;
                     };
                 }
@@ -153,9 +180,14 @@ final class Commons {
     private final class Deposit implements Skill {
         private final Agent agent;
         private final Skill transfer;
-        Deposit(Agent agent, Skill transfer) { this.agent = agent; this.transfer = transfer; }
+        private final boolean indoors;
+        Deposit(Agent agent, Skill transfer, boolean indoors) {
+            this.agent = agent;
+            this.transfer = transfer;
+            this.indoors = indoors;
+        }
         @Override public Outcome tick(EntityPlayerMPFake p) {
-            if (!same(p)) return Outcome.FAILED;
+            if (!indoors && !same(p)) return Outcome.FAILED;
             var result = transfer.tick(p);
             if (result == Outcome.SUCCESS) {
                 donations.add(agent);

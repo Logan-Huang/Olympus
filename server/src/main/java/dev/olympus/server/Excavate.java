@@ -28,18 +28,38 @@ final class Excavate implements Skill {
     private final Vec3 point;
     private enum Kind { ORDINARY, DEBRIS, NETHER_HARVEST, TUNNEL, COLLECTOR, RECLAIM, ESCAPE, PANEL, HAUL, RUNG, BOARD, SPRIG, REED, UNBURY, KILN, GENERATOR, BREACH, OUTCROP }
 
-    static Excavate outcrop(Claims claims, BlockPos pos, BlockState state, Vec3 aim) {
-        var id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
-        if (!(state.is(Blocks.CLAY) || FieldMaterials.source(id) || StudioHarvest.wild(state)))
+    /** What this cut is made for, when the tool decides what drops. */
+    private String wild;
+
+    static Excavate outcrop(Claims claims, BlockPos pos, BlockState state, Vec3 aim, String wild) {
+        if (wild == null ? !state.is(Blocks.CLAY) && !FieldMaterials.source(StudioHarvest.id(state)) : !StudioHarvest.wild(state, wild))
             throw new IllegalArgumentException("Unexpected outcrop");
-        return new Excavate(claims, pos, state, aim, Kind.OUTCROP, null);
+        var cut = new Excavate(claims, pos, state, aim, Kind.OUTCROP, null);
+        cut.wild = wild;
+        return cut;
+    }
+
+    /** Whatever breaks it fastest, without a silken touch that would change the drop. A free hand does as well. */
+    private int handy(EntityPlayerMPFake player) {
+        int slot = player.getInventory().getFreeSlot();
+        float best = 1;
+        for (int i = 0; i < 36; i++) {
+            var stack = player.getInventory().getItem(i);
+            if (stack.isEnchanted() || !FieldTools.usable(stack) || stack.getDestroySpeed(seen) <= best) continue;
+            best = stack.getDestroySpeed(seen);
+            slot = i;
+        }
+        return slot;
     }
     private FieldKilns.Receipt kiln;
+    private ConstructionJob kilnSite;
 
-    static Excavate packKiln(Claims claims, FieldKilns.Receipt receipt, BlockState state) {
+    /** @param site the building site that packs its own, in its own yard, or null for anybody else */
+    static Excavate packKiln(Claims claims, FieldKilns.Receipt receipt, BlockState state, ConstructionJob site) {
         if (!state.is(Blocks.FURNACE)) throw new IllegalArgumentException("Expected a furnace");
         var cut = new Excavate(claims, receipt.at(), state, Vec3.atCenterOf(receipt.at()), Kind.KILN, null);
         cut.kiln = receipt;
+        cut.kilnSite = site;
         return cut;
     }
     private final Kind kind;
@@ -249,6 +269,33 @@ final class Excavate implements Skill {
         return new Excavate(claims, pos, state, Vec3.atCenterOf(pos), Kind.NETHER_HARVEST, null);
     }
 
+    /** Plain rock of the Nether in the way of a walking passage. */
+    static Excavate netherPassage(Claims claims, BlockPos pos, BlockState state) {
+        if (!NetherStep.plain(state)) throw new IllegalArgumentException("Expected plain Nether rock");
+        return new Excavate(claims, pos, state, Vec3.atCenterOf(pos), Kind.NETHER_HARVEST, null);
+    }
+
+    /** What speeds up a block of the Nether: its own tool, a hoe for everything that grows, or else the hand. */
+    private static int netherTool(EntityPlayerMPFake p, BlockState state) {
+        if (state.is(net.minecraft.tags.BlockTags.MINEABLE_WITH_PICKAXE)) return pick(p, state);
+        int best = -1;
+        float speed = 1;
+        for (int i = 0; i < 36; i++) {
+            var stack = p.getInventory().getItem(i);
+            // Silk Touch would bring the block of glowstone home whole. That is no loss, but the last uses of such a tool are.
+            if (!stack.isDamageableItem() || stack.is(ItemTags.SWORDS) || FieldKit.usesLeft(stack) <= 2 || stack.isEnchanted()) continue;
+            float s = stack.getDestroySpeed(state);
+            if (s > speed) {
+                speed = s;
+                best = i;
+            }
+        }
+        if (best >= 0) return best;
+        for (int i = 0; i < 36; i++) if (p.getInventory().getItem(i).isEmpty()) return i;
+        for (int i = 0; i < 36; i++) if (!p.getInventory().getItem(i).isDamageableItem()) return i;
+        return -1;
+    }
+
     /** Only a witnessed earthen surface in a completed room or the current surveyed floor. */
     static Excavate floor(Claims claims, Interior layout, Interior.Piece tile, BlockState state, StudioFloor project) {
         var pos = tile.at();
@@ -282,6 +329,21 @@ final class Excavate implements Skill {
         if (!state.is(Blocks.COBBLESTONE) && !state.is(Blocks.STONE) && !state.is(Blocks.BASALT))
             throw new IllegalArgumentException("Expected generated stone");
         return new Excavate(claims, pos, state, point, Kind.GENERATOR, null);
+    }
+
+    /** Concrete that has just set in the bath in front of the worker. */
+    static Excavate hardened(Claims claims, BlockPos pos, BlockState state, Vec3 point) {
+        if (!StudioHarvest.id(state).endsWith("_concrete")) throw new IllegalArgumentException("Expected concrete");
+        return new Excavate(claims, pos, state, point, Kind.GENERATOR, null);
+    }
+
+    /** The log, pumpkin or fire that this worker has just set down and is done with, or copper that the crew has left to weather. */
+    static Excavate worked(Claims claims, BlockPos pos, BlockState state) { return worked(claims, pos, state, Vec3.atCenterOf(pos)); }
+
+    static Excavate worked(Claims claims, BlockPos pos, BlockState state, Vec3 aim) {
+        if (!state.is(Blocks.CARVED_PUMPKIN) && !state.is(Blocks.CAMPFIRE) && CopperGrid.stage(StudioHarvest.id(state)) < 0 && SchematicRules.unstripped(StudioHarvest.id(state)) == null)
+            throw new IllegalArgumentException("Expected a worked block");
+        return new Excavate(claims, pos, state, aim, Kind.GENERATOR, null);
     }
 
     static Excavate reed(Claims claims, BlockPos pos, BlockState state) {
@@ -413,13 +475,13 @@ final class Excavate implements Skill {
     Excavate tunnelCut() { tunnelling = true; return this; }
 
     private boolean equip(EntityPlayerMPFake player) {
-        if (kind == Kind.NETHER_HARVEST && (seen.is(Blocks.CRIMSON_FUNGUS) || seen.is(Blocks.CRIMSON_STEM))) {
-            int axe = seen.is(Blocks.CRIMSON_STEM) ? FieldTools.best(player, "axe") : -1;
-            return Craft.select(player, axe < 0 ? player.getInventory().getFreeSlot() : axe);
+        if (kind == Kind.NETHER_HARVEST) {
+            int slot = netherTool(player, seen);
+            return slot >= 0 && Craft.select(player, slot);
         }
-        if (kind == Kind.OUTCROP && StudioHarvest.wild(seen))
-            return Craft.select(player, StudioHarvest.slot(player,
-                    net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(seen.getBlock()).getPath()));
+        if (wild != null) return Craft.select(player, WildSource.of(wild).tool() == WildSource.Tool.HAND
+                && WildSource.of(wild).shape() == WildSource.Shape.BLOCK ? handy(player) : StudioHarvest.slot(player, wild));
+        if (kind == Kind.GENERATOR && !seen.requiresCorrectToolForDrops()) return Craft.select(player, handy(player));
         if (kind == Kind.REED) return Craft.select(player, player.getInventory().getFreeSlot());
         if (kind == Kind.SPRIG) return Craft.select(player, seen.is(net.minecraft.tags.BlockTags.LEAVES)
                 ? GardenStock.shears(player) : player.getInventory().getFreeSlot());
@@ -519,15 +581,15 @@ final class Excavate implements Skill {
                     && player.getBoundingBox().intersects(new AABB(pos));
             case ORDINARY -> player.level() == player.level().getServer().overworld() && allowed(player, pos, seen);
             case RECLAIM, GENERATOR, BREACH -> player.level() == player.level().getServer().overworld();
-            case KILN -> player.level() == player.level().getServer().overworld() && !claims.inYard(pos)
+            case KILN -> player.level() == player.level().getServer().overworld()
+                    && !(kilnSite == null ? claims.inYard(pos) : claims.inYard(pos, kilnSite))
                     && MenuActions.hasRoom(player, new ItemStack(Items.FURNACE));
             case PANEL -> player.level() == player.level().getServer().overworld() && claims.inYard(pos)
                     && player.blockPosition().above(2).equals(pos);
             case ESCAPE -> player.level() == player.level().getServer().overworld() && uphill(player);
             case HAUL -> player.level() == player.level().getServer().overworld() && uphill(player) && haulReady(player);
             case DEBRIS -> nether || player.level() == player.level().getServer().overworld();
-            case NETHER_HARVEST -> nether && (seen.is(Blocks.NETHER_QUARTZ_ORE) || seen.is(Blocks.BLACKSTONE)
-                    || seen.is(Blocks.CRIMSON_STEM) || seen.is(Blocks.CRIMSON_FUNGUS));
+            case NETHER_HARVEST -> nether && (NetherMaterial.of(seen) != null || NetherStep.plain(seen));
             case COLLECTOR -> nether && pos.getY() == player.getBlockY() - 1;
             case TUNNEL -> nether && player.getBlockY() >= 8 && player.getBlockY() <= 23
                     && (pos.getY() == player.getBlockY() || pos.getY() == player.getBlockY() + 1)
@@ -544,13 +606,14 @@ final class Excavate implements Skill {
                     || !player.isInWater() || player.isUnderWater() || player.isInLava())
                 || player.isOnFire()
                 || player.isPassenger() || !MenuActions.canUseMenu(player) || player.containerMenu != player.inventoryMenu
-                || (!clearing && kind != Kind.PANEL && kind != Kind.BOARD && claims.building(pos))
+                // The plans of the settlement are Overworld coordinates. The same numbers in the Nether are somebody else's hill.
+                || (!nether && !clearing && kind != Kind.PANEL && kind != Kind.BOARD && claims.building(pos))
                 || !Protection.permits(player, pos) || !claims.acquire(player, pos, this))
             return fail("unsafe or reserved cut");
         // Only a safety veto. Never derive a direction or a target from an unseen entity.
         var space = new AABB(pos.above());
         // A wild flower can occupy the worker's own cell. It provides no footing to remove.
-        boolean softPlant = (clearing || kind == Kind.OUTCROP && StudioHarvest.wild(seen))
+        boolean softPlant = (clearing || wild != null)
                 && seen.getCollisionShape(player.level(), pos).isEmpty();
         if (kind != Kind.UNBURY && !softPlant && player.getBoundingBox().intersects(space)
                 || !player.level().getEntities(player, space, e ->
