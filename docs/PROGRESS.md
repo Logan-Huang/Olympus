@@ -1,5 +1,61 @@
 # Progress · December 23, 2026
 
+## December 23 · Food and shields for miners
+
+Not installed on a running server. Everything ran in disposable worlds, with no gifts of items and no change to the terrain.
+
+**What was wrong**
+
+- Miners were not allowed to hunt at all. Of 18 miners in the three runs before this change, two took anything to eat on the first descent. At 17 food or less a wound does not close, so one hit stayed for the rest of the trip.
+- The path search refuses a goal more than 32 blocks away. Every hunt that was allowed to look farther failed at once, also the emergency hunt of somebody starving.
+- A single ingot was smelted with a board even with coal in the pack. One miner stood there with eleven iron and could not make a pickaxe, because the furnace had burned the wood for the handle.
+- Coal burns on after the last ingot. A furnace that was still hot counted as "in use": it could neither be used again nor packed. In the three runs before, packing failed 38 times and worked 19 times.
+- In 30 of 43 samples of a miner that was hurt and too hungry to heal, there was rotten flesh in its pack. It was only eaten close to starvation. One miner died with six health and seven pieces of it.
+- With exactly three iron the pickaxe comes first, which is right. But the miner then went straight to the diamonds, where there is hardly any iron, and the shield never came.
+
+**What changed**
+
+- A miner with fewer than three portions takes an animal from a herd in plain sight, up to 48 blocks away, as long as two of the kind stay (`Hunt.forMine`). It does so by hand while it has no axe. On the default seed three of six miners still had none between tick 2,500 and 4,500, and had walked past the herds by then. If there is none in sight it walks back to a herd that somebody in the crew saw within 72 blocks (`HerdWalk`, `event=herd_walk`). The report only says where to walk. A herd that has moved on is nobody's mistake and is not visited twice.
+- A hunt walks up to a distant animal first and then checks everything again with a clear view.
+- Somebody hurt who is too hungry to heal cooks carried meat where it stands (`FieldMeal`, `event=field_meal`). Without the means for that it eats raw red meat, and then rotten flesh, but only after a minute with the wound (`MealPolicy.endured`).
+- With two or more coal in the pack one of them pays for a small batch while wood is short. A hot, empty furnace may be used again or packed. Fuel it did not need comes back.
+- The miner packs eight more boards until it has a shield, smelts the ingot for the shield in the same fire as those for the pickaxe, and looks for a fourth iron for up to 1,800 ticks before it goes deeper (`event=shield_iron`).
+
+**Before and after.** `smokeNights -PnightsCrew=10 -PnightsTicks=48000`, ten players without any items, one run for each seed. "Before" is `a262688`, "now" is the final code.
+
+| | Default seed | Seed 791 | Seed 100 | Together |
+| --- | --- | --- | --- | --- |
+| Miners' samples in caves without a shield, after tick 12,000 | 24%, now 16% | 47%, now 38% | 55%, now 7% | 42%, now 20% |
+| Miners' samples hurt and too hungry to heal | 0%, now 0% | 22%, now 9% | 25%, now 2% | 16%, now 3% |
+| Bots that made a diamond pickaxe | 6, now 6 | 5, now 8 | 1, now 3 | 12, now 17 of 30 |
+| Field furnace packed / left behind | 5 / 11, now 15 / 1 | 7 / 13, now 18 / 1 | 7 / 14, now 15 / 0 | |
+| Meals eaten | 8, now 5 | 4, now 10 | 12, now 7 | 24, now 22 |
+| First house, tick | 15,035, now 14,327 | 12,398, now 15,529 | 18,897, now 26,887 | |
+| Deaths | 0, now 2 | 3, now 3 | 5, now 1 | 8, now 6 |
+| of these, miners | 0, now 1 | 0, now 3 | 2, now 1 | 2, now 5 |
+
+Miners are better equipped. **That fewer of them die is not shown.** Three runs are too few to count deaths, so here are all full runs of this length: about one miner died in each of the 28 before this work (28 in all, on several versions), and about one in each of the 8 with it (8 in all). Deaths of the whole crew went from 1.9 to 1.4 for each run.
+
+The first house came later on two seeds. The style of the house is drawn anew for each world and moves this time by thousands of ticks. With the same style (`-PnightsStyle=medieval`, seed 100, 30,000 ticks, one run each) it was finished at tick 22,716 before and at 17,219 now. In those two runs the crew ate two meals before and nine now, and one bot died in each.
+
+**Still open**
+
+- Miners drown. Two of the last eight miners who died did, and at least two before this work. Sand or gravel falls into a flooded shaft, the miner swims up under solid rock and does not cut its way out in time. This has nothing to do with food or shields and is the next thing to look at.
+- The other deaths of miners are mostly skeletons, three of them before tick 13,000, when nobody has a shield yet.
+- Only four of 18 miners had food on the first descent of the final runs, three of them on the default seed. On seed 100 there is hardly a herd near the start. On seed 791 there are mostly one or two animals of a kind, and those are left alone on purpose.
+- Miners spend more of the first 13,800 ticks on wood: 27% before and 34% now on the default seed, 11% and 21% on seed 791, 21% and 22% on seed 100. The first iron pickaxe came later on the default seed (tick 13,570 after 7,610) and earlier on the other two.
+- Five tests fail now and then or always, on `a262688` in the same way, and were not repaired. `smokeCommons` is the known case from the entry below. `smokeFoodRequest` always fails: the helper now walks to the patient, and the test expects the patient to come. `smokeLoadedReturn -PridgeReturn=true -PshaftReturn=fieldMiner` starts a hunt although a plot is free (once in three runs before, three times in four now). `smokeProgression` can stall at a lectern. `smokeMining -PmineFlood=trapped` failed once in 12 runs before and four times in 13 now. There the miner always gets out. If it does not pick up the first stone it broke, it climbs onto its own cobblestone dam, and the test only accepts the rock on the other side. This held in all 25 runs.
+
+**Checks**
+
+All 1,139 Java unit tests pass, and the full build. In disposable worlds 147 server scenarios ran in one round on the final code: 139 passed at the first try. The five cases above failed, and so did three others:
+
+- `smokeFoodTrip -PfoodTrip=furnace` failed because the server did not confirm a workbench, so nothing was cooked. That happens on `a262688` too, in 4 of 17 food trips.
+- `smokeFoodTrip` in the field case: the bot ate and came home. Either the test overlooked the campfire or the bot left its charcoal behind, and the log does not tell which. The test now looks two blocks around the cook and not only beside it, and says which of the two is missing. All 20 food trips after that passed.
+- `smokeCraters` left one block of 46 open beside a door, because no place to stand on was found. It passed 3 of 3 times afterwards, as it does on `a262688`, and in the six rounds before.
+
+The scene for hunting by hand (`-PmineBay=fists`) ran on its own and passed. `smokeBase` took 1,709 ticks and `smokeWilderness` on seed 1 took 2,194. `smokeCoordination` passed alone on the machine with and without `-PawaitDesign=true`. The controller and the desktop app were not changed and not tested.
+
 ## December 23 · First tools and diamond gear
 
 Not installed on a running server. Everything ran in disposable worlds, with no gifts of items and no change to the terrain.

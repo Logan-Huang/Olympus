@@ -115,8 +115,10 @@ public final class FoodTripProbe {
                 check(food >= 14, "Not fed: food " + food);
                 if (mode.equals("home")) check(campfires == 0 && furnaces == 0, "Cooked in the field instead of at home");
                 if (mode.equals("reports")) check(missing && campfires == 0 && walked < 260, "No direct trip via the missing stove");
-                if (mode.equals("field") || mode.equals("pen") || mode.equals("stock") || mode.equals("lone"))
-                    check(campfires > 0 && bag.countItem(Items.CHARCOAL) >= 1, "No campfire cooked and packed");
+                if (mode.equals("field") || mode.equals("pen") || mode.equals("stock") || mode.equals("lone")) {
+                    check(campfires > 0, "No campfire seen in the field");
+                    check(bag.countItem(Items.CHARCOAL) >= 1, "Left the charcoal of the campfire behind");
+                }
                 if (mode.equals("furnace")) check(furnaces > 0 && bag.countItem(Items.FURNACE) == 1, "No field furnace packed");
             }
             default -> throw new AssertionError("Unknown food trip case " + mode);

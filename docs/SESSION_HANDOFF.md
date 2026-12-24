@@ -1,6 +1,6 @@
 # Session handoff · December 23, 2026
 
-**December 23 · Food and shields for miners.** On the session branch only. No install, live read, restart or world change. Results are not in PROGRESS yet.
+**December 23 · Food and shields for miners.** On the session branch only. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
 
 - Miners hunt now (`Hunt.forMine`), but only from a herd with more than two adults in sight, and with bare hands while they have no axe. `HerdWalk` goes back to a herd out of `HerdMemory`. That memory only gives a place to walk to, and `Hunt` checks the animal from scratch there.
 - `Navigator` refuses goals beyond 32 blocks. A job that may go farther needs a `Walk` or a `Trek` first. `Hunt.approach` is the example.
@@ -9,8 +9,9 @@
 - `SmeltPlan` burns coal and not the last boards when there are two or more. `Smelt` accepts a furnace that is still hot, and `FieldKilns` packs one. Both still refuse a furnace with anything in it.
 - `FieldKit.shieldWood` is part of the kit for the first descent. `MineTrail.fourthIron` gives a miner 1,800 ticks, once, to find the iron for the shield.
 - Run the food list after every change to eating, hunting or furnaces: `smokeLastResort` with all `hungerHunt` cases, `smokeMining -PmineStore=1` with `hunt`, `herd`, `kiln`, `rations` and `pantry`, `smokeFoodTrip`, `smokeMealRun`, `smokeFieldRelief` and `smokeSalvage -PfieldKilns=true`. It was not part of the last rounds.
-- Work in progress. The long runs and the regression round of this version are not finished. The first comparison ran without the rotten flesh rule and the search for a fourth iron. It showed no clear gain in food: 24 meals before and 25 after on three maps.
-- Next: finish those runs, then write the results into PROGRESS.
+- Miners have a shield and can heal far more often now, but the number of miners who die is unchanged at about one in each run of 48,000 ticks. Do not read a single run as progress on deaths.
+- Eight of 147 scenarios failed at the first try. PROGRESS says for each one what is known, and which of them fail on `a262688` as well. `smokeCommons` and `smokeFoodRequest` always fail there too and wait for a repair of the test.
+- Next: miners who drown. Sand or gravel falls into a flooded shaft, and the miner swims up under rock and does not cut its way out in time. Look for `response=SUFFOCATING` followed by `SURFACE` and `cause=drown`. After that food near a start with few animals, a shield before the first cave, and the workbench on a food trip that the server sometimes does not confirm (`event=placement_unconfirmed`, `event=food_trip_cook_failed`).
 
 **December 23 · First tools and diamond gear.** Pushed to main. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
 
