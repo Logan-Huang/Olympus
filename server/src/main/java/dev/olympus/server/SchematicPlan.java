@@ -105,6 +105,8 @@ final class SchematicPlan {
     final Map<String, Integer> bill;
     final Report report;
     final String fingerprint;
+    final Map<Integer, SchematicChests.Half> chestPairs;
+    final int[] indoorAir;
 
     int width() { return model.width(); }
     int height() { return model.height(); }
@@ -134,6 +136,28 @@ final class SchematicPlan {
         this.bill = bill;
         this.report = report;
         this.fingerprint = fingerprint;
+        this.chestPairs = SchematicChests.pairs(this);
+        this.indoorAir = indoorAir();
+    }
+
+    /** Explicit air over a planned floor with headroom and a higher cover in the
+     * same column. Derive it from the drawing so rooms count before roofing.
+     * The top of every exposed roof, yard and balcony stays outdoors. */
+    private int[] indoorAir() {
+        int layer = width() * length();
+        var cover = new BitSet(layer);
+        var rooms = new it.unimi.dsi.fastutil.ints.IntArrayList();
+        var cells = model.cells();
+        for (int i = cells.length - 1; i >= 0; i--) {
+            if (cells[i] < 0 || entries[cells[i]].mode() != Mode.PLACE) continue;
+            int column = i % layer;
+            if (cover.get(column) && i + 2 * layer < cells.length
+                    && cells[i + layer] >= 0 && entries[cells[i + layer]].mode() == Mode.AIR
+                    && cells[i + 2 * layer] >= 0 && entries[cells[i + 2 * layer]].mode() == Mode.AIR)
+                rooms.add(i + layer);
+            cover.set(column);
+        }
+        return rooms.toIntArray();
     }
 
     Entry entry(Target t) { return entries[t.entry()]; }

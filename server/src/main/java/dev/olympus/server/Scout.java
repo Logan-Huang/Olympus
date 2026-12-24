@@ -6,7 +6,7 @@ import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Pick a new visible vantage point in small batches, then reach it on foot before looking again. */
+/** Pick a new visible vantage point in small batches, then reach it before looking again. */
 final class Scout {
     private final List<Vec3> visited = new ArrayList<>();
     private final double radius;
@@ -66,6 +66,32 @@ final class Scout {
     private boolean canopy;
     private boolean underRock;
     private Navigator navigator;
+    private Swim swim;
+    private int crossings;
+
+    Swim crossing() { return swim; }
+
+    /** A visible trunk can be across a channel even when there is no dry vantage point nearby. */
+    boolean crossToTimber(EntityPlayerMPFake player, Vec3 goal, boolean blocked) {
+        if (crossings >= 3 || player.getAirSupply() < SwimPlan.MAX_AIR || player.getHealth() <= 6) return false;
+        var route = WaterCrossing.find(player, goal, blocked);
+        if (route == null) return false;
+        var bank = Vec3.atBottomCenterOf(route.exit());
+        if (!blocked && (visited.isEmpty() || bank.distanceToSqr(visited.getFirst()) > reach * reach)) return false;
+        if (bank.subtract(goal).horizontalDistanceSqr() >= player.position().subtract(goal).horizontalDistanceSqr()) return false;
+        crossings++;
+        swim = Swim.cross(route);
+        return true;
+    }
+
+    Skill.Outcome swimToBank(EntityPlayerMPFake player) {
+        var result = swim.tick(player);
+        if (result != Skill.Outcome.RUNNING) {
+            swim.stop(player);
+            swim = null;
+        }
+        return result;
+    }
 
     Scout(double radius) { this(radius, null); }
 
@@ -170,6 +196,7 @@ final class Scout {
     }
 
     Skill.Outcome tick(EntityPlayerMPFake player, Survey survey) {
+        if (swim != null) return swimToBank(player);
         if (corner != null) {
             var result = corner.tick(player);
             if (result != Skill.Outcome.RUNNING) {
@@ -227,13 +254,15 @@ final class Scout {
         }
         if (walks >= (reach > 20 ? 28 : 8)) return Skill.Outcome.FAILED;
         if (!player.onGround()) return Skill.Outcome.RUNNING;
-        var terrain = new NavigationTerrain(player, true);
-        if (prospect == null) terrain.surfaceTrip();
+        var ground = new NavigationTerrain(player, true);
+        if (prospect == null) ground.surfaceTrip();
+        // Ice supports a walk, never a shore jump, excavation or canopy step.
+        var terrain = timber ? new NavigationTerrain(player, true).surfaceTrip().onFoot() : ground;
         if (probes == 0) {
             if (visited.isEmpty()) visited.add(player.position());
             if (!player.blockPosition().equals(checkedBank)) {
                 checkedBank = player.blockPosition().immutable();
-                shore = ShoreHop.find(player, terrain);
+                shore = ShoreHop.find(player, ground);
                 if (shore != null) return tick(player, survey);
             }
             canopy = terrain.leaves(new NavigationRoute.Cell(player.getBlockX(), player.getBlockZ()));
@@ -262,6 +291,8 @@ final class Scout {
             double timberDistance = timber && leaves != null && survey.directTrunk(leaves)
                     ? Vec3.atCenterOf(leaves).subtract(player.position()).horizontalDistance() : 0;
             if (timberDistance > 0) contour = null;
+            if (timberDistance > Sight.RANGE && !underRock && crossToTimber(player, Vec3.atCenterOf(leaves), false))
+                return Skill.Outcome.RUNNING;
             // A grove on the surface can be straight ahead on the map and dozens of
             // blocks above a shaft. Find the way out before following that bearing.
             // Climbing away from a grove is not evidence that the tree is gone.
@@ -326,12 +357,12 @@ final class Scout {
             }
         }
         if (probes == end) {
-            if (timber && clearing != null && clearing.openSide(player, terrain)) {
+            if (timber && clearing != null && clearing.openSide(player, ground)) {
                 probes = 0;
                 return Skill.Outcome.RUNNING;
             }
             if (canopy && clearing != null && (choice == null || choice.y >= player.getY())
-                    && clearing.begin(player, terrain, direction)) {
+                    && clearing.begin(player, ground, direction)) {
                 probes = 0;
                 return Skill.Outcome.RUNNING;
             }
@@ -366,12 +397,12 @@ final class Scout {
             // a failed walk, check for a single safe dirt tread even when another
             // distant landing is visible. SoilExit still checks nearby exits.
             if (timber && !canopy && !underRock && (choice == null || walks > 0 && walkStart.distanceToSqr(player.position()) < 1)
-                    && banks < 2 && (exit = SoilExit.find(player, claims, terrain, previousShelf)) != null) {
+                    && banks < 2 && (exit = SoilExit.find(player, claims, ground, previousShelf)) != null) {
                 probes = 0;
                 banks++;
                 return Skill.Outcome.RUNNING;
             }
-            if (choice == null && timber && !canopy && !underRock && (corner = CornerDescent.find(player, terrain)) != null) {
+            if (choice == null && timber && !canopy && !underRock && (corner = CornerDescent.find(player, ground)) != null) {
                 probes = 0;
                 return Skill.Outcome.RUNNING;
             }
@@ -382,6 +413,10 @@ final class Scout {
     }
 
     void stop(EntityPlayerMPFake player) {
+        if (swim != null) {
+            swim.stop(player);
+            swim = null;
+        }
         if (corner != null) corner.stop(player);
         if (shore != null) shore.stop(player);
         if (exit != null) exit.stop(player);

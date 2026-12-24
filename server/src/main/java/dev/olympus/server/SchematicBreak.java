@@ -28,6 +28,12 @@ final class SchematicBreak implements Skill {
     private int ticks, collecting;
     private Navigator route;
     private String detail;
+    private boolean snowOnly;
+
+    SchematicBreak snowOnly() {
+        snowOnly = true;
+        return this;
+    }
 
     SchematicBreak(Claims claims, BlockPos pos) { this(claims, pos, at -> false); }
 
@@ -66,6 +72,12 @@ final class SchematicBreak implements Skill {
         if (collecting > 0) return collect(p);
         var level = p.level();
         var state = level.getBlockState(pos);
+        // If someone replaced the layer while the builder was walking or
+        // swinging, never continue the cut into the replacement block.
+        if (snowOnly && !state.is(net.minecraft.world.level.block.Blocks.SNOW)) {
+            if (side != null) abort(p);
+            return Outcome.SUCCESS;
+        }
         if (state.isAir() || state.canBeReplaced() && state.getFluidState().isEmpty() && state.getDestroySpeed(level, pos) == 0
                 && state.getShape(level, pos).isEmpty()) {
             return Outcome.SUCCESS;
@@ -90,7 +102,8 @@ final class SchematicBreak implements Skill {
         if (side == null) {
             int slot = tool(p, state);
             if (slot < 0 || !Craft.select(p, slot)) return fail("no free hand");
-            if (state.requiresCorrectToolForDrops() && !p.hasCorrectToolForDrops(state))
+            // A hand can clear a snow layer in survival, forfeiting its drops.
+            if (!snowOnly && state.requiresCorrectToolForDrops() && !p.hasCorrectToolForDrops(state))
                 return fail("needs a tool for " + SchematicPlan.path(state.getBlock()));
             tool = p.getMainHandItem().copy();
             seen = state;
@@ -117,6 +130,7 @@ final class SchematicBreak implements Skill {
     }
 
     private Outcome finish(EntityPlayerMPFake p) {
+        if (snowOnly) return p.level().getBlockState(pos).isAir() ? Outcome.SUCCESS : fail("snow still present");
         if (!p.level().getBlockState(pos).isAir() && !p.level().getBlockState(pos).canBeReplaced())
             return fail("break rejected at " + pos.toShortString());
         // Cleanup forgets this support only when the child returns success. Hold the

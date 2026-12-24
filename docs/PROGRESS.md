@@ -1,5 +1,59 @@
 # Progress · December 23, 2026
 
+## December 23 · Snow inside unfinished rooms and workshop access
+
+Between 18:36 and 18:48 Eastern, Frostpine Lodge moved from 473 to 475 of 1,240 and Northwind Cottage from 112 to 130 of 142. Logs showed repeated failures to install furnaces and crafting tables, retries for stone bricks and glass, and floor cells with no reachable click. The live survey showed snow but did not establish its depth. One worker's failed supply attempt could delay the whole crew for 1,200 ticks. Other workers now get a chance to supply the same item before a shared retry.
+
+The [mixed-depth floor](TESTING.md#check-snow-drift) stalled at 150/180 after 2,000 work ticks before the fix, exactly the 30 deeper cells short. Four workers now clear the drifts and place 180/180 in 525 work ticks. The [single-layer floor and chests](TESTING.md#check-snow-floor) still passed at 55/55 in 159 work ticks.
+
+The initial [workshop](TESTING.md#check-winter-workshop) on single-layer snow stalled at 50 prebuilt cells with zero clicks in 3,600 work ticks. Two workers completed it in 2,382 work ticks after the fix. The stronger test with two-layer ground finished at 54/54 in 2,857 work ticks, including all four paid placements. The crew cleared both indoor patches and left all 25 roof patches at their original depths. During active construction the crew rechecks up to 32 planned room cells per site tick using its own observations. A floor with two air cells and higher cover in the drawing counts even before the roof is finished.
+
+The Java build passed with 1,138 tests passing and one skipped. The [three-worker base](TESTING.md#check-base) started empty and finished 33 blocks in 1,644 work ticks. On [generated seed 1](TESTING.md#seed-one-shelter) at normal speed, Atlas, Athena and Hermes spawned at (166.5, 70, 152.5), (159.5, 70, 167.5) and (161.5, 70, 157.5). They enclosed the shelter at (161, 71, 150) before nightfall with 31/31 placements in 1,700 ticks, without lighting. Live recovery on the existing snowy orders remains unverified.
+
+The 19:00 Eastern restart loaded the tested server jar with the same world and 25 original residents. Both builds resumed by 19:01:19 with their previous counts. By 19:02:10 the crew had placed one additional glass block at Frostpine (477/1,240) and one additional sandstone at Northwind (131/142). Both totals were unchanged at 19:03:28. The new log had 18 installation failures and 181 deferrals reporting no reachable click. These are event counts and can include many retries at the same position. The restart restored both orders but sustained recovery and live snow cleanup remain unverified.
+
+At 19:04:15 Frostpine had reached 485/1,240 with eight additional stone bricks verified. Northwind remained at 131/142 with 11 sandstone outstanding. Repeated misses clustered at the ends of its highest roof course. The [reproduction brief](CLAUDE_CONSTRUCTION_JOB.md) includes the cottage geometry and a controlled 12-block partial start.
+
+## December 23 · Snowy construction sites and mapped previews
+
+Two existing builds were competing for help. The smaller order had eight workers and zero verified placements on a snowy site. The planner aimed above the outline of a single snow layer. On the [five-worker floor](TESTING.md#check-snow-floor) this reproduced zero progress through 500 work ticks. After aiming at the actual surface, verifying the sight line from the worker's eye and allowing another aim before a walk, the crew verified 55 cells in 55 clicks over 192 work ticks. Two plain chest pairs opened as 54-slot inventories on perpendicular axes. Two explicit singles stayed single. A prior single is left intact. The separate six-worker parallel floor check completed 72 cells in 308 ticks.
+
+Volunteers favour more outstanding work per worker with a footprint cap. Existing file identities stay stable while generated filenames get readable titles. Projects can show each active schematic by world, origin and fingerprint. Studio and Projects render a 20-block margin of the mapped surface around a selected drawing. It is a height field from observed map colours. Cliffs and block appearances are approximate, unmapped columns stay empty and the preview geometry is excluded from exports and costs.
+
+The earlier 87-stroke Winter Spruce design took 39.1 seconds and used 1,240 placements. Astra now gets guidance for hollow roofs, differentiated wings, entrances and access to storage. The shared material checks allow wood slabs, fences and glass panes where supplies permit. The model still authors the geometry. No new paid design was sampled for this change. The offline Astra construction check verified 97 of 97 placements in 497 work ticks. Neither design latency nor build throughput is a controlled comparison with earlier templates.
+
+The [ice haul](TESTING.md#check-ice-timber) reproduced bot18's repeated failure at 520, 63, 635. With no roof over solid ice, surface navigation now takes precedence over a mine stair search. The worker reached the yard with 35 stacks by tick 212. The original timber check passed at tick 470 and the loaded site return delivered 448 cobbled deepslate while retaining 15 diamonds.
+
+At the foot of the bank the loaded worker exhausted the 1,200-tick limit. A single detour along visible ice brought the same load home by tick 397. At the cottage one builder reserved 58 sandstone while two waited. The field supply unit check now divides that shortage into 20, 20 and 18 with three available workers. A trip still reserves its whole assigned amount after the first pickup.
+
+Windows with JDK 25 and Node 24.24.0 passed the Java build (1,138 passed, one skipped), 111 controller tests and 203 desktop tests. Vite built with the existing chunk size advisory. The final rerun passed the three-agent shelter at tick 1,663, the seed-1 wilderness shelter at tick 1,730 and the six-agent two-floor check in 310 work ticks.
+
+Checked both previews in the installed desktop with 338 of 338 columns mapped at Frostpine and 49 of 49 at Northwind. The same world, 25 identities, project coordinates and fingerprints survived the final restart. Both orders recorded fresh placements and bot18 completed the return to the yard. Some retries for unreachable supports and waiting builders remain. The three-way sandstone split is a unit result only.
+
+## December 23 · Design studio and loaded miners
+
+Studio now keeps the in-flight request, original plot and book in the app while tabs change. The navigation indicator remains visible elsewhere. Messages shows the brief, dimensions and designer instead of printing the survey or drawing JSON. The survey also checks mapped surface blocks within 96 blocks for materials missing from the foundation sample. The original 26 × 13 snowy plot had no sampled trees or rock despite nearby spruce and stone. Finite stock counts still apply to other materials.
+
+Three Studio requests failed at about 30 seconds. The drawing budget is now 105 seconds with 110 seconds overall in the controller, 115 on the server and 120 in the inbox. A later attempt still failed at 32,791 ms. Its rejected output was not recorded, so the exact cause is unknown. The controller now gives Astra the numeric coordinate bounds, asks for compact strokes and accepts up to 2 MiB of event framing for drawings. Ordinary messages keep the original limit. Provider telemetry records the stage and response sizes without retaining rejected drawing content. The 96-stroke limit and geometry checks remain in force.
+
+One owner-approved preview through the installed dashboard returned in 39,123 ms while Messages was open. The saved Winter Spruce House plot produced a 26 × 13 × 14 drawing with 87 strokes and 1,240 occupied cells, including 20 chests, seven furnaces and five crafting tables. The 449,899-byte stream contained 2,307 characters of final JSON. Studio displayed the 3D preview and enabled survival review. The Sponge v3 export reopened with every occupied coordinate and block type matching. No construction order was placed. The same world and 25 resident identities were verified after restart.
+
+On Windows, Node 24.24.0 passed 111 controller and 200 desktop tests. Four isolated UI checks covered successful and rejected receipts while away from Studio, both with and without a running server. The production web and native debug builds passed. The locked native suite passed 56 tests with five ignored. JDK 25 passed 1,136 tests with one skip. The disposable three-worker shelter placed 33 blocks by tick 1,642, the seed-1 shelter lit a torch by tick 3,000 and the stocked town retained 309 and 181 placements at tick 8,146.
+
+When local unloading and the normal return route are unavailable, a loaded miner can now cut the visible ceiling and pillar up one block at a time. The [dry shaft check](TESTING.md#check-chest-ascent) reached Y65 from Y33 and stored raw iron by tick 645. On the live server bot5 completed the ascent after combat in 24 seconds. Subsequent walks to storage reported unsafe terrain. The live deposit remains unverified.
+
+## December 23 · Timber across frozen and open water
+
+The live log showed bot8 repeatedly rejecting visible spruce around the frozen inlet as `out of reach UNSAFE`. The walking check rejected the ice underfoot and the shared vision cache discouraged other gatherers from trying the same trunks. On open water, a short tree approach had no swimming fallback and the gathering job aborted even deliberate swims.
+
+Disposable runs with one empty-handed worker and no external model measured the following.
+
+- [Frozen inlet](TESTING.md#check-ice-timber), generated terrain, 100 target TPS. From (564, 63, 669) the original first-kit job ended on tick 242 with zero logs and no displacement. The revised job climbed onto the bank and held three spruce logs on tick 436, dry and unhurt.
+- [Open water](TESTING.md#check-swim), flat test channels at normal speed. Before the swimming change the eight-block trial timed out at 2,400 ticks on the near bank. In the full six-trial run the eight- and 24-block jobs collected three logs apiece in 359 and 471 ticks, spending 29 and 83 ticks in water. Both retained 300 air and took zero damage. The longer crossing ended on packed ice.
+- Java build passed with 1,136 tests passing and one skipped. All 21 [strict navigation legs](TESTING.md#check-navigation-benchmark) arrived without damage.
+- [Three-worker shelters](TESTING.md#check-base) passed at normal speed. The empty-inventory base finished 32/32 with a torch. On seed 1, Atlas, Athena and Hermes spawned at (158, 71, 151), (162, 71, 155) and (151, 75, 154). The enclosure at (157, 71, 149) finished 31/31 before nightfall, unlit, at the 1,000-work-tick check.
+
+After the approved in-place restart, the running jar matched both test builds. The world ID, seed and all 25 agent identities, modes and priorities matched the pre-stop snapshot. During nine seconds of ordinary play the observed log counts for bot9, bot12 and bot22 rose from 2, 0 and 2 to 5, 4 and 5 spruce logs. The swimming measurements above come from disposable worlds.
 ## December 23 · Food and shields for miners
 
 Not installed on a running server. Everything ran in disposable worlds, with no gifts of items and no change to the terrain.

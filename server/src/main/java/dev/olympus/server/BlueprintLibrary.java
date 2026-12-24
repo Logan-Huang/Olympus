@@ -157,7 +157,7 @@ final class BlueprintLibrary implements AutoCloseable {
         pending = CompletableFuture.supplyAsync(() -> {
             try {
                 // An authored house always reopens as exact cells, even if it happens to resemble a gallery.
-                if (!AstraHouse.authored(name) && !name.startsWith("Studio-Astra-House"))
+                if (!AstraHouse.authored(name) && !name.startsWith("Studio-Astra-"))
                     return new Load(new Selection(name, read(config, name)), null);
                 var model = SchematicFile.read(locate(config, name));
                 return new Load(null, null, null, SchematicPlan.analyze(name, model, book, swaps));

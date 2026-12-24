@@ -52,6 +52,7 @@ final class Initiative implements AutoCloseable {
     private final Map<Agent, Civilization.Goal> goals = new HashMap<>();
     private final Map<Agent, BlockPos> assembly = new HashMap<>();
     private final Map<Agent, Integer> rallied = new HashMap<>();
+    private final Map<Agent, Integer> shaftRetry = new HashMap<>();
     private final Map<Agent, Integer> turns = new HashMap<>();
     private final Map<Agent, String> obstacles = new HashMap<>();
     private record Attempt(BlockPos origin, int tick, int inventory) {}
@@ -221,6 +222,7 @@ final class Initiative implements AutoCloseable {
     void respawn(Agent a) {
         assembly.remove(a);
         rallied.remove(a);
+        shaftRetry.remove(a);
         trails.remove(a);
         rememberTrip(a, new MineTrail());
         goals.remove(a);
@@ -897,6 +899,19 @@ final class Initiative implements AutoCloseable {
                                 List.of("Leave the mine", "Reach the work site"), 0,
                                 "Meeting near " + yard.toShortString(), ""));
                         return haul.fromTunnel(trail.tunnelSide());
+                    }
+                }
+                // No trail, local deposit or route to the surface. A lost miner may
+                // still have the rock to climb out before the first house exists.
+                int now = server.getTickCount();
+                if (canShare(agent) && now >= shaftRetry.getOrDefault(agent, 0)) {
+                    var shaft = ChestAscent.start(player, tasks.claims());
+                    if (shaft != null) {
+                        shaftRetry.put(agent, now + 200);
+                        goals.put(agent, new Civilization.Goal("Unload mining supplies",
+                                List.of("Mine up to the surface", "Find shared storage"), 0,
+                                "Climbing with spare rock", ""));
+                        return shaft;
                     }
                 }
                 goals.put(agent, new Civilization.Goal("Unload mining supplies",

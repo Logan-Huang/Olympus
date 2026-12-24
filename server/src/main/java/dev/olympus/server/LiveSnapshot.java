@@ -105,19 +105,28 @@ final class LiveSnapshot implements AutoCloseable {
     }
 
     record Event(long timestamp, String agent, String detail, String status) {}
-    /** Small map and roster rows, independent of the selected plan and its potentially large drawing. */
+    /** Active sites carry the same immutable view used for review. Archived sites stay compact. */
     record Site(String name, String status, List<String> workers, int completed, int total,
-                Integer x, Integer y, Integer z, int width, int depth, String fingerprint, Integer prefilled) {
+                Integer x, Integer y, Integer z, int width, int depth, String fingerprint, Integer prefilled, Project preview) {
         Site(SchematicArchive.Site saved) {
             this(StudioDesigns.title(saved.name()), saved.running() ? "waiting" : "stopped", List.of(),
                     saved.done().cardinality(), saved.targets(), saved.x(), saved.y(), saved.z(),
-                    saved.width(), saved.length(), saved.fingerprint(), null);
+                    saved.width(), saved.length(), saved.fingerprint(), null, null);
         }
         Site(ConstructionJob assignment, Project view, List<String> crew) {
             this(view.name(), view.status(), List.copyOf(crew), view.completed(), view.total(),
                     view.x(), view.y(), view.z(), assignment.width(), assignment.depth(),
                     assignment instanceof SchematicBuild b ? b.fingerprint() : null,
-                    assignment instanceof SchematicBuild b ? b.prefilled() : null);
+                    assignment instanceof SchematicBuild b ? b.prefilled() : null,
+                    view.blocks().size() <= 768 ? view : null);
+        }
+        Site withoutDuplicate(Project selected) {
+            if (preview == null || selected == null || selected.status().startsWith("preview")
+                    || !name.equals(selected.name()) || !java.util.Objects.equals(x, selected.x())
+                    || !java.util.Objects.equals(y, selected.y()) || !java.util.Objects.equals(z, selected.z())
+                    || !java.util.Objects.equals(fingerprint, selected.schematic() == null ? null : selected.schematic().fingerprint()))
+                return this;
+            return new Site(name, status, workers, completed, total, x, y, z, width, depth, fingerprint, prefilled, null);
         }
     }
 
@@ -255,8 +264,9 @@ final class LiveSnapshot implements AutoCloseable {
             }
             worldId = controller == null ? null : controller.world().toString();
             String link = controller == null ? "off" : controller.ready() ? "ready" : "connecting";
-            sites = List.copyOf(construction.get());
-            writer.publish(frame(true, stopped, tps, link, humans, members, project.get(), activeTasks));
+            var selected = project.get();
+            sites = construction.get().stream().map(site -> site.withoutDuplicate(selected)).toList();
+            writer.publish(frame(true, stopped, tps, link, humans, members, selected, activeTasks));
             reported = false;
         } catch (RuntimeException failure) {
             if (!reported) Olympus.LOG.warn("event=snapshot_capture_failed type={}", failure.getClass().getSimpleName());

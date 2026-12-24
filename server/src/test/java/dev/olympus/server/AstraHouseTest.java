@@ -18,7 +18,9 @@ class AstraHouseTest {
         assertEquals(SAND, AstraHouse.materials(new SiteMaterials(22, 21, 0, 0, 0, null), Map.of()));
         assertEquals(SAND, AstraHouse.materials(SiteMaterials.count(List.of("sand", "sandstone", "granite")), Map.of()));
         var forest = AstraHouse.materials(new SiteMaterials(22, 0, 0, 0, 12, "spruce"), Map.of("glass", 2));
-        assertTrue(forest.containsAll(List.of("spruce_log", "spruce_planks", "glass")));
+        assertTrue(forest.containsAll(List.of("spruce_log", "spruce_planks", "spruce_slab", "spruce_fence", "glass")));
+        assertFalse(forest.contains("glass_pane"));
+        assertTrue(AstraHouse.materials(new SiteMaterials(22, 2, 0, 8, 12, "spruce"), Map.of()).contains("glass_pane"));
         assertFalse(forest.contains("oak_log"));
     }
 

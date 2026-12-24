@@ -90,6 +90,12 @@ final class SchematicMaterials {
             "quartz", 140);
     static final int CRAFT_TICKS = 10, SMELT_TICKS = 200, PLACE_TICKS = 30;
 
+    /** Split outcrop work without sending a whole crew after a handful of blocks. */
+    static int fieldShare(int left, int crew, int reserved) {
+        int batch = Math.clamp(Math.ceilDiv(left, crew), 8, 64);
+        return Math.min(batch, Math.max(0, left - reserved));
+    }
+
     /** Divide whole recipe runs across the crew. A partially filled last run still costs all its inputs. */
     static int share(int left, int crew, int reserved, int batchSize) {
         int runs = Math.ceilDiv(Math.max(0, left - reserved), batchSize);

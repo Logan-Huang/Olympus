@@ -147,7 +147,8 @@ final class WaterCrossing {
                 && !(top.getDirection().getAxis().isHorizontal() && top.getLocation().y > support.getY() + 0.85)) return null;
         var state = level.getBlockState(support);
         if (!state.isCollisionShapeFullBlock(level, support) || !state.getFluidState().isEmpty() || state.is(BlockTags.LEAVES)
-                || state.getBlock().getFriction() > 0.65F || state.is(Blocks.MAGMA_BLOCK) || state.is(BlockTags.CAMPFIRES)
+                || state.getBlock().getFriction() > 0.65F && !NavigationTerrain.solidIce(state)
+                || state.is(Blocks.MAGMA_BLOCK) || state.is(BlockTags.CAMPFIRES)
                 || PathType.DAMAGING.isForState(state) || PathType.FIRE.isForState(state)) return null;
         for (double height : new double[]{0.3, 1.3}) {
             var point = new Vec3(x + 0.5, feet.getY() + height, z + 0.5);

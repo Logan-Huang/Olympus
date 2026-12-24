@@ -912,6 +912,14 @@ final class AgentManager {
         if (!building()) return false;
         int tick = server.getTickCount();
         var sites = construction();
+        // Keep rotating ties, but offer additional helpers to the less crowded
+        // drawing first. A site without eligible work still falls through.
+        if (sites.size() > 1 && sites.stream().allMatch(SchematicBuild.class::isInstance)) {
+            java.util.Collections.rotate(sites, -nextVolunteer);
+            sites.sort(java.util.Comparator.comparingDouble((ConstructionJob job) ->
+                    ((SchematicBuild) job).volunteerDemand()).reversed());
+            nextVolunteer = 0;
+        }
         for (var helper : builders.order(roster.members(), java.util.List.copyOf(active.keySet()))) {
             // Give a released core worker a chance to reclaim their berth on the
             // next backfill round before borrowing them for a different site.

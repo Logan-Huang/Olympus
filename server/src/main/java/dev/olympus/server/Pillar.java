@@ -32,6 +32,10 @@ final class Pillar implements Skill {
         return new Pillar(start, rises, null, "dirt");
     }
 
+    static Pillar shaft(BlockPos start, Claims claims) {
+        return new Pillar(start, 1, claims, null);
+    }
+
     private Pillar(BlockPos start, int rises, Claims claims, String board) {
         if (rises < 1 || rises > 4) throw new IllegalArgumentException("Pillar 1 to 4 blocks.");
         this.start = start.immutable();
@@ -91,10 +95,12 @@ final class Pillar implements Skill {
             input.stopMovement();
             return p.onGround() && p.getY() >= from.getY() - 0.01 ? Outcome.SUCCESS : Outcome.RUNNING;
         }
-        if (claims != null && (!Farm.ready(p) || claims.inYard(from) || !claims.building(from)
+        if (claims != null && (!Farm.ready(p) || claims.inYard(from)
+                || (board == null ? claims.building(from) || claims.building(from.below())
+                        || claims.inYard(from.below()) : !claims.building(from))
                 || !Protection.permits(p, from) || !Protection.permits(p, from.below())
                 || !claims.acquire(p, from, this) || !claims.acquire(p, from.below(), this)))
-            return fail(p, "floor repair unavailable");
+            return fail(p, "pillar placement unavailable");
         if (!jumped) {
             if (!p.onGround()) return Outcome.RUNNING;
             var delta = Vec3.atBottomCenterOf(from).subtract(p.position());
@@ -136,7 +142,7 @@ final class Pillar implements Skill {
         if (!p.level().getBlockState(from).is(block) || p.getInventory().countItem(block.asItem()) != before - 1)
             return fail(p, "placement unconfirmed at " + from.toShortString());
         placed++;
-        if (claims != null) {
+        if (claims != null && board != null) {
             FinishReceipt.record(p, from, "floor");
             Olympus.LOG.info("event=home_floor_recovery agent={} item={} pos={}", p.getScoreboardName(), board, from.toShortString());
         }

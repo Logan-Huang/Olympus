@@ -751,6 +751,7 @@ final class Walk implements Skill {
 
         private NavigationTerrain view(EntityPlayerMPFake player) {
             var terrain = new NavigationTerrain(player, !recovery && goal.y < player.getY() - 1);
+            if (!mineStairs && !navigator.onRoof()) terrain.onFoot();
             if (!mineApproach && !recovery && floorLimit != Integer.MIN_VALUE) terrain.surfaceTrip();
             if (navigator.onRoof()) terrain.roofTrip();
             return terrain;

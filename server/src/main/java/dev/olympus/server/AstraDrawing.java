@@ -17,8 +17,8 @@ import java.util.regex.Pattern;
 final class AstraDrawing {
     static final Pattern STROKE = Pattern.compile("[a-z][a-z_]{0,31}(?: (?:0|[1-9][0-9]?)){6}");
     static final Pattern MATERIAL = Pattern.compile("sandstone|red_sandstone|cobblestone|cobbled_deepslate|stone|"
-            + "stone_bricks|glass|bricks|dirt|crafting_table|bookshelf|chest|furnace|obsidian|enchanting_table|"
-            + "(?:oak|birch|spruce|jungle|acacia|dark_oak|mangrove|cherry|pale_oak|poplar)_(?:log|planks)");
+            + "stone_bricks|glass|glass_pane|bricks|dirt|crafting_table|bookshelf|chest|furnace|obsidian|enchanting_table|"
+            + "(?:oak|birch|spruce|jungle|acacia|dark_oak|mangrove|cherry|pale_oak|poplar)_(?:log|planks|slab|fence)");
     private static final int HEIGHT = 9;
 
     static byte[] encode(Protocol.Drawing drawing, List<String> available) throws IOException {

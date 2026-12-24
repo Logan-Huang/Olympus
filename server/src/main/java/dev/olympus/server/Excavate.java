@@ -134,6 +134,17 @@ final class Excavate implements Skill {
         return new Excavate(claims, pos, state, point, Kind.HAUL, null);
     }
 
+    // The same full-pack and unstable-neighbour checks as a haul. A stranded
+    // miner can be injured, so require ordinary work readiness for every cut.
+    static Excavate shaft(Claims claims, BlockPos pos, BlockState state, Vec3 aim) {
+        var cut = haul(claims, pos, state, aim);
+        cut.emergencyStair = true;
+        cut.verticalExit = true;
+        return cut;
+    }
+
+    private boolean verticalExit;
+
     static boolean haulSpace(EntityPlayerMPFake p, BlockState state) {
         var drop = state.is(Blocks.STONE) ? Blocks.COBBLESTONE : state.is(Blocks.DEEPSLATE) ? Blocks.COBBLED_DEEPSLATE
                 : state.is(Blocks.GRASS_BLOCK) ? Blocks.DIRT : state.getBlock();
@@ -474,7 +485,8 @@ final class Excavate implements Skill {
         int run = pos.atY(player.getBlockY()).distManhattan(player.blockPosition());
         boolean stair = run == 0 && (rise == 2 || (emergencyStair || kind == Kind.HAUL) && rise == 3)
                 || run == 1 && rise >= 1 && rise <= 3;
-        return (bypassFrom == null ? stair : bypassFrom.equals(player.blockPosition()))
+        return (!verticalExit || run == 0 && Farm.ready(player))
+                && (bypassFrom == null ? stair : bypassFrom.equals(player.blockPosition()))
                 && !claims.inYard(pos) && !claims.building(pos.above())
                 && (emergencyStair || player.getHealth() >= 12 && player.getFoodData().getFoodLevel() >= 10);
     }

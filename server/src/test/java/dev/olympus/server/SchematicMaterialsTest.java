@@ -64,6 +64,16 @@ class SchematicMaterialsTest {
     private static final Set<String> SOURCES = Set.of("oak_log", "spruce_log", "sand", "cobblestone");
     private static final Set<Kind> SKILLS = Set.of(Kind.CRAFT, Kind.SMELT);
 
+    @Test void threeWorkersCanShareTheRemainingSandstoneWithoutOverbooking() {
+        int a = SchematicMaterials.fieldShare(58, 3, 0);
+        int b = SchematicMaterials.fieldShare(58, 3, a);
+        int c = SchematicMaterials.fieldShare(58, 3, a + b);
+        assertEquals(List.of(20, 20, 18), List.of(a,b,c));
+        assertEquals(0, SchematicMaterials.fieldShare(58, 3, a + b + c));
+        assertEquals(6, SchematicMaterials.fieldShare(6, 25, 0));
+        assertEquals(64, SchematicMaterials.fieldShare(180, 1, 0));
+    }
+
     @Test void reservesTimberByWholeBatchesAcrossWorkers() {
         // Sixteen stairs need four runs. Rounding up a third of the item count per worker would make six.
         int first = SchematicMaterials.share(16, 3, 0, 4);

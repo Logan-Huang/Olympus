@@ -157,7 +157,7 @@ final class Trek implements Skill {
 
     /** Begin a plan from the ground underfoot. */
     private boolean start(EntityPlayerMPFake p) {
-        var terrain = new NavigationTerrain(p, true).country();
+        var terrain = new NavigationTerrain(p, true).country().onFoot();
         var here = new Cell(p.getBlockX(), p.getBlockZ());
         Cell from = null;
         Surface floor = null;
@@ -194,7 +194,7 @@ final class Trek implements Skill {
             }
         }
         if (!planning || planned || navigator.searching()) return;
-        var terrain = new NavigationTerrain(p, true).country();
+        var terrain = new NavigationTerrain(p, true).country().onFoot();
         var eyes = new LandRoute.Eyes() {
             @Override public double distance(Cell cell) { return cell.distance(p.getX(), p.getZ()); }
             @Override public double height() { return p.getEyeY(); }

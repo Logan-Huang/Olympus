@@ -28,6 +28,11 @@ class StudioDesignsTest {
     }
 
     @Test void projectsShowTheDesignName() {
+        String auto = "Astra-12345678-1234-1234-1234-123456789abc.schem";
+        assertTrue(StudioDesigns.title(auto).matches("[A-Z][a-z]+ [A-Z][a-z]+"));
+        assertEquals(StudioDesigns.title(auto), StudioDesigns.title(new String(auto)));
+        assertNotEquals("Astra House", StudioDesigns.title("Studio-Astra-House.schem"));
+        assertEquals("Winter Spruce House", StudioDesigns.title("Studio-Astra-Winter-Spruce-House.schem"));
         assertEquals("Emberridge Cottage", StudioDesigns.title("Studio-Emberridge-Cottage.schem"));
         assertEquals("creeper_farm-7", StudioDesigns.title("creeper_farm-7.schem"));
         assertEquals("Studio-.schem", StudioDesigns.title("Studio-.schem"));
