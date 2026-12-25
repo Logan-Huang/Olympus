@@ -1,7 +1,8 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import {reviewedShape} from './studioHandoff';
 import type { StudioPlan } from './studio/types';
-import { Boxes, ChevronRight, Hammer, House, MapPin, Sparkles, Store } from 'lucide-react';
+import { plotOrigin, siteTiles } from './studio/landscape';
+import { Boxes, ChevronLeft, ChevronRight, Hammer, House, MapPin, Sparkles, Store } from 'lucide-react';
 import { activityLabel, humanize, position } from './data';
 import { BlueprintLibrary } from './BlueprintLibrary';
 import { SavedDesign } from './SavedDesign';
@@ -9,7 +10,7 @@ import { TechnicalBuilds } from './TechnicalBuilds';
 import { StockPanel } from './StockPanel';
 import { DistrictBoard, DistrictGuide } from './DistrictBoard';
 import { ConstructionControl } from './ConstructionControl';
-import { projectSite, verifiedWork } from './construction';
+import { buildPreviews, projectSite, verifiedWork } from './construction';
 import { districtBuilders, constructionCrew } from './district';
 import type { Monitor } from './monitor';
 import type { Ask } from './Controls';
@@ -55,15 +56,15 @@ function Material({item}:{item:string}) {
 
 const StudioScene=lazy(async()=>({default:(await import('./studio/StudioScene')).StudioScene}));
 
-function DesignPreview({plan}:{plan:StudioPlan}) {
+function DesignPreview({plan,patch}:{plan:StudioPlan;patch:string|undefined}) {
   const [open,cut]=useState(false);
   const view=useMemo(()=>open?{...plan,blocks:plan.blocks.filter(b=>b.role!=='roof')}:plan,[plan,open]);
   return <>
-    <div className="project-views"><span>Studio design · {plan.blocks.length.toLocaleString()} blocks</span>
+    <div className="project-views"><span>Design · {plan.blocks.length.toLocaleString()} blocks</span>
       {plan.blocks.some(b=>b.role==='roof') && <button aria-pressed={open} onClick={()=>cut(!open)}>{open?'Show roof':'Hide roof'}</button>}
     </div>
     <div className="project-scene"><Suspense fallback={<span role="status">Preparing the model…</span>}>
-      <StudioScene plan={view} front={0} custom/>
+      <StudioScene plan={view} front={0} custom patch={patch}/>
     </Suspense></div>
   </>;
 }
@@ -160,9 +161,19 @@ export function Projects({ monitor: m, inspect, ask, design, studio, areas, inco
   incoming?: string; received?: () => void }) {
   // An approved technical build waits here until the Blueprint library requests its preview.
   const [technical, queue] = useState<string>();
-  const plan = m.data?.project;
+  const [selection,select] = useState<{id:string;review:number|undefined}>();
+  const choices=buildPreviews(m.data);
+  const review=m.previewCheck?.since;
+  const current=choices.find(c=>selection?.review===review && c.id===selection?.id)??choices[0];
+  const plan=current?.plan;
+  const choose=(id:string)=>select({id,review});
+  const cycle=(step:number)=>{
+    const index=choices.findIndex(c=>c.id===current?.id);
+    choose(choices[(index+step+choices.length)%choices.length]!.id);
+  };
   const drawing=useMemo(()=>plan&&reviewedShape(plan),[plan?.name,plan?.schematic?.fingerprint,!!plan?.schematic?.drawing]);
-  const scene=m.studioPlan??drawing;
+  const primary=plan===m.data?.project;
+  const scene=(primary?m.studioPlan:undefined)??drawing;
   // The library comes first: a design sent from the Studio can be reviewed while other projects run.
   const planner = <><BlueprintLibrary monitor={m} ask={ask} incoming={incoming ?? technical}
       received={() => { received?.(); queue(undefined); }}/>
@@ -190,24 +201,36 @@ export function Projects({ monitor: m, inspect, ask, design, studio, areas, inco
     ? constructionCrew(m.data,m.agents,m.studioArea?.near) : undefined;
   const large = plan.name.toLowerCase() === 'forest lodge';
   const site=projectSite(m.data,plan);
+  const origin=site?.x!=null&&site.y!=null&&site.z!=null?{x:site.x,y:site.y,z:site.z}
+    :preview&&primary&&scene&&m.studioArea?plotOrigin(scene,m.studioArea.near):undefined;
   const {completed,total,status}=site??plan;
   const progress=verifiedWork({completed,total,prefilled:site?.prefilled??plan.schematic?.prefilled});
   const verified = total > 0 && total === completed && (plan.schematic?status==='built':plan.placedIndices?.length === total);
   const {width,depth} = modelSize(plan);
-  const continuation = houseContinuation(plan, m.agents, m.canSend, !!m.data?.stopped);
+  const continuation = primary && houseContinuation(plan, m.agents, m.canSend, !!m.data?.stopped);
   const room=roomProgress(plan);
   const decorating = !preview&&!plan.custom&&(verified||plan.status.startsWith('built '))&&room&&(room.left>0||room.grounds);
   const tone = decorating?'amber':supported || status.startsWith('built') ? 'good' : /halted|incomplete|stopped/.test(status) ? 'danger' : 'amber';
   return <>{planner}
+    {choices.length>1&&<div className="panel build-picker row wrap">
+      <label htmlFor="build-preview">Build preview</label>
+      <select id="build-preview" value={current?.id} onChange={e=>choose(e.currentTarget.value)}>
+        {choices.map(({id,plan:p})=><option key={id} value={id}>
+          {p.name} · {p.status.startsWith('preview')?'For review':position(p)+' · '+p.completed+' / '+p.total}
+        </option>)}
+      </select>
+      <button aria-label="Previous build" onClick={()=>cycle(-1)}><ChevronLeft size={16}/></button>
+      <button aria-label="Next build" onClick={()=>cycle(1)}><ChevronRight size={16}/></button>
+    </div>}
     <div className="split">
       <section className="panel project-view">
         <div className="panel-title wrap"><h2>{plan.name}</h2><div className="row wrap">
           <StateTag tone={tone} text={decorating?(room?.left?'Shell built · room unfinished':'Exterior details pending'):humanize(status)} />
-          {site&&<ConstructionControl monitor={m} site={site}/>}
+          {site&&<ConstructionControl key={current?.id} monitor={m} site={site}/>}
           {crew&&<StartCrew monitor={m} ask={ask} crew={crew}/>}
         </div></div>
-        {scene?<DesignPreview key={plan.schematic?.fingerprint} plan={scene}/>:plan.schematic?
-          <div className="padded"><h3>{plan.schematic.name}</h3>
+        {scene?<DesignPreview key={current?.id} plan={scene} patch={siteTiles(m.data?.surface,origin,scene)}/>:plan.schematic?
+          <div className="padded"><h3>{plan.name}</h3>
             <p>{width} × {depth} · {plan.schematic.height} blocks tall · {plan.schematic.blocks} blocks in the file</p>
             <p>This report has no 3D model. Review the material list and footprint below.</p></div>:
           <Preview key={plan.name+':'+width+'x'+depth} project={plan} terrain={m.data?.terrain ?? []} />}
@@ -232,7 +255,7 @@ export function Projects({ monitor: m, inspect, ask, design, studio, areas, inco
               <i style={{ width: progress.percent + '%' }} /></span>
             {plan.schematic&&<p>{progress.summary}</p>}
             <p>{verified ? 'Structure verified' : 'Footprint'} · {width} × {depth} · {position(plan) === '—' ? 'Survey pending' : 'Origin ' + position(plan)}</p>
-            <FinishRoof monitor={m} ask={ask}/>
+            {primary&&<FinishRoof monitor={m} ask={ask}/>}
             {continuation && <>
               <button className="primary" disabled={!continuation.action}
                 onClick={() => continuation.action && ask(continuation.action)}>

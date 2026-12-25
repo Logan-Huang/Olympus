@@ -20,6 +20,7 @@ fn main() {
         "list_local_models",
         "installed_textures",
         "studio_brief",
+        "studio_draft",
         "save_schematic",
         "import_blueprint",
         "read_schematic",

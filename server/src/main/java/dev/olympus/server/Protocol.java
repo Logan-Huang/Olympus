@@ -30,9 +30,11 @@ final class Protocol {
     }
 
     sealed interface Action permits Wait, FollowPlayer, Logs, CraftItem, Placement, Speech, Design, DistrictVote, Technical, Drawing {}
-    record Drawing(int width, int depth, java.util.List<String> strokes) implements Action {
+    record Drawing(int width, int depth, java.util.List<String> strokes, String file) implements Action {
+        Drawing(int width, int depth, java.util.List<String> strokes) { this(width, depth, strokes, null); }
         Drawing { strokes = java.util.List.copyOf(strokes); }
         String receipt() {
+            if (file != null) return "Schem " + file;
             return "Astra " + new com.google.gson.Gson().toJson(java.util.Map.of(
                     "type", "drawing", "width", width, "depth", depth, "strokes", strokes));
         }
@@ -133,7 +135,22 @@ final class Protocol {
     }
 
     sealed interface Reply permits Proposal, Rejection, Pong {}
-    record Proposal(UUID requestId, UUID worldId, UUID agentId, Action action, String source) implements Reply {}
+    enum DrawingIssue {
+        FORMAT("Astra returned an unreadable block list."),
+        SIZE("Astra returned the wrong dimensions for this plot."),
+        MATERIAL("Astra used a block outside the available survival materials."),
+        STOCK("Astra used more of a limited material than the crew has."),
+        BOUNDS("Astra extended the design outside the buildable area."),
+        BUDGET("Astra returned an empty design or exceeded the block limit."),
+        FLOATING("Astra left blocks disconnected from the ground."),
+        ENTRY("Astra left no two-block-high path to four covered floor blocks."),
+        RESPONSE("The Astra response was incomplete or had an unsupported format.");
+
+        final String message;
+        DrawingIssue(String message) { this.message = message; }
+    }
+    record Proposal(UUID requestId, UUID worldId, UUID agentId, Action action, String source,
+                    DrawingIssue drawingIssue) implements Reply {}
     record Rejection(UUID requestId, String reason) implements Reply {}
     record Pong() implements Reply {}
 
@@ -176,12 +193,20 @@ final class Protocol {
             case "proposal" -> {
                 fields(reply, "type", "proposal");
                 var proposal = nested(reply, "proposal");
-                fields(proposal, "requestId", "worldId", "agentId", "source", "action");
+                DrawingIssue issue = null;
+                if (proposal.has("drawingIssue")) {
+                    fields(proposal, "requestId", "worldId", "agentId", "source", "action", "drawingIssue");
+                    try { issue = DrawingIssue.valueOf(string(proposal, "drawingIssue")); }
+                    catch (IllegalArgumentException invalidCode) { throw invalid(); }
+                    require(string(proposal, "source").equals("fallback")
+                            && string(nested(proposal, "action"), "type").equals("wait"));
+                } else fields(proposal, "requestId", "worldId", "agentId", "source", "action");
                 var source = string(proposal, "source");
                 require(Set.of("deterministic", "ollama", "api", "chatgpt", "fallback").contains(source));
-                if ("drawing".equals(string(nested(proposal, "action"), "type"))) require(source.equals("chatgpt"));
+                if (Set.of("drawing", "schematic").contains(string(nested(proposal, "action"), "type")))
+                    require(source.equals("chatgpt"));
                 yield new Proposal(id(proposal, "requestId"), id(proposal, "worldId"), id(proposal, "agentId"),
-                        action(nested(proposal, "action")), source);
+                        action(nested(proposal, "action")), source, issue);
             }
             default -> throw invalid();
         };
@@ -211,6 +236,15 @@ final class Protocol {
                 fields(data, "type", "item", "x", "y", "z");
                 yield new Placement(item(data, "item"), number(data, "x", -29999984, 29999984),
                         number(data, "y", -64, 319), number(data, "z", -29999984, 29999984));
+            }
+            case "schematic" -> {
+                fields(data, "type", "width", "depth", "file");
+                String file = string(data, "file");
+                require(file.length() >= 28 && file.length() <= 30000 && file.startsWith("H4sI"));
+                try {
+                    require(java.util.Base64.getEncoder().encodeToString(java.util.Base64.getDecoder().decode(file)).equals(file));
+                } catch (IllegalArgumentException malformed) { throw invalid(); }
+                yield new Drawing(number(data, "width", 5, 120), number(data, "depth", 5, 120), java.util.List.of(), file);
             }
             case "drawing" -> {
                 fields(data, "type", "width", "depth", "strokes");

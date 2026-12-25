@@ -35,6 +35,7 @@ final class MaterialTrip implements Skill {
     private boolean explored;
     private OutcropSight.Find seed;
     private ForageMap.Patch lead;
+    private GroveChart.Crown grove;
     private int reports, nextReport;
     private double lastRange;
     private OutcropSight.Find target;
@@ -98,6 +99,13 @@ final class MaterialTrip implements Skill {
     }
     void explored() { explored = true; }
     String item() { return item; }
+    // Use distinct canopy sightings for large orders. A chart is a bearing
+    // only. Gather must still see and claim a natural tree of the right wood.
+    void assignGrove(EntityPlayerMPFake p) {
+        if (timber && !anyTimber && p.getHealth() > 10 && p.getFoodData().getFoodLevel() > 12
+                && !MealPolicy.low(p.getFoodData().getFoodLevel(),p.getHealth()))
+            grove = claims.supplyGrove(p);
+    }
     @Override public String skillName() { return anyTimber ? "forage" : Skill.super.skillName(); }
     @Override public boolean canResumeAway() { return timber && (child == null || child instanceof Walk); }
     @Override public String detail() {
@@ -189,7 +197,7 @@ final class MaterialTrip implements Skill {
                     }
                 }
                 if (!animal && lead != null && ticks % 10 == 0) target = sight.recheck(p, lead);
-                if (!animal && target == null) target = sight.sweep(p, yaw);
+                if (!animal && target == null && grove == null) target = sight.sweep(p, yaw);
                 if (target != null || feet.atY(leg.getY()).distSqr(leg) <= 9 || p.getHealth() <= 10) {
                     stalls = 0;
                     stop(p);
@@ -215,6 +223,24 @@ final class MaterialTrip implements Skill {
                 || localSand && (home.distSqr(feet) > 96 * 96 || ticks > 3200)
                 || !supplied(p)) returning = true;
         if (returning) return homeward(p, load);
+        if (grove != null) {
+            int dx = grove.x() - feet.getX(), dz = grove.z() - feet.getZ();
+            lastRange = Math.hypot(dx,dz);
+            if (stalls >= 3) {
+                claims.stalledGrove(p,grove);
+                grove = null;
+                stalls = 0;
+            } else if (lastRange <= 10) {
+                grove = null;
+                return run(Step.TIMBER, new Gather(claims, Math.clamp(due-load,1,16), null, 32)
+                        .ofWood(StudioTimber.species(item)).forCrew());
+            } else {
+                double scale = Math.min(1,24 / lastRange);
+                leg = feet.offset((int)Math.round(dx*scale),0,(int)Math.round(dz*scale));
+                detail = "heading to mapped grove for " + item + " · " + (int)lastRange + " blocks";
+                return run(Step.OUT,new Walk(leg,3).timberTrip(feet,claims));
+            }
+        }
         if (animal) {
             var order = herd(p);
             if (order != null) return run(Step.ANIMAL, order);
@@ -320,7 +346,8 @@ final class MaterialTrip implements Skill {
     private Outcome finish(EntityPlayerMPFake p, Outcome result) {
         switch (step) {
             case OUT -> {
-                double moved = lead == null ? forward(p.blockPosition()) - distance
+                double moved = grove != null ? lastRange - Math.hypot(grove.x()-p.getX(),grove.z()-p.getZ())
+                        : lead == null ? forward(p.blockPosition()) - distance
                         : lastRange - lead.distance(p.getBlockX(), p.getBlockZ());
                 stalls = moved < 3 ? stalls + 1 : 0;
             }
@@ -360,7 +387,7 @@ final class MaterialTrip implements Skill {
     }
 
     private void reject() {
-        sight.skip(target);
+        if (target != null) sight.skip(target);
         target = null;
         failures++;
     }

@@ -1,8 +1,22 @@
-import type { Project, Snapshot } from './data.ts';
+import { worldScope, type Project, type Snapshot } from './data.ts';
 import type { Action } from './runtime.ts';
 
 export type Site = NonNullable<Snapshot['construction']>[number];
 type Order = Extract<Action, {type:'construction'}>;
+
+/** The server's current review and each live placement are independent choices.
+ * Selection never sends a preview command or changes a crew's current order. */
+export function buildPreviews(data:Snapshot|null) {
+  const choices=new Map<string,Project>();
+  const scope=worldScope(data);
+  for(const plan of [data?.project,...(data?.construction??[]).map(s=>s.preview)]) {
+    if(!plan) continue;
+    const id=JSON.stringify([scope,plan.status.startsWith('preview'),plan.schematic?.fingerprint??plan.name,
+      plan.x,plan.y,plan.z]);
+    if(!choices.has(id)) choices.set(id,plan);
+  }
+  return Array.from(choices,([id,plan])=>({id,plan}));
+}
 
 export function activeSite(site:Pick<Site,'status'>) {
   return !['stopped','complete','built'].includes(site.status);

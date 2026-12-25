@@ -17,6 +17,7 @@ export type FailureCode = 'capacity' | 'circuit_open' | 'deadline' | 'unavailabl
   | 'invalid_response' | 'wrong_model' | 'budget' | 'closed' | 'preempted';
 
 export class InferenceError extends Error {
+  get countsAsServiceFailure() { return this.code !== 'budget'; }
   constructor(readonly code: FailureCode, readonly transient = false) {
     super(code);
     this.name = 'InferenceError';
@@ -200,7 +201,7 @@ export class InferenceQueue<T> {
     } catch (error) {
       if (job.controller.signal.aborted) return;
       // A local refusal, such as an oversized prompt, never reached the model and says nothing about its health.
-      if (!(error instanceof InferenceError && error.code === 'budget')) this.fail(circuit);
+      if (!(error instanceof InferenceError) || error.countsAsServiceFailure) this.fail(circuit);
       if (error instanceof InferenceError && error.transient && !circuit.openUntil && !job.background
           && job.attempts <= this.options.retries) {
         this.counters.retries++;

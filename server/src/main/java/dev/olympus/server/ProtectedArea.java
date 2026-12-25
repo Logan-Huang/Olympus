@@ -18,6 +18,11 @@ record ProtectedArea(String dimension, int minX, int minY, int minZ, int maxX, i
                 && z >= minZ && z <= maxZ;
     }
 
+    boolean intersects(String world, int x0, int y0, int z0, int x1, int y1, int z1) {
+        return world.equals(dimension) && minX <= x1 && maxX >= x0
+                && minY <= y1 && maxY >= y0 && minZ <= z1 && maxZ >= z0;
+    }
+
     static List<ProtectedArea> read(Path file) throws IOException {
         if (Files.notExists(file)) return List.of();
         var areas = new ArrayList<ProtectedArea>();

@@ -3,7 +3,7 @@ import { ActionSchema, type Action, type StudioSlot, type ValidatedObservation }
 // A final guard on proposals. Actual execution must recheck the live server state.
 export function permitted(action: Action, observation: ValidatedObservation | StudioSlot, task = 'command'): boolean {
   if (action.type === 'wait') return true;
-  if (action.type === 'drawing') return task === 'architecture' && ('studioOnly' in observation
+  if (action.type === 'drawing' || action.type === 'schematic') return task === 'architecture' && ('studioOnly' in observation
     || observation.health > 0 && observation.allowedActions.includes('design'));
   if ('studioOnly' in observation) return task === 'architecture' && action.type === 'design'
     && !!action.studio && action.plot === undefined && action.district === undefined;

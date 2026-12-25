@@ -4,7 +4,7 @@ import { ArrowUp, Box, LockKeyhole, MessageCircle, PenTool, UsersRound } from 'l
 import type { Monitor, Page } from './monitor';
 import { activityLabel, activeProject, humanize, timeOf } from './data';
 import {constructionCrew} from './district';
-import { pending, type Note, type Purpose } from './inboxData';
+import { pending, studioExchange, type Note, type Purpose } from './inboxData';
 import { Choices } from './Profiles';
 import { Empty, Mark, StateTag } from './ui';
 import { UsageLink } from './ChatGPT';
@@ -14,22 +14,26 @@ import type { Ask } from './Controls';
 
 export type StartChat = (who: string, purpose: Purpose) => void;
 
-function Exchange({ note, projects }: { note: Note; projects: () => void }) {
+function Exchange({ note, go }: { note: Note; go: (page: Page) => void }) {
   const response = note.reply;
   const success = response?.status === 'succeeded';
+  const studio = studioExchange(note);
   return <div className="exchange">
     <div className="sent">
-      <small>{note.purpose === 'design' ? 'Design request' : 'You'} · <time>{timeOf(note.sentAt)}</time></small>
-      <p>{note.text}</p>
+      <small>{studio ? 'Design studio · '+studio.size : note.purpose === 'design' ? 'Design request' : 'You'} · <time>{timeOf(note.sentAt)}</time></small>
+      <p>{studio?.brief ?? note.text}</p>
     </div>
     <div className="received">
-      <small>{note.alias}{response && !pending(note) && !note.unconfirmed &&
-        <> · {humanize(response.source)} · {response.elapsedMs.toLocaleString()} ms</>}</small>
+      <small>{studio ? 'Astra via '+note.alias : note.alias}{response && !pending(note) && !note.unconfirmed &&
+        (studio ? <> · {(response.elapsedMs/1000).toFixed(1)} s</> :
+          <> · {humanize(response.source)} · {response.elapsedMs.toLocaleString()} ms</>)}</small>
       {note.unconfirmed ? <p>Reply unconfirmed. Check the server before trying again.</p>
-        : !response || pending(note) ? <p className="waiting">Waiting for {note.alias}…</p>
+        : !response || pending(note) ? <p className="waiting">Waiting for {studio ? 'Astra' : note.alias}…</p>
+        : studio ? <><p className={success ? '' : 'failed'}>{studio.drawn ? 'Astra returned a design for Studio.' : response.text || humanize(response.status)}</p>
+          <button onClick={()=>go('Design studio')}><PenTool size={14}/>Open Design studio</button></>
         : <><p className={success ? '' : 'failed'}>{response.text || humanize(response.status)}</p>
           {success && note.purpose === 'design' &&
-            <button onClick={projects}><Box size={14}/>See current plan</button>}</>}
+            <button onClick={()=>go('Projects')}><Box size={14}/>See current plan</button>}</>}
     </div>
   </div>;
 }
@@ -140,7 +144,7 @@ export function Messages({ monitor: m, who, purpose, select, go, ask }: {
       {agent.online && agent.goal && <Goal key={agent.slot} compact goal={agent.goal}/>}
       </div>
       <div className="conversation" ref={log} role="log" aria-label={'Private conversation with ' + name}>
-        {notes.length ? notes.map(n => <Exchange key={n.nonce} note={n} projects={() => go('Projects')}/>) :
+        {notes.length ? notes.map(n => <Exchange key={n.nonce} note={n} go={go}/>) :
           <div className="prompt">
             {design ? <PenTool size={26}/> : <MessageCircle size={26}/>}
             <h2>{design ? 'Describe a house for ' + name : 'Talk with ' + name}</h2>

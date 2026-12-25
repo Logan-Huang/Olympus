@@ -283,7 +283,7 @@ final class CaveAscent extends JobSteps {
         // A stone stair can end underneath a compact snow shelf. Recognize
         // it before ordinary rock checks reject both the walls and the cap.
         // Only climb under solid snow or natural, dry, attached leaves.
-        if (exit.surfaceShelf(p)) {
+        if (exit.surfaceShelf(p) || blockedLanding && exit.leafPocket(p)) {
             exit.highBank = exit.rim = exit.bank = true;
             exit.rescue = !safe(p);
             return exit;
@@ -326,6 +326,19 @@ final class CaveAscent extends JobSteps {
                 || !Sight.sees(p, p.blockPosition().below()) || !natural(p.level().getBlockState(p.blockPosition().below()))) return null;
         exit.powderColumn = exit.rescue = exit.highBank = exit.rim = exit.bank = true;
         return exit;
+    }
+
+    // A stair may end in a grass pocket under a tree. Three foot-level
+    // banks can trap a walker even when the walls don't reach eye height.
+    // Require a failed approach here and a witnessed natural leaf ceiling.
+    private boolean leafPocket(EntityPlayerMPFake p) {
+        var here = p.blockPosition();
+        if (here.getY() <= 50 || LedgeExit.material(p) == null || rimSides(p) < 3
+                || !permitted(p, here.below()) || !Sight.sees(p, here.below())
+                || !natural(p.level().getBlockState(here.below()))) return false;
+        var hit = Sight.ray(p, p.getEyePosition().add(0, 4, 0), 4, ClipContext.Fluid.ANY);
+        return hit != null && hit.getType() == HitResult.Type.BLOCK && hit.getDirection() == Direction.DOWN
+                && permitted(p, hit.getBlockPos()) && CanopyStep.natural(p.level().getBlockState(hit.getBlockPos()));
     }
 
     private boolean surfaceShelf(EntityPlayerMPFake p) {

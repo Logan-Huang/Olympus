@@ -119,7 +119,8 @@ pub fn draft(mut cmd: Command, input: Draft, closing: impl Fn() -> bool) -> Resu
         return Err("Invalid Studio draft");
     }
     configure(&mut cmd, "draft", &input)?;
-    request(cmd, closing, 60)
+    // Leave time for the controller's 300s design budget and helper startup.
+    request(cmd, closing, 320)
 }
 
 fn request<T: serde::de::DeserializeOwned>(

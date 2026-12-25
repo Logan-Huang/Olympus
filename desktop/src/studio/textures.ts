@@ -2,6 +2,7 @@ import { studioTile } from '../localTiles.ts';
 /** Row 0 is the bottom. Use original local artwork for unsupported and missing tiles. */
 export const tileSize = 32;
 const palette: Record<string,number> = {
+  snow_block:0xf0f7ff, ice:0x90bbed, lava:0xef6318,
   spruce:0x855132, oak:0xc48a46, dark_oak:0x583328, birch:0xe3bc7e, mangrove:0x9a3c31,
   cherry:0xe99d91, acacia:0xbb562d, jungle:0xaf7052, pale_oak:0xe4e0d9, poplar:0xcbb672,
   crimson:0x7b304c, warped:0x1e726c, stone:0x898689, stone_bricks:0x918e8f, cobblestone:0x7b787e,

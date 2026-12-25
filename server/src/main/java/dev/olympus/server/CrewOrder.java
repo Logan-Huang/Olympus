@@ -11,6 +11,11 @@ import java.util.Set;
 record CrewOrder<T>(List<T> crew, Map<T,T> replacements, Set<T> release) {
     static final int MIN = 3;
 
+    /** Compare open work per hand without attracting an entire crew to a narrow tower. */
+    static double volunteerDemand(int width, int depth, int remaining, int hands) {
+        return Math.min(width * depth, remaining) / (hands + 1.0);
+    }
+
     static <T> CrewOrder<T> plan(List<T> selected, List<T> ranked, List<List<T>> shifts) {
         var crew = new LinkedHashSet<>(selected);
         if (crew.isEmpty() || crew.size() != selected.size())

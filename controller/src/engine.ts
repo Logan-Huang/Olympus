@@ -5,7 +5,7 @@ import { parseBrief, type Brief } from './design.js';
 import { parseTechnicalBrief, type TechnicalBrief } from './technical.js';
 import { districtContext } from './district.js';
 import { drawingDraft } from './house-drawing.js';
-import type { ChatPlan } from './plan-provider.js';
+import { drawingTimeoutMs, type ChatPlan } from './plan-provider.js';
 import {
   ActionSchema, ArchitectureCommand, CommandError, CommandSchema, IdSchema, ObservationSchema, type Action, type MemoryInput,
   consoleId, type District, type Site, type StudioSlot,
@@ -13,7 +13,7 @@ import {
 } from './contracts.js';
 import type { ReadCredential } from './api.js';
 import { OllamaOptionsSchema } from './ollama.js';
-import type { ReasoningInput } from './reasoning.js';
+import { DrawingFailure, type ReasoningInput } from './reasoning.js';
 import { ModelsSchema, ProviderRouter, RoutingSchema, type Decision, type Task } from './router.js';
 import { smallTalk, tidySpeech } from './chat.js';
 import { directAction, permitted } from './policy.js';
@@ -79,7 +79,8 @@ export class OlympusEngine {
     this.options = EngineOptionsSchema.parse({ ...options, agents: { ...defaults(), ...options.agents } });
     const profile = profiles[this.options.profile];
     const { concurrency, capacity, minIntervalMs, keepAliveSeconds, contextTokens } = profile;
-    this.queue = new InferenceQueue({ concurrency, capacity, minIntervalMs, ...options.queue });
+    this.queue = new InferenceQueue({ concurrency, capacity, minIntervalMs,
+      ...(plan?.designOnly && { timeoutMs: drawingTimeoutMs + 5_000 }), ...options.queue });
     if (options.ollama || options.models) {
       this.provider = ProviderRouter.local(options.ollama?.model, this.options.models ?? {},
         { keepAliveSeconds, contextTokens, ...options.ollama });
@@ -320,6 +321,7 @@ export class OlympusEngine {
     try {
       let action: Action = { type: 'wait' };
       let source: Proposal['source'] = 'fallback';
+      let drawingIssue: Proposal['drawingIssue'];
       const prior = this.dialogue.get(conversation);
       const history = task === 'dialogue' && prior && started - prior.at < 900_000 ? prior.turns : undefined;
       // Memory stays with the owner. A visitor asking about it gets ordinary conversation.
@@ -364,7 +366,9 @@ export class OlympusEngine {
           : objective.technical ? objective.technical.local
           : this.options.requireAstra || this.plan?.designOnly ? undefined : design?.local;
         // A sleeping model needs time to load. Wait for it when the local line would only be small talk.
-        const budget = fallback ? known ? 8000 : task === 'dialogue' ? 20_000 : 16_000 : undefined;
+        const budget = objective.draft || objective.house ? drawingTimeoutMs + 5_000
+          : fallback ? known ? 8000 : task === 'dialogue' ? 20_000 : 16_000
+          : this.options.queue?.timeoutMs ?? 40_000;
         try {
           const candidate = await this.queue.submit(fingerprint, priority, token => {
             queued = Math.round(performance.now() - started);
@@ -376,6 +380,7 @@ export class OlympusEngine {
           }
         } catch (error) {
           signal?.throwIfAborted();
+          if ((objective.draft || objective.house) && error instanceof DrawingFailure) drawingIssue = error.issue;
           if (!(error instanceof InferenceError) && !(error instanceof DOMException && error.name === 'TimeoutError')) {
             throw error;
           }
@@ -384,7 +389,7 @@ export class OlympusEngine {
       }
       signal?.throwIfAborted();
       if (this.closed) throw new InferenceError('closed');
-      const proposal = this.store.saveProposal({ ...ref, action, source }, hash);
+      const proposal = this.store.saveProposal({ ...ref, action, source, ...(drawingIssue && { drawingIssue }) }, hash);
       if (task === 'dialogue' && proposal.action.type === 'speak' && source === 'ollama' && current.callers === 1) {
         const prior = this.dialogue.get(conversation);
         const turns = prior && started - prior.at < 900_000 ? prior.turns.slice(-1) : [];
@@ -412,7 +417,7 @@ export class OlympusEngine {
 
   /** Extractive summary with provenance. The provider trims whole records to its actual budget. */
   summarizeMemory(input: MemoryQuery): string[] {
-    return this.recall(input).filter(m => !m.source.startsWith('server:') || !/^\{"type":"(?:speak|design|drawing|technical)"/u.test(m.text))
+    return this.recall(input).filter(m => !m.source.startsWith('server:') || !/^\{"type":"(?:speak|design|drawing|schematic|technical)"/u.test(m.text))
       .map(({ category, text, confidence, source }) =>
       JSON.stringify({ category, text: [...text].slice(0, 256).join(''), confidence, source }));
   }

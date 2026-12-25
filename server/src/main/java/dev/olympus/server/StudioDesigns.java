@@ -16,9 +16,22 @@ final class StudioDesigns {
 
     private StudioDesigns() {}
 
+    private static final String[] PLACES = {"Fernbank", "Oakmere", "Willowbrook", "Windward",
+            "Foxglove", "Highstone", "Copperhill", "Whitewater", "Briarwood", "Northwind",
+            "Alderwick", "Juniper", "Cloudrest", "Silverleaf", "Hearthwood", "Frostpine"};
+    private static final String[] HOMES = {"House", "Retreat", "Haven", "Homestead",
+            "Lodge", "Hall", "Cottage", "Manor"};
+
     /** The owner-facing name. "Studio-Emberridge-Cottage.schem" reads "Emberridge Cottage" in Projects. */
     static String title(String file) {
+        // Old drawings have only a storage key. Give that key a stable title even
+        // when the only surviving record is a stopped order in the archive.
+        if (AstraHouse.authored(file) || file.matches("Studio-Astra-House(?:-[0-9]+)?\\.schem")) {
+            int seed = file.hashCode();
+            return PLACES[seed & 15] + " " + HOMES[(seed >>> 7) & 7];
+        }
         String base = file.replaceFirst("\\.(?:schem|litematic|nbt|json)$", "");
+        if (base.startsWith("Studio-Astra-")) base = "Studio-" + base.substring("Studio-Astra-".length());
         if (base.startsWith("Studio-")) base = base.substring(7).replace('-', ' ').strip();
         return base.isEmpty() ? file : base;
     }

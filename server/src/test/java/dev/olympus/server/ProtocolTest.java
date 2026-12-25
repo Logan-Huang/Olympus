@@ -19,6 +19,28 @@ class ProtocolTest {
             "source":"deterministic","action":%s}}
             """;
 
+    @Test void fileRepliesAreBoundedAndAstraOnly() throws IOException {
+        var file = "H4sI" + "A".repeat(25000);
+        String frame = PROPOSAL.formatted("""
+                {"type":"schematic","width":97,"depth":97,"file":"%s"}""".formatted(file));
+        assertThrows(IOException.class, () -> Protocol.decode(frame));
+        String allowed = frame.replace("deterministic","chatgpt");
+        var drawing = (Protocol.Drawing) ((Protocol.Proposal)Protocol.decode(allowed)).action();
+        assertEquals(file,drawing.file());
+        assertThrows(IOException.class, () -> Protocol.decode(allowed.replace(file,"H4sI" + "A".repeat(30000))));
+        assertThrows(IOException.class, () -> Protocol.decode(allowed.replace(file,"file://sunspire.schem")));
+    }
+
+    @Test void drawingFailuresAreClosedCodesOnFallbackWaitOnly() throws IOException {
+        var frame = PROPOSAL.formatted("{\"type\":\"wait\"}")
+                .replace("\"deterministic\"", "\"fallback\",\"drawingIssue\":\"ENTRY\"");
+        var reply = (Protocol.Proposal) Protocol.decode(frame);
+        assertEquals(Protocol.DrawingIssue.ENTRY, reply.drawingIssue());
+        assertThrows(IOException.class, () -> Protocol.decode(frame.replace("ENTRY", "untrusted text")));
+        assertThrows(IOException.class, () -> Protocol.decode(frame.replace("fallback", "chatgpt")));
+        assertThrows(IOException.class, () -> Protocol.decode(frame.replace("\"wait\"", "\"collect_logs\",\"count\":1")));
+    }
+
     @Test void studioAcceptsOnlyBoundedSettingsForASingleProjectPreview() throws IOException {
         String frame = PROPOSAL.formatted("""
                 {"type":"design","style":"tidewest","width":15,"depth":9,"wood":"spruce","turns":0,

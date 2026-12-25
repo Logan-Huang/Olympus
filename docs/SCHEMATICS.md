@@ -10,11 +10,11 @@ The editor keeps up to 24 revisions. Export is local. Generation uses the connec
 
 ## Generated house designs
 
-In **Projects → Building planner** or **Design studio**, describe the house and choose **Generate house**. You can ask for features such as a library with bookshelves, an off-centre entrance or a courtyard with a storage room. GPT-6.3 Astra draws the blocks for each request. Olympus checks the result and leaves the previous preview available if a response fails validation.
+In **Design studio**, describe the building and choose **Generate .schem**. Specify the rooms, circulation, storage, architectural details and materials you want. GPT-6.3 Astra uses xhigh reasoning to design the blocks and name the build. Olympus writes a Sponge v3 file, checks the result and leaves the previous preview available if validation fails. Choose **Export .schem** to save it or **Review survival build** to check feasibility.
 
 For a site-specific design, select an explored area on the map or attach a center in Studio. Astra receives 13 × 13 relative surface samples, terrain limits, resource observations and counts of nearby building supplies. The request includes no absolute coordinates or raw chunks. The survey takes some of the 512-character brief allowance. A generic draft without a site is also possible using a [connected profile](PROVIDERS.md#interactive-chatgpt-plan), even while the server is stopped.
 
-The drawing uses a limited palette of simple block states. Studio allows a 7–64 block footprint on each axis, up to 32 layers, 96 drawing operations and 32,768 solid blocks. The editor checks support, access, the measured envelope and any reported stock limits. A drawing can still require materials or access the crew cannot obtain. Check the server feasibility report before assigning builders. Manual manor and chalet examples are available for export.
+Studio accepts 7–120 blocks per horizontal axis, up to 118 layers, 1,048,576 total cells, 50,000 occupied cells and 256 distinct occupied states. A generated file must fit in 22,500 compressed bytes for the bridge. Large plots share the volume limit across all three axes. The editor checks support, entry, the measured plot and reported stock. The server checks what the crew can actually obtain. Automatic starter homes keep their smaller survival budgets. See [Astra schematic files](DECISIONS/0044-astra-schematic-files.md).
 
 ## Inspect a saved house
 

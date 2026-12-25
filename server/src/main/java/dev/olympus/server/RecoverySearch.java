@@ -32,6 +32,7 @@ final class RecoverySearch {
     private final java.util.Set<NavigationRoute.Cell> missed = new java.util.LinkedHashSet<>();
     private boolean foraging;
     private BlockPos lastDoor, start, around, checkedCrown;
+    private BlockPos lostLanding;
     private int turns, lastGain;
     private double closest;
 
@@ -194,7 +195,16 @@ final class RecoverySearch {
             if (action == null && now >= nextEscape && waiting >= 25) {
                 nextEscape = now + 40;
                 var landing = new NavigationRoute.Cell(p.getBlockX(), p.getBlockZ());
-                action = CaveAscent.rescue(p, tasks, escapeAttempts++, missed.contains(landing));
+                // A failed trip can end far below its starting point. Remember
+                // the top too, or the next approach marches down the same cut.
+                boolean repeated = lostLanding != null && lostLanding.closerThan(p.blockPosition(),6)
+                        && lastDoor != null && lastDoor.getY() > p.getBlockY() + 2;
+                if (repeated) action = CaveAscent.slipped(p,tasks,escapeAttempts,lastDoor);
+                if (action == null) action = CaveAscent.rescue(p, tasks, escapeAttempts, repeated || missed.contains(landing));
+                if (action != null && repeated)
+                    Olympus.LOG.info("event=meal_rim agent={} at={} {}",p.getScoreboardName(),
+                            p.blockPosition().toShortString(),CaveAscent.landingView(p));
+                escapeAttempts++;
                 if (action != null && escapeAttempts % 10 == 1) Olympus.LOG.info("event=food_escape agent={} y={} attempt={}",
                         p.getScoreboardName(), p.getBlockY(), escapeAttempts);
             }
@@ -219,6 +229,11 @@ final class RecoverySearch {
                     closest = Math.sqrt(p.blockPosition().distSqr(goal));
                     var walk = around != null ? approach(p, around, descending() ? 1.2 : 3.5) : approach(p, goal, 2.25);
                     if (!foraging && around == null) walk.foodReturn(p.blockPosition(), claims);
+                    // foodReturn normally allows a valley crossing. After a
+                    // failed descent at this landing, retain the height gained.
+                    if (!foraging && lostLanding != null && lostLanding.closerThan(p.blockPosition(),6)
+                            && goal.getY() > p.getBlockY()+2)
+                        walk.mineApproach(p.getBlockY());
                     action = walk;
                     Olympus.LOG.info("event={} agent={} destination={}",foraging ? "search_for_fruit"
                             : around != null ? "food_detour" : "return_for_food", p.getScoreboardName(),
@@ -229,8 +244,8 @@ final class RecoverySearch {
         if (action == null) {
             waitingFor = p.getInventory().getFreeSlot() < 0 ? "waiting for space for a ration"
                     : daylight ? "looking for a safe meal or a delivery" : "waiting for a safe meal";
-            if (progress.report()) Olympus.LOG.info("event=meal_wait agent={} searchTicks={} packed={} daylight={}",
-                    p.getScoreboardName(), searching, p.getInventory().getFreeSlot() < 0, daylight);
+            if (progress.report()) Olympus.LOG.info("event=meal_wait agent={} searchTicks={} packed={} daylight={} {}",
+                    p.getScoreboardName(), searching, p.getInventory().getFreeSlot() < 0, daylight, CaveAscent.landingView(p));
             return;
         }
         if (pantry == null && starving && action instanceof Walk && !foraging && lastDoor != null && p.onGround()
@@ -301,8 +316,18 @@ final class RecoverySearch {
             if (pantry == null && action instanceof Walk walk) {
                 markLanding(p, walk, result);
                 nextWalk = now + (around != null ? 8 : starving ? 40 : 120);
+                // An exposed tread can belong to the mine we just escaped.
+                // Do not select that same downward detour on every retry.
+                if (!foraging && around != null && result == Skill.Outcome.FAILED && descending()
+                        && lastDoor != null && lastDoor.getY() > start.getY() + 2) {
+                    lostLanding = start;
+                    nextWalk = now + 40;
+                }
                 if (!foraging && around == null && lastDoor != null) {
                     double distance = Math.sqrt(p.blockPosition().distSqr(lastDoor));
+                    if (result == Skill.Outcome.FAILED && start != null && start.getY() > 50
+                            && start.getY()-p.getBlockY() >= 4 && lastDoor.getY()>start.getY()+2)
+                        lostLanding = start;
                     if (result == Skill.Outcome.SUCCESS || distance <= 4) delayed.remove(lastDoor);
                     else if (distance < 32 && distance + 2 > Math.sqrt(start.distSqr(lastDoor))) {
                         deferDoor(p, now, walk.detail());
@@ -327,7 +352,8 @@ final class RecoverySearch {
         if (progress || distance < 32 || here.getY() < 50 || !openApproach(p, 160))
             return null;
         var direction = Vec3.atCenterOf(door).subtract(p.position()).horizontal().normalize();
-        if (here.getY() <= door.getY() + 3) {
+        if (here.getY() >= door.getY() - 3 && here.getY() <= door.getY() + 3
+                && (lostLanding == null || !lostLanding.closerThan(here,6))) {
             var lower = downslope(p, door, direction);
             if (lower != null) return lower;
         }
@@ -423,7 +449,8 @@ final class RecoverySearch {
         if (followingRim) stop(p);
         // On a hillside, marching both halves towards each other's old
         // positions can make the two repeatedly trade places across a ravine.
-        if (!close && meeting == null && p.distanceToSqr(helper) <= 24 * 24 && waitingForHelper++ < 320) {
+        if (!close && meeting == null && p.distanceToSqr(helper) <= 24 * 24 && waitingForHelper++ < 320
+                && !clearMeetingLane(p, helper)) {
             if (action != null) stop(p);
             Survival.inputs(p).stopMovement();
             return true;
@@ -445,6 +472,23 @@ final class RecoverySearch {
             markLanding(p, meeting, result);
             stop(p);
             retryMeeting = now + (result == Skill.Outcome.SUCCESS ? 5 : 60);
+        }
+        return true;
+    }
+
+    // On a flat, visible route a patient can meet the donor halfway. Unknown
+    // footing, a drop or a flooded path still leaves the donor in charge.
+    private static boolean clearMeetingLane(EntityPlayerMPFake p, EntityPlayerMPFake helper) {
+        if (!p.onGround() || !helper.onGround() || Math.abs(p.getY()-helper.getY()) > .5
+                || !p.hasLineOfSight(helper)) return false;
+        var step = helper.position().subtract(p.position()).horizontal();
+        int samples = (int) Math.ceil(step.length()/2);
+        for (int i = 1; i <= samples/2; i++) {
+            var at = p.position().add(step.scale((double)i/samples));
+            var hit = Sight.soil(p, at.add(0,-.06,0));
+            if (hit == null || hit.getType() != HitResult.Type.BLOCK || hit.getDirection() != Direction.UP
+                    || hit.getLocation().distanceToSqr(at) > .25
+                    || !p.level().getFluidState(hit.getBlockPos()).isEmpty()) return false;
         }
         return true;
     }
@@ -503,6 +547,15 @@ final class RecoverySearch {
                 best = distance;
                 chosen = door;
             }
+        }
+        // A Studio site may be the only occupied place on this save.
+        // Regroup there in daylight instead of waiting beyond meal range.
+        if (chosen == null && range > 96 && p.getBlockY() >= 48 && p.getFoodData().getFoodLevel() > 6
+                && p.getHealth() > 3 && Math.floorMod(p.level().getOverworldClockTime(),24000L)<12000L) {
+            var here = p.blockPosition();
+            var yard = claims.crewApproach(here);
+            if (yard!=null && ready(yard,now) && Math.abs(yard.getY()-here.getY())<=16
+                    && here.closerThan(yard,256) && Protection.permits(p,yard)) return yard;
         }
         return chosen;
     }

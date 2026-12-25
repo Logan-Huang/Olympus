@@ -23,6 +23,15 @@ class ProtectedAreaTest {
         assertFalse(region.contains("minecraft:overworld", 0, 319, 13));
     }
 
+    @Test void volumeIncludesInteriorAndEdgesEvenWhenOppositeCornersAreClear() {
+        var area = new ProtectedArea("minecraft:overworld", 464, -64, 656, 496, 319, 688);
+        assertTrue(area.intersects(area.dimension(), 486, 71, 651, 511, 84, 663));
+        assertTrue(area.intersects(area.dimension(), 496, 319, 688, 498, 320, 690));
+        assertFalse(area.intersects(area.dimension(), 497, 71, 651, 511, 84, 663));
+        assertFalse(area.intersects(area.dimension(), 486, 320, 651, 511, 321, 663));
+        assertFalse(area.intersects("minecraft:the_nether", 486, 71, 651, 511, 84, 663));
+    }
+
     @Test void neverIgnoreInvalidRegions() throws IOException {
         var file = dir.resolve("regions");
         for (String bad : new String[]{"1 2 3", "bad:x 1 0 0 -1 5 5", "no_ns 0 0 0 1 1 1",

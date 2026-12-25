@@ -334,6 +334,10 @@ final class AgentManager {
 
     private void advanceLogins() {
         // Allow at most one expensive join per tick, even when the entire crew joins together.
+        // Vanilla's PLAYER_SPAWN ticket expires in 20 ticks. Keep polling and
+        // renewing the rest of the queue even after the first successful join.
+        // Otherwise a distant 22nd resident can block waitForEntities forever.
+        boolean admitted = false;
         var iterator = pending.entrySet().iterator();
         while (iterator.hasNext()) {
             var entry = iterator.next();
@@ -345,6 +349,9 @@ final class AgentManager {
                     throw new IllegalStateException("Spawn timed out");
                 }
                 if (!login.task().tick()) continue;
+                login.task().keepAlive();
+                if (admitted) continue;
+                admitted = true;
                 Survival.checkSlot(server, agent);
                 var profile = new GameProfile(agent.id(), agent.profileName());
                 connection = new AgentConnection();
@@ -366,7 +373,6 @@ final class AgentManager {
             }
             login.task().close();
             iterator.remove();
-            break;
         }
     }
 
@@ -912,6 +918,14 @@ final class AgentManager {
         if (!building()) return false;
         int tick = server.getTickCount();
         var sites = construction();
+        // Keep rotating ties, but offer additional helpers to the less crowded
+        // drawing first. A site without eligible work still falls through.
+        if (sites.size() > 1 && sites.stream().allMatch(SchematicBuild.class::isInstance)) {
+            java.util.Collections.rotate(sites, -nextVolunteer);
+            sites.sort(java.util.Comparator.comparingDouble((ConstructionJob job) ->
+                    ((SchematicBuild) job).volunteerDemand()).reversed());
+            nextVolunteer = 0;
+        }
         for (var helper : builders.order(roster.members(), java.util.List.copyOf(active.keySet()))) {
             // Give a released core worker a chance to reclaim their berth on the
             // next backfill round before borrowing them for a different site.
@@ -1870,16 +1884,9 @@ final class AgentManager {
             throw new IllegalStateException("Another schematic build occupies this site");
         if (stopped) throw new IllegalStateException("Olympus is stopped. Resume it first.");
         var far = origin.offset(plan.width() - 1, plan.height() - 1, plan.length() - 1);
-        for (var corner : List.of(origin, far)) {
-            var level = server.overworld();
-            if (!level.isInWorldBounds(corner) || !level.getWorldBorder().isWithinBounds(corner)
-                    || Protection.blocked(level, corner))
-                throw new IllegalStateException("The site overlaps a protected area");
-            // Distant sites are surveyed on arrival. Every actual interaction still checks permissions.
-            var player = online(order.crew().getFirst());
-            if (player.level() == level && level.isLoaded(corner) && !Protection.permits(player, corner))
-                throw new IllegalStateException("The site overlaps a protected area");
-        }
+        // Existing orders may gain a restriction after approval. Let them resume
+        // their permitted work and recheck each remaining job as permissions change.
+        if (resume == null) Protection.requireSite(server.overworld(), online(crew.getFirst()), origin, far);
         var assignment = new SchematicBuild(plan, origin, order.crew(), tasks, schematics, source.recipesBook(), resume);
         assignment.portal = resume != null && tasks.portals.wished();
         tasks.claims().reserveYard(assignment, assignment.area());
@@ -1903,6 +1910,10 @@ final class AgentManager {
             throw new IllegalArgumentException("Choose distinct workers");
         if (Math.abs((long)center.getX())>29_999_900 || Math.abs((long)center.getZ())>29_999_900
                 || center.getY() < -63 || center.getY()>308) throw new IllegalArgumentException("Invalid custom site");
+        var origin = plan.origin(center);
+        int top = plan.cells().stream().mapToInt(LiveSnapshot.Block::y).max().orElse(0);
+        Protection.requireSite(server.overworld(), online(crew.getFirst()), origin,
+                origin.offset(plan.width() - 1, top, plan.depth() - 1));
         var assignment = new CustomBuild(plan,center,order.crew(),tasks);
         tasks.claims().reserveYard(assignment,plan.origin(center),plan);
         return startCommission(assignment, order);

@@ -63,6 +63,7 @@ public final class LoadedReturnProbe {
     private final IrisPatrolProbe patrol = new IrisPatrolProbe();
     private final LavaPatrolProbe lavaPatrol = new LavaPatrolProbe();
     private final LowerTunnelProbe lowerTunnel = new LowerTunnelProbe();
+    private final ChestAscentProbe chestAscent = new ChestAscentProbe();
     private final boolean ridge = Boolean.getBoolean("olympus.test.ridgeReturn");
     private final boolean far = ridge && "far".equals(System.getProperty("olympus.test.shaftReturn"));
     private final boolean south = ridge && "south".equals(System.getProperty("olympus.test.valleyReturn"));
@@ -79,6 +80,7 @@ public final class LoadedReturnProbe {
     private boolean carriedRock;
 
     public void prepare(MinecraftServer server) {
+        if (chestAscent.selected()) return;
         if (ridge && siteHaul.enabled()) return;
         if (ridge && sharedExit.selected()) return;
         if (ridge && (houseVisit.selected() || millStock.selected())) return;
@@ -378,6 +380,7 @@ public final class LoadedReturnProbe {
     }
 
     public boolean tick(MinecraftServer server, Consumer<String> command) {
+        if (chestAscent.selected()) return chestAscent.tick(server, command);
         if (ridge && sharedExit.selected()) return sharedExit.tick(server, command);
         if (ridge && millStock.selected()) return millStock.tick(server, command);
         if (ridge && houseVisit.selected()) return houseVisit.tick(server, command);

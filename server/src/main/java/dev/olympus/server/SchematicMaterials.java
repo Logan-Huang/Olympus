@@ -90,6 +90,63 @@ final class SchematicMaterials {
             "quartz", 140);
     static final int CRAFT_TICKS = 10, SMELT_TICKS = 200, PLACE_TICKS = 30;
 
+    /** Split outcrop work without sending a whole crew after a handful of blocks. */
+    static int fieldShare(int left, int crew, int reserved) {
+        int batch = Math.clamp(Math.ceilDiv(left, crew), 8, 64);
+        return Math.min(batch, Math.max(0, left - reserved));
+    }
+
+    static int passAlong(String id, int held, int left) {
+        if (left < 2 || held < 4 || !(id.endsWith("_log") || id.endsWith("_planks")
+                || id.equals("glass") || id.equals("stone_bricks"))) return 0;
+        return Math.min(4, Math.min(left,held)/2);
+    }
+
+    static boolean kiln(String item) {
+        return item.equals("glass") || item.equals("stone_bricks") || item.equals("stone");
+    }
+
+    // One worker can feed eight items into one kiln per run. A fuel charge or
+    // an unlit furnace elsewhere in the yard is not a reservation for a stack.
+    static int kilnShare(int left, int reserved) {
+        return Math.clamp(left - reserved, 0, 8);
+    }
+
+    /** Send a real fuel item only for an unfunded load. Keep the donor's last charge. */
+    static String shareFuel(int glass, Map<String,Integer> donor, Map<String,Integer> receiver) {
+        if (glass <= 0 || receiver.getOrDefault("coal",0)+receiver.getOrDefault("charcoal",0) > 0
+                || receiver.getOrDefault("sand",0)+receiver.getOrDefault("red_sand",0) < Math.min(4,glass)) return null;
+        if (donor.getOrDefault("coal",0) >= 2) return "coal";
+        return donor.getOrDefault("charcoal",0) >= 2 ? "charcoal" : null;
+    }
+
+    static int heatable(String item, int due, Map<String,Integer> held) {
+        return heatable(item, due, held, 0);
+    }
+
+    static int heatable(String item, int due, Map<String,Integer> held, int sparePlanks) {
+        if (!kiln(item) || due <= 0) return 0;
+        int input = item.equals("glass") ? held.getOrDefault("sand",0) + held.getOrDefault("red_sand",0)
+                : held.getOrDefault("cobblestone",0);
+        int batch = Math.min(8, due);
+        if (item.equals("stone_bricks")) batch = Math.ceilDiv(batch,4) * 4 - held.getOrDefault("stone",0);
+        if (batch <= 0 || input <= 0) return 0;
+        int fuel = held.getOrDefault("coal",0) + held.getOrDefault("charcoal",0);
+        if (fuel == 0) {
+            if (!item.equals("glass") || sparePlanks <= 0) return 0;
+            batch = Math.min(batch, sparePlanks * 3 / 2);
+        }
+        if (item.equals("stone_bricks") && input < batch) {
+            batch = (input + held.getOrDefault("stone",0)) / 4 * 4 - held.getOrDefault("stone",0);
+        }
+        return Math.max(0, Math.min(input,batch));
+    }
+
+    static int timberTrips(int crew, int logsNeeded) {
+        if (crew < 6) return 1; // Keep small crews scouting distinct materials.
+        return Math.clamp(Math.ceilDiv(logsNeeded, 8), 1, Math.max(1, crew / 2));
+    }
+
     /** Divide whole recipe runs across the crew. A partially filled last run still costs all its inputs. */
     static int share(int left, int crew, int reserved, int batchSize) {
         int runs = Math.ceilDiv(Math.max(0, left - reserved), batchSize);

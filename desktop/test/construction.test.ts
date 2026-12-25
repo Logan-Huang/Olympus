@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { constructionOrder, projectSite, verifiedWork } from '../src/construction.ts';
+import { buildPreviews, constructionOrder, projectSite, verifiedWork } from '../src/construction.ts';
 import { snapshot, type Profile } from '../src/data.ts';
 import { constructionCrew, districtBuilders, projectRows } from '../src/district.ts';
 import { constructionSites } from '../src/mapSites.ts';
@@ -18,6 +18,25 @@ const project={...site,blocks:[],materials:{},schematic:{
   unsupported:3,impossible:0,temporary:0,entities:0,blockEntities:0,regions:1,effortTicks:0,
   fingerprint:site.fingerprint,prefilled:351,materials:[],skipped:[],notes:[],
 }};
+
+test('switching previews stays local to the selected placement through reordering and progress updates',()=>{
+  const other={...site,x:12,completed:21,prefilled:0};
+  const second={...project,...other,materials:{spruce_log:8}};
+  const data=snapshot({...frame,project,construction:[site,{...other,preview:second}]});
+  const choices=buildPreviews(data);
+  assert.equal(choices.length,2);
+  assert.notEqual(choices[0]!.id,choices[1]!.id);
+  assert.equal(choices[1]!.plan.materials.spruce_log,8);
+  assert.equal(constructionOrder(projectSite(data,choices[1]!.plan)!)?.x,12);
+  const next=snapshot({...frame,project:{...second,completed:22},construction:[
+    {...other,completed:22},{...site,preview:project}]});
+  assert.equal(buildPreviews(next).find(c=>c.id===choices[1]!.id)?.plan.completed,22);
+  assert.equal(buildPreviews(snapshot({...frame,project,construction:[site]})).length,1);
+  assert.throws(()=>snapshot({...frame,project,construction:[{...other,preview:project}]}));
+  const review=snapshot({...frame,project:{...project,status:'preview ready'},construction:[{...site,preview:project}]});
+  assert.equal(buildPreviews(review).length,2);
+  assert.equal(projectSite(review,buildPreviews(review)[0]!.plan),undefined);
+});
 
 test('start and stop target a specific placement even for identical names and duplicate designs',()=>{
   const data=snapshot({...frame,project,construction:[

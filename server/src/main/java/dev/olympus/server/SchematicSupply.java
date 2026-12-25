@@ -24,6 +24,20 @@ final class SchematicSupply {
         return SchematicRecipes.stocked(item, held) != null;
     }
 
+    /** Reuse a free station before walking out to set up another one. AtBlock
+     * still acquires the station and Smelt checks the real menu and contents. */
+    static Skill heatHere(Tasks tasks, EntityPlayerMPFake p, String item, int due, Map<String,Integer> held) {
+        return heatHere(tasks,p,item,due,held,0);
+    }
+
+    static Skill heatHere(Tasks tasks, EntityPlayerMPFake p, String item, int due, Map<String,Integer> held, int sparePlanks) {
+        int batch = SchematicMaterials.heatable(item, due, held, sparePlanks);
+        if (batch == 0 || !p.onGround() || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0) return null;
+        var oven = Workshop.visible(p, Blocks.FURNACE, pos -> tasks.claims().availableStation(p, pos)
+                && !p.level().getBlockState(pos).getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT));
+        return oven == null ? null : tasks.smelt(item.equals("glass") ? item : "stone", batch, oven);
+    }
+
     /** A payable craft that requires neither a trip nor placing a temporary workbench. */
     static SchematicCraft onSite(Tasks tasks, EntityPlayerMPFake p, String item, int due) {
         if (due < 1 || !p.onGround() || p.containerMenu != p.inventoryMenu || !MenuActions.canUseMenu(p)) return null;

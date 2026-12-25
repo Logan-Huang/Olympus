@@ -2,6 +2,8 @@
 
 Accepted December 22, 2026. Supersedes the house voting and generated Studio concept paths in [0037](0037-astra-studio.md) and [0015](0015-surveyed-house-design.md). Existing grants and launch consent still apply.
 
+[0044](0044-astra-schematic-files.md) updates the response format, file handling and Studio limits.
+
 ## Decision
 
 A style vote could only choose geometry Olympus had already generated. In one observed founding survey the only option was rustic. New houses require a GPT-6.3 Astra drawing. The model receives a measured site and resources and authors the floor, exterior, openings, interior and roof. Olympus supplies no style choices, random seed, kit, room layout or example shape.

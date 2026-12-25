@@ -34,6 +34,21 @@ final class WaterCrossing {
         if (!player.onGround() || player.isInLiquid() || player.isOnFire()) return null;
         var feet = player.position();
         var bearing = goal.subtract(feet).horizontal();
+        var direct = along(player,feet,bearing,blocked);
+        if (direct != null || !blocked || bearing.length() < 8) return direct;
+        // A floe or a headland can hide the bank straight ahead. Try two
+        // oblique rays at a time. Each still needs a visible, safe exit.
+        float angle = (float) Math.toRadians(((player.level().getServer().getTickCount()/20 + player.getId()) & 1)==0 ? 38 : 72);
+        for (float turn : new float[]{angle,-angle}) {
+            var side = along(player,feet,bearing.yRot(turn),true);
+            if (side == null) continue;
+            var exit = Vec3.atBottomCenterOf(side.exit());
+            if (exit.subtract(goal).horizontalDistance()+1 < bearing.length()) return side;
+        }
+        return null;
+    }
+
+    private static Crossing along(EntityPlayerMPFake player, Vec3 feet, Vec3 bearing, boolean blocked) {
         double total = bearing.length();
         if (total < 4) return null;
         bearing = bearing.scale(1 / total);
@@ -147,7 +162,8 @@ final class WaterCrossing {
                 && !(top.getDirection().getAxis().isHorizontal() && top.getLocation().y > support.getY() + 0.85)) return null;
         var state = level.getBlockState(support);
         if (!state.isCollisionShapeFullBlock(level, support) || !state.getFluidState().isEmpty() || state.is(BlockTags.LEAVES)
-                || state.getBlock().getFriction() > 0.65F || state.is(Blocks.MAGMA_BLOCK) || state.is(BlockTags.CAMPFIRES)
+                || state.getBlock().getFriction() > 0.65F && !NavigationTerrain.solidIce(state)
+                || state.is(Blocks.MAGMA_BLOCK) || state.is(BlockTags.CAMPFIRES)
                 || PathType.DAMAGING.isForState(state) || PathType.FIRE.isForState(state)) return null;
         for (double height : new double[]{0.3, 1.3}) {
             var point = new Vec3(x + 0.5, feet.getY() + height, z + 0.5);

@@ -18,7 +18,9 @@ class AstraHouseTest {
         assertEquals(SAND, AstraHouse.materials(new SiteMaterials(22, 21, 0, 0, 0, null), Map.of()));
         assertEquals(SAND, AstraHouse.materials(SiteMaterials.count(List.of("sand", "sandstone", "granite")), Map.of()));
         var forest = AstraHouse.materials(new SiteMaterials(22, 0, 0, 0, 12, "spruce"), Map.of("glass", 2));
-        assertTrue(forest.containsAll(List.of("spruce_log", "spruce_planks", "glass")));
+        assertTrue(forest.containsAll(List.of("spruce_log", "spruce_planks", "spruce_slab", "spruce_fence", "glass")));
+        assertFalse(forest.contains("glass_pane"));
+        assertTrue(AstraHouse.materials(new SiteMaterials(22, 2, 0, 8, 12, "spruce"), Map.of()).contains("glass_pane"));
         assertFalse(forest.contains("oak_log"));
     }
 
@@ -38,6 +40,18 @@ class AstraHouseTest {
         assertEquals("minecraft:air", model.state(3, 4, 2));
         assertEquals("minecraft:air", model.state(1, 1, 0));
         assertEquals("minecraft:sandstone", model.state(3, 1, 0));
+    }
+
+    @Test void schematicRetainsItsExactBytesOnlyInsideTheAutomaticSurvey() throws IOException {
+        byte[] bytes = AstraDrawing.encode(new Protocol.Drawing(6,5,STROKES), SAND);
+        String file = java.util.Base64.getEncoder().encodeToString(bytes);
+        var design = new Protocol.Drawing(6,5,List.of(),file);
+        assertEquals("Schem " + file, design.receipt());
+        assertArrayEquals(bytes, AstraDrawing.encode(design,SAND));
+        assertThrows(IOException.class, () -> AstraDrawing.encode(design, List.of("dirt")));
+        assertThrows(IOException.class, () -> AstraDrawing.encode(new Protocol.Drawing(7,5,List.of(),file),SAND));
+        assertThrows(IOException.class, () -> AstraDrawing.encode(new Protocol.Drawing(6,5,STROKES,file),SAND));
+        assertThrows(IOException.class, () -> AstraDrawing.encode(new Protocol.Drawing(6,5,List.of(),"???"),SAND));
     }
 
     @Test void rejectMissingMaterialsFloatingBlocksSealedRoomsAndOversize() {

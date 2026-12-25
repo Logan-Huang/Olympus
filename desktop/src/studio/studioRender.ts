@@ -1,4 +1,5 @@
 import type { StudioPlan } from './types.ts';
+import type { GroundBlock } from './landscape.ts';
 import { mesh, stride } from './mesh.ts';
 import type { V3 } from './sculpt.ts';
 import { hash, tileSize } from './textures.ts';
@@ -90,7 +91,7 @@ function resources(gl:WebGL2RenderingContext) {
   return {program,vao,buffer,attribute,texture,frame:()=>object(gl.createFramebuffer(),f=>gl.deleteFramebuffer(f)),
     dispose:()=>{for(const destroy of release.reverse())destroy();release.length=0;}};
 }
-export function scene(canvas:HTMLCanvasElement,plan:StudioPlan,front=0) {
+export function scene(canvas:HTMLCanvasElement,plan:StudioPlan,front=0,ground?:GroundBlock[]) {
   const gl=canvas.getContext('webgl2',{alpha:false,antialias:true,preserveDrawingBuffer:true});
   if(!gl)throw Error('WebGL 2 is unavailable. Enable hardware acceleration and reopen the studio.');
   const {program,vao,buffer,attribute,texture,frame,dispose}=resources(gl);
@@ -99,7 +100,7 @@ export function scene(canvas:HTMLCanvasElement,plan:StudioPlan,front=0) {
     const house=program(shaders.houseVert,shaders.houseFrag);
     const sky=program(shaders.skyVert,shaders.skyFrag);
     const glow=program(shaders.glowVert,shaders.glowFrag);
-    const {vertices,indices,solidCount,layers,lamps,assets}=mesh(plan);
+    const {vertices,indices,solidCount,layers,lamps,assets}=mesh(plan,ground);
     const total=indices.length;
     const geometry=vao();
     buffer(vertices);buffer(indices,gl.ELEMENT_ARRAY_BUFFER);
@@ -134,6 +135,7 @@ export function scene(canvas:HTMLCanvasElement,plan:StudioPlan,front=0) {
       gl.uniform1i(uniform(p,'atlas'),0);
       gl.uniform1i(uniform(p,'depth'),1);
       gl.uniform1i(uniform(p,'noiseMap'),2);
+      gl.uniform1i(uniform(p,'surveyed'),ground?1:0);
       gl.uniform3fv(uniform(p,'origin'),mid);
       gl.uniform2f(uniform(p,'extent'),mid[0],mid[2]);
       gl.uniform3fv(uniform(p,'sun'),sun.away);

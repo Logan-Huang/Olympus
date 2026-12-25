@@ -3,37 +3,36 @@ import { ArrowRight, Bot, Check, ChevronRight, Dices, Download, Hammer, Layers, 
   Redo2, Search, SlidersHorizontal, Sparkles, Undo2 } from 'lucide-react';
 import { humanize, worldScope } from '../data';
 import type { Monitor, Page } from '../monitor';
-import { studioDraft } from '../runtime';
+import type { useStudioDraft } from './useStudioDraft';
 import { UsageLink } from '../ChatGPT';
 import { Modal } from '../ui';
 import { themes, type StudioBrief, type StudioPlan } from './types';
-import { description, facades, gardens, materialsOf, maxSeed, moveDesign, reroll, revise, Seed, skylines,
+import { facades, gardens, materialsOf, maxSeed, moveDesign, reroll, revise, Seed, skylines,
   type Book, type Edition } from './brief';
 import { generate } from './generate';
 import { chalet, chaletSize, hillside, sampleSlope } from './mountain';
 import { TerrainFit } from './TerrainFit';
 import { raised, type Grade } from './grade';
 import { StudioScene } from './StudioScene';
+import { plotOrigin, siteTiles } from './landscape';
 import { SurvivalPanel } from './SurvivalPanel';
 import { areaKey, readAreas } from '../areas';
-import { drawingRequest, readDrawing, type Supplies } from './drawing';
 import { customHouse } from './custom';
-import { areaCenter, areaSize, containsPlot, dimensions, footprint, HouseSize, selectPlot, suggestedSize, sizeText, studioSize, type StudioPlot, type StudioSize } from '../houseSize';
+import { areaCenter, areaSize, containsPlot, dimensions, footprint, HouseSize, selectPlot, suggestedSize, sizeText, type StudioPlot, type StudioSize } from '../houseSize';
 import { blueprintName, exportSchematic, schematicBytes } from './schematic';
 import { archetypeNames, archetypes, floorNames, floorPatterns, massingNames, massings, paletteNames, palettes,
   profiles, roofForms, roofNames, type Concept } from './concept';
 import { conceptHouse, DesignCheckError, interiorChoice } from './designer';
-import { studioDesigners, surroundings, terrainFit } from './architect';
+import { surroundings, terrainFit } from './architect';
 import { designTitle } from '../studioHandoff';
 import { timber } from './survival';
 import './studio.css';
 
 type Theme = StudioBrief['theme'];
-type Waiting = { nonce:string; world:string; base:Edition; size:{width:number;depth:number}; supplies:Supplies|undefined; alias:string };
 type Props = { monitor:Monitor; book:Book; edit:Dispatch<SetStateAction<Book>>; go:(page:Page)=>void; halt? :()=>void;
   areas:()=>void; plot:StudioPlot; editPlot:(plot:StudioPlot)=>void;
   /** Hands a design saved to the server's blueprint library to Projects for its survival preview. */
-  build?:(file:string)=>void; houseRequest:{current:boolean} };
+  build?:(file:string)=>void; houseRequest:{current:boolean}; draft:ReturnType<typeof useStudioDraft> };
 const examples = [
   'An enchanted hall with plum roofs, a rose window, twin turrets and lavender paths.',
   'A warm terracotta country keep with a timber gable, a meadow and a tower on the left.',
@@ -100,7 +99,7 @@ function SeedControl({seed,change}:{seed:number; change:(seed:number)=>void}) {
   </div>;
 }
 
-export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,build,houseRequest}:Props) {
+export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,build,houseRequest,draft}:Props) {
   const edition=book.editions[book.index]!;
   const current=edition.brief;
   const {span,anchor}=plot;
@@ -154,19 +153,20 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
     }
     return mountain&&ground?hillside(plan,grade??exampleSlope):plan;
   },[mountain,ground,plan,grade,exampleSlope,openRoom,span,concept]);
+  const patch=useMemo(()=>{
+    const center=plot.center;
+    if(!span||!center||!scene.blocks.length||![center.x,center.z].every(v=>/^-?\d{1,8}$/.test(v)))return;
+    const size=dimensions(span);
+    if(size.width!==scene.width||size.depth!==scene.depth)return;
+    const near=surroundings(m.data?.surface,+center.x,+center.z,size).near;
+    return near?siteTiles(m.data?.surface,plotOrigin(scene,near),scene):undefined;
+  },[plot.center,span,scene,m.data?.surface]);
   const [materials,showMaterials]=useState(false);
-  const [working,setWorking]=useState(false);
+  const {working,report,notice,designers,propose}=draft;
   const [saving,setSaving]=useState(false);
   const [sending,setSending]=useState(false);
-  const [notice,report]=useState<{msg:string;bad?:boolean}>();
   const [example,nextExample]=useState(0);
-  // A standalone draft uses the selected account, without opening a world or starting a build.
-  const designers=studioDesigners(m,book.slot);
-  const {designer,reason:astraReason,granted,standalone}=designers;
-  const useAstra=granted;
-  const [waiting,wait]=useState<Waiting>();
-  const world=worldScope(m.data);
-  const note=waiting&&m.inbox.notes.find(n=>n.nonce===waiting.nonce);
+  const {reason:astraReason,granted:useAstra,standalone}=designers;
   const move=(index:number)=>{
     const next=moveDesign(book,span,index);
     report(undefined);
@@ -189,63 +189,11 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
     const always=profiles[next.archetype].always.filter(f=>!next.features.includes(f));
     apply({...edition,concept:{...next,features:[...always,...next.features].slice(0,5)},source:'Direct settings'});
   };
-  function acceptDraft(receipt:string, base:Edition, size:Waiting['size'], supplies:Supplies|undefined, alias?:string) {
-    const drawing=readDrawing(receipt,size,supplies);
-    if (!drawing) return false;
-    const fit=base.brief.fit;
-    if (fit && drawing.blocks.some(b=>b.x<fit.left || b.x>=fit.left+fit.across
-      || b.z<fit.front || b.z>=fit.front+fit.back)) return false;
-    scale(studioSize(size));
-    apply({...base,drawing,source:(alias?alias+' · ':'')+'GPT-6.3 Astra',
-      detail:drawing.blocks.length+' blocks drawn for this plot'});
-    report({msg:'Astra drawing ready for survival review.'});
-    return true;
-  }
-  useEffect(()=>{
-    if (!waiting) return;
-    const reply=note?.reply;
-    if (world!==waiting.world || note?.unconfirmed)
-      report({msg:'The session changed before GPT-6.3 Astra replied.',bad:true});
-    else if (!reply || reply.status==='pending') return;
-    else if (reply.status!=='succeeded') report({msg:reply.text,bad:true});
-    else if (reply.source!=='chatgpt'||!acceptDraft(reply.text,waiting.base,waiting.size,waiting.supplies,waiting.alias))
-      report({msg:'Astra did not return a buildable drawing for this plot.',bad:true});
-    wait(undefined);setWorking(false);
-  },[note,waiting,world]);
-  async function drawHouse(prompt:string) {
-    setWorking(true);report(undefined);
-    try {
-      const draft=drawingRequest(prompt,plot,m.data?.surface,m.agents);
-      const base:Edition={brief:{...current,fit:draft.fit},source:'GPT-6.3 Astra'};
-      if (standalone) {
-        m.selectProfile(standalone);
-        const receipt=await studioDraft(standalone,draft.message);
-        if (!acceptDraft(receipt,base,draft.size,draft.supplies)) throw Error('Astra did not return a buildable drawing for this plot.');
-      } else {
-        if (!designer) throw Error('Choose an Astra designer first.');
-        const nonce=await m.inbox.post(designer.slot,designer.alias,'design',draft.message);
-        wait({nonce,world,base,size:draft.size,supplies:draft.supplies,alias:designer.alias});
-        report({msg:'Designing with GPT-6.3 Astra…'});
-        return;
-      }
-    } catch (e) {
-      report({msg:e instanceof Error?e.message:typeof e==='string'?e:'Could not reach GPT-6.3 Astra.',bad:true});
-    }
-    setWorking(false);
-  }
   useEffect(()=>{
     if (!houseRequest.current) return;
     houseRequest.current=false;
     if (span) void propose();
   },[houseRequest]);
-  async function propose() {
-    if (busy) return;
-    if (astraReason) return report({msg:astraReason,bad:true});
-    const message=description.safeParse(book.text);
-    if (!message.success) return report({msg:'Write a plain brief of up to 512 characters.',bad:true});
-    const prompt=message.data;
-    return drawHouse(prompt);
-  }
   async function save() {
     if (busy || refused || awaiting) return;
     setSaving(true);report(undefined);
@@ -279,7 +227,8 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
           || fit.left+fit.across>now.left+now.across || fit.front+fit.back>now.front+now.back))
           throw Error('The current plot would cut into steep ground or water. Generate the house again to fit this site.');
       }
-      const file=await m.copyBlueprint(new File([await schematicBytes(plan)],blueprintName(plan.name)));
+      // Keep the authored drawing on the exact schematic path, even for a gallery-sized house.
+      const file=await m.copyBlueprint(new File([await schematicBytes(plan)],blueprintName('Astra-'+plan.name)));
       const world=worldScope(m.data);
       m.reviewStudio({file,plan,world,session:m.host?.startedAt,
         area:near?{world,name:designTitle(file),size,near,district:anchor?.name}:undefined});
@@ -318,8 +267,8 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
     </header>
     <div className="studio-grid">
       <section className="studio-stage panel" aria-label="Current design">
-        <div className="studio-canvas">{awaiting?<div className="empty">{working?'Astra is drawing the house…':'Choose a plot and describe the house for Astra.'}</div>
-          :<StudioScene plan={scene} {...(span&&{front:0})} custom={typeof span==='object'||!!concept||!!edition.drawing} cutaway={!!span&&openRoom}/>}</div>
+        <div className="studio-canvas">{awaiting?<div className="empty">{working?'Astra is designing your schematic…':'Describe what to build. Select a plot to include terrain and local supplies.'}</div>
+          :<StudioScene plan={scene} {...(span&&{front:0})} custom={typeof span==='object'||!!concept||!!edition.drawing} cutaway={!!span&&openRoom} patch={patch}/>}</div>
         <div className="studio-caption row spread">
           <div><h2>{plan.name}</h2><small title="Width × depth × height">{plan.width} × {plan.depth} × {plan.height}
             <i>·</i>{plan.blocks.length.toLocaleString()} blocks</small>
@@ -368,16 +317,17 @@ export default function Studio({monitor:m,book,edit,go,halt,areas,plot,editPlot,
             <textarea id="studio-prompt" maxLength={512} rows={3} value={book.text} placeholder={span?'A spruce house with stone brick walls and a workshop on the left…':mountain?'Warm terracotta roof, meadow flowers, seed 827…':'Teal spires, a rose garden and a tall tower on the right…'}
               onChange={e=>text(e.target.value)} onKeyDown={e=>{ if (e.key==='Enter' && (e.ctrlKey||e.metaKey)) { e.preventDefault();void propose(); }}}/>
             <button className="studio-generate" disabled={busy||!book.text.trim()||!!astraReason} aria-busy={working} onClick={()=>void propose()}>
-              {working?<><LoaderCircle size={15}/>{waiting?'Designing with GPT-6.3 Astra…':'Designing…'}</>:<><Sparkles size={15}/>Generate house<ArrowRight size={14}/></>}
+              {working?<><LoaderCircle size={15}/>Designing with Astra · xhigh…</>:<><Sparkles size={15}/>Generate .schem<ArrowRight size={14}/></>}
             </button>
-            {span&&<small>GPT-6.3 Astra draws every block for the selected plot.</small>}
+            {span&&<small>GPT-6.3 Astra · xhigh designs a .schem for this plot. </small>}
             {useAstra&&<small>Using your ChatGPT plan{standalone?' · '+m.profile?.email:''}. Generate sends your brief to Astra and may use credits. <UsageLink/></small>}
             {span&&plot.center&&useAstra&&<small>Astra gets relative terrain, local resources and nearby building stock. Remove the map area to omit it.</small>}
             {span&&concept&&current.fit&&current.fit.width===plan.width&&current.fit.depth===plan.depth&&<small>Fitted to {current.fit.across} × {current.fit.back} blocks to keep steep ground and water intact.</small>}
             {span&&concept&&!refused&&current.amenities&&<small>{[current.amenities.portal&&'Obsidian portal frame · light it after construction',
               current.amenities.enchanting&&'Enchanting table with bookshelves',current.amenities.storage>0&&current.amenities.storage+' storage barrels'].filter(Boolean).join(' · ')}</small>}
             {!working&&astraReason&&<small>{astraReason}</small>}
-            {working&&<progress aria-label="Generating design"/>}
+            {working&&<><progress aria-label="Generating design"/>
+              <small className="studio-feedback" role="status">You can switch tabs while Astra draws. This can take up to five minutes.</small></>}
             {notice&&<small className="studio-feedback" role={notice.bad?'alert':'status'}>{notice.msg}</small>}
           </div>
           <SurvivalPanel key={worldScope(m.data)} m={m} designers={designers} book={book} span={span} select={chooseScale} apply={apply} anchor={anchor}

@@ -11,6 +11,17 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class GroveChartTest {
+    @Test void supplyCrewCanUseDistantExploredGrovesWithoutChangingLocalSearch() {
+        var chart = new GroveChart();
+        chart.update(25,0,tile(70,48,1));
+        assertNull(chart.choose(0,65,0,10,c -> true));
+        assertNull(chart.choose(0,65,0,10,c -> false,GroveChart.SUPPLY_RANGE));
+        assertNotNull(chart.choose(0,65,0,10,c -> true,GroveChart.SUPPLY_RANGE));
+        assertNull(chart.choose(0,65,0,11,c -> true,GroveChart.SUPPLY_RANGE));
+        chart.update(-33,0,tile(70,48,1));
+        assertNull(chart.choose(0,65,0,11,c -> true,2000));
+    }
+
     private static byte[] tile(int y, int leaves, int logs) {
         byte[] pixels = new byte[512];
         for (int i = 0; i < leaves + logs; ++i) {

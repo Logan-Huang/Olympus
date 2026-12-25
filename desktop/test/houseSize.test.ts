@@ -20,7 +20,7 @@ const brief={theme:'tide',tower:'right',garden:'rose',seed:827,facade:'clock',sk
 const shapes=[{width:19,depth:34},{width:34,depth:19},{width:64,depth:64},{width:7,depth:8}];
 
 test('saved districts preserve both axes of a custom house, including even spans across zero',()=>{
-  for(const size of shapes) {
+  for(const size of [...shapes,{width:97,depth:97},{width:120,depth:116}]) {
     const region=bounds({x:-28,z:-16},{x:-29+size.width,z:-17+size.depth});
     const focus=areaCenter(region);
     assert.deepEqual(footprint(focus,size),region);
@@ -35,11 +35,11 @@ test('saved districts preserve both axes of a custom house, including even spans
     assert.deepEqual(parseSize(fieldsFor(size)),size);
     assert.deepEqual(studioSize(size),size);
     const order={style:'tide',wood:'spruce',turns:0,...size};
-    assert.equal(HouseSchema.safeParse(order).success,true);
+    assert.equal(HouseSchema.safeParse(order).success,size.width<=64&&size.depth<=64);
     assert.equal(HouseSchema.safeParse({...order,turns:-1}).success,false);
   }
   for(const span of [7,11,15] as const)assert.equal(studioSize(dimensions(span)),span);
-  for(const invalid of ['6','65','-11','11.1','1e1','',' ']) {
+  for(const invalid of ['6','121','-11','11.1','1e1','',' ']) {
     assert.equal(parseSize({width:invalid,depth:'12'}),undefined);
     assert.equal(parseSize({width:'12',depth:invalid}),undefined);
   }

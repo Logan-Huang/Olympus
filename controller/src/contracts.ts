@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { slots } from './profiles.js';
 import { ConceptCode } from './concept.js';
-import { buildingBlock, strokePattern } from './house-drawing.js';
+import { buildingBlock, drawingIssues, strokePattern } from './house-drawing.js';
 import { Technical } from './technical.js';
 
 export const IdSchema = z.uuid().regex(/^[0-9a-f-]+$/);
@@ -82,7 +82,12 @@ export const DrawingAction = z.strictObject({
   type:z.literal('drawing'), width:Design.shape.width, depth:Design.shape.depth,
   strokes:z.array(z.string().regex(strokePattern)).min(4).max(96),
 });
-export const ActionSchema = z.discriminatedUnion('type', [...Gameplay.options, Design, Technical, DrawingAction]);
+// A complete Sponge v3 file, never a path or code. Keep the response within the 32 KiB bridge frame.
+export const SchematicAction=z.strictObject({
+  type:z.literal('schematic'),width:z.int().min(5).max(120),depth:z.int().min(5).max(120),
+  file:z.string().min(28).max(30_000).base64(),
+});
+export const ActionSchema = z.discriminatedUnion('type', [...Gameplay.options, Design, Technical, DrawingAction, SchematicAction]);
 export type Action = z.infer<typeof ActionSchema>;
 export const PlanSchema = z.strictObject({ action: ActionSchema });
 export const GameplayPlan = z.strictObject({ action: Gameplay });
@@ -187,7 +192,9 @@ export const ProposalSchema = z.strictObject({
   ...Reference,
   action: ActionSchema,
   source: z.enum(['deterministic', 'ollama', 'api', 'chatgpt', 'fallback']),
-}).refine(p => p.source === 'chatgpt' || p.action.type !== 'drawing' && (p.action.type !== 'design' || !p.action.district));
+  drawingIssue: z.enum(drawingIssues).optional(),
+}).refine(p => !p.drawingIssue || p.source === 'fallback' && p.action.type === 'wait')
+  .refine(p => p.source === 'chatgpt' || p.action.type !== 'schematic' && p.action.type !== 'drawing' && (p.action.type !== 'design' || !p.action.district));
 export type Proposal = z.infer<typeof ProposalSchema>;
 
 export const OutcomeSchema = z.strictObject({

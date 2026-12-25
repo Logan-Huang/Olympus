@@ -20,9 +20,10 @@ import { Setup } from './Setup';
 import { More, Mountain, ServerState } from './ui';
 import logo from './olympus.svg';
 import { initialBook, description, rememberView } from './studio/brief';
-import { studioDesigners } from './studio/architect';
+import { useStudioDraft } from './studio/useStudioDraft';
 
 const Studio = lazy(() => import('./studio/Studio'));
+const defaultPlot:StudioPlot = {span:suggestedSize};
 
 const navigation: [Page, LucideIcon][] = [
   ['Overview', LayoutGrid], ['Agents', Bot], ['Messages', MessageCircle], ['World', MapIcon], ['Projects', Box],
@@ -96,13 +97,15 @@ export function App() {
   const open = () => input.current?.click();
   const d = m.data;
   const mapKey = worldScope(d) + (m.file ? '/' + m.file.timestamp : '/live');
-  const plot = target?.scope===mapKey ? target.plot : {span:suggestedSize};
+  const plot = target?.scope===mapKey ? target.plot : defaultPlot;
   const editPlot = (plot:StudioPlot) => setTarget({scope:mapKey,plot});
+  const draft = useStudioDraft(m,book,edit,plot,editPlot,mapKey+'/'+(m.host?.startedAt??'offline'));
   const openStudio = () => { go('Design studio'); document.querySelector('main')?.scrollTo(0,0); };
   function designHouse(text:string) {
     const brief=description.safeParse(text);
     if (!brief.success) throw Error('Write a plain brief of up to 512 characters.');
-    const {reason}=studioDesigners(m,book.slot);
+    if(draft.working) throw Error('Astra is still drawing your house in Design studio.');
+    const {reason}=draft.designers;
     if (reason) throw Error(reason);
     edit({...rememberView(book,plot.span),text:brief.data});
     editPlot({...plot,span:plot.span??plot.anchor?.size??suggestedSize});
@@ -131,6 +134,8 @@ export function App() {
             onClick={() => { go(name); document.querySelector('main')?.scrollTo(0, 0); }}>
             <Icon size={17} /><span>{name}</span>
             {name === 'Agents' && d && <small>{join}</small>}
+            {name === 'Design studio' && draft.working && !studio &&
+              <progress className="nav-design-progress" aria-label="Astra is drawing your house"/>}
           </button>
         </div>)}
       </nav>
@@ -163,7 +168,7 @@ export function App() {
           </div>
         </header>}
         {studio && <Suspense fallback={<h1>Design studio</h1>}>
-          <Studio monitor={m} book={book} edit={edit} go={go} plot={plot} houseRequest={houseRequest}
+          <Studio monitor={m} book={book} edit={edit} go={go} plot={plot} houseRequest={houseRequest} draft={draft}
             areas={()=>{go('World');setPlanning(true);document.querySelector('main')?.scrollTo(0,0);}}
             editPlot={editPlot}
             build={file=>{sendStudio(file);go('Projects');document.querySelector('main')?.scrollTo(0,0);}}

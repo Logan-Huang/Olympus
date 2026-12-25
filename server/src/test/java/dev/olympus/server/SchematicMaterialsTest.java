@@ -11,6 +11,50 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SchematicMaterialsTest {
+    @Test void extraGlassCanBurnOnlyBudgetedBoards() {
+        var bag = Map.of("sand",8,"spruce_planks",14);
+        assertEquals(0, SchematicMaterials.heatable("glass",8,bag,0));
+        assertEquals(1, SchematicMaterials.heatable("glass",8,bag,1));
+        assertEquals(3, SchematicMaterials.heatable("glass",8,bag,2));
+        assertEquals(5, SchematicMaterials.heatable("glass",5,bag,8));
+        assertEquals(0, SchematicMaterials.heatable("glass",8,Map.of("gravel",1),4));
+    }
+
+    @Test void shareOnlyUsableStacksAndKeepAWorkingHalf() {
+        assertEquals(0, SchematicMaterials.passAlong("spruce_log",8,1));
+        assertEquals(0, SchematicMaterials.passAlong("glass",3,40));
+        assertEquals(2, SchematicMaterials.passAlong("glass",5,40));
+        assertEquals(4, SchematicMaterials.passAlong("spruce_planks",64,32));
+        assertEquals(1, SchematicMaterials.passAlong("spruce_log",6,3));
+        assertEquals(0, SchematicMaterials.passAlong("diamond",16,20));
+    }
+    @Test void shareOnlySpareFuelForAnUnfundedBatch() {
+        var coal = Map.of("coal",2);
+        var sand = Map.of("sand",8);
+        assertEquals("coal",SchematicMaterials.shareFuel(8,coal,sand));
+        assertEquals("charcoal",SchematicMaterials.shareFuel(1,Map.of("charcoal",2),Map.of("red_sand",1)));
+        assertNull(SchematicMaterials.shareFuel(0,coal,sand));
+        assertNull(SchematicMaterials.shareFuel(8,Map.of("coal",1),sand));
+        assertNull(SchematicMaterials.shareFuel(8,coal,Map.of("sand",8,"charcoal",1)));
+        assertNull(SchematicMaterials.shareFuel(8,coal,Map.of("sand",1)));
+    }
+
+    @Test void parallelSupplyReservesOnlyRealLoads() {
+        assertEquals(8, SchematicMaterials.kilnShare(64,0));
+        assertEquals(2, SchematicMaterials.kilnShare(50,48));
+        assertEquals(0, SchematicMaterials.kilnShare(50,51));
+        var supplies = Map.of("sand",14,"cobblestone",13,"coal",1,"stone",2);
+        assertEquals(8, SchematicMaterials.heatable("glass",64,supplies));
+        assertEquals(6, SchematicMaterials.heatable("stone_bricks",8,supplies));
+        assertEquals(2, SchematicMaterials.heatable("stone_bricks",1,supplies));
+        assertEquals(0, SchematicMaterials.heatable("stone_bricks",8,Map.of("cobblestone",2,"coal",1)));
+        assertEquals(0, SchematicMaterials.heatable("glass",8,Map.of("sand",12)));
+        assertEquals(12, SchematicMaterials.timberTrips(25,130));
+        assertEquals(1, SchematicMaterials.timberTrips(25,3));
+        assertEquals(1, SchematicMaterials.timberTrips(3,130));
+        assertEquals(1, SchematicMaterials.timberTrips(5,130));
+    }
+
     @Test void eachCellCostsOneUnitAndOnlyWholeRunsAreFunded() {
         var slate = List.of("cobbled_deepslate");
         var polish = new Recipe("polish", Kind.CRAFT, "polished_deepslate", 4, 2, 2,
@@ -63,6 +107,16 @@ class SchematicMaterialsTest {
             new Recipe("minecraft:b", Kind.CRAFT, "copper_ingot", 9, 0, 0, List.of(List.of("copper_block"))));
     private static final Set<String> SOURCES = Set.of("oak_log", "spruce_log", "sand", "cobblestone");
     private static final Set<Kind> SKILLS = Set.of(Kind.CRAFT, Kind.SMELT);
+
+    @Test void threeWorkersCanShareTheRemainingSandstoneWithoutOverbooking() {
+        int a = SchematicMaterials.fieldShare(58, 3, 0);
+        int b = SchematicMaterials.fieldShare(58, 3, a);
+        int c = SchematicMaterials.fieldShare(58, 3, a + b);
+        assertEquals(List.of(20, 20, 18), List.of(a,b,c));
+        assertEquals(0, SchematicMaterials.fieldShare(58, 3, a + b + c));
+        assertEquals(6, SchematicMaterials.fieldShare(6, 25, 0));
+        assertEquals(64, SchematicMaterials.fieldShare(180, 1, 0));
+    }
 
     @Test void reservesTimberByWholeBatchesAcrossWorkers() {
         // Sixteen stairs need four runs. Rounding up a third of the item count per worker would make six.

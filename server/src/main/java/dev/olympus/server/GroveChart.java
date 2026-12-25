@@ -7,6 +7,7 @@ import java.util.function.Predicate;
 /** Shared bearings derived from explored surface tiles. No world handle or block lookup. */
 final class GroveChart {
     static final int LEAVES = 64, LOGS = 65, RANGE = 96;
+    static final int SUPPLY_RANGE = 432;
     final OutcropChart outcrops = new OutcropChart();
     record Crown(int x, int y, int z, int leaves, int logs) {}
     private final Map<Long, Crown> crowns = new HashMap<>();
@@ -62,7 +63,11 @@ final class GroveChart {
     /** Bounded team dispatch. A scout doesn't walk to a treetop coordinate.
      * The next visible landing and a fresh trunk survey are still required. */
     Crown choose(int x, int y, int z, int tick, Predicate<Crown> permitted) {
-        var choice = locate(x, y, z, tick, permitted, true);
+        return choose(x,y,z,tick,permitted,RANGE);
+    }
+
+    Crown choose(int x, int y, int z, int tick, Predicate<Crown> permitted, int range) {
+        var choice = locate(x, y, z, tick, permitted, true, Math.clamp(range,1,SUPPLY_RANGE));
         // A single crown often spans a chunk edge. Don't send a second worker
         // to another fragment of the same patch just across the boundary.
         if (choice != null) pause(rest, choice.x, choice.z, 16, tick + 2400);
@@ -76,7 +81,7 @@ final class GroveChart {
     }
 
     String directions(int x, int y, int z, int tick, Predicate<Crown> permitted) {
-        var c = locate(x, y, z, tick, permitted, false);
+        var c = locate(x, y, z, tick, permitted, false, RANGE);
         if (c == null) return "I don't see a nearby wooded spot on our map yet.";
         int dx = c.x - x, dz = c.z - z;
         int sector = Math.floorMod((int) Math.round(Math.atan2(dx, -dz) / (Math.PI / 4)), 8);
@@ -86,18 +91,18 @@ final class GroveChart {
                 + ", near X " + c.x + ", Z " + c.z + ". I'll need a closer look to see which trunks are still there.";
     }
 
-    private Crown locate(int x, int y, int z, int tick, Predicate<Crown> permitted, boolean dispatch) {
+    private Crown locate(int x, int y, int z, int tick, Predicate<Crown> permitted, boolean dispatch, int range) {
         Crown choice = null;
         double best = Double.POSITIVE_INFINITY;
-        for (int cx = (x - RANGE) >> 4; cx <= (x + RANGE) >> 4; cx++) {
-            for (int cz = (z - RANGE) >> 4; cz <= (z + RANGE) >> 4; cz++) {
+        for (int cx = (x - range) >> 4; cx <= (x + range) >> 4; cx++) {
+            for (int cz = (z - range) >> 4; cz <= (z + range) >> 4; cz++) {
                 long id = key(cx, cz);
                 var c = crowns.get(id);
                 if (c == null || searched.getOrDefault(id, 0) > tick
                         || dispatch && rest.getOrDefault(id, 0) > tick) continue;
                 int dx = c.x - x, dz = c.z - z, dy = Math.abs(c.y - y - 5);
                 int distance = dx * dx + dz * dz;
-                if (dispatch && (distance < 12 * 12 || dy > 24) || distance > RANGE * RANGE) continue;
+                if (dispatch && (distance < 12 * 12 || dy > 24) || distance > range * range) continue;
                 // A stump and a few decaying leaves are a last resort. Favor
                 // well wooded slopes over a short trip straight up a cliff.
                 double score = Math.sqrt(distance) + 2.5 * dy - Math.min(40, c.leaves * .4)

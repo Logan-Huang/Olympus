@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AgentSlots, HouseSchema, LaunchSchema, modelFor, slotLabel, Styles } from '../src/data.ts';
-import { Body, pending, updateThread, type Note } from '../src/inboxData.ts';
+import { Body, pending, restoreThread, studioExchange, updateThread, type Note } from '../src/inboxData.ts';
 
 const world = '099f59aa-b213-3acf-a8b9-2b42de59e123';
 const note: Note = { nonce: '9516b90b-b1b5-4fcc-9b7e-dc085af7fb03', alias: 'Atlas',
@@ -9,6 +9,30 @@ const note: Note = { nonce: '9516b90b-b1b5-4fcc-9b7e-dc085af7fb03', alias: 'Atla
 const response = { nonce: note.nonce, alias: note.alias, purpose: note.purpose, status: 'succeeded',
   source: 'ollama', elapsedMs: 100, timestamp: 1100, text: 'Doing well.' };
 const answer = (reply: unknown, worldId = world) => ({ version: 1, timestamp: 1100, worldId, replies: [reply] });
+
+test('Messages shows the Studio brief and dimensions without printing the survey or drawing JSON',()=>{
+  const text='Studio draft Custom 26x13 · A spruce house · Map 0123 45WT · Local samples sand 0 rock 0 trees 0 · Nearby sand/rock/trees 5/5/27 · Allowed spruce_log · Drawing';
+  const request:Note={...note,text,purpose:'design'};
+  assert.deepEqual(studioExchange(request),{brief:'A spruce house',size:'26 × 13',drawn:false});
+  assert.equal(studioExchange({...note,text}),undefined);
+  assert.equal(studioExchange({...request,text:'An ordinary house'}),undefined);
+  assert.equal(studioExchange({...request,reply:{...response,purpose:'design',status:'succeeded',
+    source:'chatgpt',text:'Astra {"type":"drawing"}'}})?.drawn,true);
+});
+
+test('a slow Astra drawing stays pending after navigation and accepts only the original world and request',()=>{
+  const draft:Note={...note,slot:'Atlas',purpose:'design',text:'Studio draft Custom 26x13 · A spruce house · Drawing'};
+  const late={...response,purpose:'design',source:'chatgpt',timestamp:81_000,elapsedMs:80_000,text:'Astra {}'};
+  const restored=restoreThread([draft],900,71_000);
+  assert.equal(restored.length,1);
+  assert.ok(pending(restored[0]!));
+  assert.ok(pending(updateThread(restored,answer(late),crypto.randomUUID(),82_000)[0]!));
+  assert.ok(pending(updateThread(restored,answer({...late,nonce:crypto.randomUUID()}),world,82_000)[0]!));
+  assert.equal(updateThread(restored,answer(late),world,82_000)[0]?.reply?.text,late.text);
+  assert.ok(updateThread(restored,null,world,312_000)[0]?.unconfirmed);
+  assert.ok(restoreThread([draft],900,312_000)[0]?.unconfirmed);
+  assert.ok(restoreThread([draft],1100,71_000)[0]?.unconfirmed);
+});
 
 test('model overrides follow canonical slots and distinguish inheritance from direct instructions', () => {
   const config = { model: 'default:latest', profile: 'balanced', performance: 'auto' };

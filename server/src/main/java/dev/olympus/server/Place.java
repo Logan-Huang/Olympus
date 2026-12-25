@@ -244,6 +244,16 @@ final class Place implements Skill {
         return openStance(player, claims, upper ? pos.below() : pos);
     }
 
+    // A single layer is replaceable with a block item. The ground below it is
+    // hidden, so require a real top hit on the snow itself, never through it.
+    static BlockHitResult stationSnow(EntityPlayerMPFake p, BlockPos target) {
+        if (!Protection.permits(p, target) || !p.isWithinBlockInteractionRange(target, 0)) return null;
+        var hit = Sight.aim(p, target, Vec3.atBottomCenterOf(target).add(0, 0.1, 0));
+        if (hit == null || hit.getDirection() != Direction.UP) return null;
+        var state = p.level().getBlockState(target);
+        return state.is(Blocks.SNOW) && state.getValue(BlockStateProperties.LAYERS) == 1 ? hit : null;
+    }
+
     static BlockHitResult support(EntityPlayerMPFake player, BlockPos target, boolean floorOnly) {
         if (!Protection.permits(player, target) || !player.isWithinBlockInteractionRange(target, 0)) return null;
         // A tuft can occupy just one quadrant. Aim at its visible outline or the exposed ground beneath it.
@@ -377,6 +387,8 @@ final class Place implements Skill {
                 : mineFlow ? MineFlood.support(player, target, claims)
                 : backing == null ? support(player, target, door || block == Blocks.TORCH || pillar || slab || slope != null
                 || timber && FramePalette.post(item)) : anchor(player);
+        if (hit == null && (block == Blocks.FURNACE || block == Blocks.CRAFTING_TABLE)
+                && !claims.building(target) && !claims.inYard(target)) hit = stationSnow(player, target);
         if (hit == null && leaf != null && Protection.permits(player, target) && player.level().getBlockState(target).isAir()
                 && player.level().getBlockState(leaf).is(net.minecraft.tags.BlockTags.LEAVES)
                 && player.isWithinBlockInteractionRange(target, 0)) {

@@ -293,6 +293,7 @@ final class Navigator {
         }
 
         var terrain = new NavigationTerrain(player, !emergency && delta.y < -1, mineStairs && delta.y > 0 && delta.y <= 1.01);
+        if (!mineStairs && !roof && !lavaMargin) terrain.onFoot();
         if (surfaceOnly && !emergency) terrain.surfaceTrip();
         if (roof && !emergency) terrain.roofTrip();
         if (lavaMargin) terrain.lavaMargin();
@@ -346,6 +347,15 @@ final class Navigator {
             // the current motion will already carry us into the stance.
             if (corridor == Corridor.CLEAR && (level || delta.horizontalDistance() > 0.15) && retried == 0) {
                 var motion = player.getDeltaMovement();
+                if (terrain.sawIce()) {
+                    // A long frozen inlet can take longer than a whole search if we crouch
+                    // throughout. Only walk at full pace with a verified braking lane.
+                    if (delta.horizontalDistance() - radius >= BRAKING_ROOM
+                            && corridor(player, terrain, delta, BRAKING_ROOM, null) == Corridor.CLEAR)
+                        walk(player, delta, true);
+                    else crossIce(player, delta);
+                    return Result.WALKING;
+                }
                 if (level && !passing && radius <= 0.3 && Steering.coast(delta.x, delta.z, motion.x, motion.z, radius))
                     return Result.WALKING;
                 walk(player, delta, true);
@@ -354,7 +364,7 @@ final class Navigator {
                 // A target with a verified leg beyond it needs no braking room of its own.
                 sprint = run && (passing || delta.horizontalDistance() - radius >= BRAKING_ROOM) && Math.abs(delta.y) <= 3
                         && canSprint(player, delta, emergency) && !terrain.leaves(here)
-                        && corridor(player, terrain, delta, BRAKING_ROOM, null) == Corridor.CLEAR;
+                        && corridor(player, terrain, delta, BRAKING_ROOM, null) == Corridor.CLEAR && !terrain.sawIce();
                 return Result.WALKING;
             }
             // Already inside a small work cell, A* would return an empty path. Center before replanning
@@ -419,6 +429,10 @@ final class Navigator {
         // Turn first. Jumping on the spot while turning can miss a low stair.
         boolean jump = rise > 0.6 && distance <= 1.15;
         if (jump && !terrain.at(here).jumpClear()) return Result.UNSAFE;
+        if (terrain.sawIce() && Math.abs(rise) < 0.1) {
+            crossIce(player, delta);
+            return Result.WALKING;
+        }
         boolean moving = walk(player, delta, rise >= -0.5 || player.getDeltaMovement().horizontalDistance() < 0.06);
         if (jump && moving) {
             // A jump that lands where it took off is not progress. After a few, report a
@@ -443,7 +457,9 @@ final class Navigator {
         if (next == null) return Result.WALKING;
         Vec3 delta = towards(player, next);
         if (delta.y > 1.5 || delta.y < -3.01 || delta.horizontalDistance() > 1.9) return Result.UNSAFE;
-        var landing = new NavigationTerrain(player, delta.y < -1).at(next.cell());
+        var terrain = new NavigationTerrain(player, delta.y < -1);
+        if (!mineStairs && !roof && !lavaMargin) terrain.onFoot();
+        var landing = terrain.at(next.cell());
         if (landing == Surface.DANGER) return Result.UNSAFE;
         if (!landing.usable() || Math.abs(landing.y() - next.y()) > 0.01) return Result.WALKING;
         double coast = player.getDeltaMovement().horizontalDistance() * 3;
@@ -630,6 +646,13 @@ final class Navigator {
             if (surface == Surface.DANGER || !sameTread(surface, player)) return false;
         }
         return true;
+    }
+
+    /** Keep the edge guard engaged and counter lateral drift before it carries us past a turn. */
+    private static void crossIce(EntityPlayerMPFake player, Vec3 delta) {
+        Survival.inputs(player).setSneaking(true);
+        var aim = delta.horizontal().subtract(player.getDeltaMovement().horizontal().scale(4));
+        walk(player, aim, aim.horizontalDistance() > 0.03);
     }
 
     private static boolean walk(EntityPlayerMPFake player, Vec3 delta, boolean advance) {

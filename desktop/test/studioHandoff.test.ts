@@ -28,6 +28,7 @@ test('Frostridge Hall keeps its exact schematic and location in Projects', () =>
 
 test('Studio files read as the design name', () => {
   assert.equal(designTitle('Studio-Emberridge-Cottage.schem'), 'Emberridge Cottage');
+  assert.equal(designTitle('Studio-Astra-Winter-Spruce-House.schem'), 'Winter Spruce House');
   assert.equal(designTitle('Tower.litematic'), 'Tower');
   assert.equal(designTitle('Studio-.schem'), 'Studio-.schem');
 });

@@ -77,6 +77,15 @@ final class Claims {
                 player.level().getServer().getTickCount(), c -> permitted(player, c));
     }
 
+    private int nextSupplyGrove;
+    GroveChart.Crown supplyGrove(ServerPlayer player) {
+        int now = player.level().getServer().getTickCount();
+        if (now < nextSupplyGrove || player.level() != player.level().getServer().overworld()) return null;
+        nextSupplyGrove = now + 5;
+        return chart.choose(player.getBlockX(),player.getBlockY(),player.getBlockZ(),now,
+                c -> permitted(player,c),GroveChart.SUPPLY_RANGE);
+    }
+
     GroveChart.Crown grove(ServerPlayer player, BlockPos origin, double radius) {
         var level = player.level();
         if (level != level.getServer().overworld()) return null;
@@ -139,6 +148,10 @@ final class Claims {
     /** The crew's map of the last seen top of each column, when there is one. */
     java.util.function.BiFunction<Integer, Integer, LiveTerrain.Cell> map = (x, z) -> null;
     LiveTerrain.Cell sighted(int x, int z) { return map.apply(x, z); }
+
+    boolean availableStation(ServerPlayer player, BlockPos pos) {
+        return !holders.containsKey(GlobalPos.of(player.level().dimension(), pos));
+    }
 
     boolean acquire(ServerPlayer player, BlockPos pos, Skill task) {
         var key = GlobalPos.of(player.level().dimension(), pos.immutable());
@@ -227,6 +240,19 @@ final class Claims {
         }
         return false;
     }
+    /** Nearest public approach to the current work yard, clear of planned floors. */
+    BlockPos crewApproach(BlockPos feet) {
+        BlockPos best = null;
+        for (var site : yards.values()) {
+            var box = site.margin;
+            var corner = BlockPos.containing(Math.clamp(feet.getX(),box.minX-1,box.maxX),
+                    box.minY+4,Math.clamp(feet.getZ(),box.minZ-1,box.maxZ));
+            if (inYard(corner) || building(corner) || feet.closerThan(corner,6)) continue;
+            if (best==null || feet.distSqr(corner)<feet.distSqr(best)) best=corner;
+        }
+        return best;
+    }
+
     BlockPos meetingPoint() {
         if (yards.isEmpty()) return null;
         var yard = yards.values().iterator().next().margin;

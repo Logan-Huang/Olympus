@@ -17,11 +17,12 @@ import java.util.regex.Pattern;
 final class AstraDrawing {
     static final Pattern STROKE = Pattern.compile("[a-z][a-z_]{0,31}(?: (?:0|[1-9][0-9]?)){6}");
     static final Pattern MATERIAL = Pattern.compile("sandstone|red_sandstone|cobblestone|cobbled_deepslate|stone|"
-            + "stone_bricks|glass|bricks|dirt|crafting_table|bookshelf|chest|furnace|obsidian|enchanting_table|"
-            + "(?:oak|birch|spruce|jungle|acacia|dark_oak|mangrove|cherry|pale_oak|poplar)_(?:log|planks)");
+            + "stone_bricks|glass|glass_pane|bricks|dirt|crafting_table|bookshelf|chest|furnace|obsidian|enchanting_table|"
+            + "(?:oak|birch|spruce|jungle|acacia|dark_oak|mangrove|cherry|pale_oak|poplar)_(?:log|planks|slab|fence)");
     private static final int HEIGHT = 9;
 
     static byte[] encode(Protocol.Drawing drawing, List<String> available) throws IOException {
+        if (drawing.file() != null) return checkedFile(drawing, available);
         int w = drawing.width(), l = drawing.depth();
         if (w < 5 || w > 11 || l < 5 || l > 11 || drawing.strokes().size() < 4 || drawing.strokes().size() > 96)
             throw new IOException("Outside the surveyed envelope");
@@ -46,19 +47,50 @@ final class AstraDrawing {
         }
         var solid = new BitSet();
         for (int i = 0; i < cells.length; i++) if (cells[i] != 0) solid.set(i);
+        validate(w, plane, solid);
+        int height = (solid.length() + plane - 1) / plane;
+        return TechSchematic.encode(w, height, l, "Astra house", "astra", palette,
+                java.util.Arrays.copyOf(cells, height * plane));
+    }
+
+    // Automatic orders have a smaller survey and tighter survival budget
+    // than Studio exports. Never decompress a design on the server thread.
+    private static byte[] checkedFile(Protocol.Drawing drawing, List<String> available) throws IOException {
+        int w = drawing.width(), l = drawing.depth();
+        if (w < 5 || w > 11 || l < 5 || l > 11 || drawing.file().length() > 30000 || !drawing.strokes().isEmpty())
+            throw new IOException("Outside the surveyed envelope");
+        byte[] bytes;
+        try { bytes = java.util.Base64.getDecoder().decode(drawing.file()); }
+        catch (IllegalArgumentException bad) { throw new IOException("Invalid schematic data"); }
+        var model = SchematicFile.read(new ByteArrayInputStream(bytes), "schem");
+        if (model.width() != w || model.length() != l || model.height() > HEIGHT
+                || model.dataVersion() != TechSchematic.DATA_VERSION || model.entities() != 0 || model.blockEntities() != 0)
+            throw new IOException("Invalid house schematic");
+        var solid = new BitSet();
+        for (int i = 0; i < model.cells().length; i++) {
+            int index = model.cells()[i];
+            if (index < 0) throw new IOException("Missing cell");
+            String state = model.palette().get(index);
+            if (state.equals("minecraft:air")) continue;
+            if (!state.startsWith("minecraft:") || !MATERIAL.matcher(state.substring(10)).matches()
+                    || !available.contains(state.substring(10))) throw new IOException("Unavailable material");
+            solid.set(i);
+        }
+        validate(w, w*l, solid);
+        return bytes;
+    }
+
+    private static void validate(int w, int plane, BitSet solid) throws IOException {
         if (solid.cardinality() > 384 || solid.isEmpty()) throw new IOException("Outside the construction budget");
         if (!reachable(w, plane, solid, false).equals(solid)) throw new IOException("Floating blocks");
         var access = reachable(w, plane, solid, true);
         int covered = 0;
         for (int i = 0; i < plane; i++) {
             if (!access.get(i) || !solid.get(i) || edge(i, w, plane)) continue;
-            for (int above = i + 3 * plane; above < cells.length; above += plane)
+            for (int above = i + 3 * plane; above < solid.length(); above += plane)
                 if (solid.get(above)) { covered++; break; }
         }
         if (covered < 4) throw new IOException("No accessible covered interior");
-        int height = (solid.length() + plane - 1) / plane;
-        return TechSchematic.encode(w, height, l, "Astra house", "astra", palette,
-                java.util.Arrays.copyOf(cells, height * plane));
     }
 
     private static boolean edge(int i, int w, int plane) {

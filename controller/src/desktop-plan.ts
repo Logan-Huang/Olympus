@@ -41,8 +41,7 @@ export async function studioDraft(plan: ChatPlan, instruction: string) {
         tiles: finish.tile ? [finish.tile] : [], woods: wood ? [wood] : [] } }),
     });
     const a = proposal.action;
-    if (proposal.source === 'chatgpt' && a.type === 'drawing' && drawingDraft(instruction))
-      return 'Astra ' + JSON.stringify(a);
+    if (proposal.source === 'chatgpt' && a.type === 'schematic' && draft) return 'Schem ' + a.file;
     if (proposal.source !== 'chatgpt' || a.type !== 'design' || !a.studio || !a.concept)
       throw new Error('No approved concept');
     // Use the same closed receipt as the live Studio path. Never return raw model text.

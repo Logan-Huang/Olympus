@@ -36,6 +36,22 @@ final class NavigationTerrain {
     private boolean roof;
     void roofTrip() { roof = true; }
 
+    // Only walking opts in. Building sites, sprint-jump lanes and emergency landings
+    // still need ordinary traction. This view lasts for one movement decision.
+    private boolean allowIce;
+    private boolean sawIce;
+
+    NavigationTerrain onFoot() {
+        allowIce = true;
+        return this;
+    }
+
+    boolean sawIce() { return sawIce; }
+
+    static boolean solidIce(BlockState floor) {
+        return floor.is(Blocks.ICE) || floor.is(Blocks.PACKED_ICE) || floor.is(Blocks.BLUE_ICE);
+    }
+
     /** When feet straddle two treads, finish a descent toward the lower one
      * or step onto the verified high half to resume a climb. */
     boolean crossTread(Vec3 goal) {
@@ -251,7 +267,8 @@ final class NavigationTerrain {
             if (support.getX() != cell.x() || support.getZ() != cell.z()) continue;
             if (Protection.blocked(level, support)) return Surface.DANGER;
             var block = level.getBlockState(support);
-            if (dangerous(block)) return Surface.DANGER;
+            boolean ice = allowIce && solidIce(block);
+            if (!ice && dangerous(block)) return Surface.DANGER;
             if (hit.getDirection() != Direction.UP) continue;
             if (lip && (!support.equals(pos.below(2)) || !block.isCollisionShapeFullBlock(level, support))) {
                 return Surface.UNKNOWN;
@@ -320,7 +337,8 @@ final class NavigationTerrain {
                             && (takeoff && roof.isCollisionShapeFullBlock(level, top) || porch && eave);
                 }
             }
-            boolean drop = offset <= -2 && headroom && block.isCollisionShapeFullBlock(level, support)
+            if (ice) sawIce = true;
+            boolean drop = !ice && offset <= -2 && headroom && block.isCollisionShapeFullBlock(level, support)
                     && from - y <= player.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
                     && clear(px, y + 3.85, pz) && (offset > -3 || clear(px, y + 4.85, pz));
             return new Surface(y, headroom || country && above, drop);

@@ -1,7 +1,8 @@
 import type { StudioPlan } from './types.ts';
+import type { GroundBlock } from './landscape.ts';
 import { hash, texture, type Finish } from './textures.ts';
 import { opaque, sculpt, type Surface, type V3 } from './sculpt.ts';
-import { bearings, steps, type Dir } from './blocks.ts';
+import { bearings, connects, steps, type Dir } from './blocks.ts';
 import { localTile } from '../localTiles.ts';
 
 type Axis=0|1|2;
@@ -57,7 +58,7 @@ function finish(id:string,normal:Axis,sign:number,props:Cell['props'],surface?:S
 export const stride=14;
 /** One indexed mesh, with glazing batched at the end for a translucent pass.
  * Hidden faces are discarded and occlusion is baked at the surviving corners. */
-export function mesh(plan:StudioPlan) {
+export function mesh(plan:StudioPlan,ground?:GroundBlock[]) {
   if(plan.blocks.length>50000||plan.width>120||plan.depth>120||plan.height>120||!plan.blocks.length)throw Error('Plan exceeds studio bounds');
   const cells=new Map<number,Cell>(),cache=new Map<string,Cell>();
   const lamps:Lamp[]=[], lampsNear=new Map<number,Lamp[]>(), tiles=new Map<string,number>();
@@ -74,8 +75,10 @@ export function mesh(plan:StudioPlan) {
     }
     return i;
   };
-  for(const {x,y,z,state} of plan.blocks){
-    if(!Number.isInteger(x)||!Number.isInteger(y)||!Number.isInteger(z)||x<0||y<0||z<0||x>=plan.width||y>=plan.height||z>=plan.depth)throw Error('Placement exceeds plan bounds');
+  const geometry=ground?[...plan.blocks,...ground]:plan.blocks;
+  for(let i=0;i<geometry.length;i++){
+    const {x,y,z,state}=geometry[i]!;
+    if(i<plan.blocks.length && (!Number.isInteger(x)||!Number.isInteger(y)||!Number.isInteger(z)||x<0||y<0||z<0||x>=plan.width||y>=plan.height||z>=plan.depth))throw Error('Placement exceeds plan bounds');
     let cell=cache.get(state);
     if(!cell) {
       cell=spec(state);cache.set(state,cell);
@@ -127,7 +130,7 @@ export function mesh(plan:StudioPlan) {
     }
     return false;
   };
-  for(const {x,y,z} of plan.blocks){
+  for(const {x,y,z} of geometry){
     const cell=cells.get(key(x,y,z))!;
     const origin:V3=[x,y,z], near=lampsNear.get(bin(x,y,z));
     const variation=.94+.12*hash(x,y,z);
@@ -158,8 +161,8 @@ export function mesh(plan:StudioPlan) {
         if(plane===(sign>0?1:0)) {
           const other=cells.get(key(x+n[0],y+n[1],z+n[2]));
           if(other?.solid || (other?.id===id && (id==='water'||id.endsWith('glass'))))continue;
-          if(y===0 && d===1 && sign<0)continue;
-          if(y<2 && d!==1 && (x+n[0]<0||z+n[2]<0||x+n[0]===plan.width||z+n[2]===plan.depth))continue;
+          if(!ground && y===0 && d===1 && sign<0)continue;
+          if(!ground && y<2 && d!==1 && (x+n[0]<0||z+n[2]<0||x+n[0]===plan.width||z+n[2]===plan.depth))continue;
         }
         const s:Axis=d===0?2:0, t:Axis=d===1?2:1;
         const style=finish(id,d,sign,cell.props,surface);
@@ -197,7 +200,18 @@ export function mesh(plan:StudioPlan) {
         }
       }
     };
-    sculpt(cell.id,cell.props,{box,cross,lamp:()=>{}});
+    // Astra supplies item names. Vanilla derives connections after placement.
+    // Reconstruct those neighbours per block without changing shared properties.
+    let props=cell.props;
+    if(cell.id==='glass_pane'||cell.id.endsWith('_fence')){
+      props={...props};
+      for(const dir of bearings) {
+        const [dx,dz]=steps[dir];
+        const neighbour=cells.get(key(x+dx,y,z+dz));
+        if(neighbour && connects(cell.id,dir,neighbour.id))props[dir]='true';
+      }
+    }
+    sculpt(cell.id,props,{box,cross,lamp:()=>{}});
   }
   const solidCount=quads*6-glazing.length;
   indices.set(glazing,solidCount);

@@ -154,7 +154,8 @@ final class Conversations implements AutoCloseable {
         while (it.hasNext()) {
             Pending p = it.next();
             var reply = p.ticket().reply();
-            boolean expired = System.nanoTime() - p.start() > 45_000_000_000L;
+            long timeout = p.draft() || p.survey() != null ? AstraHouse.DRAWING_TIMEOUT_NS : 45_000_000_000L;
+            boolean expired = System.nanoTime() - p.start() > timeout;
             boolean connected = link.connected(p.ticket());
             if (connected && !expired && reply == null) continue;
             it.remove();
@@ -246,7 +247,11 @@ final class Conversations implements AutoCloseable {
             }
             return;
         }
-        finish(p, "failed", "No supported response available", proposal.source());
+        if (p.draft() || p.survey() != null) {
+            var issue = proposal.drawingIssue();
+            finish(p, "failed", issue == null ? "No Astra drawing arrived. Check the controller and Astra session."
+                    : issue.message + " You can generate again with the same brief.", proposal.source());
+        } else finish(p, "failed", "No supported response available", proposal.source());
     }
 
     boolean pending(Agent agent) { return pending.containsKey(agent); }

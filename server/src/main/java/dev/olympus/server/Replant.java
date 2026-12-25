@@ -36,6 +36,20 @@ final class Replant implements Skill {
     private ItemEntity fallen;
     private int ticks;
     private int index;
+    private boolean nursery;
+    private BlockPos plantedAt;
+
+    static Replant nursery(Claims claims, String species, BlockPos origin) {
+        for (var tree : TREES) {
+            if (!net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(tree.log).getPath().equals(species+"_log")) continue;
+            var planting = new Replant(claims,tree,origin,null);
+            planting.nursery = true;
+            return planting;
+        }
+        return null;
+    }
+
+    BlockPos plantedAt() { return plantedAt; }
 
     private Replant(Claims claims, Tree tree, BlockPos origin, ItemEntity fallen) {
         this.claims = claims;
@@ -104,13 +118,14 @@ final class Replant implements Skill {
         // One candidate per tick. The productive harvest never depends on finding a site.
         var offset = SPOTS[index++];
         var target = origin.offset(offset[0], 0, offset[1]);
-        if (claims.nearSettlement(target) || p.getBoundingBox().intersects(new AABB(target)) || !p.isWithinBlockInteractionRange(target.below(), 0)
-                || !clear(p, target) || !soil(p, target) || Place.occupied(p, target)
+        boolean snowy = nursery && thinSnow(p,target);
+        if (!nursery && claims.nearSettlement(target) || p.getBoundingBox().intersects(new AABB(target)) || !p.isWithinBlockInteractionRange(target.below(), 0)
+                || !snowy && (!clear(p, target) || !soil(p, target)) || Place.occupied(p, target)
                 || !space(p, target)) return Outcome.RUNNING;
         try {
             if (!reserve(p, target)) return Outcome.RUNNING;
             var ground = target.below();
-            var hit = Sight.aim(p, ground, Vec3.atBottomCenterOf(target).add(0, -0.03, 0), ClipContext.Fluid.ANY);
+            var hit = Sight.aim(p, snowy ? target : ground, Vec3.atBottomCenterOf(target).add(0, snowy ? 0.05 : -0.03, 0), ClipContext.Fluid.ANY);
             if (hit == null || hit.getDirection() != Direction.UP) return Outcome.RUNNING;
             int before = p.getInventory().countItem(tree.sapling);
             if (!Craft.select(p, slot) || !p.getMainHandItem().is(tree.sapling)
@@ -121,10 +136,20 @@ final class Replant implements Skill {
             Olympus.LOG.info("event=sapling agent={} kind={} at={} confirmed={}", p.getScoreboardName(),
                     net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(tree.sapling).getPath(),
                     target.toShortString(), planted);
+            if (planted) plantedAt = target.immutable();
             return planted ? Outcome.SUCCESS : Outcome.FAILED;
         } finally {
             claims.release(this);
         }
+    }
+
+    // A normal sapling use replaces one layer only if the soil below accepts
+    // it. Never inspect or excavate the hidden block underneath the snow.
+    private static boolean thinSnow(EntityPlayerMPFake p, BlockPos pos) {
+        var hit = Sight.aim(p,pos,Vec3.atBottomCenterOf(pos).add(0,.05,0),ClipContext.Fluid.ANY);
+        if (hit == null || hit.getDirection()!=Direction.UP) return false;
+        var state = p.level().getBlockState(pos);
+        return state.is(Blocks.SNOW) && state.canBeReplaced();
     }
 
     private static boolean clear(EntityPlayerMPFake p, BlockPos pos) {
@@ -173,7 +198,7 @@ final class Replant implements Skill {
         for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
             if (dx == 0 && dz == 0) continue;
             var neighbor = target.offset(dx, 0, dz);
-            if (!margin(p, neighbor)) return false;
+            if (!margin(p, neighbor) && !(nursery && thinSnow(p,neighbor))) return false;
         }
         // Reservation and protection checks only. Do not read terrain in the buffer.
         for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) {

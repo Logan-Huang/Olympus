@@ -75,13 +75,13 @@ final class SchematicSight {
         if (hit.getType() == HitResult.Type.BLOCK) learn(hit.getBlockPos());
     }
 
-    /** Evenly spread view directions, from steeply down to moderately up. */
+    /** Include steep upward views. A worker directly below an eave needs to
+     * see the open column above them before planning a climb to the ridge. */
     static Vec3[] directions(int count) {
         var out = new java.util.ArrayList<Vec3>();
         double golden = Math.PI * (3 - Math.sqrt(5));
         for (int i = 0; i < count; i++) {
             double y = 1 - 2 * (i + 0.5) / count;
-            if (y > 0.6) continue;
             double r = Math.sqrt(1 - y * y);
             out.add(new Vec3(Math.cos(golden * i) * r, y, Math.sin(golden * i) * r));
         }

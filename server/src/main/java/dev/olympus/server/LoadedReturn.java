@@ -2,6 +2,9 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 
@@ -91,6 +94,7 @@ final class LoadedReturn extends JobSteps {
     private boolean exitOnly;
     private boolean ravineBank;
     private boolean siteHaul;
+    private boolean checkedShore;
 
     LoadedReturn ravineBank() {
         ravineBank = true;
@@ -243,7 +247,16 @@ final class LoadedReturn extends JobSteps {
         // while still under a visible roof, bounded like a long stair.
         boolean explore = shortMine && levelMoves < 48 && steps < 108
                 || exitOnly && roof && startY < 0 && levelMoves < 80 && steps < Evidence.MAX_TREADS;
-        if (!checked && !climbing && failedWalks < 2 && (explore || Evidence.stepBudget(steps, startY, highest, lastRoof))
+        // A higher home is not evidence of a mine stair on an open frozen
+        // lake. Only the surface walker can cross ice without building on it.
+        boolean onIce = !roof && p.onGround() && NavigationTerrain.solidIce(p.level().getBlockState(here.below()));
+        if (onIce && !checkedShore && !exitOnly && home.getY() - here.getY() >= 5
+                && here.distSqr(home) > radius * radius) {
+            checkedShore = true;
+            var via = alongShore(p, here);
+            if (via != null) return new Walk(via, 1.5).surfaceTrip(here);
+        }
+        if (!onIce && !checked && !climbing && failedWalks < 2 && (explore || Evidence.stepBudget(steps, startY, highest, lastRoof))
                 && (uphill || failedWalks == 1 && visited.isEmpty())) {
             if (!p.onGround() || !Farm.ready(p)) return fail("lost the haul route");
             var terrain = new NavigationTerrain(p, false, true);
@@ -420,6 +433,26 @@ final class LoadedReturn extends JobSteps {
             return route.mineApproach(highest, keep);
         }
         return roof || exitOnly ? route.surfaceTrip(here) : route.timberReturn(here, tasks.claims());
+    }
+
+    // A high bank blocks the home bearing at eye level. Look along its face
+    // for a visible stretch of ice to approach from another angle. This is
+    // a waypoint only. The surface walker still validates every footfall.
+    private BlockPos alongShore(EntityPlayerMPFake p, BlockPos here) {
+        var direction = Vec3.atBottomCenterOf(home).subtract(p.position()).horizontal().normalize();
+        var obstruction = Sight.ray(p, p.getEyePosition().add(direction.scale(6)));
+        if (obstruction == null || obstruction.getType() != HitResult.Type.BLOCK || obstruction.isInside()
+                || !obstruction.getDirection().getAxis().isHorizontal()) return null;
+        var side = obstruction.getDirection().getClockWise();
+        for (int distance : new int[]{18, 12}) {
+            for (Direction heading : new Direction[]{side, side.getOpposite()}) {
+                var floor = here.relative(heading, distance).below();
+                var top = Vec3.atBottomCenterOf(floor).add(0, .99, 0);
+                if (Sight.hits(Sight.ray(p, top), floor) && Protection.canWalk(p, floor.above())
+                        && NavigationTerrain.solidIce(p.level().getBlockState(floor))) return floor.above();
+            }
+        }
+        return null;
     }
 
     private static boolean clearAscent(EntityPlayerMPFake p, NavigationTerrain terrain, NavigationRoute.Surface floor) {

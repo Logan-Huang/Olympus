@@ -4,7 +4,7 @@ import type { Bounds } from './areas.ts';
 import type { Point } from './mapMath.ts';
 import {depthOf,spans,tierName,type Span} from './studio/survival.ts';
 
-const side=z.int().min(7).max(64);
+const side=z.int().min(7).max(120);
 export const HouseSize=z.strictObject({width:side,depth:side});
 export type HouseSize=z.infer<typeof HouseSize>;
 export type StudioSize=Span|HouseSize;
@@ -30,7 +30,7 @@ export function fieldsFor(size:StudioSize):SizeFields {
   return {width:String(width),depth:String(depth)};
 }
 export function parseSize(fields:SizeFields) {
-  if(![fields.width,fields.depth].every(v=>/^\d{1,2}$/.test(v))) return;
+  if(![fields.width,fields.depth].every(v=>/^\d{1,3}$/.test(v))) return;
   return HouseSize.safeParse({width:Number(fields.width),depth:Number(fields.depth)}).data;
 }
 export const sizeText=(size:HouseSize)=>size.width+' × '+size.depth;

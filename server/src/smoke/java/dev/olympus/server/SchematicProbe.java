@@ -44,6 +44,17 @@ public final class SchematicProbe {
     private static final String BOOT = System.getProperty("olympus.test.schematicBoot", "");
     private static final String STUDIO = System.getProperty("olympus.test.studioFixture", "");
     private static final boolean ASTRA = PHASE == 93 && "astra".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean SNOW = PHASE == 93 && "snow".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean WINTER = PHASE == 93 && "winter".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean WINDOW_REST = PHASE == 93 && "windowRest".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean WINDOW = WINDOW_REST || PHASE == 93 && "window".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean PERMIT = PHASE == 93 && "permit".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean DRIFT = PERMIT || PHASE == 93 && "drift".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final ProtectedArea EXCLUSION = new ProtectedArea("minecraft:overworld", 4, -60, 4, 9, -60, 8);
+    private List<ProtectedArea> originalAreas, restrictedAreas;
+    private static final boolean EAVE = PHASE == 93 && "eave".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean COTTAGE = EAVE || PHASE == 93 && "cottage".equals(System.getProperty("olympus.test.schematicHands"));
+    private boolean secondFall;
     // The larger furnished export bills 117 oak logs plus 39 stripped oak
     // wood. A 16-tree grove cannot even cover those two lines.
     private static final boolean ESTATE_GROVE = "estate".equals(System.getProperty("olympus.test.studioJoinery"));
@@ -78,6 +89,7 @@ public final class SchematicProbe {
     private static final boolean SUPPLY = BANKS || "supply".equals(System.getProperty("olympus.test.schematicHands"));
     private static final int BUDGET = Integer.getInteger("olympus.test.schematicTicks", 0);
     private static final BlockPos ORIGIN = new BlockPos(0, -60, 0);
+    private static final BlockPos ROOF_STEP = ORIGIN.offset(5, 5, 3);
     private static final BlockPos WELL = ORIGIN.offset(7, 0, 2);
     private static final List<Agent> ALL = List.of(new Agent("Atlas", "Atlas"), new Agent("Hermes", "Hermes"),
             new Agent("Athena", "Athena"), new Agent("Ares", "Ares"), new Agent("Apollo", "Apollo"), new Agent("Iris", "Iris"));
@@ -170,6 +182,22 @@ public final class SchematicProbe {
             }
             check(!HANDS || crew.size() >= 2, "Use at least two residents to test joining");
             var assigned = HANDS ? crew.subList(0, crew.size()-1) : crew;
+            if (PERMIT) {
+                originalAreas = Protection.areas();
+                restrictedAreas = new java.util.ArrayList<>(originalAreas);
+                restrictedAreas.add(EXCLUSION);
+                try {
+                    Protection.configure(restrictedAreas);
+                    manager.launchSchematic(new CrewOrder<>(assigned,Map.of(),java.util.Set.of()), center, true);
+                    throw new AssertionError("Approved a site with a protected interior");
+                } catch (IllegalStateException expected) {
+                    check(expected.getMessage().contains("protected area") && manager.schematicBuild() == null
+                            && crew.stream().noneMatch(a -> StockProbe.tasks().busy(a))
+                            && !StockProbe.tasks().claims().inYard(center), "Rejected order consumed workers or land");
+                } finally {
+                    Protection.configure(originalAreas);
+                }
+            }
             String names = String.join("+", assigned.stream().map(Agent::alias).toList());
             // Keep the solo and volunteer microbenchmarks at their original crew sizes.
             LOG.info("SCHEMATIC_START {}", assigned.size() < CrewOrder.MIN
@@ -177,6 +205,14 @@ public final class SchematicProbe {
                     : manager.hallCrew(names, center));
             build = manager.schematicBuild();
             check(build != null && build.origin.equals(ORIGIN), "Unexpected schematic origin");
+            if (PERMIT) Protection.configure(restrictedAreas);
+            if (EAVE) roofStep(world);
+            if (WINDOW) windowReceipts();
+            if (WINDOW_REST) {
+                var resting = list.getPlayer(crew.getFirst().id());
+                resting.setHealth(4);
+                resting.getFoodData().setFoodLevel(10);
+            }
             if (SITE) check(build.snapshot().workers().size() == crew.size() - 1
                     && !build.snapshot().workers().contains(crew.getFirst().alias()), "Bad partial crew");
             if (HANDS) {
@@ -226,6 +262,27 @@ public final class SchematicProbe {
             if (PHASE == 95) throughput(world, "stalled");
             throw new AssertionError("No verified placement for 8000 ticks: " + status);
         }
+        if (PERMIT && Protection.areas().contains(EXCLUSION)) {
+            for (int x = 4; x <= 9; x++) for (int z = 4; z <= 8; z++)
+                check(world.getBlockState(ORIGIN.offset(x,0,z)).is(Blocks.SNOW), "Cut or placed in a protected cell");
+            for (var a : crew) check(!StockProbe.tasks().state(a).contains("unsafe or reserved cut"),
+                    "Dispatched a forbidden cut");
+            if (build.ticks() >= 300) {
+                check(build.verified() > 0 && build.verified() <= 150, "Permitted work stalled");
+                LOG.info("SITE_PERMISSION refused=true protected=30 progress={}", build.verified());
+                Protection.configure(originalAreas);
+            }
+        }
+        if (DRIFT && build.ticks() > 2000) throw new AssertionError("Drift stalled " + status);
+        if (SNOW && build.ticks() > 500 && build.verified() == 0)
+            throw new AssertionError("No clicks on snow after 500 ticks");
+        if (WINTER) {
+            if (!secondFall && build.ticks() > 50) {
+                secondFall = true;
+                world.setBlockAndUpdate(ORIGIN.offset(3,1,1), Blocks.SNOW.defaultBlockState());
+            }
+            check(build.ticks() <= 3600, "Winter workshop stalled " + status);
+        }
         check(!status.contains("stopped"), "Schematic build stopped: " + status);
         if (SITE) return startedOnSite(world, list);
         if (SUPPLY) {
@@ -245,6 +302,11 @@ public final class SchematicProbe {
             return true;
         }
         if (!status.contains("built")) return false;
+        if (WINDOW_REST) {
+            check(list.getPlayer(crew.getFirst().id()).getHealth() <= 4 && StockProbe.tasks().busy(crew.getFirst()),
+                    "Expected a teammate still recovering at sign-off");
+            check(!StockProbe.tasks().claims().inYard(ORIGIN), "Cleanup held the yard during recovery");
+        }
         if (HANDS) {
             var volunteer = list.getPlayer(crew.getLast().id());
             int paid = plan.bill.keySet().stream().mapToInt(id -> volunteer.getStats().getValue(Stats.ITEM_USED, item(id))).sum();
@@ -339,6 +401,141 @@ public final class SchematicProbe {
             for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++)
                 if (world.getBlockState(top.offset(x, 0, z)).isAir()) world.setBlockAndUpdate(top.offset(x, 0, z), leaf);
         return new Spec("glade", 9, 9, 9, blocks);
+    }
+
+    // Only the disposable world receives the existing shell, weather and raw inputs.
+    /** Both end strips of a small ridge still need to be reached over snowy eaves. */
+    /** Disposable setup only. A previous worker left a single tracked dirt step
+     * on the far eave, out of reach from the ground. */
+    @SuppressWarnings("unchecked")
+    private void roofStep(ServerLevel world) {
+        try {
+            // Seed only the receipts normally read by the constructor on resume.
+            // The real survey must recheck each cell and remove the tracked step.
+            var receipt = SchematicBuild.class.getDeclaredField("attempted");
+            receipt.setAccessible(true);
+            ((java.util.BitSet) receipt.get(build)).set(0, plan.targets.size());
+            var field = SchematicBuild.class.getDeclaredField("outstanding");
+            field.setAccessible(true);
+            var scaffold = (java.util.Set<BlockPos>) field.get(build);
+            world.setBlockAndUpdate(ROOF_STEP, Blocks.DIRT.defaultBlockState());
+            scaffold.add(ROOF_STEP);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static Spec cottage(ServerLevel world) {
+        var layers = List.of(
+                "LSSSSSL L.....L L.....L PPPPPPP .S...S. ..SSS..",
+                ".SSSSS. .LS.SL. .LS.SL. PLSPSLP .SS.SS. ..SSS..",
+                ".SPPPS. .SP..S. .S...S. PS...SP .S...S. ..SSS..",
+                ".SPPPS. .S..PS. ....... PS...SP .S...S. ..SSS..",
+                ".SPPPS. .SC.PS. .S...S. PS...SP .S...S. ..SSS..",
+                ".SSSSS. .LSSSL. .LS.SL. PLSSSLP .SSSSS. ..SSS..",
+                "....... ....... ....... P.....P .S...S. ..SSS..");
+        var b = new LinkedHashMap<BlockPos, String>();
+        for (int z = -6; z < 13; z++) for (int x = -6; x < 13; x++) {
+            int top = -1;
+            if (x >= 0 && x < 7 && z >= 0 && z < 7) for (int y = 0; y < 6; y++) {
+                var block = switch (layers.get(z).charAt(y * 8 + x)) {
+                    case 'S' -> Blocks.SANDSTONE;
+                    case 'L' -> Blocks.SPRUCE_LOG;
+                    case 'P' -> Blocks.SPRUCE_PLANKS;
+                    case 'C' -> Blocks.CRAFTING_TABLE;
+                    default -> null;
+                };
+                if (block == null) continue;
+                put(b, x, y, z, SchematicPlan.path(block));
+                if (!EAVE && y == 5 && (z < 2 || z > 4)) continue;
+                world.setBlockAndUpdate(ORIGIN.offset(x, y, z), block.defaultBlockState());
+                top = y;
+            }
+            world.setBlockAndUpdate(ORIGIN.offset(x, top + 1, z), Blocks.SNOW.defaultBlockState());
+        }
+        return new Spec("Snowy-Ridge", 7, 6, 7, b);
+    }
+
+    /** Disposable resume with both ends and all sides of a missing upright beam sealed. */
+    private static Spec window(ServerLevel world) {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int x=0; x<5; x++) for (int z=0; z<5; z++) {
+            put(blocks,x,0,z,"spruce_planks");
+            world.setBlockAndUpdate(ORIGIN.offset(x,0,z), Blocks.SPRUCE_PLANKS.defaultBlockState());
+        }
+        for (int y=1; y<=3; y++) {
+            put(blocks,2,y,2,"glass");
+            world.setBlockAndUpdate(ORIGIN.offset(2,y,2), Blocks.GLASS.defaultBlockState());
+        }
+        put(blocks,2,4,2,"spruce_log[axis=y]");
+        for (var side : net.minecraft.core.Direction.values()) {
+            if (side == net.minecraft.core.Direction.DOWN) continue;
+            var pos = new BlockPos(2,4,2).relative(side);
+            put(blocks,pos.getX(),pos.getY(),pos.getZ(),"spruce_planks");
+            world.setBlockAndUpdate(ORIGIN.offset(pos), Blocks.SPRUCE_PLANKS.defaultBlockState());
+        }
+        return new Spec("Studio-Sealed-Window",5,6,5,blocks);
+    }
+
+    private void windowReceipts() {
+        try {
+            for (var field : List.of("attempted","restoredGlass")) {
+                var receipt = SchematicBuild.class.getDeclaredField(field);
+                receipt.setAccessible(true);
+                for (int t=0; t<plan.targets.size(); t++) {
+                    String id = plan.targets.get(t).item();
+                    if (id.equals("glass") || field.equals("attempted") && id.equals("spruce_planks"))
+                        ((java.util.BitSet) receipt.get(build)).set(t);
+                }
+            }
+        } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+    }
+
+    private static Spec winter(ServerLevel world) {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int x = -12; x <= 16; x++) for (int z = -12; z <= 16; z++)
+            world.setBlockAndUpdate(ORIGIN.offset(x, 0, z), Blocks.SNOW.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.LAYERS, 2));
+        for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++) {
+            for (int y : new int[]{0, 3}) {
+                put(blocks, x, y, z, "spruce_planks");
+                world.setBlockAndUpdate(ORIGIN.offset(x,y,z), Blocks.SPRUCE_PLANKS.defaultBlockState());
+            }
+            world.setBlockAndUpdate(ORIGIN.offset(x,4,z), Blocks.SNOW.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.LAYERS, 1 + x));
+        }
+        world.setBlockAndUpdate(ORIGIN.offset(1,1,1), Blocks.SNOW.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.LAYERS, 3));
+        for (int x : new int[]{0,4}) {
+            put(blocks,x,1,0,"stone_bricks");
+            put(blocks,x,2,0,"glass");
+        }
+        return new Spec("Studio-Winter-Workshop", 5, 5, 5, blocks);
+    }
+
+    private static Spec drift(ServerLevel world) {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int x = -8; x < 23; x++) for (int z = -8; z < 20; z++)
+            world.setBlockAndUpdate(ORIGIN.offset(x,0,z), Blocks.SNOW.defaultBlockState());
+        for (int x = 4; x <= 9; x++) for (int z = 4; z <= 8; z++)
+            world.setBlockAndUpdate(ORIGIN.offset(x,0,z), Blocks.SNOW.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.LAYERS, 2));
+        for (int x = 0; x < 15; x++) for (int z = 0; z < 12; z++) put(blocks,x,0,z,"spruce_planks");
+        return new Spec("Studio-Drift", 15, 1, 12, blocks);
+    }
+
+    private static Spec snow(ServerLevel world) {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int x = 0; x < 7; x++) for (int z = 0; z < 7; z++) {
+            world.setBlockAndUpdate(ORIGIN.offset(x, 0, z), Blocks.SNOW.defaultBlockState());
+            put(blocks, x, 0, z, "sandstone");
+        }
+        for (int i = 1; i <= 2; i++) {
+            put(blocks, i, 1, 2, "chest");
+            put(blocks, 5, 1, 2+i, "chest");
+            put(blocks, i, 1, 5, "chest[facing=north,type=single,waterlogged=false]");
+        }
+        return new Spec("Studio-Snow-Lodge", 7, 2, 7, blocks);
     }
 
     private static Spec yards(ServerLevel world) {
@@ -527,6 +724,12 @@ public final class SchematicProbe {
             manager.hallCrew("Atlas+Ares+Apollo",center.east(14));
             second = manager.schematicBuild();
             var rows = manager.siteViews();
+            var selected = second.snapshot();
+            check(rows.getFirst().withoutDuplicate(selected).preview() != null
+                    && rows.getFirst().preview().schematic().drawing().cells().size() == 72
+                    && rows.getFirst().preview().x().equals(rows.getFirst().x())
+                    && rows.getLast().withoutDuplicate(selected).preview() == null,
+                    "Both sites must retain their own model and coordinates when the same design is built twice");
             check(rows.size()==2 && rows.getFirst().workers().contains("Iris") && rows.getLast().workers().contains("Atlas")
                     && rows.stream().allMatch(row -> row.workers().size()==3 && row.width()==6 && row.depth()==6)
                     && rows.stream().flatMap(row->row.workers().stream()).distinct().count()==6,
@@ -614,7 +817,7 @@ public final class SchematicProbe {
         spec = RIM ? rim(world) : NEAR ? yards(world) : LANDING ? landing() : PARALLEL ? panels() : quartz != null ? QuartzProbe.spec() : switch (PHASE) {
             case 94 -> hut();
             case 95 -> hall();
-            default -> PACK ? pack() : WALL ? wall() : TREED ? glade(world) : TOOLS ? toolGarden() : mixed(PHASE == 93);
+            default -> WINDOW ? window(world) : COTTAGE ? cottage(world) : DRIFT ? drift(world) : WINTER ? winter(world) : SNOW ? snow(world) : PACK ? pack() : WALL ? wall() : TREED ? glade(world) : TOOLS ? toolGarden() : mixed(PHASE == 93);
         };
         var folder = FabricLoader.getInstance().getConfigDir().resolve("olympus-blueprints");
         try {
@@ -685,6 +888,16 @@ public final class SchematicProbe {
                 check(r.materials().stream().anyMatch(line -> line.item().equals("stripped_oak_wood")
                         && line.tier().equals("buildable")), "No axe route for stripped oak wood");
             }
+        } else if (WINDOW) {
+            check(r.skipped().isEmpty() && plan.targets.size()==34, "Missing sealed window cells");
+        } else if (COTTAGE) {
+            check(r.skipped().isEmpty() && plan.targets.size() == 142, "Missing cottage cells");
+        } else if (DRIFT) {
+            check(r.skipped().isEmpty() && plan.targets.size() == 180, "Missing drift floor cells");
+        } else if (WINTER) {
+            check(r.skipped().isEmpty() && plan.targets.size() == 54, "Missing workshop targets");
+        } else if (SNOW) {
+            check(r.skipped().isEmpty() && plan.targets.size() == 55, "Expected snow, two pairs and two singles");
         } else if (ASTRA) {
             check(crew.size() >= 3 && r.skipped().isEmpty() && r.supplied() == 0 && plan.targets.size() == 97,
                     "Astra drawing must reopen with all 97 targets sourceable");
@@ -804,7 +1017,22 @@ public final class SchematicProbe {
         if (BOOT.equals("resume")) return;
         // Pillaring and mining make workers hungry. The navigator refuses discretionary walks when starving,
         // so every crew carries food, as a player would. Food is never a building material here.
-        for (var agent : crew) give(list.getPlayer(agent.id()), "bread", 24);
+        for (var agent : crew) {
+            // Hold one original worker in recovery until the other signs off.
+            if (WINDOW_REST && agent.equals(crew.getFirst())) continue;
+            give(list.getPlayer(agent.id()), "bread", 24);
+        }
+        if (WINTER) {
+            for (var agent : crew) {
+                var player = list.getPlayer(agent.id());
+                give(player, "cobblestone", 32);
+                give(player, "sand", 4);
+                give(player, "coal", 4);
+                give(player, "crafting_table", 1);
+                give(player, "dirt", 8);
+            }
+            return;
+        }
         if (PHASE == 94) return;
         if (PACK) {
             var p = list.getPlayer(crew.getFirst().id());
@@ -820,12 +1048,18 @@ public final class SchematicProbe {
         for (var line : plan.bill.entrySet()) {
             if (withheld(line.getKey())) continue;
             int total = line.getValue();
+            if (COTTAGE) {
+                if (EAVE || !line.getKey().equals("sandstone")) continue;
+                total = 12;
+            }
             int carriers = packDetails ? Math.clamp(total / 4, 1, crew.size()) : crew.size();
             for (int i = 0; i < carriers; i++) {
                 int share = total / carriers + (i < total % carriers ? 1 : 0);
                 if (PHASE == 95) share = Math.min(share, 64);
                 String stock = TOOLS && line.getKey().equals("stripped_oak_log") ? "oak_log" : line.getKey();
-                give(list.getPlayer(crew.get((i + k) % crew.size()).id()), stock, share);
+                // Only the active builder can carry the one replacement log.
+                var carrier = WINDOW_REST ? crew.getLast() : crew.get((i + k) % crew.size());
+                give(list.getPlayer(carrier.id()), stock, share);
             }
             k += packDetails ? carriers : 1;
         }
@@ -943,11 +1177,20 @@ public final class SchematicProbe {
 
     /** Every target matches, impossible blocks were skipped and no scaffold remains. */
     private void verify(ServerLevel world, net.minecraft.server.players.PlayerList list) {
+        if (EAVE) check(!world.getBlockState(ROOF_STEP).is(Blocks.DIRT), "Left a step on the eave");
         int exact = 0, tolerated = 0;
         for (var t : plan.targets) {
             var pos = ORIGIN.offset(t.x(), t.y(), t.z());
             var actual = world.getBlockState(pos);
             var target = plan.state(t);
+            if (SNOW && t.item().equals("chest") && t.z() != 5) {
+                check(actual.is(Blocks.CHEST), "Missing chest");
+                var box = net.minecraft.world.level.block.ChestBlock.getContainer(
+                        (net.minecraft.world.level.block.ChestBlock) Blocks.CHEST, actual, world, pos, false);
+                check(box != null && box.getContainerSize() == 54, "Expected a working double chest at " + pos);
+                exact++;
+                continue;
+            }
             var match = SchematicRules.compare(SchematicRules.State.parse(BlockStateParser.serialize(target)),
                     SchematicRules.State.parse(BlockStateParser.serialize(actual)));
             check(match != SchematicRules.Match.WRONG, "Expected " + BlockStateParser.serialize(target) + " at "
@@ -968,6 +1211,8 @@ public final class SchematicProbe {
             var s = world.getBlockState(pos);
             boolean inside = x >= 0 && z >= 0 && y < plan.height() && x < plan.width() && z < plan.length();
             if (inside) continue;
+            if (WINTER && (s.is(Blocks.SNOW) || s.is(Blocks.FURNACE) || s.is(Blocks.CRAFTING_TABLE))) continue;
+            if ((DRIFT || COTTAGE) && s.is(Blocks.SNOW)) continue;
             if (TOOLS && y == 0 && WELL.distManhattan(pos) <= 1) {
                 check(s.is(WELL.equals(pos) ? Blocks.WATER : Blocks.STONE), "Damaged irrigation at " + pos);
                 continue;
@@ -1019,7 +1264,19 @@ public final class SchematicProbe {
                     "Only the raw log may be supplied");
             LOG.info("SCHEMATIC_TOOLS stripped=1 tilled=1 paths=1 shields={} ticks={}", crew.size(), build.ticks());
         }
-        if (PHASE != 94 && !PACK && !BOOT.equals("resume")) {
+        if (WINTER) {
+            check(secondFall && world.getBlockState(ORIGIN.offset(1,1,1)).isAir()
+                    && world.getBlockState(ORIGIN.offset(3,1,1)).isAir(), "Indoor snow left behind");
+            for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++)
+                check(world.getBlockState(ORIGIN.offset(x,4,z)) == Blocks.SNOW.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.LAYERS, 1 + x),
+                        "Snow depth changed on roof");
+            for (var id : List.of("stone_bricks", "glass"))
+                check(!supplied.containsKey(id) && list.getPlayers().stream().mapToInt(p ->
+                        p.getStats().getValue(Stats.ITEM_USED, item(id))).sum() == 2, "Missing paid " + id);
+            LOG.info("WINTER_WORKSHOP indoorCleared=2 roofKept=25 bricks=2 glass=2");
+        }
+        if (PHASE != 94 && !PACK && !WINTER && !BOOT.equals("resume")) {
             for (var line : plan.bill.entrySet()) {
                 if (withheld(line.getKey()) || TOOLS && line.getKey().equals("stripped_oak_log")) continue;
                 var item = item(line.getKey());
@@ -1032,6 +1289,8 @@ public final class SchematicProbe {
                     LOG.info("STUDIO_SOIL paid={} uses={} pickups={} left={}", paid, dirtUses, picked, left);
                 }
                 int expected = RIM && line.getKey().equals("cobblestone") ? 0 : line.getValue();
+                if (COTTAGE) expected = !EAVE && line.getKey().equals("sandstone") ? 12 : 0;
+                if (WINDOW) expected = line.getKey().equals("spruce_planks") ? 0 : 1;
                 check(paid == expected, "Debit for " + line.getKey() + " was " + paid + ", expected " + expected);
             }
         }

@@ -19,7 +19,7 @@ final class TimberSweep {
     private int approach, ringTicks;
 
     TimberSweep(EntityPlayerMPFake p, BlockPos target, Treetops.Tree tree) {
-        var terrain = new NavigationTerrain(p, true);
+        var terrain = new NavigationTerrain(p, true).onFoot();
         if (tree != null) {
             var ends = new LinkedHashSet<NavigationRoute.Cell>();
             for (var pos : tree.cut) if (!tree.trunk(pos))

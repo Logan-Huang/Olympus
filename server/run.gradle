@@ -40,6 +40,7 @@ def registerServer = { String name, int phase ->
         if (phase) {
             dependsOn smokeMod
             // Run the roster check while a production launch waits for a design grant, without inference.
+            if (phase == 279) systemProperty 'olympus.test.iceHaul', providers.gradleProperty('iceHaul').getOrElse('false')
             if (phase == 255 && providers.gradleProperty('awaitDesign').getOrElse('false').toBoolean())
                 environment 'OLYMPUS_ASTRA_HOUSES', '0'
             if (phase == 90 && providers.gradleProperty('customHall').getOrElse('false').toBoolean()) {
@@ -510,6 +511,7 @@ def registerServer = { String name, int phase ->
                         || phase == 32 && providers.gradleProperty('ridgeMeal').getOrElse('false').toBoolean())
                     defaults.putAll(['level-seed':'7028296076307901882', 'difficulty':'normal'])
                 else if (phase == 220) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal'])
+                else if (phase == 279) defaults.putAll(['level-seed':'-7654968955367667136', 'view-distance':'10', 'difficulty':'normal'])
                 else if (phase == 182 && providers.gradleProperty('netherWild').getOrElse('false').toBoolean()) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal',
                     // The clock runs at ten times speed here. On a busy machine the watchdog takes the lag for one long tick.
                     'max-tick-time':'240000'])
@@ -725,6 +727,7 @@ registerServer('smokeBlazeRods', 181)
 registerServer('smokeNetherSearch', 182)
 registerServer('smokeDouse', 183)
 registerServer('smokeTimberField', 220)
+registerServer('smokeIceTimber', 279)
 registerServer('smokeHoles', 276)
 registerServer('smokeWildHoles', 277)
 registerServer('smokeUnfinishedTrees', 262)

@@ -118,7 +118,8 @@ final class Walk implements Skill {
 
     /** An injured worker can walk across a valley between the two hills.
      * Widen only the total height range. Emergency steps still descend at
-     * most one block at a time and never sprint or cut through a canopy. */
+     * most one block at a time and never sprint. A witnessed loop under
+     * leaves may open a gap, never cut the footing or jump off a crown. */
     void foodReturn(BlockPos from, Claims claims) {
         homeward();
         ridgeClaims = claims;
@@ -582,6 +583,13 @@ final class Walk implements Skill {
                         if (stale == LegRelay.POCKET) {
                             Olympus.LOG.info("event=route_pocket agent={} at={} cells={}", player.getScoreboardName(),
                                     player.blockPosition().toShortString(), pockets.getLast().size());
+                            if (recovery && homeward && ridgeClaims != null && player.getBlockY() >= 50) {
+                                if (clearing == null) clearing = new CanopyStep(ridgeClaims);
+                                if (clearing.leavePocket(player, goal.subtract(player.position()))) {
+                                    path.clear();
+                                    return Outcome.RUNNING;
+                                }
+                            }
                             skirtHillside(player, distance);
                             path.clear();
                             return Outcome.RUNNING;
@@ -589,14 +597,14 @@ final class Walk implements Skill {
                     }
                     // A broad crown may hide every route down. After a stalled search, try an
                     // adjacent natural leaf. Re-observe after each bounded cut.
-                    if (clearing != null && (goal.y + 1.25 < player.getY() || homeward && terrain.leaves(here))
+                    if (!recovery && clearing != null && (goal.y + 1.25 < player.getY() || homeward && terrain.leaves(here))
                             && (path.isEmpty() || stale >= LegRelay.CROWN)
                             && path.stream().noneMatch(step -> step.y() < player.getY())
                             && clearing.begin(player, terrain, goal.subtract(player.position()))) {
                         path.clear();
                         return Outcome.RUNNING;
                     }
-                    if (path.isEmpty() && clearing != null && clearing.openSide(player, terrain, failed)) {
+                    if (!recovery && path.isEmpty() && clearing != null && clearing.openSide(player, terrain, failed)) {
                         return Outcome.RUNNING;
                     }
                     if (homeward && clearing != null && stale > LegRelay.POCKET
@@ -751,6 +759,7 @@ final class Walk implements Skill {
 
         private NavigationTerrain view(EntityPlayerMPFake player) {
             var terrain = new NavigationTerrain(player, !recovery && goal.y < player.getY() - 1);
+            if (!mineStairs && !navigator.onRoof()) terrain.onFoot();
             if (!mineApproach && !recovery && floorLimit != Integer.MIN_VALUE) terrain.surfaceTrip();
             if (navigator.onRoof()) terrain.roofTrip();
             return terrain;

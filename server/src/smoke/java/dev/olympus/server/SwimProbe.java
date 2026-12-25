@@ -4,6 +4,7 @@ import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -24,7 +25,7 @@ public final class SwimProbe {
     private static final int GROUND = FEET - 1;
     private static final String WHO = "Atlas";
 
-    private enum Kind { LAKE, LEDGE, DIVE, CURRENT }
+    private enum Kind { LAKE, LEDGE, DIVE, CURRENT, TIMBER, GROVE }
 
     private record Trial(Kind kind, Vec3 start, BlockPos goal, Consumer<ServerLevel> build) {}
 
@@ -62,12 +63,27 @@ public final class SwimProbe {
                 // The far bank is a wall with a single gap opposite the start.
                 fill(level, 498, FEET, 6, 507, FEET + 1, 6, Blocks.STONE.defaultBlockState());
                 fill(level, 503, FEET, 6, 503, FEET + 1, 6, Blocks.AIR.defaultBlockState());
-            })).filter(t -> ONLY.isEmpty() || ONLY.contains(t.kind.name())).toList();
+            }),
+            timberTrial(Kind.TIMBER, 600, 8),
+            timberTrial(Kind.GROVE, 720, 24)).filter(t -> ONLY.isEmpty() || ONLY.contains(t.kind.name())).toList();
+
+    /** A nearby claimed trunk or a distant sighting beyond the local cutting radius. */
+    private static Trial timberTrial(Kind kind, int x, int width) {
+        int z = width + 3;
+        return new Trial(kind, at(x, FEET, kind == Kind.TIMBER ? -4 : -2), new BlockPos(x, FEET, z), level -> {
+            fill(level, x - 32, GROUND - 2, 0, x + 32, GROUND, width - 1, Blocks.WATER.defaultBlockState());
+            if (kind == Kind.GROVE)
+                fill(level, x - 5, GROUND, width, x + 5, GROUND, width + 1, Blocks.PACKED_ICE.defaultBlockState());
+            fill(level, x - 2, FEET + 3, z - 2, x + 2, FEET + 4, z + 2, Blocks.SPRUCE_LEAVES.defaultBlockState());
+            fill(level, x, FEET, z, x, FEET + 4, z, Blocks.SPRUCE_LOG.defaultBlockState());
+        });
+    }
 
     private final List<String> lines = new ArrayList<>();
     private int index = -1, wait, ticks, inWater, lowestAir, hurts, peakDrift;
     private Trial trial;
     private Swim dive;
+    private Gather timber;
     private float lowest;
     private double peakY, lipPeak = Double.NEGATIVE_INFINITY, westmost, eastmost;
     private boolean wasHurt, swam;
@@ -120,6 +136,11 @@ public final class SwimProbe {
                     p.setDeltaMovement(Vec3.ZERO);
                 }
                 case DIVE -> dive = Swim.dive(trial.goal, new BlockPos(400, FEET + 8, -6));
+                case TIMBER, GROVE -> {
+                    p.getInventory().clearContent();
+                    timber = trial.kind == Kind.GROVE ? new Gather(StockProbe.tasks().claims(), 3, null).search(0)
+                            : new Gather(StockProbe.tasks().claims(), 3, null, 24);
+                }
             }
             return false;
         }
@@ -142,7 +163,19 @@ public final class SwimProbe {
             case LAKE, CURRENT -> arrival(p, command);
             case LEDGE -> ledge(p);
             case DIVE -> dive(p);
+            case TIMBER, GROVE -> timber(p);
         };
+    }
+
+    private boolean timber(EntityPlayerMPFake p) {
+        var outcome = timber.tick(p);
+        int logs = p.getInventory().countItem(Items.SPRUCE_LOG);
+        if (logs < 3 && outcome == Skill.Outcome.RUNNING) return false;
+        timber.stop(p);
+        if (logs < 3 || !swam || p.isInWater() || p.getZ() < trial.goal.getZ() - 3 || lowestAir < SwimPlan.SAFE_FLOOR)
+            throw new AssertionError("Failed timber crossing at " + p.position() + " logs=" + logs + " " + timber.detail());
+        report(p, "spruce=" + logs);
+        return next();
     }
 
     private boolean arrival(EntityPlayerMPFake p, Consumer<String> command) {

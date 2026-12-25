@@ -7,6 +7,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CrewOrderTest {
+    @Test void preferTheRoomierBuildUntilItsOpenWorkRunsLow() {
+        double cottage = CrewOrder.volunteerDemand(7, 7, 142, 9);
+        assertTrue(CrewOrder.volunteerDemand(26, 13, 1104, 5) > cottage);
+        assertTrue(CrewOrder.volunteerDemand(26, 13, 3, 5) < cottage);
+        assertTrue(CrewOrder.volunteerDemand(7, 7, 142, 4) > cottage);
+    }
+
     private final List<Integer> six = List.of(1,2,3,4,5,6);
     @Test void failedWalkDelaysOnlyThatWorkerAtThatSite() {
         var oakbrook = new ConstructionJob.Approaches();

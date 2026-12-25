@@ -6,6 +6,7 @@ uniform vec3 eye, rightAxis, above, forwardAxis;
 uniform vec2 lens, shift;
 uniform vec3 origin, sun, sunRight, sunUp;
 uniform float shadowRadius;
+uniform bool surveyed;
 vec4 project(vec3 p) {
   vec3 v=p-eye;
   float d=dot(v,forwardAxis);
@@ -65,7 +66,7 @@ in vec3 uv,point,n,baked;
 flat in vec2 fx;
 out vec4 pixel;
 void main() {
-  if(point.y<1.9)discard;
+  if(!surveyed && point.y<1.9)discard;
   vec4 sampleColor=texture(atlas,uv);
   if(sampleColor.a<.45 && fx.y!=3.)discard;
   vec3 base=sampleColor.rgb, view=normalize(eye-point);
@@ -151,7 +152,9 @@ void main(){
     mountain=mix(mountain,vec3(.99,.817,.61),pow(flare,7.)*.62);
     sky=mix(sky,mountain+soft*.17,1.-smoothstep(edge-.001,edge+.001,h));
   }
-  if(h<-.001){
+  if(surveyed){
+    sky=mix(sky,vec3(.56,.70,.83),smoothstep(-.06,.08,-h));
+  } else if(h<-.001){
     float d=(eye.y-1.91)/-h;
     vec3 p=eye+d*ray;
     float distanceFromSite=length(max(abs(p.xz-origin.xz)-extent,vec2(0.)));

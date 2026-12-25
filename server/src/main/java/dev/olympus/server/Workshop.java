@@ -377,6 +377,7 @@ final class Workshop {
         if (p.getInventory().countItem(furnace ? Items.FURNACE : Items.CRAFTING_TABLE) == 0)
             return new Installation(tasks.craft(item, 1), null);
         Excavate recess = null;
+        BlockPos drift = null;
         for (var side : new Direction[]{forward.getClockWise(), forward.getCounterClockWise(), forward, forward.getOpposite()}) {
             if (furnace && side.getAxis() == forward.getAxis()) continue;
             var pos = p.blockPosition().relative(side);
@@ -401,9 +402,11 @@ final class Workshop {
             var point = Vec3.atCenterOf(pos);
             var hit = Sight.ray(p, point);
             if (hit == null) continue;
-            if (hit.getType() == HitResult.Type.MISS && p.level().getBlockState(pos).isAir()
-                    && !Place.occupied(p, pos) && Place.support(p, pos, true) != null)
+            if (!Place.occupied(p, pos) && (hit.getType() == HitResult.Type.MISS && p.level().getBlockState(pos).isAir()
+                    && Place.support(p, pos, true) != null || Place.stationSnow(p, pos) != null))
                 return new Installation(furnace ? tasks.place(item, pos).portableKiln() : tasks.place(item, pos), pos);
+            if (Sight.hits(Sight.ray(p, Vec3.atBottomCenterOf(pos).add(0, .06, 0)), pos)
+                    && p.level().getBlockState(pos).is(Blocks.SNOW) && !Place.occupied(p, pos)) drift = pos;
             // Keep the return route clear. Only side walls may be excavated.
             if (side.getAxis() == forward.getAxis()) continue;
             if (!Sight.hits(hit, pos)) continue;
@@ -431,11 +434,15 @@ final class Workshop {
                     }
                     if (!tasks.claims().inYard(spot) && !tasks.claims().building(spot)
                             && Protection.permits(p, spot) && !Place.occupied(p, spot)
-                            && Place.support(p, spot, true) != null && p.level().getBlockState(spot).isAir())
+                            && (Place.support(p, spot, true) != null && p.level().getBlockState(spot).isAir()
+                            || Place.stationSnow(p, spot) != null))
                         return new Installation(furnace ? tasks.place(item, spot).portableKiln() : tasks.place(item, spot), spot);
                 }
             }
         }
+        // A drift needs a real cut first. On the next pass the installer
+        // rechecks the exposed support and its permission before placing.
+        if (drift != null) return new Installation(new SchematicBreak(tasks.claims(), drift).snowOnly(), null);
         if (recess != null) return new Installation(recess, null);
         // Once a stone pick breaks, a miner may have no tool to cut the
         // recess. A portable bench can borrow the dry stair for one craft

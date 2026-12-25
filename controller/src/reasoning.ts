@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { ArchitecturePlan, Design, DialoguePlan, GameplayPlan, Style, StudioStyle, StudioDecor, type Action, type Site, type MaterialChoices } from './contracts.js';
 import { respectsBrief, type DesignFields } from './design.js';
 import { conceptCode, StudioConcept } from './concept.js';
-import { DrawingAction, type District, type HouseSurvey } from './contracts.js';
-import { houseCells } from './house-drawing.js';
+import { type District, type HouseSurvey } from './contracts.js';
+import { astraSchematic, fileInstructions } from './astra-schematic.js';
+import { studioBlock, studioPaletteGuide, DrawingValidation, type DrawingIssue } from './house-drawing.js';
 import { districtPrompt, districtVote } from './district.js';
 import { InferenceError } from './queue.js';
 import { tidySpeech } from './chat.js';
@@ -82,16 +83,26 @@ export function prompt(input: ReasoningInput) {
   };
   if (input.task === 'architecture') {
     if (input.house || input.drawing) {
-      const format = z.toJSONSchema(z.strictObject({action:DrawingAction}),{target:'draft-7'});
-      return { format, output:3000, system:[
-        'Design a unique survival Minecraft house from scratch. You author every block including floor, walls, windows, roof, interior and entry. No template will supply missing parts.',
-        'Reply only with compact JSON under 3900 characters. Shape {"action":{"type":"drawing","width":integer,"depth":integer,"strokes":["block x y z X Y Z",...]}}. Use 4 to 96 strokes. Integers only. Each stroke fills a solid inclusive cuboid from the lower coordinates to the higher. Later strokes overwrite earlier ones. Use air to carve. No namespace, properties, prose or commands.',
+      const format = {type:'string'};
+      const supplies = studioSupplies(input);
+      return { format, output:24000, system:[
+        'Design the specific Minecraft survival building requested, from scratch. You author every block including floor, walls, windows, roof, interior and entry. No template will supply missing parts. A tower, lighthouse or other landmark must keep its distinctive function and silhouette.',
+        fileInstructions,
         'Origin is northwest at ground level. x increases east, z south, y up. Stay inside width and depth starting at 0. Build a floor at y=0, leave a walkable two-high opening to the outside at y=1,2 leading to at least four covered interior floor cells. Enclose the room, connect every mass to the ground by face neighbours, provide headroom and a weatherproof roof.',
-        'Read the relative surface north up from west to east. 0..9 then a..z are rising heights, W water, L lava, T trees, ? unknown. Fit the entry, footprint and roof to the terrain. Preserve slopes. Favour abundant local resources. A sighting is not inventory.',
+        'Read the relative surface north up from west to east. 0..9 then a..z are rising heights, W water, L lava, T trees, ? unknown. Fit the entry, footprint and roof to the terrain. Keep slopes and shorelines intact. Step entrances into the contour and vary the outline. Leave the natural ground outside the walls and porch open, with no rectangular apron. Ground describes local cover only. Favour abundant local resources. A sighting is not inventory.',
+        'Choose a silhouette that belongs on this site. Let the entrance face a walkable approach. Give it depth with a recessed door, projecting lintel or sheltered porch. Repeat a deliberate rhythm of inset windows, contrasting frames and sills. Detail the sides and back. Use the local palette for a distinct base, wall and roof.',
+        'Check the final grid after carving. Keep the entrance clear through every layer of the wall to an open room over the ground floor. Use only permitted IDs, even for details. If lighting is unavailable, express a lantern room with allowed glazing. Use only states the crew can build. Carve openings through the entire wall.',
+        'Build a hollow roof with overhanging eaves. Keep the attic empty and shell one block thick, with overlapping edges between rising courses. Avoid solid roof pyramids, hidden filler and duplicate workstations. Where allowed, use glass_pane for economical glazing, bottom slabs for eaves or steps, and fences for rails. Leave air above chests and an aisle in front. Place double chests in isolated adjacent pairs.',
         ...(input.house ? [
-          'Choose width and depth each 5..11, y=0..8. Maximum 384 final blocks. Treat any brief as design preferences only. Keep the first shelter economical. Only use listed materials and air. For materials outside gatherable, never exceed the stock count. Resources count nearby columns, timber is the dominant tree. Sandstone takes four sand, avoid timber in deserts. Surroundings are centred on the plot with stride two. Leave space outside for any separately requested portal.',
+          'Choose width and depth each 5..11, y=0..8. Maximum 384 final blocks. Treat any brief as design preferences only. Keep the first shelter economical. Only use listed materials and air with no properties. Limit the sum of all run volumes to 6000. For materials outside gatherable, never exceed the stock count. Resources count nearby columns, timber is the dominant tree. Sandstone takes four sand, avoid timber in deserts. Surroundings are centred on the plot with stride two. Leave space outside for any separately requested portal.',
         ] : [
-          'Use the exact requested plot dimensions. y=0..31. At most 32768 blocks. Interpret the creative brief as design preferences only. When a map is attached, use only air and items after Allowed, item=count is a hard limit. Stay in the Safe bounds if given. Without a map use ordinary survival materials from air, sandstone, red_sandstone, cobblestone, cobbled_deepslate, stone, stone_bricks, glass, bricks, dirt, crafting_table, bookshelf, chest, furnace, obsidian, enchanting_table and overworld wood species with _log or _planks.',
+          `Return width ${input.fixed?.width} and depth ${input.fixed?.depth} exactly. Coordinates are zero-based, x=0..${(input.fixed?.width??1)-1}, z=0..${(input.fixed?.depth??1)-1}, y=0..${Math.min(118,Math.floor(1048576/((input.fixed?.width??1)*(input.fixed?.depth??1))))-1}. At most 50000 occupied blocks and 256 states. Interpret the creative brief as design preferences only. When a map is attached, use only air and items after Allowed, item=count is a hard limit. Stay in the Safe bounds if given. Without a map choose survival materials such as wood, stone, sandstone, deepslate, quartz, prismarine, copper, lanterns, stained glass, carpets, bookshelves and workstations. Use directional stairs [facing=north,half=bottom], slabs [type=top], beams [axis=x], doors [half=upper,facing=south] with matching lowers or ladders [facing=east] where appropriate.`,
+          'Treat the plot as an envelope. For a large house vary the setbacks, heights and rooflines of connected wings. Give requested rooms their own usable interior and open passage. Layer structural ribs, eaves, railings, balconies, service spaces and interior details where appropriate. Do not trade usable rooms for ornament. Do not pad a small design. Check all coordinates, materials, support and entry after overwrites.',
+          ...(supplies ? ['The 13 by 13 sample grid spans the larger of the plot or 25 blocks on each axis, centered on the site. The Safe ranges are exact local block coordinates, inclusive.',
+            'This plot permits ONLY air and the following materials. Counts are maximum final blocks. ' +
+            [...supplies].map(([item,count])=>Number.isFinite(count)?item+'='+count:item).join(', ') + '.'] : [studioPaletteGuide]),
+          'Plan the approach, circulation, elevations and usable rooms before writing the file. Give large builds a recognizable skyline and a visual hierarchy from a distance, then add fine details at player height. Keep service areas accessible, with room for the actual redstone, planting or storage requested. Use only materials permitted for this site.',
+          'Critical final check for towers and tall builds. Draw continuous vertical load-bearing walls or posts from the foundation. Keep an unbroken column through each change of width. Upper and lower courses must overlap at a common x,z in consecutive layers. Rest balconies on the walls, glazing directly on the balcony, and the roof directly on the glazing or posts. Connect spires and trim to a face. A diagonal or corner touch floats and rejects the entire drawing. Do not carve through the supports. Make sure every cell has a face-connected path to y=0.',
         ]),
       ].join('\n') };
     }
@@ -183,28 +194,45 @@ export function prompt(input: ReasoningInput) {
 }
 
 // Recheck every provider, including providers without native constrained output.
+// Repeat only closed material IDs and counts from the mapped Studio suffix.
+// Keep all free-form brief text out of the system instructions.
+function studioSupplies(input: ReasoningInput) {
+  if (!input.drawing || !input.remoteContext) return;
+  let facts: unknown;
+  try { facts=JSON.parse(input.remoteContext); } catch { return; }
+  const instruction=z.object({instruction:z.string().max(512)}).safeParse(facts);
+  if (!instruction.success) return;
+  const match=/ · Allowed ([a-z_0-9= ]+)(?: · Safe x \d+\.\.\d+ z \d+\.\.\d+)? · Drawing$/u.exec(instruction.data.instruction);
+  if (!match?.[1]) {
+    if (instruction.data.instruction.includes(' · Map ')) throw new DrawingFailure('MATERIAL');
+    return;
+  }
+  const supplies=new Map<string,number>();
+  for (const token of match[1].trim().split(/ +/u)) {
+    const item=/^([a-z_]+)(?:=(\d{1,7}))?$/u.exec(token);
+    if (!item?.[1] || !studioBlock(item[1]) || item[1]==='air' || supplies.has(item[1])) throw new DrawingFailure('MATERIAL');
+    supplies.set(item[1],item[2]===undefined?Infinity:Number(item[2]));
+  }
+  return supplies;
+}
+
+export class DrawingFailure extends InferenceError {
+  readonly issue: DrawingIssue;
+  override get countsAsServiceFailure() { return this.issue === 'RESPONSE'; }
+  constructor(issue: DrawingIssue) { super('invalid_response'); this.issue=issue; }
+}
+
 export function parsePlan(input: ReasoningInput, value: unknown): Action {
   if (input.house || input.drawing) {
     if (input.task !== 'architecture' || input.district || input.site || input.technical || input.concept
         || input.house && (input.drawing || input.studio || input.fixed || input.palette)
         || input.drawing && !input.studio) throw new InferenceError('invalid_response');
-    const plan=z.strictObject({action:DrawingAction}).safeParse(value);
-    if (!plan.success) throw new InferenceError('invalid_response');
-    const drawing=plan.data.action;
-    if (input.drawing && (drawing.width!==input.fixed?.width || drawing.depth!==input.fixed.depth))
-      throw new InferenceError('invalid_response');
+    if (typeof value !== 'string') throw new DrawingFailure('FORMAT');
     try {
-      const cells=houseCells(drawing,input.house?.materials);
-      if (input.house) {
-        const left={...input.house.stock};
-        for(const {item} of cells) if (!input.house.gatherable.includes(item)) {
-          left[item]=(left[item]??0)-1;
-          if (left[item]<0) throw Error('Insufficient stock');
-        }
-      }
+      return astraSchematic(value,input.fixed,input.house,studioSupplies(input));
+    } catch (error) {
+      throw new DrawingFailure(error instanceof DrawingValidation ? error.issue : 'FORMAT');
     }
-    catch { throw new InferenceError('invalid_response'); }
-    return drawing;
   }
   if (input.district) {
     if (input.task !== 'architecture' || input.site || input.palette || input.studio || input.fixed)
@@ -276,6 +304,8 @@ export interface ProviderUsage {
   cooldownMs?: number;
   lastElapsedMs?: number;
   lastModelMs?: number;
+  lastDrawing?: { stage: 'request' | 'stream' | 'completion' | 'validation' | 'accepted';
+    bytes?: number; characters?: number; issue?: DrawingIssue };
   health?: 'unknown' | 'warming' | 'ready' | 'unavailable' | 'error';
 }
 

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { landscape } from './landscape';
 import { Maximize, Minimize, Minus, Orbit, Pause, Plus, RotateCcw } from 'lucide-react';
 import type { StudioPlan } from './types.ts';
 import { home, scene, type Camera } from './studioRender';
@@ -24,12 +25,17 @@ function TextureInfo({assets}:{assets:Assets}) {
   </details>;
 }
 
-export function StudioScene({plan,front,cutaway=false,custom=false}:{plan:StudioPlan;front?:number;cutaway?:boolean;custom?:boolean}) {
+export function StudioScene({plan,front,cutaway=false,custom=false,patch}:{plan:StudioPlan;front?:number;cutaway?:boolean;custom?:boolean;patch?:string|undefined}) {
+  const site=useMemo(()=>custom?landscape(plan,patch):undefined,[plan,patch,custom]);
+  const [showSite,setShowSite]=useState(true);
+  const ground=showSite?site?.blocks:undefined;
+  const mapped=!!ground;
   const canvas=useRef<HTMLCanvasElement>(null),shell=useRef<HTMLDialogElement>(null);
   const bearing=front??(Math.max(plan.width,plan.depth)<32?0:null);
-  const initial=()=>bearing==null ? home() : {...home(), yaw:bearing+(cutaway?.22:.45), pitch:cutaway?1.17:.29};
+  const initial=()=>bearing==null ? home() : {...home(), yaw:bearing+(cutaway?.22:.45),
+    pitch:cutaway?1.17:mapped?.49:.29,zoom:mapped?.76:1};
   const camera=useRef(initial()),pointer=useRef<Pointer|null>(null),controls=useRef<Control|null>(null);
-  const lastView=useRef({bearing,cutaway});
+  const lastView=useRef({bearing,cutaway,mapped});
   const [large,maximize]=useState(false), [orbit,spin]=useState(false);
   const [failure,fail]=useState(''), [loading,load]=useState(true);
   const [assets,setAssets]=useState<Assets>();
@@ -49,9 +55,9 @@ export function StudioScene({plan,front,cutaway=false,custom=false}:{plan:Studio
     maximize(full);
   };
   useEffect(()=>{
-    if(lastView.current.bearing!==bearing || lastView.current.cutaway!==cutaway) {
+    if(lastView.current.bearing!==bearing || lastView.current.cutaway!==cutaway || lastView.current.mapped!==mapped) {
       camera.current=initial();
-      lastView.current={bearing,cutaway};
+      lastView.current={bearing,cutaway,mapped};
     }
     const el=canvas.current!;
     let drawing:ReturnType<typeof scene>|undefined,frame=0,last=0,running=false,visible=true,blocked=false;
@@ -64,7 +70,7 @@ export function StudioScene({plan,front,cutaway=false,custom=false}:{plan:Studio
           // The studio landscape clips geometry below Y 1.9. Custom layouts
           // start at the paid floor, unlike preset scenes with two terrain layers.
           const view=custom?{...plan,height:plan.height+2,blocks:plan.blocks.map(b=>({...b,y:b.y+2}))}:plan;
-          drawing=scene(el,view,front);
+          drawing=scene(el,view,front,ground);
           setAssets(drawing.assets);
         }
         catch(error){
@@ -108,7 +114,7 @@ export function StudioScene({plan,front,cutaway=false,custom=false}:{plan:Studio
       el.removeEventListener('webglcontextrestored',restored);
       controls.current=null;cancelAnimationFrame(frame);drawing?.dispose();
     };
-  },[plan,version,front,bearing,cutaway,custom]);
+  },[plan,version,front,bearing,cutaway,custom,ground,mapped]);
   return <dialog className="villa-view" ref={shell} open role={large?'dialog':'region'} aria-label={plan.name+' in 3D'}
     onCancel={e=>{e.preventDefault();expand(false);}}
     onKeyDown={e=>{
@@ -144,6 +150,11 @@ export function StudioScene({plan,front,cutaway=false,custom=false}:{plan:Studio
     />
     {failure||loading?<div className="villa-loading" role="status">{failure||<div>Preparing the model…<progress aria-label="Rendering preview"/></div>}</div>
       :assets&&<TextureInfo assets={assets}/>}
+    {site&&<div className="villa-site" role="group" aria-label="Preview surroundings"
+      title={'Surveyed surface · '+site.covered+'/'+site.area+' plot columns mapped · Floor Y '+site.y+' · Materials approximated from map colours'}>
+      <button aria-pressed={mapped} onClick={()=>setShowSite(true)}>On terrain</button>
+      <button aria-pressed={!mapped} onClick={()=>setShowSite(false)}>House only</button>
+    </div>}
     <div className="villa-controls" role="group" aria-label="View controls">
       {!failure && <>
         <button onClick={()=>rotate(!orbit)} title={orbit?'Pause':help} aria-pressed={orbit}>

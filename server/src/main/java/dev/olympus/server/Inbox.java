@@ -14,7 +14,7 @@ import java.util.UUID;
 final class Inbox implements AutoCloseable {
     record Message(UUID nonce, String purpose, String body) {
         boolean studio() {
-            return purpose.equals("design") && body.matches("Studio (?:draft )?(Cottage|Gallery|Manor|Custom [0-9]{1,2}x[0-9]{1,2}) · .+");
+            return purpose.equals("design") && body.matches("Studio (?:draft )?(Cottage|Gallery|Manor|Custom [0-9]{1,3}x[0-9]{1,3}) · .+");
         }
         boolean studioDraft() { return studio() && body.startsWith("Studio draft "); }
     }
@@ -71,7 +71,7 @@ final class Inbox implements AutoCloseable {
 
     void publish(UUID id, Agent agent, String purpose, String status, String text, String source, long elapsed) {
         replies.put(id, new Reply(id, agent.alias(), purpose, status, text, source,
-                Math.clamp(elapsed, 0L, 120000L), System.currentTimeMillis()));
+                Math.clamp(elapsed, 0L, purpose.equals("design") ? 310000L : 120000L), System.currentTimeMillis()));
         // Make room for drawings within the native reader's 128 KiB window. Keep pending nonces.
         while (replies.values().stream().mapToInt(r -> r.text().length()).sum() > 64000) {
             var old = replies.values().stream().filter(r -> !r.status().equals("pending") && !r.nonce().equals(id))

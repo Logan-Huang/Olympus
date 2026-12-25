@@ -45,9 +45,11 @@ final class AstraHouse {
         if (r.timber() != null) {
             options.add(r.timber() + "_log");
             options.add(r.timber() + "_planks");
+            options.add(r.timber() + "_slab");
+            options.add(r.timber() + "_fence");
             options.addAll(List.of("crafting_table", "chest"));
         }
-        if (r.sand() + r.redSand() > 0 && r.rock() > 0) options.add("glass");
+        if (r.sand() + r.redSand() > 0 && r.rock() > 0) options.addAll(List.of("glass", "glass_pane"));
         if (r.rock() > 0) options.add("furnace");
         options.addAll(stock.keySet());
         return options.stream().filter(s -> AstraDrawing.MATERIAL.matcher(s).matches()).limit(32).toList();
@@ -83,8 +85,11 @@ final class AstraHouse {
         return new Survey(resources, map, materials, materials(resources, Map.of()), Map.copyOf(stock), homes, portal);
     }
 
+    // Allow five seconds beyond the five-minute controller deadline.
+    static final long DRAWING_TIMEOUT_NS = 305_000_000_000L;
+
     Protocol.Drawing poll() {
-        if (link.connected(ticket) && System.nanoTime() - start < 40_000_000_000L) {
+        if (link.connected(ticket) && System.nanoTime() - start < DRAWING_TIMEOUT_NS) {
             var reply = ticket.reply();
             if (reply == null) return null;
             if (reply instanceof Protocol.Proposal vote && vote.source().equals("chatgpt")

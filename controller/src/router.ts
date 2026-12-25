@@ -5,7 +5,7 @@ import { OllamaOptionsSchema, OllamaProvider, type OllamaOptions } from './ollam
 import { slots, slotId } from './profiles.js';
 import type { ChatPlan } from './plan-provider.js';
 import { InferenceError } from './queue.js';
-import type { ReasoningInput, ReasoningProvider } from './reasoning.js';
+import { DrawingFailure, type ReasoningInput, type ReasoningProvider } from './reasoning.js';
 
 const name = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u);
 const route = z.array(name).max(8).default([]);
@@ -177,6 +177,7 @@ export class ProviderRouter {
         return { action, source: target.kind };
       } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof DrawingFailure) throw error;
         // A real failure outranks another target's local refusal, so the circuit still sees it.
         if (error instanceof InferenceError) failure = error.code === 'budget' && attempted ? failure : error;
         else if (error instanceof DOMException && error.name === 'TimeoutError') failure = new InferenceError('deadline');

@@ -35,7 +35,7 @@ export function matchingReview(review: StudioReview | undefined, project: Projec
 /** "Studio-Emberridge-Cottage.schem" is "Emberridge Cottage", as the server names it in Projects. */
 export function designTitle(file: string): string {
   const base = file.replace(/\.(?:schem|litematic|nbt|json)$/u, '');
-  const title = base.startsWith('Studio-') ? base.slice(7).replace(/-/gu, ' ').trim() : base;
+  const title = base.startsWith('Studio-') ? base.replace(/^Studio-(?:Astra-)?/u,'').replace(/-/gu, ' ').trim() : base;
   return title || file;
 }
 

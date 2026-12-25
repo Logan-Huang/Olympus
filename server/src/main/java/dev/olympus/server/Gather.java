@@ -204,13 +204,15 @@ final class Gather implements Skill {
     @Override
     public Outcome tick(EntityPlayerMPFake player) {
         if (bench != null && !bench.owns(player, target)) return fail("portable table ownership lost");
-        if (++ticks > patience() || stageTicks++ > (stage == Stage.REJOIN || lead != null ? 1000 : 400))
+        // Swim enforces its own timeout. A channel must not spend the entire approach budget.
+        boolean crossing = scout.crossing() != null || (lead != null || step instanceof Walk) && Swim.deliberate(player);
+        if (++ticks > patience() || !crossing && stageTicks++ > (stage == Stage.REJOIN || lead != null ? 1000 : 400))
             return fail("timeout");
         // Starvation may have hurt the miner during crafting. Finish packing
         // only the bench this escape just placed within arm's reach.
         boolean ownBench = bench != null && bench.escaping() && player.isAlive()
                 && player.blockPosition().distSqr(target) <= 2;
-        if (player.isPassenger() || player.isSleeping() || player.isInWater() || player.isOnFire()
+        if (player.isPassenger() || player.isSleeping() || player.isInWater() && !crossing || player.isOnFire()
                 || player.isInLava() || !ownBench && (player.getHealth() <= 6 || player.getFoodData().getFoodLevel() == 0)
                 || player.containerMenu != player.inventoryMenu) return fail("unsafe or busy");
         return switch (stage) {
@@ -229,7 +231,7 @@ final class Gather implements Skill {
                     transition(Stage.SCAN);
                     yield Outcome.RUNNING;
                 }
-                if (followLead(player)) yield Outcome.RUNNING;
+                if (!crossing && followLead(player)) yield Outcome.RUNNING;
                 if (ranging && scout.travelling()) {
                     if (ahead == null) ahead = new Survey().ofWood(species);
                     if (supply || collected == 0) ahead.travelling(player);
@@ -621,6 +623,12 @@ final class Gather implements Skill {
     }
 
     private Outcome approach(EntityPlayerMPFake player) {
+        if (scout.crossing() != null) {
+            var result = scout.swimToBank(player);
+            if (result == Outcome.FAILED) return fail("could not reach the far bank");
+            if (result == Outcome.SUCCESS) transition(Stage.APPROACH);
+            return Outcome.RUNNING;
+        }
         if (tree != null && !tree.steps.isEmpty() && !player.onGround()) return Outcome.RUNNING;
         if (tunnel != null && tunnel.active()) {
             if (tunnel.tick(player) != Outcome.RUNNING) navigator.stop(player);
@@ -641,8 +649,10 @@ final class Gather implements Skill {
                     if (!striding || player.onGround())
                         strideY = screened ? player.getY() : Math.min(column.getY(), player.getY() + 1);
                     var goal = Vec3.atBottomCenterOf(column).with(Direction.Axis.Y, strideY);
-                    striding = navigator.tick(player, goal, screened ? 2.6 : 1.1) == Navigator.Result.WALKING;
+                    var result = navigator.tick(player, goal, screened ? 2.6 : 1.1);
+                    striding = result == Navigator.Result.WALKING;
                     if (striding) return Outcome.RUNNING;
+                    if (screened && crossForTree(player, goal, result)) return Outcome.RUNNING;
                 }
             }
             if (leafInFront(player)) return Outcome.RUNNING;
@@ -753,6 +763,7 @@ final class Gather implements Skill {
             var result = navigator.tick(player, goal, 1.65);
             striding = result == Navigator.Result.WALKING;
             if (striding) return Outcome.RUNNING;
+            if (crossForTree(player, goal, result)) return Outcome.RUNNING;
             return retry(player, "out of reach " + result);
         }
         striding = false;
@@ -834,6 +845,13 @@ final class Gather implements Skill {
         var hit = Sight.ray(player, point);
         return player.getEyePosition().distanceTo(Sight.hits(hit, target) ? hit.getLocation()
                 : Treetops.Tree.nearFace(player, target));
+    }
+
+    private boolean crossForTree(EntityPlayerMPFake player, Vec3 goal, Navigator.Result result) {
+        if (targeted || tree != null || outstanding > 0 || column == null || result == Navigator.Result.ARRIVED
+                || !scout.crossToTimber(player, goal, true)) return false;
+        navigator.stop(player);
+        return true;
     }
 
     private static boolean equip(EntityPlayerMPFake player, BlockState state) {
@@ -1504,6 +1522,7 @@ final class Gather implements Skill {
 
     @Override
     public String detail() {
+        if (scout.crossing() != null) return scout.crossing().detail();
         if (bench != null) return "workbench " + (reason.isEmpty() ? stage : reason);
         if (replant != null && reason.isEmpty()) return replant.detail();
         String doing = lead != null ? "joining a teammate's cut" : tunnel != null && tunnel.active() ? "opening leaves" : stage.toString();

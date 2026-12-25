@@ -129,7 +129,8 @@ final class SchematicPlace {
      * Rotation is changed only for the duration of the check and restored before returning.
      */
     static Aim plan(EntityPlayerMPFake p, BlockPos stance, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
-        var eye = p.onGround() && stance.equals(p.blockPosition()) ? p.getEyePosition() : eye(p.level(), stance);
+        boolean here = p.onGround() && stance.equals(p.blockPosition());
+        var eye = here ? p.getEyePosition() : eye(p.level(), stance);
         if (eye.distanceTo(Vec3.atCenterOf(target)) > REACH + 0.9) return null;
         var level = p.level();
         var current = level.getBlockState(target);
@@ -147,14 +148,29 @@ final class SchematicPlace {
                 if (pass != 0 && (clicked.isAir() || !clicked.getFluidState().isEmpty()
                         && clicked.getShape(level, support).isEmpty())) continue;
                 // Never stand where the click face points away from the eye.
-                var faceCenter = Vec3.atCenterOf(support).add(face.getUnitVec3().scale(0.5));
+                // A thin layer intercepts the click on the ground below, but a ray aimed at
+                // the top of a full cube stops in midair. Aim at the actual snow surface.
+                double drop = face == Direction.UP && clicked.is(Blocks.SNOW)
+                        ? 1 - clicked.getShape(level, support).max(Direction.Axis.Y) : 0;
+                var faceCenter = Vec3.atCenterOf(support).add(face.getUnitVec3().scale(0.5)).subtract(0, drop, 0);
                 if (eye.subtract(faceCenter).dot(face.getUnitVec3()) <= 0.01) continue;
                 boolean[] sneaks = support.equals(target) && grows(clicked) ? STANDING
                         : inert(clicked) ? EITHER : CROUCHING;
                 for (double u : GRID) for (double v : GRID) {
                     if (budget[0]-- <= 0) return null;
-                    var hit = ray(p, eye, point(support, face, u, v));
+                    var point = point(support, face, u, v);
+                    var hit = ray(p, eye, drop == 0 ? point : point.subtract(0, drop, 0));
                     if (hit == null || !hit.getBlockPos().equals(support) || hit.getDirection() != face) continue;
+                    // Extend along the ray, not down into the face. On a recessed floor the
+                    // latter can shift a grazing click onto the edge of an adjacent plank.
+                    var aim = hit.getLocation().add(hit.getLocation().subtract(eye).normalize().scale(0.02));
+                    if (here) {
+                        // The geometry ray ignores other players. Try the rest of this
+                        // face before sending a builder away from an in-reach placement.
+                        if (budget[0]-- <= 0) return null;
+                        hit = Sight.aim(p, support, aim);
+                        if (hit == null || hit.getDirection() != face) continue;
+                    }
                     var angles = look(eye, hit.getLocation());
                     p.setYRot(angles[0]);
                     p.setXRot(angles[1]);
@@ -167,7 +183,7 @@ final class SchematicPlace {
                         // The real crosshair comes from where the worker actually stands. Refuse knife-edge clicks
                         // such as a slab aimed at the middle of a face or a stair aimed along a diagonal.
                         if (!robust(p, stack, hit, target, want, angles)) continue;
-                        return new Aim(stance.immutable(), support.immutable(), face, inside(hit), sneak);
+                        return new Aim(stance.immutable(), support.immutable(), face, aim, sneak);
                     }
                 }
             }

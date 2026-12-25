@@ -240,8 +240,13 @@ export const SnapshotSchema = z.object({
     name:text, status:text, workers:z.array(alias).max(AgentSlots.options.length),
     completed:z.int().nonnegative(), total:z.int().nonnegative(), ...optionalPoint,
     width:z.int().min(1).max(4096), depth:z.int().min(1).max(4096),
-    fingerprint:fingerprint.nullish(), prefilled:tally.nullish(),
-  }).refine(row=>row.completed<=row.total)).max(64+AgentSlots.options.length).optional(),
+    fingerprint:fingerprint.nullish(), prefilled:tally.nullish(), preview:project.nullish(),
+  }).refine(row=>row.completed<=row.total && (!row.preview || (
+    row.preview.name===row.name && row.preview.status===row.status && !row.preview.status.startsWith('preview')
+    && row.preview.x===row.x && row.preview.y===row.y && row.preview.z===row.z
+    && (row.preview.schematic?.fingerprint??null)===(row.fingerprint??null)
+    && row.preview.completed===row.completed && row.preview.total===row.total
+  )))).max(64+AgentSlots.options.length).optional(),
   projects:z.array(districtProject).max(64).refine(rows=>new Set(rows.map(row=>row.id)).size===rows.length).optional(),
   technical: technical.nullish(),
 }).refine(s => (['alias', 'slot', 'id'] as const).every(field =>
