@@ -46,6 +46,9 @@ final class ClickSurvey {
         return best;
     }
 
+    /** Nobody went there after all. */
+    void free(Cell view) { visited.remove(view); }
+
     private static int coarse(int at, int size) { return Math.min(size - 1, (at + 2) / 4 * 4); }
 
     /**

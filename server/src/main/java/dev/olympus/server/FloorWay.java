@@ -28,6 +28,9 @@ final class FloorWay {
 
     private FloorWay() {}
 
+    /** Whether a site is small enough for a search. */
+    static boolean answers(int width, int length) { return (width + 2 * MARGIN) * (length + 2 * MARGIN) <= MOST; }
+
     /** A place that shows this cell from beside it. With a finished block on it the cell shows only from outside. */
     static Goal shows(int width, int length, Spot cell, boolean covered, Site site) {
         return at -> (!covered || at.x < 0 || at.z < 0 || at.x >= width || at.z >= length) && shows(at, cell, site);
@@ -40,7 +43,7 @@ final class FloorWay {
      */
     static List<Spot> way(int width, int length, Spot here, Goal goal, Site site, Set<Spot> avoid) {
         int w = width + 2 * MARGIN, l = length + 2 * MARGIN;
-        if (w * l > MOST) return List.of();
+        if (!answers(width, length)) return List.of();
         // Someone farther out first comes to the edge of the yard.
         var start = new Spot(Math.clamp(here.x, -MARGIN, width + MARGIN - 1), Math.clamp(here.z, -MARGIN, length + MARGIN - 1));
         var cost = new double[w * l];
@@ -85,6 +88,18 @@ final class FloorWay {
         for (double t = 0; t < 1; t += 0.1) {
             var on = new Spot((int) Math.floor(at.x + 0.5 + dx * t), (int) Math.floor(at.z + 0.5 + dz * t));
             if (!on.equals(cell) && !on.equals(at) && site.at(on.x, on.z) == Column.SHUT) return false;
+        }
+        return true;
+    }
+
+    interface Wall { boolean at(int x, int z); }
+
+    /** Whether nothing stands between the eyes over one column and the other one. The two themselves do not count. */
+    static boolean looks(Spot from, Spot to, Wall wall) {
+        double dx = to.x - from.x, dz = to.z - from.z, length = Math.hypot(dx, dz);
+        for (double step = 0.25; step < length; step += 0.25) {
+            var on = new Spot((int) Math.floor(from.x + 0.5 + dx * step / length), (int) Math.floor(from.z + 0.5 + dz * step / length));
+            if (!on.equals(from) && !on.equals(to) && wall.at(on.x, on.z)) return false;
         }
         return true;
     }

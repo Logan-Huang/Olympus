@@ -13,6 +13,9 @@
 - `Craters.homeGround` keeps residents from starting a mine beside or under a building. A stone load near a house can therefore be a longer walk.
 - A part that fails while the server stops is logged as `event=close_failed` and no longer keeps the world from being saved.
 - A crew packs its furnaces out of its own yard, and whoever waits keeps the space round them free (`offTop` in `SchematicBuild`, `Kind.KILN` in `Excavate`). A step in a pit beside the plot can still be forgotten, because `raised` ignores everything below the ground of the order.
+- Nobody walks out of a house or off a wall on a guess any more. `outFirst` looks out of the door and takes the ditch before it, `firstDown` comes before every trip, and `hop` refuses the step down (`NoWay`) while a shaft is the only lower place known. A new trip for a builder needs the same two calls before it starts, otherwise its walk waits in the room or on the roof.
+- `tempPlaced` is only a note that a support was laid. `select` checks the cell again before it asks for the next one up. `tempSpent` marks a support that `unseal` cleared for its own block, and that one stays ticked off until its block is lost again. Whoever adds another way to clear a support for good has to set it, or the crew lays and removes the same block for ever.
+- A missing block that a teammate at the site has in the pack is no reason for a trip: `CrewStock.soon` holds everybody back for up to 1,200 ticks, and `ask` tries again every 40. After that a trip goes out as before, because the holder may be the trouble.
 - `smokeCoordination` fails about once in ten to twenty runs on old and new code, see [progress](PROGRESS.md). A donor that throws from a little further away would settle it.
 - Next: 1) the closed rooms upstairs, 2) repairs over a restart, 3) time spent on fetching and waiting for the course below, 4) the cost per server tick with 25 residents, 5) a Nether run on the lava fix before the trips are switched on.
 

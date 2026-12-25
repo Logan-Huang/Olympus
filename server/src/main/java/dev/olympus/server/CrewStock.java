@@ -27,6 +27,8 @@ final class CrewStock {
     static final int QUIET = 200;
     /** Blocks from the plot within which a pack is at hand, and within which a neighbour is worth calling. */
     static final int YARD = 16, NEAR = 64;
+    /** Ticks for which nobody sets out for what the others at the site have in their packs, laid or not. */
+    static final int SOON = 1200;
     /** Hand-overs of one material without a block of it laid. After that the cells are the trouble, not the hands. */
     static final int PASSES = 3;
     /** Blocks up or down that a walk manages by itself. Whoever stands higher or lower has to know the way. */
@@ -90,6 +92,16 @@ final class CrewStock {
         int all = 0;
         for (var hand : others) if (hand.here()) all += hand.held;
         return all;
+    }
+
+    /**
+     * The others here have all that is still missing. Whoever has it may be up on a pillar and hand nothing over just now.
+     * To ask again in a moment is quicker than any trip, as long as they have not sat on it for too long.
+     */
+    static <T> boolean soon(List<Hand<T>> others, int left) {
+        int all = 0;
+        for (var hand : others) if (hand.here() && hand.idle <= SOON) all += hand.held;
+        return all >= left;
     }
 
     /**

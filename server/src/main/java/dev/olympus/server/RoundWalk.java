@@ -31,6 +31,7 @@ final class RoundWalk implements Skill {
     private final Goal goal;
     private final BlockPos toward;
     private final Predicate<EntityPlayerMPFake> seen;
+    private final boolean across;
     private final Set<Spot> avoid = new HashSet<>();
     private Walk walk;
     private Spot leg, from;
@@ -40,7 +41,11 @@ final class RoundWalk implements Skill {
      * @param toward where to walk straight when no way is known, once
      * @param seen looks with a bounded number of rays and says whether that is enough, or null to end at the place itself
      */
-    RoundWalk(Yard yard, Goal goal, BlockPos toward, Predicate<EntityPlayerMPFake> seen) {
+    RoundWalk(Yard yard, Goal goal, BlockPos toward, Predicate<EntityPlayerMPFake> seen) { this(yard, goal, toward, seen, true); }
+
+    /** @param across false when a wall stands between here and there, so that a straight walk leads nowhere */
+    RoundWalk(Yard yard, Goal goal, BlockPos toward, Predicate<EntityPlayerMPFake> seen, boolean across) {
+        this.across = across;
         this.yard = yard;
         this.goal = goal;
         this.toward = toward;
@@ -69,6 +74,7 @@ final class RoundWalk implements Skill {
         var way = FloorWay.way(yard.width, yard.length, yard.spot(p.blockPosition()), goal, yard.site, avoid);
         // Nothing known leads there, or the plan is too large to ask. The walker finds its own way once.
         if (way.isEmpty()) {
+            if (!across) return Outcome.FAILED;
             leg = null;
             walk = new Walk(toward, 2.8);
         } else if (way.size() == 1) {

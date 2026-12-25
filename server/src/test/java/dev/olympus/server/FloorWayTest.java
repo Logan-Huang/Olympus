@@ -117,6 +117,29 @@ final class FloorWayTest {
     }
 
     @Test void aHugeSiteIsNotSearched() {
+        assertTrue(FloorWay.answers(WIDTH, LENGTH));
+        assertFalse(FloorWay.answers(200, 200));
         assertTrue(FloorWay.way(200, 200, YARD, at -> false, (x, z) -> { throw new AssertionError("asked"); }, Set.of()).isEmpty());
+    }
+
+    @Test void nothingShowsThroughAWall() {
+        FloorWay.Wall wall = (x, z) -> at(x, z) == Column.SHUT;
+        assertFalse(FloorWay.looks(new Spot(10, 6), new Spot(10, 14), wall));
+        assertTrue(FloorWay.looks(new Spot(10, 6), new Spot(10, 10), wall));
+        // Along the wall outside, and up to the wall itself.
+        assertTrue(FloorWay.looks(new Spot(4, 12), new Spot(20, 12), wall));
+        assertTrue(FloorWay.looks(new Spot(10, 6), new Spot(10, 11), wall));
+    }
+
+    @Test void theYardShowsThroughADoorOnlyStraightAhead() {
+        doors.add(new Spot(10, 11));
+        FloorWay.Wall wall = (x, z) -> at(x, z) == Column.SHUT;
+        assertTrue(FloorWay.looks(new Spot(10, 9), new Spot(10, 14), wall));
+        // From the sill one sees to both sides, but not along the thickness of the wall.
+        assertTrue(FloorWay.looks(new Spot(10, 11), new Spot(12, 14), wall));
+        assertTrue(FloorWay.looks(new Spot(10, 11), new Spot(8, 14), wall));
+        assertFalse(FloorWay.looks(new Spot(10, 11), new Spot(14, 13), wall));
+        assertFalse(FloorWay.looks(new Spot(10, 9), new Spot(16, 13), wall));
+        assertFalse(FloorWay.looks(new Spot(6, 9), new Spot(6, 14), wall));
     }
 }

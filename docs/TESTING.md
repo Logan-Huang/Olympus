@@ -61,6 +61,7 @@ These scenes answer one question: do crews finish what was ordered, and what hol
 | `WorkshopProbe` | Table and furnace beside two overlapping snowy yards. |
 | `KilnProbe`, `KilnEdgeProbe` | Sand to glass and stone to bricks. The second one interrupts: two workers at one furnace, a full pack, a walled off worker, a restart. Every raw piece is followed and none may appear or vanish. |
 | `KilnTopProbe` | The last furnace of a finished site with a builder waiting on top of it. The builder has to make room, a teammate packs the furnace and the site ends. |
+| `PropGoneProbe` | A stair in the air whose support column is the climbing pillar of a teammate. The pillar goes, and the crew has to lay the column again from the ground. |
 | `CrewStockProbe` | The last material sits in one pack that cannot use it, is far away or is lost. |
 | `CrewBalanceProbe` | Who helps where when a large and a small order run at the same time. |
 | `FoundationProbe`, `FloorStartProbe` | Work under the floor: gaps below a lip, on a slope, over a hollow, in snow, and what an old receipt left behind. The second one asks how long it takes to the first plank when the only way in is on the far side. |

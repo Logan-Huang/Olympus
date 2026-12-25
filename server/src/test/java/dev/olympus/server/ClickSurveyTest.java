@@ -29,6 +29,16 @@ class ClickSurveyTest {
         assertEquals(new Cell(16, 0, -3), survey.view(cell, here, 100 + ClickSurvey.AGAIN));
     }
 
+    @Test void aPlaceNobodyWentToIsFreeAgain() {
+        var survey = new ClickSurvey(30, 30);
+        var cell = new Cell(15, 5, 0);
+        var here = new Cell(15, 0, 20);
+        var view = survey.view(cell, here, 100);
+        assertNull(survey.view(cell, here, 101));
+        survey.free(view);
+        assertEquals(view, survey.view(cell, here, 102));
+    }
+
     @Test void aCornerOffersBothItsSidesAndThenStops() {
         var survey = new ClickSurvey(30, 30);
         var corner = new Cell(0, 5, 0);

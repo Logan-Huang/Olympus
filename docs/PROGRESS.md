@@ -35,7 +35,37 @@ Nobody died and nothing was left over. Of two earlier restart runs on this merge
 
 On the same code `build` with 1,649 unit tests, `smokeBase`, `smokeWilderness` on seed 1, `smokeSchematicResume` and the wall and snow runs passed. `smokeCoordination` fails now and then, and did so before this work: with two servers on the machine it passed five of five here and five of six on the old `main`. In about one of twenty hand-overs the donor picks up its own logs and has to try again, which the scene counts as a failure. With more servers on the machine the split of work also comes too late for its 400 ticks.
 
-**Required checks.** On the final code `build` and all the checks the brief lists pass. `smokeSiteHoles`, which the testing guide asks for with changes like these, **fails** in two of 42 cases (`door-boards` 234 ticks in a pit with 200 allowed, `closet-bare` stays on a porch roof). It passed before.
+**Required checks.** On that code `build` and all the checks the brief lists passed. `smokeSiteHoles` failed in two of its 42 cases. The next section is about them.
+
+## December 24 · Builders that got stuck
+
+Not installed on a running server. Two of the 42 hole cases failed after the work above. Both pass now, and all 42 passed in one round on the final code. Limits and scenes are unchanged. `mate` still goes over its limit now and then: a helper without tools waits indoors while a teammate closes the last opening, and has to break a few boards by hand. It is out every time, after 174 to 264 ticks where 200 are allowed. The old code did the same (245 and 249).
+
+| Case | Before | Now, eight copies |
+|---|---|---|
+| `door-boards`: a nearly finished house with a ditch before its only door. Longest time in the ditch, 200 ticks allowed | 229 to 444, none of eight copies passed | 124 to 174, all passed |
+| `closet-bare`: a builder in a closed shaft of finished walls, then on top of the wall | five of twelve copies stayed up there or fell back in for good | out in 109 to 124, all passed |
+
+- **At the door** the builders spent up to 250 ticks indoors turning toward ground behind finished walls. They now look only at what shows through a gap from where they stand. For the rest they look out of the door first and leave the house (`lookRound`, `outFirst`). The same goes for a trip for earth or wood that starts indoors.
+- **On the wall** two things went wrong. A builder set out for logs from up there, where no walk leads down, and it stepped back into the shaft it had just left, because that was the only lower place it had seen. It now comes down before a trip and refuses a step off the wall while a shaft is the only known way (`firstDown`, `hop`). The way down is still a drop of up to five blocks and costs about half a heart.
+- **A third one turned up while checking.** One of four big runs hung for good at 1,236 of 1,240 blocks. A roof corner needs a column of supports, and the climbing pillar of a teammate stood in its place. The crew ticked those cells off as supported, the teammate took the pillar down again, and the next support up had nothing to rest on. The gap is older than this work. A support now counts only while a block stands there (`select` in `SchematicBuild`). The one exception is a support the crew took away on purpose because it shut the last open side of its own block (`unseal`). Without that exception a raid run of the first version of this fix hung at 1,236 of 1,240 for good: the crew removed that support 44 times and laid it again each time. `PropGoneProbe` shows it: never finished within 2,400 ticks before, 327 now.
+- **A fourth one, also older.** In about one of ten runs of `smokeSchematicResume` a builder needed one block of cobblestone or a torch while the only one was in the pack of a teammate on a climbing pillar. Asking for it failed, so it set out to make a pickaxe. In that treeless world the tools cost the last logs of the house, and the crew stood still. Such a trip came up in 2 of 21 runs of the old code (4,167 and 4,515 ticks where the others take 1,300 to 2,400) and in 2 of 16 with only the fixes above, both of them stuck for good. Nobody sets out any more while the packs at the site hold all that is missing, for up to 1,200 ticks (`CrewStock.soon`). Ten of ten runs then passed without such a trip, in 1,125 to 1,994 ticks.
+
+**Checks on the final code**, all in disposable worlds:
+
+| Scene | Result |
+|---|---|
+| Hole cases | 42 of 42 passed |
+| Two houses, plain | whole after 1,972 and 15,486 ticks |
+| Two houses with raids, three runs | whole after 2,661 to 4,192 and 13,026 to 15,743 ticks. The old code took 2,504 and 19,970 in one run on the same day |
+| Two houses with a restart | whole after 2,284 and 10,356 ticks |
+| `smokeSchematicResume`, three runs | passed in 1,591 to 1,936 ticks |
+| Base, wilderness seed 1, wall, snow, `KilnTopProbe`, `PropGoneProbe` | passed |
+| `./gradlew build` | 1,653 tests, none failed |
+
+The spread between runs is large. The small house alone took 940 to 1,317 ticks in seven runs of the new code and 890 to 1,296 in seven of the old, so no change of speed is claimed.
+
+Still open: `CrewStockProbe` leaves two of its twelve cases unfinished after 6,000 ticks, `flat` (the stone lies under snow and nobody has seen any) and `roof` (nobody has the last sandstone, and the nearest sand is 42 blocks away). The old code leaves the same two.
 
 ## December 24 · Materials, Astra and large bases
 

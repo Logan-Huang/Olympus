@@ -36,6 +36,17 @@ class CrewStockTest {
         assertEquals(0, CrewStock.stock(List.of(scout("Ares", 900, 3, 0, 0))));
     }
 
+    @Test void nobodySetsOutForWhatATeammateHasOnAPillar() {
+        // One stone is missing and Athena has it. From up there nothing is handed over, and it is still the shorter way.
+        var idle = new Hand<>("Athena", true, 1, 1, false, 1, CrewStock.HOLD + 1, Promise.NONE, 0, 0);
+        assertTrue(CrewStock.soon(List.of(idle), 1));
+        assertFalse(CrewStock.soon(List.of(idle), 2));
+        // Not for ever, and not for somebody who is out or in a shelter.
+        assertFalse(CrewStock.soon(List.of(new Hand<>("Athena", true, 1, 1, false, 1, CrewStock.SOON + 1, Promise.NONE, 0, 0)), 1));
+        assertFalse(CrewStock.soon(List.of(scout("Ares", 900, 3, 0, 0)), 1));
+        assertFalse(CrewStock.soon(List.of(new Hand<>("Atlas", true, 0, CrewStock.QUIET + 1, false, 3, 500, Promise.NONE, 0, 0)), 1));
+    }
+
     @Test void anOutOfRangeCarrierIsOnItsWayAndNotAtHand() {
         var cover = CrewStock.cover(List.of(scout("Ares", 900, 0, 8, 1000)));
         assertEquals(0, cover.atHand());
