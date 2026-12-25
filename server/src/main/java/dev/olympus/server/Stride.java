@@ -65,4 +65,65 @@ final class Stride {
     static Hop sprintJump(double carried) {
         return sprintJump(carried, SPRINT_ACCEL, AIR_SPRINT_ACCEL);
     }
+
+    /**
+     * A jump that comes down {@code rise} higher than it began, with the keys held forward all the way.
+     *
+     * @param early how far the body goes before its feet are up there
+     * @param landing how far it has gone when it comes down, infinite when no jump is that high
+     */
+    record Leap(double early, double landing) {}
+
+    static Leap leap(double carried, boolean sprinting, double rise) { return leap(carried, sprinting, rise, false); }
+
+    /**
+     * @param sprinting with a run, which also pushes the takeoff forward
+     * @param held back in the air, to come down on a narrow step. At most 40 ticks.
+     */
+    static Leap leap(double carried, boolean sprinting, double rise, boolean held) {
+        double v = carried + (sprinting ? SPRINT_BOOST : 0), vy = JUMP, y = 0, gone = 0, early = 0;
+        for (int tick = 0; tick < 40; tick++) {
+            v = tick == 0 ? v + (sprinting ? Gait.RUN : Gait.WALK) : held ? Math.max(0, v - Gait.AIR) : v + (sprinting ? AIR_RUN : Gait.AIR);
+            gone += v;
+            y += vy;
+            if (vy > 0 && y < rise) early = gone;
+            if (vy <= 0 && y <= rise) return y - vy < rise ? new Leap(early, Double.POSITIVE_INFINITY) : new Leap(early, gone);
+            v *= tick == 0 ? GROUND_KEEP : AIR_KEEP;
+            vy = (vy - GRAVITY) * VERTICAL_KEEP;
+        }
+        return new Leap(early, Double.POSITIVE_INFINITY);
+    }
+
+    /**
+     * Whether two bodies come within {@code gap} of each other in the next {@code ticks}, if both go on as they do now.
+     *
+     * @param x from the first to the second, {@code vx} how fast the second moves as seen from the first
+     */
+    static boolean meet(double x, double z, double vx, double vz, int ticks, double gap) {
+        double speed = vx * vx + vz * vz;
+        double when = speed < 1e-9 ? 0 : Math.clamp(-(x * vx + z * vz) / speed, 0, ticks);
+        return Math.hypot(x + vx * when, z + vz * when) < gap;
+    }
+
+    /** What the forward key adds in the air during a run. */
+    static final double AIR_RUN = 0.0255;
+
+    /** How far a body runs from here until it comes down {@code height} lower, when the ground ends for its heels at {@code edge}. */
+    static double runOff(double carried, double edge, double height, boolean sprinting) {
+        double x = 0, y = height, up = 0, v = carried;
+        boolean ground = true;
+        for (int tick = 0; tick < 80; tick++) {
+            double move = v + (ground ? sprinting ? Gait.RUN : Gait.WALK : sprinting ? AIR_RUN : Gait.AIR);
+            boolean held = ground && x < edge;
+            if (!held) {
+                up = (up - GRAVITY) * VERTICAL_KEEP;
+                y += up;
+                if (y <= 0) return x + move;
+            }
+            x += move;
+            v = move * (ground ? GROUND_KEEP : AIR_KEEP);
+            ground = held;
+        }
+        return x;
+    }
 }

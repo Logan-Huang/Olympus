@@ -19,6 +19,8 @@ abstract class ConstructionJob {
     }
 
     boolean commissioned;
+    /** A player asked for this building and waits for it. Everybody who can be spared comes before anybody's own plans. */
+    boolean awaited;
     /** Someone asked for a Nether portal beside this one, once it is finished and safe to live in. */
     boolean portal;
 
@@ -42,6 +44,8 @@ abstract class ConstructionJob {
     abstract boolean working(Agent agent);
     /** This player works here and may move earth in the yard to get out of a hole. */
     boolean digs(java.util.UUID player) { return false; }
+    /** This player lays blocks here. A bench it stands on the path for a moment is in nobody's way. */
+    boolean builds(java.util.UUID player) { return digs(player); }
     /** A block the crew put there for a while, such as a step or a column of earth. It is not the ground. */
     boolean laid(BlockPos pos) { return false; }
     /** Somebody stepped on a block of their own beside this site to get out of a hole. True when the crew takes it down again. */

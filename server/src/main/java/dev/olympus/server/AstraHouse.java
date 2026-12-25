@@ -91,6 +91,11 @@ final class AstraHouse {
     private final ControllerLink.Ticket ticket;
     private final long start = System.nanoTime();
     final BlockPos center;
+    /** Where the owner asked for it, and the middle of the plot once the size of the house is known. Null for the crew's own. */
+    HousePlace place;
+    BlockPos site;
+    /** The search for it, while it goes on. */
+    StudioSite.Search search;
     final Survey survey;
     final boolean expansion, ordered;
     final List<Agent> crew;

@@ -37,6 +37,12 @@ final class NearbyWork {
     static boolean crowded(int there, int crew) { return there * 3 >= crew * 2; }
 
     /**
+     * Whether a builder with the piece in the pack and nothing else to lay takes a block over from the one who has claimed it.
+     * @param fetching that one is out for something, @param holds has the piece itself, @param counts gets it to the wall, as far as the crew knows
+     */
+    static boolean takes(boolean fetching, boolean holds, boolean counts) { return holds ? !counts : fetching; }
+
+    /**
      * Whether a builder leaves a block to a free teammate who has it in the pack: always without one of its own, otherwise
      * only if the other stands more than three blocks closer to it by height, on the roof for example. Whoever has missed
      * the block twice since anything changed there does not count any more.

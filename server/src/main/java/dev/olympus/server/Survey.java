@@ -231,7 +231,7 @@ final class Survey {
     }
 
     /** A post on a deck or tied into a visible frame is not a wild tree, even next to natural leaves. */
-    boolean joinery(EntityPlayerMPFake player, BlockPos root) {
+    static boolean joinery(EntityPlayerMPFake player, BlockPos root) {
         if (made(player, root.below()) || roof(player, root.above())) return true;
         for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
             var adjacent = root.relative(dir);

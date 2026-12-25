@@ -13,6 +13,15 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ProcurementTest {
     private static List<Kind> kinds(List<Step> steps) { return steps.stream().map(Step::kind).toList(); }
 
+    @Test void noClockStopsAShaftThatStillGetsDeeper() {
+        assertEquals(0, Procure.vain(900, 1200, true, false));
+        assertEquals(1180, Procure.vain(1180, 1200, false, false));
+        // Time for the next block, again and again until the rock ends it.
+        assertEquals(1000, Procure.vain(1180, 1200, false, true));
+        assertEquals(300, Procure.vain(300, 1200, false, true));
+        assertEquals(0, Procure.vain(100, 100, false, true));
+    }
+
     @Test void stonePickaxeFromAnEmptyPack() {
         var steps = Procurement.plan("stone_pickaxe", 1, List.of(), Site.NONE);
         var crafted = steps.stream().filter(s -> s.kind() == Kind.CRAFT).map(Step::item).toList();
@@ -37,6 +46,30 @@ final class ProcurementTest {
                 List.of(new Stack("wooden_pickaxe", 1), new Stack("stick", 2), new Stack("cobblestone", 5)),
                 new Site(true, false, 1));
         assertEquals(List.of(new Step(Kind.CRAFT, "stone_pickaxe", 1)), steps);
+    }
+
+    @Test void theFirstStonesOfALargeLoadBecomeAPickaxe() {
+        var wooden = new Site(false, false, 1);
+        var load = new Step(Kind.QUARRY, "cobblestone", 64);
+        var wood = List.of(new Stack("crafting_table", 1), new Stack("stick", 2));
+        assertEquals(new Step(Kind.QUARRY, "cobblestone", 3), Procurement.better(load, wood, wooden));
+        var three = List.of(new Stack("crafting_table", 1), new Stack("stick", 2), new Stack("cobblestone", 3));
+        assertEquals(new Step(Kind.CRAFT, "stone_pickaxe", 1), Procurement.better(load, three, wooden));
+        // The sticks come out of boards that are there, but nobody fells a tree for them.
+        var boards = List.of(new Stack("crafting_table", 1), new Stack("oak_planks", 2), new Stack("cobblestone", 3));
+        assertEquals(new Step(Kind.CRAFT, "sticks", 1), Procurement.better(load, boards, wooden));
+        assertEquals(load, Procurement.better(load, List.of(new Stack("cobblestone", 3)), wooden));
+        // Not for a furnace, and not with a better one in hand.
+        var few = new Step(Kind.QUARRY, "cobblestone", 8);
+        assertEquals(few, Procurement.better(few, three, wooden));
+        assertEquals(load, Procurement.better(load, three, new Site(false, false, 2)));
+        assertEquals(new Step(Kind.CHOP, "oak_log", 4), Procurement.better(new Step(Kind.CHOP, "oak_log", 4), three, wooden));
+    }
+
+    @Test void aBrokenPickaxeIsReplacedOutOfTheStonesInThePack() {
+        var steps = Procurement.plan("cobblestone", 64, List.of(new Stack("crafting_table", 1), new Stack("stick", 2),
+                new Stack("cobblestone", 40)), Site.NONE);
+        assertEquals(List.of(new Step(Kind.CRAFT, "stone_pickaxe", 1), new Step(Kind.QUARRY, "cobblestone", 27)), steps);
     }
 
     @Test void oakPlanksNeedOakLogs() {

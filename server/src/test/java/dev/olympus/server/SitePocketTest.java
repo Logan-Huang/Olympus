@@ -195,4 +195,22 @@ class SitePocketTest {
         assertEquals(new SitePocket.Room(Set.of(new Cell(0, 1, 1), new Cell(0, 1, 0)), true), room(plot, 0, 1, 1));
         assertEquals(null, room(plot, 5, 0, 5).edge());
     }
+
+    @Test
+    void theOnlyDoorOfAWholeHouseIsAPlaceToLook() {
+        // Eight by nine places inside, walls all round, one gap to the west and nobody has seen the ground before it.
+        var plot = new Plot();
+        for (int x = -1; x <= 8; x++) for (int z = -1; z <= 9; z++) for (int y = 0; y <= 2; y++)
+            if ((x == -1 || x == 8 || z == -1 || z == 9) && !(x == -1 && z == 4)) plot.blocks.add(new Cell(x, y, z));
+        plot.unseen.add(new Cell(-2, -1, 4));
+        var feet = new Cell(6, 0, 7);
+        assertEquals(null, SitePocket.room(plot, feet, 0).edge(), "More places than a hole has count as open ground");
+        var house = SitePocket.room(plot, feet, 0, 600);
+        assertEquals(new Cell(-1, 0, 4), house.edge());
+        assertEquals(new Cell(-2, 0, 4), house.beyond());
+        assertEquals(73, house.cells().size());
+        // Seen, it is open ground like any other.
+        plot.unseen.clear();
+        assertEquals(null, SitePocket.room(plot, feet, 0, 600).edge());
+    }
 }

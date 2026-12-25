@@ -10,6 +10,8 @@ import java.util.Map;
 /** Server-thread leases shared by all agents. The task, not the player, owns the claim. */
 final class Claims {
     private final Map<GlobalPos, Skill> holders = new HashMap<>();
+    /** Crafting tables only. */
+    private final SharedUse<GlobalPos, Skill> benches = new SharedUse<>();
     private final Map<java.util.UUID, Skill> animals = new HashMap<>();
     boolean reserveAnimal(java.util.UUID id, Skill skill) {
         var holder = animals.putIfAbsent(id, skill);
@@ -25,6 +27,8 @@ final class Claims {
     final Salvage salvage = new Salvage();
     final KilnLoads loads = new KilnLoads();
     final FieldKilns kilns = new FieldKilns(loads);
+    final StonePits pits = new StonePits();
+    final LeftSteps leftSteps = new LeftSteps();
     final HerdMemory herds = new HerdMemory();
 
     /** Stones the crew has put against running water underground. They are nobody's building and may come out again. */
@@ -158,8 +162,21 @@ final class Claims {
 
     boolean acquire(ServerPlayer player, BlockPos pos, Skill task) {
         var key = GlobalPos.of(player.level().dimension(), pos.immutable());
+        if (benches.others(key, task)) return false;
         var existing = holders.putIfAbsent(key, task);
         return existing == null || existing == task;
+    }
+
+    /**
+     * To craft at this table together with whoever else is there, as players do. False only while somebody has it alone, as for taking it
+     * down. At a lodge of the 25th one was on the way to a table for 800 ticks, and those beside it waited for that.
+     */
+    boolean bench(ServerPlayer player, BlockPos pos, Skill task) {
+        var key = GlobalPos.of(player.level().dimension(), pos.immutable());
+        var holder = holders.get(key);
+        if (holder != null) return holder == task;
+        benches.join(key, task);
+        return true;
     }
 
     /** Somebody works at this block at the moment. */
@@ -301,6 +318,18 @@ final class Claims {
         }
         return false;
     }
+    /** On the path round the house this player builds, and in no other yard. Never on the ground plan itself. */
+    boolean ownPath(BlockPos pos, java.util.UUID player) {
+        boolean own = false;
+        for (var e : yards.entrySet()) {
+            if (!e.getValue().contains(pos)) continue;
+            var plot = e.getValue().bounds;
+            if (e.getKey() == null || !e.getKey().builds(player)
+                    || pos.getX() >= plot.minX && pos.getX() <= plot.maxX && pos.getZ() >= plot.minZ && pos.getZ() <= plot.maxZ) return false;
+            own = true;
+        }
+        return own;
+    }
     /** Bare ground of the path round a house where this player does not work: not its ground plan, and no step or column of its crew. */
     boolean foreignPath(BlockPos pos, java.util.UUID player) {
         if (!foreignYard(pos, player) || foreignPlot(pos, player)) return false;
@@ -314,11 +343,15 @@ final class Claims {
     }
 
     // Ignore elevation. A tree just below a hillside door still blocks the view and the path.
-    boolean nearSettlement(BlockPos pos) {
+    boolean nearSettlement(BlockPos pos) { return nearSettlement(pos, null); }
+
+    /** @param own a place in the yard of the crew that asks. It may work closer to that one, because it knows what comes to stand there. */
+    boolean nearSettlement(BlockPos pos, BlockPos own) {
         int x = pos.getX(), z = pos.getZ();
         for (var site : yards.values()) {
             var yard = site.margin;
-            if (x >= yard.minX - 12 && x < yard.maxX + 12 && z >= yard.minZ - 12 && z < yard.maxZ + 12) return true;
+            int margin = own != null && site.contains(own) ? 6 : 12;
+            if (x >= yard.minX - margin && x < yard.maxX + margin && z >= yard.minZ - margin && z < yard.maxZ + margin) return true;
         }
         if (buildings.halls().near(x, z, 16) || nearHome(x, z, buildings.latest())) return true;
         for (var home : buildings.settlement().completed()) if (nearHome(x, z, home)) return true;
@@ -332,6 +365,14 @@ final class Claims {
     private static boolean nearHome(int x, int z, ProjectJournal.Entry home, int margin) {
         return home != null && x >= home.x() - margin && x < home.x() + home.width() + margin
                 && z >= home.z() - margin && z < home.z() + home.depth() + margin;
+    }
+
+    /** So close to a house that stands already, whoever built it. A finished one from a drawing has no yard any more. */
+    boolean besideHouse(BlockPos pos, int margin) {
+        int x = pos.getX(), z = pos.getZ();
+        if (buildings.halls().near(x, z, margin) || nearHome(x, z, buildings.latest(), margin)) return true;
+        for (var home : buildings.settlement().completed()) if (nearHome(x, z, home, margin)) return true;
+        return drawn != null && drawn.finishedBeside(x, z, margin);
     }
 
     /** Keep both crop rows outside the entry path, hedge, and front work lane. */
@@ -378,6 +419,7 @@ final class Claims {
         if (task instanceof Gather) for (var entry : holders.entrySet())
             if (entry.getValue() == task) treetops.changed(entry.getKey().pos());
         holders.values().removeIf(holder -> holder == task);
+        benches.leave(task);
         treetops.release(task);
     }
 }

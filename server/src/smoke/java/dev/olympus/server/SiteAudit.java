@@ -13,6 +13,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
@@ -22,9 +23,11 @@ import net.minecraft.world.phys.AABB;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -282,6 +285,7 @@ final class SiteAudit {
             // A fire goes out by itself when its coal is spent, and it takes the furnace nowhere.
             if (now.hasProperty(BlockStateProperties.LIT) && was.is(now.getBlock())
                     && was.setValue(BlockStateProperties.LIT, now.getValue(BlockStateProperties.LIT)) == now) continue;
+            if (loose(was) && (falling(now) || soil(now) && filled(pos))) continue;
             boolean under = houses.stream().anyMatch(h -> over(h, pos) && pos.getY() < h.order().y());
             if (loose(was)) {
                 // Earth in a hole under the floor is its foundation.
@@ -289,6 +293,38 @@ final class SiteAudit {
             } else found.add(new Problem(Flaw.GROUND, pos, "was " + text(was) + ", now " + text(now)));
         }
         return found;
+    }
+
+    /**
+     * Leaves without a log go by themselves, in about a minute each. A resident planted a spruce eight blocks from the cottage, it grew,
+     * and somebody had just felled it when the lodge was done. Leaves that hang on a log or that somebody set stay a problem.
+     */
+    private static boolean falling(BlockState now) {
+        return now.getBlock() instanceof LeavesBlock && !now.getValue(LeavesBlock.PERSISTENT) && now.getValue(LeavesBlock.DISTANCE) == LeavesBlock.DECAY_DISTANCE;
+    }
+
+    /** More open ground than this is no hole any more, and earth on it is a mound. */
+    private static final int HOLE = 16;
+
+    /**
+     * Earth in a hole that was there before play, level with the ground on every side of it and below the floor of the house. A crew
+     * fills one before its door and leaves the earth there on purpose, see {@code SchematicBuild.buried}. Anything else in such a hole,
+     * earth that stands out of it and earth on open ground stay a problem.
+     */
+    private boolean filled(BlockPos pos) {
+        if (pos.getY() >= nearest(pos).order().y() || loose(level.getBlockState(pos.below()))) return false;
+        var seen = new HashSet<BlockPos>(List.of(pos));
+        var open = new ArrayDeque<BlockPos>(List.of(pos));
+        while (!open.isEmpty()) {
+            var at = open.poll();
+            if (at.getX() <= low.getX() || at.getX() >= high.getX() || at.getZ() <= low.getZ() || at.getZ() >= high.getZ()) return false;
+            for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                var next = at.relative(side);
+                if (loose(old(next)) && seen.add(next)) open.add(next);
+            }
+            if (seen.size() > HOLE) return false;
+        }
+        return true;
     }
 
     /** Leases and yards of these orders. Every order here is done. */

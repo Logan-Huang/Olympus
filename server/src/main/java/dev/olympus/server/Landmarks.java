@@ -58,6 +58,8 @@ final class Landmarks implements AutoCloseable {
     }
 
     private void remember(Report report) {
+        // A pit that a crew digs is no cave and no mine.
+        if (report != null && claims != null && claims.pits.owns(block(report.target()))) return;
         if (report != null && book.record(report) && report.kind() == Kind.CAVE)
             Olympus.LOG.info("event=cave_report agent={} entrance={}", report.witness(), block(report.target()).toShortString());
     }
@@ -77,7 +79,7 @@ final class Landmarks implements AutoCloseable {
         for (var pos : List.of(block(report.approach()), block(report.target()))) {
             if (!p.level().getWorldBorder().isWithinBounds(pos) || Protection.blocked(p.level(), pos)
                     || Protection.blocked(p.level(), pos.below()) || Protection.blocked(p.level(), pos.above())
-                    || claims != null && (claims.inYard(pos) || claims.building(pos) || claims.building(pos.below())))
+                    || claims != null && (claims.pits.owns(pos) || claims.inYard(pos) || claims.building(pos) || claims.building(pos.below())))
                 return false;
         }
         return switch (report.kind()) {

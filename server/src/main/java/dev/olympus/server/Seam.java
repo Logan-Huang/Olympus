@@ -32,7 +32,7 @@ final class Seam implements Skill {
 
     private final Claims claims;
     private final Set<Item> drops;
-    private final int most;
+    private int most;
     private final Face faces;
     private final Set<BlockPos> missed = new HashSet<>();
     private final Set<UUID> lost = new HashSet<>();
@@ -42,7 +42,7 @@ final class Seam implements Skill {
     private Excavate cut, next;
     private ItemEntity after;
     private int cuts, pause, sweep, spent, begun = -1, floor;
-    private boolean sweeping;
+    private boolean sweeping, crowded;
     private String detail;
 
     /** @param blocks how many of them are still wanted; {@code first} has been checked by the caller */
@@ -56,6 +56,12 @@ final class Seam implements Skill {
     }
 
     int cuts() { return cuts; }
+    /** The digging is over, and what fell out is picked up. */
+    boolean gathering() { return sweeping; }
+    /** Gathers what has come out, and that is it. */
+    void enough() { most = cuts; }
+    /** The last failure was that of a cut with somebody in the way. */
+    boolean crowded() { return crowded; }
 
     /** Cells touching this one, the nearest first, and what is level with the player's floor after what stands above it. */
     static List<BlockPos> round(BlockPos last, int floor) {
@@ -76,9 +82,11 @@ final class Seam implements Skill {
             if (result == Outcome.RUNNING) return result;
             cut.stop(p);
             var at = cut.target();
+            var failed = cut;
             cut = null;
             if (result == Outcome.FAILED) {
                 missed.add(at);
+                crowded = failed.crowded();
                 if (cuts == 0) return Outcome.FAILED;
             } else {
                 cuts++;

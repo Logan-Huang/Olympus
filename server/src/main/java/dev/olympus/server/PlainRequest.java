@@ -87,6 +87,11 @@ record PlainRequest(Kind kind, String subject) {
         return buildHouse(text) && text.toLowerCase(java.util.Locale.ROOT).matches("(?s).*\\b(?:simple|basic|quick)\\b.*");
     }
 
+    /** "build a house here" names the spot. "near here" does not. */
+    static boolean houseHere(String text) {
+        return buildHouse(text) && plain(text).matches(".*(?<! near| next to| by| close to| around| beside) here\\b.*");
+    }
+
     static boolean finishHouse(String text) { return matches(FINISH, text); }
 
     static PlainRequest parse(String text) {

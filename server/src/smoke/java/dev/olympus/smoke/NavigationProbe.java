@@ -31,7 +31,7 @@ final class NavigationProbe {
 
     boolean tick(ServerPlayer atlas, Consumer<String> command) {
         check(++ticks < 320, "Navigation stalled in " + stage + " at " + atlas.position() + " from " + origin);
-        check(atlas.position().distanceTo(previous) < 0.55, "Non-physical displacement in route");
+        ServerScenario.stride(atlas, previous, "Non-physical displacement in route");
         previous = atlas.position();
         var level = atlas.level();
         elapsed++;

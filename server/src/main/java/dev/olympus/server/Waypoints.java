@@ -25,6 +25,8 @@ final class Waypoints {
     static final double TRAP = 25;
     // Honors the server profile: eco 1, balanced 3, maximum 5 expansions per search tick.
     static final int PER_TICK = 5;
+    /** For a walker that stands and waits for the answer. */
+    static final int STANDING = 12;
 
     /** A direction to look for a way around a drop, never evidence of a landing.
      * A homeward walk that passed a distant ridge may skirt a second obstacle
@@ -62,6 +64,13 @@ final class Waypoints {
     private double bestScore = Double.NEGATIVE_INFINITY;
     private int expanded;
     private boolean done;
+    private boolean overland;
+
+    /** Any height will do at the goal, whose y is that of the origin, see {@link Walk#overland}. */
+    Waypoints overland() {
+        overland = true;
+        return this;
+    }
 
     Waypoints(Cell origin, Surface floor, double x, double y, double z, double radius, Collection<Cell> recent) {
         this(origin, floor, x, y, z, radius, recent, false);
@@ -125,7 +134,7 @@ final class Waypoints {
     private double remaining(Cell cell, double height) {
         // The trunk of a reported tree can be directly underneath its crown. A visible
         // lower landing on the outside is a better approach than circling above the trunk.
-        double elevation = Math.max(0, Math.abs(height - y) - NavigationRoute.verticalTolerance(radius));
+        double elevation = overland ? 0 : Math.max(0, Math.abs(height - y) - NavigationRoute.verticalTolerance(radius));
         return Math.max(0, cell.distance(x, z) - radius)
                 + (canopy ? 3.5 : 1) * elevation;
     }
@@ -168,7 +177,7 @@ final class Waypoints {
     }
 
     private boolean search(Function<Cell, Surface> sensor, int budget) {
-        int steps = Math.clamp(budget, 1, PER_TICK);
+        int steps = Math.clamp(budget, 1, STANDING);
         neighbors.budget(steps);
         for (int i = 0; i < steps && expanded < limit && !open.isEmpty(); i++) {
             Node node = open.remove();

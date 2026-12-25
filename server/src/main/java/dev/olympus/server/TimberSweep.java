@@ -16,7 +16,8 @@ final class TimberSweep {
     private final List<Vec3> ring = new ArrayList<>();
     private final int deadline;
     private Vec3 goal;
-    private int approach, ringTicks;
+    /** The side being looked at, and the ticks spent on the way to it. */
+    private int approach, side, way;
 
     TimberSweep(EntityPlayerMPFake p, BlockPos target, Treetops.Tree tree) {
         var terrain = new NavigationTerrain(p, true).onFoot();
@@ -66,8 +67,13 @@ final class TimberSweep {
             }
             return true;
         }
-        if (ring.isEmpty()) return false;
-        navigator.tick(p, ring.get(ringTicks++ / 30 % ring.size()), .3);
+        // Each side once. One look from there is enough, and a side without a way is passed over.
+        if (side >= ring.size()) return false;
+        if (navigator.tick(p, ring.get(side), .3) != Navigator.Result.WALKING || ++way >= 30) {
+            navigator.stop(p);
+            side++;
+            way = 0;
+        }
         return true;
     }
 }

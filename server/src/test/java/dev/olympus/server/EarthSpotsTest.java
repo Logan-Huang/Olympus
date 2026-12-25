@@ -46,6 +46,12 @@ class EarthSpotsTest {
         assertFalse(spots.isRefused(new Cell(3, 63, 0), 102), "the list stays short");
     }
 
+    @Test void nobodyDigsInTheWayOutOfADoor() {
+        spots.keep(at -> at.x() == 7);
+        assertTrue(spots.isRefused(new Cell(7, 63, -4), 0));
+        assertFalse(spots.isRefused(new Cell(9, 63, -4), 0));
+    }
+
     @Test void theMemoryStaysSmallAndDropsTheOldest() {
         for (int i = 0; i < 500; i++) {
             spots.bare(new Cell(10 * i, 64, 1000), i);

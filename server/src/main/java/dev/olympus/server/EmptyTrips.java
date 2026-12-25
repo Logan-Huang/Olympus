@@ -7,7 +7,7 @@ import java.util.Map;
 
 /**
  * What a crew has looked for in vain, so that the next one looks elsewhere. A long wait is only for a look that has another
- * way beside it: a bare spot sends the next one to reported wood, no rock in sight sends it down a shaft. Without another
+ * way beside it: a bare spot sends the next one to reported wood, no stone under the soil sends it to a mine far out. Without another
  * way the wait is short, because nobody may stand idle over it. Pure, unit tested.
  */
 final class EmptyTrips {
@@ -55,6 +55,7 @@ final class EmptyTrips {
         return switch (step) {
             case null -> null;
             case RockFaces rock -> rock.slate() ? "deepslate in sight" : "stone in sight";
+            case StoneTrip stone -> "stone";
             case Procure dig -> "a shaft for " + dig.wants().getFirst().item();
             case Gather tree -> tree.local() ? "a tree in sight" : "a tree";
             case MaterialTrip trip -> trip.item();

@@ -30,21 +30,40 @@ final class LandRoute {
      * the block in front may hide it: that is unseen ground, not a wall.
      */
     static final double CLOSE = 1.9;
+    /** A step down shows itself only from the last cell before it. Somebody who runs along looks again from there. */
+    private static final double BESIDE = 1.2;
     private static final int LIMIT = 1500, REMEMBERED = 60_000;
     /** A stop this near the start is worth little: it spends a look without showing much new. */
     private static final double STRIDE = 7;
+    /** For somebody who plans the next stretch on the way it is hardly worse. */
+    private static final double ONWARD = 0.1;
+    /** What a block of height costs on top of the way. Height that is still to go costs no more than that either. */
+    private static final double UP = 0.4, DOWN = 0.1;
     private static final double SWIM = 2.5, WET = 10, HAZARD = 6;
     /** Coming back to a place it left shows little new. Each time costs more, so nobody paces between two views. */
     private static final double AGAIN = 8, SAME = 4;
+    private static final double DOUBT = 3.2;
+    /** With people near, only every third plan after a failure looks at the ground itself again. The others ask who stands on it. */
+    private static final int THOROUGH = 3;
+    /** Half the width of a body, and a hair less so that one that just fits does. */
+    private static final double BODY = 0.3 - 1e-4;
+    /** Rather a few blocks round somebody than wait for them, but not once round the house. */
+    private static final double PEOPLE = 4;
 
-    enum Kind { FLOOR, WATER, BARRIER, HAZARD, UNSEEN }
+    enum Kind { FLOOR, TAKEN, WATER, BARRIER, HAZARD, UNSEEN }
 
     /** What one look at a column shows someone who would step in from height {@code from}. */
     record Look(Kind kind, Surface floor) {
         static final Look UNSEEN = new Look(Kind.UNSEEN, Surface.UNKNOWN);
+        /** Not seen either, but only because the ground ends before it: whatever is there lies lower. */
+        static final Look BELOW = new Look(Kind.UNSEEN, new Surface(Double.NaN, true));
         static final Look BARRIER = new Look(Kind.BARRIER, Surface.UNKNOWN);
         static final Look HAZARD = new Look(Kind.HAZARD, Surface.UNKNOWN);
+        /** Somebody stands on that floor. By the next plan they may be gone, so it is not remembered. */
+        static Look taken(Surface floor) { return new Look(Kind.TAKEN, floor); }
         static Look floor(Surface floor) { return new Look(Kind.FLOOR, floor); }
+        /** Lower than the walk may go, for now. */
+        static Look low(Surface floor) { return new Look(Kind.BARRIER, floor); }
         /** @param bank the height of feet on a bank level with this water */
         static Look water(double bank) { return new Look(Kind.WATER, new Surface(bank, false)); }
     }
@@ -54,6 +73,10 @@ final class LandRoute {
         /** Height of the eyes. Nobody sees the top of a block above them. */
         double height();
         Look look(Cell cell, double from);
+        /** Whether somebody stands on this known ground, or will by the time a runner gets there. Costs no look. */
+        default boolean met(Cell cell, double y) { return false; }
+        /** Whether anybody is near at all. */
+        default boolean company() { return false; }
     }
 
     record Leg(Step step, boolean water) {}
@@ -84,9 +107,16 @@ final class LandRoute {
     private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     private static final int[][] CORNERS = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
 
-    private final double goalX, goalZ, radius;
+    private final double goalX, goalZ, radius, goalY, band, veiled;
     private final Map<Key, Look> known = new HashMap<>();
-    private final Set<Key> unseen = new HashSet<>();
+    private final Set<Key> unseen = new HashSet<>(), lower = new HashSet<>(), checked = new HashSet<>();
+    private final Map<Key, Look> taken = new HashMap<>();
+    /** Known ground with somebody on it when it was last asked for. */
+    private final Set<Key> suspect = new HashSet<>();
+    /** How long the walker has been waiting for somebody to get out of the way. */
+    private int waited;
+    /** The last plan could not be walked: what was remembered of the ground beside the walker is looked at again. */
+    private boolean doubt, doubtful;
     private final List<Place> places = new ArrayList<>();
     private final Map<Key, Double> cheapest = new HashMap<>();
     private PriorityQueue<Node> open = queue();
@@ -95,26 +125,45 @@ final class LandRoute {
     private int expanded, samples;
     private boolean done, reached, blind;
 
-    LandRoute(double goalX, double goalZ, double radius) {
+    LandRoute(double goalX, double goalZ, double radius) { this(goalX, goalZ, radius, Double.NaN, 0, 0); }
+
+    /**
+     * @param goalY the height of the goal, NaN when any ground in its column will do. {@code band} is how far off it may be
+     * @param veiled what it costs to hope for a gap where a wall goes on out of view
+     */
+    LandRoute(double goalX, double goalZ, double radius, double goalY, double band, double veiled) {
         this.goalX = goalX;
         this.goalZ = goalZ;
         this.radius = radius;
+        this.goalY = goalY;
+        this.band = band;
+        this.veiled = veiled;
     }
 
     private static PriorityQueue<Node> queue() {
         return new PriorityQueue<>(Comparator.comparingDouble(Node::estimate).thenComparingDouble(n -> n.remaining));
     }
 
-    private double remaining(Cell cell) { return Math.max(0, cell.distance(goalX, goalZ) - radius); }
+    private double remaining(Cell cell, double y) {
+        double level = Math.max(0, cell.distance(goalX, goalZ) - radius);
+        return Double.isNaN(goalY) ? level : level + (y < goalY ? UP : DOWN) * Math.max(0, Math.abs(y - goalY) - band);
+    }
 
     /** Plan again from here. What was seen is kept; what could not be seen from the last place is looked at again. */
     void begin(Cell cell, Surface floor) {
         if (known.size() > REMEMBERED) known.clear();
-        enter(cell);
+        // Asked again from the same cell because it lay too far off to see around it: that is no second visit.
+        if (!blind || !cell.equals(start.cell)) enter(cell);
         unseen.clear();
+        lower.clear();
+        doubtful = doubt;
+        if (!doubt) waited = 0;
+        doubt = false;
+        taken.clear();
+        checked.clear();
         cheapest.clear();
         open = queue();
-        start = new Node(cell, floor, false, null, 0, remaining(cell));
+        start = new Node(cell, floor, false, null, 0, remaining(cell, floor.y()));
         best = null;
         score = Double.POSITIVE_INFINITY;
         expanded = 0;
@@ -139,7 +188,7 @@ final class LandRoute {
                 break;
             }
             var around = new Look[4];
-            boolean edge = false, hazard = false, short_ = false;
+            boolean edge = false, hazard = false, short_ = false, passage = veiled == 0;
             for (int s = 0; s < 4; s++) {
                 around[s] = observe(eyes, side(node.cell, SIDES[s]), node.floor.y());
                 if (around[s] == null) {
@@ -147,6 +196,8 @@ final class LandRoute {
                     break;
                 }
                 edge |= around[s].kind() == Kind.UNSEEN;
+                passage |= !passage && around[s].kind() == Kind.UNSEEN && !walled(node, SIDES[s])
+                        && (goalY < node.floor.y() - 0.5 || !lower.contains(Key.of(side(node.cell, SIDES[s]), node.floor.y())));
                 hazard |= around[s].kind() == Kind.HAZARD;
             }
             // Out of looks for this tick. The ones already taken are remembered.
@@ -162,7 +213,7 @@ final class LandRoute {
                     break;
                 }
                 double near = node.cell.distance(start.cell.x() + 0.5, start.cell.z() + 0.5);
-                double value = node.estimate() + 1 + Math.max(0, STRIDE - near) + AGAIN * before(node.cell);
+                double value = node.estimate() + 1 + (veiled == 0 ? 1 : ONWARD) * Math.max(0, STRIDE - near) + AGAIN * before(node.cell) + (passage ? 0 : veiled);
                 if (value < score) {
                     score = value;
                     best = node;
@@ -175,6 +226,16 @@ final class LandRoute {
             }
         }
         return done;
+    }
+
+    /** The unseen cell on that side stands in line with a wall that is seen. Most likely the wall goes on. */
+    private boolean walled(Node node, int[] side) {
+        var cell = side(node.cell, side);
+        for (int turn = -1; turn <= 1; turn += 2) {
+            var look = known.get(Key.of(new Cell(cell.x() + turn * side[1], cell.z() + turn * side[0]), node.floor.y()));
+            if (look != null && look.kind() == Kind.BARRIER) return true;
+        }
+        return false;
     }
 
     /** Somewhere a plan was made from, and how often the walker came there. */
@@ -223,16 +284,23 @@ final class LandRoute {
                 double drop = node.floor.y() - look.floor().y();
                 if (node.water ? drop == 0 : drop >= 0 && drop <= 1) visit(node, cell, look.floor(), true,
                         SWIM + (node.water ? 0 : WET) + extra);
-            } else if (look.kind() == Kind.FLOOR) {
+            } else if (look.kind() == Kind.FLOOR || look.kind() == Kind.TAKEN && veiled != 0) {
                 double rise = look.floor().y() - node.floor.y();
                 // A swimmer climbs out only where the bank is level with the water.
-                if (node.water ? Math.abs(rise) < 0.01 : look.floor().reachableFrom(node.floor, Double.NEGATIVE_INFINITY))
-                    visit(node, cell, look.floor(), false, 1 + (rise > 0 ? 0.8 * rise : rise < -1 ? 1.5 : -0.2 * rise) + extra);
+                if (node.water ? Math.abs(rise) < 0.01 : look.floor().reachableFrom(node.floor, Double.NEGATIVE_INFINITY) && !shut(node, cell, look.floor()))
+                    visit(node, cell, look.floor(), false, 1 + (rise > 0 ? UP * rise : rise < -1 ? 1.5 : -DOWN * rise) + extra
+                            + (look.kind() == Kind.TAKEN ? PEOPLE + 0.5 * waited : 0));
             }
         }
         for (int c = 0; c < 4; c++) if (corners[c] != null && level(corners[c], node))
             visit(node, side(node.cell, CORNERS[c]), corners[c].floor(), false, Math.sqrt(2) + extra);
         return true;
+    }
+
+    /** Whether the leaf of an open door stands between the two cells and not beside the way. */
+    private static boolean shut(Node from, Cell cell, Surface floor) {
+        double x = from.cell.x() + 0.5, z = from.cell.z() + 0.5, dx = cell.x() - from.cell.x(), dz = cell.z() - from.cell.z();
+        return floor.leaf() != null && floor.leaf().blocks(x, z, dx, dz, BODY) || from.floor.leaf() != null && from.floor.leaf().blocks(x, z, dx, dz, BODY);
     }
 
     private static boolean level(Look look, Node node) {
@@ -246,18 +314,40 @@ final class LandRoute {
         // Going on the same way is worth a little: a straight run is walked faster than a zigzag of the same length.
         if (from.from != null && (from.cell.x() - from.from.cell.x() != cell.x() - from.cell.x()
                 || from.cell.z() - from.from.cell.z() != cell.z() - from.cell.z())) step += 0.05;
+        // Between two ways of the same length everybody keeps to the right. So people who meet do not dodge to the same side.
+        if (veiled != 0 && left(cell)) step += 0.02;
         double cost = from.cost + step;
         var key = Key.of(cell, floor.y());
         if (cheapest.getOrDefault(key, Double.POSITIVE_INFINITY) <= cost) return;
         cheapest.put(key, cost);
-        open.add(new Node(cell, floor, water, from, cost, remaining(cell)));
+        open.add(new Node(cell, floor, water, from, cost, remaining(cell, floor.y())));
+    }
+
+    private boolean left(Cell cell) {
+        double x = start.cell.x() + 0.5, z = start.cell.z() + 0.5;
+        return (goalX - x) * (cell.z() + 0.5 - z) - (goalZ - z) * (cell.x() + 0.5 - x) < -1e-6;
     }
 
     /** Null when this tick has no looks left. */
     private Look observe(Eyes eyes, Cell cell, double from) {
         var key = Key.of(cell, from);
+        var somebody = taken.get(key);
+        if (somebody != null) return somebody;
         var before = known.get(key);
-        if (before != null) return before;
+        boolean again = doubtful && eyes.distance(cell) < DOUBT && !checked.contains(key);
+        if (before != null && before.kind() == Kind.FLOOR && (suspect.contains(key) || again && waited % THOROUGH != 0 && eyes.company())) {
+            // The ground is still what it was. Only the people on it have moved.
+            checked.add(key);
+            if (eyes.met(cell, before.floor().y())) {
+                suspect.add(key);
+                var there = Look.taken(before.floor());
+                taken.put(key, there);
+                return there;
+            }
+            suspect.remove(key);
+            return before;
+        }
+        if (before != null && !again) return before;
         if (unseen.contains(key)) return Look.UNSEEN;
         double distance = eyes.distance(cell);
         if (distance > RANGE) {
@@ -266,14 +356,23 @@ final class LandRoute {
         }
         if (samples-- <= 0) return null;
         var look = eyes.look(cell, from);
+        if (again) checked.add(key);
         if (look.kind() == Kind.UNSEEN) {
-            if (distance > CLOSE || from + 1 > eyes.height()) {
+            if (distance > (veiled == 0 ? CLOSE : BESIDE) || from + 1 > eyes.height()) {
                 unseen.add(key);
+                if (look == Look.BELOW) lower.add(key);
                 return look;
             }
             look = Look.BARRIER;
         }
-        known.put(key, look);
+        if (look.kind() == Kind.TAKEN) {
+            if (before == null || before.kind() != Kind.FLOOR) known.remove(key);
+            else suspect.add(key);
+            taken.put(key, look);
+        } else {
+            known.put(key, look);
+            suspect.remove(key);
+        }
         return look;
     }
 
@@ -286,11 +385,26 @@ final class LandRoute {
     /** Length of the way still ahead, counting unseen ground as open. */
     double estimate() { return best == null ? Double.POSITIVE_INFINITY : best.estimate(); }
 
+    /** How far it still is from the end of the plan. Endless where nothing seen leads on, or only back to a place it has left before. */
+    double beyond() { return reached ? 0 : best == null || before(best.cell) > 0 ? Double.POSITIVE_INFINITY : best.remaining; }
+
     /** The way to walk, without the start. Empty when nothing seen leads on. */
     Deque<Leg> path() {
         var path = new ArrayDeque<Leg>();
         for (var node = best; node != null && node != start; node = node.from)
             path.addFirst(new Leg(new Step(node.cell, node.floor.y()), node.water));
+        return path;
+    }
+
+    /** The way the search is following at the moment, as long as it leads nearer. Somebody on the move can already go it. */
+    Deque<Leg> lead() {
+        var path = new ArrayDeque<Leg>();
+        var node = done ? null : open.peek();
+        if (node == null || node.remaining > start.remaining - 0.5) return path;
+        for (; node != start; node = node.from) {
+            if (node.water) path.clear();
+            else path.addFirst(new Leg(new Step(node.cell, node.floor.y()), false));
+        }
         return path;
     }
 
@@ -307,6 +421,18 @@ final class LandRoute {
     void refuse(Cell cell) {
         known.replaceAll((key, look) -> key.x() == cell.x() && key.z() == cell.z() ? Look.BARRIER : look);
     }
+
+    /** The ground beside the walker is not what it was. The next plan looks at some thirty cells once more. */
+    void doubt() {
+        doubt = true;
+        waited++;
+    }
+
+    /** Somebody stood in the way of the last plan. */
+    boolean crowded() { return !taken.isEmpty(); }
+
+    /** The walk may go down to this height from now on. */
+    void deepen(double lowest) { known.values().removeIf(look -> look.kind() == Kind.BARRIER && look.floor().y() >= lowest); }
 
     /** Forget every barrier. A cow, a teammate or a door may have been in the way. */
     void reconsider() { known.values().removeIf(look -> look.kind() == Kind.BARRIER); }

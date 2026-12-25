@@ -39,7 +39,7 @@ final class FarmProbe {
         if (demeter == null) return false;
         ticks++;
         check(++elapsed < 180 && demeter.isAlive(), "Farm stalled in " + stage + " at " + demeter.position());
-        if (previous != null) check(demeter.position().distanceTo(previous) < 0.55, "Non-physical farm movement");
+        if (previous != null) ServerScenario.stride(demeter, previous, "Non-physical farm movement");
         previous = demeter.position();
         var level = demeter.level();
         var inventory = demeter.getInventory();

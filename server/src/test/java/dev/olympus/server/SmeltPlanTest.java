@@ -139,13 +139,30 @@ final class SmeltPlanTest {
         for (var item : List.of("glass", "stone_bricks")) for (int order : new int[]{1, 12, 82, 130}) {
             var product = SmeltPlan.product(item);
             int burning = 0, loads = 0;
-            for (int batch; (batch = SmeltPlan.batch(product, order, 0, product.items(burning), SmeltPlan.KILNS)) > 0; loads++) {
+            for (int batch; (batch = SmeltPlan.batch(product, order, 0, burning, SmeltPlan.KILNS)) > 0; loads++) {
                 assertEquals(0, batch % product.unit(), "An odd stone in " + batch);
                 burning += batch;
             }
             assertEquals(product.pieces(order), burning);
             // Never one at a time, unless only one is left.
             assertTrue(loads <= Math.ceilDiv(burning, SmeltPlan.LEAST), item + " " + order + " in " + loads + " loads");
+        }
+    }
+
+    /** The last brick of a lodge takes four stones. Three of them burnt already, and three more went in. */
+    @Test void stonesThatBurnCountOneByOne() {
+        var bricks = SmeltPlan.product("stone_bricks");
+        int inPack = 1;
+        assertEquals(3, SmeltPlan.open(bricks, 1, 0, 0) - inPack);
+        assertEquals(0, SmeltPlan.open(bricks, 1, 0, 3) - inPack);
+        assertEquals(1, SmeltPlan.open(bricks, 1, 0, 3));
+        assertEquals(0, SmeltPlan.open(bricks, 1, 0, 6));
+        assertEquals(0, SmeltPlan.open(bricks, 1, 4, 0));
+        // Loads that others share end with the last stone, whatever their size.
+        for (int order = 1; order <= 24; order++) for (int load = 1; load <= 9; load++) {
+            int burning = 0;
+            for (int open; (open = SmeltPlan.open(bricks, order, 0, burning)) > 0; ) burning += Math.min(open, load);
+            assertEquals(bricks.pieces(order), burning, order + " bricks in loads of " + load);
         }
     }
 
@@ -170,6 +187,56 @@ final class SmeltPlanTest {
         assertEquals(new SmeltPlan.Fuel("spruce_planks", 8), SmeltPlan.fuel(12, java.util.Map.of("coal", 1, "spruce_planks", 64), plan).orElseThrow());
         assertTrue(SmeltPlan.fuel(16, java.util.Map.of("coal", 1, "oak_planks", 10, "sand", 64), plan).isEmpty());
         assertTrue(SmeltPlan.fuel(0, java.util.Map.of("coal", 1), plan).isEmpty());
+    }
+
+    /** The first load of an ordinary house: twenty-six stones and eight boards, while the others carried 24, 40, 19 and 52. */
+    @Test void theBoardsInThePackLightWhatTheyCan() {
+        java.util.function.Predicate<String> none = item -> false;
+        assertEquals(12, SmeltPlan.lit(16, 4, java.util.Map.of("oak_planks", 8), none));
+        assertEquals(new SmeltPlan.Fuel("oak_planks", 8), SmeltPlan.fuel(12, java.util.Map.of("oak_planks", 8), none).orElseThrow());
+        assertEquals(15, SmeltPlan.lit(16, 1, java.util.Map.of("coal", 1, "oak_planks", 10), none));
+        assertEquals(16, SmeltPlan.lit(16, 1, java.util.Map.of("coal", 2), none), "all of it when there is enough");
+        assertEquals(6, SmeltPlan.lit(12, 6, java.util.Map.of("oak_planks", 6), none), "panes come in sixes");
+        // Six boards are one coal's worth. With fewer the crew is asked.
+        assertEquals(0, SmeltPlan.lit(16, 1, java.util.Map.of("oak_planks", 5), none));
+        assertEquals(3, SmeltPlan.lit(3, 1, java.util.Map.of("oak_planks", 5), none), "a small load needs no more than that");
+        assertEquals(0, SmeltPlan.lit(16, 1, java.util.Map.of("cobblestone", 26), none));
+        assertEquals(0, SmeltPlan.lit(0, 1, java.util.Map.of("coal", 1), none));
+    }
+
+    @Test void theCrewIsAskedForBoardsBeforeAnybodyWalksToTheGrove() {
+        // Largest spare of each kind in one pack. 26 stones want 18 boards.
+        assertEquals(List.of(java.util.Map.entry("oak_planks", 18), java.util.Map.entry("oak_log", 5)),
+                SiteKiln.wood(java.util.Map.of("oak_planks", 52, "oak_log", 15), 26));
+        // Nineteen boards light a load and a half of the four. That is no reason to walk 75 blocks.
+        assertEquals(List.of(java.util.Map.entry("oak_planks", 43)), SiteKiln.wood(java.util.Map.of("oak_planks", 19), 64));
+        assertEquals(List.of(java.util.Map.entry("spruce_planks", 43), java.util.Map.entry("birch_planks", 43)),
+                SiteKiln.wood(java.util.Map.of("birch_planks", 8, "spruce_planks", 30, "oak_log", 1), 64), "the fullest pack first");
+        assertEquals(List.of(), SiteKiln.wood(java.util.Map.of("oak_planks", 5), 26));
+        assertEquals(List.of(java.util.Map.entry("oak_planks", 2)), SiteKiln.wood(java.util.Map.of("oak_planks", 2), 3));
+    }
+
+    /** Ground course of the cottage: sixty-four stone bricks. The whole house takes some 230 pieces through the fire. */
+    @ParameterizedTest
+    @CsvSource({"64,1,0,15,5", "64,4,0,15,8", "230,1,0,15,9", "230,4,0,15,15", "230,0,0,15,9", "230,4,0,8,8",
+            // Never one that eight pieces do not fill, but the two of the drawing are free.
+            "16,4,0,15,2", "8,4,0,15,1", "1,9,0,15,1", "8,1,2,15,2", "0,4,0,15,1", "230,1,9,8,8"})
+    void aFurnaceIsMadeWhenItSavesMoreThanItsStonesCost(int due, int diggers, int drawn, int most, int row) {
+        assertEquals(row, SmeltPlan.row(due, diggers, drawn, most));
+    }
+
+    @Test void aWallThatWaitsGetsEightIntoEveryFurnace() {
+        var stone = SmeltPlan.product("stone_bricks");
+        assertEquals(8, SmeltPlan.split(16, stone, 26, 2, false));
+        assertEquals(8, SmeltPlan.split(16, stone, 34, 1, true));
+        assertEquals(16, SmeltPlan.split(16, stone, 26, 1, false), "with a single furnace all of it goes in");
+        assertEquals(8, SmeltPlan.split(8, stone, 26, 2, false));
+        assertEquals(12, SmeltPlan.split(18, SmeltPlan.product("glass_pane"), 40, 2, false), "panes come in sixes");
+        // Ten stones for two furnaces: four in each and none of the other two, which would make no brick.
+        assertEquals(4, SmeltPlan.split(8, SmeltPlan.product("stone"), 10, 2, false));
+        assertEquals(4, SmeltPlan.split(8, SmeltPlan.product("stone"), 6, 1, false));
+        assertEquals(8, SmeltPlan.split(8, SmeltPlan.product("stone"), 2, 1, false), "too few for one brick, so there is no fire yet");
+        assertEquals(5, SmeltPlan.split(8, SmeltPlan.product("glass"), 10, 2, false));
     }
 
     @Test void looseBricksAreCountedForEveryShape() {
@@ -214,5 +281,31 @@ final class SmeltPlanTest {
         assertEquals(14, SmeltPlan.kilns(440, 4));
         // A thousand pieces in full loads, one for each furnace.
         assertEquals(16, SmeltPlan.batch(SmeltPlan.product("stone"), 1000, 0, 0, 21));
+    }
+
+    @Test void theWoodForTheFireGoesAlongToTheRock() {
+        assertEquals(22, SiteKiln.unlit(java.util.Map.of(), "cobblestone", 45, 200), "the other half becomes furnaces");
+        assertEquals(12, SiteKiln.unlit(java.util.Map.of(), "cobblestone", 45, 12), "and some is for the wall as it is");
+        assertEquals(0, SiteKiln.unlit(java.util.Map.of(), "cobblestone", 45, 0));
+        assertEquals(30, SiteKiln.unlit(java.util.Map.of(), "sand", 30, 96));
+        assertEquals(32, SiteKiln.unlit(java.util.Map.of(), "sand", 64, 96), "no more than four furnaces take at first");
+        assertEquals(10, SiteKiln.unlit(java.util.Map.of("oak_log", 2), "cobblestone", 45, 200));
+        assertEquals(0, SiteKiln.unlit(java.util.Map.of("oak_planks", 10), "cobblestone", 45, 200), "seven more are not worth a stop");
+        assertEquals(0, SiteKiln.unlit(java.util.Map.of("coal", 2), "cobblestone", 45, 200));
+        assertEquals(0, SiteKiln.unlit(java.util.Map.of(), "cobblestone", 8, 8));
+        assertEquals(0, SiteKiln.unlit(java.util.Map.of(), "oak_log", 45, 0), "wood is not burnt for itself");
+    }
+
+    @Test void whoeverHandsAFurnaceOverHasItsOwnFireFirst() {
+        // Sixty-seven stones, two trees and three furnaces: all of them are lit by the same hands.
+        assertEquals(0, SiteKiln.spare(java.util.Map.of("cobblestone", 43, "oak_log", 8, "furnace", 3), "furnace"));
+        assertEquals(2, SiteKiln.spare(java.util.Map.of("cobblestone", 43, "oak_log", 1, "furnace", 2), "furnace"), "six pieces are no load");
+        assertEquals(1, SiteKiln.spare(java.util.Map.of("cobblestone", 43, "oak_log", 3, "furnace", 3), "furnace"));
+        assertEquals(1, SiteKiln.spare(java.util.Map.of("cobblestone", 8, "coal", 5, "furnace", 2), "furnace"));
+        assertEquals(1, SiteKiln.spare(java.util.Map.of("cobblestone", 43, "furnace", 1), "furnace"), "nothing here burns");
+        assertEquals(0, SiteKiln.spare(java.util.Map.of("sand", 4, "furnace", 1), "furnace"));
+        // Fuel is counted as before.
+        assertEquals(3, SiteKiln.spare(java.util.Map.of("cobblestone", 16, "coal", 5), "coal"));
+        assertEquals(8, SiteKiln.spare(java.util.Map.of("cobblestone", 16, "oak_planks", 19), "oak_planks"));
     }
 }

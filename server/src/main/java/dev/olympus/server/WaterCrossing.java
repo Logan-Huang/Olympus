@@ -48,6 +48,12 @@ final class WaterCrossing {
         return null;
     }
 
+    /** The crossing straight ahead, whether or not it is worth it. The same look as {@link #find}, once. */
+    static Crossing ahead(EntityPlayerMPFake player, Vec3 goal) {
+        if (!player.onGround() || player.isInLiquid() || player.isOnFire()) return null;
+        return along(player, player.position(), goal.subtract(player.position()).horizontal(), true);
+    }
+
     private static Crossing along(EntityPlayerMPFake player, Vec3 feet, Vec3 bearing, boolean blocked) {
         double total = bearing.length();
         if (total < 4) return null;

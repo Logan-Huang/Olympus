@@ -37,7 +37,7 @@ final class SiteTimber extends JobSteps {
             };
             if (dy<0) continue;
             var pos=new BlockPos(cell.x(),cell.y()+dy,cell.z());
-            if (claims.inYard(pos) || claims.building(pos) || !Protection.permits(p,pos)) continue;
+            if (claims.inYard(pos) || claims.building(pos) || claims.besideHouse(pos,Replant.HOUSE) || !Protection.permits(p,pos)) continue;
             boolean clear=true;
             for (int x : new int[]{-3,3}) for (int z : new int[]{-3,3})
                 if (claims.inYard(pos.offset(x,0,z))) clear=false;
@@ -49,6 +49,9 @@ final class SiteTimber extends JobSteps {
     }
 
     @Override String name() { return "growing local "+wood; }
+
+    /** Nothing is felled yet. The sapling may stay in the pack or in the ground as it is. */
+    boolean growing() { return stage<3; }
 
     @Override Skill next(EntityPlayerMPFake p) {
         if (!Farm.ready(p) || p.getFoodData().getFoodLevel()<7) return fail("need a break");

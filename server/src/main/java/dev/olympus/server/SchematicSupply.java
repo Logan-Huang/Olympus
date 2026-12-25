@@ -91,7 +91,7 @@ final class SchematicSupply {
     static Skill next(Tasks tasks, Agent agent, EntityPlayerMPFake p, String item, int due, int attempts,
                       List<SchematicMaterials.Recipe> recipes, BlockPos avoidFrom, BlockPos avoidTo) {
         // What is in the pack already counts, and a load for a big site comes on top of it.
-        return next(tasks, agent, p, item, Math.clamp(due, 1, 256), attempts, recipes, avoidFrom, avoidTo, 0, new HashSet<>());
+        return next(tasks, agent, p, item, Math.clamp(due, 1, held(p).getOrDefault(item, 0) + 256), attempts, recipes, avoidFrom, avoidTo, 0, new HashSet<>());
     }
 
     private static Skill next(Tasks tasks, Agent agent, EntityPlayerMPFake p, String item, int due, int attempts,
@@ -126,7 +126,7 @@ final class SchematicSupply {
         }
         if (FieldMaterials.ORES.contains(item)) {
             if (agent == null || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0) return null;
-            return new Procure(tasks, agent, item, Math.clamp(due, 1, FieldMaterials.oreBatch(item)), new MineTrail(), null);
+            return new Procure(tasks, agent, item, FieldMaterials.dig(item, have.getOrDefault(item, 0), due), new MineTrail(), null);
         }
         if (FieldMaterials.GAME.contains(item)) {
             if (agent == null || !Farm.ready(p)) return null;
@@ -214,10 +214,12 @@ final class SchematicSupply {
         // The crew's tuned skills first. After repeated failures, for example a bench job that cannot see
         // a table, fall back to the server's own recipe for this item.
         // Use the recipe's exact plank tag all the way down to the species-specific forest trip.
-        if ((attempts < 4 || depth > 0) && !HouseEnvelope.family(item, "_planks") && CustomSupply.Cut.price(item, 1) == null
+        // Nobody looks for iron to cut out of smooth stone what lies under the grass.
+        boolean dug = item.equals("cobblestone");
+        if ((attempts < 4 || depth > 0 || dug) && !HouseEnvelope.family(item, "_planks") && CustomSupply.Cut.price(item, 1) == null
                 && !item.contains("deepslate") && !nether(item)) {
             var crew = crew(tasks, agent, p, item, due, attempts);
-            if (crew != null) return crew;
+            if (crew != null || dug) return crew;
         }
         if (item.equals("dirt")) return dig(tasks, p, from, to, null);
         if (item.equals("water_bucket")) {
@@ -308,7 +310,7 @@ final class SchematicSupply {
     /** The crew's tuned skill for the next step. For stone any face does that somebody has seen, and one load is for a furnace
      * and the first bricks. */
     private static Skill crew(Tasks tasks, Agent agent, EntityPlayerMPFake p, String item, int due, int attempts) {
-        var skill = CustomSupply.fetch(tasks, agent, p, item, due, attempts);
+        var skill = CustomSupply.load(tasks, agent, p, item, due, attempts);
         // Any wood does for a box, a bench or a handle. At a site without trees the crew knows where some stand.
         if (skill instanceof Gather && agent != null) return SiteWood.fetch(tasks, p, Math.clamp(2 * due, 4, 16));
         return skill instanceof Quarry stone && agent != null ? new RockFaces(tasks.claims(), RockFaces.load(due), stone.slate()) : skill;
@@ -486,7 +488,7 @@ final class SchematicSupply {
     }
 
     /** Ground seen at a shallow angle shows only its top face. */
-    private static net.minecraft.world.phys.Vec3 top(BlockPos pos) {
+    static net.minecraft.world.phys.Vec3 top(BlockPos pos) {
         return new net.minecraft.world.phys.Vec3(pos.getX() + 0.5, pos.getY() + 0.98, pos.getZ() + 0.5);
     }
 

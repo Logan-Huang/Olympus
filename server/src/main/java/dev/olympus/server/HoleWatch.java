@@ -234,14 +234,17 @@ final class HoleWatch {
     }
 
     /**
-     * A walk is about to give up. When the body is only in a hole and somebody watches it, the walk may wait: it will be
-     * taken out and can go on.
+     * A walk is about to give up. When the body is only in a hole, or up on a tree with the goal below, and somebody watches
+     * it, the walk may wait: it will be taken out or down and can go on.
      */
     static boolean holds(EntityPlayerMPFake p, Vec3 goal) {
         var body = BODIES.get(p.getUUID());
         int now = now(p);
-        if (body == null || now - body.watched > 1 || now < body.watched || now < body.quiet || !p.onGround()
-                || body.exit != null || !HoleExit.trapped(p)) return false;
+        if (body == null || now - body.watched > 1 || now < body.watched || !p.onGround() || body.exit != null) return false;
+        boolean tree = goal.y < p.getY() - RIM && TreeDescent.stranded(p);
+        // The short rest between two looks at the pocket says nothing about a tree.
+        if (tree && body.quiet - now <= GLANCE) body.quiet = now;
+        if (now < body.quiet || !tree && !HoleExit.trapped(p)) return false;
         body.goal = goal;
         body.goalTick = now;
         return body.urgent = true;
@@ -336,6 +339,8 @@ final class HoleWatch {
     private static final int PRESSED = 40;
     /** Ticks between two tries to step off a wall. */
     private static final int LEAP = 100;
+    /** Ticks until the next look when the last one found nothing that holds the body. */
+    private static final int GLANCE = 20;
     /** Ticks without a reflex before a climb begins. */
     private static final int CALM = 20;
 
@@ -384,9 +389,11 @@ final class HoleWatch {
         boolean vain = errand && (body.stay.lost(now) || balked || body.stay.futile(now));
         // A way on that is out of view counts, unless a good while of walking about in here has not found it.
         boolean hole = pacing || balked ? !pocket.room() : pocket.hole();
-        boolean free = !hole && vain, crown = !here && vain && !pocket.room() && TreeDescent.stranded(p);
+        // Up in a tree there may be leaves enough to walk about on. With the goal on the ground that is no way there.
+        boolean low = errand && body.goal.y < p.getY() - RIM;
+        boolean free = !hole && vain, crown = !here && (vain && !pocket.room() || low && (vain || urgent)) && TreeDescent.stranded(p);
         if (!crown && (!free && !hole || here || (!free || balked) && !body.stay.hopeless(now) && perch(p, pocket) || idle && !balked && pocket.doubt() && body.stay.length(now) < Stay.UNSURE)) {
-            body.quiet = now + 20;
+            body.quiet = now + GLANCE;
             return Turn.NONE;
         }
         // Without an errand a room with a closed door is as good a place as any, and so is any hole until morning. Whose jobs
@@ -449,7 +456,7 @@ final class HoleWatch {
      */
     private static boolean down(EntityPlayerMPFake p, Body body, int now) {
         if (p.level() != p.level().getServer().overworld()) return false;
-        var leap = ShelfDescent.offHouse(p, body.leapt);
+        var leap = ShelfDescent.offHouse(p, body.leapt, StuckUp.LEFT);
         if (leap == null) {
             body.leapt.clear();
             return false;

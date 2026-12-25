@@ -1,9 +1,12 @@
 package dev.olympus.server;
 
+import net.minecraft.core.BlockPos;
+
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /** A shared notebook of visible Overworld sources. Reports are walking directions, never permission to harvest. */
 final class ForageMap {
@@ -28,6 +31,9 @@ final class ForageMap {
     private static long region(int x, int z) {
         return (long) (x >> 3) << 32 | Integer.toUnsignedLong(z >> 3);
     }
+
+    /** One place for everything that is seen in the same square, or the next leaf of the crown would open again what was given up. */
+    static BlockPos square(int x, int z) { return new BlockPos((x >> 3 << 3) + 4, 0, (z >> 3 << 3) + 4); }
 
     void remember(String item, int x, int y, int z, int tick) {
         var patches = seen.computeIfAbsent(item, key -> new LinkedHashMap<>());
@@ -54,6 +60,11 @@ final class ForageMap {
     boolean sighted(String item, int x, int z, int limit, int tick) { return lead(item, x, z, x, z, limit, tick) != null; }
 
     Patch lead(String item, int x, int z, int homeX, int homeZ, int limit, int tick) {
+        return lead(item, x, z, homeX, homeZ, limit, tick, p -> false);
+    }
+
+    /** @param closed places to leave alone, asked for each of at most 24 reports of every name in the area */
+    Patch lead(String item, int x, int z, int homeX, int homeZ, int limit, int tick, Predicate<Patch> closed) {
         var checked = missed.get(item);
         int keep = item.endsWith("_wool") || item.equals("leather") || item.equals("ink_sac") ? 3600 : 36000;
         Patch best = null;
@@ -65,7 +76,7 @@ final class ForageMap {
                 if (checked != null && checked.getOrDefault(entry.getKey(), 0) > tick) continue;
                 var p = entry.getValue();
                 int age = tick - p.seen();
-                if (age < 0 || age > keep || p.distance(homeX, homeZ) > limit) continue;
+                if (age < 0 || age > keep || p.distance(homeX, homeZ) > limit || closed.test(p)) continue;
                 double score = p.distance(x, z) + age / 200.0 + (name.equals(item) ? 0 : 640);
                 if (score < lowest) { best = p; lowest = score; }
             }

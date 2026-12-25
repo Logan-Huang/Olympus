@@ -19,7 +19,7 @@ class HolePlanTest {
         final Map<At, Kind> changed = new HashMap<>();
         final Set<At> kept = new HashSet<>(), falling = new HashSet<>(), inside = new HashSet<>();
         int cut = 17;
-        boolean gifts = true;
+        boolean gifts = true, places = true;
 
         Land dig(int depth, int[]... cells) {
             for (var cell : cells) for (int y = -depth; y < 0; y++) changed.put(new At(cell[0], y, cell[1]), Kind.OPEN);
@@ -36,6 +36,7 @@ class HolePlanTest {
         @Override public boolean gift(At pos) { return gifts && kind(pos) == Kind.FIRM; }
         @Override public boolean loose(At pos) { return falling.contains(pos); }
         @Override public boolean inside(At feet) { return inside.contains(feet); }
+        @Override public boolean place(At pos) { return places; }
 
         HolePlan.Plan plan(int x, int y, int z, int supply) {
             var start = new At(x, y, z);
@@ -56,6 +57,20 @@ class HolePlanTest {
         assertTrue(new Land().dig(2, TWO).hole(0, -2, 0));
         // One low side is enough.
         assertFalse(new Land().dig(2, TWO).dig(1, new int[]{1, 0}).hole(0, -2, 0));
+    }
+
+    /** Two blocks into the bank before a doorway, three deep. The first one out goes ahead of a whole crew. */
+    @Test void aStairThroughTheBankLeavesTheDoorwayOpen() {
+        var land = new Land().dig(3, new int[]{0, 0}).set(Kind.FIRM, 0, -1, 0);
+        // The house behind it stays.
+        for (int x = -9; x <= 9; x++) for (int y = -3; y < 5; y++) land.set(Kind.FIRM, x, y, 1).kept.add(new At(x, y, 1));
+        assertTrue(acts(land.plan(0, -3, 0, 6)).contains(Act.PILLAR), "Alone a block under the feet is quicker");
+        land.places = false;
+        var plan = land.plan(0, -3, 0, 6);
+        assertTrue(plan.open());
+        assertFalse(acts(plan).contains(Act.PILLAR) || acts(plan).contains(Act.GATHER));
+        for (var step : plan.steps()) assertTrue(step.to().y() - step.from().y() <= 1, "One step at a time, for everybody");
+        assertEquals(0, plan.steps().getLast().to().y());
     }
 
     /** The sand bed of the 24th of December: two deep and longer than any hole, and six of a crew paced its floor for minutes. */

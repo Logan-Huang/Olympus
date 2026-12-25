@@ -2,7 +2,6 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 
 import java.util.function.Supplier;
 
@@ -12,9 +11,9 @@ final class KilnClear extends JobSteps {
     private final KilnArchive.Stand stand;
     private final Supplier<Skill> pack;
     private final Runnable ended;
-    /** Where to stand: the place somebody used before, and the other sides in case that one is built up or dug away by now. */
-    private final java.util.ArrayDeque<BlockPos> ways = new java.util.ArrayDeque<>();
-    private boolean emptied, packed, round;
+    /** As for any other visit. The builder is out of the house already. */
+    private final KilnWay way;
+    private boolean emptied, packed;
 
     /** @param ended whoever sent for it hears that nobody is on the way any more */
     KilnClear(Tasks tasks, KilnArchive.Stand stand, Supplier<Skill> pack, Runnable ended) {
@@ -22,20 +21,27 @@ final class KilnClear extends JobSteps {
         this.stand = stand;
         this.pack = pack;
         this.ended = ended;
-        ways.add(stand.stance());
-        for (var side : Direction.Plane.HORIZONTAL) {
-            var way = stand.at().relative(side);
-            if (!way.equals(stand.stance())) ways.add(way);
-        }
+        way = new KilnWay(stand.at());
     }
 
-    @Override boolean reposition(EntityPlayerMPFake p, Walk failed) { return !ways.isEmpty(); }
+    @Override boolean reposition(EntityPlayerMPFake p, Walk failed) { return way.again(p); }
 
     /** A mate in front of it keeps the hand away. The furnace still stands as it was, so go round to the next side. */
     @Override boolean recover(EntityPlayerMPFake p, Skill failed) {
-        if (!packed || ways.isEmpty() || !FieldKilns.crews(p.level(), stand.at())) return false;
+        if (!packed || way.empty() || !FieldKilns.crews(p.level(), stand.at())) return false;
         packed = false;
-        return round = true;
+        return way.afresh(p);
+    }
+
+    /** A mate may take it along while this one is still on the way. The crew's own record says so, one look a second. */
+    @Override public Outcome tick(EntityPlayerMPFake p) {
+        if (!packed && p.tickCount % 20 == 0 && KilnArchive.of(p.level()).at(stand.at()) == null) return Outcome.SUCCESS;
+        // Nobody else sets out while this one is on the way, and a finished house waits for it.
+        if (!emptied && way.late(p)) {
+            fail("no way to it in time");
+            return Outcome.FAILED;
+        }
+        return super.tick(p);
     }
 
     @Override public void stop(EntityPlayerMPFake p) {
@@ -43,16 +49,18 @@ final class KilnClear extends JobSteps {
         ended.run();
     }
 
+    BlockPos at() { return stand.at(); }
+
     @Override String name() { return "clearing away a furnace ·"; }
     @Override public String skillName() { return "kiln"; }
 
     @Override Skill next(EntityPlayerMPFake p) {
         BlockPos at = stand.at();
         if (packed) return null;
-        if (round || at.distSqr(p.blockPosition()) > 16 || !Sight.sees(p, at) && !UseBlock.seesFurnaceTop(p, at)) {
-            if (ways.isEmpty()) return fail("cannot get to the furnace");
-            round = false;
-            return new Walk(ways.poll(), 1.2).surfaceTrip(p.blockPosition());
+        var cell = SiteKiln.cell(at);
+        if (!way.there(p, tasks.claims().loads.stance(cell, SiteKiln.cell(stand.stance())))) {
+            var walk = way.next(p);
+            return walk != null ? walk : fail("cannot get to the furnace");
         }
         if (!FieldKilns.crews(p.level(), at)) {
             // Somebody took it or put their own there. Either way it is not ours to look after.
@@ -60,7 +68,6 @@ final class KilnClear extends JobSteps {
             return null;
         }
         var loads = tasks.claims().loads;
-        var cell = SiteKiln.cell(at);
         int now = p.level().getServer().getTickCount();
         if (!emptied) {
             emptied = true;

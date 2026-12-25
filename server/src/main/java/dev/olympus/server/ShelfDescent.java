@@ -14,6 +14,8 @@ final class ShelfDescent implements Skill {
     private boolean falling, peeking, crown;
     /** From the top of a wall: a floor will do, and there has to be room for the head on the way over the edge. */
     private boolean wall;
+    /** Health that has to be left after a step off a house. */
+    private int least = StuckUp.LEFT;
     private int ticks;
 
     private ShelfDescent(BlockPos from, Direction side, int drop) {
@@ -97,7 +99,8 @@ final class ShelfDescent implements Skill {
 
     /**
      * Off the edge of a tree crown, onto solid ground four or five blocks down. Only for a healthy resident with no
-     * lower tread in reach. The landing is seen from the lip before the step, as {@link #find} does for a shelf.
+     * lower tread in reach, and not from a bare trunk, which can be cut down underfoot without a scratch. The landing is
+     * seen from the lip before the step, as {@link #find} does for a shelf.
      */
     static ShelfDescent offCrown(EntityPlayerMPFake p, java.util.Set<BlockPos> tried) { return offCrown(p, tried, 4, 5); }
 
@@ -106,25 +109,26 @@ final class ShelfDescent implements Skill {
      * takes nearly full health to try.
      */
     static ShelfDescent offCrown(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int least, int most) {
-        return TreeDescent.stranded(p) ? over(p, tried, least, most, false) : null;
+        return TreeDescent.crowned(p) ? over(p, tried, least, most, false, StuckUp.LEFT) : null;
     }
 
     /**
      * The same from the top of a wall or out of a window, into the house or out of it, onto whatever floor there is. For
-     * whoever has looked for another way and found none: four to nine blocks, by the rules for a crown.
+     * whoever has looked for another way and found none: four to nine blocks, see {@link #bears}. So much health has to be {@code left}.
      */
-    static ShelfDescent offHouse(EntityPlayerMPFake p, java.util.Set<BlockPos> tried) { return over(p, tried, 4, 9, true); }
+    static ShelfDescent offHouse(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int left) { return over(p, tried, 4, 9, true, left); }
 
-    private static ShelfDescent over(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int least, int most, boolean wall) {
-        if (most > DEEP && p.getHealth() < 19) return null;
+    private static ShelfDescent over(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int least, int most, boolean wall, int left) {
+        if (!wall && most > DEEP && p.getHealth() < 19) return null;
         if (!p.onGround() || !Farm.ready(p) || p.isCrouching() || p.isUsingItem() || p.hurtTime > 0) return null;
         var start = p.blockPosition().immutable();
         var terrain = new NavigationTerrain(p, true).surfaceTrip();
         for (int drop = least; drop <= most; drop++) for (var side : Direction.Plane.HORIZONTAL) {
             var step = new ShelfDescent(start, side, drop);
-            if (tried.contains(step.landing) || !fit(p, drop)) continue;
             step.crown = true;
             step.wall = wall;
+            step.least = left;
+            if (tried.contains(step.landing) || !step.fits(p)) continue;
             if (terrain.landing(step.landing, side, step.height(), wall)) return step;
             // From the middle of the leaf its own edge can hide the ground. Look from the lip, then decide.
             var ledge = Vec3.atCenterOf(start.relative(side)).add(side.getUnitVec3().scale(.45));
@@ -163,9 +167,25 @@ final class ShelfDescent implements Skill {
     private static boolean fit(EntityPlayerMPFake p) { return fit(p, 4); }
 
     static boolean fit(EntityPlayerMPFake p, int drop) {
-        double damage = Math.ceil(Math.max(0, drop - p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE))
-                * p.getAttributeValue(Attributes.FALL_DAMAGE_MULTIPLIER));
-        return damage <= drop - 3 && p.getHealth() >= 18 && p.getFoodData().getFoodLevel() >= 12;
+        return damage(p, drop) <= drop - 3 && p.getHealth() >= 18 && p.getFoodData().getFoodLevel() >= 12;
+    }
+
+    private static double damage(EntityPlayerMPFake p, int drop) {
+        return Math.ceil(Math.max(0, drop - p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)) * p.getAttributeValue(Attributes.FALL_DAMAGE_MULTIPLIER));
+    }
+
+    /**
+     * Whether somebody up on a house takes this drop. The wait up there heals nobody: after one such step health is at
+     * sixteen or eighteen, it only comes back with eighteen food, and nobody eats at seventeen. A builder with the last
+     * doors stood in a gable for 5,700 ticks for that. Those who have eaten lately and keep enough health go.
+     */
+    static boolean bears(double health, int food, double damage, int drop, int left) {
+        return damage <= drop - 3 && health - damage >= left && food >= 12;
+    }
+
+    private boolean fits(EntityPlayerMPFake p) {
+        int drop = from.getY() - landing.getY();
+        return wall ? bears(p.getHealth(), p.getFoodData().getFoodLevel(), damage(p, drop), drop, least) : fit(p, drop);
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
@@ -184,7 +204,7 @@ final class ShelfDescent implements Skill {
             if (p.hurtTime > 0 || p.isCrouching() || p.isUsingItem() || p.getY() != from.getY()
                     || from.getY() - landing.getY() <= 3
                     && from.getY() - landing.getY() > p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
-                    || from.getY() - landing.getY() >= 4 && !fit(p, from.getY() - landing.getY())) return Outcome.FAILED;
+                    || from.getY() - landing.getY() >= 4 && !fits(p)) return Outcome.FAILED;
             if (!Navigator.face(p, target, Heading.WALK_TURN)) return Outcome.RUNNING;
             if (peeking) {
                 if (!p.blockPosition().equals(from)) return Outcome.FAILED;

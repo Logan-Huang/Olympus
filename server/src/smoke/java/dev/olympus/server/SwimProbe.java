@@ -33,8 +33,11 @@ public final class SwimProbe {
             .split(",")).filter(n -> !n.isBlank()).toList();
     private final List<Trial> trials = java.util.stream.Stream.of(
             new Trial(Kind.LAKE, at(200, FEET, 4), new BlockPos(200, FEET, 56), level -> {
-                // Forty blocks across, eighty wide, three deep. The banks are flush with the water.
+                // Forty blocks across, eighty wide, three deep. The banks are flush with the water. Both ends run into a wall,
+                // since a resident who runs would rather go round, and this case is about the crossing.
                 fill(level, 160, GROUND - 2, 10, 240, GROUND, 49, Blocks.WATER.defaultBlockState());
+                for (int x : new int[]{159, 241}) fill(level, x, GROUND - 2, -8, x, FEET + 3, 64, Blocks.STONE.defaultBlockState());
+                fill(level, 160, FEET, -8, 240, FEET + 3, -8, Blocks.STONE.defaultBlockState());
             }),
             new Trial(Kind.LEDGE, at(300, FEET, -10), null, level -> {
                 fill(level, 295, GROUND - 2, -5, 305, GROUND, 5, Blocks.WATER.defaultBlockState());

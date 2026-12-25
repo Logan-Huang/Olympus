@@ -37,6 +37,9 @@ final class FieldMaterials {
         };
     }
 
+    /** How much of an ore to have after one way down: a batch on top of what is in the pack, or up to what is wanted. */
+    static int dig(String item, int have, int wanted) { return Math.clamp(wanted, 1, have + oreBatch(item)); }
+
     static boolean source(String item) { return CLAYS.contains(item) || ROCK.contains(item) || BANK.contains(item); }
     static String substitute(String item) {
         return switch (item) {

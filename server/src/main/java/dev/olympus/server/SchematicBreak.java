@@ -25,10 +25,10 @@ final class SchematicBreak implements Skill {
     private Direction side;
     private ItemStack tool;
     private float progress;
-    private int ticks, collecting;
+    private int ticks, collecting, after = Integer.MIN_VALUE;
     private Navigator route;
     private String detail;
-    private boolean snowOnly;
+    private boolean snowOnly, onward, light;
     private BlockState required;
 
     SchematicBreak only(BlockState state) {
@@ -36,10 +36,26 @@ final class SchematicBreak implements Skill {
         return this;
     }
 
+    /** Off the ground with what lies loose on it, see {@link LooseCover}, and nothing else. */
     SchematicBreak snowOnly() {
         snowOnly = true;
         return this;
     }
+
+    /** One of many in a row. Nobody stops for what drops: it is not worth it, or a walk over the ground picks it all up later. */
+    SchematicBreak onward() {
+        onward = true;
+        return this;
+    }
+
+    /** Not before this tick. The game itself pauses between two blocks while the button is held down, see {@link #rest}. */
+    SchematicBreak after(int tick) {
+        after = tick;
+        return this;
+    }
+
+    /** Ticks until the next stroke. What comes out at the first blow needs no pause. */
+    int rest() { return light ? ClickPace.GAP : Seam.PAUSE; }
 
     SchematicBreak(Claims claims, BlockPos pos) { this(claims, pos, at -> false); }
 
@@ -84,7 +100,7 @@ final class SchematicBreak implements Skill {
         }
         // If someone replaced the layer while the builder was walking or
         // swinging, never continue the cut into the replacement block.
-        if (snowOnly && !state.is(net.minecraft.world.level.block.Blocks.SNOW)) {
+        if (snowOnly && !LooseCover.on(state)) {
             if (side != null) abort(p);
             return Outcome.SUCCESS;
         }
@@ -92,6 +108,7 @@ final class SchematicBreak implements Skill {
                 && state.getShape(level, pos).isEmpty()) {
             return Outcome.SUCCESS;
         }
+        if (side == null && level.getServer().getTickCount() < after) return Outcome.RUNNING;
         if (++ticks > 600 || !p.isAlive() || p.containerMenu != p.inventoryMenu || !Protection.permits(p, pos)
                 || !claims.acquire(p, pos, this)) return fail("unsafe or reserved cut");
         if (seen != null && state != seen) {
@@ -123,6 +140,7 @@ final class SchematicBreak implements Skill {
             if (state.getDestroyProgress(p, level, pos) >= 1) {
                 p.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
                 side = null;
+                light = true;
                 return finish(p);
             }
         } else {
@@ -143,6 +161,7 @@ final class SchematicBreak implements Skill {
         if (snowOnly) return p.level().getBlockState(pos).isAir() ? Outcome.SUCCESS : fail("snow still present");
         if (!p.level().getBlockState(pos).isAir() && !p.level().getBlockState(pos).canBeReplaced())
             return fail("break rejected at " + pos.toShortString());
+        if (onward) return done(p);
         // Cleanup forgets this support only when the child returns success. Hold the
         // cell through pickup so another worker cannot rebuild it in the meantime.
         // stop() releases the claim on success, interruption and failure.
@@ -153,8 +172,9 @@ final class SchematicBreak implements Skill {
     /** Walk over the fresh drops from this cell. Anything unreachable stays for the next pass. */
     private Outcome collect(EntityPlayerMPFake p) {
         if (--collecting <= 0) return done(p);
-        var drops = p.level().getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(2.5), e -> e.isAlive()
-                && e.getAge() < 400);
+        // Only what is as fresh as this cut. Of what lies about from others nobody waits for the last piece.
+        int fresh = 61 - collecting;
+        var drops = p.level().getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(2.5), e -> e.isAlive() && e.getAge() <= fresh);
         if (drops.isEmpty()) return collecting < 50 ? done(p) : Outcome.RUNNING;
         var near = drops.stream().min(java.util.Comparator.comparingDouble(p::distanceToSqr)).orElseThrow();
         // A drop at the bottom of a hole stays there. Whoever fills the hole needs no digger in it.

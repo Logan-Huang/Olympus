@@ -106,6 +106,47 @@ class SchematicOrderTest {
         assertTrue(r.unsupported().isEmpty());
     }
 
+    /** The post beside a window that lies back in the wall: only a click from below or above keeps it upright. */
+    @Test void aPostOverAGapNeedsOneBlockAtHandAndNoColumn() {
+        int upright = SchematicOrder.side(0, 1, 0) | SchematicOrder.side(0, -1, 0);
+        var g = new Grid(3, 9, 2);
+        int foot = -1, wall = -1, top = -1;
+        for (int y = 0; y < 8; y++) {
+            wall = g.add(1, y, 0, y == 0 ? SchematicOrder.FOUNDATION : SchematicOrder.SOLID, new int[0], true);
+            if (y == 5) foot = g.beam(1, y, 1, upright);
+            if (y == 6) top = g.beam(1, y, 1, upright);
+        }
+        var r = g.order();
+        assertTrue(r.temps().isEmpty());
+        assertTrue(r.unsupported().isEmpty());
+        // Among its own layer, and not behind the whole wall.
+        assertTrue(r.rank()[foot] < r.rank()[top] && r.rank()[top] < r.rank()[wall]);
+    }
+
+    /** A row of beams in front of the wall: the first one is started from the next cell of its own row. */
+    @Test void aRowOfBeamsOnTopOfAWallStartsWithinTheRow() {
+        int ends = SchematicOrder.side(1, 0, 0) | SchematicOrder.side(-1, 0, 0);
+        var g = new Grid(6, 5, 1);
+        for (int y = 0; y < 3; y++) for (int x = 1; x < 5; x++) g.add(x, y, 0, y == 0 ? SchematicOrder.FOUNDATION : SchematicOrder.SOLID, new int[0], true);
+        for (int x = 1; x < 5; x++) g.beam(x, 3, 0, ends);
+        int roof = g.add(2, 4, 0, SchematicOrder.SOLID, new int[0], true);
+        var r = g.order();
+        assertTrue(r.temps().isEmpty());
+        for (int i = 12; i < 16; i++) assertTrue(r.rank()[i] < r.rank()[roof]);
+    }
+
+    /** Whatever does need a column still comes in its own layer, because the column stands long before the roof does. */
+    @Test void aBlockWithAColumnIsNotKeptForTheEnd() {
+        var g = new Grid(4, 8, 1);
+        int top = -1;
+        for (int y = 0; y < 8; y++) top = g.add(0, y, 0, y == 0 ? SchematicOrder.FOUNDATION : SchematicOrder.SOLID, new int[0], true);
+        int floating = g.add(2, 3, 0, SchematicOrder.SOLID, new int[0], true);
+        var r = g.order();
+        assertEquals(3, r.temps().size());
+        assertTrue(r.rank()[floating] < r.rank()[top]);
+        assertEquals(g.targets.size(), Arrays.stream(r.order()).distinct().count());
+    }
+
     @Test void aBeamAlongTheWallNeedsNoHelp() {
         int ends = SchematicOrder.side(1, 0, 0) | SchematicOrder.side(-1, 0, 0);
         var g = new Grid(4, 1, 1);
@@ -177,6 +218,56 @@ class SchematicOrderTest {
         assertTrue(r.rank()[water] > r.rank()[basin]);
         assertTrue(r.rank()[water] > r.rank()[wall]);
         assertTrue(r.unsupported().get(a) || r.unsupported().get(b));
+    }
+
+    /** Lays heaps of blocks in the order of the plan. Each one has to find a face at its turn, or the help planned for it. */
+    @Test void everyBlockHasAFaceOrItsHelpWhenItsTurnComes() {
+        int across = SchematicOrder.side(1, 0, 0) | SchematicOrder.side(-1, 0, 0), along = SchematicOrder.side(0, 0, 1) | SchematicOrder.side(0, 0, -1),
+                upright = SchematicOrder.side(0, 1, 0) | SchematicOrder.side(0, -1, 0);
+        int[] shapes = {SchematicOrder.ANY, SchematicOrder.ANY, across, along, upright, SchematicOrder.ANY & ~SchematicOrder.GROUND};
+        int helped = 0;
+        for (int seed = 0; seed < 600; seed++) {
+            var random = new java.util.Random(seed);
+            var g = new Grid(5, 6, 5);
+            double full = 0.15 + 0.5 * random.nextDouble();
+            for (int y = 0; y < 6; y++) for (int z = 0; z < 5; z++) for (int x = 0; x < 5; x++)
+                if (random.nextDouble() < full) g.beam(x, y, z, shapes[random.nextInt(shapes.length)]);
+            var r = g.order();
+            var placed = new BitSet();
+            for (int i : r.order()) {
+                assertTrue(r.unsupported().get(i) || laid(g, r, placed, i), "Seed " + seed + ", nothing to click for " + g.targets.get(i));
+                placed.set(i);
+            }
+            assertEquals(g.targets.size(), placed.cardinality());
+            helped += r.temps().size();
+        }
+        assertTrue(helped > 1000, "Too easy: " + helped);
+    }
+
+    private static final int[][] SIDES = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, 1, 0}, {0, -1, 0}};
+
+    private static boolean stands(Grid g, BitSet placed, int x, int y, int z) {
+        return x >= 0 && y >= 0 && z >= 0 && x < g.w && y < g.h && z < g.l && g.at[g.cell(x, y, z)] >= 0 && placed.get(g.at[g.cell(x, y, z)]);
+    }
+
+    private static boolean laid(Grid g, SchematicOrder.Result r, BitSet placed, int i) {
+        var t = g.targets.get(i);
+        var column = r.temps().stream().filter(temp -> temp.forTarget() == i).toList();
+        if (!column.isEmpty()) {
+            // The column is left out when a neighbour gives the face by then.
+            var foot = column.getFirst();
+            if (foot.y() == 0 || stands(g, placed, foot.x(), foot.y() - 1, foot.z())) return true;
+        }
+        for (var d : SIDES) {
+            if ((t.sides() & SchematicOrder.side(d[0], d[1], d[2])) == 0) continue;
+            int x = t.x() + d[0], y = t.y() + d[1], z = t.z() + d[2];
+            // The ground, and what the crew finds beyond the edge of the drawing.
+            if (y < 0 || x < 0 || z < 0 || x >= g.w || z >= g.l || stands(g, placed, x, y, z)) return true;
+            if (y >= g.h || placed.get(g.at[g.cell(x, y, z)] < 0 ? g.targets.size() : g.at[g.cell(x, y, z)])) continue;
+            // One temporary block in this cell, against something that stands.
+            for (var e : SIDES) if (stands(g, placed, x + e[0], y + e[1], z + e[2])) return true;
+        }
+        return false;
     }
 
     @Test void ordersTensOfThousandsOfBlocksQuickly() {

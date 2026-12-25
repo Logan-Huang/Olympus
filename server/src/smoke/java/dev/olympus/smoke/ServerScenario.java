@@ -175,6 +175,8 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private long startNanos;
     private boolean workStarted;
     private dev.olympus.server.SiteLab siteLab;
+    /** A named scene on the generated world of the ordinary house. */
+    private final boolean wildLab = phase == 247 && !System.getProperty("olympus.test.siteLab", "").isEmpty();
     private dev.olympus.server.SiteLab siteLab() {
         if (siteLab == null) siteLab = dev.olympus.server.SiteLab.open(phase);
         return siteLab;
@@ -192,7 +194,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             if (finished) return;
             server = current;
             try {
-                check(++ticks < (phase >= 280 && phase <= 282 ? siteLab().limit() : phase == 274 ? dev.olympus.server.NightsProbe.budget() + 6000 : phase == 276 ? dev.olympus.server.HoleProbe.limit() : phase == 277 ? dev.olympus.server.WildHoleProbe.limit() : phase == 278 ? dev.olympus.server.SiteHoleProbe.limit() : phase == 272 ? MeleeDuelProbe.limit() : phase == 270 ? RangedDuelProbe.limit() : phase == 260 ? dev.olympus.server.TreeFellingProbe.limit() : phase == 182 ? dev.olympus.server.NetherSearchProbe.limit() : phase >= 245 && phase <= 247 ? dev.olympus.server.OrdinaryHouseProbe.limit() : phase == 220 ? dev.olympus.server.TimberFieldProbe.limit() : phase >= 225 && phase <= 229 ? Integer.getInteger("olympus.test.realTicks", 12000) + 6000 : phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase >= 240 && phase <= 248 ? dev.olympus.server.HouseProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 190 && phase <= 194 ? 150000 : phase >= 210 && phase <= 214 ? 30000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? MiningProbe.limit() : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : phase == 32 ? provisions.limit() : 3200), "Timeout at step " + step);
+                check(++ticks < (phase >= 280 && phase <= 282 || wildLab ? siteLab().limit() : phase == 274 ? dev.olympus.server.NightsProbe.budget() + 6000 : phase == 276 ? dev.olympus.server.HoleProbe.limit() : phase == 277 ? dev.olympus.server.WildHoleProbe.limit() : phase == 278 ? dev.olympus.server.SiteHoleProbe.limit() : phase == 272 ? MeleeDuelProbe.limit() : phase == 270 ? RangedDuelProbe.limit() : phase == 260 ? dev.olympus.server.TreeFellingProbe.limit() : phase == 182 ? dev.olympus.server.NetherSearchProbe.limit() : phase >= 245 && phase <= 247 ? dev.olympus.server.OrdinaryHouseProbe.limit() : phase == 220 ? dev.olympus.server.TimberFieldProbe.limit() : phase >= 225 && phase <= 229 ? Integer.getInteger("olympus.test.realTicks", 12000) + 6000 : phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase >= 240 && phase <= 248 ? dev.olympus.server.HouseProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 190 && phase <= 194 ? 150000 : phase >= 210 && phase <= 214 ? 30000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? MiningProbe.limit() : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : phase == 32 ? provisions.limit() : 3200), "Timeout at step " + step);
                 advance();
             } catch (Exception | AssertionError failure) {
                 LOG.error("SMOKE FAILED phase={} step={}", phase, step, failure);
@@ -208,7 +210,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
         switch (step) {
             case WORK -> {
                 var worker = phase == 55 || phase == 56 || phase == 63 || phase >= 170 && phase <= 179 || phase >= 190 && phase <= 194 ? list.getPlayerByName("AI.Hades") : atlas;
-                if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && !(phase >= 240 && phase <= 244) && phase != 248 && phase != 251 && phase < 280 && !(phase >= 262 && phase <= 263 && workStarted) && (worker == null || !worker.onGround() && !workStarted)) return;
+                if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && !(phase >= 240 && phase <= 244) && phase != 248 && phase != 251 && phase < 280 && !wildLab && !(phase >= 262 && phase <= 263 && workStarted) && (worker == null || !worker.onGround() && !workStarted)) return;
                 workStarted = true;
                 boolean done = switch (phase) {
                     case 44 -> delivery.tick(server, this::command);
@@ -249,7 +251,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     case 90 -> customHouse.tick(server, this::command);
                     case 93, 94, 95, 96 -> schematic.tick(server, this::command);
                     case 240, 241, 242, 243, 244, 248 -> hillHouse.tick(server, this::command);
-                    case 245, 246, 247 -> ordinaryHouse.tick(server, this::command);
+                    case 245, 246, 247 -> wildLab ? siteLab().tick(server, this::command) : ordinaryHouse.tick(server, this::command);
                     case 249 -> village.tick(server, atlas, this::command);
                     case 250 -> portalLoot.tick(server, atlas);
                     case 251 -> timberRange.tick(server, this::command);
@@ -334,7 +336,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 }
                 if (phase >= 245 && phase <= 247) {
                     // Production join defaults, empty packs and the natural spawn (OrdinaryHouseProbe).
-                    for (var name : dev.olympus.server.OrdinaryHouseProbe.crew()) command("spawn " + name);
+                    if (!wildLab) for (var name : dev.olympus.server.OrdinaryHouseProbe.crew()) command("spawn " + name);
                     step = Stage.WORK;
                     return;
                 }
@@ -1005,6 +1007,16 @@ public final class ServerScenario implements DedicatedServerModInitializer {
 
     static void check(boolean valid, String message) {
         if (!valid) throw new AssertionError(message);
+    }
+
+    /**
+     * One tick of an ordinary body. The jump impulse of a sprint is checked apart from the way over the ground, as in
+     * {@link WaypointProbe}: 0.42 up and no more than 0.65 along. On every other tick the old bound applies.
+     */
+    static void stride(ServerPlayer body, net.minecraft.world.phys.Vec3 previous, String message) {
+        var delta = body.position().subtract(previous);
+        boolean launch = body.isSprinting() && !body.onGround() && Math.abs(delta.y - .42) < 1e-5 && delta.horizontalDistance() < .65;
+        check(delta.length() < 0.55 || launch, message + " delta=" + delta + " sprint=" + body.isSprinting() + " ground=" + body.onGround());
     }
 
     private final class ObserverConnection extends FakeClientConnection {

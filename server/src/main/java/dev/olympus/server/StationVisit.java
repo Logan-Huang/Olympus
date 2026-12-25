@@ -7,7 +7,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
-/** Walk over to a station of the crews' own that is out of sight, and look whether it is still there. Keeps it reserved on the way. */
+/** Walk over to a station of the crews' own that is out of sight, and look whether it is still there. Keeps a furnace reserved on the way. */
 final class StationVisit implements Skill {
     private final Claims claims;
     private final SharedStations.Station station;
@@ -27,7 +27,7 @@ final class StationVisit implements Skill {
     private Block block() { return station.furnace() ? Blocks.FURNACE : Blocks.CRAFTING_TABLE; }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (!Protection.permits(p, pos) || !claims.acquire(p, pos, this)) return fail("is in use");
+        if (!Protection.permits(p, pos) || !(station.furnace() ? claims.acquire(p, pos, this) : claims.bench(p, pos, this))) return fail("is in use");
         if (walk == null) {
             began = p.level().getServer().getTickCount();
             walk = new Walk(pos, 1.9).surfaceTrip(p.blockPosition());

@@ -26,6 +26,8 @@ final class Replant implements Skill {
             new Tree(Items.OAK_LOG, Items.OAK_SAPLING, Blocks.OAK_SAPLING),
             new Tree(Items.BIRCH_LOG, Items.BIRCH_SAPLING, Blocks.BIRCH_SAPLING),
             new Tree(Items.SPRUCE_LOG, Items.SPRUCE_SAPLING, Blocks.SPRUCE_SAPLING));
+    /** Six blocks round a house stay free, and a crown is three wide. */
+    static final int HOUSE = 9;
     private static final int[][] SPOTS = {{0,0}, {1,0}, {-1,0}, {0,1}, {0,-1},
             {1,1}, {-1,1}, {1,-1}, {-1,-1}, {2,0}, {-2,0}, {0,2}, {0,-2},
             {2,1}, {-2,-1}, {1,-2}, {-1,2}};
@@ -119,7 +121,7 @@ final class Replant implements Skill {
         var offset = SPOTS[index++];
         var target = origin.offset(offset[0], 0, offset[1]);
         boolean snowy = nursery && thinSnow(p,target);
-        if (!nursery && claims.nearSettlement(target) || p.getBoundingBox().intersects(new AABB(target)) || !p.isWithinBlockInteractionRange(target.below(), 0)
+        if (!nursery && claims.nearSettlement(target) || claims.besideHouse(target, HOUSE) || p.getBoundingBox().intersects(new AABB(target)) || !p.isWithinBlockInteractionRange(target.below(), 0)
                 || !snowy && (!clear(p, target) || !soil(p, target)) || Place.occupied(p, target)
                 || !space(p, target)) return Outcome.RUNNING;
         try {

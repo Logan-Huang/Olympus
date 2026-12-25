@@ -19,13 +19,23 @@ final class UseBlock {
         return Vec3.atBottomCenterOf(pos).add(0, 0.96, 0);
     }
 
+    // From right in front of a furnace below another one the look at its middle ends on the upper one.
+    // The lower half of the side that faces the player is in plain sight.
+    private static Vec3 furnaceFront(EntityPlayerMPFake player, BlockPos pos) {
+        var middle = Vec3.atCenterOf(pos);
+        double dx = player.getX() - middle.x, dz = player.getZ() - middle.z;
+        return Math.abs(dx) >= Math.abs(dz) ? middle.add(Math.copySign(0.47, dx), -0.2, 0) : middle.add(0, -0.2, Math.copySign(0.47, dz));
+    }
+
+    /** Its top, or its front where another furnace stands on it. */
     static boolean seesFurnaceTop(EntityPlayerMPFake player, BlockPos pos) {
-        return Sight.hits(Sight.ray(player, furnaceTop(pos)), pos);
+        return Sight.hits(Sight.ray(player, furnaceTop(pos)), pos) || Sight.hits(Sight.ray(player, furnaceFront(player, pos)), pos);
     }
 
     static BlockHitResult aim(EntityPlayerMPFake player, BlockPos pos, boolean furnace) {
         var hit = Sight.aim(player, pos, Vec3.atCenterOf(pos));
-        return hit == null && furnace ? Sight.aim(player, pos, furnaceTop(pos)) : hit;
+        if (hit == null && furnace) hit = Sight.aim(player, pos, furnaceTop(pos));
+        return hit == null && furnace ? Sight.aim(player, pos, furnaceFront(player, pos)) : hit;
     }
 
     static boolean open(EntityPlayerMPFake player, BlockPos pos, Block expected) {

@@ -28,8 +28,23 @@ final class OutcropSight {
 
     /** The grove felled last. From then on only trees of another one count, see {@link Groves}. */
     private BlockPos felled;
+    /** Where this trip found no tree at all, {@link Groves#MOST} at most. Without all of them it went to and fro between two. */
+    private final java.util.List<BlockPos> bare = new java.util.ArrayList<>();
 
     void elsewhere(BlockPos grove) { felled = grove; }
+
+    /** How many bare spots there have been with this one. */
+    int bare(BlockPos grove) {
+        felled = null;
+        bare.add(grove);
+        return bare.size();
+    }
+
+    /** Not to be looked at again: the spot is bare, or no other grove than the one felled last. */
+    boolean left(int x, int z) {
+        for (var spot : bare) if (Groves.same(x - spot.getX(), z - spot.getZ())) return true;
+        return felled != null && !Groves.next(x - felled.getX(), z - felled.getZ());
+    }
 
     // Stay on the surveyed terrace. A coastal cut below it can flood and take the next drop.
     void bank(int yardY) { bankFloor = yardY - 2; }
@@ -134,7 +149,7 @@ final class OutcropSight {
         if (hit == null || hit.getType() != HitResult.Type.BLOCK) return null;
         var pos = hit.getBlockPos();
         if (pos.getY() < bankFloor || missed.contains(pos) || pos.equals(p.blockPosition().below())
-                || felled != null && !Groves.next(pos.getX() - felled.getX(), pos.getZ() - felled.getZ())) return null;
+                || left(pos.getX(), pos.getZ())) return null;
         var state = p.level().getBlockState(pos);
         var id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
         if (Protection.permits(p, pos)) claims.vision.fieldSource(state, pos, p.level().getServer().getTickCount());

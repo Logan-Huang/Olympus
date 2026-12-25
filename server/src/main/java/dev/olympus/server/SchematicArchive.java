@@ -117,6 +117,13 @@ final class SchematicArchive implements AutoCloseable {
 
     List<Site> finished() { return snapshot.sites.stream().filter(Site::complete).toList(); }
 
+    /** Within so many blocks of the outer wall of a house that stands, whatever the height. */
+    boolean finishedBeside(int x, int z, int margin) {
+        for (var site : snapshot.sites) if (site.complete() && x >= site.x() - margin && x < site.x() + site.width() + margin
+                && z >= site.z() - margin && z < site.z() + site.length() + margin) return true;
+        return false;
+    }
+
     /** Whether something else than this base stands or is planned in the box. */
     boolean occupiedBeside(String base, int x, int y, int z, int w, int h, int l) {
         for (var site : snapshot.sites) if (site.overlaps(x, y, z, w, h, l) && !site.name().startsWith(base + "#")) return true;

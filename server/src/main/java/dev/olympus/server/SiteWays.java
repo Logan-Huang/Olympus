@@ -16,6 +16,8 @@ import java.util.Map;
  */
 final class SiteWays {
     static final int GROUND = 1500, ABOVE = 700, BOARDS = 160;
+    /** Down to the floor under the deepest step that {@link SchematicRoute} takes. */
+    private static final int DROP = 5;
     /** A way up pays for more than the first place on it. */
     private static final int SHARED = 3;
 
@@ -36,8 +38,9 @@ final class SiteWays {
     record Way(double ticks, int climb, boolean down, Cell[] board) {}
 
     private final Map<Cell, Way> ways = new HashMap<>();
-    /** The lowest place in every square of four by four. */
+    /** The lowest place in every square of four by four, and the ticks to the nearest one. */
     private final Map<Long, Integer> lowest = new HashMap<>();
+    private final Map<Long, Double> soonest = new HashMap<>();
     private boolean whole;
 
     /** How many places it comes to. */
@@ -45,6 +48,40 @@ final class SiteWays {
 
     /** The search came to an end. What is not in it cannot be reached. */
     boolean whole() { return whole; }
+
+    /** No way on foot leads out of a few places around this one, as on a ledge or between water and a bank. */
+    boolean pocket(int x, int y, int z, int most) { return whole && places() <= most && to(x, y, z) != null; }
+
+    /**
+     * Whether the way really ends round these few places, or has nobody looked further yet? One look round takes 75 ticks. On the first
+     * ones of a house in an open field a builder knew six places, nobody counted on its pack, and a mate sawed seven logs of the house
+     * into boards that were in there. Goes over one place more than {@code most}, and at each of them over seven cells on four sides.
+     */
+    static boolean closed(Ground ground, Cell here, double standing, int most, Cell min, Cell max) {
+        var places = SchematicRoute.reach(ground, Map.of(here, 0.0), standing, min, max, most + 1, false).keySet();
+        return places.size() <= most && places.stream().noneMatch(at -> unseen(ground, at));
+    }
+
+    /** A step from here may lead somewhere that nobody has seen. */
+    private static boolean unseen(Ground ground, Cell at) {
+        for (int[] side : new int[][]{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+            var feet = at.offset(side[0], 0, side[1]);
+            var head = feet.offset(0, 1, 0);
+            if (!ground.known(head)) return true;
+            if (!ground.clear(head)) continue;
+            if (!ground.known(feet)) return true;
+            if (!ground.clear(feet)) {
+                if (!ground.known(head.offset(0, 1, 0))) return true;
+                continue;
+            }
+            for (int down = 1; down <= DROP; down++) {
+                var below = feet.offset(0, -down, 0);
+                if (!ground.known(below)) return true;
+                if (!ground.clear(below)) break;
+            }
+        }
+        return false;
+    }
 
     /** Whether any place to get to is beside this block, or below it for a pillar. A yes is no promise, a no is final when
      * the search was a whole one: up on a roof with no way down there is nothing to do at the door. */
@@ -56,11 +93,24 @@ final class SiteWays {
         return false;
     }
 
+    /** Blocks on foot to the square of four by four around this column, or to the nearest one beside it. NaN with no way. */
+    double blocks(int x, int z) {
+        var there = soonest.get(square(x >> 2, z >> 2));
+        if (there != null) return there / StationPlan.WALK;
+        double least = Double.POSITIVE_INFINITY;
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
+            least = Math.min(least, soonest.getOrDefault(square((x >> 2) + dx, (z >> 2) + dz), Double.POSITIVE_INFINITY));
+        return least < Double.POSITIVE_INFINITY ? least / StationPlan.WALK + 4 : Double.NaN;
+    }
+
     private static long square(int x, int z) { return (long) x << 32 | z & 0xffffffffL; }
 
     private SiteWays done(int found, int limit) {
         whole = found < limit;
-        for (var at : ways.keySet()) lowest.merge(square(at.x() >> 2, at.z() >> 2), at.y(), Math::min);
+        ways.forEach((at, way) -> {
+            lowest.merge(square(at.x() >> 2, at.z() >> 2), at.y(), Math::min);
+            soonest.merge(square(at.x() >> 2, at.z() >> 2), way.ticks, Math::min);
+        });
         return this;
     }
 

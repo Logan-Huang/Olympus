@@ -22,6 +22,12 @@ final class FoundationWork {
         boolean solid(Cell at);
         /** A tile of the floor belongs here, is missing and can still be had. */
         boolean missing(Cell at);
+        /** A full block of a wall belongs here, is missing and can still be had. It needs nothing but what lies below it. */
+        boolean wall(Cell at);
+        /** Somebody is about to lay a block here. */
+        boolean taken(Cell at);
+        /** Between the outer walls or in one of them. */
+        boolean inside(Cell at);
     }
 
     /** Where to aim inside a cell. The upper corners show under a lip that hides the middle. */
@@ -92,6 +98,42 @@ final class FoundationWork {
                 elsewhere = !way.equals(tile) && view.open(way) && depths.computeIfAbsent(way, this::daylight) < depth;
             }
             if (!elsewhere) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether this block of the first course closes the last side from which one gets at a missing tile out of the house:
+     * the corner of a floor, with a wall coming from both sides. Outside there may be a hillside, or no way there any more.
+     * Four neighbours with three sides each.
+     */
+    boolean corners(Cell wall) {
+        for (int side = 0; side < 4; side++) {
+            var over = beside(wall, side);
+            if (view.missing(over.offset(0, -1, 0)) && !reached(over, wall, true)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether this block shuts in the open cell of a wall beside it: the corner of a house in a hillside, where two walls
+     * meet and earth lies behind both. That one goes in first. Of two cells with no other side than each other neither
+     * waits, and a longer ring cannot be: a block waits only for one whose other sides are all closed, so nobody waits for
+     * a third one through an open cell. Eight cells with three sides each at most.
+     */
+    boolean pockets(Cell block) {
+        for (int side = 0; side < 4; side++) {
+            var other = beside(block, side);
+            if (view.wall(other) && !reached(other, block, false) && reached(block, other, false)) return true;
+        }
+        return false;
+    }
+
+    /** Whether one gets at this cell from another side than {@code last}. A side that somebody is closing counts as closed. */
+    private boolean reached(Cell cell, Cell last, boolean inside) {
+        for (int side = 0; side < 4; side++) {
+            var way = beside(cell, side);
+            if (!way.equals(last) && (!inside || view.inside(way)) && view.open(way) && !view.taken(way)) return true;
         }
         return false;
     }

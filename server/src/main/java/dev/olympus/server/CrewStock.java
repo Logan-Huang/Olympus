@@ -87,10 +87,28 @@ final class CrewStock {
         return new Cover(here, coming);
     }
 
+    /**
+     * Whether the wall can count on this piece in somebody's pack. A scout for sand had 40 logs along, 142 blocks from a lodge
+     * whose roof waited for 20. They covered the bill, so nobody else was sent for any.
+     *
+     * @param awayFor what its owner is out for, away from the site and not on the way back yet, or null
+     */
+    static boolean counts(String item, String awayFor) { return awayFor == null || awayFor.equals(item); }
+
     /** What lies in packs on the site, whether anybody gets on with it or not. */
     static <T> int stock(List<Hand<T>> others) {
         int all = 0;
         for (var hand : others) if (hand.here()) all += hand.held;
+        return all;
+    }
+
+    /**
+     * Sand and stone for the furnaces, in packs on the site and with those who are out for it. Nobody has to lay these, so it does
+     * not matter for how long their owner has laid nothing: whoever has some fills a furnace with it.
+     */
+    static <T> int raw(List<Hand<T>> others) {
+        int all = 0;
+        for (var hand : others) all += Math.max(hand.here() ? hand.held : 0, hand.atHand()) + hand.coming();
         return all;
     }
 
@@ -103,6 +121,13 @@ final class CrewStock {
         for (var hand : others) if (hand.here() && hand.idle <= SOON) all += hand.held;
         return all >= left;
     }
+
+    /**
+     * Whether somebody who is to hand its stock over goes on with it instead.
+     * @param planned the house needs these as blocks, @param spared asked for what the owner has over beside its own work,
+     * @param idle ticks for which it laid none
+     */
+    static boolean keeps(boolean planned, boolean spared, int idle) { return planned && !spared && idle <= HOLD; }
 
     /**
      * Who should hand its stock over: somebody close by who has it, has a free moment soon and does not get it laid.
@@ -131,6 +156,9 @@ final class CrewStock {
         }
         return best;
     }
+
+    /** Neither of two packs pays for one turn of a recipe that takes so many of a kind, and both together do. */
+    static boolean joins(int mine, int theirs, int whole) { return mine > 0 && mine < whole && theirs > 0 && theirs < whole && mine + theirs >= whole; }
 
     /** Things a resident carries for itself. No other crew asks for them. */
     static boolean personal(String item) {

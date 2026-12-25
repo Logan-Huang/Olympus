@@ -20,7 +20,8 @@ final class SiteStats {
     private final int[] uses = new int[Use.values().length];
     private final Map<String, Integer> reasons = new HashMap<>(), waits = new HashMap<>();
     private final Map<BlockPos, Integer> cells = new HashMap<>();
-    private int seen = Integer.MIN_VALUE, ticks, deferred, raised, lowered, faces, stations, planned, paid, last, longest, reportedPaid, searches;
+    private int dug, digging, shovelled;
+    private int seen = Integer.MIN_VALUE, ticks, deferred, raised, passed, lowered, faces, stations, planned, paid, last, longest, reportedPaid, searches;
     private long searched, slowest, packed;
 
     /** Once for each worker and tick. */
@@ -33,10 +34,11 @@ final class SiteStats {
         if (use == Use.WAIT && reason != null) count(waits, plain(reason));
     }
 
-    void deferred(BlockPos at, String why) {
+    /** @return how often the crew has put off this cell, or 0 past the limit of cells */
+    int deferred(BlockPos at, String why) {
         deferred++;
         count(reasons, plain(why));
-        if (cells.size() < CELLS || cells.containsKey(at)) cells.merge(at.immutable(), 1, Integer::sum);
+        return cells.size() < CELLS || cells.containsKey(at) ? cells.merge(at.immutable(), 1, Integer::sum) : 0;
     }
 
     /** A block the crew has paid for and seen standing. */
@@ -46,12 +48,24 @@ final class SiteStats {
         last = ticks;
     }
 
+    /** One of them laid while walking or climbing. */
+    void passed() { passed++; }
+
     void raised() { raised++; }
     void lowered() { lowered++; }
     void face() { faces++; }
     /** A builder chose a place to stand and this many blocks to lay from there.
      * @param pack how many blocks for the rest of the plan it carried. Far more than that, and it is the open cells that are few */
     void station(int cells, int pack) { stations++; planned += cells; packed += pack; }
+
+    /** A cell of ground is out of the way. */
+    void dug(boolean shovel) {
+        dug++;
+        if (shovel) shovelled++;
+    }
+
+    /** Once for each worker and tick with a cell of ground to clear: on the way to it, at it and after it. */
+    void digging() { digging++; }
 
     /** Time spent on one look for a place to stand. */
     void searched(long nanos) {
@@ -87,9 +101,9 @@ final class SiteStats {
         var time = new StringBuilder();
         for (var use : Use.values()) time.append(time.isEmpty() ? "" : ",").append(use.name().toLowerCase()).append(':').append(uses[use.ordinal()]);
         return "ticks=" + ticks + " paid=" + paid + " gained=" + gained + " gap=" + gap() + " longestGap=" + longestGap() + " time=" + time
-                + " deferred=" + deferred + " scaffold=" + raised + "/" + lowered + " faces=" + faces + " stations=" + stations + " planned=" + planned
+                + " deferred=" + deferred + " scaffold=" + raised + "/" + lowered + " faces=" + faces + " passing=" + passed + " stations=" + stations + " planned=" + planned
                 + " pack=" + packed / Math.max(1, stations)
-                + " searches=" + searches + " micros=" + searched / 1000 / Math.max(1, searches) + "/" + slowest / 1000
+                + " ground=" + dug + "/" + digging + " shovelled=" + shovelled + " searches=" + searches + " micros=" + searched / 1000 / Math.max(1, searches) + "/" + slowest / 1000
                 + " reasons=\"" + reasons(4) + "\" waits=\"" + waits(3) + "\" cells=\"" + cells(origin, 5) + "\"";
     }
 

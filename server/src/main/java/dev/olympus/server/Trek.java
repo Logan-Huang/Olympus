@@ -42,9 +42,12 @@ final class Trek implements Skill {
     private NightHole hole;
     private BlockPos roofless;
     private Cell bank;
-    private Step target;
-    private boolean planning, planned, retried, cautious;
-    private int ticks, limit, refused, finals, stepTicks, idle, still, run, trees, ledges, lingering, penned;
+    /** The part of the way up to the next water. */
+    private final Deque<Step> dry = new ArrayDeque<>();
+    /** The step that could not be reached the last time. */
+    private Cell doubted;
+    private boolean planning, planned, retried;
+    private int ticks, limit, refused, finals, stepTicks, idle, still, trees, ledges, lingering, penned;
     private Vec3 pen;
     private double longest, walked;
     private Vec3 last, camp;
@@ -201,7 +204,8 @@ final class Trek implements Skill {
             @Override public LandRoute.Look look(Cell cell, double from) { return terrain.across(cell, from); }
         };
         var tuning = Olympus.performance();
-        int looks = 4 * (tuning == null ? NavigationRoute.EXPANSIONS_PER_TICK : tuning.active().expansions());
+        // Nobody waits for a plan made on the way. One made standing gets more looks at once.
+        int looks = 4 * (path.isEmpty() ? Walk.standing(p) : tuning == null ? NavigationRoute.EXPANSIONS_PER_TICK : tuning.active().expansions());
         long begin = System.nanoTime();
         planned = route.advance(eyes, looks);
         if (tuning != null) tuning.recordRoute(System.nanoTime() - begin);
@@ -264,51 +268,41 @@ final class Trek implements Skill {
         if (exact && distance <= FINAL && Math.abs(goal.getY() - p.getY()) <= 4 && p.onGround() && finals < 2) {
             forget(p);
             walk = new Walk(goal, radius);
-            return Outcome.RUNNING;
+            return approach(p, distance); // In this same tick, so that the run goes on.
         }
         var first = path.getFirst();
         if (first.water()) return p.onGround() ? wade(p) : Outcome.RUNNING;
-        // One target until it is reached. Choosing again on the way would turn back for a step already passed.
-        if (target == null) {
-            target = first.step();
-            run = 1;
-            if (!cautious && p.onGround() && Math.abs(target.y() - p.getY()) < 0.1) {
-                // Run straight through level ground instead of from block to block.
-                var terrain = new NavigationTerrain(p, false).country();
-                int i = 0;
-                for (var leg : path) {
-                    if (++i > 12 || leg.water() || !Navigator.straightRun(p, terrain, leg.step(), 0.05)) break;
-                    target = leg.step();
-                    run = i;
-                }
+        // The dry part of the way as one piece, with what the last plan has added to it. The feet cut its corners.
+        int seen = 0;
+        boolean shore = false;
+        for (var leg : path) {
+            if (leg.water()) {
+                shore = true;
+                break;
             }
-            cautious = false;
+            if (++seen > dry.size()) dry.addLast(leg.step());
         }
-        var point = new Vec3(target.cell().x() + 0.5, target.y(), target.cell().z() + 0.5);
-        var beyond = path.stream().skip(run).findFirst().orElse(null);
-        navigator.onward(beyond != null && !beyond.water() && Math.abs(beyond.step().y() - target.y()) <= 1.01);
-        var result = navigator.leg(p, point, true);
-        navigator.onward(false);
-        if (result == Navigator.Result.ARRIVED) {
-            for (int i = 0; i < run; i++) path.removeFirst();
-            target = null;
+        int before = dry.size();
+        // Nobody brakes for the end of a stretch whose next one is being planned, except in front of water.
+        var result = navigator.along(p, dry, !shore && !route.reached() && before > 1);
+        for (int passed = before - dry.size(); passed > 0; passed--) {
+            path.removeFirst();
             stepTicks = 0;
-            return Outcome.RUNNING;
         }
-        if (result == Navigator.Result.WALKING && ++stepTicks <= STEP_TICKS) return Outcome.RUNNING;
-        if (run > 1) {
-            // The run was cut short, perhaps by a cow. Go on block by block from here before blaming the ground.
-            forget(p);
-            cautious = true;
-            return Outcome.RUNNING;
-        }
+        if (result == Navigator.Result.ARRIVED || result == Navigator.Result.WALKING && ++stepTicks <= STEP_TICKS) return Outcome.RUNNING;
         // Too hurt or hungry to travel is a matter for the reflexes, not a fault in the ground.
         boolean unwell = p.getHealth() <= 6 || p.getFoodData().getFoodLevel() <= 0 || p.isOnFire();
-        if (!unwell) route.refuse(first.step().cell());
-        Olympus.LOG.info("event=trek_refused agent={} at={} step={},{},{} result={} count={}", p.getScoreboardName(),
-                p.blockPosition().toShortString(), first.step().cell().x(), first.step().y(), first.step().cell().z(), result, refused);
+        var step = path.isEmpty() ? first.step() : path.getFirst().step();
         forget(p);
         if (unwell) return ++idle > 600 ? fail("too hurt to go on") : Outcome.RUNNING;
+        // A push, or a cow in the way. Plan once more from here before blaming the ground.
+        if (!step.cell().equals(doubted)) {
+            doubted = step.cell();
+            return Outcome.RUNNING;
+        }
+        route.refuse(step.cell());
+        Olympus.LOG.info("event=trek_refused agent={} at={} step={},{},{} result={} count={}", p.getScoreboardName(),
+                p.blockPosition().toShortString(), step.cell().x(), step.y(), step.cell().z(), result, refused);
         return ++refused > REFUSALS ? fail("kept being stopped on the way") : Outcome.RUNNING;
     }
 
@@ -371,8 +365,8 @@ final class Trek implements Skill {
         hole = null;
         swim = null;
         walk = null;
-        target = null;
         path.clear();
+        dry.clear();
         planning = planned = retried = false;
         stepTicks = 0;
     }

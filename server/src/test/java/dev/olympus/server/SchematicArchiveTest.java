@@ -1,7 +1,9 @@
 package dev.olympus.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 
@@ -10,6 +12,24 @@ import org.junit.jupiter.api.Test;
 class SchematicArchiveTest {
     private static SchematicArchive.Site site(List<List<Integer>> temporary) {
         return new SchematicArchive.Site("0123456789abcdef", "hut.schem", 0, -60, 0, 5, 4, 5, 83, "", temporary, false);
+    }
+
+    /** A sapling stood four blocks from a finished cottage, because its yard was gone. */
+    @Test
+    void onlyAHouseThatStandsKeepsTreesAway(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        try (var archive = new SchematicArchive(dir.resolve("receipts.json"))) {
+            archive.record(new SchematicArchive.Site("0123456789abcdef", "cottage.schem", 23, -51, 17, 7, 6, 7, 142, "", List.of(), false));
+            assertFalse(archive.finishedBeside(19, 21, 9));
+            archive.record(new SchematicArchive.Site("0123456789abcdef", "cottage.schem", 23, -51, 17, 7, 6, 7, 142, "", List.of(), true));
+            assertTrue(archive.finishedBeside(19, 21, 9));
+            // Nine free blocks on each side, the first and the last cell of the house included.
+            assertTrue(archive.finishedBeside(14, 21, 9));
+            assertFalse(archive.finishedBeside(13, 21, 9));
+            assertTrue(archive.finishedBeside(38, 21, 9));
+            assertFalse(archive.finishedBeside(39, 21, 9));
+            assertFalse(archive.finishedBeside(26, 7, 9));
+            assertFalse(archive.finishedBeside(26, 33, 9));
+        }
     }
 
     @Test

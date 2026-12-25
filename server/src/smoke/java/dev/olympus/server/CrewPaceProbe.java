@@ -15,11 +15,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -30,6 +32,8 @@ import java.util.stream.Collectors;
  * time, as if a chest stood beside it: the scene tops the packs up, so only choosing, walking, climbing and placing are
  * left to measure. {@code -PlabCase=lodge1,lodge8,lodge16} names the houses and the crews. {@code lodge} is the whole big
  * order of the twin scene from the bare ground, {@code keep} a larger house of three floors, {@code wing} its west end.
+ * {@code parts} is the lodge with the exact bill at the site, as after the trips: every builder holds two or three kinds of it
+ * and gets nothing more but earth, so it also counts who can lay what, and what is handed over.
  * {@code -PlabTicks} is the budget of one case. A house that uses it up is counted by what stands.
  */
 public final class CrewPaceProbe implements SiteLab {
@@ -38,6 +42,8 @@ public final class CrewPaceProbe implements SiteLab {
     private static final int BUDGET = Integer.getInteger("olympus.test.labTicks", 12_000);
     private static final int COPIES = Integer.getInteger("olympus.test.labCopies", 1), RATE = Integer.getInteger("olympus.test.labRate", 1000);
     private static final int STAND = -51;
+    /** Every change of what each builder does, one line each, at the end of a case. */
+    private static final boolean TRACE = Boolean.getBoolean("olympus.test.labTrace");
     private static final int[] MARKS = {25, 50, 75, 90, 95, 98, 100};
 
     private record Order(String name, String house, int crew, int copy) {}
@@ -49,10 +55,22 @@ public final class CrewPaceProbe implements SiteLab {
         final Map<Agent, Integer> again = new HashMap<>();
         final Map<String, Integer> doing = new HashMap<>();
         final int[] marks = new int[MARKS.length];
+        final ClimbLedger climbs = new ClimbLedger(TRACE);
+        final LateBlocks late;
         SchematicBuild build;
-        int age = -80, failures, reported;
+        /** Every open cell and temporary block with what it waits for, as last written down. */
+        final Map<String, String> traced = new HashMap<>();
+        /** Temporary blocks that stood at the last look, and how often each was laid. */
+        Set<String> stood = Set.of();
+        final Map<String, Integer> laid = new TreeMap<>();
+        int age = -80, failures, reported, last, lastAt, still;
 
-        Run(Order order, BlockPos origin, List<Agent> crew) { this.order = order; this.origin = origin; this.crew = crew; }
+        Run(Order order, BlockPos origin, List<Agent> crew) {
+            this.order = order;
+            this.origin = origin;
+            this.crew = crew;
+            late = new LateBlocks(LOG, order.name + "-" + order.copy);
+        }
     }
 
     private final ArrayDeque<Order> waiting = new ArrayDeque<>();
@@ -109,6 +127,8 @@ public final class CrewPaceProbe implements SiteLab {
         if (!running.isEmpty() || !waiting.isEmpty()) return false;
         results.forEach((name, all) -> LOG.info("LAB_RESULT mean case={} runs={} blocks/1000t={} (each {}) ticks={} perBuilder/1000t={}", name, all.size(),
                 f(mean(all, 0)), all.stream().map(r -> f(r[0])).toList(), Math.round(mean(all, 1)), f(mean(all, 2))));
+        results.forEach((name, all) -> LOG.info("LAB_RESULT player case={} {}", name,
+                PlayerPace.line(house(name.replaceAll("[0-9]+$", "")), Integer.parseInt(name.replaceAll("[^0-9]", "")), mean(all, 0))));
         LOG.info("LAB_RESULT done seconds={} mspt={} worst={} {}", (System.nanoTime() - began) / 1_000_000_000L, f(nanos / 1e6 / Math.max(1, measured)), worst / 1_000_000, worstAt);
         return true;
     }
@@ -131,7 +151,11 @@ public final class CrewPaceProbe implements SiteLab {
         }
         if (run.age < 0) return true;
         var plan = plans.computeIfAbsent(run.order.house, this::analyze);
-        if (run.age % 10 == 0) for (var agent : run.crew) stock(SiteStage.player(server, agent), plan);
+        if (run.order.house.equals("parts")) {
+            if (run.age == 0) deal(server, run, plan);
+            if (run.age % 10 == 0) for (var agent : run.crew) earth(SiteStage.player(server, agent));
+        }
+        else if (run.age % 10 == 0) for (var agent : run.crew) stock(SiteStage.player(server, agent), plan);
         if (run.age == 0) {
             run.build = new SchematicBuild(plan, run.origin, run.crew, tasks, archive, recipes, null);
             tasks.claims().reserveYard(run.build, run.build.area());
@@ -147,6 +171,8 @@ public final class CrewPaceProbe implements SiteLab {
                 start(server, run, agent);
             }
         }
+        run.climbs.tick(run.build);
+        run.late.look(run.build, run.age);
         for (var action : run.build.actions()) run.doing.merge(action.replaceAll("^[^\\[]*", "").replaceAll("-?\\d+, -?\\d+, -?\\d+", "*"), 1, Integer::sum);
         int done = run.build.verified(), total = run.build.total();
         for (int i = 0; i < MARKS.length; i++) if (run.marks[i] == 0 && done * 100L >= (long) MARKS[i] * total) run.marks[i] = run.age;
@@ -157,6 +183,21 @@ public final class CrewPaceProbe implements SiteLab {
         // The last blocks take as long as the first thousand. Say every time what is left and what everybody does about it.
         if (done * 100L >= 97L * total && run.age % 100 == 0) LOG.info("LAB_TAIL case={} copy={} age={} left={} open={} scaffold={} crew={}", run.order.name, run.order.copy, run.age,
                 total - done, run.build.open(12), run.build.stats().scaffoldUp() - run.build.stats().scaffoldDown(), run.build.actions());
+        if (run.age % 5 == 0) {
+            var now = new HashSet<String>();
+            for (var line : run.build.standing(600)) {
+                int cut = line.indexOf('=');
+                now.add((line.contains("=face") || line.contains("=prop") ? "" : "pillar ") + (cut < 0 ? line : line.substring(0, cut)));
+            }
+            for (var at : now) if (!run.stood.contains(at)) run.laid.merge(at, 1, Integer::sum);
+            run.stood = now;
+        }
+        if (TRACE && done * 100L >= 90L * total && run.age % 10 == 0) {
+            trace(run, "cell", run.build.held(64));
+            trace(run, "temp", run.build.standing(64));
+        }
+        if (done > run.last) { run.last = done; run.lastAt = run.age; }
+        run.still = Math.max(run.still, run.age - run.lastAt);
         boolean built = run.build.built();
         if (!built && run.age < BUDGET) return true;
         var s = run.build.stats();
@@ -166,9 +207,15 @@ public final class CrewPaceProbe implements SiteLab {
                 run.order.copy, built, done, total, run.age, f(pace), f(pace / run.order.crew), marks(run), Arrays.stream(SiteStats.Use.values())
                         .map(u -> u.name().toLowerCase(Locale.ROOT) + ":" + Math.round(100.0 * s.spent(u) / Math.max(1, all))).collect(Collectors.joining(",")),
                 s.scaffoldUp(), s.scaffoldDown(), s.deferrals(), run.failures, run.build.open(6));
+        LOG.info("LAB_RESULT tail case={} copy={} from90={} from98={} standstill={}", run.order.name, run.order.copy, run.age - run.marks[3], run.age - run.marks[5], run.still);
+        // The same temporary block over and over is work that leads nowhere. Pillars come back to a good place more often.
+        LOG.info("LAB_RESULT again case={} copy={} blocks={} pillars={}", run.order.name, run.order.copy, again(run, false), again(run, true));
         LOG.info("LAB_RESULT why case={} copy={} reasons=\"{}\" waits=\"{}\" cells=\"{}\"", run.order.name, run.order.copy, s.reasons(8), s.waits(8), s.cells(run.origin, 8));
         LOG.info("LAB_RESULT doing case={} copy={} {}", run.order.name, run.order.copy, run.doing.entrySet().stream()
                 .sorted(Map.Entry.<String, Integer>comparingByValue().reversed()).limit(16).map(e -> e.getKey() + "=" + e.getValue()).toList());
+        LOG.info("LAB_RESULT climbs case={} copy={} {}", run.order.name, run.order.copy, run.climbs.line(s));
+        LOG.info("LAB_RESULT plans case={} copy={} {}", run.order.name, run.order.copy, run.climbs.plans());
+        for (var line : run.climbs.lines) LOG.info("TRACE {} {}", run.order.name, line);
         if (!built) LOG.info("LAB_RESULT last case={} copy={} status=\"{}\" actions={}", run.order.name, run.order.copy, run.build.status(), run.build.actions());
         results.computeIfAbsent(run.order.name, k -> new ArrayList<>()).add(new double[]{pace, run.age, pace / run.order.crew});
         if (!built) run.build.pause();
@@ -177,10 +224,47 @@ public final class CrewPaceProbe implements SiteLab {
         return false;
     }
 
+    /** Places where a temporary block was laid more than twice. */
+    private static List<String> again(Run run, boolean pillars) {
+        return run.laid.entrySet().stream().filter(e -> e.getValue() > 2 && e.getKey().startsWith("pillar ") == pillars)
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed()).limit(12)
+                .map(e -> e.getKey().replace("pillar ", "") + "x" + e.getValue()).toList();
+    }
+
+    /** With {@code -PlabTrace=true}: what each of the last cells waits for, whenever that changes. */
+    private static void trace(Run run, String kind, List<String> now) {
+        var gone = new LinkedHashSet<>(run.traced.keySet());
+        gone.removeIf(key -> !key.startsWith(kind));
+        for (var line : now) {
+            int cut = line.indexOf('=');
+            String key = kind + " " + (cut < 0 ? line : line.substring(0, cut)), state = cut < 0 ? "" : line.substring(cut).replaceAll("=waits\\d+", "=waits");
+            gone.remove(key);
+            if (!state.equals(run.traced.put(key, state))) LOG.info("LAB_TRACE case={} age={} {}{}", run.order.name, run.age, key, state);
+        }
+        for (var key : gone) {
+            run.traced.remove(key);
+            LOG.info("LAB_TRACE case={} age={} {} gone", run.order.name, run.age, key);
+        }
+    }
+
     private static String marks(Run run) {
         var out = new StringBuilder();
         for (int i = 0; i < MARKS.length; i++) if (run.marks[i] > 0) out.append(out.isEmpty() ? "" : ",").append(MARKS[i]).append("%:").append(run.marks[i]);
         return out.toString();
+    }
+
+    /** The bill once, in loads of 32 of one kind, dealt round the crew. */
+    private static void deal(MinecraftServer server, Run run, SchematicPlan plan) {
+        var bill = new TreeMap<String, Integer>();
+        for (var t : plan.targets) bill.merge(t.item(), t.units(), Integer::sum);
+        int next = 0;
+        for (var due : bill.entrySet()) for (int left = due.getValue(); left > 0; left -= 32)
+            SiteStage.give(SiteStage.player(server, run.crew.get(next++ % run.crew.size())), due.getKey(), Math.min(32, left));
+    }
+
+    private static void earth(EntityPlayerMPFake p) {
+        int have = SchematicSupply.held(p).getOrDefault("dirt", 0);
+        if (have < 24) SiteStage.give(p, "dirt", 64 - have);
     }
 
     /** A full pack of every material of the plan, and earth to climb on. Stands in for a chest at the elbow. */
@@ -207,10 +291,10 @@ public final class CrewPaceProbe implements SiteLab {
 
     // ---- Houses ----
 
-    private static Map<BlockPos, String> house(String name) {
+    static Map<BlockPos, String> house(String name) {
         var b = new LinkedHashMap<BlockPos, String>();
         switch (name) {
-            case "lodge" -> TwinPlans.lodge().blocks().forEach((at, id) -> b.put(at, id));
+            case "lodge", "parts" -> TwinPlans.lodge().blocks().forEach((at, id) -> b.put(at, id));
             // Without the workshop. The lower cells of a door follow their upper ones.
             case "wing" -> TwinPlans.lodge().blocks().forEach((at, id) -> { if (at.getX() <= 11 && !id.contains("chest")) b.put(at, id); });
             case "hut" -> { for (int x = 0; x < 9; x++) for (int z = 0; z < 9; z++) for (int y = 0; y <= 4; y++) {

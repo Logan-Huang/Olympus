@@ -53,4 +53,11 @@ class CutPlanTest {
         assertFalse(CutPlan.use(CutPlan.Station.NONE, 32, true));
         assertTrue(CutPlan.use(CutPlan.Station.NONE, 0, false));
     }
+
+    @Test void nobodyMakesAStonecutterForCobblestone() {
+        assertTrue(SchematicRecipes.undoes(new Recipe("back", Kind.STONECUT, "cobblestone", 1, 0, 0, List.of(List.of("stone")))));
+        assertTrue(SchematicRecipes.undoes(new Recipe("back", Kind.STONECUT, "cobbled_deepslate", 1, 0, 0, List.of(List.of("deepslate")))));
+        assertFalse(SchematicRecipes.undoes(new Recipe("on", Kind.STONECUT, "cobblestone_stairs", 1, 0, 0, List.of(List.of("cobblestone")))));
+        assertFalse(SchematicRecipes.undoes(new Recipe("burnt", Kind.SMELT, "stone", 1, 0, 0, List.of(List.of("cobblestone")))));
+    }
 }

@@ -69,6 +69,9 @@ public final class SiteAuditProbe implements SiteLab {
             plan = SiteStage.plan(server, room());
             SiteStage.stand(level, ORIGIN, room().blocks());
             for (int x = 0; x < 6; x++) for (int z = 0; z < 6; z++) level.setBlock(ORIGIN.offset(x, 5, z), snow(1 + x), 2);
+            // Ground as it can be before anybody comes: a hole of two cells beside the wall, and a dip too wide to be one.
+            for (int z = 1; z < 3; z++) level.setBlock(at(-3, -1, z), Blocks.AIR.defaultBlockState(), 2);
+            for (int x = 8; x < 13; x++) for (int z = 0; z < 5; z++) level.setBlock(at(x, -1, z), Blocks.AIR.defaultBlockState(), 2);
             claims = StockProbe.tasks().claims();
             audit = fresh(level);
             audit.remember();
@@ -111,6 +114,16 @@ public final class SiteAuditProbe implements SiteLab {
         block(level, "a hole under the floor", at(3, -1, 3), Blocks.AIR.defaultBlockState(), SiteAudit.Flaw.GROUND);
         block(level, "snow and shade outside", at(-2, 0, 3), snow(2));
         block(level, "dead grass", at(-2, -1, 3), Blocks.DIRT.defaultBlockState());
+        block(level, "leaves of a felled tree", at(-2, 3, 3), SiteStage.state("spruce_leaves[distance=7,persistent=false]"));
+        block(level, "leaves on a log", at(-2, 3, 3), SiteStage.state("spruce_leaves[distance=1,persistent=false]"), SiteAudit.Flaw.LEFTOVER);
+        block(level, "leaves somebody set", at(-2, 3, 3), SiteStage.state("spruce_leaves[distance=7,persistent=true]"), SiteAudit.Flaw.LEFTOVER);
+
+        // A crew fills a hole before its door, and that earth stays.
+        block(level, "earth in a hole", at(-3, -1, 1), Blocks.DIRT.defaultBlockState());
+        block(level, "earth in a hole with grass on it", at(-3, -1, 1), Blocks.GRASS_BLOCK.defaultBlockState());
+        block(level, "boards in a hole", at(-3, -1, 1), Blocks.SPRUCE_PLANKS.defaultBlockState(), SiteAudit.Flaw.LEFTOVER);
+        block(level, "earth over a hole", at(-3, 0, 1), Blocks.DIRT.defaultBlockState(), SiteAudit.Flaw.LEFTOVER);
+        block(level, "a mound in a wide dip", at(10, -1, 2), Blocks.DIRT.defaultBlockState(), SiteAudit.Flaw.LEFTOVER);
 
         // Leases, yards and jobs.
         var holder = new Walk(ORIGIN, 1);

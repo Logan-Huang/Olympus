@@ -16,6 +16,8 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
+import java.util.function.Predicate;
+
 /** Inspect the first visible surface only. Never cause a chunk load while looking. */
 final class Sight {
     static final int RANGE = 20;
@@ -53,7 +55,15 @@ final class Sight {
      * still aims with {@link #aim}, where a leaf in the way is the block under the crosshair.
      */
     static BlockHitResult throughLeaves(ServerPlayer player, Vec3 to) {
-        return ray(player, to, VIEW, ClipContext.Fluid.NONE, ClipContext.Block.OUTLINE, true);
+        return ray(player, to, VIEW, ClipContext.Fluid.NONE, ClipContext.Block.OUTLINE, state -> state.is(BlockTags.LEAVES) || curtain(state));
+    }
+
+    /**
+     * Grass and ferns are drawn with holes. Whoever stands in a meadow sees the ground between the blades, and what lies
+     * behind them. For looking only: a click still ends at the first tuft.
+     */
+    static BlockHitResult throughGrass(ServerPlayer player, Vec3 to, int range, ClipContext.Fluid fluids) {
+        return ray(player, to, range, fluids, ClipContext.Block.OUTLINE, NavigationTerrain::cover);
     }
 
     /** True when {@code pos} is the first non-leaf surface on the line of sight to its centre. */
@@ -63,11 +73,11 @@ final class Sight {
 
     private static BlockHitResult ray(ServerPlayer player, Vec3 to, int range, ClipContext.Fluid fluids,
                                       ClipContext.Block shape) {
-        return ray(player, to, range, fluids, shape, false);
+        return ray(player, to, range, fluids, shape, null);
     }
 
     private static BlockHitResult ray(ServerPlayer player, Vec3 to, int range, ClipContext.Fluid fluids,
-                                      ClipContext.Block shape, boolean leafless) {
+                                      ClipContext.Block shape, Predicate<BlockState> sheer) {
         var level = player.level();
         var eye = player.getEyePosition();
         if (range < 1 || range > VIEW || eye.distanceToSqr(to) > Math.min(VIEW * VIEW + 0.01, (range + 1) * (range + 1))) return null;
@@ -83,7 +93,7 @@ final class Sight {
                 end = BlockPos.containing(to);
             } while (length > 8 && !NavigationTerrain.loaded(level, from, end));
             // A clipped miss is never evidence of empty space beyond the loaded area.
-            var clipped = ray(player, to, length, fluids, shape, leafless);
+            var clipped = ray(player, to, length, fluids, shape, sheer);
             return clipped != null && clipped.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK ? clipped : null;
         }
         for (int x = Math.min(from.getX(), end.getX()) >> 4; x <= Math.max(from.getX(), end.getX()) >> 4; x++) {
@@ -91,17 +101,20 @@ final class Sight {
                 if (level.getChunkSource().getChunkNow(x, z) == null) return null;
             }
         }
-        return level.clip(leafless ? new Leafless(eye, to, shape, fluids, player) : new ClipContext(eye, to, shape, fluids, player));
+        return level.clip(sheer != null ? new Sheer(eye, to, shape, fluids, player, sheer) : new ClipContext(eye, to, shape, fluids, player));
     }
 
-    /** A clip that treats leaf blocks as empty space, the way they render. */
-    private static final class Leafless extends ClipContext {
-        Leafless(Vec3 from, Vec3 to, ClipContext.Block shape, ClipContext.Fluid fluids, Entity entity) {
+    /** A clip that treats blocks one can look through as empty space, the way they render. */
+    private static final class Sheer extends ClipContext {
+        private final Predicate<BlockState> sheer;
+
+        Sheer(Vec3 from, Vec3 to, ClipContext.Block shape, ClipContext.Fluid fluids, Entity entity, Predicate<BlockState> sheer) {
             super(from, to, shape, fluids, entity);
+            this.sheer = sheer;
         }
 
         @Override public VoxelShape getBlockShape(BlockState state, BlockGetter level, BlockPos pos) {
-            return state.is(BlockTags.LEAVES) || curtain(state) ? Shapes.empty() : super.getBlockShape(state, level, pos);
+            return sheer.test(state) ? Shapes.empty() : super.getBlockShape(state, level, pos);
         }
     }
 

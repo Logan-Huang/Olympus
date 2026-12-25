@@ -28,10 +28,26 @@ final class CustomSupply {
         stock = MenuActions.inventory(player);
     }
 
+    /** Most pieces of one step. */
+    private static final int BATCH = 32;
+
+    /** How many to have after the next step of a load of {@code desired}. A pack with 32 already is not the end of a larger one. */
+    static int next(int have, int desired) { return Math.min(have + BATCH, desired); }
+
+    /** One step of a load for a site, on top of what is in the pack. */
+    static Skill load(Tasks tasks, Agent member, EntityPlayerMPFake p, String exactItem, int desired, int attempts) {
+        int have = SchematicSupply.held(p).getOrDefault(exactItem, 0);
+        return desired <= have ? null : step(tasks, member, p, exactItem, next(have, desired), attempts);
+    }
+
     static Skill fetch(Tasks tasks, Agent member, EntityPlayerMPFake p, String exactItem, int desired, int attempts) {
+        return step(tasks, member, p, exactItem, Math.min(BATCH, desired), attempts);
+    }
+
+    private static Skill step(Tasks tasks, Agent member, EntityPlayerMPFake p, String exactItem, int desired, int attempts) {
         if (attempts < 0 || attempts >= 32 || desired < 1 || exactItem == null || !StudioPalette.allowed(exactItem)
                 || !Farm.ready(p) || !Protection.permits(p, p.blockPosition())) return null;
-        return new CustomSupply(tasks, member, p, attempts).need(exactItem, Math.min(32, desired));
+        return new CustomSupply(tasks, member, p, attempts).need(exactItem, desired);
     }
 
     private int count(String id) {
@@ -117,9 +133,8 @@ final class CustomSupply {
         if (ingredient != null && count(ingredient) > 0) return heat(id, Math.min(8, due));
         if (id.equals("cobblestone") || id.equals("cobbled_deepslate")) {
             int amount = Math.min(32, due);
-            var quarry = new Quarry(tasks.claims(), amount, id.equals("cobbled_deepslate"));
-            if (quarry.supplied(p, amount)) return quarry;
-            if (quarry.supplied(p, 1)) return new Quarry(tasks.claims(), 1, id.equals("cobbled_deepslate"));
+            var quarry = new Quarry(tasks.claims(), amount, id.equals("cobbled_deepslate")).part();
+            if (quarry.supplied(p, 1)) return quarry;
             return Excavate.pick(p, Blocks.STONE.defaultBlockState()) < 0 ? need("wooden_pickaxe", 1) : null;
         }
         if (id.equals("stone") || id.equals("glass") || id.equals("charcoal")) return heat(id, Math.min(8, due));
@@ -190,7 +205,7 @@ final class CustomSupply {
         // A furnace that burns for a building site is no use to anybody else until the site has emptied it, nor is one
         // that somebody is busy with.
         java.util.function.Predicate<BlockPos> idle = pos -> !tasks.claims().loads.loaded(SiteKiln.cell(pos))
-                && Workshop.free(tasks.claims(), p, pos);
+                && Workshop.free(tasks.claims(), p, pos, true);
         var oven = Workshop.visible(p, Blocks.FURNACE, idle);
         if (oven != null) return oven;
         // Reuse a partially visible furnace before gathering wood and stone for another.

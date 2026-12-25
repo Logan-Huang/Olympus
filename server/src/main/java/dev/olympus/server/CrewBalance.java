@@ -18,6 +18,8 @@ final class CrewBalance {
     static final int CELLS = 3;
     /** Missing blocks one supplier brings from one trip. */
     static final int LOAD = 32;
+    /** Logs one of them brings, three trees. A log takes a person about as long as three stones. */
+    static final int LOGS = 16;
     /** Columns of the plan for each builder. A cottage of 7 x 7 has room for seven. */
     static final int ROOM = 8;
     /** Ticks without a turn, for example in a fight or over a meal, then ticks without a turn until somebody else may fill in. */
@@ -45,9 +47,13 @@ final class CrewBalance {
      * @param due blocks the whole plan still takes
      * @param held blocks in the packs of the crew
      * @param quiet somebody left just now because there was nothing to do
+     * @param trips loads of raw material for the whole plan that nobody has or is out for, see {@link #trips}
      */
     record Site(int area, int limit, Map<String, Integer> open, Map<String, Integer> due, Map<String, Integer> held,
-                Map<State, Integer> crew, boolean quiet) {
+                Map<State, Integer> crew, boolean quiet, int trips) {
+        Site(int area, int limit, Map<String, Integer> open, Map<String, Integer> due, Map<String, Integer> held,
+             Map<State, Integer> crew, boolean quiet) { this(area, limit, open, due, held, crew, quiet, 0); }
+
         private int count(State... states) {
             int sum = 0;
             for (var state : states) sum += crew.getOrDefault(state, 0);
@@ -76,12 +82,15 @@ final class CrewBalance {
         int room() {
             int places = Math.ceilDiv(placeable() + count(State.WORKING), CELLS), loads = 0;
             for (var item : open.keySet()) loads += Math.ceilDiv(lacking(item), LOAD);
-            int more = Math.max(0, places - count(State.WORKING, State.AWAY, State.IDLE)) + Math.max(0, loads - count(State.SUPPLYING));
+            // Empty hands go for the courses above, too. Those who are out already are not among the trips that are left.
+            int more = Math.max(0, places - count(State.WORKING, State.AWAY, State.IDLE)) + Math.max(trips, loads - count(State.SUPPLYING));
             int idle = count(State.IDLE), busy = count(State.WORKING, State.SUPPLYING);
             if (quiet) more = 0;
             // Fresh eyes may see a way to what the whole crew gave up on. One at a time.
             else if (idle > 0 && idle >= busy) more = busy == 0 && placeable() > 0 ? 1 : 0;
-            return Math.clamp(Math.max(more, CrewOrder.MIN - hands()), 0, Math.max(0, most() - hands()));
+            // Whoever is out for a load does not stand in anybody's way, as long as there are loads to bring.
+            int beside = trips > 0 ? count(State.SUPPLYING) + trips : 0;
+            return Math.clamp(Math.max(more, CrewOrder.MIN - hands()), 0, Math.max(0, Math.min(limit, most() + beside) - hands()));
         }
 
         /** How many blocks of this pack the site waits for. */
@@ -104,6 +113,13 @@ final class CrewBalance {
             }
             return true;
         }
+    }
+
+    /** How many hands it takes to bring this raw material, each with one load. A small rest goes along with another load. */
+    static int trips(Map<String, Integer> raw) {
+        double sum = 0;
+        for (var due : raw.entrySet()) sum += Math.max(0, due.getValue()) / (double) (due.getKey().endsWith("_log") ? LOGS : LOAD);
+        return (int) Math.ceil(sum);
     }
 
     /** Somebody without a job. {@code blocks} has the way to each site in the order of the sites, -1 if it failed or there was nothing to do just now. */

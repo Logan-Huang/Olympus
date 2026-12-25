@@ -36,6 +36,67 @@ final class KilnLoadsTest {
         assertNotNull(loads.ripe(LODGE, "stone", OVEN, 3205));
     }
 
+    /** At tick 13,900 of an ordinary house 73 stones lay done in the furnaces, and the wall stood for want of 57. */
+    @Test void stoneComesOutEarlyWhenTheWallWaitsForIt() {
+        load(OVEN, LODGE, "stone", 16, 0);
+        assertFalse(loads.early(LODGE, "stone", 8));
+        loads.hurry(LODGE, java.util.Set.of("stone"));
+        assertTrue(loads.hurried(LODGE, "stone"));
+        assertFalse(loads.hurried(LODGE, "glass"));
+        assertNull(loads.ripe(LODGE, "stone", OVEN, 1500), "seven are not worth the way");
+        assertEquals(8, loads.ripe(LODGE, "stone", OVEN, 1610).ready(1610));
+        assertEquals(8, loads.smelting(LODGE, "stone", 1610), "the other eight still burn");
+        assertNull(loads.ripe(COTTAGE, "stone", OVEN, 1610));
+        loads.hurry(LODGE, java.util.Set.of());
+        assertNull(loads.ripe(LODGE, "stone", OVEN, 1610), "the wall has other work again");
+        // Glass goes in block by block and never waited for the rest.
+        assertTrue(loads.early(LODGE, "glass", 8));
+    }
+
+    /** The lodge of the 25th: 24 stones in three furnaces of eight, and the wall stood for 64 bricks. */
+    @Test void aRowOfFurnacesIsWorthTheWayTogether() {
+        var second = new Cell(OVEN.x() + 2, OVEN.y(), OVEN.z());
+        var far = new Cell(OVEN.x() + 24, OVEN.y(), OVEN.z());
+        var first = load(OVEN, LODGE, "stone", 8, 0);
+        var next = load(second, LODGE, "stone", 8, 200);
+        load(far, LODGE, "stone", 8, 200);
+        assertNull(loads.ripe(LODGE, "stone", OVEN, 1010), "the wall has other work");
+        loads.hurry(LODGE, java.util.Set.of("stone"));
+        assertNull(loads.ripe(LODGE, "stone", OVEN, 1000), "four here and three there");
+        assertSame(first, loads.ripe(LODGE, "stone", OVEN, 1010));
+        assertSame(next, loads.ripe(LODGE, "stone", second, 1010));
+        assertNotSame(loads.at(far), loads.ripe(LODGE, "stone", far, 1010), "four in a furnace on its own are not worth the way");
+        // What is still to burn counts on, and what somebody can fetch does not.
+        assertEquals(3 + 4 + 8, loads.smelting(LODGE, "stone", 1010));
+        // Five are out of the first. The four next to it belong to the same round.
+        loads.closed(first, "stone", 0, 3, STAND, 1020);
+        assertSame(next, loads.ripe(LODGE, "stone", OVEN, 1030));
+        assertTrue(loads.early(next, "stone", 4, 1420));
+        assertFalse(loads.early(next, "stone", 4, 1421), "that round is over");
+    }
+
+    @Test void whoFillsAFurnaceTakesNothingOutOfTheNextOne() {
+        var second = new Cell(OVEN.x() + 1, OVEN.y(), OVEN.z());
+        load(OVEN, LODGE, "stone", 8, 0);
+        load(second, LODGE, "stone", 8, 800);
+        loads.hurry(LODGE, java.util.Set.of("stone"));
+        assertNull(loads.ripe(LODGE, "stone", OVEN, 900), "the other one has only just been lit");
+    }
+
+    @Test void aColdFurnaceIsSeen() {
+        var kiln = loads.learn(OVEN, LODGE, STAND, false, 5084);
+        assertEquals(1, loads.empty(LODGE, 5084));
+        assertEquals(0, loads.cold(LODGE, 5283));
+        assertEquals(1, loads.cold(LODGE, 5284));
+        assertEquals(0, loads.cold(COTTAGE, 5284));
+        assertTrue(loads.visit(kiln, first));
+        assertEquals(0, loads.cold(LODGE, 5284), "somebody is on the way with stones");
+        assertEquals(0, loads.empty(LODGE, 5284));
+        loads.leave(kiln, first);
+        loads.closed(kiln, "stone", 0, 12, STAND, 5300);
+        assertEquals(0, loads.cold(LODGE, 6000));
+    }
+
     @Test void aHandfulWaitsForAFurnaceThatIsAboutDone() {
         assertFalse(loads.soon(LODGE, first, 0));
         load(OVEN, LODGE, "stone", 16, 0);
@@ -47,6 +108,44 @@ final class KilnLoadsTest {
         assertTrue(loads.soon(COTTAGE, first, 1610));
         assertFalse(loads.soon(COTTAGE, second, 1610));
         assertFalse(loads.soon(COTTAGE, first, 1610 + 1200));
+    }
+
+    @Test void theCrewTakesAFurnaceThatOnlyBurnsOffItsCoal() {
+        var kiln = load(OVEN, LODGE, "glass", 4, 0);
+        assertTrue(loads.smelts(OVEN, true));
+        assertFalse(loads.smelts(OVEN, false));
+        // Four pieces are done after 800 ticks, and the coal under them burns for 800 more.
+        loads.closed(kiln, "glass", 0, 0, STAND, 810);
+        assertFalse(loads.smelts(OVEN, true));
+        // The next load goes in, and half of it comes out.
+        loads.closed(kiln, "glass", 0, 8, STAND, 900);
+        assertTrue(loads.smelts(OVEN, true));
+        loads.closed(kiln, "glass", 0, 4, STAND, 1710);
+        assertTrue(loads.smelts(OVEN, true));
+    }
+
+    @Test void theWayToAFurnaceLeadsToWhereSomebodyLastStood() {
+        var recorded = new Cell(-6, 64, 4);
+        assertEquals(recorded, loads.stance(OVEN, recorded));
+        var kiln = load(OVEN, LODGE, "glass", 8, 0);
+        assertEquals(STAND, loads.stance(OVEN, recorded));
+        var behind = new Cell(-7, 64, 3);
+        loads.closed(kiln, "glass", 0, 0, behind, 1700);
+        assertEquals(behind, loads.stance(OVEN, recorded));
+    }
+
+    @Test void aFireNobodyKnowsAnythingAboutIsLeftAlone() {
+        assertTrue(loads.smelts(OVEN, true));
+        // Seen after a restart, with or without a load of the crew, and one that has just been set down.
+        loads.learn(OVEN, LODGE, STAND, true, 0);
+        assertTrue(loads.smelts(OVEN, true));
+        var kiln = loads.learn(OVEN, LODGE, STAND, false, 0);
+        assertTrue(loads.smelts(OVEN, true));
+        // The crew emptied it, and then somebody found another player's things in it.
+        loads.closed(kiln, "glass", 0, 0, STAND, 100);
+        assertFalse(loads.smelts(OVEN, true));
+        loads.taken(kiln, 200);
+        assertTrue(loads.smelts(OVEN, true));
     }
 
     @Test void nobodyWaitsForAFurnaceOutOfReachOrInUse() {
@@ -89,9 +188,34 @@ final class KilnLoadsTest {
         assertEquals(0, loads.smelting(LODGE, "glass", 1900));
         loads.missed(kiln, 1900);
         loads.missed(kiln, 2100);
+        assertNull(loads.ripe(LODGE, "glass", OVEN, 2300));
+        assertEquals(0, loads.smelting(LODGE, "glass", 2300));
+        assertEquals(0, loads.holding(LODGE, "glass"));
+        assertEquals(0, loads.count(LODGE, 2300), "Another furnace may take its place");
+        assertFalse(loads.keeps(OVEN, 2300, site -> false), "Nobody waits for it at the end of the house");
+        // The panes in it are still the crew's. Somebody looks again after a minute, then after two.
+        assertSame(kiln, loads.ripe(LODGE, "glass", OVEN, 2100 + 1200));
+        loads.missed(kiln, 3300);
+        assertNull(loads.ripe(LODGE, "glass", OVEN, 3300 + 2399));
+        assertSame(kiln, loads.ripe(LODGE, "glass", OVEN, 3300 + 2400));
+        loads.closed(kiln, null, 0, 0, STAND, 5800);
+        assertSame(kiln, loads.free(LODGE, OVEN, 5800));
+        assertEquals(1, loads.count(LODGE, 5800));
+    }
+
+    @Test void theLogTellsWhatIsInTheFire() {
+        load(OVEN, LODGE, "glass", 8, 0);
+        assertEquals("", loads.fire(COTTAGE, 1000));
+        assertEquals("glass done:4 burning:4 lost:0", loads.fire(LODGE, 1000));
+        for (int i = 0; i < 3; i++) loads.missed(loads.at(OVEN), 1700 + 200 * i);
+        assertEquals("glass done:0 burning:0 lost:8", loads.fire(LODGE, 2300));
+    }
+
+    @Test void anEmptyFurnaceNobodyCanReachIsForgotten() {
+        var kiln = loads.learn(OVEN, LODGE, STAND, false, 0);
+        for (int i = 0; i < 3; i++) loads.missed(kiln, 100 + 200 * i);
         assertFalse(loads.known(OVEN));
         assertFalse(loads.visit(kiln, first));
-        assertEquals(0, loads.smelting(LODGE, "glass", 1900));
     }
 
     @Test void anotherPlayersThingsKeepTheFurnaceForAWhile() {
@@ -164,6 +288,21 @@ final class KilnLoadsTest {
         assertTrue(loads.install(LODGE, 23, 6, 1300));
     }
 
+    @Test void aFurnaceInThePackDoesNotWaitForThoseThatAreStillToBeMade() {
+        // Six may stand. Everybody has asked and nobody has the stones yet.
+        for (int i = 0; i < 6; i++) assertTrue(loads.install(LODGE, i, 6, 0));
+        assertFalse(loads.install(LODGE, 6, 6, 10));
+        assertTrue(loads.install(LODGE, 7, 6, 10, true));
+        // No more of them than the site may have either.
+        for (int i = 8; i < 13; i++) assertTrue(loads.install(LODGE, i, 6, 10, true));
+        assertFalse(loads.install(LODGE, 13, 6, 10, true));
+        // The ones that stand leave no room for the others when they ask again.
+        for (int i = 7; i < 13; i++) loads.placed(i, new Cell(i, 64, 1), STAND, 50);
+        assertEquals(6, loads.count(LODGE, 50));
+        assertFalse(loads.install(LODGE, 0, 6, 60));
+        assertFalse(loads.install(LODGE, 0, 6, 60, true));
+    }
+
     @Test void aFurnaceIsCountedFromTheMomentItStands() {
         assertTrue(loads.install(LODGE, first, 1, 0));
         loads.placed(first, OVEN, STAND, 50);
@@ -200,5 +339,26 @@ final class KilnLoadsTest {
         // Nobody knows what is in one from before a restart. Somebody has to go and look.
         loads.learn(OVEN, LODGE, STAND, true, 0);
         assertFalse(loads.cooking(OVEN, 0));
+    }
+
+    /** At a lodge of the 25th somebody was refused five times on a slope, with a row on level ground thirty blocks away. */
+    @Test void oneMoreFurnaceGoesToWhereMostOfThemStand() {
+        var slope = new Cell(142, 64, 201);
+        assertNull(loads.row(LODGE, slope));
+        // One on the slope itself says nothing about its ground, and those of the neighbours are theirs.
+        load(new Cell(141, 66, 199), LODGE, "stone", 8, 0);
+        load(new Cell(150, 64, 201), COTTAGE, "stone", 8, 0);
+        assertNull(loads.row(LODGE, slope));
+        var alone = load(new Cell(140, 64, 210), LODGE, "stone", 8, 0);
+        assertSame(alone, loads.row(LODGE, slope));
+        load(new Cell(172, 65, 221), LODGE, "stone", 8, 0);
+        load(new Cell(170, 64, 220), LODGE, "stone", 8, 0);
+        var near = load(new Cell(168, 64, 221), LODGE, "stone", 8, 0);
+        assertSame(near, loads.row(LODGE, slope));
+        assertFalse(loads.better(LODGE, slope, near, 0), "all of them burn");
+        loads.closed(alone, null, 0, 0, STAND, 0);
+        assertTrue(loads.better(LODGE, slope, near, 0), "one on the way has room now");
+        assertFalse(loads.better(LODGE, new Cell(167, 64, 219), near, 0), "nobody turns back for it");
+        assertTrue(loads.better(LODGE, slope, new KilnLoads().learn(near.at, LODGE, STAND, false, 0), 0), "it is gone");
     }
 }

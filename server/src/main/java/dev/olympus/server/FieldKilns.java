@@ -217,7 +217,7 @@ final class FieldKilns {
             double dist = at.distSqr(p.blockPosition());
             if (dist >= best || sought(at, now) || loads.visited(cell) || loads.cooking(cell, tick)
                     || retry.containsKey(at) && retry.get(at).until() > now
-                    || !Protection.permits(p, at) || burns(p, at)) continue;
+                    || !Protection.permits(p, at) || loads.smelts(cell, burns(p, at))) continue;
             best = dist;
             next = stand;
         }
@@ -307,7 +307,12 @@ final class FieldKilns {
                     // A fire nobody cooks on any more is no reason to leave the furnace behind.
                     if (!(p.containerMenu instanceof FurnaceMenu menu) || menu.getBurnProgress()!=0
                             || menu.getSlot(INGREDIENT_SLOT).hasItem() || menu.getSlot(FUEL_SLOT).hasItem()
-                            || menu.getResultSlot().hasItem()) return Outcome.FAILED;
+                            || menu.getResultSlot().hasItem()) {
+                        // Somebody else has put something in since the crew emptied it.
+                        var known = loads.at(SiteKiln.cell(at));
+                        if (known != null && !known.loaded()) loads.taken(known, p.level().getServer().getTickCount());
+                        return Outcome.FAILED;
+                    }
                 } finally { p.closeContainer(); }
                 var receipt=new Receipt(at,oven,((StorageMark)oven).olympus$revision());
                 claims.release(this);

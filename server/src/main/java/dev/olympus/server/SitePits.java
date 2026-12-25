@@ -21,6 +21,8 @@ final class SitePits {
     /** A minute. The ground on a site changes, so a hole is looked at again. */
     private static final int REMEMBER = 1200;
     private static final int FRESH = 10;
+    /** More places than any one floor of a house has. */
+    private static final int HOUSE = 600;
     private static final double NEAR = 12, HEIGHT = 8;
 
     private record Look(BlockPos feet, int tick, SitePocket.Room room) {}
@@ -53,6 +55,18 @@ final class SitePits {
     BlockPos[] unseen(Player p, int now) {
         var room = room(p, now, true);
         return room.edge() == null ? null : new BlockPos[]{pos(room.edge()), pos(room.beyond())};
+    }
+
+    /** The same inside a whole house, where the only door leads to ground nobody has looked at. Goes over the house once. */
+    BlockPos[] outside(Player p) {
+        var room = SitePocket.room(ground.get(), cell(p.blockPosition()), p.getY(), HOUSE);
+        return room.edge() == null ? null : new BlockPos[]{pos(room.edge()), pos(room.beyond())};
+    }
+
+    /** The whole house this player is shut up in, or null with any way out that is known or not looked at yet. Goes over it once. */
+    SitePocket.Room shutHouse(Player p) {
+        var room = SitePocket.room(ground.get(), cell(p.blockPosition()), p.onGround() ? p.getY() : Double.NaN, HOUSE);
+        return room.open() ? null : room;
     }
 
     boolean confined(Player p, int now) { return !room(p, now, false).open(); }

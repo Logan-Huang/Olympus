@@ -1,4 +1,97 @@
-# Progress · December 24, 2026
+# Progress · December 25, 2026
+
+## December 25 · Houses go up faster
+
+On the session branch `claude/modest-knuth-7nkgm4`. Nothing is installed or restarted, and nobody's world was touched. All runs were in disposable worlds with the ordinary rules, empty packs, no external model and `OLYMPUS_PERFORMANCE=balanced`. [How fast real players build](PLAYER_PACE.md) is the yardstick, [how to repeat it](TESTING.md#two-orders-at-once-and-the-building-scenes) the recipe.
+
+Ticks from the order to the finished house, 20 to a second:
+
+| House | Before | Best | The last versions, delivered is `74ac8355` |
+|---|---|---|---|
+| Cottage, 142 blocks, 10 residents, default seed | 13,339, the first full run of the night (`c7290582` and the furnace errand) | 4,378 (`93c9755c`) | 6,035 (`72ed3fdf`), 5,849 (`b9ac552b`) and 5,561 (`74ac8355`) |
+| Lodge, 1,240 blocks, 25 residents, seed 1 | not finished, 364 blocks at 16,600 (`e8f0d9f8`) | 13,040 (`74ac8355`) | 14,058, 16,849 and 17,396 (`72ed3fdf`; the first with one more log line, the second in the automatic performance profile), 18,791 (`b9ac552b`), 13,040 (`74ac8355`) |
+| Lodge, 25 residents, default seed | not finished, 607 blocks at 16,600 | not finished, 1,141 blocks | not finished, 1,141 blocks (`72ed3fdf`), 64 sand short |
+| Two orders at once, seed 1, lodge from 476 to 1,240 | 15,486 | 8,039 (`72ed3fdf`) | 8,039 (`72ed3fdf`), 10,473 (`b9ac552b`), 12,698 (`74ac8355`) |
+| The cottage beside it, 130 to 142 | 1,972 | 1,644 (`74ac8355`) | 1,833 (`72ed3fdf`), 1,855 (`b9ac552b`), 1,644 (`74ac8355`) |
+
+- **The same code differs a lot from run to run.** The cottage took 4,378 and 5,391 ticks on two states that hardly differ. Take a single run as an example and not as a promise.
+- **Cottage:** all thirteen ordered cottages of the night were finished. **Lodge on seed 1:** thirteen of nineteen were finished. **Lodge on the default seed:** none. It needs 96 panes, and no crew has brought enough sand home there. On `2a4c2109` everything but the glass and the three doors behind it stood after about 18,000 ticks (1,141 of 1,240).
+- **Running:** in the same cottage residents ran 4 percent of the time on the way at 04:15 and 50 percent on `93c9755c`. They got 0.078 and 0.151 blocks nearer to the goal in each tick. One run each, and the early one was stopped unfinished after 6,000 ticks.
+
+What made the difference, largest first as far as it could be measured alone:
+
+- **Ways** are planned ahead and run in straight lines, see [0053](DECISIONS/0053-planned-ways-at-a-run.md). A trip for material ends as soon as its bearer is back on the ground of the site. The way home had cost a lodge 17,540 and 19,310 builder ticks, and takes 9,405 now.
+- **Stone** comes from a stair of the crew's own into the rock, 40 blocks and more from the house, which is closed again afterwards. Before, half of all trips for stone came home empty.
+- **Ground** is cleared column by column without waiting for each drop. In the lab a cell costs 29 builder ticks instead of 44, on a slope 18 instead of 35. On the plot of seed 1 that alone showed no gain, because rock without a pickaxe and too few open cells held the crew up. A fix that opens more cells is written and left out until the rock rule is with it: the plot was not clear any earlier (21 cells left at tick 6,000 against 17).
+- **Furnaces** are lit by whoever has nothing to do, and nobody waits for one that is still burning. They still burn far too little at the beginning, see below.
+- **Gifts** go hand to hand on the way, and nobody counts any more on the pack of somebody who is cut off or lost. In a scene with the only logs on a small island a row of beams stood after 382, 382, 516 and 546 ticks instead of 997 (one run).
+- **Tables** can be used by several at once. The two beside one had waited 67 and 69 ticks for a third who was still on the way, and take 14 now (one run each).
+- **An axe** is made before a long load of logs, and whoever finds no free tree within reach goes home or to the next known wood. By the rule fixed before the runs it stays: on the default seed 4.46 logs for 1,000 builder ticks against 4.29, 21 percent of trips with three logs or fewer against 23, 1,400 ticks standing for wood against 1,800 (one lodge each, and the same direction on seed 1). It saved 5,500 of 143,000 builder ticks, since much of the time that was spent on looking is now spent on longer ways.
+- **A lake without a way round** takes 325 ticks in `smokeSwim` (80 by 40 blocks, a wall at both ends) (263 in the final round) against 731 on ce92757, no damage. With the runner alone it had been 1,873: from a few steps away nobody sees still water, since its surface lies a ninth below the bank, so the lake looked like ground that ends. Now a walk looks once more, level with the water, and compares the way round with the swim while it runs.
+- **Boards for a floor that stands.** In a house that stood already but for four boards and logs, everybody sawed all their logs on the first ticks for a floor nobody had seen yet, and four or five logs were missing in the end (`ScaffoldProbe`, case `window`, three of three). By the code a wait of 100 ticks that this work took away (e577dc88) had hidden it, since one look round takes 75. Nobody has put the wait back to prove that. The crew now looks at such a floor first: 335 of 335 three times, after 527, 704 and 873 ticks against 610, 638 and 758 on ce92757.
+- **Steps** lead up to doorways on a slope, and a doorway that would lie behind a high bank is named in the status.
+
+Checked on the delivered state (`74ac8355`), on a machine with four cores and a load of about 25:
+
+| Check | Result |
+|---|---|
+| `./gradlew build` | passed, 2,126 of 2,126 unit tests. Two of them have a limit in real time, `SchematicFileTest` (5 seconds) and `TreeBookTest` (2 seconds to save on shutdown). They failed in earlier runs in which the build got about a seventh of a core, and passed three of three times alone |
+| `smokeTest`, `smokeBase`, `smokeWilderness -PwildernessSeed=1` | passed, the shelters after 1,626 and 1,835 ticks |
+| `smokeSwim` | all six trials, no damage |
+| `smokeNavBench -PnavStrict=true` | 148 legs arrived, four into powder snow refused as intended, 84 percent of the long legs at a run, no damage. Costliest tick 20 ms on the busy machine |
+| `smokeSchematicResume` | passed |
+| `smokeTwinSites -PtwinCase=plain` | both houses finished |
+| `smokeTwinRestart`, three runs | both houses finished in all three. Two passed, one failed the audit for one layer of snow on a roof, see below |
+| `ScaffoldProbe`, case `window`, three houses | 335 of 335 each |
+| Ordered cottage, and lodge on seed 1 | finished |
+
+Controller 159 of 159 and desktop 236 of 236 ran on an earlier state of the night. Neither package was changed after it.
+
+Tried and left out, with the numbers in [testing](TESTING.md): planks from the top of a column, a chest for the site, half loads for the last blocks and a share of the stairs along the eaves, wood from a mate for the first pickaxe, a wider search for sand, a new way of working in the stone pit, and a memory of back walls for the runner. None of them showed a gain, or each lost something else.
+
+Open:
+
+- **The lowest row of a lodge.** Everything but the floor stands on 64 stone bricks. In four lodges the first stones were home after 3,091 to 4,133 ticks and the 64th came out of the fire after 6,632, 7,718, 8,242 and 8,475, with more than 160 stones in the packs from tick 6,000 on in three of them. A furnace that burns takes nothing on top, sand for the panes goes in before the stones, and whoever finds no empty furnace leaves for wood with the stones in the pack. How much an earlier row is worth is open: the lodge with the latest row was finished first.
+- **Bricks in the middle of the house.** In the lodge of 14,058 ticks a counter wrote down what the wall could take. At each reading from tick 5,600 to 9,400 it had room for 34 to 72 stone bricks and at most seven were in packs on the site, while 92 to 359 planks lay there and at most ten of them had a place. One lodge. The stones were there: about 264 in packs at the site at tick 4,400 with one furnace burning, about 140 at 5,600 with none. Those who brought them had no wood for the fire, and three of them walked off again for six logs each.
+- **Small rests of stone.** In the lodge of 17,396 ticks 39 cobblestones lay in 16 packs at the end, one to three in most. A furnace is not lit for fewer than four, and the plan counts them as there, so nobody dug. Seven blocks took from tick 14,383 to 16,887.
+- **Sand on the default seed.** The crews see enough of it, 81 dry blocks below a rim, but a trip walks at its own height and goes no more than three blocks down. In a scene at that rim the old code brought home none in two tries at the bed. A way down brought 12 to 21 of 32 wanted, but one of those who found sand did not get home in time and was hurt. It is left out until everybody gets back. Until then the doors wait for the panes.
+- **A stair to the stone can stay open after the house.** The crew stops closing when the last block is laid. Afterwards only an idle resident closes it, only in civilization mode, and nobody has measured how long that takes. In seven older runs four of nine closings were given up with five or seven blocks open where it was looked at ("place dirt no accessible support"). The cause is known: where the ground falls away behind the fourth step, a place in the air counts as a hole, nothing holds there, and the real ones wait behind it. This is older than this change, and the repair is not in it.
+- **Beside a bank** 4 of 75 builders laid nothing in 3,000 ticks and 4 more needed 2,390 to 2,735 for the first block. They stand on the bank and try one floor block after the other from there (`HillWaysProbe`). Its limits hold today's state and are no target.
+- Between cells of different height the way still turns at right angles, and steep ground is still walked for the most part.
+- The last sixty blocks of a lodge take about 1,300 ticks. In the real house most of them wait for the block next to them.
+- In the walking bench a doorway in front of a house loses 4 of 12 walkers at the limit of 500 ticks, three times the shortest way. The older code lost all four of four. The ways round a ravine vary a lot on both, 368 and 610 ticks on the old code, 626 or not at all on this one. An unfinished house that is open on one side is never found on either. A repair for the ravine helped there (288 ticks three times) and made the doorway worse (7 of 12), so it is not in.
+- Looking for material without a report is the most expensive walk: 335 legs and 59,508 builder ticks in one lodge, a third of them in vain. It leads 28 blocks straight ahead whatever hill lies there. `trip_times` now counts it.
+- **Starts near one end of a lake without a way round.** In a simulation with 26 starting places it took 330 ticks on average to get back to the water, and up to 686 where somebody first runs to the far end. Water a whole block below its bank is not seen from afar at all. Neither has been measured on a server.
+- **Over the roof.** On `b9ac552b` 1,239 of 1,240 blocks of a lodge stood after about 14,050 ticks. The last door was in the pack of somebody on the way home from the stone pit, who looked for the way down on the roof of the house, beside a bank as high as the eaves, until tick 18,000. In six of eight lodges at least twelve walks with 26,810 ticks together went over the roof although start and goal were on the ground, up to 4 percent of all walking there. This is older than the last change.
+- **The end of a finished lodge.** In the run of 12,698 ticks all 1,240 blocks stood after about 10,780. Two residents then walked for earth twice to take the last temporary blocks off the ridge, and looked for the second load from up on the roof, where no way leads to any. Seven others waited. In the two runs before it the same step took up to 270 ticks.
+- **Snow on a finished roof.** For a face a resident may set a temporary block into a cell with one layer of snow, and the layer is gone afterwards. That happened to the small house at tick 1,000, before the restart (`schematic_helper`). The rule for these blocks is the one of ce92757. The audit still counts it as a fault.
+- Those who carry most of what the wall waits for still leave: 110 of 195 planks were away for 1,600 ticks for two blocks of earth, and three went for firewood with the crew's first stones.
+- The number of diggers falls with the ground that is left, so the last 290 of 800 cells took 1,600 ticks.
+- A resident breaks a row faster than a player could, since `BlockCut` and `Excavate` do not wait for the five ticks a client pauses after each block.
+
+## December 25 · Residents run
+
+Measured alone, before it was joined with the work above. A resident used to run only where the straight line to the goal was clear, and walked block by block with a stop at each turn everywhere else. Now ordinary ground is planned ahead and run in straight lines at any angle, see [0053](DECISIONS/0053-planned-ways-at-a-run.md).
+
+[Navigation bench](TESTING.md#check-navigation-benchmark), one run each on 131 legs, ticks of all legs on which both arrived:
+
+| Course | Old feet | Now |
+|---|---|---|
+| Wall, pocket and slalom | 1,077 | 347 |
+| Hills, wood and village, 8 legs | 2,963 | 1,551 |
+| Snow drifts, 3 legs | 424 | 366 |
+| Ice, soul sand, honey, bushes, magma, farmland and slabs, 12 legs | 1,546 | 1,047 |
+| 25 across a field | 2,433, all arrive | 1,939, all arrive |
+| 25 through one door | 21 arrive | 25 arrive |
+| 24 who meet on a path two blocks wide | 16 arrive | 24 arrive |
+
+- No damage, nobody in the water, nobody on ground to keep off. Powder snow on every side is refused, as before.
+- One leg is slower: the third in the village takes 133 ticks instead of 125 on a detour.
+- **In ordinary life** ten residents on the cottage covered 0.078 straight blocks for each tick on the way, and 0.123 with this change (default seed, 6,000 ticks, one run each). On seed 1 it was 0.082 (one run) and 0.106, 0.115 and 0.126. Both sides were measured on 808daf47, before the last changes to building were merged in.
+- **After a push** `HoleExit` and `HouseWalk` no longer hold the keys for the old step. In `PushedStepProbe` a piston put the old code into powder snow in 3 of 3 pushes. Now all nine pushes beside powder snow, an edge and water end safe (one run).
+- Java unit tests: 1,773 of 1,773.
+
+All walkers together first cost more than the old feet, up to 13 ms in the worst tick. They now share one budget for planning, see [0053](DECISIONS/0053-planned-ways-at-a-run.md#what-it-costs).
 
 ## December 24 · Integration with e8f0d9f
 
@@ -29,7 +122,7 @@ The [two orders](TESTING.md#two-orders-at-once-and-the-building-scenes) stood st
 | Last twelve blocks of the cottage, three builders | 0 of 4 runs | 3 of 3 runs, 1,192 to 2,160 ticks |
 | Deaths | 0 | 0 |
 
-- **Speed with full packs.** One builder on the cottage 2,297 → 1,282 ticks, four builders on a small lodge 4,611 → 2,724. Sixteen builders finish the 1,240 blocks in 2,566 ticks where the old crew stood at 966 after 4,000. One run each. A timing of a real player does not exist, so there is no claim about human speed.
+- **Speed with full packs.** One builder on the cottage 2,297 → 1,282 ticks, four builders on a small lodge 4,611 → 2,724. Sixteen builders finish the 1,240 blocks in 2,566 ticks where the old crew stood at 966 after 4,000. One run each. How that compares with real players is in [player pace](PLAYER_PACE.md).
 - **Material.** Over the whole lodge about a third of the crew's time goes into fetching, a quarter into waiting, mostly for the course below, and a fifth to a quarter into walking. Laying blocks is one percent. Fetching and waiting are the next things to make faster.
 - **Hand-overs.** About a third of the hand-overs between builders succeed, as before. The longest one is shorter.
 

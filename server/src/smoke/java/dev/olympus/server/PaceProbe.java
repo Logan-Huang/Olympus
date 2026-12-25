@@ -29,9 +29,7 @@ import java.util.function.Consumer;
  * {@code -PlabCase=cottage1,lodge4s} picks house, builders and snow ({@code s}), {@code -PlabCopies} repeats each,
  * {@code -PlabTicks} is the budget of a house. Every builder has the whole bill, sixty-four earth and tools.
  * <p>
- * What a practised player needs for the same job, by hand: a block every four ticks while the key is held in a row, five
- * ticks to swing the view to the next row, two for the hotbar, five a cell on foot and eleven for each cell of a pillar.
- * {@link #human} adds that up for a drawing, with a stop for every ten blocks and a pillar for every four cells of roof edge.
+ * Beside each result stands what one player and as many players as the crew has would need, from {@link PlayerPace}.
  */
 public final class PaceProbe implements SiteLab {
     private static final int BUDGET = Integer.getInteger("olympus.test.labTicks", 16_000), COPIES = Integer.getInteger("olympus.test.labCopies", 3);
@@ -118,10 +116,10 @@ public final class PaceProbe implements SiteLab {
         }
         if (!running.isEmpty() || !waiting.isEmpty()) return false;
         results.forEach((name, all) -> {
-            int blocks = targets(plans.get(name.replaceAll("[0-9]+s?$", ""))), human = human(house(name.replaceAll("[0-9]+s?$", "")));
-            double mean = all.stream().mapToDouble(r -> r[0]).average().orElse(0), crew = Integer.parseInt(name.replaceAll("[^0-9]", ""));
-            Olympus.LOG.info("LAB_RESULT mean case={} runs={} blocksPer1000={} all={} secondsPerBlock={} humanPer1000={} finishTicks={}", name, all.size(),
-                    text(mean), all.stream().map(r -> text(r[0])).toList(), text(50 / mean), text(crew * 1000.0 * blocks / human), all.stream().map(r -> (int) r[1]).toList());
+            double mean = all.stream().mapToDouble(r -> r[0]).average().orElse(0);
+            Olympus.LOG.info("LAB_RESULT mean case={} runs={} blocksPer1000={} all={} secondsPerBlock={} finishTicks={}", name, all.size(),
+                    text(mean), all.stream().map(r -> text(r[0])).toList(), text(50 / mean), all.stream().map(r -> (int) r[1]).toList());
+            Olympus.LOG.info("LAB_RESULT player case={} {}", name, PlayerPace.line(house(name.replaceAll("[0-9]+s?$", "")).blocks(), Integer.parseInt(name.replaceAll("[^0-9]", "")), mean));
         });
         Olympus.LOG.info("LAB_RESULT unfinished={} mspt={}", unfinished, String.format(Locale.ROOT, "%.2f", spent / 1e6 / Math.max(1, busy)));
         SiteStage.check(lying.isEmpty(), "Called built with blocks left lying about: " + lying);
@@ -130,7 +128,6 @@ public final class PaceProbe implements SiteLab {
     }
 
     private static String text(double value) { return String.format(Locale.ROOT, value < 10 ? "%.2f" : "%.0f", value); }
-    private static int targets(SchematicPlan plan) { return plan.targets.size(); }
 
     private boolean advance(MinecraftServer server, ServerLevel level, Run run) {
         run.age++;
@@ -219,8 +216,8 @@ public final class PaceProbe implements SiteLab {
         for (var phase : Phase.values()) phases.add(phase.name().toLowerCase(Locale.ROOT) + "=" + run.blocks[phase.ordinal()] + "b/" + run.ticks[phase.ordinal()] + "t/"
                 + text(run.ticks[phase.ordinal()] / (double) Math.max(1, run.blocks[phase.ordinal()])));
         double pace = 1000.0 * placed / Math.max(1, run.age);
-        Olympus.LOG.info("LAB_RESULT case={} copy={} built={} done={}/{} ticks={} laidAt={} per1000={} human={} phases={} pauses={} failures={}", run.order.name, run.order.copy, built, placed,
-                run.build.total(), run.age, run.laid, text(pace), human(spec), phases, java.util.Arrays.toString(run.pauses), run.failures);
+        Olympus.LOG.info("LAB_RESULT case={} copy={} built={} done={}/{} ticks={} laidAt={} per1000={} player={} phases={} pauses={} failures={}", run.order.name, run.order.copy, built, placed,
+                run.build.total(), run.age, run.laid, text(pace), PlayerPace.ticks(spec.blocks(), 1), phases, java.util.Arrays.toString(run.pauses), run.failures);
         Olympus.LOG.info("LAB_SPLIT case={} copy={} {}", run.order.name, run.order.copy, s.line(run.origin));
         Olympus.LOG.info("LAB_DOING case={} copy={} {}", run.order.name, run.order.copy, run.doing.entrySet().stream()
                 .sorted(Map.Entry.<String, Integer>comparingByValue().reversed()).limit(16).map(e -> e.getKey() + "=" + e.getValue()).toList());
@@ -285,7 +282,7 @@ public final class PaceProbe implements SiteLab {
     }
 
     /** The west end of the lodge and its mirror image: 12 x 14, two gables, a pitched roof that hangs over, a door in the west. */
-    private static SchematicProbe.Spec lodge() {
+    static SchematicProbe.Spec lodge() {
         var b = new LinkedHashMap<BlockPos, String>();
         TwinPlans.lodge().blocks().forEach((at, id) -> {
             if (at.getX() > 5) return;
@@ -295,22 +292,5 @@ public final class PaceProbe implements SiteLab {
         // Not at the back, where the workshop stands before the wall and would shut the builders in.
         for (int y = 1; y <= 2; y++) b.put(new BlockPos(2, y, 6), "minecraft:spruce_door[facing=east,half=" + (y == 1 ? "lower" : "upper") + ",hinge=left,open=false,powered=false]");
         return new SchematicProbe.Spec("Pace-lodge", 12, 13, 14, b);
-    }
-
-    /** Ticks a practised player needs with the whole bill in the hotbar and a few looks at the drawing. See the class comment. */
-    private static int human(SchematicProbe.Spec spec) {
-        int blocks = 0, swaps = 0, high = 0;
-        String last = "";
-        for (int y = 0; y < spec.h(); y++) for (int z = 0; z < spec.l(); z++) for (int x = 0; x < spec.w(); x++) {
-            var id = spec.blocks().get(new BlockPos(x, y, z));
-            if (id == null || !TwinPlans.target(id)) continue;
-            blocks++;
-            if (!TwinPlans.id(id).equals(last)) swaps++;
-            last = TwinPlans.id(id);
-            if (y >= 4) high++;
-        }
-        // Four ticks for the click, five to turn for every other one, a stop of three cells for ten, and for a stop up high a
-        // pillar of four up and down again: eleven ticks a cell up, eight a cell down with a shovel.
-        return blocks * 4 + swaps * 7 + (blocks - swaps) / 2 * 5 + blocks / 10 * 20 + high / 16 * 4 * (11 + 8);
     }
 }

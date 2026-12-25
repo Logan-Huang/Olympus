@@ -36,6 +36,15 @@ class CrewStockTest {
         assertEquals(0, CrewStock.stock(List.of(scout("Ares", 900, 3, 0, 0))));
     }
 
+    @Test void sandForTheFireCountsForAsLongAsItsOwnerIsAbout() {
+        var idle = new Hand<>("Artemis", true, 3, 1, false, 64, 2000, Promise.NONE, 0, 0);
+        assertEquals(0, CrewStock.cover(List.of(idle)).counts(false));
+        assertEquals(64, CrewStock.raw(List.of(idle)));
+        // Out for more of it, and one that is far away with some.
+        assertEquals(64 + 30, CrewStock.raw(List.of(idle, scout("Ares", 900, 18, 30, 100))));
+        assertEquals(0, CrewStock.raw(List.of(new Hand<>("Atlas", true, 300, 1, false, 9, 0, Promise.NONE, 0, 0))));
+    }
+
     @Test void nobodySetsOutForWhatATeammateHasOnAPillar() {
         // One stone is missing and Athena has it. From up there nothing is handed over, and it is still the shorter way.
         var idle = new Hand<>("Athena", true, 1, 1, false, 1, CrewStock.HOLD + 1, Promise.NONE, 0, 0);
@@ -130,5 +139,23 @@ class CrewStockTest {
         var asked = new java.util.ArrayList<String>();
         assertNull(CrewStock.donor(many, 8, CrewStock.YARD, hand -> { asked.add(hand.who()); return false; }));
         assertEquals(List.of("a0", "a1", "a2"), asked);
+    }
+
+    @Test void whoLaysBoardsStillSparesSixForAFire() {
+        // The lodge of the 25th: twelve who asked for wood were sent away because its owner had just laid some, and nobody got any.
+        assertFalse(CrewStock.keeps(true, true, 0));
+        assertTrue(CrewStock.keeps(true, false, 0));
+        assertTrue(CrewStock.keeps(true, false, CrewStock.HOLD));
+        assertFalse(CrewStock.keeps(true, false, CrewStock.HOLD + 1));
+        assertFalse(CrewStock.keeps(false, false, 0), "earth and coal are nobody's next block");
+    }
+
+    @Test void twoRestsJoinWhenTheyMakeOneTurnTogether() {
+        assertTrue(CrewStock.joins(2, 2, 4));
+        assertTrue(CrewStock.joins(1, 3, 4));
+        assertFalse(CrewStock.joins(1, 2, 4), "still too few");
+        assertFalse(CrewStock.joins(0, 3, 4));
+        assertFalse(CrewStock.joins(2, 4, 4), "the other one makes it alone");
+        assertFalse(CrewStock.joins(5, 3, 4), "this one does");
     }
 }

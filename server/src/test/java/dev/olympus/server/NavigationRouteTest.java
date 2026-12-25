@@ -167,4 +167,18 @@ final class NavigationRouteTest {
         }
         fail("Search did not terminate");
     }
+
+    /** A goal at the height of the feet lies inside a hill that rises one block with every step. */
+    @Test void aColumnOnAHillIsNotShunnedForItsHeight() {
+        java.util.function.Function<Cell, Surface> hill = cell -> new Surface(64 + Math.max(0, cell.x()), true);
+        var home = new Cell(0, 0);
+        var column = new NavigationRoute(home, hill.apply(home), 20.5, 64, 0.5, 3, null, true);
+        int quick = 1, slow = 1;
+        while (!column.advance(hill)) quick++;
+        assertTrue(column.path().getLast().cell().x() >= 2, "straight up");
+        // Every step nearer is a block farther from the height of the goal, so this one looks everywhere else first.
+        var point = new NavigationRoute(home, hill.apply(home), 20.5, 64, 0.5, 3, null, false);
+        while (!point.advance(hill)) slow++;
+        assertTrue(quick * 4 < slow, quick + " and " + slow);
+    }
 }

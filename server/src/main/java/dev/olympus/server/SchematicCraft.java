@@ -141,7 +141,7 @@ final class SchematicCraft implements Skill {
             } else {
                 if (table == null) table = Workshop.visible(p, Blocks.CRAFTING_TABLE);
                 if (table == null) return fail(p, "needs a visible crafting table");
-                if (!claims.acquire(p, table, this)) {
+                if (!claims.bench(p, table, this)) {
                     detail = "waiting for the shared crafting table";
                     return ticks > 160 ? fail(p, "crafting table busy") : Outcome.RUNNING;
                 }

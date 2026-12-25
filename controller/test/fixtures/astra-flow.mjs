@@ -1,5 +1,6 @@
 // From a request to a standing building without a provider. Run after npm test in controller, from a disposable checkout:
 //   node controller/test/fixtures/astra-flow.mjs house [-PlabCrew=4 ...]
+//   node controller/test/fixtures/astra-flow.mjs cancel        an order that is cancelled before the drawing arrives
 //   node controller/test/fixtures/astra-flow.mjs studio cottage [-PlabRaw=clay:64 ...]
 //   node controller/test/fixtures/astra-flow.mjs plan aurelia [...]
 // A name stands for a file in controller/src/examples, a path for any other drawing or city. --check stops before the server.
@@ -23,7 +24,7 @@ import { homestead } from './homestead.mjs';
 
 const check=process.argv.includes('--check'), given=process.argv.slice(2).filter(a=>a!=='--check');
 const [mode='house', ...rest]=given;
-assert.ok(['house','studio','plan'].includes(mode),'Name house, studio or plan');
+assert.ok(['house','cancel','studio','plan'].includes(mode),'Name house, cancel, studio or plan');
 const folder=await mkdtemp(join(tmpdir(),'olympus-flow-'));
 const want=join(folder,'want.json'), file=join(folder,'Studio-Flow.schem');
 /** The cells as TypeScript reads them. The scene compares the world with this, not with the server's reading. */
@@ -74,9 +75,10 @@ const drawingOf=({width,depth,strokes})=>({type:'drawing',width,depth,strokes});
 try {
   const env={...process.env};
   delete env.OLYMPUS_INSTANCE_DIR;
-  if (mode==='house') {
+  if (mode==='house'||mode==='cancel') {
     let drawing;
     answer=async request=>{
+      if(mode==='cancel'&&!check) await new Promise(done=>setTimeout(done,5000));
       if(!drawing) {
         assert.equal(request.surroundings.length,13);
         assert.ok(request.resources.columns>0&&!request.styles);
@@ -99,7 +101,8 @@ try {
         await scene(rest,{...env,OLYMPUS_BRIDGE_PORT:String(bridge.port),OLYMPUS_BRIDGE_TOKEN:bridge.token,OLYMPUS_ASTRA_HOUSES:'1'});
       } finally { await bridge.close(); engine.close(); }
     }
-    assert.equal(calls,2+advice,'One drawing and one repair');
+    if(mode==='cancel'&&!check) assert.equal(calls,1,'One request and no repair after the cancel');
+    else assert.equal(calls,2+advice,'One drawing and one repair');
   } else {
     const [name=mode==='plan'?'aurelia':'cottage',...args]=rest, example=await load(name);
     const { schematicBytes }=await import('../../../desktop/src/studio/schematic.ts');

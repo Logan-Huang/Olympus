@@ -39,14 +39,18 @@ final class RockFaces implements Skill {
     private final Item product;
     private final Set<BlockPos> missed = new HashSet<>();
     private QuarryScan scan;
+    /** One for all walks of this errand. */
+    private final Downhill slope = new Downhill();
     private BlockPos from;
     private Face face;
     private Skill child;
-    private int ticks, start = -1, settle, reports;
+    private int ticks, start = -1, settle, reports, far = FAR;
     /** Where it set out. The load goes back there, to the bench and to the job it is for. */
     private BlockPos home;
-    private boolean homeward;
+    private boolean homeward, called;
     private String detail = "looking for rock";
+    /** Why it turned back. */
+    private String cause = "";
 
     RockFaces(Claims claims, int count, boolean slate) {
         this.claims = claims;
@@ -55,13 +59,25 @@ final class RockFaces implements Skill {
         product = slate ? Items.COBBLED_DEEPSLATE : Items.COBBLESTONE;
     }
 
+    /** Only as far as a pit in the soil is no quicker. */
+    RockFaces near() {
+        far = 24;
+        return this;
+    }
+
+    /** Home with what there is. */
+    void recall() {
+        called = true;
+        if (child instanceof Seam seam) seam.enough();
+    }
+
     boolean slate() { return source == Blocks.DEEPSLATE; }
 
     /** A part of this stone that the player sees from here, or null. The block is only read once a ray has hit it. */
     static Face face(EntityPlayerMPFake p, Claims claims, BlockPos pos, Block source) { return face(p, claims, pos, state -> state.is(source)); }
 
     private static Face face(EntityPlayerMPFake p, Claims claims, BlockPos pos, java.util.function.Predicate<BlockState> source) {
-        if (claims.inYard(pos) || claims.building(pos) || claims.building(pos.above()) || !Protection.permits(p, pos)
+        if (claims.pits.owns(pos) || claims.inYard(pos) || claims.building(pos) || claims.building(pos.above()) || !Protection.permits(p, pos)
                 || pos.equals(p.blockPosition().below()) || Craters.homeGround(p.level(), pos)) return null;
         var eye = p.getEyePosition();
         var center = Vec3.atCenterOf(pos);
@@ -83,12 +99,13 @@ final class RockFaces implements Skill {
         stop(p);
         if (!homeward && !home.closerThan(p.blockPosition(), 12)) {
             homeward = true;
+            cause = why + ", ";
             detail = "back from the rock, " + why;
             child = new Walk(home, 4).surfaceTrip(p.blockPosition());
             return Outcome.RUNNING;
         }
         int got = Math.max(0, p.getInventory().countItem(product) - start);
-        detail = "rock " + got + "/" + count + " " + why;
+        detail = "rock " + got + "/" + count + " " + cause + why;
         return got > 0 ? Outcome.SUCCESS : Outcome.FAILED;
     }
 
@@ -126,6 +143,7 @@ final class RockFaces implements Skill {
         if (settle-- > 0 || !p.onGround()) return Outcome.RUNNING;
         int got = p.getInventory().countItem(product) - start;
         if (got >= count) return finish(p, "done");
+        if (called && got > 0) return finish(p, "the site waits for it");
         if (missed.size() >= MISSES) return finish(p, "no way to more of it");
         if (p.getInventory().getFreeSlot() < 0) return finish(p, "no room for more");
         if (face == null) {
@@ -136,9 +154,9 @@ final class RockFaces implements Skill {
             for (int i = 0; i < COLUMNS && face == null; i++) {
                 if (scan.exhausted()) {
                     var seen = got == 0 && ++reports <= REPORTS ? claims.vision.locate(p, source == Blocks.DEEPSLATE ? "deepslate" : "stone", claims) : null;
-                    if (seen == null || claims.inYard(seen) || !seen.closerThan(p.blockPosition(), FAR)) return finish(p, "no rock in sight");
+                    if (seen == null || claims.pits.owns(seen) || claims.inYard(seen) || !seen.closerThan(p.blockPosition(), far)) return finish(p, "no rock in sight");
                     detail = "walking to rock seen at " + seen.toShortString();
-                    child = new Walk(seen.atY(p.getBlockY()), 3).surfaceTrip(p.blockPosition());
+                    child = new Walk(seen.atY(p.getBlockY()), 3).surfaceTrip(p.blockPosition()).overland(slope);
                     return Outcome.RUNNING;
                 }
                 var offset = scan.next();

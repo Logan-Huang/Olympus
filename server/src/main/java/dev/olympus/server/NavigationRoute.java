@@ -19,13 +19,23 @@ final class NavigationRoute {
 
     record Cell(int x, int z) {
         double distance(double goalX, double goalZ) {
-            return Math.hypot(x + 0.5 - goalX, z + 0.5 - goalZ);
+            double dx = x + 0.5 - goalX, dz = z + 0.5 - goalZ;
+            return Math.sqrt(dx * dx + dz * dz);
         }
         boolean diagonal(Cell other) { return x != other.x && z != other.z; }
         int blocks(Cell other) { return Math.abs(x - other.x) + Math.abs(z - other.z); }
     }
 
-    record Surface(double y, boolean jumpClear, boolean dropClear) {
+    /** Something that takes up a side of a free cell at the height of a body, as the leaf of an open door does. Where it stands in the world. */
+    record Leaf(double minX, double minZ, double maxX, double maxZ) {
+        /** Whether a body of this half width meets it between two places. */
+        boolean blocks(double x, double z, double dx, double dz, double half) {
+            return Sweep.touches(x, z, dx, dz, minX - half, minZ - half, maxX + half, maxZ + half);
+        }
+    }
+
+    record Surface(double y, boolean jumpClear, boolean dropClear, Leaf leaf) {
+        Surface(double y, boolean jumpClear, boolean dropClear) { this(y, jumpClear, dropClear, null); }
         Surface(double y, boolean jumpClear) { this(y, jumpClear, false); }
         static final Surface UNKNOWN = new Surface(Double.NaN, false);
         static final Surface DANGER = new Surface(Double.NEGATIVE_INFINITY, false);
@@ -113,6 +123,7 @@ final class NavigationRoute {
     private final double goalY;
     private final double goalZ;
     private final double radius;
+    private final boolean overland;
     private Node best;
     private int expanded;
 
@@ -122,7 +133,14 @@ final class NavigationRoute {
 
     NavigationRoute(Cell start, Surface initial, double goalX, double goalY, double goalZ, double radius,
                     Cell blockedFirst) {
+        this(start, initial, goalX, goalY, goalZ, radius, blockedFirst, false);
+    }
+
+    /** @param overland any height will do at the goal, see {@link Walk#overland} */
+    NavigationRoute(Cell start, Surface initial, double goalX, double goalY, double goalZ, double radius,
+                    Cell blockedFirst, boolean overland) {
         this.blockedFirst = blockedFirst;
+        this.overland = overland;
         this.goalX = goalX;
         this.goalY = goalY;
         this.goalZ = goalZ;
@@ -140,7 +158,7 @@ final class NavigationRoute {
 
     private double remaining(Cell cell, double y) {
         return Math.max(0, cell.distance(goalX, goalZ) - radius)
-                + Math.max(0, Math.abs(y - goalY) - verticalTolerance(radius));
+                + (overland ? 0 : Math.max(0, Math.abs(y - goalY) - verticalTolerance(radius)));
     }
 
     /** Returns true when the caller should consume path(). Empty path means no visible progress. */
@@ -205,6 +223,21 @@ final class NavigationRoute {
         open.add(node);
         return true;
     }
+
+    /** The way the search is following at the moment, as long as it leads nearer. */
+    Deque<Step> lead() {
+        Deque<Step> path = new ArrayDeque<>();
+        Node node = open.peek();
+        if (node == null || node.remaining > origin.remaining - 0.5) return path;
+        for (; node != origin; node = node.previous) path.addFirst(node.step);
+        return path;
+    }
+
+    /** The end of the way lies at the goal and not only nearer to it. */
+    boolean reached() { return best.remaining == 0; }
+
+    /** What was seen of a cell on the way. */
+    Surface floor(Cell cell) { return neighbors.floor(cell); }
 
     private static boolean straight(Cell before, Cell here, Cell next) {
         return here.x - before.x == next.x - here.x && here.z - before.z == next.z - here.z;

@@ -645,7 +645,7 @@ public final class SchematicProbe {
             check(p.level().getBlockState(foot).is(Blocks.TORCH), "No standing torch");
         }
         if (climb == null) climb = SchematicBuild.SchematicPillar.up(StockProbe.tasks().claims(), paid,
-                foot, foot.above(2), "dirt");
+                foot, foot.above(2), java.util.List.of("dirt", "dirt"));
         if (!p.onGround() && !airborne) takeoffs++;
         airborne = !p.onGround();
         var result = Solo.tick(climb, p);

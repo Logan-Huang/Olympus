@@ -88,8 +88,11 @@ final class HoleExit implements Skill {
     private final java.util.ArrayDeque<Move> script = new java.util.ArrayDeque<>();
     /** What is left of the last plan, for the last yards where nothing is in the way any more. */
     private final java.util.ArrayDeque<HolePlan.Step> rest = new java.util.ArrayDeque<>();
+    /** Out of a house: no stair can be dug, so the floor may be raised after all. */
+    private boolean raise;
     private boolean floating, soaked;
-    private Skill work;
+    private Skill work, approach;
+    private Set<BlockPos> behind = Set.of();
     private BlockPos working, start, exit;
     private int ticks, moving, waiting, mistakes, stock, afloat, aimless;
     private int cuts, placed;
@@ -97,6 +100,10 @@ final class HoleExit implements Skill {
     private boolean through, open;
     /** The next cell, or the one it is in, has a deep side. */
     private boolean careful, over;
+    /** Where the body set out on this step and where that leads. */
+    private StepLine line;
+    /** Ticks left for a body that was pushed to come to rest. */
+    private int shaken;
     private Vec3 before = Vec3.ZERO;
     private String detail = "getting out of a hole";
 
@@ -118,6 +125,14 @@ final class HoleExit implements Skill {
     /** How many columns still count as a hole. A trench between a wall and a bank has more than most. */
     HoleExit room(int columns) {
         room = columns;
+        return this;
+    }
+
+    /** From the opening of a house that a bank or snow has shut: first there, then out through what lies before it. What is
+     * behind counts as walls, or the way would lead back into the rooms. */
+    HoleExit from(Skill walk, Set<BlockPos> house) {
+        approach = walk;
+        behind = Set.copyOf(house);
         return this;
     }
 
@@ -169,6 +184,13 @@ final class HoleExit implements Skill {
         HoleWatch.leaves(p);
         if (++ticks > LIMIT) return fail(p, "still in the hole after five minutes");
         if (p.containerMenu != p.inventoryMenu) p.closeContainer();
+        if (approach != null) {
+            var walked = approach.tick(p);
+            if (walked == Outcome.RUNNING) return walked;
+            approach.stop(p);
+            approach = null;
+            return walked == Outcome.FAILED ? fail(p, "no way to the opening") : Outcome.RUNNING;
+        }
         if (work != null) return work(p);
         if (step != null) return move(p);
         if (p.isInWater() && !p.onGround()) {
@@ -178,6 +200,8 @@ final class HoleExit implements Skill {
         }
         land(p);
         if (!p.onGround()) return Outcome.RUNNING;
+        if (shaken > 0 && --shaken > 0 && !StepLine.rest(p, sight(p))) return Outcome.RUNNING;
+        shaken = 0;
         if (!script.isEmpty() && HoleSight.feet(p).equals(script.peek().from())) {
             take(script.remove());
             return move(p);
@@ -212,7 +236,8 @@ final class HoleExit implements Skill {
         }
         if (start == null) start = feet;
         if (stroll) return onward(p, sight, HoleSight.at(feet));
-        var pocket = HolePlan.pocket(sight, HoleSight.at(feet), room);
+        HolePlan.Ground ground = behind.isEmpty() ? sight : new Behind(sight, behind, feet, raise);
+        var pocket = HolePlan.pocket(ground, HoleSight.at(feet), room);
         // Not left in the pit or up on a fence, only because the rest is open.
         if (pocket.room() && !rest.isEmpty() && rest.peek().from().equals(HoleSight.at(feet)) && rest.peek().cuts().isEmpty()) {
             take(move(rest.remove()));
@@ -229,12 +254,16 @@ final class HoleExit implements Skill {
         if (feet.getY() - start.getY() > CLIMB) return fail(p, "too deep to dig out of");
         int slot = HoleSight.plain(p, rules::maySpend);
         double dx = toward == null ? 0 : toward.x - p.getX(), dz = toward == null ? 0 : toward.z - p.getZ();
-        var plan = new HolePlan(doors ? sight : new Shut(sight), HoleSight.supply(p, rules::maySpend), HoleSight.worth(p, slot), dx, dz)
+        var plan = new HolePlan(doors ? ground : new Shut(ground), HoleSight.supply(p, rules::maySpend), HoleSight.worth(p, slot), dx, dz)
                 .above(wide ? rim : Integer.MIN_VALUE).find(HoleSight.at(feet), pocket);
         if (wide && feet.equals(start) && (plan == null || !plan.open())) {
             wide = false;
             hole.clear();
             return stroll().onward(p, sight, HoleSight.at(feet));
+        }
+        if (!behind.isEmpty() && !raise && (plan == null || plan.steps().isEmpty())) {
+            raise = true;
+            return think(p);
         }
         if (plan == null || plan.steps().isEmpty()) {
             // Whoever stands in running water already loses nothing when more of it comes in.
@@ -287,6 +316,25 @@ final class HoleExit implements Skill {
         waiting = 0;
         through = false;
         careful = over = false;
+        line = null;
+    }
+
+    /**
+     * Something has moved the body off the way of this step. The keys held for it lead over ground nobody has looked at from
+     * here: let go of them, get the feet on firm ground, and once at rest look at it all again.
+     */
+    private Outcome shaken(EntityPlayerMPFake p) {
+        Olympus.LOG.info("event=hole_pushed agent={} at={} step={}", p.getScoreboardName(), p.blockPosition().toShortString(), step.to().toShortString());
+        StepLine.rest(p, sight(p));
+        script.clear();
+        rest.clear();
+        strolled = false;
+        step = null;
+        open = false;
+        line = null;
+        shaken = 20;
+        detail = "pushed off the way out";
+        return Outcome.RUNNING;
     }
 
     /**
@@ -334,6 +382,7 @@ final class HoleExit implements Skill {
     /** One move of the plan: first what is in its way, then the move. */
     private Outcome move(EntityPlayerMPFake p) {
         var input = Survival.inputs(p);
+        if (line != null && !line.holds(p)) return shaken(p);
         if (moving == 0) {
             if (step.act() == Act.DOOR) return door(p);
             var view = step.cuts().isEmpty() ? null : sight(p);
@@ -360,6 +409,7 @@ final class HoleExit implements Skill {
             var sight = sight(p);
             if (!HolePlan.floor(sight, HoleSight.at(step.to()))) return again(p, step.to(), "no floor in sight there");
             careful = HolePlan.edges(sight, HoleSight.at(step.to())) + HolePlan.edges(sight, HoleSight.at(step.from())) > 0;
+            line = StepLine.to(p, step.to());
         }
         if (p.isInWater() && !p.onGround()) {
             swim(p);
@@ -447,6 +497,7 @@ final class HoleExit implements Skill {
         var gap = step.cuts().getFirst();
         if (++waiting == 13) {
             var sight = sight(p);
+            line = StepLine.to(p, gap);
             var beside = HoleSight.at(gap.atY(p.getBlockY()));
             // It fell where nobody should go after it.
             if (!HolePlan.floor(sight, beside) && !(gap.getY() < beside.y() && HolePlan.floor(sight, HoleSight.at(gap)))) waiting = 50;
@@ -482,6 +533,7 @@ final class HoleExit implements Skill {
         }
         var delta = Vec3.atBottomCenterOf(step.to()).subtract(p.position());
         if (!through && delta.horizontalDistance() > 0.3) {
+            if (line == null) line = StepLine.to(p, step.to());
             input.stopMovement();
             Navigator.steer(p, delta, true);
             return Outcome.RUNNING;
@@ -555,6 +607,7 @@ final class HoleExit implements Skill {
 
     @Override public void stop(EntityPlayerMPFake p) {
         raised();
+        if (approach != null) approach.stop(p);
         if (work != null) work.stop(p);
         work = null;
         step = null;
@@ -563,6 +616,22 @@ final class HoleExit implements Skill {
         land(p);
         Survival.inputs(p).stopMovement();
         Survival.inputs(p).setSneaking(false);
+    }
+
+    /** The same ground with the rooms of the house for a wall. Mates come out after this one: steps dug into the bank carry them
+     * too, a block under the own feet shuts the doorway again. So nothing is laid unless it cannot be done otherwise. */
+    private record Behind(HolePlan.Ground ground, Set<BlockPos> house, BlockPos feet, boolean raise) implements HolePlan.Ground {
+        private boolean shut(HolePlan.At at) {
+            var pos = HoleSight.pos(at);
+            return !pos.equals(feet) && !pos.equals(feet.above()) && (house.contains(pos) || house.contains(pos.below()));
+        }
+        @Override public Kind kind(HolePlan.At pos) { return shut(pos) ? Kind.FIRM : ground.kind(pos); }
+        @Override public int cut(HolePlan.At pos) { return shut(pos) ? HolePlan.NEVER : ground.cut(pos); }
+        @Override public boolean gift(HolePlan.At pos) { return !shut(pos) && ground.gift(pos); }
+        @Override public boolean loose(HolePlan.At pos) { return !shut(pos) && ground.loose(pos); }
+        @Override public boolean place(HolePlan.At pos) { return raise && !shut(pos) && ground.place(pos); }
+        @Override public int dislike(HolePlan.At feet) { return ground.dislike(feet); }
+        @Override public boolean inside(HolePlan.At feet) { return ground.inside(feet); }
     }
 
     /** The same ground with every door for a wall. */

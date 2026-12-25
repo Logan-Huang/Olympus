@@ -45,4 +45,14 @@ class StrideTest {
         assertThrows(IllegalArgumentException.class, () -> Stride.sprintJump(Double.NaN));
         assertThrows(IllegalArgumentException.class, () -> Stride.sprintJump(0.1, Double.POSITIVE_INFINITY, 0.02));
     }
+
+    @Test void knowsWhoWillBeInTheWay() {
+        // Two who run at each other in one lane, twelve blocks apart.
+        assertFalse(Stride.meet(12, 0, -0.57, 0, 19, 1));
+        assertTrue(Stride.meet(11, 0, -0.57, 0, 20, 1));
+        assertFalse(Stride.meet(11, 1.2, -0.57, 0, 20, 1), "passes beside");
+        assertFalse(Stride.meet(4, 0, 0, 0, 20, 1), "as fast as I am");
+        assertFalse(Stride.meet(3, 0, 0.1, 0, 20, 1), "runs away");
+        assertTrue(Stride.meet(0.5, 0, 0.1, 0, 20, 1), "stands here already");
+    }
 }

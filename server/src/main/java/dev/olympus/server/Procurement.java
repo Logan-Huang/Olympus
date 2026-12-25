@@ -94,6 +94,23 @@ final class Procurement {
         return first;
     }
 
+    /** So many stones still missing are worth a bench for a better pickaxe. An estimate: it saves about ten ticks on each. */
+    static final int WORTH = 16;
+
+    /**
+     * The first three stones become a stone pickaxe, as long as the pack holds the wood for it. It digs twice as fast as the
+     * wooden one, which breaks after 59 stones. The step itself when that does not apply.
+     */
+    static Step better(Step step, List<Stack> inventory, Site site) {
+        if (step.kind() != Kind.QUARRY || site.pickTier() != 1 || step.count() < WORTH) return step;
+        int lacking = Math.max(0, 3 - count(inventory, "#stone"));
+        var stock = new ArrayList<>(inventory);
+        if (lacking > 0) stock.add(new Stack("cobblestone", lacking));
+        var steps = plan("stone_pickaxe", 1, stock, site);
+        if (steps.isEmpty() || steps.stream().anyMatch(s -> s.kind() != Kind.CRAFT)) return step;
+        return lacking > 0 ? new Step(Kind.QUARRY, step.item(), lacking) : next(steps, inventory);
+    }
+
     /** Ordered steps until {@code count} of {@code item} is carried. Empty when nothing is missing. */
     static List<Step> plan(String item, int count, List<Stack> inventory, Site site) {
         var sim = new Sim(inventory, site);
@@ -286,6 +303,8 @@ final class Procurement {
                 throw new Blocked("I don't have a survival recipe for " + ItemNames.label(want, 2) + " on request yet");
             if (want.equals("cobblestone")) {
                 needPick(1, depth);
+                // A new pickaxe may have taken some of the stones that are there.
+                missing = n - count(want);
                 step(new Step(Kind.QUARRY, "cobblestone", missing));
                 add("cobblestone", missing);
                 return;
@@ -309,7 +328,8 @@ final class Procurement {
         void needPick(int tier, int depth) {
             if (pickTier() >= tier) return;
             String tool = switch (tier) {
-                case 1 -> "wooden_pickaxe";
+                // Nobody looks for a tree with the stones for a pickaxe in the pack.
+                case 1 -> count("#stone") >= 3 ? "stone_pickaxe" : "wooden_pickaxe";
                 case 2, 3 -> "stone_pickaxe";
                 default -> "iron_pickaxe";
             };

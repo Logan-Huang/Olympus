@@ -143,11 +143,12 @@ final class WaypointsTest {
         for (int budget : List.of(1, Integer.MAX_VALUE)) {
             var plan = new Waypoints(HOME, FLAT, 64, 64, 0, 1, List.of());
             int[] probes = {0};
-            assertFalse(plan.advance(cell -> {
+            boolean ready = plan.advance(cell -> {
                 probes[0]++;
                 return FLAT;
-            }, budget));
-            assertTrue(probes[0] <= Math.min(budget, Waypoints.PER_TICK) * 4);
+            }, budget);
+            if (budget == 1) assertFalse(ready);
+            assertTrue(probes[0] <= Math.min(budget, Waypoints.STANDING) * 4);
         }
     }
 
@@ -302,5 +303,12 @@ final class WaypointsTest {
             if (done) return plan.path();
         }
         return fail("Waypoint planning exceeded its tick budget");
+    }
+
+    @Test void aLegToAColumnClimbsTheHillInFrontOfIt() {
+        Function<Cell, Surface> hill = cell -> new Surface(64 + Math.max(0, cell.x()), true);
+        var search = new Waypoints(HOME, hill.apply(HOME), 24.5, 64, 0.5, 3, List.of()).overland();
+        while (!search.advance(hill, 5)) { }
+        assertTrue(search.path().getLast().cell().x() >= Waypoints.SPAN - 1, search.path().toString());
     }
 }

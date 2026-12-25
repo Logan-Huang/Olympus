@@ -92,4 +92,15 @@ class NearbyWorkTest {
     @Test void anythingBeatsNothing() {
         assertTrue(NearbyWork.better(40, FETCH, 1e9, Integer.MAX_VALUE, -1, Double.MAX_VALUE));
     }
+
+    @Test void theBlockGoesToWhoeverHasThePieceWhileAnotherIsOutForOne() {
+        assertTrue(NearbyWork.takes(true, false, true));
+        // On the way up with it, or away for the earth to stand on.
+        assertFalse(NearbyWork.takes(false, true, true));
+        assertFalse(NearbyWork.takes(true, true, true));
+        // The door in the loft.
+        assertTrue(NearbyWork.takes(false, true, false));
+        // At the bench or at the wall just now, without the piece in the pack for a moment.
+        assertFalse(NearbyWork.takes(false, false, true));
+    }
 }

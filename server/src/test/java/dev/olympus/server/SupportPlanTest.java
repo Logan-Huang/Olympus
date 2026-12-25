@@ -124,4 +124,19 @@ class SupportPlanTest {
         site.block(3, 3, 2);
         assertFalse(SupportPlan.carries(site, new Cell(2, 3, 2), own, List.of(new Body(3.2, 4, 2.5))));
     }
+
+    @Test
+    void leavesAStepInAHoleOfTheFieldAsGround() {
+        var site = new Site();
+        // A shaft of two cells in ground that reaches up to y = 1, and a step in one of them.
+        for (int x = -1; x <= 2; x++) for (int z = -1; z <= 1; z++) for (int y = 0; y < 2; y++) if (z != 0 || x < 0 || x > 1) site.block(x, y, z);
+        assertTrue(SupportPlan.fills(site, new Cell(0, 0, 0)));
+        // The post of a crew stands free, and one beside a wall as well.
+        assertFalse(SupportPlan.fills(site, new Cell(0, 2, 0)));
+        assertFalse(SupportPlan.fills(site, new Cell(5, 0, 5)));
+        assertFalse(SupportPlan.fills(site, new Cell(3, 0, 0)));
+        // What nobody has seen is not taken for air.
+        for (var c : List.of(new Cell(6, 0, 5), new Cell(4, 0, 5))) site.hidden.add(c);
+        assertTrue(SupportPlan.fills(site, new Cell(5, 0, 5)));
+    }
 }

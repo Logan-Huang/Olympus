@@ -70,6 +70,37 @@ class LandRouteTest {
         return fail("Still walking after " + walked + " blocks at " + land.x + ", " + land.z);
     }
 
+    /** A slope of one in one between two walls, on which a walk may go three blocks below its feet. */
+    @Test void aLimitThatFollowsTheFeetDownIsNoWallAnyMore() {
+        var land = new Land((x, z) -> Math.abs(z) == 3 ? 80 : 64 - Math.clamp(x, 0, 12), (x, z) -> false);
+        double[] lowest = {61};
+        int[] walls = {0};
+        var eyes = new LandRoute.Eyes() {
+            @Override public double height() { return land.height(); }
+            @Override public double distance(Cell cell) { return land.distance(cell); }
+            @Override public Look look(Cell cell, double from) {
+                var look = land.look(cell, from);
+                if (Math.abs(cell.z()) == 3) walls[0]++;
+                return look.kind() == LandRoute.Kind.FLOOR && look.floor().y() < lowest[0] ? Look.low(look.floor()) : look;
+            }
+        };
+        // Three blocks below somebody who has gone down three already.
+        var route = new LandRoute(6.5, 0.5, 0.4);
+        land.x = 3.5;
+        land.y = 61;
+        route.begin(new Cell(3, 0), new Surface(61, true));
+        while (!route.advance(eyes, 100)) {}
+        assertFalse(route.reached(), "not below the limit");
+        int seen = walls[0];
+        lowest[0] = 58;
+        route.deepen(58);
+        route.begin(new Cell(3, 0), new Surface(61, true));
+        while (!route.advance(eyes, 100)) {}
+        assertTrue(route.reached());
+        assertTrue(walls[0] - seen <= 20, "looked at the walls again " + (walls[0] - seen) + " times after " + seen);
+        assertTrue(route.path().stream().allMatch(leg -> Math.abs(leg.step().cell().z()) < 3), "a wall is still a wall");
+    }
+
     @Test void openGroundIsCrossedInAStraightLineAndFewPlans() {
         double walked = walk(new Land((x, z) -> 64, (x, z) -> false), 100.5, 0.5, 6);
         assertEquals(98, walked, 1.5);

@@ -23,6 +23,13 @@ final class EarthSpots {
 
     private final Map<Cell, Integer> dug = new LinkedHashMap<>(), bare = new LinkedHashMap<>(), refused = new LinkedHashMap<>();
 
+    private Predicate<Cell> kept = ground -> false;
+
+    /** Ground that stays as it is, such as the way out of a door. */
+    void keep(Predicate<Cell> kept) { this.kept = kept; }
+
+    boolean isKept(Cell ground) { return kept.test(ground); }
+
     void dug(Cell footing, int now) { put(dug, footing, now, KEPT); }
 
     void bare(Cell footing, int now) {
@@ -32,7 +39,7 @@ final class EarthSpots {
 
     void refused(Cell ground, int now) { put(refused, ground, now, REFUSED); }
 
-    boolean isRefused(Cell ground, int now) { return refused.containsKey(ground) && now - refused.get(ground) < REST; }
+    boolean isRefused(Cell ground, int now) { return isKept(ground) || refused.containsKey(ground) && now - refused.get(ground) < REST; }
 
     boolean isBare(Cell at, int now) {
         for (var e : bare.entrySet()) if (now - e.getValue() < FORGET && beside(e.getKey(), at, REACH)) return true;

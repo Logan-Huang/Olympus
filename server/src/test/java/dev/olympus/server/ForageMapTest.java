@@ -1,5 +1,6 @@
 package dev.olympus.server;
 
+import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -55,5 +56,23 @@ class ForageMapTest {
         assertNull(map.lead("flowering_azalea", 150, 0, 0, 0, 100, 221));
         assertNull(map.lead("white_wool", 0, 0, 0, 0, 256, 3900));
         assertNull(map.lead("azalea", 0, 0, 0, 0, 256, 36500));
+    }
+
+    @Test void aPlaceThatWasGivenUpIsLeftAloneAndTheNextOneTaken() {
+        var map = new ForageMap();
+        var notes = new GivenUpTrees();
+        java.util.UUID athena = new java.util.UUID(0, 1), apollo = new java.util.UUID(0, 2), ares = new java.util.UUID(0, 3);
+        map.remember("oak_log", 98, 70, 1, 10);
+        map.remember("oak_log", 200, 64, 0, 10);
+        java.util.function.Function<java.util.UUID, ForageMap.Patch> asks = who -> map.lead("oak_log", 0, 0, 0, 0, 256, 500, p -> notes.closed(new BlockPos(p.x(), 0, p.z()), 500, who, 24));
+        assertEquals(98, asks.apply(athena).x());
+        notes.add(ForageMap.square(98, 1), 400, athena);
+        assertEquals(200, asks.apply(athena).x());
+        assertEquals(98, asks.apply(apollo).x(), "one failure is not enough for the others");
+        // Somebody sees the next tree of the same wood.
+        map.remember("oak_log", 113, 72, 16, 420);
+        assertEquals(200, asks.apply(athena).x());
+        notes.add(ForageMap.square(113, 16), 450, apollo);
+        assertEquals(200, asks.apply(ares).x());
     }
 }

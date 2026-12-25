@@ -65,8 +65,8 @@ final class SlateTrip implements Skill {
         if (!scanned) {
             scanned = true;
             int cuts = Math.clamp(wanted - gain, 1, 64);
-            var quarry = new Quarry(tasks.claims(), cuts, true);
-            if (quarry.supplied(p, cuts)) {
+            var quarry = new Quarry(tasks.claims(), cuts, true).part();
+            if (quarry.supplied(p, 1)) {
                 child = quarry;
                 return Outcome.RUNNING;
             }

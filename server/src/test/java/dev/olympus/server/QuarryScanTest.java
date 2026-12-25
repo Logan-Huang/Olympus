@@ -22,6 +22,19 @@ final class QuarryScanTest {
         assertEquals(8, pickups.cuts());
     }
 
+    @Test void aWoodenPickaxeBringsAPartOfALargeOrder() {
+        int uses = 59, room = 64 * 30;
+        assertEquals(0, Quarry.take(64, uses, room, false), "all or nothing");
+        assertEquals(59, Quarry.take(64, uses, room, true));
+        // Every stone takes one off both numbers, so an order that began short stayed short to the end.
+        for (int cut = 0; cut < 59; cut++) assertEquals(0, Quarry.take(64 - cut, uses - cut, room, false));
+        assertEquals(0, Quarry.take(5, 0, room, true), "the pickaxe is gone");
+        assertEquals(0, Quarry.take(5, 59, 0, true), "the pack is full");
+        assertEquals(12, Quarry.take(64, uses, 12, true));
+        assertEquals(8, Quarry.take(8, uses, room, false));
+        assertEquals(8, Quarry.take(8, uses, room, true));
+    }
+
     @Test void scansBoundedHorizontalDiskNearestFirstAndSkipsOwnCell() {
         var scan = new QuarryScan();
         var seen = new HashSet<QuarryScan.Offset>();

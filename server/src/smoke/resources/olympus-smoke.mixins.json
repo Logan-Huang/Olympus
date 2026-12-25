@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dev.olympus.smoke.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "server": ["WalkNote", "NavigatorNote", "PressNote"],
+  "injectors": { "defaultRequire": 1 }
+}

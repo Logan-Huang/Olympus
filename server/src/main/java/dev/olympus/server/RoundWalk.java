@@ -63,14 +63,24 @@ final class RoundWalk implements Skill {
             if (result == Outcome.RUNNING) return result;
             walk.stop(p);
             walk = null;
+            boolean reached = there || result == Outcome.SUCCESS;
             if (leg == null) return seen == null ? result : Outcome.FAILED;
             // A walk may end just before the column. Only one that failed or never moved was no way.
             if (!there && (result == Outcome.FAILED || here.equals(from))) {
                 if (++failed > FAILS) return Outcome.FAILED;
                 avoid.add(leg);
             }
+            // The next leg takes over in this same tick, so that the keys are never up between two of them.
+            if (reached && p.onGround()) {
+                var outcome = next(p);
+                if (outcome == Outcome.RUNNING && walk != null) walk.tick(p); // How that went shows in the next tick.
+                return outcome;
+            }
         }
-        if (!p.onGround()) return Outcome.RUNNING;
+        return p.onGround() ? next(p) : Outcome.RUNNING;
+    }
+
+    private Outcome next(EntityPlayerMPFake p) {
         var way = FloorWay.way(yard.width, yard.length, yard.spot(p.blockPosition()), goal, yard.site, avoid);
         // Nothing known leads there, or the plan is too large to ask. The walker finds its own way once.
         if (way.isEmpty()) {
@@ -85,6 +95,7 @@ final class RoundWalk implements Skill {
             from = way.getFirst();
             leg = FloorWay.leg(way, yard.site, avoid);
             walk = new Walk(yard.feet(leg), 0.6);
+            if (!leg.equals(way.getLast())) walk.through();
         }
         // Twice the time for the whole way at a walk.
         if (limit == 0) limit = 80 + 10 * Math.max(way.size(), (int) Math.sqrt(p.blockPosition().distSqr(toward)));

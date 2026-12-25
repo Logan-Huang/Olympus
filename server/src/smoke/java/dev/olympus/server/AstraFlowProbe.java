@@ -40,6 +40,10 @@ import java.util.stream.Collectors;
  * <li>{@code house}: the crew asks over the authenticated bridge, from its own survey of the ground, and builds what comes back.</li>
  * <li>{@code studio}: a file that the Studio exported lies in the blueprint folder. The owner previews it, reads the report and
  *     approves a crew.</li>
+ * <li>{@code cancel}: an owner orders a house and cancels everything while it is drawn. The stand-in answers after that. No house
+ *     may start.</li>
+ * <li>{@code finish}: a crew begins the lodge of 26 by 14, the owner stops it and says "finish the house". The crew goes on with
+ *     that very house.</li>
  * </ul>
  * Nothing is supplied but tools and bread ({@code -PlabKit=empty} leaves those out too). Spruce and oak, rock, sand and whatever
  * {@code -PlabRaw=id:count,...} names stand around the plot before play begins, flowers and grass on the turf and {@code sheep:3}
@@ -51,7 +55,7 @@ import java.util.stream.Collectors;
 public final class AstraFlowProbe implements SiteLab {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final String CASE = System.getProperty("olympus.test.labCase", "house");
-    private static final boolean HOUSE = CASE.equals("house"), EMPTY = "empty".equals(System.getProperty("olympus.test.labKit"));
+    private static final boolean CANCEL = CASE.equals("cancel"), FINISH = CASE.equals("finish"), HOUSE = CANCEL || CASE.equals("house"), EMPTY = "empty".equals(System.getProperty("olympus.test.labKit"));
     private static final int CREW = Integer.getInteger("olympus.test.labCrew", HOUSE ? 3 : 6);
     private static final int BUDGET = Integer.getInteger("olympus.test.labTicks", 24_000);
     private static final float RATE = Float.parseFloat(System.getProperty("olympus.test.labRate", "200"));
@@ -86,7 +90,8 @@ public final class AstraFlowProbe implements SiteLab {
             if (!HOUSE) try {
                 // The desktop's native host saves an export here. Its own tests cover that copy.
                 Files.createDirectories(blueprint().getParent());
-                Files.copy(Path.of(System.getProperty("olympus.test.labFile")), blueprint());
+                if (FINISH) SchematicProbe.write(blueprint(), TwinPlans.lodge());
+                else Files.copy(Path.of(System.getProperty("olympus.test.labFile")), blueprint());
             } catch (IOException error) { throw new AssertionError(error); }
             server.tickRateManager().setTickRate(100);
             level.getGameRules().set(GameRules.SPAWN_MOBS, false, server);
@@ -103,18 +108,23 @@ public final class AstraFlowProbe implements SiteLab {
             return false;
         }
         ticks++;
+        if (CANCEL) return cancelled(server);
         if (started < 0) {
             check(ticks < 4_000, "Nothing was started. " + manager.projectStatus());
             order();
             build = manager.schematicBuild();
             if (build == null) return false;
             plan = plan(build);
+            // A crew that is sent to a position builds there and nowhere else.
+            check(HOUSE || build.origin.equals(HousePlace.corner(MIDDLE.below(), plan.width(), plan.length())),
+                    "Approved at " + MIDDLE.below().toShortString() + ", begun at " + build.origin.toShortString());
             started = ticks;
             first = 0;
             LOG.info("LAB_FLOW case={} started tick={} file={} origin={} targets={} crew={} report={}", CASE, ticks, plan.name,
                     build.origin.toShortString(), plan.targets.size(), build.snapshot().workers(), plan.report.materials());
             return false;
         }
+        if (FINISH) return finished(server);
         int age = ticks - started;
         if (first == 0 && build.verified() > build.prefilled()) first = age;
         if (age % EVERY == 0) keep(level, String.valueOf(age));
@@ -163,6 +173,81 @@ public final class AstraFlowProbe implements SiteLab {
             Files.writeString(Path.of(OUT + "-" + age + ".json"), new Gson().toJson(Map.of("width", plan.width(), "depth", plan.length(),
                     "height", plan.height(), "age", ticks - started, "cells", cells)));
         } catch (IOException error) { throw new AssertionError(error); }
+    }
+
+    private int asked = -1, calledOff = -1;
+
+    private boolean cancelled(MinecraftServer server) {
+        var house = (AstraHouse) field(AgentManager.class, manager, "drawing");
+        // Afterwards the crew must not start on a home of its own, either.
+        boolean drawing = house != null && (house.ordered || calledOff >= 0);
+        if (asked < 0) {
+            check(ticks < 4_000, "No drawing was asked for. " + manager.projectStatus());
+            if (ticks % 40 == 0) try {
+                var order = AgentManager.class.getDeclaredMethod("orderHouse", java.util.UUID.class, BlockPos.class,
+                        net.minecraft.core.Direction.class);
+                order.setAccessible(true);
+                LOG.info("LAB_FLOW order {}", order.invoke(manager, java.util.UUID.randomUUID(), MIDDLE, net.minecraft.core.Direction.SOUTH));
+                asked = ticks;
+            } catch (java.lang.reflect.InvocationTargetException notYet) {
+                if (ticks % 400 == 0) LOG.info("LAB_FLOW waiting tick={} {}", ticks, notYet.getCause().getMessage());
+            } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+            return false;
+        }
+        if (calledOff < 0) {
+            check(drawing, "The drawing came back before anybody could cancel it");
+            if (ticks < asked + 100) return false;
+            LOG.info("LAB_FLOW cancel tick={} reply=\"{}\"", ticks, manager.cancelAll());
+            calledOff = ticks;
+            return false;
+        }
+        check(!drawing && manager.schematicBuild() == null,
+                "A house after everything was cancelled: drawing=" + drawing + " " + manager.projectStatus());
+        // The stand-in answers five seconds after it was asked. At this rate that is over by then.
+        if (ticks < calledOff + 2_400) return false;
+        LOG.info("LAB_RESULT case=cancel FINISHED quietTicks={}", ticks - calledOff);
+        return true;
+    }
+
+    private TestOwner owner;
+    private int stoppedAt = -1, receipts;
+    private boolean returned;
+
+    private boolean finished(MinecraftServer server) {
+        if (stoppedAt < 0) {
+            check(ticks - started < 6_000, "Too slow to stop: " + build.verified() + "/" + plan.targets.size() + " " + build.actions());
+            if (build.verified() < build.prefilled() + 24) return false;
+            receipts = build.verified();
+            LOG.info("LAB_FLOW stop tick={} built={} reply=\"{}\"", ticks, receipts, manager.replaceProject());
+            stoppedAt = ticks;
+            return false;
+        }
+        int since = ticks - stoppedAt;
+        if (owner == null) {
+            check(!build.active(), "Still building after the stop");
+            if (since < 100) return false;
+            owner = new TestOwner(server);
+            owner.say("finish the house");
+            return false;
+        }
+        if (!returned) {
+            var heard = owner.heard();
+            var again = manager.schematicBuild();
+            boolean working = again != null && again.active();
+            check(working || since < 1_600, "Nobody returned to the house. The owner heard " + heard + ". " + manager.projectStatus());
+            if (!working) return false;
+            owner.leave();
+            LOG.info("LAB_FLOW return tick={} origin={} built={} heard={}", ticks, again.origin.toShortString(), again.verified(), heard);
+            check(heard.stream().anyMatch(line -> line.startsWith("Returning to")), "The owner heard " + heard);
+            check(again.origin.equals(build.origin), "Stopped at " + build.origin.toShortString() + ", went on at " + again.origin.toShortString());
+            build = again;
+            returned = true;
+            return false;
+        }
+        check(since < 8_000, "Went on, but stands at " + build.verified() + " of " + receipts + " before the stop: " + build.actions());
+        if (build.verified() < receipts + 40) return false;
+        LOG.info("LAB_RESULT case=finish FINISHED stoppedAt={} now={} of={} ticks={}", receipts, build.verified(), plan.targets.size(), since);
+        return true;
     }
 
     /** Asks the way a player does: {@code house} by an order over the bridge, {@code studio} by a preview and an approval. */

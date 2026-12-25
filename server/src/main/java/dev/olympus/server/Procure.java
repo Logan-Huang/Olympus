@@ -43,8 +43,18 @@ final class Procure implements Skill {
     private String refusal, shortfall;
     /** Ticks that the order may go on without a single piece, or 0 for as long as it takes. */
     private int patience;
-    private int most = -1, vain;
+    private int most = -1, vain, deepest = Integer.MAX_VALUE;
+    /** A way down that still gets deeper has this long for the next block, whatever the clock says. The rock ends it. */
+    private static final int NEXT_BLOCK = 200;
     private boolean spent;
+    private final RockLooks looks = new RockLooks();
+    /** The pit has been tried. */
+    private boolean pitted;
+
+    /** The clock for a search after one more look: a find sets it back, and a new depth leaves time to dig on. */
+    static int vain(int vain, int patience, boolean found, boolean deeper) {
+        return found ? 0 : deeper ? Math.min(vain, Math.max(0, patience - NEXT_BLOCK)) : vain;
+    }
 
     Procure(Tasks tasks, Agent agent, String item, int goal, MineTrail trail, Jobs jobs) {
         this(tasks, agent, List.of(new Procurement.Want(item, goal)), trail, jobs);
@@ -120,10 +130,11 @@ final class Procure implements Skill {
             bank = p.blockPosition().immutable();
         if (patience > 0 && !spent && ++vain % 20 == 0) {
             int have = pieces(p);
-            if (have > most) {
-                most = have;
-                vain = 0;
-            } else if (vain > patience && p.onGround() && (current == null || current.yieldForRetreat(p))) {
+            boolean down = trail.active() && p.getBlockY() < deepest;
+            deepest = Math.min(deepest, p.getBlockY());
+            vain = vain(vain, patience, have > most, down);
+            if (have > most) most = have;
+            else if (!down && vain > patience && !(current instanceof PitLoad) && p.onGround() && (current == null || current.yieldForRetreat(p))) {
                 Olympus.LOG.info("event=procure_spent agent={} item={} at={} ticks={}", agent.alias(), wants.getFirst().item(), p.blockPosition().toShortString(), vain);
                 spent = true;
                 if (current != null) current.stop(p);
@@ -143,6 +154,12 @@ final class Procure implements Skill {
             var child = current;
             current = null;
             child.stop(p);
+            boolean stone = running != null && running.kind() == Procurement.Kind.QUARRY, above = !trail.active();
+            if (stone && above) {
+                if (result == Outcome.SUCCESS && (child instanceof Quarry || child instanceof PitLoad)) looks.found();
+                else if (child instanceof Quarry) looks.none(p.blockPosition());
+                else looks.walked();
+            }
             if (result == Outcome.FAILED) {
                 var kind = running == null ? Procurement.Kind.FAIL : running.kind();
                 int missed = misses.merge(kind, 1, Integer::sum);
@@ -153,6 +170,7 @@ final class Procure implements Skill {
             } else if (running != null && (running.kind() == Procurement.Kind.MINE || running.kind() == Procurement.Kind.QUARRY)) {
                 // Travel to a different vantage or a completed mining stage opens new headings.
                 // The expedition limit still applies even if none of those steps yield the item.
+                // On open ground the looks for stone keep their own count, which no walk sets back.
                 misses.remove(running.kind());
             }
             // Let drops land and the pickup counter settle before reading the pack.
@@ -200,6 +218,8 @@ final class Procure implements Skill {
         if (plan.isEmpty()) return Outcome.RUNNING;
         var next = Procurement.next(plan, inventory);
         if (next.kind() == Procurement.Kind.FAIL) return fail(next.reason());
+        // Once a bench found no place, the wooden pickaxe has to do.
+        if (!misses.containsKey(Procurement.Kind.CRAFT)) next = Procurement.better(next, inventory, site(p));
         // A step that keeps "succeeding" without changing the plan or the stock is not progress.
         String fingerprint = plan.size() + ":" + next;
         boolean mining = next.kind() == Procurement.Kind.MINE || next.kind() == Procurement.Kind.QUARRY;
@@ -224,10 +244,7 @@ final class Procure implements Skill {
                     : Craft.needsTable(next.item())
                     ? Workshop.craft(tasks, p, dir, next.item(), Math.min(64, next.count()), trail)
                     : tasks.craft(next.item(), Math.min(64, next.count()));
-            case QUARRY -> misses.getOrDefault(Procurement.Kind.QUARRY, 0) == 0
-                    ? tasks.quarry(Math.min(64, next.count()))
-                    // No exposed ledge in reach: cut a walkable staircase into the rock instead.
-                    : prospect(p, dir, Procurement.Kind.QUARRY, Prospect.Goal.STONE, null);
+            case QUARRY -> stone(p, next, dir);
             case SMELT -> smelt(p, next, dir);
             case MINE -> mine(p, next, dir);
             case FAIL -> null;
@@ -274,6 +291,21 @@ final class Procure implements Skill {
         if (furnace != null) return tasks.smelt(step.item(), Math.min(64, step.count()), furnace);
         if (p.getInventory().countItem(net.minecraft.world.item.Items.FURNACE) > 0) return Workshop.furnace(tasks, p, dir, trail);
         return refuse("need a furnace in reach");
+    }
+
+    /** Open rock in sight, and else a way down to some. */
+    private Skill stone(EntityPlayerMPFake p, Procurement.Step step, Direction dir) {
+        int count = Math.min(64, step.count());
+        if (trail.active() ? misses.getOrDefault(Procurement.Kind.QUARRY, 0) == 0 : looks.worth(p.blockPosition()) && (pitted || !looks.over()))
+            return tasks.quarry(count).part();
+        if (!trail.active() && looks.over() && !pitted) {
+            // A crew sends somebody here when its pits led to nothing. The errand is over, and others are not kept waiting for it.
+            if (patience > 0 && wanted("cobblestone")) return refuse("no open rock in sight at two places");
+            pitted = true;
+            return new PitLoad(tasks.claims(), p.blockPosition(), Math.max(count, 16), () -> false, new PitPick(tasks));
+        }
+        // No exposed ledge in reach: cut a walkable staircase into the rock instead.
+        return prospect(p, dir, Procurement.Kind.QUARRY, Prospect.Goal.STONE, null);
     }
 
     private Skill mine(EntityPlayerMPFake p, Procurement.Step step, Direction dir) {

@@ -110,6 +110,16 @@ final class SupportPlan {
     }
 
     /**
+     * Whether a block that somebody climbed out on fills a hole: two of its sides at least are no open air. Out in the field
+     * that is ground again, and nobody has to climb down for it. A post that stands free has its sides open.
+     */
+    static boolean fills(Ground ground, Cell step) {
+        int open = 0;
+        for (var side : SIDES) if (ground.clear(step.offset(side[0], 0, side[1]))) open++;
+        return open <= 2;
+    }
+
+    /**
      * Whether one of these bodies stands on this support, or on the temporary blocks it carries. A body in a jump above it
      * counts, too. Whoever only leans over it from other footing does not. At most as many blocks upwards as the tallest
      * pillar has.

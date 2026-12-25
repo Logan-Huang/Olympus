@@ -26,6 +26,15 @@ final class LoadTools {
         return held.entrySet().stream().anyMatch(e -> HouseEnvelope.family(e.getKey(), "_planks") && e.getValue() >= 2) ? "sticks" : null;
     }
 
+    /** Whether an axe out of this pack, made where the resident stands, saves time on so many logs. */
+    static boolean axe(EntityPlayerMPFake p, int logs) {
+        var held = SchematicSupply.held(p);
+        // A full look for a bench only when it can matter.
+        if (FieldTools.level(p, "axe") >= 1 || ToolWood.boards(held, true) > 0 || !ToolWood.axePays(logs, held, true, false)) return false;
+        boolean bench = Workshop.visible(p, net.minecraft.world.level.block.Blocks.CRAFTING_TABLE) != null;
+        return ToolWood.boards(held, bench) == 0 && ToolWood.axePays(logs, held, bench, false);
+    }
+
     static Skill renew(Tasks tasks, EntityPlayerMPFake p, String item, int uses) {
         String kind = kind(item);
         if (kind == null) return null;

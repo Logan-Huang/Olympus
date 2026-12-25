@@ -12,11 +12,13 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 
 /** One physical walk at a time. Navigation never grants a position, velocity or block change. */
 final class Navigator {
     private final boolean mineStairs;
     private boolean surfaceOnly;
+    private boolean overland;
     private boolean roof;
 
     void roofTrip() { roof = true; }
@@ -57,7 +59,13 @@ final class Navigator {
     }
     private int minimumY = Integer.MIN_VALUE;
 
-    void minimumY(int y) { minimumY = y; }
+    void minimumY(int y) {
+        if (runner != null && y < minimumY) runner.deepen(y);
+        minimumY = y;
+    }
+
+    /** The goal is a column and its height that of the feet, see {@link Walk#overland}. */
+    void overland() { overland = true; }
 
     Navigator surfaceTrip() {
         surfaceOnly = true;
@@ -72,6 +80,9 @@ final class Navigator {
 
     private NavigationRoute search;
     private Deque<Step> path = new ArrayDeque<>();
+    /** Finds the way and sets the pace on ordinary ground. Mines, roofs, lava banks and ice are walked step by step. */
+    private Runner runner;
+    private int slippery;
     private Vec3 previousGoal;
     private Vec3 checkpoint;
     private int stalled;
@@ -90,11 +101,12 @@ final class Navigator {
     private boolean sprint;
     private boolean conserveFood;
 
+    /** A long way to a store or a wood without a meal: runs only while there is plenty left. */
     void conserveFood() { conserveFood = true; }
     private boolean fields;
 
     /** At a walk and never at a run, because a jump would trample what grows there. */
-    void overFields() { fields = conserveFood = true; }
+    void overFields() { fields = true; }
     boolean onFields() { return fields; }
     private boolean detour;
     private boolean onward;
@@ -115,11 +127,17 @@ final class Navigator {
      * target when the straight run beyond it is clear, and keep the inputs on arrival. */
     void onward(boolean continuing) { onward = continuing; }
 
+    /** The way to the goal is known to its end. */
+    boolean arrives() { return runner != null && runner.arrives(); }
+
+    /** How long the way by land is that a long walk has planned, see {@link Runner#land}. */
+    double land(EntityPlayerMPFake player) { return runner == null ? 0 : runner.land(player.getX(), player.getZ()); }
+
     /** A local search holds this tick's planning budget. */
-    boolean searching() { return search != null; }
+    boolean searching() { return search != null || runner != null && runner.searching(); }
 
     Result tick(EntityPlayerMPFake player, Vec3 goal, double radius) {
-        return tick(player, goal, radius, false, radius >= 0.5);
+        return tick(player, goal, radius, false, true);
     }
 
     /** A delivery needs a level catch. An ordinary approach may stop a full step below the receiver. */
@@ -223,6 +241,7 @@ final class Navigator {
     static final int HOP_FOOD = 14;
     private static final int HOP_RECHECK = 4;
     private int hop, hopWait;
+    private Vec3 lane;
 
     /**
      * A sprint jump on a long, level lane is a quarter faster than a sprint once chained. Jump only from a steady
@@ -230,7 +249,8 @@ final class Navigator {
      * after touchdown is seen, level, free of hazards and has headroom for the arc. Nothing in the air is replanned.
      */
     private boolean hopClear(EntityPlayerMPFake player, NavigationTerrain terrain, Vec3 delta, double radius) {
-        if (urgent || NavigationTerrain.onField(player) || player.getFoodData().getFoodLevel() < HOP_FOOD || player.getHealth() < 12
+        int food = player.getFoodData().getFoodLevel();
+        if (urgent || NavigationTerrain.onField(player) || food < HOP_FOOD && (food < MealPolicy.RESERVE || Meal.slot(player) < 0) || player.getHealth() < 12
                 || player.isInLiquid() || Walk.crowded(player)) return false;
         var heading = delta.horizontal().normalize();
         float course = (float) Math.toDegrees(Math.atan2(-heading.x, heading.z));
@@ -248,29 +268,104 @@ final class Navigator {
             var surface = terrain.at(cell);
             if (!sameTread(surface, player) || !surface.jumpClear() || terrain.leaves(cell)) return false;
         }
-        return true;
+        // Nobody can step aside in the air, so there has to be time for it after the landing.
+        return !terrain.meets(heading.scale(arc.length() / arc.ticks()), arc.ticks() + 8);
     }
 
     private boolean canSprint(EntityPlayerMPFake player, Vec3 delta, boolean fleeing) {
-        // When escaping a live attack, allow a short sprint even if hurt. Still reserve
-        // one hunger point above the vanilla cutoff and check the full stopping distance.
-        return (!conserveFood || fleeing) && !mineStairs && player.getFoodData().getFoodLevel() >= (fleeing ? 8 : 10)
-                && (fleeing || player.getHealth() >= 12)
-                && !player.isUsingItem() && !player.isCrouching() && !player.horizontalCollision
-                && !player.isInLiquid() && player.onGround()
+        return mayRun(player, fleeing) && player.onGround()
                 && Math.abs(Heading.difference((float) Math.toDegrees(Math.atan2(-delta.x, delta.z)),
                         player.getYRot())) < 10;
     }
 
-    private Result travel(EntityPlayerMPFake player, Vec3 goal, double radius, boolean emergency, boolean run) {
-        if (!player.isAlive() || player.isPassenger() || player.isSleeping() || player.isOnFire() && !hardy
+    /** When escaping a live attack, allow a run even if hurt, down to where vanilla ends it. */
+    private boolean mayRun(EntityPlayerMPFake player, boolean fleeing) {
+        if (mineStairs || fields || player.isUsingItem() || player.isCrouching() || player.horizontalCollision || player.isInLiquid()) return false;
+        int food = player.getFoodData().getFoodLevel();
+        return fleeing ? food >= MealPolicy.RUN : player.getHealth() >= 12
+                && (food >= MealPolicy.FAR || MealPolicy.runs(food, food >= MealPolicy.RUN && Meal.slot(player) >= 0, conserveFood));
+    }
+
+    private boolean unfit(EntityPlayerMPFake player, boolean emergency) {
+        return !player.isAlive() || player.isPassenger() || player.isSleeping() || player.isOnFire() && !hardy
                 || player.isInWater() || player.isInLava()
-                || (!emergency && (player.getHealth() <= 6 && !hardy || player.getFoodData().getFoodLevel() <= 0))) {
-            return Result.UNSAFE;
+                || (!emergency && (player.getHealth() <= 6 && !hardy || player.getFoodData().getFoodLevel() <= 0));
+    }
+
+    private Course guided;
+    private Deque<Step> given;
+
+    /**
+     * One tick along a way the caller has planned, at a run and straight past its corners. What lies behind the body is taken
+     * off the way. ARRIVED once nothing is left of it.
+     *
+     * @param more whether the caller will go on after the last step, so that nobody stops there
+     * @return UNREACHABLE when the way cannot be walked from here any more and has to be planned again
+     */
+    Result along(EntityPlayerMPFake player, Deque<Step> way, boolean more) {
+        prepare(player);
+        passing = more;
+        urgent = false;
+        var result = guide(player, way, more);
+        if (sprint != player.isSprinting()) Survival.inputs(player).setSprinting(sprint);
+        return result;
+    }
+
+    private Result guide(EntityPlayerMPFake player, Deque<Step> way, boolean more) {
+        if (unfit(player, false)) return Result.UNSAFE;
+        if (guided == null || given != way) {
+            guided = new Course(way);
+            given = way;
+            stalled = retried = 0;
+            checkpoint = null;
         }
+        if (way.isEmpty()) return player.onGround() ? Result.ARRIVED : Result.WALKING;
+        var end = way.getLast();
+        var delta = towards(player, end);
+        HoleWatch.wants(player, player.position().add(delta));
+        boolean footing = footing(player);
+        if (!footing) {
+            // Step by step where a run is out of place.
+            var next = way.getFirst();
+            var result = tick(player, player.position().add(towards(player, next)), 0.28, false, false);
+            if (result != Result.ARRIVED) return result;
+            way.removeFirst();
+            return way.isEmpty() ? Result.ARRIVED : Result.WALKING;
+        }
+        var terrain = view(player, delta, true);
+        var body = body(player);
+        if (!player.onGround()) {
+            if (stride(player)) return Result.WALKING;
+            return press(player, terrain, guided.air(body), way.peekFirst());
+        }
+        if (checkpoint == null || checkpoint.distanceToSqr(player.position()) >= 0.25) {
+            checkpoint = player.position();
+            stalled = 0;
+        } else if (++stalled > 40) return Result.STUCK;
+        var here = new Cell(player.getBlockX(), player.getBlockZ());
+        if (way.getFirst().y() >= player.getY() && recoverEdge(player, terrain, here)) return Result.WALKING;
+        if (corridor(player, terrain, Vec3.ZERO, 0, null) == Corridor.DANGER) return overhanging(player, terrain, here);
+        var ground = new Ground(player, terrain);
+        var order = guided.follow(body, ground::at, mayRun(player, false) && !terrain.leaves(here), !more);
+        if (ground.ice) {
+            slippery = ICE_TICKS;
+            return Result.WALKING;
+        }
+        if (way.isEmpty()) return Result.ARRIVED;
+        return order == null ? Result.UNREACHABLE : act(player, terrain, order, way.getFirst().cell(), 0);
+    }
+
+    /** Whether the ground is one to run on. Ice, soul sand and snow of uneven height are walked step by step. */
+    private boolean footing(EntityPlayerMPFake player) {
+        if (player.onGround() && YardPace.drifts(player)) slippery = Math.max(slippery, SNOW_TICKS);
+        return !mineStairs && !roof && !lavaMargin && (slippery == 0 || player.onGround() && --slippery == 0) && YardPace.plain(player);
+    }
+
+    private Result travel(EntityPlayerMPFake player, Vec3 goal, double radius, boolean emergency, boolean run) {
+        if (unfit(player, emergency)) return Result.UNSAFE;
         Vec3 delta = goal.subtract(player.position());
         if (!Double.isFinite(delta.lengthSqr()) || !Double.isFinite(radius) || radius <= 0
-                || delta.lengthSqr() > 32 * 32) return Result.UNREACHABLE;
+                || delta.lengthSqr() > (detour ? 256 * 256 : 32 * 32)) return Result.UNREACHABLE;
         boolean level = Math.abs(delta.y) <= NavigationRoute.verticalTolerance(radius);
         Cell missed = player.onGround() ? HOPS.missed(player.getUUID(), player.getX(), player.getY(), player.getZ(),
                 player.level().getServer().getTickCount()) : null;
@@ -280,13 +375,16 @@ final class Navigator {
             return Result.ARRIVED;
         }
         if (++elapsed > 20 * 60) return Result.UNREACHABLE;
-        if (previousGoal == null || previousGoal.distanceToSqr(goal) > 1) {
+        if (previousGoal == null || (overland ? goal.subtract(previousGoal).horizontalDistanceSqr() : previousGoal.distanceToSqr(goal)) > 1) {
             clearPath();
+            runner = null;
             previousGoal = goal;
             elapsed = 0;
         }
+        boolean footing = footing(player);
+        if (!footing) runner = null;
         // A jump that lands back at its start must not refresh the stall allowance twice in midair.
-        if (!player.onGround()) return airborne(player);
+        if (!player.onGround()) return footing && path.isEmpty() ? glide(player, goal) : airborne(player);
         if (checkpoint == null || checkpoint.distanceToSqr(player.position()) >= 0.25) {
             checkpoint = player.position();
             stalled = 0;
@@ -297,15 +395,15 @@ final class Navigator {
             stalled = 0;
         }
 
-        var terrain = new NavigationTerrain(player, !emergency && delta.y < -1, mineStairs && delta.y > 0 && delta.y <= 1.01);
-        if (!mineStairs && !roof && lavaMargin) terrain.overDrifts();
-        else if (!mineStairs && !roof) terrain.onFoot();
-        if (surfaceOnly && !emergency) terrain.surfaceTrip();
-        if (roof && !emergency) terrain.roofTrip();
-        if (lavaMargin) terrain.lavaMargin();
-        if (country) terrain.country();
-        if (fields) terrain.overFields();
+        var terrain = view(player, delta, footing);
         var here = new Cell(player.getBlockX(), player.getBlockZ());
+        if (footing) {
+            var result = pace(player, terrain, here, goal, delta, radius, run, missed);
+            if (result != null) return result;
+            // Ice at the feet. From here on it goes step by step.
+            slippery = ICE_TICKS;
+            clearPath();
+        }
         if (roof && !emergency && terrain.crossTread(goal)) {
             clearPath();
             return Result.WALKING;
@@ -345,10 +443,6 @@ final class Navigator {
                 if (!avoidable(player, terrain)) return overhanging(player, terrain, here);
                 corridor = Corridor.BLOCKED;
             }
-            if (corridor == Corridor.CLEAR && run && detour && !urgent && !roof && !lavaMargin
-                    && radius >= 0.5 && Math.abs(delta.y) <= 0.1 && delta.horizontalDistance() - radius > 4
-                    && elapsed % 3 == 0 && passRight(player, terrain, here, delta))
-                return step(player, terrain, here, path.getFirst());
             // A precision stance may require a final correction shorter than 0.15 blocks.
             // A search cannot help inside the target cell. Release the keys early when
             // the current motion will already carry us into the stance.
@@ -382,7 +476,7 @@ final class Navigator {
             }
             var start = terrain.at(here);
             if (!start.usable()) return Result.UNSAFE;
-            search = new NavigationRoute(here, start, goal.x, goal.y, goal.z, radius, missed);
+            search = new NavigationRoute(here, start, goal.x, goal.y, goal.z, radius, missed, overland);
         }
         if (search != null) {
             var tuning = Olympus.performance();
@@ -401,6 +495,179 @@ final class Navigator {
             if (path.isEmpty()) return Result.UNREACHABLE;
         }
         return step(player, terrain, here, path.getFirst());
+    }
+
+    private NavigationTerrain view(EntityPlayerMPFake player, Vec3 delta, boolean footing) {
+        var terrain = new NavigationTerrain(player, !urgent && delta.y < -1, mineStairs && delta.y > 0 && delta.y <= 1.01);
+        if (!mineStairs && !roof && lavaMargin) terrain.overDrifts();
+        else if (!mineStairs && !roof) terrain.onFoot();
+        if (surfaceOnly && !urgent) terrain.surfaceTrip();
+        if (roof && !urgent) terrain.roofTrip();
+        if (lavaMargin) terrain.lavaMargin();
+        // Up one block the head needs three blocks above the lower floor and no more: at most it brushes the ceiling.
+        if (country || footing) terrain.country();
+        if (fields) terrain.overFields();
+        if (footing) terrain.onTheMove();
+        return terrain;
+    }
+
+    /** How near ice has to be to end a run, and for how long after the last sight of it the walk stays careful. */
+    private static final double ICE_NEAR = 3.5;
+    private static final int ICE_TICKS = 30, SNOW_TICKS = 10;
+    /** A body that stands and waits for a plan may think more in one tick than one that is on its way. */
+    private static final int STANDING = 3;
+
+    private final Glances glances = new Glances();
+    private static final Thinking THINKING = new Thinking();
+
+    /** The ground as {@link Runner} asks for it. It remembers whether there was ice near the feet. */
+    private final class Ground implements RoutePlan.Ground {
+        private final EntityPlayerMPFake player;
+        private final NavigationTerrain terrain;
+        private final int now;
+        private boolean ice;
+
+        Ground(EntityPlayerMPFake player, NavigationTerrain terrain) {
+            this.player = player;
+            this.terrain = terrain;
+            now = player.level().getServer().getTickCount();
+        }
+
+        @Override public Surface at(Cell cell) {
+            double distance = cell.distance(player.getX(), player.getZ());
+            var seen = glances.recall(cell, distance, player.getY(), now);
+            if (seen == null || seen.usable() && !terrain.free(cell, seen.y())) {
+                seen = terrain.at(cell);
+                // Ice has to be noticed each time, and people do not stay where they are.
+                if (!terrain.sawIce() && !terrain.met()) glances.keep(cell, seen, player.getY(), now);
+            }
+            if (!seen.usable()) return seen;
+            if (terrain.sawIce() && distance < ICE_NEAR && terrain.ice(cell)) ice = true;
+            return seen.y() < minimumY ? Surface.UNKNOWN : seen;
+        }
+
+        @Override public LandRoute.Look across(Cell cell, double from) {
+            var look = terrain.across(cell, from);
+            // Far off the water of a lake looks like ground that ends. Whoever runs along it has to know that nothing leads on there.
+            if (look == LandRoute.Look.BELOW && terrain.awash(cell, from)) return LandRoute.Look.HAZARD;
+            if (look.kind() != LandRoute.Kind.FLOOR) return look;
+            double y = look.floor().y();
+            if (y < minimumY) return LandRoute.Look.low(look.floor());
+            return y < player.getY() - 0.4 && HoleWatch.trap(player, cell.x(), cell.z(), y) ? LandRoute.Look.BARRIER : look;
+        }
+
+        @Override public double eyes() { return player.getEyeY(); }
+
+        @Override public boolean met(Cell cell, double y) { return !terrain.free(cell, y); }
+        @Override public boolean company() { return terrain.company(); }
+        @Override public void press() { terrain.press(); }
+
+        @Override public int share(int budget) { return urgent ? budget : THINKING.share(now, budget); }
+        @Override public boolean far() { return urgent || THINKING.far(now); }
+    }
+
+    /** One tick on ordinary ground. Null when it has turned out to be ice. */
+    private Result pace(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here, Vec3 goal, Vec3 delta, double radius, boolean run, Cell missed) {
+        if (runner == null) runner = new Runner(goal.x, goal.y, goal.z, radius, detour && !urgent && !terrain.leaves(here), overland);
+        runner.aim(goal.x, goal.y, goal.z);
+        var next = runner.course().first();
+        // The middle of the body may be past an edge while the heels still stand on it. A step down that is seen goes on from there.
+        var under = terrain.at(here);
+        boolean lower = next == null && under.usable() && under.y() >= Math.max(minimumY, player.getY() - 1.01);
+        if (!lower && (next == null || next.y() >= player.getY()) && recoverEdge(player, terrain, here)) {
+            runner.replan();
+            centering = true;
+            return Result.WALKING;
+        }
+        if (centering && align(player, terrain, here)) return Result.WALKING;
+        centering = false;
+        // Part of the body hangs over water or lava. Farther off a hazard is only ground to go round.
+        if (corridor(player, terrain, Vec3.ZERO, 0, null) == Corridor.DANGER) return overhanging(player, terrain, here);
+        if (run && detour && !urgent && radius >= 0.5 && next == null && Math.abs(delta.y) <= 0.1
+                && delta.horizontalDistance() - radius > 4 && elapsed % 3 == 0) {
+            var aside = passRight(player, terrain, here, delta);
+            if (!aside.isEmpty()) runner.aside(aside);
+        }
+        var ground = new Ground(player, terrain);
+        boolean runs = run && mayRun(player, urgent) && !terrain.leaves(here);
+        var body = body(player);
+        boolean patient = detour && !urgent && terrain.at(new Cell((int) Math.floor(goal.x), (int) Math.floor(goal.z))) != Surface.DANGER;
+        long begin = System.nanoTime();
+        var move = runner.tick(body, ground, runs, passing, patient, thinking(body), retried == 0, missed);
+        if (runner.searching() && Olympus.performance() != null) Olympus.performance().recordRoute(System.nanoTime() - begin);
+        if (ground.ice) return null;
+        if (move.state() == Runner.State.HAZARD) return overhanging(player, terrain, here);
+        if (move.state() == Runner.State.NO_WAY) return Result.UNREACHABLE;
+        var order = move.order();
+        if (order == null) return Result.WALKING;
+        return act(player, terrain, order, order.jump() ? runner.course().first().cell() : null, runner.straight() ? radius : 0);
+    }
+
+    /** @param landing the cell a jump is meant for, {@code radius} how far before the end of the order the way ends */
+    private Result act(EntityPlayerMPFake player, NavigationTerrain terrain, Course.Order order, Cell landing, double radius) {
+        if (order.jump()) {
+            // A jump that lands where it took off is not progress. After a few, report a
+            // real failure so the caller picks another stance instead of bobbing in place.
+            var verdict = HOPS.takeoff(player.getUUID(), player.getX(), player.getY(), player.getZ(), landing,
+                    player.level().getServer().getTickCount(), player.onGround(), hopLimit);
+            if (verdict == HopGuard.Verdict.WAIT) return Result.WALKING;
+            if (verdict == HopGuard.Verdict.BLOCKED) {
+                stop(player);
+                return Result.STUCK;
+            }
+            if (verdict == HopGuard.Verdict.LAST && hopLimit > 1) Olympus.LOG.info("event=hop_stuck agent={} at={} step={},{}",
+                    player.getScoreboardName(), player.blockPosition().toShortString(), landing.x(), landing.z());
+        }
+        sprint = YardPace.press(player, new Vec3(order.dx(), order.dy(), order.dz()), order.push(), order.run());
+        if (order.jump()) Survival.inputs(player).start(ActionType.JUMP, Action.once());
+        else if (sprint && --hopWait <= 0) stride(player, terrain, order, radius);
+        return Result.WALKING;
+    }
+
+    /** A sprint jump where the way is long, straight and level enough. */
+    private void stride(EntityPlayerMPFake player, NavigationTerrain terrain, Course.Order order, double radius) {
+        lane = new Vec3(order.dx(), 0, order.dz());
+        if (hopClear(player, terrain, lane, radius)) {
+            Survival.inputs(player).start(ActionType.JUMP, Action.once());
+            hop = Stride.AIRTIME + 2;
+            hopWait = 0;
+        } else hopWait = HOP_RECHECK; // The sweep is the costliest check here. Do not repeat it every tick.
+    }
+
+    /** In the air of a sprint jump, whose whole arc and braking room were looked over before it. */
+    private boolean stride(EntityPlayerMPFake player) {
+        if (hop <= 0 || --hop <= 0 || lane == null || player.isUsingItem()) return false;
+        sprint = YardPace.press(player, lane, new Gait.Push(lane.x / lane.length(), lane.z / lane.length()), true);
+        return true;
+    }
+
+    /** In the air: hold the stride of a sprint jump, or steer for the landing of a step. */
+    private Result glide(EntityPlayerMPFake player, Vec3 goal) {
+        if (stride(player)) return Result.WALKING;
+        if (runner == null) return Result.WALKING;
+        var terrain = view(player, goal.subtract(player.position()), true);
+        var body = body(player);
+        var move = runner.tick(body, new Ground(player, terrain), sprint, passing, true, thinking(body), false, null);
+        return press(player, terrain, move.order(), runner.course().first());
+    }
+
+    private Result press(EntityPlayerMPFake player, NavigationTerrain terrain, Course.Order order, Step next) {
+        if (order == null) return Result.WALKING;
+        // The step the jump was meant for may be gone, or something may stand there by now.
+        if (next != null && next.cell().distance(player.getX(), player.getZ()) < 1.9 && terrain.at(next.cell()) == Surface.DANGER) return Result.UNSAFE;
+        sprint = YardPace.press(player, new Vec3(order.dx(), order.dy(), order.dz()), order.push(), order.run());
+        return Result.WALKING;
+    }
+
+    private int thinking(Course.Body body) {
+        var tuning = Olympus.performance();
+        int budget = urgent || tuning == null ? NavigationRoute.EXPANSIONS_PER_TICK : tuning.active().expansions();
+        return body.ground() && body.speed() < 0.03 ? STANDING * budget : budget;
+    }
+
+    private static Course.Body body(EntityPlayerMPFake player) {
+        var motion = player.getDeltaMovement();
+        return new Course.Body(player.getX(), player.getY(), player.getZ(), motion.x, motion.z, motion.y, player.getYRot(), player.onGround(), player.isSprinting());
     }
 
     private Result step(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here, Step step) {
@@ -508,7 +775,7 @@ final class Navigator {
 
     /** Both walkers keep right before they obstruct one another. A second checked
      * step on open ground leaves room for perpendicular traffic in a crossing. */
-    private boolean passRight(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here, Vec3 delta) {
+    private List<Step> passRight(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here, Vec3 delta) {
         var dir = delta.horizontal().normalize();
         double distance = Math.min(delta.horizontalDistance(), Steering.LOOKAHEAD);
         var lane = player.getBoundingBox().expandTowards(dir.scale(distance)).inflate(0.65, 0, 0.65);
@@ -521,13 +788,11 @@ final class Navigator {
                     facing.x, facing.z) && NavigationTerrain.loaded(player.level(), player.blockPosition(), other.blockPosition())
                     && player.hasLineOfSight(other);
         });
-        if (others.isEmpty()) return false;
+        if (others.isEmpty()) return List.of();
         var step = new Step(Steering.right(here, dir.x, dir.z), player.getY());
-        if (!passingStep(player, terrain, here, step)) return false;
-        path.add(step);
+        if (!passingStep(player, terrain, here, step)) return List.of();
         var wide = new Step(Steering.right(step.cell(), dir.x, dir.z), player.getY());
-        if (passingStep(player, terrain, step.cell(), wide)) path.add(wide);
-        return true;
+        return passingStep(player, terrain, step.cell(), wide) ? List.of(step, wide) : List.of(step);
     }
 
     private static boolean passingStep(EntityPlayerMPFake player, NavigationTerrain terrain, Cell from, Step step) {
@@ -702,11 +967,16 @@ final class Navigator {
     private void clearPath() {
         path.clear();
         search = null;
+        if (runner != null) runner.replan();
     }
 
     /** Forget the finished leg without touching the keys. */
     private void reset() {
         clearPath();
+        glances.clear();
+        runner = null;
+        guided = null;
+        given = null;
         previousGoal = null;
         checkpoint = null;
         centering = false;

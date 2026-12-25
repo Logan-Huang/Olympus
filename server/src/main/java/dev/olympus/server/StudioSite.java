@@ -30,55 +30,189 @@ final class StudioSite {
         return (x, z) -> feet[(x - x0) * l + z - z0];
     }
 
-    /** The best w x l footprint near (aheadX, aheadZ), or null when too little of the ground is known. */
-    static Origin pick(DistrictLayout.Chart chart, int standX, int standZ, int aheadX, int aheadZ, int w, int l,
-                       List<Area> buildings) {
-        return pick(chart, standX, ANY, standZ, aheadX, aheadZ, w, l, buildings, (x, z) -> true);
+    /** The place for a house, and what it was chosen for: ground that is level, level a little further away, or a slope. */
+    record Place(Origin origin, String ground) {}
+
+    /**
+     * The levelest footprint near a point at about the owner's height, with a working margin of four blocks clear of ground
+     * where the crew may not build. Without one, level ground up to twice as far away: a few steps more for the owner are
+     * little against a hill to dig off first. Without that either, the plot on the slope with the least earth to move,
+     * since straight ahead at the height of the owner's feet a house may stand deep in the hill.
+     *
+     * @return null when too little of the ground is mapped, or none of it will do
+     */
+    static Place near(DistrictLayout.Chart chart, int standX, int standY, int standZ, int aheadX, int aheadZ, int w, int l,
+                      List<Area> buildings, Allowed allowed) {
+        var search = new Search(chart, standX, standY, standZ, aheadX, aheadZ, w, l, buildings, allowed);
+        search.within(Long.MAX_VALUE);
+        return search.place();
     }
 
     /**
-     * As above, at about the owner's height, and with a working margin of four blocks clear of ground where the
-     * crew may not build.
+     * The same search a little at a time, so that the game goes on in between: strip by strip it first reads the map and then
+     * weighs the plots. One pass for an order: 49 strips of columns more than the house is wide, and 49 strips of 49 plots. From
+     * one plot to the next only two rows change.
      */
-    static Origin pick(DistrictLayout.Chart chart, int standX, int standY, int standZ, int aheadX, int aheadZ, int w, int l,
-                       List<Area> buildings, Allowed allowed) {
-        Origin best = null;
-        double bestScore = Double.MAX_VALUE;
-        int[] heights = new int[w * l];
-        var map = sheet(chart, aheadX - REACH - (w - 1) / 2, aheadZ - REACH - (l - 1) / 2, 2 * REACH + w, 2 * REACH + l);
-        for (int dx = -REACH; dx <= REACH; dx++) for (int dz = -REACH; dz <= REACH; dz++) {
-            if (dx * dx + dz * dz > REACH * REACH) continue;
-            int x0 = aheadX + dx - (w - 1) / 2, z0 = aheadZ + dz - (l - 1) / 2;
-            // Leave the owner a step of room outside the footprint.
-            if (standX >= x0 - 1 && standX <= x0 + w && standZ >= z0 - 1 && standZ <= z0 + l) continue;
-            if (overlaps(buildings, x0, z0, w, l) || !allowed.at(x0 - 4, z0 - 4) || !allowed.at(x0 + w + 3, z0 - 4)
-                    || !allowed.at(x0 - 4, z0 + l + 3) || !allowed.at(x0 + w + 3, z0 + l + 3)) continue;
-            int known = 0, min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
-            boolean wet = false;
-            for (int x = 0; x < w && !wet; x++) for (int z = 0; z < l; z++) {
-                int feet = map.feet(x0 + x, z0 + z);
-                if (feet == DistrictLayout.WATER || feet == DistrictLayout.HAZARD) { wet = true; break; }
-                if (feet == DistrictLayout.UNKNOWN) continue;
-                heights[known++] = feet;
-                min = Math.min(min, feet);
-                max = Math.max(max, feet);
+    static final class Search {
+        private static final int FAR = 2 * REACH;
+        private final int standX, standY, standZ, west, north, w, l;
+        private final List<Area> buildings;
+        private final Allowed allowed;
+        private final Footprint ground;
+        private final Origin[] best = new Origin[3];
+        private final double[] scores = {Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE};
+        private int strip;
+        private long spent, longest;
+        private int turns;
+
+        Search(DistrictLayout.Chart chart, int standX, int standY, int standZ, int aheadX, int aheadZ, int w, int l,
+               List<Area> buildings, Allowed allowed) {
+            this.standX = standX;
+            this.standY = standY;
+            this.standZ = standZ;
+            this.w = w;
+            this.l = l;
+            this.buildings = buildings;
+            this.allowed = allowed;
+            west = aheadX - FAR - (w - 1) / 2;
+            north = aheadZ - FAR - (l - 1) / 2;
+            ground = new Footprint(chart, west, north, 2 * FAR + w, 2 * FAR + l);
+        }
+
+        /** Goes on for about so many nanoseconds, by one strip at least. True once every plot has been looked at. */
+        boolean within(long nanos) {
+            long began = System.nanoTime(), used = 0;
+            while (strip <= 2 * FAR && (used < nanos || used == 0)) {
+                if (ground.read()) weigh(west + strip++);
+                used = Math.max(1, System.nanoTime() - began);
             }
-            // Most of the footprint must be on the map. Trees and unseen columns are unknown.
-            if (wet || known * 10 < w * l * 7 || max - min > MAX_RELIEF) continue;
-            java.util.Arrays.sort(heights, 0, known);
-            int level = heights[known / 2];
-            if (away(level, standY)) continue;
-            int moved = 0;
-            for (int i = 0; i < known; i++) moved += Math.abs(heights[i] - level);
-            double score = (max - min) * 4.0 + moved / (double) known * 6 + Math.sqrt(dx * dx + dz * dz) * 0.5
-                    + (w * l - known) * 0.2;
-            if (score < bestScore) {
-                bestScore = score;
-                // The bottom layer replaces the surface block, like the founding house floor.
-                best = new Origin(x0, level - 1, z0);
+            turns++;
+            spent += used;
+            longest = Math.max(longest, used);
+            return strip > 2 * FAR;
+        }
+
+        Place place() {
+            for (int kind = 0; kind < 3; kind++) if (best[kind] != null) return new Place(best[kind], List.of("level", "further", "slope").get(kind));
+            return null;
+        }
+
+        /** What it took, for the log. */
+        String cost() { return "micros=" + spent / 1000 + " longest=" + longest / 1000 + " turns=" + turns; }
+
+        /** Every plot whose west side is here. */
+        private void weigh(int x0) {
+            ground.clear();
+            for (int z = north; z < north + l - 1; z++) ground.row(x0, w, z, 1);
+            for (int z0 = north; z0 <= north + 2 * FAR; z0++) {
+                ground.row(x0, w, z0 + l - 1, 1);
+                int dx = x0 - west - FAR, dz = z0 - north - FAR, away = dx * dx + dz * dz;
+                // Leave the owner a step of room outside the footprint.
+                boolean onOwner = standX >= x0 - 1 && standX <= x0 + w && standZ >= z0 - 1 && standZ <= z0 + l;
+                // Most of the footprint must be on the map. Trees and unseen columns are unknown.
+                if (away <= FAR * FAR && !onOwner && ground.wet == 0 && ground.known * 10 >= w * l * 7) {
+                    int relief = ground.measure();
+                    if (relief <= 2 * RISE && !StudioSite.away(ground.middle, standY)) {
+                        double score = ground.moved / (double) ground.known * 6 + Math.sqrt(away) * 0.5 + (w * l - ground.known) * 0.2;
+                        int free = -1;
+                        for (int kind = 0; kind < 3; kind++) {
+                            boolean slope = kind == 2;
+                            double worth = slope ? score : score + relief * 4.0;
+                            if (!slope && relief > MAX_RELIEF || kind != 1 && away > REACH * REACH || worth >= scores[kind]) continue;
+                            if (free < 0) free = free(x0, z0, w, l, buildings, allowed) ? 1 : 0;
+                            if (free == 0) break;
+                            scores[kind] = worth;
+                            // The bottom layer replaces the surface block, like the founding house floor.
+                            best[kind] = new Origin(x0, ground.middle - 1, z0);
+                        }
+                    }
+                }
+                ground.row(x0, w, z0, -1);
             }
         }
-        return best;
+    }
+
+    /** Exactly this footprint: where its bottom layer lies, or why nothing can stand there. Both null where nobody has looked yet. */
+    record Spot(Origin origin, String trouble) {}
+
+    static Spot here(DistrictLayout.Chart chart, int standY, int aheadX, int aheadZ, int w, int l, List<Area> buildings, Allowed allowed) {
+        int x0 = aheadX - (w - 1) / 2, z0 = aheadZ - (l - 1) / 2;
+        if (overlaps(buildings, x0, z0, w, l)) return new Spot(null, "another building stands there or right beside it");
+        if (!free(x0, z0, w, l, List.of(), allowed)) return new Spot(null, "that ground is protected");
+        var ground = new Footprint(chart, x0, z0, w, l);
+        while (!ground.read()) {}
+        for (int z = z0; z < z0 + l; z++) ground.row(x0, w, z, 1);
+        if (ground.wet > 0) return new Spot(null, "there is water or lava");
+        if (ground.known * 10 < w * l * 7) return new Spot(null, null);
+        if (ground.measure() > 2 * RISE || away(ground.middle, standY)) return new Spot(null, "the ground there is too steep");
+        return new Spot(new Origin(x0, ground.middle - 1, z0), null);
+    }
+
+    private static boolean free(int x0, int z0, int w, int l, List<Area> buildings, Allowed allowed) {
+        return !overlaps(buildings, x0, z0, w, l) && allowed.at(x0 - 4, z0 - 4) && allowed.at(x0 + w + 3, z0 - 4)
+                && allowed.at(x0 - 4, z0 + l + 3) && allowed.at(x0 + w + 3, z0 + l + 3);
+    }
+
+    /** The ground under a footprint that moves over the map row by row: how many of its columns stand at which height. */
+    private static final class Footprint {
+        private final DistrictLayout.Chart chart;
+        private final int west, north, length;
+        /** Every column within reach, read from the shared map once. Neighbouring plots share nearly all of them. */
+        private final int[] feet;
+        private int read, low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
+        private int[] count;
+        int known, wet, middle, moved;
+
+        Footprint(DistrictLayout.Chart chart, int west, int north, int width, int length) {
+            this.chart = chart;
+            this.west = west;
+            this.north = north;
+            this.length = length;
+            feet = new int[width * length];
+        }
+
+        /** Reads one more strip of the map. True when there was none left to read. */
+        boolean read() {
+            if (read == feet.length) {
+                if (count == null) count = new int[low > high ? 0 : high - low + 1];
+                return true;
+            }
+            for (int end = read + length; read < end; read++) {
+                int at = feet[read] = chart.feet(west + read / length, north + read % length);
+                if (at <= DistrictLayout.UNKNOWN) continue;
+                low = Math.min(low, at);
+                high = Math.max(high, at);
+            }
+            return false;
+        }
+
+        void clear() {
+            java.util.Arrays.fill(count, 0);
+            known = wet = 0;
+        }
+
+        /** Adds one row of columns, or takes it away again. */
+        void row(int x0, int w, int z, int sign) {
+            for (int i = (x0 - west) * length + z - north, end = i + w * length; i < end; i += length) {
+                int at = feet[i];
+                if (at > DistrictLayout.UNKNOWN) {
+                    known += sign;
+                    count[at - low] += sign;
+                } else if (at != DistrictLayout.UNKNOWN) wet += sign;
+            }
+        }
+
+        /** The height between the lowest and the highest column. Also finds the middle height and the earth above and below it. */
+        int measure() {
+            int first = 0, last = count.length - 1, at = 0;
+            while (count[first] == 0) first++;
+            while (count[last] == 0) last--;
+            for (int below = count[at]; below <= known / 2; below += count[at]) at++;
+            moved = 0;
+            for (int h = first; h <= last; h++) moved += count[h] * Math.abs(h - at);
+            middle = low + at;
+            return last - first;
+        }
     }
 
     /** A column the crew may build on. */

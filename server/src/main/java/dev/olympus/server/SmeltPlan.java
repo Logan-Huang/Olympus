@@ -66,11 +66,28 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
     /** Pieces for one furnace over the whole building: one full load of 3,200 ticks. Another furnace costs a worker some 200
      * ticks at the rock and the bench, and every one of them saves the whole crew a wait. */
     private static final int SHARE = 16;
+    /** Stones for one furnace. */
+    static final int ROCK = 8;
     /** Furnaces that one worker sets up at most, beside what it has to carry for the wall. */
     private static final int EACH = 3;
 
     /** A small house is done with eight. For thousands of bricks the furnaces and not the hands would set the pace. */
     static int kilns(int pieces, int crew) { return Math.clamp(Math.min(Math.ceilDiv(pieces, SHARE), EACH * crew + 2), KILNS, ROW); }
+
+    /**
+     * How many furnaces are worth their eight stones. Each further one takes a share off the time in the fire, and the
+     * stones for it keep the diggers for a while. Sixty-four stones burn for 6,400 ticks in two furnaces and for 1,600 in eight.
+     * No furnace is made that eight pieces do not fill.
+     * @param due pieces still to burn, @param diggers who have a pickaxe and are not out for anything else. An
+     *                order for stone without a pickaxe brings none. Somebody gets the eight stones in any case
+     * @param drawn furnaces that the house itself has. They cost nothing, since the crew takes its own along and sets them up inside
+     */
+    static int row(int due, int diggers, int drawn, int most) {
+        int row = Math.clamp(drawn, 1, most);
+        long saved = (long) due * COOK_TICKS * Math.max(1, diggers), cost = ROCK * SchematicMaterials.gatherTicks("cobblestone");
+        while (row < most && (row + 1) * LEAST <= due && saved > cost * row * (row + 1)) row++;
+        return row;
+    }
 
     /** All the pieces that this bill takes through a furnace. */
     static int pieces(java.util.Map<String, Integer> bill) {
@@ -146,15 +163,33 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
     }
 
     /**
+     * Pieces that still have to go into a furnace. Those that burn count one by one. Three stones are no brick yet, but with the one
+     * in a pack they are, and a lodge got six stones for its last brick.
+     */
+    static int open(Product product, int outstanding, int held, int burning) { return Math.max(0, product.pieces(outstanding - held) - burning); }
+
+    /**
      * The pieces for the next load. The crew's order says how many of the item are still to be built, how many of them
      * somebody already has at hand and how many lie in a furnace. Only the rest is open, and it is shared among the
      * furnaces of the site: a long order in full loads and the last few pieces side by side.
      */
-    static int batch(Product product, int outstanding, int held, int smelting, int kilns) {
-        int open = product.pieces(outstanding - held - smelting);
+    static int batch(Product product, int outstanding, int held, int burning, int kilns) {
+        int open = open(product, outstanding, held, burning);
         // Full coals. Fourteen pieces burn as much as sixteen.
         int share = Math.ceilDiv(open, kilns) > LEAST ? MOST : LEAST;
         return Math.min(open, Math.ceilDiv(share, product.unit()) * product.unit());
+    }
+
+    /**
+     * The same when the wall waits for it: a coal's worth into each furnace, since eight are done in half the time of sixteen, and less when
+     * the pack has not that much for all of them. What does not fit into this one goes into the next. Stones come in fours, since an odd
+     * one makes no brick. With a single furnace all of it goes in, and somebody takes the first eight out.
+     * @param free furnaces that this pack can fill now, this one included, @param more one more comes out of the same pack
+     */
+    static int split(int batch, Product product, int have, int free, boolean more) {
+        int unit = whole(product.id()) ? Math.max(4, product.unit()) : product.unit(), load = Math.min(batch, have);
+        if (free > 1 || more) load = Math.min(load, Math.clamp(have / Math.max(1, free), unit, Math.ceilDiv(LEAST, unit) * unit));
+        return load < unit ? batch : load / unit * unit;
     }
 
     /** One kind of fuel, since the slot takes only one. */
@@ -176,6 +211,18 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
             if (s < score) { score = s; best = new Fuel(id, count); }
         }
         return Optional.ofNullable(best);
+    }
+
+    /**
+     * The most pieces of this load that one kind of fuel in the pack is good for. Eight boards light twelve stones, and a worker
+     * with twenty-six of them went to the grove for more instead: the first fire of that house came 2,100 ticks later.
+     * Nothing less than one coal's worth, unless the load itself is smaller. Tries at most {@link #MOST} sizes.
+     */
+    static int lit(int batch, int unit, java.util.Map<String, Integer> held, java.util.function.Predicate<String> needed) {
+        int least = Math.min(batch, LEAST / unit * unit);
+        for (int pieces = batch; pieces >= Math.max(1, least); pieces = pieces % unit == 0 ? pieces - unit : pieces / unit * unit)
+            if (fuel(pieces, held, needed).isPresent()) return pieces;
+        return 0;
     }
 
     static int boards(int pieces) { return Math.ceilDiv(pieces * COOK_TICKS, PLANK_TICKS); }

@@ -46,7 +46,6 @@ final class TreeDescent implements Skill {
     private int logs, level, swings;
     private final Set<BlockPos> branches = new HashSet<>();
     private final TreeRest rest;
-    private final Survey survey = new Survey();
     private Cell target;
     private int ticks, cuts, settled;
     private String detail = "climbing down from a tree";
@@ -62,10 +61,29 @@ final class TreeDescent implements Skill {
         return this;
     }
 
+    /** Standing where no ordinary walk leads down from: in a crown, or on the bare end of a trunk. */
+    static boolean stranded(EntityPlayerMPFake p) { return crowned(p) || perched(p); }
+
     /** Standing on leaves that grew there, or on the cap of a giant mushroom. */
-    static boolean stranded(EntityPlayerMPFake p) {
+    static boolean crowned(EntityPlayerMPFake p) {
         if (!p.onGround() || p.level() != p.level().getServer().overworld()) return false;
         return crown(p.level().getBlockState(p.blockPosition().below()));
+    }
+
+    /**
+     * On the end of a wild trunk with nothing but leaves or air on all four sides, down to the three blocks that an ordinary
+     * step may go. Four looks, and only for somebody who stands on a log.
+     */
+    private static boolean perched(EntityPlayerMPFake p) {
+        if (!p.onGround() || p.level() != p.level().getServer().overworld()) return false;
+        var top = p.blockPosition().below();
+        if (!Survey.trunk(p.level().getBlockState(top)) || Survey.joinery(p, top)) return false;
+        var terrain = new NavigationTerrain(p, true);
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var cell = new Cell(top.getX() + side.getStepX(), top.getZ() + side.getStepZ());
+            if (terrain.at(cell).usable() && !terrain.leaves(cell)) return false;
+        }
+        return true;
     }
 
     private static boolean crown(BlockState state) {
@@ -176,6 +194,8 @@ final class TreeDescent implements Skill {
         var here = p.blockPosition();
         stood.add(new Cell(here.getX(), here.getZ()));
         if (look(p, here)) return Outcome.RUNNING;
+        // Down its trunk nobody falls more than a block. That takes longer than a leap, and costs no health.
+        if (!bold && trunk(p, here)) return Outcome.RUNNING;
         leap = ShelfDescent.offCrown(p, leapt);
         if (leap != null) return Outcome.RUNNING;
         // Nothing can be cut on the protected ground around the spawn, and leaves are all there is up here. After a look
@@ -233,7 +253,7 @@ final class TreeDescent implements Skill {
 
     /**
      * The nearest place on this crown beside a trunk: two logs above each other in view at body height. Whether a third one
-     * carries them shows once those two are cut. A side branch has no three.
+     * carries them shows once those two are cut. A side branch has no three. The end of a trunk to step onto does as well.
      */
     private boolean trunk(EntityPlayerMPFake p, BlockPos here) {
         if (p.getHealth() < 14 || logs >= LOGS) return false;
@@ -248,6 +268,13 @@ final class TreeDescent implements Skill {
             var cell = queue.remove();
             var floor = floors.get(cell);
             var feet = new BlockPos(cell.x(), (int) Math.floor(floor.y() + 1e-4), cell.z());
+            if (!cell.equals(start) && !branches.contains(feet) && Survey.trunk(p.level().getBlockState(feet.below()))
+                    && log(p, feet.below()) && !Survey.joinery(p, feet.below())) {
+                trunk = feet;
+                trace(p, "onto the end of the trunk at " + feet.toShortString());
+                walk(p, cell, floor.y());
+                return true;
+            }
             for (var side : Direction.Plane.HORIZONTAL) {
                 var beside = feet.relative(side);
                 if (!branches.contains(beside) && log(p, beside) && log(p, beside.above())
@@ -274,14 +301,17 @@ final class TreeDescent implements Skill {
     }
 
     /**
-     * On the end of a trunk in its own crown. That is no ground, although it is no leaf either. A post somebody built is left
-     * alone, and so is a trunk that could not be cut before.
+     * On the end of a trunk, in its own crown or without one. That is no ground, although it is no leaf either. A post somebody
+     * built is left alone, and so is a trunk that could not be cut before. Down a bare trunk each fall is one block and hurts
+     * nobody, so it takes no health to begin.
      */
     private boolean treetop(EntityPlayerMPFake p) {
         var here = p.blockPosition();
         var top = here.below();
-        if (!Survey.trunk(p.level().getBlockState(top)) || !log(p, top) || branches.contains(here) || p.getHealth() < 14 || logs >= LOGS
-                || survey.joinery(p, top)) return false;
+        if (!Survey.trunk(p.level().getBlockState(top)) || !log(p, top) || branches.contains(here) || logs >= LOGS
+                || Survey.joinery(p, top)) return false;
+        if (perched(p)) return true;
+        if (p.getHealth() < 14) return false;
         for (var side : Direction.Plane.HORIZONTAL) for (var beside : new BlockPos[]{here.relative(side), top.relative(side)})
             if (crown(p.level().getBlockState(beside)) && Sight.sees(p, beside)) return true;
         return false;

@@ -14,13 +14,16 @@ import org.junit.jupiter.api.Test;
 
 class SiteStepsTest {
     /** Soil below zero on the yard side, a house from z 0 on whose floor is a block thick, walls with one doorway. */
-    private static final class House implements SchematicRoute.Ground {
+    private static class House implements SchematicRoute.Ground {
         final Set<Cell> holes = new HashSet<>();
         int yard = 0;
+
+        protected boolean gap(Cell c) { return false; }
 
         private boolean solid(Cell c) {
             if (c.z() < 0) return c.y() < yard && !holes.contains(c);
             if (c.y() <= 0) return true;
+            if (gap(c)) return false;
             boolean wall = c.z() == 0 || c.z() == 4 || Math.abs(c.x()) >= 3;
             return wall && c.y() <= 3 && !(c.x() == 0 && c.z() == 0 && c.y() <= 2);
         }
@@ -40,6 +43,19 @@ class SiteStepsTest {
     void anOpenDoorNeedsNoStep() {
         var house = new House();
         assertTrue(SiteSteps.area(house, new Cell(0, 0, -6), 0, false, 600).contains(new Cell(0, 1, 2)));
+    }
+
+    @Test
+    void aDoorMayBeHungEarlyOnlyWhileThereIsAnotherWayIn() {
+        Cell door = new Cell(0, 1, 0), front = new Cell(0, 0, -1), back = new Cell(0, 1, 1);
+        assertFalse(SiteSteps.around(new House(), door, front, back, c -> true, 600));
+        // A second doorway beside a pier. It counts only while it is in the strip that is looked at.
+        var two = new House() {
+            @Override protected boolean gap(Cell c) { return c.x() == 2 && c.z() == 0 && c.y() <= 2; }
+        };
+        assertTrue(SiteSteps.around(two, door, front, back, c -> true, 600));
+        assertFalse(SiteSteps.around(two, door, front, back, c -> c.x() < 2, 600));
+        assertFalse(SiteSteps.around(two, door, front, back, c -> true, 3));
     }
 
     @Test

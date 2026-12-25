@@ -148,9 +148,9 @@ final class Workshop {
                 p.blockPosition().toShortString(), claims.inYard(p.blockPosition()), refused.text(), pause);
     }
 
-    /** Nobody else is using or approaching it. */
-    static boolean free(Claims claims, EntityPlayerMPFake p, BlockPos pos) {
-        boolean free = claims.acquire(p, pos, PROBE);
+    /** Nobody else is using or approaching this furnace. A table is free for everybody until somebody takes it down. */
+    static boolean free(Claims claims, EntityPlayerMPFake p, BlockPos pos, boolean furnace) {
+        boolean free = furnace ? claims.acquire(p, pos, PROBE) : claims.bench(p, pos, PROBE);
         claims.release(PROBE);
         return free;
     }
@@ -160,7 +160,7 @@ final class Workshop {
         var at = p.blockPosition();
         return STATIONS.near(p.level().dimension().identifier().toString(), furnace, houses, at.getX(), at.getY(), at.getZ(),
                 p.level().getServer().getTickCount()).stream().map(s -> new BlockPos(s.x(), s.y(), s.z()))
-                .filter(pos -> Protection.permits(p, pos) && free(claims, p, pos));
+                .filter(pos -> Protection.permits(p, pos) && free(claims, p, pos, furnace));
     }
 
     /** The crew has a table in the open near this worker, and somebody else is at it just now. */
@@ -168,7 +168,7 @@ final class Workshop {
         var at = p.blockPosition();
         return STATIONS.near(p.level().dimension().identifier().toString(), false, false, at.getX(), at.getY(), at.getZ(),
                 p.level().getServer().getTickCount()).stream().map(s -> new BlockPos(s.x(), s.y(), s.z()))
-                .anyMatch(pos -> Protection.permits(p, pos) && !free(claims, p, pos));
+                .anyMatch(pos -> Protection.permits(p, pos) && !free(claims, p, pos, false));
     }
 
     /** A walk to one of them in the open, or null. */
@@ -261,6 +261,23 @@ final class Workshop {
         return p.getHealth() > 6 ? portablePick(tasks, p, forward, "stone_pickaxe", false) : null;
     }
 
+    /** The same with the bench in a cell that the caller has chosen, or null when the pack does not pay for it. */
+    static Skill pickAt(Tasks tasks, EntityPlayerMPFake p, BlockPos cell) {
+        return p.getHealth() > 6 ? portablePick(tasks, p, "stone_pickaxe", false, () -> cell) : null;
+    }
+
+    /** A table that this worker has set up and not taken down. Finishes the craft it was for, or only packs it when the recipe is null. */
+    static Skill own(Tasks tasks, EntityPlayerMPFake p, BlockPos table, String recipe) {
+        if (!Sight.sees(p, table) || !p.level().getBlockState(table).is(Blocks.CRAFTING_TABLE) || !Protection.permits(p, table)) return null;
+        var job = new BenchJob(tasks, p.blockPosition().immutable(), p.getDirection(), recipe == null ? "crafting_table" : recipe, 1, null);
+        if (!tasks.claims().acquire(p, table, job)) return null;
+        job.crafted = recipe == null;
+        job.emergency = true;
+        job.owner = p;
+        job.placed = job.fixedSpot = table;
+        return job;
+    }
+
     /** A wounded miner can use wood to get back out of a stone stair.
      * Only use the bench, sticks and materials already in the pack. */
     static Skill rescuePick(Tasks tasks, EntityPlayerMPFake p, Direction forward, boolean allowSpace) {
@@ -303,17 +320,21 @@ final class Workshop {
     }
 
     private static Skill portablePick(Tasks tasks, EntityPlayerMPFake p, Direction forward, String recipe, boolean allowSpace) {
+        return portablePick(tasks, p, recipe, allowSpace, () -> temporaryBench(tasks, p, forward));
+    }
+
+    private static Skill portablePick(Tasks tasks, EntityPlayerMPFake p, String recipe, boolean allowSpace, java.util.function.Supplier<BlockPos> place) {
         var bag = p.getInventory();
         if (bag.countItem(Items.CRAFTING_TABLE) == 0 || bag.countItem(Items.STICK) < 2
                 || FieldTools.redundant(p, recipe)
                 || CraftPlan.prepare(recipe, 1, 3, MenuActions.inventory(p)).isEmpty()) return null;
-        var cell = temporaryBench(tasks, p, forward);
+        var cell = place.get();
         if (cell == null) return null;
         // Only make space after verifying both the recipe and a dry place
         // for the bench. Outside an urgent climb an ordinary full pack waits.
         boolean packed = bag.getFreeSlot() < 0;
         if (packed && (!allowSpace || !new MineSpace().clearForPick(p, tasks))) return null;
-        var job = new BenchJob(tasks, p.blockPosition().immutable(), forward, recipe, 1, null);
+        var job = new BenchJob(tasks, p.blockPosition().immutable(), p.getDirection(), recipe, 1, null);
         job.fixedSpot = cell;
         job.emergency = true;
         if (packed) job.waitForToss = 10;
@@ -374,7 +395,9 @@ final class Workshop {
         private boolean crafted;
         private boolean recovered;
         private boolean returned;
-        private int preparations;
+        /** Tries to pack the table. */
+        private static final int PACKS = 4;
+        private int preparations, packs;
         private MineSpace baySpace;
         private boolean benchReady;
         private boolean banked;
@@ -436,7 +459,7 @@ final class Workshop {
 
         boolean owns(EntityPlayerMPFake actor, BlockPos pos) {
             return actor == owner && pos.equals(placed) && !recovered
-                    && !tasks.claims().building(pos) && !tasks.claims().inYard(pos);
+                    && !tasks.claims().building(pos) && (!tasks.claims().inYard(pos) || tasks.claims().ownPath(pos, actor.getUUID()));
         }
 
         @Override Skill next(EntityPlayerMPFake actor) {
@@ -496,6 +519,11 @@ final class Workshop {
             return step.action();
         }
 
+        /** Its own table stays this job's until it is packed. Whoever was in the way there is gone a moment later. */
+        @Override boolean recover(EntityPlayerMPFake actor, Skill failed) {
+            return failed instanceof Gather && left() != null && ++packs < PACKS && actor.level().getBlockState(placed).is(Blocks.CRAFTING_TABLE);
+        }
+
         @Override void completed(EntityPlayerMPFake actor, Skill child) {
             if (child instanceof Place && crafted && cacheChest != null) {
                 chestPlaced = true;
@@ -550,7 +578,8 @@ final class Workshop {
 
     /** Whose ground this is, when a station may not stand on it. */
     private static StationRefusal.Cause closed(Tasks tasks, EntityPlayerMPFake p, BlockPos pos, boolean furnace) {
-        if (tasks.claims().inYard(pos)) return StationRefusal.Cause.YARD;
+        // A furnace stays. The bench goes back into the pack at once, so it may stand on the path round the crew's own house.
+        if (tasks.claims().inYard(pos) && (furnace || !tasks.claims().ownPath(pos, p.getUUID()))) return StationRefusal.Cause.YARD;
         if (tasks.claims().building(pos)) return StationRefusal.Cause.BUILDING;
         if (!Protection.permits(p, pos)) return StationRefusal.Cause.PROTECTED;
         if (p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(pos))) return StationRefusal.Cause.BODY;

@@ -80,7 +80,7 @@ final class FieldOfView {
         }
     }
 
-    private static String id(BlockState state) {
+    static String id(BlockState state) {
         return BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
     }
 
@@ -164,6 +164,14 @@ final class FieldOfView {
             var pos = hit.getBlockPos().immutable();
             if (Protection.permits(p, pos)) discoveries.seen(id(p.level().getBlockState(pos)), () -> witness(p, pos));
         }
+    }
+
+    /** Blocks of these kinds in here that one of the crew has lately seen. Only those kinds are gone through. */
+    java.util.List<BlockPos> made(net.minecraft.world.phys.AABB ground, java.util.function.Predicate<String> made) {
+        var found = new java.util.ArrayList<BlockPos>();
+        for (var view : observers.values()) for (var kind : view.byBlock.entrySet())
+            if (made.test(kind.getKey())) for (var pos : kind.getValue()) if (ground.contains(Vec3.atCenterOf(pos))) found.add(pos);
+        return found;
     }
 
     /** Answers refer to recent sightings, including reports from the rest of the crew. */
@@ -429,21 +437,11 @@ final class FieldOfView {
         return nearest;
     }
 
-    /** Trees somebody could not get to lately. The next one without an axe does not have to find that out again. */
-    private final LinkedHashMap<BlockPos, Integer> beyond = new LinkedHashMap<>();
-
-    void outOfReach(EntityPlayerMPFake p, BlockPos root) {
-        beyond.putLast(root.immutable(), p.level().getServer().getTickCount() + 2 * MEMORY);
-        if (beyond.size() > 32) beyond.pollFirstEntry();
-    }
-
-    private boolean beyond(BlockPos trunk, int now) {
-        for (var entry : beyond.entrySet()) {
-            var root = entry.getKey();
-            if (entry.getValue() > now && Math.abs(root.getX() - trunk.getX()) <= 2 && Math.abs(root.getZ() - trunk.getZ()) <= 2) return true;
-        }
-        return false;
-    }
+    /** Trees somebody could not cut lately. The next one does not have to find that out again. */
+    final GivenUpTrees givenUp = new GivenUpTrees();
+    /** Reported places somebody could not get to lately. One of them can stand for the whole wood around it, a single tree cannot.
+     * For half a day: a trip there and back for nothing takes longer than the note about a tree lasts. */
+    final GivenUpTrees unreached = new GivenUpTrees(12_000);
 
     /** The nearest wild trunk this worker has seen lately that may be cut, or null. A lead as below. */
     BlockPos tree(EntityPlayerMPFake p, int reach, Claims claims) {
@@ -457,7 +455,7 @@ final class FieldOfView {
             var seen = view.cells.get(pos);
             double distance = pos.distSqr(p.blockPosition());
             if (seen == null || now - seen.tick() > MEMORY || distance >= best || !Protection.permits(p, pos)
-                    || !Protection.permits(p, pos.above()) || claims.building(pos) || claims.inYard(pos) || beyond(pos, now)) continue;
+                    || !Protection.permits(p, pos.above()) || claims.building(pos) || claims.inYard(pos) || givenUp.times(pos, now) > 0) continue;
             nearest = pos;
             best = distance;
         }

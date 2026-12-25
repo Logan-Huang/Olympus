@@ -16,6 +16,8 @@ final class SwimPlan {
     static final double ENTRY = 6;
     /** One block of swimming costs about this many blocks of walking. */
     static final double SWIM_COST = 2.2;
+    /** Nobody swims farther than this to save a walk. */
+    static final double LONGEST = 64;
 
     private SwimPlan() {}
 
@@ -42,7 +44,7 @@ final class SwimPlan {
 
     /** A crossing beats walking around when its weighted length plus entry is shorter than the detour. */
     static boolean preferSwim(double swim, double detour) {
-        if (swim <= 0 || swim > 64) return false;
+        if (swim <= 0 || swim > LONGEST) return false;
         return swim * SWIM_COST + ENTRY < detour;
     }
 

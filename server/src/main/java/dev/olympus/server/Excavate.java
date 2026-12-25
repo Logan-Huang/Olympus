@@ -249,13 +249,22 @@ final class Excavate implements Skill {
                 || state.is(Blocks.INFESTED_STONE) || state.is(Blocks.INFESTED_DEEPSLATE) || state.is(Blocks.INFESTED_COBBLESTONE);
     }
 
+    private boolean crowded;
+    /** Whether a body reaches into the space over this block. On a step of a stair that begins a fifth of a block beside its middle. */
+    static boolean over(AABB body, BlockPos block) { return body.intersects(new AABB(block.above())); }
+
+    /** It failed because somebody else stood there or in between. A moment later the same cut may well do. */
+    boolean crowded() { return crowded; }
+
     private String inTheWay(EntityPlayerMPFake p) {
         var hit = Sight.ray(p, point, Sight.RANGE);
         if (hit != null && hit.getType() == HitResult.Type.BLOCK && !hit.getBlockPos().equals(pos))
             return " past " + p.level().getBlockState(hit.getBlockPos()).getBlock().getDescriptionId() + " at " + hit.getBlockPos().toShortString();
         if (hit == null || hit.getType() == HitResult.Type.MISS) return " with nothing there";
-        for (var other : p.level().getEntities(p, new AABB(p.getEyePosition(), point).inflate(0.5), net.minecraft.world.entity.Entity::isPickable))
+        for (var other : p.level().getEntities(p, new AABB(p.getEyePosition(), point).inflate(0.5), net.minecraft.world.entity.Entity::isPickable)) {
+            crowded = true;
             return " past a " + other.getType().toShortString();
+        }
         return "";
     }
 
@@ -561,6 +570,9 @@ final class Excavate implements Skill {
                     || --pickupTicks == 0) return Outcome.SUCCESS;
             return Outcome.RUNNING;
         }
+        // A house that comes to stand there later goes first. No pit is begun in a yard.
+        if (kind != Kind.UNBURY && player.level() == player.level().getServer().overworld() && claims.pits.carries(pos, player.getBlockY())
+                && !claims.inYard(pos) && !claims.building(pos)) return fail("part of the stair of a stone pit");
         boolean nether = player.level().dimension() == net.minecraft.world.level.Level.NETHER;
         boolean permitted = switch (kind) {
             case OUTCROP -> player.level() == player.level().getServer().overworld()
@@ -615,10 +627,13 @@ final class Excavate implements Skill {
         // A wild flower can occupy the worker's own cell. It provides no footing to remove.
         boolean softPlant = (clearing || wild != null)
                 && seen.getCollisionShape(player.level(), pos).isEmpty();
-        if (kind != Kind.UNBURY && !softPlant && player.getBoundingBox().intersects(space)
-                || !player.level().getEntities(player, space, e ->
-                e instanceof net.minecraft.world.entity.LivingEntity && e.isAlive() && !e.isSpectator()).isEmpty())
+        // One's own feet do not go away by waiting.
+        if (kind != Kind.UNBURY && !softPlant && over(player.getBoundingBox(), pos)) return fail("occupied footing");
+        if (!player.level().getEntities(player, space, e ->
+                e instanceof net.minecraft.world.entity.LivingEntity && e.isAlive() && !e.isSpectator()).isEmpty()) {
+            crowded = true;
             return fail("occupied footing");
+        }
         if (brush(seen) && seen.hasProperty(net.minecraft.world.level.block.DoublePlantBlock.HALF)) {
             var other = seen.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
                     == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER ? pos.above() : pos.below();

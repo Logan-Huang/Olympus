@@ -32,6 +32,9 @@ final class YardStride {
         return next;
     }
 
+    /** Whether a straight line leads there over level, clear footing. */
+    static boolean line(Ground ground, Cell to, double x, double y, double z) { return level(ground, new Step(to, y, null), x, y, z); }
+
     private static boolean level(Ground ground, Step to, double x, double y, double z) {
         for (var at : Sweep.cells(x, z, to.feet().x() + 0.5 - x, to.feet().z() + 0.5 - z, HALF)) {
             double stand = ground.stand(new Cell(at.x(), to.feet().y(), at.z()));

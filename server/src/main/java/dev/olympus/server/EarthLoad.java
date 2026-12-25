@@ -24,6 +24,8 @@ final class EarthLoad implements Skill {
     private static final int[] RINGS = {3, 5, 7, 9, 11, 14};
     /** Blocks from the site. Past sixteen a builder counts as away and gives up its job. */
     static final int FARTHEST = 12;
+    /** Ticks of a trip for which the builder keeps the block that it needs the earth for. At the lodge of the 25th one trip took 1,700. */
+    static final int KEEPS = 200;
     private static final int MOVES = 8, SWEEPS = 30, ROCK = 4, FAILS = 8, LONGEST = 1600;
     /** Blocks from the walls for a look at another side of the site. */
     private static final int ROUND = 7;
@@ -37,11 +39,15 @@ final class EarthLoad implements Skill {
     private final Set<BlockPos> tried = new HashSet<>();
     private Skill child;
     private BlockPos goal;
-    private int start = -1, ray = -1, ticks, moves, sweeps, rock, fails;
+    /** {@code far} counts the rays of the last look that went further than two blocks. */
+    private int start = -1, ray = -1, ticks, moves, sweeps, rock, fails, far;
     /** Rock came out from under the snow where this builder stood last. The snow beside it is no better. */
     private boolean rocky;
     private String trouble = "";
     private String detail = "looking for earth";
+
+    /** Too long for the others to wait for the block. */
+    boolean lends() { return ticks > KEEPS; }
 
     /** @param load how much earth the builder wants to have in the pack at the end */
     EarthLoad(Tasks tasks, BlockPos from, BlockPos to, int load, EarthSpots spots) {
@@ -89,7 +95,7 @@ final class EarthLoad implements Skill {
         if (known != null && go(p, at(known), 1.2)) return Outcome.RUNNING;
         soil.clear();
         snow.clear();
-        ray = 0;
+        ray = far = 0;
         detail = "looking for earth";
         return Outcome.RUNNING;
     }
@@ -137,6 +143,7 @@ final class EarthLoad implements Skill {
             // Through that point of the ground on this level, and on to three blocks below it.
             double down = p.getY() - 3.1 - eye.y, far = RINGS[ray / BEARINGS] * down / (p.getY() - eye.y);
             var hit = Sight.ray(p, eye.add(Math.cos(turn) * far, down, Math.sin(turn) * far));
+            if (hit != null && hit.getLocation().subtract(eye).horizontalDistanceSqr() > 4) far++;
             if (hit == null || hit.getType() != HitResult.Type.BLOCK || hit.getDirection() != Direction.UP) continue;
             var at = hit.getBlockPos().immutable();
             var state = p.level().getBlockState(at);
@@ -151,7 +158,7 @@ final class EarthLoad implements Skill {
         BlockPos best = null;
         double least = Double.MAX_VALUE;
         for (var at : patch) {
-            if (!allowed(p, at) || tried.contains(at.above()) || spots.isBare(cell(at.above()), now)
+            if (!allowed(p, at) || spots.isKept(cell(at)) || tried.contains(at.above()) || spots.isBare(cell(at.above()), now)
                     || Place.occupied(p, at.above())) continue;
             long round = patch.stream().filter(other -> other.distManhattan(at) <= 4).count();
             double cost = Math.sqrt(at.above().distSqr(p.blockPosition())) - 2 * Math.min(4, round);
@@ -181,15 +188,22 @@ final class EarthLoad implements Skill {
     /** Nothing in sight from here. The nearest corner or side of the site that nobody has looked from yet. */
     private BlockPos side(EntityPlayerMPFake p, int now) {
         BlockPos best = null;
+        // With walls all round, down in a gully or a hole, the way goes up to the site. On a slope it goes on at this height.
+        int height = lookout(p.getBlockY(), from.getY(), far);
         int[] xs = {from.getX() - ROUND, (from.getX() + to.getX()) / 2, to.getX() + ROUND};
         int[] zs = {from.getZ() - ROUND, (from.getZ() + to.getZ()) / 2, to.getZ() + ROUND};
         for (int i = 0; i < 9; i++) {
-            var at = new BlockPos(xs[i / 3], p.getBlockY(), zs[i % 3]);
+            var at = new BlockPos(xs[i / 3], height, zs[i % 3]);
             if (i == 4 || tried.contains(at) || spots.isBare(cell(at), now) || !allowed(p, at.below())
                     || best != null && at.distSqr(p.blockPosition()) >= best.distSqr(p.blockPosition())) continue;
             best = at;
         }
         return best;
+    }
+
+    /** The height of the next look round, for somebody at {@code here} beside a floor at {@code floor}. */
+    static int lookout(int here, int floor, int far) {
+        return here < floor && far * 4 < RINGS.length * BEARINGS ? floor : here;
     }
 
     static boolean soil(BlockState state) {

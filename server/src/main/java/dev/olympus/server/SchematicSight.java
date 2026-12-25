@@ -73,7 +73,7 @@ final class SchematicSight {
             if (known(cell)) return true;
             var to = new Vec3(cell.getX() + point[0], cell.getY() + point[1], cell.getZ() + point[2]);
             if (eye.distanceToSqr(to) > REACH * REACH) continue;
-            var hit = Sight.ray(p, to, (int) RANGE + 1, ClipContext.Fluid.ANY);
+            var hit = Sight.throughGrass(p, to, (int) RANGE + 1, ClipContext.Fluid.ANY);
             if (hit != null && (hit.getType() == HitResult.Type.MISS || hit.getBlockPos().equals(cell))) learn(cell);
         }
         return known(cell);
@@ -91,7 +91,8 @@ final class SchematicSight {
 
     private void cast(ServerPlayer p, Vec3 eye, Vec3 direction) {
         var to = eye.add(direction.scale(RANGE));
-        var hit = Sight.ray(p, to, (int) RANGE + 1, ClipContext.Fluid.ANY);
+        // In a meadow every other look would end at a tuft, and the crew would not know the ground it stands on.
+        var hit = Sight.throughGrass(p, to, (int) RANGE + 1, ClipContext.Fluid.ANY);
         // A ray that cannot be cast, for example into an unloaded chunk, teaches nothing.
         if (hit == null) return;
         var end = hit.getType() == HitResult.Type.MISS ? to : hit.getLocation();

@@ -39,6 +39,72 @@ class SiteWaysTest {
         assertEquals(new Cell(3, 0, -1), ways.to(3, 5, 0).board()[0]);
     }
 
+    @Test void aFewPlacesWithNoWayOutAreAPocket() {
+        var yard = new Yard();
+        assertFalse(SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 0, MIN, MAX).pocket(3, 0, -3, 8));
+        // Two cells between banks of two blocks.
+        for (int x = 2; x <= 5; x++) for (int z = -4; z <= -2; z++) for (int y = 0; y < 2; y++)
+            if (z != -3 || x == 2 || x == 5) yard.solid.add(new Cell(x, y, z));
+        var ways = SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 0, MIN, MAX);
+        assertEquals(2, ways.places());
+        assertTrue(ways.pocket(3, 0, -3, 8));
+        assertTrue(ways.pocket(4, 0, -3, 8));
+        // It has got away from there meanwhile.
+        assertFalse(ways.pocket(8, 0, -3, 8));
+        assertFalse(ways.pocket(3, 0, -3, 1));
+    }
+
+    private static boolean closed(Yard yard, Cell here) { return SiteWays.closed(yard, here, here.y(), 8, MIN, MAX); }
+
+    /** As on the first ticks in an open field: six places have been looked at, and behind them the ground goes on. */
+    @Test void groundThatNobodyHasLookedAtDoesNotCloseAnybodyIn() {
+        var yard = new Yard();
+        for (int x = -7; x <= 15; x++) for (int y = -7; y <= 15; y++) for (int z = -7; z <= 15; z++)
+            if (x < 2 || x > 4 || z < -4 || z > -3) yard.unseen.add(new Cell(x, y, z));
+        var here = new Cell(3, 0, -4);
+        var ways = SiteWays.walking(yard, yard, here, 0, 0, MIN, MAX);
+        assertEquals(6, ways.places());
+        assertTrue(ways.pocket(3, 0, -4, 8));
+        assertFalse(closed(yard, here));
+        // A wall in plain view all round does, whatever lies behind it.
+        for (int x = 1; x <= 5; x++) for (int z = -5; z <= -2; z++) for (int y = 0; y < 2; y++) if (x == 1 || x == 5 || z == -5 || z == -2) {
+            yard.unseen.remove(new Cell(x, y, z));
+            yard.solid.add(new Cell(x, y, z));
+        }
+        assertTrue(closed(yard, here));
+        // And in the open field it is over once somebody has looked round.
+        assertFalse(closed(new Yard(), here));
+    }
+
+    /** On top of a tower it takes a look down on every side. */
+    @Test void aLedgeIsOneOnceSomebodyHasLookedDown() {
+        var yard = new Yard();
+        for (int y = 0; y < 6; y++) yard.solid.add(new Cell(-4, y, -4));
+        assertTrue(closed(yard, new Cell(-4, 6, -4)));
+        yard.unseen.add(new Cell(-3, 4, -4));
+        assertFalse(closed(yard, new Cell(-4, 6, -4)));
+    }
+
+    /** One block up is a way out where there is room above it. */
+    @Test void aLowBankIsNoEndBeforeSomebodyHasLookedOverIt() {
+        var yard = new Yard();
+        for (int x = 2; x <= 4; x++) for (int z = -5; z <= -3; z++) if (x != 3 || z != -4) for (int y = 0; y < 2; y++) yard.solid.add(new Cell(x, y, z));
+        var here = new Cell(3, 0, -4);
+        assertTrue(closed(yard, here));
+        yard.solid.remove(new Cell(4, 1, -4));
+        yard.unseen.add(new Cell(4, 2, -4));
+        assertFalse(closed(yard, here));
+    }
+
+    @Test void knowsHowFarItIsToABlockWithoutAnotherSearch() {
+        var yard = new Yard();
+        var ways = SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 8, MIN, MAX);
+        assertEquals(0, ways.blocks(3, -3));
+        double near = ways.blocks(3, 2), far = ways.blocks(8, 6);
+        assertTrue(near > 0 && far > near && far < 20, near + " and " + far);
+        assertTrue(Double.isNaN(ways.blocks(400, 400)));
+    }
+
     @Test void withoutMaterialOrRoomForThePillarNobodyGetsUp() {
         var yard = new Yard();
         assertTrue(SiteWays.walking(yard, yard, new Cell(3, 0, -3), 0, 4, MIN, MAX).boarded().isEmpty());

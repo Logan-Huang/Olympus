@@ -125,9 +125,18 @@ final class SchematicPlace {
      * At most six faces with nine points each, and never more rays than the budget.
      */
     static Aim plan(EntityPlayerMPFake p, BlockPos stance, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
+        return plan(p, stance, p.onGround() && stance.equals(p.blockPosition()), target, want, stack, budget);
+    }
+
+    /** The same from where the eyes are in this very tick, in the middle of a step or a jump. Good for a click right now. */
+    static Aim passing(EntityPlayerMPFake p, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
+        return plan(p, p.blockPosition(), true, target, want, stack, budget);
+    }
+
+    private static Aim plan(EntityPlayerMPFake p, BlockPos stance, boolean here, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
         int had = Math.max(0, budget[0]);
         miss = ClickStats.Miss.NONE;
-        var aim = find(p, stance, target, want, stack, budget);
+        var aim = find(p, stance, here, target, want, stack, budget);
         if (aim != null) miss = ClickStats.Miss.NONE;
         stats.search(miss, had - Math.max(0, budget[0]));
         return aim;
@@ -158,8 +167,8 @@ final class SchematicPlace {
         return false;
     }
 
-    private static Aim find(EntityPlayerMPFake p, BlockPos stance, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
-        boolean here = p.onGround() && stance.equals(p.blockPosition());
+    /** @param here the eyes are at this footing now. Otherwise they are where they will be there. */
+    private static Aim find(EntityPlayerMPFake p, BlockPos stance, boolean here, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
         var eye = here ? p.getEyePosition() : eye(p.level(), stance);
         if (eye.distanceTo(Vec3.atCenterOf(target)) > REACH + 0.9) { miss(ClickStats.Miss.FAR); return null; }
         var level = p.level();

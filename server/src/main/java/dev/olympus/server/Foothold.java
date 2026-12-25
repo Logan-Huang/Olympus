@@ -29,6 +29,16 @@ final class Foothold implements Skill {
         return best == null ? null : new Foothold(best);
     }
 
+    /** For the log: a walk ends here before its time, with the middle of the body over no block. At a lodge of the 25th somebody stood over
+     * the edge of the water for 9,000 ticks, and nothing told how that had come. */
+    static void brokenOff(EntityPlayerMPFake p, String walk) {
+        if (!p.onGround() || p.isInLiquid() || !p.level().getBlockState(p.blockPosition().below()).getCollisionShape(p.level(), p.blockPosition().below()).isEmpty()
+                || !p.level().getBlockState(p.blockPosition()).getCollisionShape(p.level(), p.blockPosition()).isEmpty()) return;
+        Olympus.LOG.info("event=walk_broken_off agent={} at={} walk=\"{}\" speed={}", p.getScoreboardName(),
+                String.format(java.util.Locale.ROOT, "%.2f,%.2f,%.2f", p.getX(), p.getY(), p.getZ()), walk,
+                String.format(java.util.Locale.ROOT, "%.3f", p.getDeltaMovement().horizontalDistance()));
+    }
+
     private static boolean carries(EntityPlayerMPFake p, BlockPos pos) {
         var level = p.level();
         var under = level.getBlockState(pos.below()).getCollisionShape(level, pos.below());

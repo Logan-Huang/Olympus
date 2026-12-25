@@ -1,6 +1,6 @@
 # 0029 · Pipelined legs and sprint hops
 
-Accepted December 19, 2026.
+Accepted December 19, 2026. Since December 25 ordinary walks up to 256 blocks plan and follow their way as in [0053](0053-planned-ways-at-a-run.md). The legs and their relay below are what a walk falls back to when that finds no way, and what mines, recovery and longer walks use. The sprint hops are unchanged.
 
 ## Context
 

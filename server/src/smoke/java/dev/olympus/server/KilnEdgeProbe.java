@@ -280,11 +280,11 @@ public final class KilnEdgeProbe implements SiteLab {
 
     private SiteKiln.Step step(EntityPlayerMPFake p, int outstanding, int held, int smelting, int attempts, int others) {
         return SiteKiln.step(tasks, null, p, SITE, "glass", outstanding, held, smelting, attempts,
-                raw -> raw.equals("sand") ? others : 0, id -> false, SmeltPlan.KILNS);
+                raw -> raw.equals("sand") ? others : 0, id -> false, new SiteKiln.Row(SmeltPlan.KILNS, SmeltPlan.KILNS));
     }
 
     private SiteKiln.Step craft(String item) {
-        return SiteKiln.step(tasks, null, b, SITE, item, 4, 0, 0, 9, raw -> 0, id -> false, SmeltPlan.KILNS);
+        return SiteKiln.step(tasks, null, b, SITE, item, 4, 0, 0, 9, raw -> 0, id -> false, new SiteKiln.Row(SmeltPlan.KILNS, SmeltPlan.KILNS));
     }
 
     private void start(Skill mine, Skill theirs) {

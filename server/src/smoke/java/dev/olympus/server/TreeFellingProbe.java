@@ -68,7 +68,7 @@ public final class TreeFellingProbe {
     private final List<Lane> lanes = new ArrayList<>();
     private final Map<String, Tally> tallies = new LinkedHashMap<>();
     private Claims claims;
-    private int ticks;
+    private int ticks, joining;
 
     private record Order(String species, int number) {}
 
@@ -133,6 +133,11 @@ public final class TreeFellingProbe {
             claims = new Claims(new ProjectJournal(Path.of("felling", "project.json")));
             server.tickRateManager().setTickRate(Integer.getInteger("olympus.test.treeRate", 200));
             for (int i = 0; i < crew; i++) lanes.add(new Lane(ROSTER.get(i), new BlockPos(120 + 56 * i, -60, 0)));
+            return false;
+        }
+        // Eight residents joining at once take longer than this on a busy computer. One who never joins still fails the scene.
+        if (ticks == 30 && ++joining < 1200 && lanes.stream().anyMatch(lane -> player(server, lane) == null)) {
+            ticks--;
             return false;
         }
         if (ticks == 30) {

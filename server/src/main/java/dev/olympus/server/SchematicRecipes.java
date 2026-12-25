@@ -70,7 +70,7 @@ final class SchematicRecipes {
         for (var holder : server.getRecipeManager().getRecipes()) {
             try {
                 var recipe = convert(holder.id().identifier().toString(), holder.value());
-                if (recipe != null) out.add(recipe);
+                if (recipe != null && !undoes(recipe)) out.add(recipe);
             } catch (RuntimeException special) {
                 // Dynamic or component recipes do not reduce to plain item inputs.
             }
@@ -80,6 +80,14 @@ final class SchematicRecipes {
         cutting = index(out, Kind.STONECUT);
         cached = List.copyOf(out);
         return cached;
+    }
+
+    /**
+     * The stonecutter also turns stone back into cobblestone, which is what stone is burnt from. Whoever found no rock for a
+     * moment wanted a stonecutter for that, and looked for its iron for 2,700 ticks.
+     */
+    static boolean undoes(Recipe recipe) {
+        return recipe.kind() == Kind.STONECUT && (recipe.output().equals("cobblestone") || recipe.output().equals("cobbled_deepslate"));
     }
 
     /** What no recipe of the game lists, because it happens in the world. */

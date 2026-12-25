@@ -76,6 +76,26 @@ final class SiteSteps {
     }
 
     /**
+     * Whether people still get from one side of a doorway to the other with the door shut, by another way in.
+     *
+     * @param door  the lower cell of the door
+     * @param front the cell in front of it, and {@code back} the one behind it
+     * @param near  the cells worth a look: the building and a strip round it, and not the fields
+     * @param limit places looked at, at most
+     */
+    static boolean around(Ground ground, Cell door, Cell front, Cell back, Predicate<Cell> near, int limit) {
+        var shut = new Ground() {
+            private boolean leaf(Cell cell) { return cell.equals(door) || cell.equals(door.offset(0, 1, 0)); }
+            @Override public boolean known(Cell cell) { return ground.known(cell); }
+            @Override public boolean clear(Cell cell) { return !leaf(cell) && ground.clear(cell); }
+            @Override public double stand(Cell feet) {
+                return leaf(feet) || leaf(feet.offset(0, 1, 0)) || !near.test(feet) ? Double.NaN : ground.stand(feet);
+            }
+        };
+        return area(shut, front, Double.NaN, true, limit).contains(back);
+    }
+
+    /**
      * The cells to fill, from the building outwards, or an empty list.
      *
      * @param inside  the floor to get to

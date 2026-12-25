@@ -2,6 +2,6 @@
   "required": true,
   "package": "dev.olympus.server.mixin",
   "compatibilityLevel": "JAVA_25",
-  "server": ["SpawnMixin", "DeathMixin", "CommandOrigin", "DropOrigin", "StorageMarkMixin", "StorageChangeMixin", "BlastDamageMixin", "BlockChangeMixin", "WorldScopeMixin", "ExplosionScopeMixin", "PlayerScopeMixin", "BlockItemAccess"],
+  "server": ["SpawnMixin", "DeathMixin", "CommandOrigin", "DropOrigin", "StorageMarkMixin", "StorageChangeMixin", "BlastDamageMixin", "BlockChangeMixin", "WorldScopeMixin", "ExplosionScopeMixin", "PlayerScopeMixin", "BlockItemAccess", "HeldKeys"],
   "injectors": { "defaultRequire": 1 }
 }

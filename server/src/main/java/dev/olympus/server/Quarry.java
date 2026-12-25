@@ -26,6 +26,7 @@ final class Quarry implements Skill {
     private String reason;
     private boolean exhausted;
     private boolean missingDrop;
+    private boolean part;
     private final java.util.Set<BlockPos> inaccessible = new java.util.HashSet<>();
     boolean missingDrop() { return missingDrop; }
 
@@ -73,6 +74,24 @@ final class Quarry implements Skill {
         this.count = count;
     }
 
+    /** Brings home what the pickaxe and the pack are good for. The rest stays open, see {@link #remaining}. */
+    Quarry part() {
+        part = true;
+        return this;
+    }
+
+    /**
+     * Stones to take now, or 0 when there is nothing to begin with.
+     *
+     * @param uses stones that the carried pickaxes last for
+     * @param room stones that fit into the pack
+     * @param part whether fewer than wanted are welcome too
+     */
+    static int take(int wanted, int uses, int room, boolean part) {
+        int able = Math.min(uses, room);
+        return able >= wanted ? wanted : part ? able : 0;
+    }
+
     @Override
     public Outcome tick(EntityPlayerMPFake player) {
         if (outcome != Outcome.RUNNING) return outcome;
@@ -84,7 +103,11 @@ final class Quarry implements Skill {
         if (gather == null) {
             if (!player.onGround()) return Outcome.RUNNING;
             if (scan == null) {
-                if (!supplied(player, remaining())) return fail(player, "need pickaxe durability and storage");
+                if (take(player, remaining(), part) == 0) {
+                    if (!part || pickups.cuts == 0) return fail(player, "need pickaxe durability and storage");
+                    reason = "all that the pickaxe and the pack are good for";
+                    return outcome = Outcome.SUCCESS;
+                }
                 origin = player.blockPosition().immutable();
                 scan = new QuarryScan();
             }
@@ -126,7 +149,7 @@ final class Quarry implements Skill {
         for (int i = 0; i < QuarryScan.PER_TICK && !scan.exhausted(); i++) {
             var offset = scan.next();
             var pos = origin.offset(offset.x(), 0, offset.z());
-            if (inaccessible.contains(pos) || claims.building(pos) || claims.inYard(pos) || Craters.homeGround(player.level(), pos)
+            if (inaccessible.contains(pos) || claims.pits.owns(pos) || claims.building(pos) || claims.inYard(pos) || Craters.homeGround(player.level(), pos)
                     || pos.getY() != player.getBlockY() || !Sight.sees(player, pos) || !Protection.permits(player, pos)
                     || !player.level().getBlockState(pos).is(source)) continue;
             // At most one detailed approach inspection per tick.
@@ -160,7 +183,10 @@ final class Quarry implements Skill {
         return false;
     }
 
-    boolean supplied(EntityPlayerMPFake player, int needed) {
+    /** Whether the pickaxes and the pack are good for this many. */
+    boolean supplied(EntityPlayerMPFake player, int needed) { return take(player, needed, false) > 0; }
+
+    private int take(EntityPlayerMPFake player, int wanted, boolean part) {
         var stone = source.defaultBlockState();
         var drop = new ItemStack(product);
         int capacity = 0;
@@ -170,10 +196,10 @@ final class Quarry implements Skill {
             else if (ItemStack.isSameItemSameComponents(stack, drop)) capacity += stack.getMaxStackSize() - stack.getCount();
             if (!stack.is(ItemTags.PICKAXES) || !stack.isCorrectToolForDrops(stone)) continue;
             // Gather selects the fastest pickaxe, so reject a loadout that could silently mine stone instead.
-            if (stack.getEnchantments().keySet().stream().anyMatch(key -> key.is(Enchantments.SILK_TOUCH))) return false;
+            if (stack.getEnchantments().keySet().stream().anyMatch(key -> key.is(Enchantments.SILK_TOUCH))) return 0;
             if (stack.isDamageableItem()) durability += stack.getMaxDamage() - stack.getDamageValue();
         }
-        return capacity >= needed && durability >= needed;
+        return take(wanted, durability, capacity, part);
     }
 
     private Outcome fail(EntityPlayerMPFake player, String message) {

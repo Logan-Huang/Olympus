@@ -29,6 +29,11 @@ final class SiteWood {
         return best;
     }
 
+    /** A way to the trees, near or far. */
+    static boolean trip(Skill step) {
+        return step instanceof Gather || step instanceof MaterialTrip trip && trip.item().endsWith("_log");
+    }
+
     /** Fell what is near. Otherwise go to where somebody has seen trees and bring the logs back here. */
     static Skill fetch(Tasks tasks, EntityPlayerMPFake p, int logs) {
         var at = p.blockPosition();

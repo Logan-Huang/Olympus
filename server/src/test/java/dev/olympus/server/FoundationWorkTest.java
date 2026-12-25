@@ -20,7 +20,7 @@ class FoundationWorkTest {
 
     /** Sound ground below a floor at zero. Walls stand where the test puts them. Cells in {@code hidden} were never seen. */
     private static final class Site implements FoundationWork.View {
-        final Set<Cell> solid = new HashSet<>(), dug = new HashSet<>(), missing = new HashSet<>(), hidden = new HashSet<>();
+        final Set<Cell> solid = new HashSet<>(), dug = new HashSet<>(), missing = new HashSet<>(), walls = new HashSet<>(), taken = new HashSet<>(), hidden = new HashSet<>();
         int asked;
 
         @Override public boolean open(Cell at) {
@@ -29,6 +29,10 @@ class FoundationWorkTest {
         }
         @Override public boolean solid(Cell at) { return !hidden.contains(at) && !open(at); }
         @Override public boolean missing(Cell at) { return missing.contains(at); }
+        @Override public boolean wall(Cell at) { return walls.contains(at); }
+        @Override public boolean taken(Cell at) { return taken.contains(at); }
+        /** The cabin of the corner tests, five by five. */
+        @Override public boolean inside(Cell at) { return at.x() >= 0 && at.z() >= 0 && at.x() < 5 && at.z() < 5; }
         void tiles(int fromX, int fromZ, int toX, int toZ) {
             for (int x = fromX; x <= toX; x++) for (int z = fromZ; z <= toZ; z++) missing.add(new Cell(x, 0, z));
         }
@@ -55,6 +59,176 @@ class FoundationWorkTest {
         assertFalse(new FoundationWork(site).seals(new Cell(2, 0, 0)));
         site.lay(new Cell(2, 0, 0));
         assertFalse(new FoundationWork(site).seals(new Cell(2, 0, 1)));
+    }
+
+    /** The corner of a cabin that was dug into a hillside. Its earth came out last, and the walls stood on both sides by then. */
+    @Test
+    void twoWallsDoNotMeetOverACornerWithoutAFloor() {
+        var site = new Site();
+        for (int i = -1; i <= 5; i++) for (int y = 0; y <= 4; y++) {
+            site.solid.add(new Cell(i, y, -1));
+            site.solid.add(new Cell(5, y, i));
+        }
+        site.missing.add(new Cell(4, 0, 0));
+        var work = new FoundationWork(site);
+        assertFalse(work.corners(new Cell(3, 1, 0)));
+        site.solid.add(new Cell(3, 1, 0));
+        assertTrue(work.corners(new Cell(4, 1, 1)));
+        // The same with the earth still in the corner.
+        for (int y = 0; y <= 4; y++) site.solid.add(new Cell(4, y, 0));
+        assertTrue(work.corners(new Cell(4, 1, 1)));
+        site.lay(new Cell(4, 0, 0));
+        assertFalse(work.corners(new Cell(4, 1, 1)));
+    }
+
+    /** Whoever builds from inside gets out by the door, and there may be none yet, or earth in front of it. */
+    @Test
+    void anOpenSideOutsideTheHouseIsNoWayToTheCorner() {
+        var site = new Site();
+        site.missing.add(new Cell(4, 0, 0));
+        site.solid.add(new Cell(3, 1, 0));
+        assertTrue(new FoundationWork(site).corners(new Cell(4, 1, 1)));
+    }
+
+    /** Two builders took the two blocks at the same moment, and each saw the other side open. */
+    @Test
+    void twoBuildersDoNotCloseACornerTogether() {
+        var site = new Site();
+        site.missing.add(new Cell(4, 0, 0));
+        assertFalse(new FoundationWork(site).corners(new Cell(4, 1, 1)));
+        site.taken.add(new Cell(3, 1, 0));
+        assertTrue(new FoundationWork(site).corners(new Cell(4, 1, 1)));
+    }
+
+    /** The same corner one course up. With both neighbours in place and earth outside nobody could lay it any more. */
+    @Test
+    void theCornerOfAWallInAHillsideComesBeforeItsSecondNeighbour() {
+        var site = new Site();
+        for (int i = -1; i <= 5; i++) {
+            site.solid.add(new Cell(i, 1, -1));
+            site.solid.add(new Cell(5, 1, i));
+        }
+        for (var cell : List.of(new Cell(3, 1, 0), new Cell(4, 1, 0), new Cell(4, 1, 1))) site.walls.add(cell);
+        var work = new FoundationWork(site);
+        assertFalse(work.pockets(new Cell(3, 1, 0)));
+        site.walls.remove(new Cell(3, 1, 0));
+        site.solid.add(new Cell(3, 1, 0));
+        assertTrue(work.pockets(new Cell(4, 1, 1)));
+        assertFalse(work.pockets(new Cell(4, 1, 0)));
+        // With daylight outside the corner can be laid from there.
+        site.solid.remove(new Cell(5, 1, 0));
+        assertFalse(work.pockets(new Cell(4, 1, 1)));
+    }
+
+    @Test
+    void twoCellsWithNoOtherSideDoNotWaitForEachOther() {
+        var site = new Site();
+        for (int x = 0; x <= 3; x++) for (int z = 0; z <= 2; z++) if (z != 1 || x == 0 || x == 3) site.solid.add(new Cell(x, 1, z));
+        site.walls.add(new Cell(1, 1, 1));
+        site.walls.add(new Cell(2, 1, 1));
+        assertFalse(new FoundationWork(site).pockets(new Cell(1, 1, 1)));
+        assertFalse(new FoundationWork(site).pockets(new Cell(2, 1, 1)));
+    }
+
+    /** The corner itself and a block to each side of it are open, with earth behind them and the room in front. */
+    @Test
+    void aCornerOfThreeOpenCellsIsLaidFromTheCornerOut() {
+        for (int seed = 0; seed < 50; seed++) {
+            var site = new Site();
+            for (int i = -1; i <= 5; i++) {
+                site.solid.add(new Cell(i, 1, -1));
+                site.solid.add(new Cell(5, 1, i));
+            }
+            for (int i = 0; i < 3; i++) site.solid.add(new Cell(i, 1, 0));
+            for (int i = 2; i < 5; i++) site.solid.add(new Cell(4, 1, i));
+            var corner = new Cell(4, 1, 0);
+            site.walls.addAll(List.of(new Cell(3, 1, 0), corner, new Cell(4, 1, 1)));
+            var random = new java.util.Random(seed);
+            for (int left = 3; left > 0; left--) {
+                var work = new FoundationWork(site);
+                var free = new ArrayList<Cell>();
+                for (var cell : site.walls) if (!work.pockets(cell)) free.add(cell);
+                assertFalse(free.isEmpty(), "Every block waits for another one: " + site.walls);
+                var next = free.get(random.nextInt(free.size()));
+                site.walls.remove(next);
+                site.solid.add(next);
+                assertTrue(!site.walls.contains(corner) || site.walls.size() == 2, "The corner is shut in: " + site.walls);
+            }
+        }
+    }
+
+    /** One that the crew has missed too often counts no longer, and the block beside it goes in. */
+    @Test
+    void aCornerGivenUpHoldsUpNobody() {
+        var site = new Site();
+        for (var side : List.of(new Cell(4, 1, -1), new Cell(5, 1, 0), new Cell(3, 1, 0))) site.solid.add(side);
+        site.walls.add(new Cell(4, 1, 0));
+        assertTrue(new FoundationWork(site).pockets(new Cell(4, 1, 1)));
+        site.walls.clear();
+        assertFalse(new FoundationWork(site).pockets(new Cell(4, 1, 1)));
+    }
+
+    /**
+     * Every way to fill three by three cells with laid blocks, open cells and cells with earth in them, in a pit and in the
+     * open. Whoever is waited for never waits in turn for somebody who waits for it, over any number of steps.
+     */
+    @Test
+    void noRingOfBlocksWaitsForItself() {
+        int waits = 0;
+        for (int border = 0; border < 2; border++) for (int code = 0; code < 19683; code++) {
+            var site = new Site();
+            var cells = new ArrayList<Cell>();
+            for (int i = 0, rest = code; i < 9; i++, rest /= 3) {
+                var cell = new Cell(i % 3, 1, i / 3);
+                if (rest % 3 > 0) cells.add(cell);
+                if (rest % 3 != 1) site.solid.add(cell);
+            }
+            if (border == 1) for (int x = -1; x <= 3; x++) for (int z = -1; z <= 3; z++)
+                if (x < 0 || z < 0 || x > 2 || z > 2) site.solid.add(new Cell(x, 1, z));
+            var work = new FoundationWork(site);
+            var next = new java.util.HashMap<Cell, List<Cell>>();
+            for (var cell : cells) for (var other : cells) {
+                if (Math.abs(cell.x() - other.x()) + Math.abs(cell.z() - other.z()) != 1) continue;
+                site.walls.clear();
+                site.walls.add(other);
+                if (work.pockets(cell)) next.computeIfAbsent(cell, k -> new ArrayList<>()).add(other);
+            }
+            // Take away again and again whoever waits for nobody that is still there. A ring would stay.
+            waits += next.size();
+            var left = new HashSet<>(cells);
+            while (left.removeIf(cell -> next.getOrDefault(cell, List.of()).stream().noneMatch(left::contains))) continue;
+            assertTrue(left.isEmpty(), "They wait for each other: " + left);
+        }
+        assertTrue(waits > 0);
+    }
+
+    /** Two courses thick, in any order the rule allows, and earth all round but on one side. Everything gets laid. */
+    @Test
+    void aThickWallInAHillsideNeverWaitsForItself() {
+        for (int seed = 0; seed < 200; seed++) {
+            var site = new Site();
+            for (int x = -1; x <= 4; x++) for (int z = -1; z <= 2; z++)
+                if (z == -1 || x == -1 || x == 4) site.solid.add(new Cell(x, 1, z)); else if (z < 2) site.walls.add(new Cell(x, 1, z));
+            var random = new java.util.Random(seed);
+            var work = new FoundationWork(site);
+            while (!site.walls.isEmpty()) {
+                var free = new ArrayList<Cell>();
+                for (var cell : site.walls) if (!work.pockets(cell)) free.add(cell);
+                assertFalse(free.isEmpty(), "Every block waits for another one: " + site.walls);
+                var next = free.get(random.nextInt(free.size()));
+                site.walls.remove(next);
+                site.solid.add(next);
+            }
+        }
+    }
+
+    @Test
+    void aWallGoesOnBesideAMissingTileThatOneReachesFromTheRoom() {
+        var site = new Site();
+        site.missing.add(new Cell(4, 0, 2));
+        site.solid.add(new Cell(4, 1, 1));
+        assertFalse(new FoundationWork(site).corners(new Cell(4, 1, 3)));
+        assertFalse(new FoundationWork(site).corners(new Cell(4, 1, 2)));
     }
 
     @Test

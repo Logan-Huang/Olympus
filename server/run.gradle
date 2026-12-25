@@ -170,6 +170,9 @@ def registerServer = { String name, int phase ->
                 systemProperty 'olympus.test.houseRelief', providers.gradleProperty('houseRelief').getOrElse('false')
                 systemProperty 'olympus.test.houseAfter', providers.gradleProperty('houseAfter').getOrElse('0')
                 systemProperty 'olympus.test.houseLog', providers.gradleProperty('houseLog').getOrElse('600')
+                // The same generated world for a scene about digging or walking: smokeOrdinaryStudio -PsiteLab=ClassName.
+                if (phase == 247) project.properties.findAll { key, value -> (key == 'siteLab' || key ==~ /lab[A-Z][A-Za-z]*/) && value instanceof String }
+                        .each { key, value -> systemProperty "olympus.test.${key}", value }
             }
             // Survival after dark in generated worlds (NightsProbe). It only watches, so every run ends at its tick budget.
             if (phase == 274) {
@@ -314,7 +317,11 @@ def registerServer = { String name, int phase ->
             if (phase == 151 || phase == 152) systemProperty 'olympus.test.flightTrials', providers.gradleProperty('flightTrials').getOrElse('')
             if (phase == 92) {
                 systemProperty 'olympus.test.navStrict', providers.gradleProperty('navStrict').getOrElse('false')
+                systemProperty 'olympus.test.navProfile', providers.gradleProperty('navProfile').getOrElse('false')
+                systemProperty 'olympus.test.navWild', providers.gradleProperty('navWild').getOrElse('0')
                 systemProperty 'olympus.test.navCourses', providers.gradleProperty('navCourses').getOrElse('')
+                systemProperty 'olympus.test.navRepeat', providers.gradleProperty('navRepeat').getOrElse('1')
+                systemProperty 'olympus.test.navTrace', providers.gradleProperty('navTrace').getOrElse('false')
                 timeout = Duration.ofMinutes(8)
             }
             if (phase == 120) {
@@ -527,6 +534,8 @@ def registerServer = { String name, int phase ->
                 else if (phase == 182 && providers.gradleProperty('netherWild').getOrElse('false').toBoolean()) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal',
                     // The clock runs at ten times speed here. On a busy machine the watchdog takes the lag for one long tick.
                     'max-tick-time':'240000'])
+                else if (phase == 92 && providers.gradleProperty('navWild').getOrElse('0') != '0')
+                    defaults.putAll(['level-seed':'7028296076307901882', 'difficulty':'normal', 'max-tick-time':'-1'])
                 else if (phase == 262 && providers.gradleProperty('treeWild').getOrElse('false').toBoolean())
                     defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal', 'max-tick-time':'-1'])
                 else if (phase == 277) defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('100'), 'difficulty':'normal', 'max-tick-time':'-1'])
@@ -535,6 +544,9 @@ def registerServer = { String name, int phase ->
                 else if (phase == 191) defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
                 else if (phase == 200 && providers.gradleProperty('naturalCrystals').getOrElse('false').toBoolean())
                     defaults.putAll(['level-seed':'20261217', 'difficulty':'normal'])
+                // A scene at a place that the crew of an ordinary world had trouble with.
+                else if (phase == 282 && providers.gradleProperty('labWild').getOrElse('false').toBoolean())
+                    defaults.putAll(['level-seed':providers.gradleProperty('wildernessSeed').getOrElse('7028296076307901882'), 'difficulty':'normal', 'max-tick-time':'-1'])
                 // Nine blocks of rock and three of soil, deep enough for a pit of five.
                 else if (phase == 278 || phase >= 280 && phase <= 282) defaults.putAll(['level-type':'minecraft:flat', 'level-seed':'20261217',
                     'generate-structures':'false', 'difficulty':'normal', 'max-tick-time':'-1',

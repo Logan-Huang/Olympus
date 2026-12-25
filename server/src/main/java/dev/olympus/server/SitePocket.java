@@ -45,7 +45,10 @@ final class SitePocket {
 
     private SitePocket() {}
 
-    static Room room(Ground ground, Cell feet, double standing) { return flood(ground, feet, standing, ROOM, true); }
+    static Room room(Ground ground, Cell feet, double standing) { return room(ground, feet, standing, ROOM); }
+
+    /** The same with another measure for open ground, for a whole house with one way out. */
+    static Room room(Ground ground, Cell feet, double standing, int most) { return flood(ground, feet, standing, most, true); }
 
     /** A few places with deep falls or walls on every side, a porch roof for example, or nothing where there are more. */
     static Set<Cell> ledge(Ground ground, Cell feet, double standing, int most) {

@@ -124,6 +124,11 @@ final class PlainRequestTest {
         assertTrue(PlainRequest.simpleHouse("build a simple house near me"));
         assertTrue(PlainRequest.simpleHouse("Build me a quick cabin here"));
         assertFalse(PlainRequest.simpleHouse("build a house near me"));
+        // Only a named spot keeps the house from moving to better ground.
+        for (var phrase : List.of("build us a house here", "Build a house right here!", "build a house over here, please", "we need a house here",
+                "build a house with a nether portal here")) assertTrue(PlainRequest.houseHere(phrase), phrase);
+        for (var phrase : List.of("build a house near here", "build a house near me", "build a house", "build a hut nearby",
+                "come here", "is there a house here", "build a house close to here")) assertFalse(PlainRequest.houseHere(phrase), phrase);
         assertFalse(PlainRequest.simpleHouse("a simple question"));
     }
 }

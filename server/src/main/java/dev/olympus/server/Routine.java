@@ -366,7 +366,7 @@ final class Routine {
             Integer owed = resume.remove(agent);
             if (owed != null && owed > 0 && !tasks.busy(agent) && reflexes.state(agent).isEmpty()) {
                 Olympus.LOG.info("event=routine agent={} resumed=quarry remaining={}", agent.alias(), owed);
-                tasks.start(agent, m.player(), UUID.randomUUID(), tasks.quarry(owed), ignored -> {});
+                tasks.start(agent, m.player(), UUID.randomUUID(), tasks.quarry(owed).part(), ignored -> {});
             }
         }
     }

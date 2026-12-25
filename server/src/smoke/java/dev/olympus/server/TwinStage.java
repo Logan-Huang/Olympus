@@ -150,12 +150,14 @@ final class TwinStage {
         return (Math.floorMod(x * 7 + z * 3 + y * 5, 11) == 0 ? Blocks.COAL_ORE : Blocks.STONE).defaultBlockState();
     }
 
-    private static void tree(ServerLevel level, BlockPos foot) {
-        for (int y = 0; y < TRUNK; y++) set(level, foot.above(y), Blocks.SPRUCE_LOG.defaultBlockState());
+    static void tree(ServerLevel level, BlockPos foot) { tree(level, foot, Blocks.SPRUCE_LOG, Blocks.SPRUCE_LEAVES); }
+
+    static void tree(ServerLevel level, BlockPos foot, net.minecraft.world.level.block.Block log, net.minecraft.world.level.block.Block leaves) {
+        for (int y = 0; y < TRUNK; y++) set(level, foot.above(y), log.defaultBlockState());
         for (int y = 3; y <= TRUNK; y++) for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
             int off = Math.abs(dx) + Math.abs(dz);
             if (y < TRUNK && off == 0 || off > (y % 2 == 1 && y < TRUNK ? 2 : 1)) continue;
-            set(level, foot.offset(dx, y, dz), Blocks.SPRUCE_LEAVES.defaultBlockState().setValue(BlockStateProperties.DISTANCE, Math.max(1, off)));
+            set(level, foot.offset(dx, y, dz), leaves.defaultBlockState().setValue(BlockStateProperties.DISTANCE, Math.max(1, off)));
         }
     }
 

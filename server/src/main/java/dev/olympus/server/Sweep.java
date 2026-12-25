@@ -29,6 +29,19 @@ final class Sweep {
         return cells;
     }
 
+    /** Which part of the segment, from zero to one, is over when the body first touches the cell. Zero when it does already. */
+    static double entry(double x, double z, double dx, double dz, double half, Cell cell) {
+        double[] range = {0, 1};
+        boolean met = slab(x, dx, cell.x() - half, cell.x() + 1 + half, range) && slab(z, dz, cell.z() - half, cell.z() + 1 + half, range);
+        return met ? range[0] : 1;
+    }
+
+    static double entry(double x, double z, double dx, double dz, double half, NavigationRoute.Leaf leaf) {
+        double[] range = {0, 1};
+        boolean met = slab(x, dx, leaf.minX() - half, leaf.maxX() + half, range) && slab(z, dz, leaf.minZ() - half, leaf.maxZ() + half, range);
+        return met ? range[0] : 1;
+    }
+
     /** Segment against the cell grown by the body's half-width (a Minkowski sum), using closed slabs. */
     static boolean touches(double x, double z, double dx, double dz,
                            double minX, double minZ, double maxX, double maxZ) {

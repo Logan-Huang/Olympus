@@ -17,9 +17,21 @@ final class Groves {
         return groves < MOST && load > before && due - load >= SupplyPlan.TREE;
     }
 
-    /** Whether a tree so far from the felled grove belongs to another one that is worth the walk. */
-    static boolean next(int dx, int dz) {
-        int far = dx * dx + dz * dz;
-        return far > FELLED * FELLED && far <= NEXT * NEXT;
+    /** Times that somebody turns back to the same trees within one load. */
+    static final int SPILLS = 4;
+
+    /**
+     * One log that rolled out of sight ends the job at the trees, but the trees still stand. Loads of four and twenty logs came
+     * home from a full wood, because everything close by was struck off as felled.
+     * @param bare whether no free trunk was left there, @param spills times that this has been answered with yes in this load
+     */
+    static boolean same(int due, int load, int before, boolean bare, int spills) {
+        return !bare && spills < SPILLS && load > before && due - load >= SupplyPlan.TREE;
     }
+
+    /** Whether a tree so far from the felled grove belongs to another one that is worth the walk. */
+    static boolean next(int dx, int dz) { return !same(dx, dz) && dx * dx + dz * dz <= NEXT * NEXT; }
+
+    /** Whether it belongs to that grove itself. */
+    static boolean same(int dx, int dz) { return dx * dx + dz * dz <= FELLED * FELLED; }
 }

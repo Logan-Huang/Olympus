@@ -44,13 +44,13 @@ final class Workbench implements Skill {
         // the full survey for walking to a distant or alternate table.
         if (table == null && ticks == 1) {
             var nearby = Workshop.withinReach(player, Blocks.CRAFTING_TABLE, pos -> true);
-            if (nearby != null && claims.acquire(player, nearby, holder)) table = nearby;
+            if (nearby != null && claims.bench(player, nearby, holder)) table = nearby;
         }
         if (table == null) {
             if (!survey.tick(player)) return Outcome.RUNNING;
             var tables = survey.tables(player);
             for (var candidate : tables) {
-                if (claims.acquire(player, candidate, holder)) {
+                if (claims.bench(player, candidate, holder)) {
                     table = candidate;
                     break;
                 }
@@ -65,7 +65,7 @@ final class Workbench implements Skill {
             if (around.tick(player, table)) return Outcome.RUNNING;
         }
         if (!Sight.sees(player, table) || !Protection.permits(player, table)) return fail("lost table");
-        if (!claims.acquire(player, table, holder)) {
+        if (!claims.bench(player, table, holder)) {
             detail = "waiting for shared workbench";
             return ticks < 120 ? Outcome.RUNNING : fail("workbench busy");
         }

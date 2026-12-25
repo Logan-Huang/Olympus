@@ -40,6 +40,22 @@ class CrewBalanceTest {
         assertEquals(10, site.room(), "Ten loads of boards");
     }
 
+    /** An order from nothing: the first course lies open, but nobody has a block for the walls and the roof either. */
+    @Test void emptyPacksTakeHandsForTheWholeBill() {
+        assertEquals(6, CrewBalance.trips(Map.of("oak_log", 27, "cobblestone", 91, "sand", 40)), "1.7 loads of logs, 2.8 of stone, 1.3 of sand");
+        assertEquals(0, CrewBalance.trips(Map.of()));
+        var open = Map.of("cobblestone", 24);
+        var due = Map.of("cobblestone", 91, "oak_planks", 32, "oak_log", 18);
+        // The course alone asked for one supplier beside the first three.
+        assertEquals(0, new Site(49, 25, open, due, NOTHING, Map.of(State.SUPPLYING, 3), false).room());
+        assertEquals(5, new Site(49, 25, open, due, NOTHING, Map.of(State.SUPPLYING, 3), false, 5).room());
+        // Those who lay blocks still have to fit round a house of seven by seven.
+        assertEquals(5, new Site(49, 25, open, due, NOTHING, Map.of(State.WORKING, 7), false, 5).room());
+        assertEquals(2, new Site(49, 25, open, due, NOTHING, Map.of(State.SUPPLYING, 23), false, 5).room(), "No more than the site takes at all");
+        // Nobody is sent to a crew that has just found nothing to do.
+        assertEquals(0, new Site(49, 25, open, due, NOTHING, Map.of(State.SUPPLYING, 3), true, 5).room());
+    }
+
     @Test void idleHandsAreNotJoinedByMore() {
         assertEquals(0, cottage(12, Map.of(State.WORKING, 1, State.IDLE, 2)).room());
         // The whole crew gave up. One pair of fresh eyes, and then a rest.

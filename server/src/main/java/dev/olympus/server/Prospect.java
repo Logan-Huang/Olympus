@@ -460,6 +460,8 @@ final class Prospect extends JobSteps {
         if (strides > 0 && (trail.tread(ahead.below()) || trail.tread(ahead) || trail.tread(ahead.below(2))))
             return null;
         if (claims.inYard(ahead)) return fail("reserving the town work area");
+        // Its stair is the way out for others.
+        if (strides == 0 && p.level() == p.level().getServer().overworld() && claims.pits.owns(ahead)) return fail("no mine out of a stone pit");
         if (Craters.homeGround(p.level(), ahead)) return fail(HOME_GROUND);
         // A previously witnessed dry rise is preferable to reopening a water pocket or ravine.
         if (detour && bank == null) {

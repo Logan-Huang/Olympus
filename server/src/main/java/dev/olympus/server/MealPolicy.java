@@ -48,6 +48,16 @@ final class MealPolicy {
         return health >= 12 && food >= 14 && !low(food, health);
     }
 
+    /** Running stops below these. RUN is where vanilla stops it. The others are for somebody without a meal in the pack. */
+    static final int RUN = 7, RESERVE = 10, FAR = 13;
+
+    /**
+     * Whether an ordinary way may be run. Forty blocks at a run cost one food, a walk costs nothing. With a meal in the pack
+     * nothing has to be saved: it is eaten long before the limit. Without one RESERVE keeps three food for a flight of over
+     * a hundred blocks. On a long trip FAR keeps the runner above {@link #low}, so that running alone never ends the trip.
+     */
+    static boolean runs(int food, boolean meal, boolean trip) { return food >= (meal ? RUN : trip ? FAR : RESERVE); }
+
     static boolean low(int level, float health) {
         return level <= 12 || level < 18 && health <= 12;
     }

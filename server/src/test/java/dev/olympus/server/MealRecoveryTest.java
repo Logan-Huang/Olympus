@@ -50,4 +50,14 @@ final class MealRecoveryTest {
         assertEquals(1200, fourth.delay());
         assertEquals(200, MealPolicy.Miss.after(fourth, 4800).delay());
     }
+
+    @Test void aRunNeedsAMealInThePackOrAReserve() {
+        assertTrue(MealPolicy.runs(7, true, true));
+        assertFalse(MealPolicy.runs(6, true, false), "vanilla stops a sprint at six");
+        assertTrue(MealPolicy.runs(10, false, false));
+        assertFalse(MealPolicy.runs(9, false, false));
+        // Running alone never makes a traveller hungry enough to turn back.
+        for (int food = 0; food <= 20; food++)
+            if (MealPolicy.runs(food, false, true)) assertFalse(MealPolicy.low(food, 20), "food " + food);
+    }
 }

@@ -40,6 +40,7 @@ final class HouseWalk implements Skill {
     private List<Step> steps;
     private boolean arrived;
     private int index, ticks, stride, plans, views, looking, waiting, still, opening;
+    private StepLine line;
     private BlockPos opened;
     private String detail;
 
@@ -187,6 +188,13 @@ final class HouseWalk implements Skill {
         if (opened == null && AJAR.contains(feet)) opened = feet;
         var goal = new Vec3(step.feet().x() + 0.5, step.y(), step.feet().z() + 0.5);
         var gap = goal.subtract(p.position());
+        if (stride == 0) line = StepLine.to(p, feet);
+        if (!line.holds(p)) {
+            // Pushed off the way. From here the keys may lead anywhere.
+            rest(p);
+            steps = null;
+            return Outcome.RUNNING;
+        }
         if (++stride > STRIDE) {
             // An open door can stand across the way. Swing it once, else look for another way.
             var door = nearDoor(steps.get(index - 1), step);

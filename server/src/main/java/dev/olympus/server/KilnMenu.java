@@ -58,6 +58,8 @@ final class KilnMenu implements Skill {
     @Override public String detail() { return detail; }
     /** The furnace is fine and the load waits in it. Only this worker has no room for it. */
     boolean packed() { return packed; }
+    /** Nobody has opened the furnace yet, so the same visit can start over from another side. */
+    boolean untouched() { return menu == null && outcome == Outcome.RUNNING; }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
         if (outcome != Outcome.RUNNING) return outcome;
@@ -124,7 +126,7 @@ final class KilnMenu implements Skill {
         }
         // Bricks take four stones. An odd one would be left over in the pack, so a load of stone comes out as a whole.
         boolean burning = menu.isLit() || fuel().hasItem();
-        boolean early = !rest.equals(Stack.EMPTY) && burning && SmeltPlan.whole(found);
+        boolean early = !rest.equals(Stack.EMPTY) && burning && SmeltPlan.whole(found) && !loads.early(kiln, found, done.count(), p.level().getServer().getTickCount());
         int taken = 0;
         if (!done.equals(Stack.EMPTY) && !early) {
             if (!hasRoom(p, result().getItem())) {

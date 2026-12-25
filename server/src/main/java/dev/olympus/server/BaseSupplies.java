@@ -560,7 +560,7 @@ final class BaseSupplies extends JobSteps {
                         "sandstone", "red_sandstone")) {
                     if (!bid.needs().containsKey(id)) continue;
                     int desired = held.getOrDefault(id, 0) + bid.needs().get(id);
-                    var step = CustomSupply.fetch(tasks, tasks.assignedBuilder(player), player, id, desired, finishAttempts++);
+                    var step = CustomSupply.load(tasks, tasks.assignedBuilder(player), player, id, desired, finishAttempts++);
                     if (step != null) return step;
                 }
             }

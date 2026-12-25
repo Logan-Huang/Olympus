@@ -22,7 +22,7 @@ import java.util.stream.Collectors;
  */
 final class CrewClock {
     /** How a job ended. SCAFFOLD: no block of the house, but at least one of a pillar. NO_JOB: ticks between two jobs. */
-    private enum End { PLACED, SCAFFOLD, HELPER, CLEANUP, NOTHING, NO_JOB, OPEN }
+    private enum End { PLACED, SCAFFOLD, HELPER, CLEANUP, NOTHING, NO_JOB, UNSETTLED }
 
     private static final class Hand {
         final Map<String, Integer> spent = new HashMap<>();
@@ -30,15 +30,19 @@ final class CrewClock {
         int raised;
         String sourcing;
         int had, since;
+        /** The last look into a furnace on this trip. */
+        KilnMenu fire;
     }
-    /** Trips for one item: how many, their ticks, how many came back without it, and the pieces gained. */
-    private static final class Errands { int trips, ticks, empty, gained; }
+    /** Trips for one item: how many, their ticks, how many put a load into a furnace, how many did neither that nor bring
+     * any, and the pieces gained. */
+    private static final class Errands { int trips, ticks, filled, empty, gained; }
 
     private final Map<Object, Hand> hands = new IdentityHashMap<>();
     private final Map<String, int[]> table = new HashMap<>();
     private final Map<String, Errands> errands = new HashMap<>();
     private final int[] jobs = new int[End.values().length], pillars = new int[End.values().length];
     private Set<BlockPos> stood = Set.of();
+    private final int[] firewood = new int[3];
     private int ticks, interrupted;
 
     /** At most one pass over the crew and one over its standing scaffold. */
@@ -49,6 +53,9 @@ final class CrewClock {
         BitSet done = TwinSitesProbe.field(SchematicBuild.class, build, "done");
         var fresh = scaffold.stream().filter(pos -> !stood.contains(pos)).toList();
         stood = new HashSet<>(scaffold);
+        int wood = 0;
+        for (var worker : members) if (!(boolean) get(worker, "ended") && firewood(worker)) wood++;
+        if (wood > 0) firewood[Math.min(wood, firewood.length) - 1]++;
         for (var worker : members) {
             EntityPlayerMPFake p = get(worker, "body");
             if (p == null || (boolean) get(worker, "ended")) continue;
@@ -69,6 +76,9 @@ final class CrewClock {
             hand.spent.merge(purpose(worker, job), 1, Integer::sum);
             errand(hand, p, get(worker, "child") instanceof SiteErrand load ? load.load().work() + " " + load.load().item()
                     : get(worker, "fetching") ? get(worker, "sourcing") : null);
+            Skill step = get(worker, "child");
+            if (step instanceof SiteErrand) step = get(step, "child");
+            if (step instanceof KilnVisit) hand.fire = get(step, "menu");
         }
     }
 
@@ -79,9 +89,12 @@ final class CrewClock {
             int gained = SchematicSupply.held(p).getOrDefault(item(hand.sourcing), 0) - hand.had;
             trip.trips++;
             trip.ticks += ticks - hand.since;
+            boolean filled = hand.fire != null && (int) get(hand.fire, "put") > 0;
+            if (filled) trip.filled++;
             if (gained > 0) trip.gained += gained;
-            else trip.empty++;
+            else if (!filled) trip.empty++;
         }
+        hand.fire = null;
         hand.sourcing = sourcing;
         hand.since = ticks;
         hand.had = sourcing == null ? 0 : SchematicSupply.held(p).getOrDefault(item(sourcing), 0);
@@ -116,7 +129,8 @@ final class CrewClock {
         if (child instanceof SchematicBuild.SchematicPillar pillar) return "CLIMB " + (pillar.down ? "down" : (boolean) get(worker, "looking") ? "up to look" : "up to place");
         if (child instanceof SchematicBreak) return "CUT " + kind;
         if (child instanceof SiteErrand errand) return "ERRAND " + errand.load().work() + " " + errand.load().item() + " by " + errand.skillName();
-        if (child != null && (boolean) get(worker, "fetching")) return "FETCH " + sourcing + " by " + child.getClass().getSimpleName();
+        if (child != null && (boolean) get(worker, "fetching")) return "FETCH " + sourcing + " by " + child.getClass().getSimpleName()
+                + (child instanceof MaterialTrip trip ? " for " + trip.item() : "");
         if (child instanceof Walk || child != null && (child.getClass().getSimpleName().equals("Hop") || child.getClass().getSimpleName().equals("Follow"))) {
             if (job == null) return "WALK no job: " + reason;
             if (!kind.equals("PLACE")) return "WALK to " + kind;
@@ -124,6 +138,15 @@ final class CrewClock {
         }
         if (child != null) return "LOOK " + child.getClass().getSimpleName();
         return job != null ? "AIM " + kind : "WAIT " + reason;
+    }
+
+    /** On a way to the trees for a furnace. */
+    private static boolean firewood(Object worker) {
+        Skill child = get(worker, "child");
+        if (child instanceof SiteErrand errand) return errand.load().work() == SupplyPlan.Work.SMELT
+                && SiteWood.trip(TwinSitesProbe.<Skill>field(SiteErrand.class, errand, "child"));
+        SiteKiln.Step kiln = get(worker, "kiln");
+        return kiln != null && child != null && child == kiln.skill() && (boolean) get(worker, "fetching") && SiteWood.trip(child);
     }
 
     private static String kind(Object job) { return String.valueOf(TwinSitesProbe.<Object>field(job.getClass(), job, "kind")); }
@@ -143,16 +166,17 @@ final class CrewClock {
         return "ticks=" + ticks + " workerTicks=" + all + " offSite=" + interrupted + " crewsOwnBooks=" + own;
     }
 
-    /** The whole split. Jobs still running are booked as OPEN, so this is for the end of a scene. */
+    /** The whole split. Jobs still running are booked as UNSETTLED, so this is for the end of a scene. */
     List<String> lines(SchematicBuild build) {
-        hands.values().forEach(hand -> settle(hand, End.OPEN));
+        hands.values().forEach(hand -> settle(hand, End.UNSETTLED));
         var lines = new ArrayList<String>();
         lines.add(check(build));
+        lines.add("wood for the fire, ticks with one, two, three or more out for it: " + java.util.Arrays.toString(firewood));
         lines.add("ends " + ends(jobs) + " pillarBlocks " + ends(pillars));
         table.entrySet().stream().sorted(Comparator.comparingInt(e -> -java.util.Arrays.stream(e.getValue()).sum())).limit(48)
                 .forEach(e -> lines.add("row " + java.util.Arrays.stream(e.getValue()).sum() + " | " + e.getKey() + " | " + ends(e.getValue())));
         errands.entrySet().stream().sorted(Comparator.comparingInt(e -> -e.getValue().ticks)).forEach(e -> lines.add("errand " + e.getKey() + " trips="
-                + e.getValue().trips + " ticks=" + e.getValue().ticks + " empty=" + e.getValue().empty + " gained=" + e.getValue().gained));
+                + e.getValue().trips + " ticks=" + e.getValue().ticks + " filled=" + e.getValue().filled + " empty=" + e.getValue().empty + " gained=" + e.getValue().gained));
         return lines;
     }
 

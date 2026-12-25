@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
@@ -20,6 +21,7 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /** A one-tick view. Sample only exposed surfaces reached by an unobstructed ray from the eyes. */
@@ -118,6 +120,17 @@ final class NavigationTerrain {
         surfaceOnly = true;
         return this;
     }
+    /** Farther off than this whoever stands in the way will have gone on by the time a runner gets there. */
+    private double crowd = Double.POSITIVE_INFINITY;
+    private Surface met;
+
+    NavigationTerrain onTheMove() {
+        crowd = 5;
+        rays = new HashMap<>();
+        scenery = new Scenery(level);
+        return this;
+    }
+
     private Cell occupiedLip;
     private final Map<Cell, Surface> observations = new HashMap<>();
 
@@ -199,6 +212,11 @@ final class NavigationTerrain {
                 && hit.getBlockPos().equals(feet.below()) && level.getBlockState(feet.below()).is(Blocks.WATER);
     }
 
+    boolean ice(Cell cell) {
+        var floor = at(cell);
+        return floor.usable() && solidIce(level.getBlockState(BlockPos.containing(cell.x(), floor.y() - 0.01, cell.z())));
+    }
+
     boolean leaves(Cell cell) {
         var floor = at(cell);
         return floor.usable() && level.getBlockState(BlockPos.containing(cell.x(), floor.y() - 0.01, cell.z()))
@@ -228,7 +246,9 @@ final class NavigationTerrain {
      * eyes from where it stands now. A long walk uses this to read a hillside before climbing it.
      */
     LandRoute.Look across(Cell cell, double from) {
+        met = null;
         var floor = observe(cell, from, true);
+        if (met != null) return LandRoute.Look.taken(met);
         double x = cell.x() + 0.5, z = cell.z() + 0.5;
         if (floor.usable()) return level.getBlockState(BlockPos.containing(x, floor.y() - 0.01, z)).is(BlockTags.LEAVES)
                 ? LandRoute.Look.BARRIER : LandRoute.Look.floor(floor);
@@ -241,7 +261,18 @@ final class NavigationTerrain {
             }
             return LandRoute.Look.HAZARD;
         }
-        return obstructed(cell, from) ? LandRoute.Look.BARRIER : LandRoute.Look.UNSEEN;
+        if (obstructed(cell, from)) return LandRoute.Look.BARRIER;
+        // Level ground would show. Where the eyes meet nothing at all it goes down, where they meet the side of a step it goes up.
+        return cast(x, from - 0.005, z).getType() == HitResult.Type.MISS ? LandRoute.Look.BELOW : LandRoute.Look.UNSEEN;
+    }
+
+    /**
+     * Whether water or lava lies level with the ground here. Its surface is a ninth lower, so from a few steps off a look down
+     * into the column meets it nearer by, and only one that skims it meets it in the column itself. One more look.
+     */
+    boolean awash(Cell cell, double from) {
+        var hit = cast(cell.x() + 0.5, from - 0.14, cell.z() + 0.5);
+        return column(hit, cell) && !level.getFluidState(hit.getBlockPos()).isEmpty();
     }
 
     /** Whether what keeps this column from being walkable is itself in view, rather than something hiding the column. */
@@ -344,7 +375,9 @@ final class NavigationTerrain {
                 return Surface.UNKNOWN;
             }
             var space = new AABB(x - 0.33, y, z - 0.33, x + 0.33, y + 1.8, z + 0.33);
-            if (!survey && (cell.x() != player.getBlockX() || cell.z() != player.getBlockZ()) && occupied(space)) {
+            if (!survey && (cell.x() != player.getBlockX() || cell.z() != player.getBlockZ())
+                    && (crowd == Double.POSITIVE_INFINITY ? occupied(space) : comes(cell, space))) {
+                met = new Surface(y, false);
                 // Keep the cell impassable. Remember only a witnessed, level tread for edge recovery.
                 if (Math.abs(y - player.getY()) <= 0.01) occupiedLip = cell;
                 return Surface.UNKNOWN;
@@ -352,7 +385,8 @@ final class NavigationTerrain {
             boolean here = offset == 0 && player.getBlockX() == cell.x() && player.getBlockZ() == cell.z();
             boolean takeoff = mineStairs && here;
             boolean above = clear(px, y + 2.1, pz, takeoff);
-            boolean headroom = above && clear(px, y + 3.1, pz, takeoff);
+            // Across country the space for a jump at the lower level is enough. More is only asked for before a step down.
+            boolean headroom = above && (country && offset > -1 || clear(px, y + 3.1, pz, takeoff));
             // A surface route may skirt a bank. Don't step down beneath the
             // visible stone or soil roof of a shaft to take a shortcut.
             if (surfaceOnly && offset <= -1 && !headroom) {
@@ -387,9 +421,28 @@ final class NavigationTerrain {
             boolean drop = !ice && offset <= -2 && headroom && block.isCollisionShapeFullBlock(level, support)
                     && from - y <= player.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
                     && clear(px, y + 3.85, pz) && (offset > -3 || clear(px, y + 4.85, pz));
-            return new Surface(y, headroom || country && above, drop);
+            return new Surface(y, headroom || country && above, drop, leaf(cell, y));
         }
         return Surface.UNKNOWN;
+    }
+
+    /** What stands beside the free middle of a cell that has just been seen, like an open door. Reads the two blocks the body would be in. */
+    private NavigationRoute.Leaf leaf(Cell cell, double y) {
+        double minX = 1, minZ = 1, maxX = 0, maxZ = 0;
+        for (int up = 0; up < 2; up++) {
+            var pos = new BlockPos(cell.x(), (int) Math.floor(y + 0.01) + up, cell.z());
+            var state = (scenery == null ? level : scenery).getBlockState(pos);
+            if (state.isAir()) continue;
+            var shape = state.getCollisionShape(level, pos);
+            // The floor itself, a slab or a carpet, is no obstacle.
+            if (shape.isEmpty() || pos.getY() + shape.max(Direction.Axis.Y) <= y + 0.01) continue;
+            minX = Math.min(minX, shape.min(Direction.Axis.X));
+            minZ = Math.min(minZ, shape.min(Direction.Axis.Z));
+            maxX = Math.max(maxX, shape.max(Direction.Axis.X));
+            maxZ = Math.max(maxZ, shape.max(Direction.Axis.Z));
+        }
+        if (minX >= maxX || minX < 0.5 && maxX > 0.5 && minZ < 0.5 && maxZ > 0.5) return null;
+        return new NavigationRoute.Leaf(cell.x() + minX, cell.z() + minZ, cell.x() + maxX, cell.z() + maxZ);
     }
 
     /** Emergency route only. Require the exposed top of a full natural block and
@@ -420,6 +473,85 @@ final class NavigationTerrain {
     private boolean occupied(AABB space) {
         return !level.getEntities(player, space, e -> e.isPushable() && e.isAlive()
                 && !e.isInvisibleTo(player) && player.hasLineOfSight(e)).isEmpty();
+    }
+
+    /** In how many ticks somebody who runs is this far on. */
+    static double soon(double distance) { return Math.clamp((distance - 0.6) / 0.28, 0, 12); }
+
+    /** Whether somebody will stand there by the time a runner gets there, if they go on as they do now. */
+    private boolean comes(Cell cell, AABB space) {
+        double distance = cell.distance(player.getX(), player.getZ()), soon = soon(distance);
+        if (distance >= crowd) return false;
+        for (var other : bodies()) {
+            var box = other.getBoundingBox();
+            if (box.move((other.getX() - other.xo) * soon, 0, (other.getZ() - other.zo) * soon).intersects(space) && !yields(other)) return true;
+        }
+        return false;
+    }
+
+    private Map<Entity, Boolean> yielding;
+
+    /** From here on residents who can be pushed aside without harm are no longer in the way. */
+    void press() {
+        if (yielding != null) return;
+        yielding = new HashMap<>();
+        // Among what was looked at in this tick before may be cells that somebody filled.
+        observations.clear();
+    }
+
+    /**
+     * Bodies give way when somebody walks into them, and are pushed on by some of it. That is all right between residents where
+     * neither can be pushed off anything: level, dry ground or a wall is in view in the nine columns around both.
+     */
+    private boolean yields(Entity other) {
+        return yielding != null && other instanceof EntityPlayerMPFake
+                && yielding.computeIfAbsent(player, this::steady) && yielding.computeIfAbsent(other, this::steady);
+    }
+
+    /** At most eighteen rays. */
+    private boolean steady(Entity body) {
+        if (!body.onGround()) return false;
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            var cell = new Cell(body.getBlockX() + dx, body.getBlockZ() + dz);
+            var hit = cast(cell.x() + 0.5, body.getY() - 0.005, cell.z() + 0.5);
+            // A path lies a sixteenth lower than the grass beside it.
+            if (hit.getType() == HitResult.Type.MISS) hit = cast(cell.x() + 0.5, body.getY() - 0.07, cell.z() + 0.5);
+            if (hit.getType() == HitResult.Type.MISS) return false;
+            var at = hit.getBlockPos();
+            // A wall beside the body keeps it here, whatever lies behind that wall.
+            boolean wall = hit.getDirection().getAxis().isHorizontal() && Math.max(Math.abs(at.getX() - body.getBlockX()), Math.abs(at.getZ() - body.getBlockZ())) <= 1;
+            if (!column(hit, cell) && !wall || dangerous(level.getBlockState(at))
+                    || !wall && dangerous(level.getBlockState(BlockPos.containing(cell.x(), body.getY() + 0.1, cell.z())))) return false;
+        }
+        return true;
+    }
+
+    /** Whether nobody is about to stand on ground that was free a moment ago. */
+    boolean free(Cell cell, double y) {
+        double x = cell.x() + 0.5, z = cell.z() + 0.5;
+        return !comes(cell, new AABB(x - 0.33, y, z - 0.33, x + 0.33, y + 1.8, z + 0.33));
+    }
+
+    boolean company() { return !bodies().isEmpty(); }
+
+    /** Whether somebody stood in the way in one of the looks of this tick. */
+    boolean met() { return met != null; }
+
+    /** Whether the body meets somebody within this many ticks at {@code step} a tick, if everybody goes on as they do now. */
+    boolean meets(Vec3 step, int ticks) {
+        double far = ticks * 0.57;
+        return !level.getEntities(player, player.getBoundingBox().inflate(far, 2, far), e -> e.isPushable() && e.isAlive()
+                && Stride.meet(e.getX() - player.getX(), e.getZ() - player.getZ(), e.getX() - e.xo - step.x, e.getZ() - e.zo - step.z, ticks, 1)
+                && !e.isInvisibleTo(player) && player.hasLineOfSight(e)).isEmpty();
+    }
+
+    /** Everybody near enough to matter, looked up once a tick. */
+    private List<Entity> bodies;
+
+    private List<Entity> bodies() {
+        if (bodies == null) bodies = level.getEntities(player, player.getBoundingBox().inflate(crowd + 3.5, 4, crowd + 3.5), e -> e.isPushable() && e.isAlive()
+                && !e.isInvisibleTo(player) && player.hasLineOfSight(e));
+        return bodies;
     }
 
     /** Only finish a one-block step into our own column when another body prevents
@@ -511,9 +643,17 @@ final class NavigationTerrain {
                 || state.is(Blocks.TALL_DRY_GRASS) || state.is(Blocks.DEAD_BUSH) || state.is(Blocks.BUSH));
     }
 
+    /** Rays of this tick, for somebody on the move. The plan and the feet ask for much the same ones, all from the same eyes. */
+    private Map<Vec3, BlockHitResult> rays;
+    private Scenery scenery;
+
     private BlockHitResult cast(double x, double y, double z) {
-        return level.clip(new ClipContext(eye, new Vec3(x, y, z),
-                ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, player));
+        var to = new Vec3(x, y, z);
+        return rays == null ? ray(to) : rays.computeIfAbsent(to, this::ray);
+    }
+
+    private BlockHitResult ray(Vec3 to) {
+        return (scenery == null ? level : scenery).clip(new ClipContext(eye, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, player));
     }
 
     private static boolean dangerous(BlockState state) {
