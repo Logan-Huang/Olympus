@@ -196,11 +196,48 @@ const chest = z.object({
   opened: z.boolean().optional(), fresh: z.boolean().optional(),
   available: z.record(key, z.int().min(1).max(27 * 99)).optional(),
   reserved: z.record(key, z.int().min(1).max(27 * 99)).optional(),
+  // The building a crew box stands in, or that it stands in the open and will be emptied and picked up.
+  // A label that cannot be read is left out and never hides the stock.
+  home: z.string().max(128).refine(name => !/[\p{Cc}\p{Cf}]/u.test(name)).nullish().catch(undefined), tidy: z.boolean().nullish().catch(undefined),
 }).refine(c => (!c.fresh || (c.opened && c.crew)) &&
   Object.keys(c.items).length + Object.keys(c.reserved ?? {}).length <= (c.opened === false ? 0 : c.kind ? 27 : 54) &&
   Object.entries(c.available ?? {}).every(([id, count]) => c.fresh && (c.items[id] ?? 0) >= count));
 const storage = z.array(chest).max(128).refine(entries =>
   new Set(entries.map(c => [c.dimension, c.x, c.y, c.z].join(' '))).size === entries.length);
+// What the civilization knows, may obtain and holds. These parts only inform the owner, so one that cannot be read
+// is left out and never hides the rest of the world.
+const familyId = z.string().regex(/^[a-z][a-z0-9_]{0,31}$/);
+const remark = z.string().max(160).refine(value => !/[\p{Cc}\p{Cf}]/u.test(value));
+const discoveries = z.object({
+  families: z.array(z.object({
+    id: familyId, by: z.string().max(64).nullish(), at: epoch.nullish(), day: z.int().nonnegative().nullish(),
+    via: key.nullish(), how: z.enum(['seen', 'held', 'chest', 'place', 'start', 'earlier']).nullish(),
+  })).max(128),
+  progress: z.array(z.object({ id: familyId, note: remark })).max(128).nullish(),
+});
+export type DiscoveryView = z.infer<typeof discoveries>;
+const accessRow = z.object({ item: key, state: z.enum(['discovered', 'obtainable', 'in_stock']),
+  stock: z.int().nonnegative(), reason: remark.nullish(), limited: z.boolean().nullish() });
+export type AccessRow = z.infer<typeof accessRow>;
+const supply = z.object({
+  project: z.string().max(64),
+  order: z.object({
+    jobs: z.array(z.object({ step: z.int().nonnegative(), work: z.string().max(32), item: key,
+      count: z.int().nonnegative(), ticks: z.number().nonnegative() })).max(512),
+    gaps: z.array(z.object({ item: key, count: z.int().nonnegative(), reason: remark.nullish() })).max(512),
+    more: z.int().nonnegative(), ticks: z.number().nonnegative(),
+  }),
+});
+export type SupplyOrder = z.infer<typeof supply>;
+// One part of a megabase as the server reports it.
+const section = z.object({
+  index: z.int().min(0).max(255), name: text, kind: z.string().max(24), phase: z.int().min(1).max(7),
+  status: z.enum(['waiting', 'surveying', 'supplying', 'building', 'paused', 'blocked', 'complete']),
+  detail: text.nullish(), completed: z.int().nonnegative(), total: z.int().nonnegative(),
+  workers: z.array(alias).max(AgentSlots.options.length).nullish(),
+  x: blockPos, y: blockPos.nullish(), z: blockPos, width: z.int().min(1).max(512), depth: z.int().min(1).max(512),
+}).refine(row => row.completed <= row.total);
+export type SiteSection = z.infer<typeof section>;
 // Function-verified technical builds. Java generates every block from a closed code; this only displays it.
 export const TechnicalKind = z.enum(['creeper_farm', 'spawner_xp', 'cane_farm', 'cobble_generator']);
 const planAxis = z.int().min(0).max(63);
@@ -241,6 +278,9 @@ export const SnapshotSchema = z.object({
     completed:z.int().nonnegative(), total:z.int().nonnegative(), ...optionalPoint,
     width:z.int().min(1).max(4096), depth:z.int().min(1).max(4096),
     fingerprint:fingerprint.nullish(), prefilled:tally.nullish(), preview:project.nullish(),
+    kind:z.string().max(24).nullish(), phase:z.int().min(1).max(7).nullish(),
+    sections:z.array(section).max(256).nullish().catch(undefined),
+    materials:z.array(z.object({item:key,needed:z.int().nonnegative(),stock:z.int().nonnegative()})).max(1024).nullish().catch(undefined),
   }).refine(row=>row.completed<=row.total && (!row.preview || (
     row.preview.name===row.name && row.preview.status===row.status && !row.preview.status.startsWith('preview')
     && row.preview.x===row.x && row.preview.y===row.y && row.preview.z===row.z
@@ -249,6 +289,8 @@ export const SnapshotSchema = z.object({
   )))).max(64+AgentSlots.options.length).optional(),
   projects:z.array(districtProject).max(64).refine(rows=>new Set(rows.map(row=>row.id)).size===rows.length).optional(),
   technical: technical.nullish(),
+  discoveries: discoveries.nullish().catch(undefined), access: z.array(accessRow).max(2048).nullish().catch(undefined),
+  supply: supply.nullish().catch(undefined),
 }).refine(s => (['alias', 'slot', 'id'] as const).every(field =>
   new Set(s.agents.map(a => a[field].toLowerCase())).size === s.agents.length));
 export type Snapshot = z.infer<typeof SnapshotSchema>;

@@ -7,15 +7,42 @@ const aliases:Record<string,string> = {
   stone_brick:'stone_bricks',mossy_stone_brick:'mossy_stone_bricks',brick:'bricks',mud_brick:'mud_bricks',
   deepslate_brick:'deepslate_bricks',deepslate_tile:'deepslate_tiles',nether_brick:'nether_bricks',
   polished_blackstone_brick:'polished_blackstone_bricks',red_nether_brick:'red_nether_bricks',
-  prismarine_brick:'prismarine_bricks',quartz:'quartz_block_side',tuff_brick:'tuff_bricks',
+  prismarine_brick:'prismarine_bricks',quartz:'quartz_block_side',end_stone_brick:'end_stone_bricks',resin_brick:'resin_bricks',
+  snow_brick:'snow_bricks',packed_ice_brick:'packed_ice_bricks',polished_calcite_brick:'polished_calcite_bricks',
+  sulfur_brick:'sulfur_bricks',cinnabar_brick:'cinnabar_bricks',cut_red_sandstone:'cut_red_sandstone',polished_tuff:'polished_tuff',tuff_brick:'tuff_bricks',
   crafting_table:'crafting_table_front',barrel:'barrel_side',bookshelf:'bookshelf',
   smooth_stone:'smooth_stone',grass_block:'grass_block_side',dirt_path:'dirt_path_top',glass_pane:'glass',
   smooth_quartz:'quartz_block_bottom',purpur:'purpur_block',smooth_sandstone:'sandstone_top',
   smooth_red_sandstone:'red_sandstone_top',moss_carpet:'moss_block',heavy_weighted:'iron_block',light_weighted:'gold_block',
 };
+/** Client names for blocks whose sides differ. The first one that is installed wins. */
+function sided(id:string,finish:string):string[] {
+  const base=id==='smooth_quartz'?'quartz_block_bottom':id;
+  switch(finish) {
+    case 'ground': return [base+'_top',base];
+    case 'soil': return [base+'_side',base];
+    case 'front': return [base+'_front',base+'_occupied',base];
+    case 'end': return [base+'_top',base+'_end',base];
+    case 'top': return [base+'_top',base+'_end',base];
+    case 'bottom': return /_nylium$/.test(base)?['netherrack']:base==='mycelium'||base==='podzol'?['dirt']:[base+'_bottom',base+'_top',base+'_end',base];
+    case 'side': return [base+'_side',base+'_side1',base];
+    default: return [];
+  }
+}
+const special=/^(?:mycelium|podzol|farmland|melon|pumpkin|carved_pumpkin|jack_o_lantern|target|jukebox|dried_kelp_block|smithing_table|fletching_table|loom|beehive|bee_nest|dispenser|dropper|chiseled_bookshelf|deepslate|bone_block|hay_block|muddy_mangrove_roots|chiseled_quartz_block|composter|tnt)$|_nylium$|_pillar$|basalt$|_froglight$|^(?:chiseled_|cut_)(?:red_)?sandstone$/;
 export function tileKey(item:string,finish='face') {
   const id=item.replace(/^minecraft:/,'').replace(/^waxed_/,'');
   if (!/^[a-z0-9_]{1,64}$/.test(id)) return '';
+  if (special.test(id) && finish!=='inventory') {
+    // Pumpkins share their top and sides, hives and bee nests their ends.
+    const from=/^(?:carved_pumpkin|jack_o_lantern)$/.test(id)?finish==='front'||finish==='face'?id:'pumpkin':
+      /^(?:chiseled_|cut_)(?:red_)?sandstone$/.test(id)&&(finish==='top'||finish==='bottom')?id.replace(/^(?:chiseled|cut)_/,''):id;
+    const names=sided(from,finish==='face'?'side':finish==='wood'?'side':finish);
+    if(finish==='front'&&from===id&&/pumpkin|lantern/.test(id)) names.unshift(id);
+    return names.find(name=>tiles.has(name))??names[0]??id;
+  }
+  if (id==='snow') return 'snow';
+  if (id==='snow_block') return 'snow';
   if (finish==='inventory' && tiles.has('item/'+id)) return 'item/'+id;
   if (finish==='upper'||finish==='lower') return id+(finish==='upper'?'_top':'_bottom');
   if (finish==='grass' && id==='tall_grass') return 'tall_grass_bottom';

@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
+import type { Drawing } from './house-drawing.js';
 
 export const QueueOptionsSchema = z.strictObject({
   concurrency: z.int().min(1).max(8).default(1),
@@ -14,13 +15,25 @@ export const QueueOptionsSchema = z.strictObject({
 export type QueueOptions = z.input<typeof QueueOptionsSchema>;
 
 export type FailureCode = 'capacity' | 'circuit_open' | 'deadline' | 'unavailable'
-  | 'invalid_response' | 'wrong_model' | 'budget' | 'closed' | 'preempted';
+  | 'invalid_response' | 'wrong_model' | 'budget' | 'closed' | 'preempted' | 'limit' | 'session' | 'refused';
 
 export class InferenceError extends Error {
-  get countsAsServiceFailure() { return this.code !== 'budget'; }
   constructor(readonly code: FailureCode, readonly transient = false) {
     super(code);
     this.name = 'InferenceError';
+  }
+}
+
+/** A complete answer that the checks turned down. The provider is healthy and the reasons can go back to it. */
+export class DesignRefused extends InferenceError {
+  tries = 1;
+  /**
+   * `reasons` are written by the checks. `previous` is the answer itself, cut to the characters of a design.
+   * `salvage` is the same design without its loose pieces, for when no better one comes.
+   */
+  constructor(readonly reasons: readonly string[], readonly previous?: string, readonly salvage?: Drawing) {
+    super('refused');
+    this.name = 'DesignRefused';
   }
 }
 
@@ -201,7 +214,8 @@ export class InferenceQueue<T> {
     } catch (error) {
       if (job.controller.signal.aborted) return;
       // A local refusal, such as an oversized prompt, never reached the model and says nothing about its health.
-      if (!(error instanceof InferenceError) || error.countsAsServiceFailure) this.fail(circuit);
+      // A refused design did reach it and shows that it answers.
+      if (!(error instanceof InferenceError && (error.code === 'budget' || error.code === 'refused'))) this.fail(circuit);
       if (error instanceof InferenceError && error.transient && !circuit.openUntil && !job.background
           && job.attempts <= this.options.retries) {
         this.counters.retries++;

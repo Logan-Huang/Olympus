@@ -28,7 +28,9 @@
   color: var(--dim);
   overflow-wrap: anywhere;
 }
-.library-feedback svg { margin-top: 1px; }
+.schematic-report .library-feedback { display: flex; align-items: flex-start; gap: 7px; margin: 12px 0; }
+.schematic-report .library-feedback ul { margin: 4px 0 0; padding-left: 16px; }
+.library-feedback svg { flex: none; margin-top: 1px; }
 .library-feedback code { color: var(--text); margin-right: 9px; white-space: normal; }
 .library-feedback[data-tone=warning] { color: var(--amber); }
 .library-feedback[data-tone=good] { color: var(--green); }

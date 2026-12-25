@@ -1,8 +1,18 @@
 import { z } from 'zod';
 import { slots } from './profiles.js';
 import { ConceptCode } from './concept.js';
-import { buildingBlock, drawingIssues, strokePattern } from './house-drawing.js';
+import { strokePattern } from './house-drawing.js';
+import { MasterPlan } from './masterplan.js';
 import { Technical } from './technical.js';
+
+/**
+ * Byte and character bounds of one design on its way from the owner to the provider and back. Java has the same numbers.
+ * The offer holds the whole block table: a world that has seen everything must not lose blocks its crew can make.
+ */
+export const designLimits = {
+  request: 8000, frame: 98_304, answer: 48_000, strokes: 512, stroke: 200,
+  offerLines: 128, offerBlocks: 1200, detail: 240,
+} as const;
 
 export const IdSchema = z.uuid().regex(/^[0-9a-f-]+$/);
 export const consoleId = '00000000-0000-4000-8000-000000000001';
@@ -78,16 +88,25 @@ export const Gameplay = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('place'), ...Placement.shape }),
   Speak,
 ]);
+const drawingSide = z.int().min(3).max(128);
 export const DrawingAction = z.strictObject({
-  type:z.literal('drawing'), width:Design.shape.width, depth:Design.shape.depth,
-  strokes:z.array(z.string().regex(strokePattern)).min(4).max(96),
+  type:z.literal('drawing'), title:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 '-]{0,63}$/).optional(), width:drawingSide, depth:drawingSide,
+  strokes:z.array(z.string().max(designLimits.stroke).regex(strokePattern)).min(1).max(designLimits.strokes)
+    .refine(list => list.reduce((total, stroke) => total + stroke.length + 3, 0) <= designLimits.answer - 100),
 });
-// A complete Sponge v3 file, never a path or code. Keep the response within the 32 KiB bridge frame.
+/** A design that never became a drawing, with the reason in words written here. Never a model's text. */
+export const Refusal = z.strictObject({
+  type: z.literal('refused'), tries: z.int().min(0).max(3),
+  code: z.enum(['drawing', 'limit', 'session', 'grant', 'timeout', 'unavailable']),
+  detail: z.string().min(1).max(designLimits.detail).refine(plainText),
+});
+export type Refusal = z.infer<typeof Refusal>;
 export const SchematicAction=z.strictObject({
   type:z.literal('schematic'),width:z.int().min(5).max(120),depth:z.int().min(5).max(120),
   file:z.string().min(28).max(30_000).base64(),
 });
-export const ActionSchema = z.discriminatedUnion('type', [...Gameplay.options, Design, Technical, DrawingAction, SchematicAction]);
+export const ActionSchema = z.discriminatedUnion('type',
+  [...Gameplay.options, Design, Technical, DrawingAction, SchematicAction, MasterPlan, Refusal]);
 export type Action = z.infer<typeof ActionSchema>;
 export const PlanSchema = z.strictObject({ action: ActionSchema });
 export const GameplayPlan = z.strictObject({ action: Gameplay });
@@ -119,12 +138,14 @@ export const ObservationSchema = z.strictObject({
 export type Observation = z.input<typeof ObservationSchema>;
 export type ValidatedObservation = z.output<typeof ObservationSchema>;
 
+function ordinaryText(text: string) {
+  return plainText(text) && text.trim() !== '' && !text.normalize('NFKC').trimStart().startsWith('/');
+}
 export const CommandSchema = z.strictObject({
   requestId: IdSchema,
   ownerId: IdSchema,
   ownerName: Player.optional(),
-  instruction: z.string().min(1).max(512).refine(text =>
-    plainText(text) && text.trim() !== '' && !text.normalize('NFKC').trimStart().startsWith('/')),
+  instruction: z.string().min(1).max(512).refine(ordinaryText),
   observation: ObservationSchema,
 });
 export type OwnerCommand = z.input<typeof CommandSchema>;
@@ -154,12 +175,21 @@ export const Site = z.strictObject({
   p.rows.length === s.depth + 3 && p.rows.every((row, i) => row.length === s.width
     && (i === 0 || !row.includes('?')) && (i >= 3 || !row.includes('T')))));
 export type Site = z.infer<typeof Site>;
+/** What the crew knows, can get and holds, by family. A limit counts for each block of its line separately. */
+export const Offer = z.array(z.strictObject({
+  family: Item, state: z.enum(['discovered', 'obtainable', 'in_stock']),
+  blocks: z.array(Item).min(1).max(designLimits.offerBlocks),
+  note: z.string().min(1).max(96).regex(/^[\p{L}\p{N} ,.;:'()-]+$/u).optional(),
+  limit: stock.optional(),
+})).max(designLimits.offerLines).refine(lines =>
+  lines.reduce((total, line) => total + line.blocks.length, 0) <= designLimits.offerBlocks);
+export type Offer = z.infer<typeof Offer>;
+const offered = z.array(Item).max(designLimits.offerBlocks);
 export const HouseSurvey = z.strictObject({
   resources: Site.shape.resources.unwrap().refine(r=>r.columns>0), surroundings: Site.shape.surroundings.unwrap(),
-  materials:z.array(z.string().regex(buildingBlock)).min(1).max(32),
-  gatherable:z.array(z.string().regex(buildingBlock)).max(32),
-  stock:z.record(z.string().regex(buildingBlock),stock),
-  homes:stock, portal:z.boolean(),
+  materials: offered.min(1), gatherable: offered,
+  stock: z.record(Item, stock).refine(items => Object.keys(items).length <= designLimits.offerBlocks),
+  homes:stock, portal:z.boolean(), offer: Offer.optional(),
 });
 export type HouseSurvey = z.infer<typeof HouseSurvey>;
 
@@ -183,18 +213,22 @@ export type District = z.infer<typeof District>;
 const StudioSlot = z.strictObject({ ...Scope, alias: Alias, studioOnly: z.literal(true) });
 export type StudioSlot = z.output<typeof StudioSlot>;
 export const ArchitectureCommand = CommandSchema.extend({
+  // A design request also carries the map, the offers and, for a megabase, what the neighbours look like.
+  instruction: z.string().min(1).max(designLimits.request).refine(ordinaryText), offer: Offer.optional(),
   observation: z.union([ObservationSchema, StudioSlot]),
   site: Site.optional(), palette: MaterialChoices.optional(), district: District.optional(), house: HouseSurvey.optional(),
   preview:z.literal(true).optional(),
-}).refine(c => (!c.district || (!c.site && !c.palette)) && (!(c.house || c.preview) || (!c.site && !c.district && !c.palette)));
+  // Why the server could not use the design before this one. Written by its checks.
+  problem: z.string().min(1).max(designLimits.detail).refine(plainText).optional(),
+}).refine(c => (!c.district || (!c.site && !c.palette)) && (!(c.house || c.preview) || (!c.site && !c.district && !c.palette)) && (!c.problem || !!c.house));
 
 export const ProposalSchema = z.strictObject({
   ...Reference,
   action: ActionSchema,
   source: z.enum(['deterministic', 'ollama', 'api', 'chatgpt', 'fallback']),
-  drawingIssue: z.enum(drawingIssues).optional(),
-}).refine(p => !p.drawingIssue || p.source === 'fallback' && p.action.type === 'wait')
-  .refine(p => p.source === 'chatgpt' || p.action.type !== 'schematic' && p.action.type !== 'drawing' && (p.action.type !== 'design' || !p.action.district));
+}).refine(p => p.source === 'chatgpt' ? p.action.type !== 'refused'
+  : p.action.type !== 'schematic' && p.action.type !== 'drawing' && p.action.type !== 'masterplan' && (p.action.type !== 'design' || !p.action.district)
+    && (p.action.type !== 'refused' || p.source === 'fallback'));
 export type Proposal = z.infer<typeof ProposalSchema>;
 
 export const OutcomeSchema = z.strictObject({

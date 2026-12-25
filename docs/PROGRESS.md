@@ -1,8 +1,101 @@
 # Progress · December 24, 2026
 
+## December 24 · Integration with e8f0d9f
+
+The local merge keeps the crew scheduler, materials, workshops and megabases from e8f0d9f together with xhigh schematic generation, terrain previews, crew recovery and site permission checks from 9b4ba00. See [0052](DECISIONS/0052-astra-schematic-files.md).
+
+- The [two orders](TESTING.md#two-orders-at-once-and-the-building-scenes) finished in two disposable seed 1 runs with 25 residents. The last run passed at 12,077 ticks. The lodge went from 476 to 1,240 verified and the cottage from 130 to 142. Both yards passed cleanup.
+- The [sealed window](TESTING.md) exposed two integration failures. First the crew waited at 33 of 34. Then it fitted the beam and replaced the glass but waited at 34 of 34 for an injured worker. With verified ownership of the glass and final site inspection, the two-person windowRest case passed at 772 ticks. The protected-area and snowy eave fixtures passed at 713 and 193 ticks.
+- The general smokeTest passed both phases at 362 and 1,743 ticks. The three-person shelter checks passed at 1,657 ticks for smokeBase and 1,433 ticks for smokeWilderness on seed 1. With a simulated xhigh response, the ordered and automatic house [bridge fixtures](TESTING.md#astra-house-drawings) finished all 97 blocks at 877 and 682 ticks. Standalone Sunspire replay preserved 41,561 occupied cells across 198 states in a 97 × 97 × 50 file.
+- The offline Studio repair scenarios passed for the cottage (622 blocks, two answers) and Aurelia (56,375 blocks, 29 answers across the master plan and sections).
+- Windows, JDK 25 and Node 24.24.0. Java build passed with 1,665 tests passing and one skipped. Controller passed 159 tests, desktop passed 236 and its production build passed. Native host passed 58 with five ignored. No live server or external AI was used for these checks.
+
+## December 24 · Both houses get finished
+
+On `main`, not installed on a running server. Everything ran in disposable worlds, with no gifts of items during play, no external model and the shipped rate limits. The numbers were measured before the food and shield work was merged in, unless a line says otherwise. The reference is the snapshot that came with the [reproduction brief](CLAUDE_CONSTRUCTION_JOB.md).
+
+The [two orders](TESTING.md#two-orders-at-once-and-the-building-scenes) stood still because of many small things at once. Builders walked over the whole plot for each block and climbed a new pillar for every few. A teammate on a fruitless trip counted as supply for hours. A cell was given up because of snow nobody had looked at. Doors were drawn with a hinge the game never sets. After a restart old temporary blocks turned into obstacles. The change is described in [ADR 0046](DECISIONS/0046-building-crews.md).
+
+| Scene, seed 1, 25 residents | Before | Now |
+|---|---|---|
+| Lodge, undisturbed | 657 of 1,240 after 36,000 work ticks | finished, 16,856 |
+| Cottage, undisturbed | 136 of 142 after 36,000 | finished, 2,294 |
+| Longest pause of the lodge | 3,720 | 1,812 |
+| Clicks nobody could make, lodge | 5,587 | 5 |
+| Lodge with a raid | 654 after 36,000 | finished, 13,534 |
+| Cottage with a raid | 141 of 142 | finished, 2,241 |
+| Lodge over a restart | 613 after 36,000 | finished, 12,743 |
+| Cottage over a restart | 141 of 142 | finished, 2,644 |
+| Last twelve blocks of the cottage, three builders | 0 of 4 runs | 3 of 3 runs, 1,192 to 2,160 ticks |
+| Deaths | 0 | 0 |
+
+- **Speed with full packs.** One builder on the cottage 2,297 → 1,282 ticks, four builders on a small lodge 4,611 → 2,724. Sixteen builders finish the 1,240 blocks in 2,566 ticks where the old crew stood at 966 after 4,000. One run each. A timing of a real player does not exist, so there is no claim about human speed.
+- **Material.** Over the whole lodge about a third of the crew's time goes into fetching, a quarter into waiting, mostly for the course below, and a fifth to a quarter into walking. Laying blocks is one percent. Fetching and waiting are the next things to make faster.
+- **Hand-overs.** About a third of the hand-overs between builders succeed, as before. The longest one is shorter.
+
+**Together with the food and shield work.** One run each on the code that is on `main`:
+
+| Scene, seed 1 | Lodge | Cottage | Longest pause of the lodge |
+|---|---|---|---|
+| Undisturbed | finished, 16,051 | finished, 2,067 | 1,559 |
+| With a raid | finished, 18,246 | finished, 1,899 | 3,419 |
+| Over a restart | finished, 24,783 | finished, 2,704 | 6,923 |
+
+Nobody died and nothing was left over. Of two earlier restart runs on this merge one failed. Both houses stood, but a furnace and one block of dirt were left in the yard. The furnace is fixed: a builder waited on top of it, so nobody could take it away, and the rule for breaking blocks did not let a crew take a furnace from its own yard. `KilnTopProbe` shows both. **The dirt can still happen.** It was a step in a pit three deep beside the house, and the clean-up does not look below the ground beside the plot.
+
+On the same code `build` with 1,649 unit tests, `smokeBase`, `smokeWilderness` on seed 1, `smokeSchematicResume` and the wall and snow runs passed. `smokeCoordination` fails now and then, and did so before this work: with two servers on the machine it passed five of five here and five of six on the old `main`. In about one of twenty hand-overs the donor picks up its own logs and has to try again, which the scene counts as a failure. With more servers on the machine the split of work also comes too late for its 400 ticks.
+
+**Required checks.** On that code `build` and all the checks the brief lists passed. `smokeSiteHoles` failed in two of its 42 cases. The next section is about them.
+
+## December 24 · Builders that got stuck
+
+Not installed on a running server. Two of the 42 hole cases failed after the work above. Both pass now, and all 42 passed in one round on the final code. Limits and scenes are unchanged. `mate` still goes over its limit now and then: a helper without tools waits indoors while a teammate closes the last opening, and has to break a few boards by hand. It is out every time, after 174 to 264 ticks where 200 are allowed. The old code did the same (245 and 249).
+
+| Case | Before | Now, eight copies |
+|---|---|---|
+| `door-boards`: a nearly finished house with a ditch before its only door. Longest time in the ditch, 200 ticks allowed | 229 to 444, none of eight copies passed | 124 to 174, all passed |
+| `closet-bare`: a builder in a closed shaft of finished walls, then on top of the wall | five of twelve copies stayed up there or fell back in for good | out in 109 to 124, all passed |
+
+- **At the door** the builders spent up to 250 ticks indoors turning toward ground behind finished walls. They now look only at what shows through a gap from where they stand. For the rest they look out of the door first and leave the house (`lookRound`, `outFirst`). The same goes for a trip for earth or wood that starts indoors.
+- **On the wall** two things went wrong. A builder set out for logs from up there, where no walk leads down, and it stepped back into the shaft it had just left, because that was the only lower place it had seen. It now comes down before a trip and refuses a step off the wall while a shaft is the only known way (`firstDown`, `hop`). The way down is still a drop of up to five blocks and costs about half a heart.
+- **A third one turned up while checking.** One of four big runs hung for good at 1,236 of 1,240 blocks. A roof corner needs a column of supports, and the climbing pillar of a teammate stood in its place. The crew ticked those cells off as supported, the teammate took the pillar down again, and the next support up had nothing to rest on. The gap is older than this work. A support now counts only while a block stands there (`select` in `SchematicBuild`). The one exception is a support the crew took away on purpose because it shut the last open side of its own block (`unseal`). Without that exception a raid run of the first version of this fix hung at 1,236 of 1,240 for good: the crew removed that support 44 times and laid it again each time. `PropGoneProbe` shows it: never finished within 2,400 ticks before, 327 now.
+- **A fourth one, also older.** In about one of ten runs of `smokeSchematicResume` a builder needed one block of cobblestone or a torch while the only one was in the pack of a teammate on a climbing pillar. Asking for it failed, so it set out to make a pickaxe. In that treeless world the tools cost the last logs of the house, and the crew stood still. Such a trip came up in 2 of 21 runs of the old code (4,167 and 4,515 ticks where the others take 1,300 to 2,400) and in 2 of 16 with only the fixes above, both of them stuck for good. Nobody sets out any more while the packs at the site hold all that is missing, for up to 1,200 ticks (`CrewStock.soon`). Ten of ten runs then passed without such a trip, in 1,125 to 1,994 ticks.
+
+**Checks on the final code**, all in disposable worlds:
+
+| Scene | Result |
+|---|---|
+| Hole cases | 42 of 42 passed |
+| Two houses, plain | whole after 1,972 and 15,486 ticks |
+| Two houses with raids, three runs | whole after 2,661 to 4,192 and 13,026 to 15,743 ticks. The old code took 2,504 and 19,970 in one run on the same day |
+| Two houses with a restart | whole after 2,284 and 10,356 ticks |
+| `smokeSchematicResume`, three runs | passed in 1,591 to 1,936 ticks |
+| Base, wilderness seed 1, wall, snow, `KilnTopProbe`, `PropGoneProbe` | passed |
+| `./gradlew build` | 1,653 tests, none failed |
+
+The spread between runs is large. The small house alone took 940 to 1,317 ticks in seven runs of the new code and 890 to 1,296 in seven of the old, so no change of speed is claimed.
+
+Still open: `CrewStockProbe` leaves two of its twelve cases unfinished after 6,000 ticks, `flat` (the stone lies under snow and nobody has seen any) and `roof` (nobody has the last sandstone, and the nearest sand is 42 blocks away). The old code leaves the same two.
+
+## December 24 · Materials, Astra and large bases
+
+- **One shared book of finds.** What one resident sees, holds or finds in a chest counts for all of them and is saved with the world. 57 families are to be found, six are known from the first day. Each material is unknown, discovered, obtainable or in stock ([ADR 0044](DECISIONS/0044-materials-and-drawing-language.md)). In the scene six families were in the record 64 ticks after three residents had found them, and all six were back after a real restart with only a newcomer on.
+- **The drawing language** has shapes, sections and repeats in place of 96 single strokes, and knows direction, halves and joints of a block ([ADR 0048](DECISIONS/0048-drawing-language.md)). Of the 1,311 blocks of the game 1,072 can be drawn, 56 can never be placed by a player and 183 are left out on purpose.
+- **Shapes in the world.** 810 stairs, doors, lamps, walls, beds and the like were ordered in small yards and compared with the drawing: 685 exact, 123 with a difference that does not matter such as a leaf's distance, one wrong, one never laid.
+- **From a drawing to a house.** A cottage of 622 blocks in the new language went through Studio, the owner's approval and the building site. Six residents laid 608 of its blocks in 16,721 ticks. The model's answer was a prepared stand-in, because no paid request was made.
+- **Large bases** are planned as one master plan with up to 64 sections ([ADR 0050](DECISIONS/0050-megabases.md)). A drawing of 268,800 blocks is analysed in 3.0 seconds outside the server thread. A castle of eight sections and 2,032 blocks was finished by twelve residents in 17,179 ticks, with nothing wrong and nothing forgotten. The blocks lay ready in a depot. Nothing larger was built.
+- **Late game.** One enchanted shovel after four looks at the table brought 12 mycelium and mushroom blocks home. Glowstone (30 dust) and blackstone (25) came home in 1,413 ticks from a staged cavern. Quartz comes home but slowly: 92 pieces in 19,115 ticks over all trips that returned with any, about 208 ticks each. A traveller died in a lava lake on the last run. The step that led there is removed, and no scene has run since. An order for 40 quartz blocks was still at 0 after 6,400 ticks. Residents leave alone what somebody built in the Nether, shown by unit tests only.
+
+## December 24 · Chests in the houses, and blasts
+
+- **Storage.** Chests in a finished building belong to the crew's storage. New chests go into a house, and those that stand about are emptied, taken down and carried in. In the scene with a real restart in between four chests outside became none after 2,022 ticks, 176 of 208 goods lay indoors and another resident had fetched the other 32. A full pack was unloaded in 130 ticks without a new chest outside, and a player's private chest was not touched. A full house, joined chests and `/olympus sharehouse` have not run in a scene.
+- **Damage record.** Every block that a blast destroys near a building is noted with its state: 241 of 241 in the scene, none wrong, and the same after a restart. Before nothing was noted. ([ADR 0051](DECISIONS/0051-damage-record.md))
+- **Repairs.** Damaged houses are usually rebuilt, with known gaps after a restart or a Stop. After three creepers at once 37 of 310 blocks were gone, the house was whole again after 6,980 ticks and the chest contents were back. The scene with a restart has not passed in five runs: twice the house was whole and only a furnace or the crew was late, three times one or two blocks stayed open or the run crashed on a fault that is fixed. After Stop and Start 9 of 39 blocks were still open. Residents sometimes use up iron they picked up from a broken chest. Craters in the yard are mostly filled (57 open cells to 21, 139 to 38) but not completely, because residents dug new stairs there. They no longer start a mine beside a building, which no full scene has confirmed yet.
+- **Creepers near the houses.** Over eight situations with six rounds each there were 31 blasts near a house before and 7 now, 73 house blocks lost and 33. Six of the 7 blasts are a lone player with no resident near, whom nobody protects. Without that case it is 25 to 1. The game rules, the spawning and what a creeper can destroy are unchanged, so zero is not promised.
+
 ## December 24 · Astra schematic generation
 
-The local controller now requests GPT-6.3 Astra at xhigh for Studio and surveyed houses. The shared writer creates [Sponge v3 files](DECISIONS/0044-astra-schematic-files.md) from the returned title, states and coordinates. Studio accepts larger plots and directional, decorative, farming and redstone states. Mapped sites still restrict materials to their survey.
+The local controller now requests GPT-6.3 Astra at xhigh for Studio and surveyed houses. The shared writer creates [Sponge v3 files](DECISIONS/0052-astra-schematic-files.md) from the returned title, states and coordinates. Studio accepts larger plots and directional, decorative, farming and redstone states. Mapped sites still restrict materials to their survey.
 
 With Node 24.24.0, the [offline file test](TESTING.md#astra-house-drawings) packed the owner's Sunspire schematic into a synthetic completion, passed it through the standalone controller and reopened the resulting file in Studio. The title, 97 × 97 footprint, height 50, all 41,561 occupied coordinates and 198 distinct states matched. An independent Studio export and reopen also matched. This measures fidelity only. Live Astra quality, model support for the requested effort on the owner's account and generation time remain unverified.
 
@@ -86,6 +179,62 @@ Disposable runs with one empty-handed worker and no external model measured the 
 - [Three-worker shelters](TESTING.md#check-base) passed at normal speed. The empty-inventory base finished 32/32 with a torch. On seed 1, Atlas, Athena and Hermes spawned at (158, 71, 151), (162, 71, 155) and (151, 75, 154). The enclosure at (157, 71, 149) finished 31/31 before nightfall, unlit, at the 1,000-work-tick check.
 
 After the approved in-place restart, the running jar matched both test builds. The world ID, seed and all 25 agent identities, modes and priorities matched the pre-stop snapshot. During nine seconds of ordinary play the observed log counts for bot9, bot12 and bot22 rose from 2, 0 and 2 to 5, 4 and 5 spruce logs. The swimming measurements above come from disposable worlds.
+
+## December 23 · Food and shields for miners
+
+Not installed on a running server. Everything ran in disposable worlds, with no gifts of items and no change to the terrain.
+
+**What was wrong**
+
+- Miners were not allowed to hunt at all. Of 18 miners in the three runs before this change, two took anything to eat on the first descent. At 17 food or less a wound does not close, so one hit stayed for the rest of the trip.
+- The path search refuses a goal more than 32 blocks away. Every hunt that was allowed to look farther failed at once, also the emergency hunt of somebody starving.
+- A single ingot was smelted with a board even with coal in the pack. One miner stood there with eleven iron and could not make a pickaxe, because the furnace had burned the wood for the handle.
+- Coal burns on after the last ingot. A furnace that was still hot counted as "in use": it could neither be used again nor packed. In the three runs before, packing failed 38 times and worked 19 times.
+- In 30 of 43 samples of a miner that was hurt and too hungry to heal, there was rotten flesh in its pack. It was only eaten close to starvation. One miner died with six health and seven pieces of it.
+- With exactly three iron the pickaxe comes first, which is right. But the miner then went straight to the diamonds, where there is hardly any iron, and the shield never came.
+
+**What changed**
+
+- A miner with fewer than three portions takes an animal from a herd in plain sight, up to 48 blocks away, as long as two of the kind stay (`Hunt.forMine`). It does so by hand while it has no axe. On the default seed three of six miners still had none between tick 2,500 and 4,500, and had walked past the herds by then. If there is none in sight it walks back to a herd that somebody in the crew saw within 72 blocks (`HerdWalk`, `event=herd_walk`). The report only says where to walk. A herd that has moved on is nobody's mistake and is not visited twice.
+- A hunt walks up to a distant animal first and then checks everything again with a clear view.
+- Somebody hurt who is too hungry to heal cooks carried meat where it stands (`FieldMeal`, `event=field_meal`). Without the means for that it eats raw red meat, and then rotten flesh, but only after a minute with the wound (`MealPolicy.endured`).
+- With two or more coal in the pack one of them pays for a small batch while wood is short. A hot, empty furnace may be used again or packed. Fuel it did not need comes back.
+- The miner packs eight more boards until it has a shield, smelts the ingot for the shield in the same fire as those for the pickaxe, and looks for a fourth iron for up to 1,800 ticks before it goes deeper (`event=shield_iron`).
+
+**Before and after.** `smokeNights -PnightsCrew=10 -PnightsTicks=48000`, ten players without any items, one run for each seed. "Before" is `a262688`, "now" is the final code.
+
+| | Default seed | Seed 791 | Seed 100 | Together |
+| --- | --- | --- | --- | --- |
+| Miners' samples in caves without a shield, after tick 12,000 | 24%, now 16% | 47%, now 38% | 55%, now 7% | 42%, now 20% |
+| Miners' samples hurt and too hungry to heal | 0%, now 0% | 22%, now 9% | 25%, now 2% | 16%, now 3% |
+| Bots that made a diamond pickaxe | 6, now 6 | 5, now 8 | 1, now 3 | 12, now 17 of 30 |
+| Field furnace packed / left behind | 5 / 11, now 15 / 1 | 7 / 13, now 18 / 1 | 7 / 14, now 15 / 0 | |
+| Meals eaten | 8, now 5 | 4, now 10 | 12, now 7 | 24, now 22 |
+| First house, tick | 15,035, now 14,327 | 12,398, now 15,529 | 18,897, now 26,887 | |
+| Deaths | 0, now 2 | 3, now 3 | 5, now 1 | 8, now 6 |
+| of these, miners | 0, now 1 | 0, now 3 | 2, now 1 | 2, now 5 |
+
+Miners are better equipped. **That fewer of them die is not shown.** Three runs are too few to count deaths, so here are all full runs of this length: about one miner died in each of the 28 before this work (28 in all, on several versions), and about one in each of the 8 with it (8 in all). Deaths of the whole crew went from 1.9 to 1.4 for each run.
+
+The first house came later on two seeds. The style of the house is drawn anew for each world and moves this time by thousands of ticks. With the same style (`-PnightsStyle=medieval`, seed 100, 30,000 ticks, one run each) it was finished at tick 22,716 before and at 17,219 now. In those two runs the crew ate two meals before and nine now, and one bot died in each.
+
+**Still open**
+
+- Miners drown. Two of the last eight miners who died did, and at least two before this work. Sand or gravel falls into a flooded shaft, the miner swims up under solid rock and does not cut its way out in time. This has nothing to do with food or shields and is the next thing to look at.
+- The other deaths of miners are mostly skeletons, three of them before tick 13,000, when nobody has a shield yet.
+- Only four of 18 miners had food on the first descent of the final runs, three of them on the default seed. On seed 100 there is hardly a herd near the start. On seed 791 there are mostly one or two animals of a kind, and those are left alone on purpose.
+- Miners spend more of the first 13,800 ticks on wood: 27% before and 34% now on the default seed, 11% and 21% on seed 791, 21% and 22% on seed 100. The first iron pickaxe came later on the default seed (tick 13,570 after 7,610) and earlier on the other two.
+- Five tests fail now and then or always, on `a262688` in the same way, and were not repaired. `smokeCommons` is the known case from the entry below. `smokeFoodRequest` always fails: the helper now walks to the patient, and the test expects the patient to come. `smokeLoadedReturn -PridgeReturn=true -PshaftReturn=fieldMiner` starts a hunt although a plot is free (once in three runs before, three times in four now). `smokeProgression` can stall at a lectern. `smokeMining -PmineFlood=trapped` failed once in 12 runs before and four times in 13 now. There the miner always gets out. If it does not pick up the first stone it broke, it climbs onto its own cobblestone dam, and the test only accepts the rock on the other side. This held in all 25 runs.
+
+**Checks**
+
+All 1,139 Java unit tests pass, and the full build. In disposable worlds 147 server scenarios ran in one round on the final code: 139 passed at the first try. The five cases above failed, and so did three others:
+
+- `smokeFoodTrip -PfoodTrip=furnace` failed because the server did not confirm a workbench, so nothing was cooked. That happens on `a262688` too, in 4 of 17 food trips.
+- `smokeFoodTrip` in the field case: the bot ate and came home. Either the test overlooked the campfire or the bot left its charcoal behind, and the log does not tell which. The test now looks two blocks around the cook and not only beside it, and says which of the two is missing. All 20 food trips after that passed.
+- `smokeCraters` left one block of 46 open beside a door, because no place to stand on was found. It passed 3 of 3 times afterwards, as it does on `a262688`, and in the six rounds before.
+
+The scene for hunting by hand (`-PmineBay=fists`) ran on its own and passed. `smokeBase` took 1,709 ticks and `smokeWilderness` on seed 1 took 2,194. `smokeCoordination` passed alone on the machine with and without `-PawaitDesign=true`. The controller and the desktop app were not changed and not tested.
 
 ## December 23 · First tools and diamond gear
 

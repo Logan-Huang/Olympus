@@ -68,6 +68,6 @@ assert.equal(result.height,height);
 assert.equal(result.blocks.length,blocks.length);
 for(const [i,{x,y,z,state}] of result.blocks.entries()) {
   const source=blocks[i];
-  assert.ok(source.x===x&&source.y===y&&source.z===z&&state==='minecraft:'+source.state,'Changed cell '+i);
+  assert.ok(source.x===x&&source.y===y&&source.z===z&&state===source.state,'Changed cell '+i);
 }
 console.log('Offline .schem verified',width,depth,height,blocks.length,'occupied,',weight.size,'states');

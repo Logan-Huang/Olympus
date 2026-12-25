@@ -18,7 +18,8 @@ import java.util.Objects;
  * the recorded origin. Verified cells are rechecked against the world before they count again.
  */
 final class SchematicArchive implements AutoCloseable {
-    private static final int MAX_SITES = 64;
+    /** A large base leaves one receipt for each of its sections. */
+    private static final int MAX_SITES = 512;
     private static final int MAX_BYTES = 24 * 1024 * 1024;
 
     record Site(String fingerprint, String name, int x, int y, int z, int width, int height, int length, int targets,
@@ -109,11 +110,18 @@ final class SchematicArchive implements AutoCloseable {
 
     /** The newest unfinished receipt. Sites are kept in the order they were last recorded. */
     Site latestUnfinished() {
-        for (int i = snapshot.sites.size() - 1; i >= 0; i--) if (!snapshot.sites.get(i).complete()) return snapshot.sites.get(i);
+        for (int i = snapshot.sites.size() - 1; i >= 0; i--)
+            if (!snapshot.sites.get(i).complete() && !MegabaseLoader.owns(snapshot.sites.get(i).name())) return snapshot.sites.get(i);
         return null;
     }
 
     List<Site> finished() { return snapshot.sites.stream().filter(Site::complete).toList(); }
+
+    /** Whether something else than this base stands or is planned in the box. */
+    boolean occupiedBeside(String base, int x, int y, int z, int w, int h, int l) {
+        for (var site : snapshot.sites) if (site.overlaps(x, y, z, w, h, l) && !site.name().startsWith(base + "#")) return true;
+        return false;
+    }
 
     /** Refuse a new site over a different recorded build. */
     boolean occupied(String fingerprint, int x, int y, int z, int w, int h, int l) {
@@ -123,8 +131,9 @@ final class SchematicArchive implements AutoCloseable {
         return false;
     }
 
-    boolean covers(int x, int y, int z) {
-        for (var site : snapshot.sites) if (site.overlaps(x, y, z, 1, 1, 1)) return true;
+    /** Inside a house built from a drawing. Bounded by {@link #MAX_SITES}. */
+    boolean covers(int x, int y, int z, boolean finished) {
+        for (var site : snapshot.sites) if ((site.complete() || !finished) && site.overlaps(x, y, z, 1, 1, 1)) return true;
         return false;
     }
 
@@ -144,6 +153,19 @@ final class SchematicArchive implements AutoCloseable {
             updated.remove(victim);
         }
         snapshot = new Snapshot(1, updated, snapshot.ownerHouse);
+        writer.publish(snapshot);
+    }
+
+    /** The receipts of one section of a base: its floor, which can lie on a terrace further down, and all of it. */
+    List<Site> parts(String prefix, int x, int z) {
+        return snapshot.sites.stream().filter(s -> s.x() == x && s.z() == z && s.name().startsWith(prefix)).toList();
+    }
+
+    /** The receipt of a finished floor goes once the job for the whole section has taken over its blocks. */
+    void retire(Site old) {
+        var rest = new ArrayList<>(snapshot.sites);
+        if (!rest.remove(old)) return;
+        snapshot = new Snapshot(1, rest, snapshot.ownerHouse);
         writer.publish(snapshot);
     }
 

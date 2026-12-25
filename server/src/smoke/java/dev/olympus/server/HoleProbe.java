@@ -225,6 +225,12 @@ public final class HoleProbe {
             pit.fill(-1, -4, -1, 1, -4, 2, Blocks.WATER.defaultBlockState());
             pit.fill(0, -4, 0, 0, -4, 1, Blocks.DIRT.defaultBlockState());
         });
+        // A sand bed that a crew has dug out, two deep and with far more floor than any hole.
+        SHAPES.put("basin", pit -> {
+            pit.fill(-14, -3, -4, 12, -1, 3, Blocks.SAND.defaultBlockState());
+            pit.dig(2, ONE);
+            for (int x = -12; x <= 10; x++) for (int z = -2; z <= 1; z++) pit.dig(2, new int[]{x, z});
+        });
         // Knee-deep in running water, in natural rock, under the stone the crew has put against it before. Water falls down
         // all four corners, so that every wall there is to cut has some beside it.
         SHAPES.put("fall", pit -> {
@@ -255,7 +261,7 @@ public final class HoleProbe {
 
     private static List<Case> cases() {
         var list = new ArrayList<Case>();
-        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin", "notch", "leaf", "aquifer", "seep", "fall").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
+        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin", "notch", "leaf", "aquifer", "seep", "fall", "basin").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
             list.add(new Case(shape, pack, "walk", 1200));
         for (var shape : List.of("1x1d2", "2x1d2", "2x1d3", "2x2d3")) for (var pack : List.of("empty", "dirt"))
             list.add(new Case(shape, pack, "gather", 1800));
@@ -272,6 +278,7 @@ public final class HoleProbe {
         for (var pack : List.of("empty", "dirt")) list.add(new Case("leaf", pack, "walk", 1800));
         for (var shape : List.of("aquifer", "seep")) for (var pack : List.of("empty", "dirt", "pick")) list.add(new Case(shape, pack, "walk", 2400));
         for (var shape : List.of("1x1d2", "1x1d3", "2x1d2", "stone2", "cave")) for (var pack : List.of("empty", "dirt")) list.add(new Case(shape, pack, "share", 1800));
+        for (var pack : List.of("empty", "dirt", "logs")) list.add(new Case("basin", pack, "walk", 2400));
         for (var pack : List.of("pick", "full")) list.add(new Case("fall", pack, "walk", 2400));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
         list.add(new Case("workface", "pick", "quarry", 1500));

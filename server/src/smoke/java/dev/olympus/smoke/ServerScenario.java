@@ -174,11 +174,16 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     private int startTick;
     private long startNanos;
     private boolean workStarted;
+    private dev.olympus.server.SiteLab siteLab;
+    private dev.olympus.server.SiteLab siteLab() {
+        if (siteLab == null) siteLab = dev.olympus.server.SiteLab.open(phase);
+        return siteLab;
+    }
     private boolean finished;
 
     @Override
     public void onInitializeServer() {
-        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 255) || (phase >= 180 && phase <= 183) || phase == 220 || phase == 262 || phase == 263 || (phase >= 190 && phase <= 194) || phase == 200 || (phase >= 210 && phase <= 214) || phase == 264 || phase == 276 || phase == 277 || phase == 278 || phase == 279 || phase == 260 || phase == 270 || phase == 272 || phase == 274, "Missing test phase");
+        check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 255) || (phase >= 180 && phase <= 183) || phase == 220 || phase == 262 || phase == 263 || (phase >= 190 && phase <= 194) || phase == 200 || (phase >= 210 && phase <= 214) || phase == 264 || phase == 276 || phase == 277 || phase == 278 || phase == 279 || phase == 260 || phase == 270 || phase == 272 || phase == 274 || phase >= 280 && phase <= 282, "Missing test phase");
         if (phase == 78)
             net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(entrance::prepare);
         if (phase == 79)
@@ -187,7 +192,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
             if (finished) return;
             server = current;
             try {
-                check(++ticks < (phase == 274 ? dev.olympus.server.NightsProbe.budget() + 6000 : phase == 276 ? dev.olympus.server.HoleProbe.limit() : phase == 277 ? dev.olympus.server.WildHoleProbe.limit() : phase == 278 ? dev.olympus.server.SiteHoleProbe.limit() : phase == 272 ? MeleeDuelProbe.limit() : phase == 270 ? RangedDuelProbe.limit() : phase == 260 ? dev.olympus.server.TreeFellingProbe.limit() : phase == 182 ? dev.olympus.server.NetherSearchProbe.limit() : phase >= 245 && phase <= 247 ? dev.olympus.server.OrdinaryHouseProbe.limit() : phase == 220 ? dev.olympus.server.TimberFieldProbe.limit() : phase >= 225 && phase <= 229 ? Integer.getInteger("olympus.test.realTicks", 12000) + 6000 : phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase >= 240 && phase <= 248 ? dev.olympus.server.HouseProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 190 && phase <= 194 ? 150000 : phase >= 210 && phase <= 214 ? 30000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? MiningProbe.limit() : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : phase == 32 ? provisions.limit() : 3200), "Timeout at step " + step);
+                check(++ticks < (phase >= 280 && phase <= 282 ? siteLab().limit() : phase == 274 ? dev.olympus.server.NightsProbe.budget() + 6000 : phase == 276 ? dev.olympus.server.HoleProbe.limit() : phase == 277 ? dev.olympus.server.WildHoleProbe.limit() : phase == 278 ? dev.olympus.server.SiteHoleProbe.limit() : phase == 272 ? MeleeDuelProbe.limit() : phase == 270 ? RangedDuelProbe.limit() : phase == 260 ? dev.olympus.server.TreeFellingProbe.limit() : phase == 182 ? dev.olympus.server.NetherSearchProbe.limit() : phase >= 245 && phase <= 247 ? dev.olympus.server.OrdinaryHouseProbe.limit() : phase == 220 ? dev.olympus.server.TimberFieldProbe.limit() : phase >= 225 && phase <= 229 ? Integer.getInteger("olympus.test.realTicks", 12000) + 6000 : phase >= 93 && phase <= 96 ? dev.olympus.server.SchematicProbe.limit() : phase >= 240 && phase <= 248 ? dev.olympus.server.HouseProbe.limit() : phase == 90 && Boolean.getBoolean("olympus.test.customHall") ? 81000 : phase >= 190 && phase <= 194 ? 150000 : phase >= 210 && phase <= 214 ? 30000 : phase >= 160 ? 40000 : phase >= 44 ? 24000 : phase == 27 ? colony.limit() : phase == 30 || phase == 37 ? 6000 : phase == 29 ? 11000 : phase == 26 || phase == 34 || phase == 35 ? 5000 : phase == 25 ? MiningProbe.limit() : phase == 20 ? 56000 : phase == 18 ? 12000 : phase == 17 ? endurance.limit() : phase == 12 ? wilderness.limit() : phase == 6 ? 5400 : phase == 32 ? provisions.limit() : 3200), "Timeout at step " + step);
                 advance();
             } catch (Exception | AssertionError failure) {
                 LOG.error("SMOKE FAILED phase={} step={}", phase, step, failure);
@@ -203,7 +208,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
         switch (step) {
             case WORK -> {
                 var worker = phase == 55 || phase == 56 || phase == 63 || phase >= 170 && phase <= 179 || phase >= 190 && phase <= 194 ? list.getPlayerByName("AI.Hades") : atlas;
-                if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && !(phase >= 240 && phase <= 244) && phase != 248 && phase != 251 && !(phase >= 262 && phase <= 263 && workStarted) && (worker == null || !worker.onGround() && !workStarted)) return;
+                if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && !(phase >= 240 && phase <= 244) && phase != 248 && phase != 251 && phase < 280 && !(phase >= 262 && phase <= 263 && workStarted) && (worker == null || !worker.onGround() && !workStarted)) return;
                 workStarted = true;
                 boolean done = switch (phase) {
                     case 44 -> delivery.tick(server, this::command);
@@ -292,6 +297,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                     }
                     case 272 -> meleeDuels.tick(server, this::command);
                     case 274 -> nights.tick(server);
+                    case 280, 281, 282 -> siteLab().tick(server, this::command);
                     default -> throw new AssertionError("Invalid work scenario");
                 };
                 if (done) pass();
@@ -364,7 +370,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
                 command("list");
                 command("status");
                 if (phase == 44 || phase >= 50) {
-                    if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && !(phase >= 240 && phase <= 244) && phase != 248 && phase != 251) command(phase == 55 || phase == 56 || phase == 63 || phase >= 170 && phase <= 179 || phase >= 190 && phase <= 194 ? "spawn Hades" : "spawn Atlas");
+                    if (phase != 58 && phase != 64 && phase != 66 && phase != 68 && phase != 90 && !(phase >= 93 && phase <= 96) && !(phase >= 240 && phase <= 244) && phase != 248 && phase != 251 && phase < 280) command(phase == 55 || phase == 56 || phase == 63 || phase >= 170 && phase <= 179 || phase >= 190 && phase <= 194 ? "spawn Hades" : "spawn Atlas");
                     step = Stage.WORK;
                     return;
                 }
@@ -975,7 +981,7 @@ public final class ServerScenario implements DedicatedServerModInitializer {
         run(input, true, LevelBasedPermissionSet.ADMIN);
         // Action fixtures issue precise orders and must start from rest. The colony
         // probe deliberately uses the production join defaults with no overrides.
-        if (phase != 27 && phase != 255 && !(phase >= 225 && phase <= 229) && phase != 220 && phase != 274 && !(phase >= 245 && phase <= 247) && input.startsWith("spawn ")) {
+        if (phase < 280 && phase != 27 && phase != 255 && !(phase >= 225 && phase <= 229) && phase != 220 && phase != 274 && !(phase >= 245 && phase <= 247) && input.startsWith("spawn ")) {
             String alias = input.substring("spawn ".length());
             run("mode " + alias + " manual", true, LevelBasedPermissionSet.ADMIN);
             run("combat " + alias + " false", true, LevelBasedPermissionSet.ADMIN);

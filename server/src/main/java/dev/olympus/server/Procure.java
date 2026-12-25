@@ -41,6 +41,10 @@ final class Procure implements Skill {
     private int steps, stalls, expeditions, registered, settle, waiting, lastStock = -1;
     private Outcome outcome = Outcome.RUNNING;
     private String refusal, shortfall;
+    /** Ticks that the order may go on without a single piece, or 0 for as long as it takes. */
+    private int patience;
+    private int most = -1, vain;
+    private boolean spent;
 
     Procure(Tasks tasks, Agent agent, String item, int goal, MineTrail trail, Jobs jobs) {
         this(tasks, agent, List.of(new Procurement.Want(item, goal)), trail, jobs);
@@ -55,6 +59,30 @@ final class Procure implements Skill {
         this.trail = trail;
         this.jobs = jobs;
         detail = "planning " + label();
+    }
+
+    /**
+     * For a building site, where others can look elsewhere. Without a single piece in this time the worker comes up again.
+     * The way down to the ore counts extra.
+     */
+    Procure within(int ticks, int y) {
+        boolean ore = wants.stream().anyMatch(want -> FieldMaterials.ORES.contains(want.item()));
+        patience = ticks + (ore ? DEEPER * Math.clamp(y - ORE, 0, 100) : 0);
+        return this;
+    }
+    /** A stair takes about so long for one block down. Iron begins at this height. */
+    private static final int DEEPER = 20, ORE = 16;
+    /** It came home because it found nothing. */
+    boolean spent() { return spent; }
+
+    /** Pieces of the order in the pack, raw ones as well. */
+    private int pieces(EntityPlayerMPFake p) {
+        int sum = 0;
+        for (var want : wants) {
+            sum += stock(p, want.item());
+            if (want.item().endsWith("_ingot")) sum += stock(p, "raw_" + want.item().substring(0, want.item().length() - "_ingot".length()));
+        }
+        return sum;
     }
 
     /** What will be carried on success. Shorter than the order once part of it had to be given up. */
@@ -90,6 +118,19 @@ final class Procure implements Skill {
                 && p.getBlockY() <= departure.getY() + 3 && !p.blockPosition().equals(bank)
                 && !CaveAscent.underBank(p) && !CaveAscent.rockAbove(p))
             bank = p.blockPosition().immutable();
+        if (patience > 0 && !spent && ++vain % 20 == 0) {
+            int have = pieces(p);
+            if (have > most) {
+                most = have;
+                vain = 0;
+            } else if (vain > patience && p.onGround() && (current == null || current.yieldForRetreat(p))) {
+                Olympus.LOG.info("event=procure_spent agent={} item={} at={} ticks={}", agent.alias(), wants.getFirst().item(), p.blockPosition().toShortString(), vain);
+                spent = true;
+                if (current != null) current.stop(p);
+                current = null;
+                running = null;
+            }
+        }
         if (current != null) {
             // A mined order ends on the bank. The next job (delivery, armor
             // or construction) chooses the actual destination. Walking all
@@ -124,7 +165,7 @@ final class Procure implements Skill {
         }
         var inventory = MenuActions.inventory(p);
         int have = Procurement.held(wants, inventory);
-        if (Procurement.met(wants, inventory)) {
+        if (spent || Procurement.met(wants, inventory)) {
             // Climb out of any mine first, so the hand-over starts on the surface.
             var back = trail.active() ? trail.retrace(tasks, p, false, true) : null;
             if (back != null && back.action() != null) return start(p, null, back.action(), "returning to the surface");
@@ -140,6 +181,7 @@ final class Procure implements Skill {
                 Skill ascent = LoadedReturn.stairs(tasks, target, 0.7).fromTunnel(trail.tunnelSide()).ravineBank();
                 return start(p, null, ascent, "climbing out of the ravine");
             }
+            if (spent && have == 0) return fail("no " + label() + " in " + vain + " ticks");
             detail = "holding " + have + " " + label();
             return outcome = Outcome.SUCCESS;
         }
@@ -288,6 +330,8 @@ final class Procure implements Skill {
         int stage = switch (goal) { case STONE -> 3; case IRON -> 5; case DIAMOND, LAVA -> 8; };
         var site = tasks.landmarks.prospect(p, tasks, trail, stage, failed);
         if (site != null) return site.action();
+        // Out of the village first. Beside a house all four headings are refused.
+        if (!trail.active() && Craters.homeGround(p.level(), p.blockPosition())) return new Relocate(tasks.claims(), tasks.claims().prospect(p));
         var branch = trail.branch(p.blockPosition(), dir);
         if (branch != null) return new Prospect(tasks, branch, failed >= 2 && trail.length() > 1, trail, goal, requested);
         var back = trail.backtrack(tasks, p);

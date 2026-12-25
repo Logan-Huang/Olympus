@@ -14,6 +14,7 @@ import net.minecraft.world.phys.Vec3;
 final class Prospect extends JobSteps {
     enum Goal { STONE, IRON, DIAMOND, LAVA }
     static final int DIAMOND_LEVEL = -58;
+    private static final String HOME_GROUND = "no mine beside a house or in a crater";
     private static final java.util.List<BlockPos> VEIN = veinOffsets();
     private static final java.util.List<BlockPos> DEEP_SAMPLE = sampleOffsets();
 
@@ -233,6 +234,8 @@ final class Prospect extends JobSteps {
             firstIron = inv.countItem(Items.RAW_IRON);
         }
         if (fleeing != null) return fail(threat + " beside the face at " + fleeing.toShortString());
+        // Whoever has just filled a crater or left a house still stands there.
+        if (cuts == 0 && strides == 0 && Craters.homeGround(p.level(), p.blockPosition())) return fail(HOME_GROUND);
         if (!p.onGround() || p.isInLiquid() || p.getHealth() <= 6) return fail("need footing and health");
         if (found.test(p)) {
             trail.record(p, p.blockPosition());
@@ -457,6 +460,7 @@ final class Prospect extends JobSteps {
         if (strides > 0 && (trail.tread(ahead.below()) || trail.tread(ahead) || trail.tread(ahead.below(2))))
             return null;
         if (claims.inYard(ahead)) return fail("reserving the town work area");
+        if (Craters.homeGround(p.level(), ahead)) return fail(HOME_GROUND);
         // A previously witnessed dry rise is preferable to reopening a water pocket or ravine.
         if (detour && bank == null) {
             var view = new NavigationTerrain(p, false, true);

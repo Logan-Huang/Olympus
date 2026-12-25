@@ -26,6 +26,7 @@ final class LiveSurface {
     private static final List<Offset> OFFSETS = offsets();
     private final LinkedHashMap<Long, Entry> tiles = new LinkedHashMap<>();
     private final SurfaceArchive archive;
+    private final DiscoveryArchive learned;
     private boolean changed;
     private int lastSave;
     private int cursor;
@@ -45,6 +46,7 @@ final class LiveSurface {
             tiles.put(ChunkPos.pack(tile.x, tile.z), new Entry(-240, tile));
             groves.restore(tile);
         }
+        learned = new DiscoveryArchive(root, archive.palette);
     }
 
     List<String> surroundings(int centerX, int centerZ) {
@@ -55,6 +57,7 @@ final class LiveSurface {
     }
 
     StudioPalette palette() { return archive.palette; }
+    Discoveries discoveries() { return learned.discoveries; }
 
     /** Use only existing surface tiles. Decode each tile at most once per requested plan. */
     DistrictLayout.Chart districtChart() {
@@ -76,6 +79,8 @@ final class LiveSurface {
     Surface snapshot(int tick, boolean shutdown) {
         changed |= palette().takeChange();
         var surface = new Surface(COLORS, tiles.values().stream().map(Entry::tile).toList(), palette().blocks(), palette().choices());
+        if (shutdown) learned.close();
+        else learned.flush();
         if (shutdown || changed && tick - lastSave >= 600) {
             archive.save(surface.tiles, shutdown);
             lastSave = tick;
@@ -108,7 +113,7 @@ final class LiveSurface {
             if (chunk == null || !chunk.hasPrimedHeightmap(Heightmap.Types.WORLD_SURFACE)
                     || !level.getWorldBorder().isWithinBounds(chunk.getPos())) continue;
             budget--;
-            var pixels = capture(chunk, x, z);
+            var pixels = capture(chunk, x, z, player);
             var tile = new Tile(x, z, Base64.getEncoder().withoutPadding().encodeToString(pixels));
             if (previous == null || !previous.tile.equals(tile)) {
                 changed = true;
@@ -122,7 +127,7 @@ final class LiveSurface {
         }
     }
 
-    private byte[] capture(LevelChunk chunk, int x, int z) {
+    private byte[] capture(LevelChunk chunk, int x, int z, net.minecraft.server.level.ServerPlayer viewer) {
         var pos = new BlockPos.MutableBlockPos();
         var seen = new java.util.HashSet<net.minecraft.world.level.block.Block>();
         var pixels = new byte[512];
@@ -134,9 +139,9 @@ final class LiveSurface {
             if (y < chunk.getMinY() || y < -64 || y > 446) continue;
             pos.set(x * 16 + dx, y, z * 16 + dz);
             var state = chunk.getBlockState(pos);
-            if (seen.add(state.getBlock()) && state.getBlock().asItem() instanceof net.minecraft.world.item.BlockItem) {
+            if (seen.add(state.getBlock())) {
                 var id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock());
-                if (id.getNamespace().equals("minecraft")) palette().observe(id.getPath());
+                if (id.getNamespace().equals("minecraft")) discoveries().seen(id.getPath(), () -> FieldOfView.witness(viewer, pos));
             }
             int color = state.is(BlockTags.LEAVES) ? GroveChart.LEAVES : state.is(BlockTags.LOGS) ? GroveChart.LOGS
                     : state.getMapColor(chunk, pos).id;

@@ -114,6 +114,18 @@ final class Salvage {
                 && !DropVeto.of(level).contains(item.getUUID(), level.getGameTime());
     }
 
+    /** A player threw this down or lost it by dying. {@code residents} are the crew's own. */
+    static boolean players(ItemEntity item, java.util.Set<UUID> residents) {
+        var thrower = ((DropOrigin) item).olympus$thrower();
+        return thrower != null && !residents.contains(thrower.getUUID())
+                || item.level() instanceof ServerLevel level && DropVeto.of(level).contains(item.getUUID(), level.getGameTime());
+    }
+
+    /** A player died near here within the last five minutes. */
+    boolean diedNear(Level level, Vec3 at) {
+        return privateSites.stream().anyMatch(zone -> zone.world == level.dimension() && zone.until > level.getGameTime() && zone.site.distanceToSqr(at) <= 20 * 20);
+    }
+
     boolean protectedDrop(ItemEntity item) {
         for (var zone : privateSites)
             if (zone.world == item.level().dimension() && zone.until > item.level().getGameTime()

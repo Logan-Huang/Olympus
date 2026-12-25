@@ -31,6 +31,8 @@ final class Quarry implements Skill {
 
     boolean exhausted() { return exhausted; }
 
+    boolean slate() { return source == Blocks.DEEPSLATE; }
+
     /** Stone still owed on this order, for resuming it after a night's sleep. */
     int remaining() { return count - pickups.cuts; }
 
@@ -124,7 +126,7 @@ final class Quarry implements Skill {
         for (int i = 0; i < QuarryScan.PER_TICK && !scan.exhausted(); i++) {
             var offset = scan.next();
             var pos = origin.offset(offset.x(), 0, offset.z());
-            if (inaccessible.contains(pos) || claims.building(pos) || claims.inYard(pos)
+            if (inaccessible.contains(pos) || claims.building(pos) || claims.inYard(pos) || Craters.homeGround(player.level(), pos)
                     || pos.getY() != player.getBlockY() || !Sight.sees(player, pos) || !Protection.permits(player, pos)
                     || !player.level().getBlockState(pos).is(source)) continue;
             // At most one detailed approach inspection per tick.

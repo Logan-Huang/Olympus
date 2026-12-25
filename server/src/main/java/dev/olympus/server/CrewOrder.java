@@ -6,10 +6,22 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /** Allocate the new shift and any backfills before touching a task or consuming a preview. */
 record CrewOrder<T>(List<T> crew, Map<T,T> replacements, Set<T> release) {
     static final int MIN = 3;
+
+    /**
+     * Who may be sent back to a site without an order. Somebody in manual mode waits for the player's own one, also when
+     * that leaves a crew short: then the site waits as well.
+     */
+    static <T> List<T> volunteers(List<T> here, Predicate<T> independent) {
+        var free = here.stream().filter(independent).toList();
+        if (free.size() < MIN && free.size() < here.size())
+            throw new IllegalStateException("It takes three builders, and " + (here.size() - free.size()) + " of those here are in manual mode");
+        return free;
+    }
 
     /** Compare open work per hand without attracting an entire crew to a narrow tower. */
     static double volunteerDemand(int width, int depth, int remaining, int hands) {

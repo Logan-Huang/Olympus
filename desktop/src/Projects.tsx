@@ -1,5 +1,10 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import {reviewedShape} from './studioHandoff';
+import { countBlocks } from './studio/grid';
+import { MaterialTable } from './MaterialTable';
+import { useLibraryModel } from './libraryModel';
+import { materialRows, planBill, siteRows } from './materials';
+import { requestLimits } from './studio/receipt';
 import type { StudioPlan } from './studio/types';
 import { plotOrigin, siteTiles } from './studio/landscape';
 import { Boxes, ChevronLeft, ChevronRight, Hammer, House, MapPin, Sparkles, Store } from 'lucide-react';
@@ -56,12 +61,12 @@ function Material({item}:{item:string}) {
 
 const StudioScene=lazy(async()=>({default:(await import('./studio/StudioScene')).StudioScene}));
 
-function DesignPreview({plan,patch}:{plan:StudioPlan;patch:string|undefined}) {
+function DesignPreview({plan,studio,patch}:{plan:StudioPlan;studio:boolean;patch:string|undefined}) {
   const [open,cut]=useState(false);
   const view=useMemo(()=>open?{...plan,blocks:plan.blocks.filter(b=>b.role!=='roof')}:plan,[plan,open]);
   return <>
-    <div className="project-views"><span>Design · {plan.blocks.length.toLocaleString()} blocks</span>
-      {plan.blocks.some(b=>b.role==='roof') && <button aria-pressed={open} onClick={()=>cut(!open)}>{open?'Show roof':'Hide roof'}</button>}
+    <div className="project-views"><span>{studio?'Studio design':'Imported design'} · {countBlocks(plan).toLocaleString()} blocks</span>
+      {!plan.grid && plan.blocks.some(b=>b.role==='roof') && <button aria-pressed={open} onClick={()=>cut(!open)}>{open?'Show roof':'Hide roof'}</button>}
     </div>
     <div className="project-scene"><Suspense fallback={<span role="status">Preparing the model…</span>}>
       <StudioScene plan={view} front={0} custom patch={patch}/>
@@ -86,7 +91,7 @@ function Planner({design}: {design:(text:string)=>void}) {
     <div className="row wrap">
       <textarea aria-label="Describe your house" aria-describedby="house-hint" aria-invalid={!!error}
         placeholder="A two-storey spruce cottage with stone brick walls, a porch and a library…"
-        rows={2} maxLength={512} required value={text}
+        rows={2} maxLength={requestLimits.brief} required value={text}
         onChange={event=>{setText(event.currentTarget.value);setError('');}}
         onKeyDown={event=>{
           if (event.key==='Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -171,9 +176,17 @@ export function Projects({ monitor: m, inspect, ask, design, studio, areas, inco
     const index=choices.findIndex(c=>c.id===current?.id);
     choose(choices[(index+step+choices.length)%choices.length]!.id);
   };
-  const drawing=useMemo(()=>plan&&reviewedShape(plan),[plan?.name,plan?.schematic?.fingerprint,!!plan?.schematic?.drawing]);
   const primary=plan===m.data?.project;
-  const scene=(primary?m.studioPlan:undefined)??drawing;
+  const drawing=useMemo(()=>plan&&reviewedShape(plan),[plan?.name,plan?.schematic?.fingerprint,!!plan?.schematic?.drawing]);
+  const saved=useLibraryModel(plan,m.file?undefined:m.host?.blueprintFiles,!(primary&&m.studioPlan)&&!drawing);
+  const scene=(primary?m.studioPlan:undefined)??drawing??saved;
+  const running=plan&&projectSite(m.data,plan);
+  // A finished house needs nothing any more, so only previews and running sites get the full table.
+  const bill=useMemo(()=>running?.materials?.length?siteRows(running.materials,m.data)
+    :scene&&plan?.schematic?materialRows(planBill(scene),m.data)
+    // A large file comes back without a drawing, but the server lists everything it needs.
+    :plan?.status==='preview ready'&&plan.schematic?.materials.length?materialRows(plan.schematic.materials.map(l=>[l.item,l.count] as const),m.data)
+    :undefined,[running?.materials,scene,plan?.status,plan?.schematic?.fingerprint,m.data]);
   // The library comes first: a design sent from the Studio can be reviewed while other projects run.
   const planner = <><BlueprintLibrary monitor={m} ask={ask} incoming={incoming ?? technical}
       received={() => { received?.(); queue(undefined); }}/>
@@ -226,18 +239,18 @@ export function Projects({ monitor: m, inspect, ask, design, studio, areas, inco
       <section className="panel project-view">
         <div className="panel-title wrap"><h2>{plan.name}</h2><div className="row wrap">
           <StateTag tone={tone} text={decorating?(room?.left?'Shell built · room unfinished':'Exterior details pending'):humanize(status)} />
-          {site&&<ConstructionControl key={current?.id} monitor={m} site={site}/>}
+          {site&&<ConstructionControl monitor={m} site={site}/>}
           {crew&&<StartCrew monitor={m} ask={ask} crew={crew}/>}
         </div></div>
-        {scene?<DesignPreview key={current?.id} plan={scene} patch={siteTiles(m.data?.surface,origin,scene)}/>:plan.schematic?
-          <div className="padded"><h3>{plan.name}</h3>
-            <p>{width} × {depth} · {plan.schematic.height} blocks tall · {plan.schematic.blocks} blocks in the file</p>
-            <p>This report has no 3D model. Review the material list and footprint below.</p></div>:
+        {scene?<DesignPreview patch={siteTiles(m.data?.surface,origin,scene)} key={plan.schematic?.fingerprint} plan={scene} studio={!plan.schematic||plan.schematic.name.startsWith('Studio-')}/>:plan.schematic?
+          <div className="padded"><h3>{plan.schematic.name}</h3>
+            <p>{width} × {depth} · {plan.schematic.height} blocks tall · {plan.schematic.blocks.toLocaleString()} blocks in the file</p>
+            <p>No 3D model for this file. The server sends one for small files only, and the Blueprint library has no matching copy.</p></div>:
           <Preview key={plan.name+':'+width+'x'+depth} project={plan} terrain={m.data?.terrain ?? []} />}
         <div className="padded">
           {preview ? <>
             <div className="row spread">
-              <h3>Planned footprint</h3><span className="mono">{width} × {depth} · {plan.total} placements</span>
+              <h3>Planned footprint</h3><span className="mono">{width} × {depth} · {plan.total.toLocaleString()} placements</span>
             </div>
             {supported&&m.studioArea&&<p>{m.studioArea.district??'Studio area'} · {plan.schematic
               ? plotText(previewBounds(m.studioArea))+' · Center '+m.studioArea.near.join(', '):plan.custom
@@ -250,12 +263,12 @@ export function Projects({ monitor: m, inspect, ask, design, studio, areas, inco
               : 'Preview only. Check the latest server activity and supported shelter dimensions.'}</p>
           </> : <>
             <div className="row spread"><h3>Construction progress</h3>
-              <span className="mono">{continuation ? houseProgress(plan) : completed + ' / ' + total + ' · ' + progress.percent + '%'}</span></div>
+              <span className="mono">{continuation ? houseProgress(plan) : completed.toLocaleString() + ' / ' + total.toLocaleString() + ' · ' + progress.percent + '%'}</span></div>
             <span className="bar wide" role="progressbar" aria-label={plan.name} aria-valuenow={completed} aria-valuemax={total}>
               <i style={{ width: progress.percent + '%' }} /></span>
             {plan.schematic&&<p>{progress.summary}</p>}
             <p>{verified ? 'Structure verified' : 'Footprint'} · {width} × {depth} · {position(plan) === '—' ? 'Survey pending' : 'Origin ' + position(plan)}</p>
-            {primary&&<FinishRoof monitor={m} ask={ask}/>}
+            <FinishRoof monitor={m} ask={ask}/>
             {continuation && <>
               <button className="primary" disabled={!continuation.action}
                 onClick={() => continuation.action && ask(continuation.action)}>
@@ -267,12 +280,12 @@ export function Projects({ monitor: m, inspect, ask, design, studio, areas, inco
         </div>
       </section>
       <div className="stack">
-        {plan.schematic&&<SchematicReport report={plan.schematic} preview={preview}/>}
+        {plan.schematic&&<SchematicReport report={plan.schematic} preview={preview} supply={m.data?.supply}/>}
         {room&&<Rooms progress={room} preview={preview} custom={!!plan.custom}/>}
         <section className="panel padded">
           <h2>Materials</h2>{plan.terrainRotation && <p>{plan.x == null ? 'The crew will choose the entrance orientation after it surveys the site.' : 'The crew chose the entrance orientation after surveying the site.'}</p>}
           {plan.custom&&<p className="strict-palette"><strong>Exact materials required.</strong> These are total placements. Missing parts must be gathered or crafted before they can be installed.</p>}
-          {plan.crewMaterials ? <>
+          {bill ? <MaterialTable rows={bill}/> : plan.crewMaterials ? <>
             <p>Finished parts by role. The leader may need extra planks for footings after the survey.</p>
             <div style={{ overflowX: 'auto' }}>
               <table className="kit-table">
@@ -291,7 +304,7 @@ export function Projects({ monitor: m, inspect, ask, design, studio, areas, inco
           </> : <dl className="facts">{Object.entries(plan.materials).map(([item, count]) =>
             <div key={item}><dt className="row"><Material item={item}/>{humanize(item)}</dt>
               <dd className="mono">{count}</dd></div>)}</dl>}
-          {!Object.keys(plan.materials).length && <p>Requirements pending.</p>}
+          {!bill && !Object.keys(plan.materials).length && <p>Requirements pending.</p>}
         </section>
         {!!plan.blocks.length && <section className="panel padded">
           <h2>Construction sequence</h2>

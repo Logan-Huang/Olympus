@@ -1,0 +1,156 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.entity.EntityTypeTest;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Digs one block after the other of the same kind, as a person does who keeps the button down, and gathers what fell out at
+ * the end of the run. To walk after every single drop takes three times as long as the digging. It never leaves the
+ * spot to dig, takes nothing below its own floor and looks only at cells beside those it has just opened.
+ */
+final class Seam implements Skill {
+    /** The cut of this cell if the player sees the right block in it from here, can reach it and may take it. Otherwise null. */
+    interface Face { Excavate cut(EntityPlayerMPFake p, BlockPos pos); }
+
+    /** Blocks in one run, and the pause that a player's own client makes after each. */
+    static final int RUN = 16, PAUSE = 5;
+    /** Cells looked at in one tick, and cells kept in mind. */
+    private static final int LOOKS = 5, OPEN = 64;
+    /** How long a drop takes to lie still, how long it may take to get at one of them, and at all of them. */
+    private static final int SETTLE = 12, ONE = 50, ALL = 200;
+
+    private final Claims claims;
+    private final Set<Item> drops;
+    private final int most;
+    private final Face faces;
+    private final Set<BlockPos> missed = new HashSet<>();
+    private final Set<UUID> lost = new HashSet<>();
+    private final Navigator walk = new Navigator().detour().lavaMargin();
+    private PickupRoute pickup = new PickupRoute();
+    private List<BlockPos> open = new ArrayList<>();
+    private Excavate cut, next;
+    private ItemEntity after;
+    private int cuts, pause, sweep, spent, begun = -1, floor;
+    private boolean sweeping;
+    private String detail;
+
+    /** @param blocks how many of them are still wanted; {@code first} has been checked by the caller */
+    Seam(Claims claims, Excavate first, int blocks, Set<Item> drops, Face faces) {
+        this.claims = claims;
+        this.cut = first;
+        this.most = Math.clamp(blocks, 1, RUN);
+        this.drops = drops;
+        this.faces = faces;
+        detail = first.detail();
+    }
+
+    int cuts() { return cuts; }
+
+    /** Cells touching this one, the nearest first, and what is level with the player's floor after what stands above it. */
+    static List<BlockPos> round(BlockPos last, int floor) {
+        var cells = new ArrayList<BlockPos>();
+        for (var at : BlockPos.betweenClosed(last.offset(-1, -1, -1), last.offset(1, 1, 1)))
+            if (!at.equals(last) && at.getY() >= floor) cells.add(at.immutable());
+        cells.sort(Comparator.<BlockPos>comparingInt(at -> at.getY() == floor ? 1 : 0).thenComparingDouble(at -> at.distSqr(last)));
+        return cells;
+    }
+
+    @Override public Outcome tick(EntityPlayerMPFake p) {
+        if (begun < 0) begun = p.level().getServer().getTickCount();
+        if (sweeping) return sweep(p);
+        if (cut != null) {
+            if (cuts == 0) floor = p.getBlockY() - 1;
+            var result = cut.tick(p);
+            detail = cut.detail();
+            if (result == Outcome.RUNNING) return result;
+            cut.stop(p);
+            var at = cut.target();
+            cut = null;
+            if (result == Outcome.FAILED) {
+                missed.add(at);
+                if (cuts == 0) return Outcome.FAILED;
+            } else {
+                cuts++;
+                pause = PAUSE;
+                var cells = round(at, floor);
+                for (var old : open) if (cells.size() < OPEN && !cells.contains(old)) cells.add(old);
+                open = cells;
+            }
+            return Outcome.RUNNING;
+        }
+        pause--;
+        if (cuts < most && Farm.ready(p) && p.onGround() && room(p)) {
+            for (int i = 0; i < LOOKS && next == null && !open.isEmpty(); i++) {
+                var at = open.removeFirst();
+                if (!missed.contains(at)) next = faces.cut(p, at);
+            }
+            if (next != null || !open.isEmpty()) {
+                if (next != null && pause <= 0) {
+                    cut = next;
+                    next = null;
+                }
+                return Outcome.RUNNING;
+            }
+        }
+        sweeping = true;
+        return Outcome.RUNNING;
+    }
+
+    /** Whatever of it lies in sight around here goes into the pack. The last piece needs a moment to come to rest. */
+    private Outcome sweep(EntityPlayerMPFake p) {
+        if (++sweep > ALL || !Farm.ready(p) || !room(p)) return Outcome.SUCCESS;
+        if (after == null || !after.isAlive() || ++spent > ONE) {
+            if (after != null && after.isAlive()) lost.add(after.getUUID());
+            after = nearest(p);
+            pickup = new PickupRoute();
+            spent = 0;
+        }
+        detail = "gathering what fell out";
+        if (after == null) {
+            walk.stop(p);
+            return sweep < SETTLE ? Outcome.RUNNING : Outcome.SUCCESS;
+        }
+        // In arm's reach it comes by itself as soon as it may.
+        if (p.getBoundingBox().inflate(1, 0.5, 1).intersects(after.getBoundingBox())) walk.stop(p);
+        else if (after.onGround()) {
+            var result = pickup.approach(p, walk, after, spent + 18);
+            if (result != Navigator.Result.WALKING && result != Navigator.Result.ARRIVED) spent = ONE;
+        }
+        return Outcome.RUNNING;
+    }
+
+    private boolean room(EntityPlayerMPFake p) { return drops.stream().allMatch(item -> MenuActions.hasRoom(p, new ItemStack(item))); }
+
+    private ItemEntity nearest(EntityPlayerMPFake p) {
+        var lying = new ArrayList<ItemEntity>();
+        int age = p.level().getServer().getTickCount() - begun + 1;
+        p.level().getEntities(EntityTypeTest.forClass(ItemEntity.class), p.getBoundingBox().inflate(6, 3, 6),
+                d -> d.isAlive() && drops.contains(d.getItem().getItem()) && d.getAge() <= age && !lost.contains(d.getUUID())
+                        && Recovery.visible(p, d) && Salvage.unclaimed(d) && !claims.salvage.protectedDrop(d) && claims.salvage.safe(p, d), lying, 32);
+        return lying.stream().min(Comparator.comparingDouble(p::distanceToSqr)).orElse(null);
+    }
+
+    @Override public String detail() { return detail; }
+    @Override public String skillName() { return "dig"; }
+    @Override public boolean yieldForRetreat(EntityPlayerMPFake p) {
+        if (cut != null) return cut.yieldForRetreat(p);
+        stop(p);
+        return true;
+    }
+    @Override public void stop(EntityPlayerMPFake p) {
+        if (cut != null) cut.stop(p);
+        pickup.stop(p);
+        walk.stop(p);
+    }
+}

@@ -119,4 +119,72 @@ class SchematicRulesTest {
         assertEquals(7, SchematicRules.units(s("minecraft:snow[layers=7]")));
         assertEquals(1, SchematicRules.units(s("minecraft:stone")));
     }
+
+    @Test void aCampfireIsPutOutWithAShovelAndNeverLitAgain() {
+        var out = s("minecraft:campfire[facing=north,lit=false]");
+        var burning = s("minecraft:campfire[facing=north,lit=true]");
+        assertEquals(Match.WRONG, SchematicRules.compare(out, burning));
+        assertEquals(Progress.COMPLETE, SchematicRules.progress(out, burning));
+        assertEquals(1, SchematicRules.clicks("campfire", "lit", "true", "false"));
+        assertEquals("shovel", SchematicRules.tool("lit"));
+        // Any shovel in the pack does. It is no ranked mining tool, and looking for one of those found none.
+        assertTrue(FieldTools.rank("iron_shovel") > FieldTools.rank("wooden_shovel") && FieldTools.rank("wooden_shovel") > 0);
+        assertEquals(0, FieldTools.tier("iron_shovel"));
+        assertNull(SchematicRules.tool("open"));
+        assertEquals(Match.TOLERATED, SchematicRules.compare(burning, out));
+        assertEquals(0, SchematicRules.clicks("campfire", "lit", "false", "true"));
+        // Candles and lamps light up without the builder, or not at all.
+        assertEquals(Match.TOLERATED, SchematicRules.compare(s("minecraft:redstone_lamp[lit=true]"), s("minecraft:redstone_lamp[lit=false]")));
+    }
+
+    @Test void leavesOfATreeAreNotTheLeavesOfAHedge() {
+        var hedge = s("minecraft:oak_leaves[distance=7,persistent=true,waterlogged=false]");
+        var tree = s("minecraft:oak_leaves[distance=2,persistent=false,waterlogged=false]");
+        assertEquals(Match.WRONG, SchematicRules.compare(hedge, tree));
+        assertEquals(Progress.NONE, SchematicRules.progress(hedge, tree));
+        assertEquals(Match.TOLERATED, SchematicRules.compare(hedge, s("minecraft:oak_leaves[distance=1,persistent=true,waterlogged=false]")));
+        // A drawing copied from a real tree is built with leaves that stay.
+        assertEquals(Match.TOLERATED, SchematicRules.compare(tree, hedge));
+        assertEquals(Progress.COMPLETE, SchematicRules.progress(tree, hedge));
+    }
+
+    @Test void bambooStartsAsAShoot() {
+        var stalk = s("minecraft:bamboo[age=0,leaves=none,stage=0]");
+        assertEquals(Match.TOLERATED, SchematicRules.compare(stalk, s("minecraft:bamboo_sapling")));
+        assertEquals(Progress.COMPLETE, SchematicRules.progress(stalk, s("minecraft:bamboo_sapling")));
+        assertEquals(Match.WRONG, SchematicRules.compare(s("minecraft:bamboo_sapling"), stalk));
+        assertEquals(Match.WRONG, SchematicRules.compare(stalk, s("minecraft:bamboo_block")));
+    }
+
+    @Test void copperMayAgeButNeverGrowsYounger() {
+        for (String[] pair : new String[][]{{"copper_block", "exposed_copper"}, {"copper_block", "oxidized_copper"}, {"cut_copper", "weathered_cut_copper"},
+                {"exposed_cut_copper", "oxidized_cut_copper"}, {"exposed_copper", "weathered_copper"}, {"lightning_rod", "exposed_lightning_rod"}}) {
+            assertEquals(Match.TOLERATED, SchematicRules.compare(s("minecraft:" + pair[0]), s("minecraft:" + pair[1])), pair[0]);
+            assertEquals(Match.WRONG, SchematicRules.compare(s("minecraft:" + pair[1]), s("minecraft:" + pair[0])), pair[1]);
+            assertEquals(Match.WRONG, SchematicRules.compare(s("minecraft:waxed_" + pair[0]), s("minecraft:waxed_" + pair[1])), "waxed " + pair[0]);
+            assertEquals(Match.WRONG, SchematicRules.compare(s("minecraft:" + pair[0]), s("minecraft:waxed_" + pair[1])), pair[0]);
+        }
+        assertEquals(Match.WRONG, SchematicRules.compare(s("minecraft:copper_block"), s("minecraft:exposed_cut_copper")));
+        // The turn of a stair is as strict as before.
+        assertEquals(Match.WRONG, SchematicRules.compare(s("minecraft:cut_copper_stairs[facing=east,half=bottom]"), s("minecraft:exposed_cut_copper_stairs[facing=west,half=bottom]")));
+        assertEquals(Match.TOLERATED, SchematicRules.compare(s("minecraft:cut_copper_stairs[facing=east,half=bottom]"), s("minecraft:exposed_cut_copper_stairs[facing=east,half=bottom]")));
+    }
+
+    @Test void namesTheValuesNoClickBringsAbout() {
+        for (String ok : new String[]{"oak_door[open=true]", "waxed_copper_trapdoor[open=true]", "iron_door[open=false]", "campfire[lit=true]", "campfire[lit=false]",
+                "red_candle[lit=false]", "oak_leaves[persistent=true]", "redstone_torch[lit=true]", "lantern[hanging=true]", "stone"})
+            assertNull(SchematicRules.unreachable(s("minecraft:" + ok)), ok);
+        for (String no : new String[]{"iron_door[open=true]", "iron_trapdoor[open=true]", "red_candle[lit=true]", "furnace[lit=true]", "redstone_lamp[lit=true]",
+                "mangrove_propagule[hanging=true]"})
+            assertNotNull(SchematicRules.unreachable(s("minecraft:" + no)), no);
+    }
+
+    @Test void grassMayGrowOverOpenDirtButNotTheOtherWayRound() {
+        for (String cover : new String[]{"grass_block[snowy=false]", "mycelium[snowy=true]"}) {
+            assertEquals(Match.TOLERATED, SchematicRules.compare(s("minecraft:dirt"), s("minecraft:" + cover)));
+            assertEquals(SchematicRules.Progress.COMPLETE, SchematicRules.progress(s("minecraft:dirt"), s("minecraft:" + cover)));
+            assertEquals(Match.WRONG, SchematicRules.compare(s("minecraft:" + cover), s("minecraft:dirt")));
+            assertEquals(Match.WRONG, SchematicRules.compare(s("minecraft:coarse_dirt"), s("minecraft:" + cover)));
+        }
+    }
 }

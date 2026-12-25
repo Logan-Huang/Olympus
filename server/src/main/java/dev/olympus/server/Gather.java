@@ -123,8 +123,13 @@ final class Gather implements Skill {
     }
     private boolean ranging;
     private boolean supply;
+    /** The trees of the last look round still stand, all but the one just felled. */
+    private boolean known;
+    /** Logs in hand at the last look round. Without a new one in between, the next look starts afresh. */
+    private int counted;
     private boolean starter;
     private BlockPos localOrigin;
+    private boolean bare;
     private String species;
 
     Gather ofWood(String wood) {
@@ -144,6 +149,12 @@ final class Gather implements Skill {
         cut.localOrigin = origin.immutable();
         return cut;
     }
+
+    /** It only looks for a tree close to a site. */
+    boolean local() { return localOrigin != null; }
+
+    /** It has looked all around and there is no tree. Any other failure says nothing about the place. */
+    boolean bare() { return bare; }
 
     /** Keep searching from witnessed bearings throughout a long house order. */
     Gather forCrew() {
@@ -241,6 +252,7 @@ final class Gather implements Skill {
                 if (progress == Outcome.FAILED) {
                     if (ranging && !supply && collected == 0 && species == null && player.onGround()
                             && Farm.ready(player)) claims.missedTimber(player);
+                    bare = true;
                     yield fail("no reachable unclaimed trunk in surveyed area");
                 }
                 if (progress == Outcome.SUCCESS) {
@@ -515,9 +527,25 @@ final class Gather implements Skill {
 
     private Outcome scan(EntityPlayerMPFake player) {
         if (stageTicks == 1 && adopt(player)) return Outcome.RUNNING;
+        if (known) {
+            known = false;
+            if (stand(player)) return Outcome.RUNNING;
+            survey.lookAgain();
+        }
         if (ranging && (supply || collected == 0)) {
             if (!survey.covered() && !survey.horizon(player)) return Outcome.RUNNING;
         } else if (!survey.timberSweep(player)) return Outcome.RUNNING;
+        if (stand(player)) return Outcome.RUNNING;
+        if (localOrigin != null) {
+            bare = true;
+            return fail("no unclaimed tree in sight of the site");
+        }
+        transition(Stage.SCOUT);
+        return Outcome.RUNNING;
+    }
+
+    /** Take the nearest tree that the last look round has shown and that still shows from here. */
+    private boolean stand(EntityPlayerMPFake player) {
         var unsure = new java.util.LinkedHashSet<BlockPos>();
         for (var seen : survey.trees(player, claims)) {
             if (localOrigin != null && (seen.distSqr(localOrigin) > 16 * 16 || !Sight.spots(player, seen))) continue;
@@ -536,12 +564,10 @@ final class Gather implements Skill {
             var foot = Treetops.Tree.foot(player, claims, survey, pos);
             // Another limb can hide the trunk behind this one. First take a tree whose foot is in view.
             if (!foot.sure()) unsure.add(foot.pos());
-            else if (begin(player, foot.pos())) return Outcome.RUNNING;
+            else if (begin(player, foot.pos())) return true;
         }
-        for (var pos : unsure) if (begin(player, pos)) return Outcome.RUNNING;
-        if (localOrigin != null) return fail("no unclaimed tree in sight of the site");
-        transition(Stage.SCOUT);
-        return Outcome.RUNNING;
+        for (var pos : unsure) if (begin(player, pos)) return true;
+        return false;
     }
 
     /** Commit to the tree standing on this log, unless it is taken, protected or joined to a building. */
@@ -1260,7 +1286,9 @@ final class Gather implements Skill {
         expected = null;
         skipped.clear();
         attempts = 0;
-        survey.lookAgain();
+        known = supply && collected > counted;
+        counted = collected;
+        if (!known) survey.lookAgain();
         navigator = new Navigator();
         transition(Stage.SCAN);
         return Outcome.RUNNING;

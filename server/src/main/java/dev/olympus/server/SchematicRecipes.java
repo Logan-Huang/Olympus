@@ -27,13 +27,40 @@ final class SchematicRecipes {
     private SchematicRecipes() {}
 
     private static volatile List<Recipe> cached;
-    private static volatile Map<String, List<Recipe>> crafting = Map.of();
+    private static volatile Map<String, List<Recipe>> crafting = Map.of(), cutting = Map.of();
 
     /** Called for many placement candidates each tick. Only examine variants of this particular output. */
     static Recipe stocked(String item, Map<String, Integer> held) {
         for (var recipe : crafting.getOrDefault(item, List.of()))
             if (SchematicMaterials.allocate(recipe, held).affordable() > 0) return recipe;
         return null;
+    }
+
+    static List<Recipe> crafts(String item) { return crafting.getOrDefault(item, List.of()); }
+
+    /** The stonecutter's recipe for this item that the most held blocks go into, or null. */
+    static Recipe cut(String item, Map<String, Integer> held) {
+        Recipe best = null;
+        int most = 0;
+        for (var recipe : cutting.getOrDefault(item, List.of())) {
+            int have = SchematicMaterials.allocate(recipe, held).affordable();
+            if (have > most) { most = have; best = recipe; }
+        }
+        return best;
+    }
+
+    /** Whether this pack pays for one piece in any way the crew works: at a bench, at a stonecutter, or with water or a tool in the open. */
+    static boolean payable(String item, Map<String, Integer> held, List<Recipe> recipes) {
+        return stocked(item, held) != null || cut(item, held) != null || recipes.stream().anyMatch(recipe -> recipe.kind() == Kind.WORLD
+                && recipe.output().equals(item) && SchematicMaterials.allocate(recipe, held).affordable() > 0);
+    }
+
+    private static Map<String, List<Recipe>> index(List<Recipe> all, Kind kind) {
+        var index = new HashMap<String, List<Recipe>>();
+        for (var recipe : all) if (recipe.kind() == kind)
+            index.computeIfAbsent(recipe.output(), ignored -> new ArrayList<>()).add(recipe);
+        index.replaceAll((key, values) -> List.copyOf(values));
+        return Map.copyOf(index);
     }
 
     static List<Recipe> capture(MinecraftServer server) {
@@ -48,13 +75,25 @@ final class SchematicRecipes {
                 // Dynamic or component recipes do not reduce to plain item inputs.
             }
         }
-        var index = new HashMap<String, List<Recipe>>();
-        for (var recipe : out) if (recipe.kind() == Kind.CRAFT)
-            index.computeIfAbsent(recipe.output(), ignored -> new ArrayList<>()).add(recipe);
-        index.replaceAll((key, values) -> List.copyOf(values));
-        crafting = Map.copyOf(index);
+        out.addAll(world());
+        crafting = index(out, Kind.CRAFT);
+        cutting = index(out, Kind.STONECUT);
         cached = List.copyOf(out);
         return cached;
+    }
+
+    /** What no recipe of the game lists, because it happens in the world. */
+    static List<Recipe> world() {
+        var made = new ArrayList<Recipe>();
+        for (var dye : StudioPalette.DYES) made.add(new Recipe("olympus:hardened_" + dye, Kind.WORLD, dye + "_concrete", 1, 0, 0,
+                List.of(List.of(dye + "_concrete_powder"))));
+        // The axe step of a design happens on the finished block. Shelves and hanging signs take logs that are stripped before.
+        for (var wood : List.of("oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak", "poplar", "crimson", "warped", "bamboo")) {
+            String log = wood + (wood.equals("bamboo") ? "_block" : wood.equals("crimson") || wood.equals("warped") ? "_stem" : "_log");
+            made.add(new Recipe("olympus:stripped_" + log, Kind.WORLD, "stripped_" + log, 1, 0, 0, List.of(List.of(log))));
+        }
+        made.add(new Recipe("olympus:carved_pumpkin", Kind.WORLD, "carved_pumpkin", 1, 0, 0, List.of(List.of("pumpkin"))));
+        return made;
     }
 
     private static String id(Item item) {

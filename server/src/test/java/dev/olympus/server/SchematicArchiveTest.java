@@ -19,6 +19,22 @@ class SchematicArchiveTest {
         assertEquals(List.of(7, -60, 2, 1), receipt.temporary().get(1));
     }
 
+    /** Other workers ask this before they cut or place. While a crew holds the yard, only finished houses count. */
+    @Test
+    void coversAWaitingHouseAndAFinishedOne(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        try (var archive = new SchematicArchive(dir.resolve("receipts.json"))) {
+            org.junit.jupiter.api.Assertions.assertFalse(archive.covers(3, -59, 0, false));
+            archive.record(site(List.of()));
+            org.junit.jupiter.api.Assertions.assertTrue(archive.covers(3, -59, 0, false));
+            org.junit.jupiter.api.Assertions.assertFalse(archive.covers(3, -59, 0, true));
+            archive.record(new SchematicArchive.Site("0123456789abcdef", "hut.schem", 0, -60, 0, 5, 4, 5, 83, "", List.of(), true));
+            org.junit.jupiter.api.Assertions.assertTrue(archive.covers(3, -59, 0, true));
+            org.junit.jupiter.api.Assertions.assertTrue(archive.covers(4, -57, 4, true));
+            for (var out : List.of(List.of(5, -59, 0), List.of(3, -56, 0), List.of(3, -61, 0), List.of(3, -59, -1)))
+                org.junit.jupiter.api.Assertions.assertFalse(archive.covers(out.get(0), out.get(1), out.get(2), true), out.toString());
+        }
+    }
+
     @Test
     void restoresOnlyAnOrderedHouseWithARealReceipt(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
         var file = dir.resolve("receipts.json");

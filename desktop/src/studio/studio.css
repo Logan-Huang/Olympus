@@ -126,3 +126,14 @@
 .studio-fit input {min-width:0;width:100%;}
 .studio-fit .row {gap:17px;}
 .studio-fit button {justify-self:end;}
+.studio-notes { padding: 12px 20px; border-top: 1px solid var(--line); display: grid; gap: 7px; font-size: 12px; }
+.studio-notes:empty { display: none; }
+.studio-notes summary { cursor: pointer; color: var(--body); }
+.studio-notes summary svg { vertical-align: -2px; margin-right: 6px; color: var(--amber); }
+.studio-notes ul { margin: 6px 0 0; padding-left: 20px; color: var(--dim); max-height: 210px; overflow: auto; }
+.studio-examples { margin-top:15px;display:grid;gap:7px; }
+.studio-examples > small { display:flex;align-items:center;gap:6px; }
+.studio-examples .chips { display:flex;flex-wrap:wrap;gap:6px; }
+.studio-examples .chips button { padding:4px 10px;font-size:12px; }
+.studio-agent > small { display:block;margin-top:8px;line-height:1.55; }
+.studio-notes li .more { display:inline-flex;vertical-align:-3px;margin-left:4px;padding:1px;color:var(--amber); }

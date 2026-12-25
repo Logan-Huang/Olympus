@@ -1,6 +1,7 @@
 import { Blocks, MapPin, MessagesSquare } from 'lucide-react';
 import { humanize, position } from './data';
 import type { Monitor } from './monitor';
+import { BaseProgress } from './BaseProgress';
 import { ConstructionControl } from './ConstructionControl';
 import { verifiedWork } from './construction';
 import { projectRows } from './district';
@@ -22,23 +23,25 @@ export function DistrictBoard({monitor,open,inspect}:Props) {
       {visible.map(row=>{
         const percent=row.total?Math.min(100,100*row.completed/row.total):0;
         const site='fingerprint' in row?row:undefined;
-        const tone=row.status==='complete'?'good':row.status==='blocked'||row.status==='stopped'?'danger':'amber';
-        return <article key={row.key}>
+        const tone=row.status==='complete'?'good':row.status==='blocked'||row.status==='stopped'||row.status==='paused'?'danger':'amber';
+        const base=!open&&!!site?.sections?.length;
+        return <article key={row.key} className={base?'base-site':undefined}>
           <div className="row spread"><h3 title={row.name}>{row.name}</h3><StateTag text={humanize(row.status)} tone={tone}/></div>
           <div className="row spread"><small>{humanize(row.kind)}</small>
-            <small className="mono">{row.total?row.completed+' / '+row.total:'Awaiting estimate'}</small></div>
+            <small className="mono">{row.total?row.completed.toLocaleString()+' / '+row.total.toLocaleString():'Awaiting estimate'}</small></div>
           {!!row.total&&<span className="bar wide" role="progressbar" aria-label={row.name}
             aria-valuemax={row.total} aria-valuenow={row.completed}><i style={{width:percent+'%'}}/></span>}
           {site?.fingerprint&&<>
             <small>{verifiedWork(site).summary}</small>
             {open&&position(site)!=='—'&&<small className="mono">{position(site)}</small>}
             <ConstructionControl monitor={monitor} site={site}/>
+            {base&&<BaseProgress monitor={monitor} site={site} inspect={inspect}/>}
           </>}
           {!open&&<>
             {row.detail&&<p>{row.detail}</p>}
             {position(row)!=='—'&&<small className="row mono"><MapPin size={13}/>{position(row)}
               {'direction' in row&&row.direction&&row.length?' · '+row.direction+' × '+row.length:''}</small>}
-            <div className="row wrap">{site?.status==='stopped'?<small>Crew released</small>:row.workers.length?row.workers.map(name=>
+            <div className="row wrap">{site?.status==='stopped'||site?.status==='paused'?<small>Crew released</small>:row.workers.length?row.workers.map(name=>
               inspect&&data.agents.some(a=>a.alias===name)?
                 <button key={name} className="more" onClick={()=>inspect(name)}>{name}</button>:<small key={name}>{name}</small>)
               :<small>No crew assigned</small>}</div>

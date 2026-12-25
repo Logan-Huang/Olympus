@@ -80,7 +80,11 @@ final class Landmarks implements AutoCloseable {
                     || claims != null && (claims.inYard(pos) || claims.building(pos) || claims.building(pos.below())))
                 return false;
         }
-        return true;
+        return switch (report.kind()) {
+            case CAVE, IRON, DIAMOND, COAL, ROCK -> !Craters.homeGround(p.level(), block(report.target()));
+            // A bench, a furnace and the stairs the crew already has stay in use.
+            case BENCH, FURNACE, STAIR -> true;
+        };
     }
 
     private Report nearest(ServerPlayer p, Kind kind, boolean travel) {

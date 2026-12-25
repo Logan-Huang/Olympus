@@ -109,6 +109,24 @@ final class Endgame {
                 List.of("Find the portal", "Walk through it"), 0, "Nobody else is here", ""), new NetherReturn(tasks));
     }
 
+    /**
+     * What an idle worker does in the End once the dragon is dead: dig some End stone and go home, after a minute without a
+     * player in that whole dimension. Out on the far islands it waits, because the way out stands on the main one.
+     */
+    Civilization.Decision end(Agent agent, EntityPlayerMPFake p) {
+        int now = p.level().getServer().getTickCount();
+        boolean company = p.level().players().stream().anyMatch(other -> !(other instanceof EntityPlayerMPFake) && !other.isSpectator());
+        int since = alone.computeIfAbsent(agent, a -> now);
+        if (company || !EndStone.quiet(p) || Math.hypot(p.getX(), p.getZ()) > 128) {
+            alone.put(agent, now);
+            return null;
+        }
+        if (now - since < STAY) return null;
+        alone.put(agent, now);
+        return new Civilization.Decision(new Civilization.Goal("Come home from the End",
+                List.of("Dig End stone", "Find the exit portal", "Step in"), 0, "Nobody else is here", ""), EndStone.home(p));
+    }
+
     void home(Agent agent) { alone.remove(agent); }
 
     /** Three quick looks toward the horizon a second or so apart, in passing. Notes portals and surface lava. */

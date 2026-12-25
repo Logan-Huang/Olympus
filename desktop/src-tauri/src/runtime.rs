@@ -896,7 +896,8 @@ fn fresh_snapshot(path: &Path, started: Option<u64>) -> Option<Value> {
 }
 
 fn read_replies(path: &Path, start: u64, world: &str) -> Option<Value> {
-    let page = fresh_json(path, Some(start), 180, 128 * 1024)?;
+    // Forty replies, some of them drawings of up to 48,000 characters.
+    let page = fresh_json(path, Some(start), 180, 2 * 1024 * 1024)?;
     let timestamp = page["timestamp"].as_u64()?;
     let replies = page["replies"].as_array()?;
     if page["version"] != 1

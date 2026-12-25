@@ -27,6 +27,7 @@ final class Tasks {
         this.holes = new HoleWatch(claims);
         this.storage = storage;
         this.settlement = journal.settlement();
+        this.homes = new HomeStores(storage, claims, settlement);
         this.live = live;
         this.controller = controller;
     }
@@ -36,6 +37,8 @@ final class Tasks {
     private final StorageLedger storage;
     final Furnishings furnishings = new Furnishings();
     final MineStore mineStore = new MineStore();
+    final HomeStores homes;
+    final TidyStores tidy = new TidyStores();
     final StairMemory stairs = new StairMemory();
     final IronStock ironStock = new IronStock();
     final Landmarks landmarks;
@@ -60,6 +63,12 @@ final class Tasks {
     private final Map<Agent, String> last = new HashMap<>();
 
     Claims claims() { return claims; }
+
+    /** The crew's ways to a material as they are open today. Judged away from the server thread; until then everything a skill exists for is open. */
+    SchematicMaterials.Routes routes(java.util.List<SchematicMaterials.Recipe> recipes) {
+        var today = live.access.current();
+        return today != null ? today.routes : SchematicMaterials.routes(recipes, SchematicPlan.SOURCES, SchematicPlan.SKILLS);
+    }
 
     Skill gather(int count, BlockPos pos) {
         return new Gather(claims, count, pos);

@@ -10,7 +10,7 @@ import { isJob, jobs, type Job } from './jobRequest';
 import { LodgeMark } from './LodgeMark';
 import { houseContinuation, houseProgress } from './houseContinuation';
 import { HouseSizeEditor } from './HouseSizeEditor';
-import { fieldsFor, footprint, modelSize, parseSize, plotText, sizeName, sizeText, studioSize } from './houseSize';
+import { fieldsFor, footprint, modelSize, parseSize, plotText, sizeName, sizeText, studioSize, composedSide } from './houseSize';
 import { projectCenter } from './studio/architect';
 import { activeSite } from './construction';
 
@@ -48,7 +48,7 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
   const [span, resize] = useState<number>(request.type === 'house' ? request.width : 11);
   const [shape, editShape] = useState(()=>fieldsFor(request.type==='house' && request.width>=7 && request.depth>=7
     ? {width:request.width,depth:request.depth}:11));
-  const chosenSize=parseSize(shape);
+  const chosenSize=parseSize(shape,composedSide);
   const custom=studio&&chosenSize&&typeof studioSize(chosenSize)==='object';
   const widths = lodge ? [15] : tower ? [7] : [5,7,11];
   const width = widths.includes(span) ? span : widths.includes(11) ? 11 : widths[0]!;
@@ -331,7 +331,7 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
         </div>}
         {studio && chosenSize && <p>Studio {sizeName(studioSize(chosenSize))} · {sizeText(chosenSize)}
           {custom?' · includes flooring and room details.':' · includes the floor, furnishings, porch and garden.'}</p>}
-        {studio?<HouseSizeEditor value={shape} change={editShape}/>:<div className="form-pair" key={style}>
+        {studio?<HouseSizeEditor value={shape} change={editShape} most={composedSide}/>:<div className="form-pair" key={style}>
           <label>Width<select name="width" value={width} onChange={event => resize(Number(event.target.value))}>
             {widths.map(n => <option key={n}>{n}</option>)}
           </select></label>

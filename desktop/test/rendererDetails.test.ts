@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Project } from '../src/data.ts';
 import { bearings, connects } from '../src/studio/blocks.ts';
-import { mesh, stride } from '../src/studio/mesh.ts';
+import { mesh, vertexAt } from '../src/studio/mesh.ts';
 import { projectScene, sameProjectModel } from '../src/studio/projectPlan.ts';
 import { generate } from '../src/studio/generate.ts';
 import { edition, spans } from '../src/studio/survival.ts';
@@ -126,15 +126,16 @@ test('fence arms stop at half-slabs, glass panes and the low edge of a stair',()
 });
 
 test('riser contact darkens the exposed tread and windows draw after opaque joinery',()=>{
-  const {vertices,indices,solidCount}=mesh({name:'Joinery',width:4,depth:1,height:4,blocks:[
+  const {chunks:[chunk]}=mesh({name:'Joinery',width:4,depth:1,height:4,blocks:[
     {x:0,y:3,z:0,state:'glass_pane[east=true]',role:'wall'},
     {x:2,y:3,z:0,state:'pale_oak_stairs[facing=east,half=bottom]',role:'roof'},
   ]});
-  assert.ok(solidCount>0 && solidCount<indices.length);
-  for(const [i,v] of indices.entries())assert.equal(vertices[v*stride+13]===3,i>=solidCount);
+  assert.ok(chunk!.solid>0 && chunk!.solid<chunk!.quads);
   const light=new Map<number,number>();
-  for(let i=0;i<vertices.length;i+=stride){
-    if(vertices[i+1]===3.5&&vertices[i+4]===1)light.set(vertices[i]!,vertices[i+9]!);
+  for(let i=0;i<chunk!.quads*4;i++){
+    const {position,normal,kind,ao}=vertexAt(chunk!,i);
+    assert.equal(kind===3,i>=chunk!.solid*4);
+    if(position[1]===3.5&&normal[1]===1)light.set(position[0],ao);
   }
   assert.equal(light.size,2);
   assert.ok(light.get(2)!>light.get(2.5)!);

@@ -5,6 +5,25 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class MealRecoveryTest {
+    @Test void anOpenWoundThatCannotHealIsWorthAStop() {
+        // Below 18 food nothing heals. Above it, or barely scratched, the work goes on.
+        assertTrue(FieldMeal.needed(17, 13, 2, 0));
+        assertTrue(FieldMeal.needed(17, 16, 1, 0));
+        assertFalse(FieldMeal.needed(17, 17, 2, 0));
+        assertFalse(FieldMeal.needed(18, 5, 2, 0));
+        assertTrue(FieldMeal.needed(12, 20, 2, 0));
+        assertFalse(FieldMeal.needed(12, 5, 0, 0), "nothing to cook");
+        assertFalse(FieldMeal.needed(12, 5, 2, 1), "a meal is ready");
+    }
+
+    @Test void rawMeatWaitsForAMinuteBeforeItIsEatenForAWound() {
+        assertTrue(MealPolicy.sore(17, 16));
+        assertFalse(MealPolicy.sore(18, 14));
+        assertFalse(MealPolicy.sore(17, 17));
+        assertFalse(MealPolicy.endured(1199));
+        assertTrue(MealPolicy.endured(1200));
+    }
+
     @Test void aHealthyMinerCanUseAReserveBeforeStarving() {
         assertFalse(MealPolicy.stranded(3, 18, 599));
         assertTrue(MealPolicy.stranded(3, 18, 600));

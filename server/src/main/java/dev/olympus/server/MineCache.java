@@ -14,6 +14,7 @@ import java.util.List;
 /** Make space without losing the return route. Use only witnessed treads
  * and deposit expendable rock only, never a miner's ore or equipment. */
 final class MineCache extends JobSteps {
+    private static final int PLACE = 16;
     private final Tasks tasks;
     private final MineTrail trail;
     private BlockPos start;
@@ -126,6 +127,8 @@ final class MineCache extends JobSteps {
 
     private boolean affordable(EntityPlayerMPFake p) {
         var inv = p.getInventory();
+        // One side chest in this stretch of the mine is enough. A miner with more than that walks home.
+        if (chest == null && tasks.homes.dropped(p.level(), start, PLACE)) return false;
         if (inv.countItem(Items.CHEST) > 0) return true;
         var held = StorageLedger.totals(MenuActions.inventory(p));
         int stone = held.getOrDefault("cobblestone", 0) + held.getOrDefault("cobbled_deepslate", 0);

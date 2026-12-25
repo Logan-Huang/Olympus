@@ -13,7 +13,8 @@ import static dev.olympus.smoke.ServerScenario.check;
 /** Reproduce a stranded, injured worker without disabling the vanilla Hunger effect. */
 final class LastResortProbe {
     private final String huntCase = System.getProperty("olympus.test.hungerHunt", "false");
-    private final HungerHuntProbe hunt = huntCase.equals("false") || huntCase.equals("reserve") ? null : new HungerHuntProbe(huntCase);
+    private final HungerHuntProbe hunt = huntCase.equals("false") || huntCase.equals("reserve")
+            || huntCase.equals("fieldcook") || huntCase.equals("steak") || huntCase.equals("flesh") ? null : new HungerHuntProbe(huntCase);
     private int ticks;
     private boolean recoveredDrop;
     private net.minecraft.world.entity.animal.sheep.Sheep herd, named;
@@ -114,7 +115,46 @@ final class LastResortProbe {
         return true;
     }
 
+    /**
+     * Thirteen health and sixteen food: nothing heals, and nothing is urgent. Beef in the pack, with a furnace's worth of
+     * stone or without. Or only what the last zombies dropped.
+     */
+    private boolean sore(ServerPlayer p, Consumer<String> command) {
+        var bag = p.getInventory();
+        boolean cook = huntCase.equals("fieldcook");
+        var food = huntCase.equals("flesh") ? Items.ROTTEN_FLESH : Items.BEEF;
+        if (++ticks == 1) {
+            p.level().getServer().tickRateManager().setTickRate(80);
+            bag.add(new ItemStack(food, food == Items.BEEF ? 2 : 4));
+            bag.add(new ItemStack(Items.STONE_AXE));
+            if (cook) {
+                bag.add(new ItemStack(Items.STONE_PICKAXE));
+                bag.add(new ItemStack(Items.CRAFTING_TABLE));
+                bag.add(new ItemStack(Items.COBBLESTONE, 8));
+                bag.add(new ItemStack(Items.OAK_PLANKS, 4));
+                // Coal burns for a long time after two steaks. The furnace still comes along.
+                bag.add(new ItemStack(Items.COAL, 2));
+            }
+            p.setHealth(13);
+            p.getFoodData().setFoodLevel(16);
+            p.getFoodData().setSaturation(0);
+            command.accept("mode Atlas civilization");
+        }
+        check(ticks < 3000 && p.isAlive(), "Still sore at " + p.position() + " health=" + p.getHealth()
+                + " food=" + p.getFoodData().getFoodLevel() + " left=" + bag.countItem(food));
+        recoveredDrop |= bag.countItem(Items.COOKED_BEEF) > 0;
+        if (!cook && ticks < 1200) check(bag.countItem(food) == (food == Items.BEEF ? 2 : 4), "Ate it raw before anybody could help");
+        if (p.getHealth() < (food == Items.BEEF ? 15 : 17)) return false;
+        check(cook == recoveredDrop, "Expected " + (cook ? "a cooked meal" : "a raw one"));
+        // The furnace goes back in the pack before the walk to the next job.
+        if (cook && bag.countItem(Items.FURNACE) == 0) return false;
+        LoggerFactory.getLogger("olympus-test").info("SORE_MEAL mode={} ticks={} food={} health={} cooked={} left={} furnace={}", huntCase,
+                ticks, p.getFoodData().getFoodLevel(), p.getHealth(), recoveredDrop, bag.countItem(food), bag.countItem(Items.FURNACE));
+        return true;
+    }
+
     boolean tick(ServerPlayer p, Consumer<String> command) {
+        if (huntCase.equals("fieldcook") || huntCase.equals("steak") || huntCase.equals("flesh")) return sore(p, command);
         if (huntCase.equals("reserve")) return reserve(p, command);
         if (huntCase.equals("shaft") || huntCase.equals("highshaft") || huntCase.equals("pocket")
                 || huntCase.equals("cavern") || huntCase.equals("ravine") || huntCase.equals("buried")) return shaft(p, command);

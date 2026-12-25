@@ -2,7 +2,6 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
@@ -52,10 +51,11 @@ public final class FoodTripProbe {
         farthest = Math.max(farthest, out);
         if (last != null && p.onGround()) walked += Math.min(2, Math.hypot(p.getX() - last.x, p.getZ() - last.z));
         last = p.position();
-        for (var dir : Direction.Plane.HORIZONTAL) {
-            var state = p.level().getBlockState(p.blockPosition().relative(dir));
+        // A station may stand at a corner or one block off, not only beside the cook.
+        for (var at : BlockPos.betweenClosed(p.blockPosition().offset(-2, 0, -2), p.blockPosition().offset(2, 0, 2))) {
+            var state = p.level().getBlockState(at);
             if (state.is(Blocks.CAMPFIRE)) campfires = Math.max(campfires, 1);
-            if (state.is(Blocks.FURNACE) && !p.blockPosition().relative(dir).equals(oven)) furnaces = Math.max(furnaces, 1);
+            if (state.is(Blocks.FURNACE) && !at.equals(oven)) furnaces = Math.max(furnaces, 1);
         }
         boolean trip = tasks.skill(agent).equals("foodtrip");
         if (mode.equals("reports") && trip)
@@ -115,8 +115,10 @@ public final class FoodTripProbe {
                 check(food >= 14, "Not fed: food " + food);
                 if (mode.equals("home")) check(campfires == 0 && furnaces == 0, "Cooked in the field instead of at home");
                 if (mode.equals("reports")) check(missing && campfires == 0 && walked < 260, "No direct trip via the missing stove");
-                if (mode.equals("field") || mode.equals("pen") || mode.equals("stock") || mode.equals("lone"))
-                    check(campfires > 0 && bag.countItem(Items.CHARCOAL) >= 1, "No campfire cooked and packed");
+                if (mode.equals("field") || mode.equals("pen") || mode.equals("stock") || mode.equals("lone")) {
+                    check(campfires > 0, "No campfire seen in the field");
+                    check(bag.countItem(Items.CHARCOAL) >= 1, "Left the charcoal of the campfire behind");
+                }
                 if (mode.equals("furnace")) check(furnaces > 0 && bag.countItem(Items.FURNACE) == 1, "No field furnace packed");
             }
             default -> throw new AssertionError("Unknown food trip case " + mode);

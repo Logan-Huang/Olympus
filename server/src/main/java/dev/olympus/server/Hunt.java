@@ -77,15 +77,22 @@ final class Hunt implements Skill {
                     }
                 }
             }
-            if (!defense || miner || p.getHealth() <= 10 || p.getFoodData().getFoodLevel() <= 6
+            if (!defense || p.getHealth() <= 10 || p.getFoodData().getFoodLevel() <= 6
                     || tick < huntAfter.getOrDefault(a, 0) || pack.getFreeSlot() < 0
                     || Math.floorMod(p.level().getOverworldClockTime(), 24000L) >= 12000L) return null;
             huntAfter.put(a, tick + 120);
-            boolean wool = !town.completed().isEmpty() && wool(p) < 3 && (a.slot().equals("Athena")
+            boolean wool = !miner && !town.completed().isEmpty() && wool(p) < 3 && (a.slot().equals("Athena")
                     || a.slot().equals("Hermes") || a.slot().equals("Atlas") || a.slot().equals("Artemis"));
             boolean hungry = meals + meat < 3;
-            if (!hungry && !wool || !axe(p)) return null;
-            var job = find(p, tasks.claims(), town, wool, hungry, false);
+            if (!hungry && !wool || !miner && !axe(p)) return null;
+            var job = miner ? forMine(p, tasks.claims(), town) : find(p, tasks.claims(), town, wool, hungry, false);
+            if (job == null && miner && meals + meat == 0) {
+                var back = HerdWalk.start(p, tasks.claims(), town);
+                if (back == null) return null;
+                huntAfter.put(a, tick + 2400);
+                return new Civilization.Decision(new Civilization.Goal("Gather food for the mine",
+                        List.of("Walk back to a herd", "Take one animal", "Collect the drops"), 0, "no meals in the pack", ""), back);
+            }
             if (job == null) return null;
             huntAfter.put(a, tick + 700);
             return new Civilization.Decision(new Civilization.Goal(job.target instanceof Sheep ? "Gather wool and mutton" : "Gather food",
@@ -93,6 +100,9 @@ final class Hunt implements Skill {
                     meals + " meals and " + wool(p) + " wool", ""), job);
         }
     }
+
+    /** A miner looks as far as somebody hungry does. It gets to look only a few times before it goes down. */
+    private static final int PACK_RANGE = 48;
 
     private final Animal target;
     private final Meat meat;
@@ -106,6 +116,13 @@ final class Hunt implements Skill {
     private Vec3 lastSeen;
     private int obscured;
     private ItemEntity portion;
+    /** How far this trip was allowed to look. */
+    private int reach = 28;
+    /** A miner need not wait for an axe. Some get one only after 4,000 ticks, long after they walked past the last herd. */
+    private boolean unarmed;
+    /** The navigator refuses anything beyond 32 blocks. Up to there it is an ordinary walk to where the animal stood. */
+    private static final double FAR = 28, NEAR = 14;
+    private Walk approach;
 
     private Hunt(Animal target, Claims claims, Settlement town, boolean recovery) {
         this.target = target;
@@ -128,6 +145,31 @@ final class Hunt implements Skill {
         herd.sort(Comparator.comparingDouble(p::distanceToSqr));
         for (var animal : herd) {
             var job = new Hunt(animal, claims, town, false);
+            if (claims.reserveAnimal(animal.getUUID(), job)) return job;
+        }
+        return null;
+    }
+
+    /**
+     * What a miner takes along before the first stair. Nothing grazes down there, and at 17 food a wound stays open.
+     * From a herd only, with two of the kind left standing in sight, and over ground checked for the walk.
+     */
+    static Hunt forMine(EntityPlayerMPFake p, Claims claims, Settlement town) {
+        if (!p.onGround() || p.isInLiquid() || p.isOnFire() || p.getInventory().getFreeSlot() < 0 || range(p, false) == 0)
+            return null;
+        var herd = new ArrayList<Animal>();
+        p.level().getEntities(EntityTypeTest.forClass(Animal.class), p.getBoundingBox().inflate(PACK_RANGE, 8, PACK_RANGE),
+                animal -> animal.isAlive() && !animal.isBaby() && meat(animal) != null, herd, 32);
+        herd.removeIf(animal -> !allowed(p, animal, claims, town, PACK_RANGE));
+        var seen = new java.util.EnumMap<Meat, Integer>(Meat.class);
+        for (var animal : herd) seen.merge(meat(animal), 1, Integer::sum);
+        herd.removeIf(animal -> HuntEthics.spare(seen.get(meat(animal))) || !meat(animal).fits(p));
+        herd.sort(Comparator.comparingDouble(animal -> p.distanceTo(animal) - 8 * HuntEthics.value(species(animal))));
+        for (var animal : herd.subList(0, Math.min(3, herd.size()))) {
+            if (!claims.salvage.safePath(p, animal.position())) continue;
+            var job = new Hunt(animal, claims, town, false);
+            job.reach = PACK_RANGE;
+            job.unarmed = !axe(p);
             if (claims.reserveAnimal(animal.getUUID(), job)) return job;
         }
         return null;
@@ -307,11 +349,12 @@ final class Hunt implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (++ticks > (recovery ? 720 : 360) || p.isInLiquid() || p.isOnFire() || p.isUsingItem() || !p.isAlive()
+        if (++ticks > (recovery || reach > 28 ? 720 : 360) || p.isInLiquid() || p.isOnFire() || p.isUsingItem() || !p.isAlive()
                 || !recovery && (p.getHealth() <= 10 || p.getFoodData().getFoodLevel() <= 6)
                 || p.containerMenu != p.inventoryMenu) return Outcome.FAILED;
         if (drop != null) return collect(p);
-        int reach = range(p, recovery);
+        if (approach != null || p.distanceToSqr(target) > FAR * FAR && p.hasLineOfSight(target)) return approach(p);
+        int reach = recovery ? range(p, true) : range(p, false) == 0 ? 0 : this.reach;
         // A tree can briefly hide an animal on a long food trip. Walk only
         // toward the last witnessed point, never its unseen current position.
         // A fresh sighting must pass all the ordinary checks before any swing.
@@ -325,7 +368,7 @@ final class Hunt implements Skill {
             return walk(p, lastSeen, 1.75);
         }
         if (reach == 0 || !allowed(p, target, claims, town, reach) || !meat.fits(p)
-                || swings >= (recovery ? 16 : 3) || !recovery && !axe(p)
+                || swings >= (recovery || unarmed ? 16 : 3) || !recovery && !unarmed && !axe(p)
                 || recovery && (Math.abs(target.getY() - p.getY()) > 4
                 || ticks % 10 == 1 && !claims.salvage.safePath(p, target.position()))) return Outcome.FAILED;
         if (lastSeen != null) lastSeen = target.position();
@@ -337,13 +380,13 @@ final class Hunt implements Skill {
         if (!Navigator.face(p, target.getBoundingBox().getCenter(), 36f)) return Outcome.RUNNING;
         if (p.onGround() && jumped) jumped = false;
         var held = p.getMainHandItem();
-        if (!(held.is(ItemTags.AXES) || recovery && (held.isEmpty() || held.is(ItemTags.SWORDS)))
+        if (!(held.is(ItemTags.AXES) || (recovery || unarmed) && held.isEmpty() || recovery && held.is(ItemTags.SWORDS))
                 || p.cannotAttackWithItem(held, 0) || p.getAttackStrengthScale(0) < 1
                 || target.hurtTime > 0 || !p.isWithinAttackRange(held, target.getBoundingBox(), 0)) return Outcome.RUNNING;
         if (!p.onGround() && (p.fallDistance <= 0 || p.getDeltaMovement().y >= 0)) return Outcome.RUNNING;
         if (EntityReach.aim(p, target) == null) return Outcome.RUNNING;
         if (p.onGround() && p.getDeltaMovement().horizontalDistance() > 0.05) return Outcome.RUNNING;
-        if (!recovery && p.onGround() && MeleeDefense.canJump(p, target)) {
+        if (!recovery && !held.isEmpty() && p.onGround() && MeleeDefense.canJump(p, target)) {
             jumped = true;
             Survival.inputs(p).stopMovement().start(ActionType.JUMP, Action.once());
             return Outcome.RUNNING;
@@ -362,6 +405,20 @@ final class Hunt implements Skill {
         Olympus.LOG.info("event=hunt agent={} descending={} damage={} defeated={}", p.getScoreboardName(),
                 descent, health - target.getHealth(), drop != null);
         return Outcome.RUNNING;
+    }
+
+    private Outcome approach(EntityPlayerMPFake p) {
+        if (approach == null) {
+            var at = target.blockPosition();
+            approach = recovery ? Walk.toSafety(p, at, NEAR) : new Walk(at, NEAR).surfaceTrip(p.blockPosition());
+        }
+        var result = approach.tick(p);
+        if (result == Outcome.RUNNING) return result;
+        approach.stop(p);
+        approach = null;
+        // Everything is checked again from here, starting with a clear view.
+        if (lastSeen != null && p.hasLineOfSight(target)) lastSeen = target.position();
+        return result == Outcome.SUCCESS ? Outcome.RUNNING : Outcome.FAILED;
     }
 
     // Wool, feathers and leather are extra drops. They never prove the meal was retrieved.
@@ -395,5 +452,9 @@ final class Hunt implements Skill {
     boolean awaitingPickup() { return drop != null; }
 
     @Override public String detail() { return drop == null ? "hunting for provisions" : "collecting meat and wool"; }
-    @Override public void stop(EntityPlayerMPFake p) { navigator.stop(p); claims.release(this); }
+    @Override public void stop(EntityPlayerMPFake p) {
+        if (approach != null) approach.stop(p);
+        navigator.stop(p);
+        claims.release(this);
+    }
 }

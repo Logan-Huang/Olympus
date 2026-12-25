@@ -105,6 +105,11 @@ fn canonical_uuid(value: &str) -> bool {
     value.len() == 36 && uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == value)
 }
 
+/// A design carries the measured site and a section of a master plan. Talk stays a short line.
+fn body_limit(purpose: &str) -> usize {
+    if purpose == "design" { 8000 } else { 512 }
+}
+
 /// Only fixed fields and an opaque URL-safe token cross the Minecraft console boundary.
 fn message(agent: &str, nonce: &str, world: &str, purpose: &str, text: &str) -> Result<String> {
     if !canonical_uuid(nonce)
@@ -114,13 +119,13 @@ fn message(agent: &str, nonce: &str, world: &str, purpose: &str, text: &str) -> 
         || !matches!(purpose, "talk" | "design")
         || text.trim().is_empty()
         || text.trim_start().starts_with(['/', '／'])
-        || text.len() > 2048
-        || text.encode_utf16().count() > 512
+        || text.len() > 4 * body_limit(purpose)
+        || text.encode_utf16().count() > body_limit(purpose)
         || text
             .chars()
             .any(|c| c.is_control() || matches!(c, '§' | '\u{2028}' | '\u{2029}'))
     {
-        return Err("Expected a single line of up to 512 characters for the current world");
+        return Err("Expected a single line within the message limit for the current world");
     }
     let token = URL_SAFE_NO_PAD.encode(text.as_bytes());
     Ok(format!(
@@ -294,6 +299,8 @@ impl Group {
 pub enum ConstructionAction {
     Start,
     Stop,
+    /// Moves one part of a large base to the front of its queue.
+    First,
 }
 
 #[derive(Deserialize)]
@@ -396,6 +403,7 @@ pub enum Action {
         y: i32,
         z: i32,
         fingerprint: String,
+        section: Option<u8>,
     },
     Design {
         width: u8,
@@ -604,9 +612,12 @@ impl Action {
                 y,
                 z,
                 fingerprint,
+                section,
             } if x.unsigned_abs() < 30_000_000
                 && z.unsigned_abs() < 30_000_000
                 && (-64..=319).contains(&y)
+                && section.is_none_or(|index| index < 128)
+                && (section.is_some() || !matches!(action, ConstructionAction::First))
                 && fingerprint.len() == 16
                 && fingerprint
                     .bytes()
@@ -615,8 +626,10 @@ impl Action {
                 let operation = match action {
                     ConstructionAction::Start => "start",
                     ConstructionAction::Stop => "stop",
+                    ConstructionAction::First => "first",
                 };
-                format!("construction {operation} {x} {y} {z} {fingerprint}")
+                let part = section.map_or_else(String::new, |index| format!(" {index}"));
+                format!("construction {operation} {x} {y} {z} {fingerprint}{part}")
             }
             Self::HallCrew { agents, near } if (1..=SLOTS.len()).contains(&agents.len()) => {
                 let mut seen = HashSet::new();
@@ -731,6 +744,16 @@ mod tests {
                 format!("olympus construction {operation} -41 96 0 0123456789abcdef\n")
             );
         }
+        // One part of a large base, by its place in the file.
+        for operation in ["stop", "start", "first"] {
+            let mut part = input.clone();
+            part["action"] = json!(operation);
+            part["section"] = json!(7);
+            assert_eq!(
+                from_value::<Action>(part).unwrap().line().unwrap(),
+                format!("olympus construction {operation} -41 96 0 0123456789abcdef 7\n")
+            );
+        }
         for (field, value) in [
             ("action", json!("resume")),
             ("x", json!(-30_000_000)),
@@ -741,6 +764,10 @@ mod tests {
             ("fingerprint", json!("0123456789abcdeF")),
             ("fingerprint", json!("0123456789a\nstop")),
             ("agents", json!(["Atlas"])),
+            ("section", json!(128)),
+            ("section", json!(-1)),
+            ("section", json!("keep")),
+            ("action", json!("first")),
         ] {
             let mut bad = input.clone();
             bad[field] = value;
@@ -779,6 +806,9 @@ mod tests {
         ] {
             assert!(message("Atlas", key, key, "talk", text).is_err());
         }
+        // Only a design may carry the measured site.
+        assert!(message("Atlas", key, key, "design", &"·".repeat(8000)).is_ok());
+        assert!(message("Atlas", key, key, "design", &"a".repeat(8001)).is_err());
         assert!(message("Atlas", key, key, "execute", raw).is_err());
         assert!(message("Atlas", "x", key, "talk", raw).is_err());
         assert!(

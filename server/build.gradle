@@ -40,6 +40,8 @@ configurations {
     apiBundle
     carpet
     compileOnly.extendsFrom launcher, carpet
+    // Many server classes name Carpet's player. A unit test that loads one of them needs it as well.
+    testRuntimeOnly.extendsFrom launcher, carpet
 }
 
 sourceSets {
@@ -73,6 +75,9 @@ def extractLibraries = tasks.register('extractLibraries', Sync) {
 dependencies {
     testRuntimeOnly files(fileTree(libraries) { include '**/gson-*.jar' }).builtBy(extractLibraries)
     compileOnly files(fileTree(libraries) { include '**/*.jar' }).builtBy(extractLibraries)
+    // Unit tests may ask the vanilla registry for block facts. They never start a server.
+    testCompileOnly files(fileTree(libraries) { include '**/*.jar' }).builtBy(extractLibraries)
+    testRuntimeOnly files(fileTree(libraries) { include '**/*.jar' }).builtBy(extractLibraries)
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -84,7 +89,20 @@ processResources {
     def modVersion = project.version.toString()
     inputs.property('version', modVersion)
     filesMatching('fabric.mod.json') { expand(version: modVersion) }
+    // One table for the controller, the desktop and the server.
+    from(rootProject.file('controller/src')) {
+        include 'blocks.json', 'families.json'
+        rename { 'olympus-' + it }
+    }
 }
 test { useJUnitPlatform() }
+// Rewrites controller/src/blocks.json from the vanilla registry. BlockTableTest fails while the two differ.
+tasks.register('writeBlockTable', JavaExec) {
+    group = 'build setup'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.olympus.server.BlockTableWriter'
+    args rootProject.file('controller/src/blocks.json').absolutePath
+}
 
 apply from: 'run.gradle'

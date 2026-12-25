@@ -30,7 +30,8 @@ final class UseBlock {
 
     static boolean open(EntityPlayerMPFake player, BlockPos pos, Block expected) {
         if (expected != Blocks.CRAFTING_TABLE && expected != Blocks.FURNACE && expected != Blocks.CHEST
-                && expected != Blocks.BARREL && expected != Blocks.ENCHANTING_TABLE && expected != Blocks.BREWING_STAND)
+                && expected != Blocks.BARREL && expected != Blocks.ENCHANTING_TABLE && expected != Blocks.BREWING_STAND
+                && expected != Blocks.STONECUTTER)
             return false;
         if (player.containerMenu != player.inventoryMenu || player.isUsingItem() || player.isShiftKeyDown()
                 || !player.onGround() || !player.isAlive()) return false;
@@ -46,10 +47,12 @@ final class UseBlock {
     }
 
     /** With a shield equipped vanilla reserves normal use for blocking.
-     * Sneak only for the shovel, hoe or axe action and preserve prior input. */
+     * Sneak only for the shovel, hoe or axe action and preserve prior input. A door would only swing. */
     static void transform(EntityPlayerMPFake player, BlockHitResult hit) {
+        var block = player.level().getBlockState(hit.getBlockPos()).getBlock();
         boolean sneak = !player.isShiftKeyDown()
-                && player.getOffhandItem().has(net.minecraft.core.component.DataComponents.BLOCKS_ATTACKS);
+                && (player.getOffhandItem().has(net.minecraft.core.component.DataComponents.BLOCKS_ATTACKS)
+                || block instanceof net.minecraft.world.level.block.DoorBlock || block instanceof net.minecraft.world.level.block.TrapDoorBlock);
         if (sneak) Survival.inputs(player).setSneaking(true);
         try {
             click(player, hit);

@@ -24,7 +24,9 @@ export function studioDesigners(m:StudioSession, preferred:string|undefined) {
   const standalone = m.host && !plan ? m.profile?.id : undefined;
   const granted=plan?.model==='gpt-6.3-astra';
   const assigned=m.agents.filter(a=>granted && plan.slots.includes(a.slot) && a.state!=='stopped');
-  const designer=assigned.find(a=>a.slot===preferred)??assigned[0];
+  // Two parts of a base may be drawn at the same time, each by another designer.
+  const free=assigned.filter(a=>!m.inbox.notes.some(n=>pending(n)&&n.alias===a.alias));
+  const designer=free.find(a=>a.slot===preferred)??free[0]??assigned.find(a=>a.slot===preferred)??assigned[0];
   const reason=standalone?'':!granted?(plan?'The active ChatGPT grant does not include Astra.':
     'Choose a connected profile in AI providers to grant Studio access to Astra.')
     :m.data?.stopped?'Resume Olympus to use Astra.'
@@ -33,9 +35,9 @@ export function studioDesigners(m:StudioSession, preferred:string|undefined) {
     :!m.inbox.ready?'Connecting to the Studio inbox.'
     :!designer?'No unpaused designer is assigned to Astra.'
     :m.memory?.providers?.chatgpt_1?.requestsRemaining===0?'This launch has used all its Astra requests.'
-    :m.inbox.notes.some(n=>pending(n)&&(n.purpose==='design'||n.alias===designer.alias))?'Waiting for the previous request to finish.'
+    :!free.length||m.inbox.notes.filter(n=>pending(n)&&n.purpose==='design').length>1?'Waiting for the previous request to finish.'
     :'';
-  return {assigned,designer,reason,granted:granted||!!standalone,standalone};
+  return {assigned,free,designer,reason,granted:granted||!!standalone,standalone};
 }
 
 // Send only a small, relative view of the map the owner has already seen.

@@ -18,7 +18,8 @@ export type Action =
   | { type: 'base'; leader: string; left: string; right: string }
   | { type: 'build'; leader: string; left: string; right: string; near?:[number,number,number] }
   | { type: 'hallCrew'; agents: string[]; near?:[number,number,number] }
-  | { type: 'construction'; action:'start'|'stop'; x:number; y:number; z:number; fingerprint:string }
+  /** `section` names one part of a megabase. `first` moves it to the front of the queue. */
+  | { type: 'construction'; action:'start'|'stop'|'first'; x:number; y:number; z:number; fingerprint:string; section?:number }
   | { type: 'design'; width: number; depth: number; wood: string; turns: number }
   | { type: 'house'; style: string; width: number; depth: number; wood: string; turns: number; finish?:[number,number]; decor?:number }
   | { type: 'preview'; file: string }
@@ -76,8 +77,9 @@ export type Accounts = {
   accounts:{ id:string; email:string; connected:boolean }[]; models:string[]; selected:string|null; revoked:boolean|null; welcome:boolean
 }
 export const planAccount = (action:AccountAction):Promise<Accounts> => invoke('plan_account',{action})
-export const studioDraft = (id:string,instruction:string):Promise<string> =>
-  invoke('studio_draft',{draft:{id,instruction,consent:true}})
+/** One design may need repairs. The page that sends more than one request says so next to its button. */
+export const studioDraft = (id:string,instruction:string,requests:1|2|3=1):Promise<string> =>
+  invoke('studio_draft',{draft:{id,instruction,consent:true,requests}})
 
 export interface ServerStatus {
   requireAstra?: boolean

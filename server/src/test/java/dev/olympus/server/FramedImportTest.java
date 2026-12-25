@@ -143,21 +143,34 @@ final class FramedImportTest {
     }
 
     @Test void unsafePreviewExplainsTheRejectionWithoutEchoingThePalette() throws Exception {
-        var unsafe = framed(3);
-        palette(unsafe).put("minecraft:untrusted_cmd", 12);
+        // With the game's registry loaded, as on a server. Another test may have loaded it already.
+        BlockTableWriter.table();
+        for (var name : List.of("minecraft:untrusted_cmd", "evil:untrusted_cmd", "minecraft:untrusted cmd")) {
+            var unsafe = framed(3);
+            palette(unsafe).put(name, 12);
+            data(unsafe)[0] = 12;
+            String status = preview(unsafe);
+            assertTrue(name.contains(" ") ? status.startsWith("Blueprint rejected.") : status.contains("0 unsupported, 1 impossible"), status);
+            assertTrue(status.length() < 200);
+            assertFalse(status.contains("untrusted"));
+        }
+        for (var reason : List.of("Unsupported shelter block", "Expected a vanilla block"))
+            assertTrue(BlueprintLibrary.explain(new IOException(reason)).contains("materials"));
+        assertFalse(BlueprintLibrary.explain(new IOException("minecraft:untrusted_cmd")).contains("untrusted"));
+    }
+
+    private String preview(Tag structure) throws Exception {
         Path folder = Files.createDirectories(dir.resolve("olympus-blueprints"));
-        Files.write(folder.resolve("house.schem"), gzip(nbt("", unsafe)));
+        Files.write(folder.resolve("house.schem"), gzip(nbt("", structure)));
         try (var library = new BlueprintLibrary(dir)) {
             library.preview("house.schem");
-            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
             while (library.poll() == null) {
                 assertTrue(System.nanoTime() < until);
                 Thread.sleep(5);
             }
             assertNull(library.selection());
-            assertTrue(library.status().startsWith("Blueprint rejected."));
-            assertTrue(library.status().contains("materials") && library.status().length() < 200);
-            assertFalse(library.status().contains("untrusted"));
+            return library.status();
         }
     }
 

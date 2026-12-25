@@ -109,9 +109,8 @@ final class CustomArchive implements AutoCloseable {
     }
 
     private static Map<CustomHouse.Local,String> repairIndex(Entry entry) {
-        var s = entry.site;
-        var plan = CustomHouse.create(s.style,s.width,s.depth,s.wood,s.finish,s.decor);
-        if (plan.fingerprint()!=s.fingerprint || plan.cells().size()!=s.count) return Map.of();
+        var plan = redraw(entry.site);
+        if (plan == null) return Map.of();
         var result = new java.util.HashMap<CustomHouse.Local,String>();
         for (int index : entry.paid) {
             var b = plan.cells().get(index);
@@ -150,8 +149,26 @@ final class CustomArchive implements AutoCloseable {
         return false;
     }
 
+    /** Every hall with a receipt, finished or not. */
+    List<Site> sites() { return snapshot.entries.stream().map(Entry::site).toList(); }
+
     List<Site> finished() {
         return snapshot.entries.stream().filter(e -> e.paid.size() == e.site.count()).map(Entry::site).toList();
+    }
+
+    /** Changes with every receipt. The halls with their paid share, complete or not. */
+    Object revision() { return snapshot; }
+    void each(java.util.function.BiConsumer<Site, Boolean> receipt) {
+        for (var entry : snapshot.entries) receipt.accept(entry.site, entry.paid.size() == entry.site.count());
+    }
+
+    static int rise(Site site) { return site.top() - site.y; }
+
+    /** The drawing behind a receipt, worked out again from its settings. Null if this version draws it differently.
+     * Off the server thread: a large hall takes a while. */
+    static CustomHouse redraw(Site s) {
+        var plan = CustomHouse.create(s.style, s.width, s.depth, s.wood, s.finish, s.decor);
+        return plan.fingerprint() == s.fingerprint && plan.cells().size() == s.count ? plan : null;
     }
 
     boolean reserved(int x, int y, int z) {

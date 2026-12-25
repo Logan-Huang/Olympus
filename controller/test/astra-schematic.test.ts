@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
 import { astraSchematic, maxSchematicChars } from '../src/astra-schematic.js';
-import { DrawingValidation, type DrawingIssue } from '../src/house-drawing.js';
+import { DrawingValidation, type DrawingIssue } from '../src/schematic-cells.js';
 import { prompt, type ReasoningInput } from '../src/reasoning.js';
 
 const fixed={width:7,depth:7};
@@ -44,14 +44,9 @@ test('Studio accepts detailed greenhouse states and only offers the site materia
   const file=astraSchematic(data(...details.map((id,i)=>id+' '+i%4+' 4 '+Math.floor(i/4))),fixed);
   const bytes=gunzipSync(Buffer.from(file.file,'base64'));
   for(const state of details) assert.ok(bytes.includes('minecraft:'+state));
-  const input:ReasoningInput={task:'architecture',context:'{}',memories:[],studio:true,drawing:true,fixed};
-  assert.match(prompt(input).system,/redstone_wire/);
-  const mapped=(list:string)=>({...input,remoteContext:JSON.stringify({
-    instruction:'Studio draft Custom 7x7 · House · Map 123 · Allowed '+list+' · Drawing',
-  })});
-  assert.doesNotMatch(prompt(mapped('stone spruce_stairs=2')).system,/redstone_wire/);
-  assert.throws(()=>prompt(mapped('stone command_block')));
-  assert.throws(()=>prompt(mapped('stone stone=1')));
+  const input:ReasoningInput={task:'architecture',context:'{}',memories:[],studio:true,order:{...fixed,kind:'drawing',brief:'greenhouse'}};
+  assert.match(prompt(input).system,/SCHEM W D/);
+  assert.throws(()=>astraSchematic(data('command_block 2 4 2'),fixed));
 });
 
 test('rejects partial files, legacy JSON, unsafe text, invalid states and unbuildable files',()=>{

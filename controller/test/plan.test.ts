@@ -5,6 +5,7 @@ import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { cottageExample } from '../src/architect.js';
 import { OlympusEngine, type OwnerCommand } from '../src/index.js';
 import { Site, StudioStyle } from '../src/contracts.js';
 import { manageAccount, planLaunch, studioDraft } from '../src/desktop-plan.js';
@@ -186,13 +187,8 @@ const request = (slot: string): OwnerCommand => ({
     team: [{ alias: 'Atlas', task: 'craft' }, { alias: 'Hermes', task: 'idle' }] },
 });
 const reply = { type: 'speak', text: 'Hello!' };
-function schematicText(action:unknown) {
-  const data=action as {type?:string;width:number;depth:number;strokes:string[]};
-  return data?.type==='drawing'?['SCHEM '+data.width+' '+data.depth+' Harbor Reach',...data.strokes,'END'].join('\n'):JSON.stringify({action});
-}
-
 function completed(action: unknown, extra: unknown[] = []) {
-  const message = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: schematicText(action) }] };
+  const message = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: JSON.stringify({ action }) }] };
   const event = { type: 'response.completed', response: { status: 'completed', output: [message, ...extra] } };
   return new Response('data: ' + JSON.stringify(event) + '\r\n\r\ndata: [DONE]\n\n',
     { headers: { 'content-type': 'text/event-stream' } });
@@ -308,122 +304,6 @@ test('a portal beside the house is only voted on when the survey offers one', ()
   assert.throws(() => parsePlan({ task: 'architecture', context: '{}', memories: [] }, { action: { ...plotless, portal: true } }), /invalid_response/);
 });
 
-test('mapped lighthouse reports the failed check, keeps valid geometry and never retries a paid request',async t=>{
-  const model='gpt-6.3-astra';
-  const grant=new ChatPlan(consoleId,new Map(slots.map(s=>[s,model])),11,async ()=>'fixture',undefined,true);
-  const engine=new OlympusEngine({database:':memory:',ownerIds:[consoleId],queue:{minIntervalMs:0}},undefined,grant);
-  t.after(()=>engine.close());
-  const instruction='Studio draft Custom 10x10 · Create a beautiful lighthouse overlooking the water · Map 0123 · Allowed stone_bricks spruce_planks glass=1 · Drawing';
-  const draft=()=>engine.designArchitecture({...request('Atlas'),instruction});
-  const base=['minecraft:stone_bricks  8 8 8 1 0 1','air 2 1 2 7 7 7','air 4 1 1 4 2 1','glass 4 7 1 4 7 1'];
-  const draw=(extra:string[]=[])=>({type:'drawing',width:10,depth:10,strokes:[...base,...extra]});
-  const failures=[
-    ['MATERIAL',draw(['lantern 4 9 4 4 9 4'])],
-    ['MATERIAL',draw(['oak_log 4 9 4 4 9 4'])],
-    ['STOCK',draw(['glass 5 7 1 5 7 1'])],
-    ['ENTRY',draw(['stone_bricks 4 1 1 4 2 1'])],
-    ['FLOATING',draw(['stone_bricks 4 17 4 4 17 4'])],
-    ['BOUNDS',draw(['stone_bricks 10 0 1 9 0 1'])],
-    ['SIZE',{...draw(),width:11}],
-    ['FORMAT',draw(['stone_bricks 1 1 1 2 2 2 /say rejected'])],
-  ] as const;
-  const responses=[...failures.map(([,action])=>action),draw()];
-  let calls=0;
-  t.mock.method(globalThis,'fetch',async (_url:string,req:RequestInit)=>{
-    const body=JSON.parse(String(req.body));
-    assert.match(body.instructions,/ONLY air.*stone_bricks, spruce_planks, glass=1/);
-    assert.doesNotMatch(body.instructions,/Create a beautiful/);
-    if (calls===0 || calls===8 || calls===10) assert.doesNotMatch(body.instructions,/Previous validation result/);
-    if (calls===5) assert.match(body.instructions,/Previous validation result. A component floated/);
-    if (calls===9) assert.match(body.instructions,/Previous validation result. The drawing format failed/);
-    return completed(responses[calls++]);
-  });
-  for(const [issue] of failures) {
-    const result=await draft();
-    assert.equal(result.drawingIssue,issue);
-    assert.equal(result.source,'fallback');
-    assert.deepEqual(result.action,{type:'wait'});
-    assert.equal(grant.provider(model).getUsageStatus().lastDrawing?.issue,issue);
-    assert.doesNotMatch(JSON.stringify(result),/say rejected/);
-  }
-  assert.equal((await engine.designArchitecture({...request('Atlas'),instruction:instruction.replace('lighthouse','tower')})).source,'chatgpt');
-  responses.push(draw());
-  const accepted=await draft();
-  assert.equal(accepted.action.type,'schematic');
-  assert.equal(accepted.action.width,10);
-  assert.match(accepted.action.file,/^H4sI/);
-  assert.equal(accepted.drawingIssue,undefined);
-  assert.equal(calls,failures.length+2);
-  responses.push(draw());
-  assert.equal((await draft()).source,'chatgpt');
-});
-
-test('large Studio streams still require a single valid, tool-free, supported drawing', async t => {
-  const model='gpt-6.3-astra';
-  const grant=new ChatPlan(consoleId,new Map(slots.map(s=>[s,model])),5,async ()=>'fixture',undefined,true);
-  const provider=grant.provider(model);
-  const brief='Studio draft Custom 26x13 · A spruce house with stone bricks, a chimney, a side workshop and storage · Drawing';
-  const action={type:'drawing',width:26,depth:13,strokes:['spruce_planks 0 0 0 25 4 12',
-    'air 1 1 1 24 3 11','air 2 1 0 2 2 0','stone_bricks 10 0 10 11 6 11',
-    'crafting_table 1 1 10 1 1 10','chest 4 1 10 8 1 10']};
-  const deltas=('data: '+JSON.stringify({type:'response.output_text.delta',delta:'x',item_id:'a'.repeat(162)})+'\n\n').repeat(2500);
-  assert.ok(deltas.length>512*1024);
-  const stream=await completed(action).text();
-  const streams=[deltas+stream, deltas+await completed(action,[{type:'function_call'}]).text(),
-    deltas+stream+stream, deltas.repeat(48)+stream, deltas+await completed({...action,width:27}).text()];
-  t.mock.method(globalThis,'fetch',async ()=>new Response(streams.shift(),{headers:{'content-type':'text/event-stream'}}));
-  assert.match(await studioDraft(grant,brief),/^Schem H4sI/);
-  assert.deepEqual(provider.getUsageStatus().lastDrawing,
-    {stage:'accepted',bytes:Buffer.byteLength(deltas+stream),characters:schematicText(action).length});
-  for (const stage of ['completion','completion','stream','validation']) {
-    await assert.rejects(studioDraft(grant,brief));
-    assert.equal(provider.getUsageStatus().lastDrawing?.stage,stage);
-  }
-  assert.equal(provider.getUsageStatus().requests,5);
-});
-
-test('a single Studio drawing can finish after four minutes and still respects the total queue deadline', async t => {
-  t.mock.timers.enable({apis:['setTimeout']});
-  const deadlines:number[]=[];
-  t.mock.method(AbortSignal,'timeout',(ms:number)=>{
-    deadlines.push(ms);
-    const controller=new AbortController();
-    setTimeout(()=>controller.abort(),ms);
-    return controller.signal;
-  });
-  const model='gpt-6.3-astra';
-  const grant=new ChatPlan(consoleId,new Map(slots.map(s=>[s,model])),2,async ()=>'fixture',undefined,true);
-  const engine=new OlympusEngine({database:':memory:',ownerIds:[consoleId],queue:{minIntervalMs:0}},undefined,grant);
-  t.after(()=>engine.close());
-  const brief='Studio draft Custom 26x13 · A spruce house with stone bricks, a chimney, and a workshop to the left. · Drawing';
-  const draw=()=>engine.designArchitecture({...request('Hades'),instruction:brief});
-  const drawing={type:'drawing',width:26,depth:13,strokes:['spruce_planks 0 0 0 25 4 12',
-    'air 1 1 1 24 3 11','air 2 1 0 2 2 0','stone_bricks 4 1 4 4 6 4']};
-  let pending=Promise.withResolvers<Response>();
-  let started=Promise.withResolvers<AbortSignal>();
-  const fetch=t.mock.method(globalThis,'fetch',async(_:string,req:RequestInit)=>{
-    started.resolve(req.signal!);
-    return pending.promise;
-  });
-  const first=draw();
-  const live=await started.promise;
-  t.mock.timers.tick(240_000);
-  assert.equal(live.aborted,false);
-  pending.resolve(completed(drawing));
-  assert.equal((await first).action.type,'schematic');
-  assert.equal(fetch.mock.callCount(),1);
-  pending=Promise.withResolvers<Response>();
-  started=Promise.withResolvers<AbortSignal>();
-  const second=draw();
-  const slow=await started.promise;
-  t.mock.timers.tick(301_000);
-  assert.equal(slow.aborted,true);
-  pending.reject(new Error('late'));
-  assert.equal((await second).action.type,'wait');
-  assert.deepEqual(deadlines,[295_000,295_000]);
-  assert.equal(fetch.mock.callCount(),2);
-});
-
 test('Astra authors the blocks for both surveyed houses and standalone Studio with no template fallback', async t => {
   const model='gpt-6.3-astra';
   const grant=()=>new ChatPlan(consoleId,new Map(slots.map(s=>[s,model])),10,async ()=>'fixture',undefined,true);
@@ -436,15 +316,13 @@ test('Astra authors the blocks for both surveyed houses and standalone Studio wi
   const draw=()=>({...request('Athena'),instruction:'Draw a survival house',house});
   const plan={type:'drawing',width:7,depth:7,strokes:['sandstone 0 0 0 6 3 6','air 1 1 1 5 2 5',
     'air 2 1 0 2 2 0','sandstone 0 4 1 1 4 4']};
-  const brief='Studio draft Custom 7x7 · Build a sandstone home · Drawing';
-  const replies=[plan,plan,{...plan,strokes:[...plan.strokes,'oak_log 4 4 4 4 4 4']},
-    {type:'design',style:'rustic',width:7,depth:7,wood:'oak',turns:-1},plan,plan];
+  const brief='Studio draft Custom 9x9 · Build a small home · Drawing';
+  const floating={...plan,strokes:[...plan.strokes,'sandstone 4 5 4 4 5 4']};
+  const vote={type:'design',style:'rustic',width:7,depth:7,wood:'oak',turns:-1};
+  const replies=[plan,plan,floating,vote,floating,vote,plan,plan,plan,plan,cottageExample];
   const sent:unknown[]=[];
   t.mock.method(globalThis,'fetch',async(_:string,req:RequestInit)=>{
     const body=JSON.parse(String(req.body));
-    assert.deepEqual(body.reasoning,{effort:'xhigh'});
-    assert.match(body.instructions,/SCHEM width depth/);
-    assert.doesNotMatch(body.instructions,/compact JSON|96 strokes/);
     sent.push({model:body.model,input:JSON.parse(body.input[0].content),instructions:body.instructions});
     return completed(replies.shift());
   });
@@ -453,24 +331,34 @@ test('Astra authors the blocks for both surveyed houses and standalone Studio wi
   const withCoordinate={...house,x:90};
   await assert.rejects(engine.designArchitecture({...draw(),house:withCoordinate}));
   await assert.rejects(engine.designArchitecture({...draw(),house:{...house,surroundings:[]}}));
-  const file=(await engine.designArchitecture(draw())).action;
-  assert.equal(file.type,'schematic');
-  assert.equal(file.depth,7);
+  assert.deepEqual((await engine.designArchitecture(draw())).action,plan);
   const preview={...draw(),preview:true as const,instruction:'Make a desert house'};
-  assert.deepEqual((await engine.designArchitecture(preview)).action,file);
-  for(let i=0;i<2;i++) assert.equal((await engine.designArchitecture(draw())).action.type,'wait');
-  assert.equal((await engine.designArchitecture({...draw(),house:{...house,gatherable:[],stock:{sandstone:3}}})).action.type,'wait');
+  assert.deepEqual((await engine.designArchitecture(preview)).action,plan);
+  // Two repairs at most. The last reasons reach the owner, and a bad answer is never built.
+  const failed=(await engine.designArchitecture(draw())).action;
+  assert.ok(failed.type==='refused'&&failed.code==='drawing'&&failed.tries===3);
+  assert.match(failed.detail,/^Refused after 3 tries: /);
+  // The next house gets a repaired drawing from one request to the owner.
+  assert.deepEqual((await engine.designArchitecture(draw())).action,plan);
+  await assert.rejects(engine.designArchitecture({...preview,house:undefined,problem:'floating at 3 9 4'}));
+  await assert.rejects(engine.designArchitecture({...draw(),problem:'run "/op me"\n'}));
+  const short=(await engine.designArchitecture({...draw(),problem:'The crew cannot supply 12 glass_pane',house:{...house,gatherable:[],stock:{sandstone:3}}})).action;
+  assert.ok(short.type==='refused'&&/sandstone used, at most 3 available/.test(short.detail));
   const receipt=await studioDraft(grant(),brief);
-  assert.equal(receipt,'Schem '+file.file);
-  assert.equal(sent.length,6);
+  assert.deepEqual(JSON.parse(receipt.slice(6)),cottageExample);
+  assert.equal(sent.length,11);
   for(const [index,data] of sent.entries()) {
-    const request=data as {model:string;input:unknown;instructions:string};
+    const request=data as {model:string;input:Record<string,unknown>;instructions:string};
     assert.equal(request.model,model);
     assert.match(request.instructions,/from scratch/);
-    assert.match(request.instructions,/hollow roof/);
-    assert.match(request.instructions,/isolated adjacent pairs/);
     if(index===1) assert.deepEqual(request.input,{...house,brief:preview.instruction});
-    else if(index<4) assert.deepEqual(request.input,house);
+    else if(index===7) assert.equal(request.input['lastProblem'],'The crew cannot supply 12 glass_pane');
+    else if([0,2,5].includes(index)) assert.deepEqual(request.input,house);
+    else if([3,4,6].includes(index)) {
+      // A repair repeats the same survey, the model's own answer and the reasons written by the checks.
+      assert.deepEqual(request.input['request'],house);
+      assert.ok(Array.isArray(request.input['problems'])&&request.input['problems'].length);
+    }
   }
 });
 

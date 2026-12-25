@@ -101,6 +101,15 @@ final class MobDropOrder implements Skill, NightWork {
      * already in sight and never for phantoms, which need nights of waiting. Null otherwise.
      */
     static MobDropOrder forPlanner(EntityPlayerMPFake p, Claims claims, String id, int due) {
+        return supply(p, claims, id, due, false);
+    }
+
+    /** One armed hand of a building crew goes round near the site by night. By day there is nothing to hunt. */
+    static MobDropOrder forCrew(EntityPlayerMPFake p, Claims claims, String id, int due) {
+        return supply(p, claims, id, Math.min(due, 16), true);
+    }
+
+    private static MobDropOrder supply(EntityPlayerMPFake p, Claims claims, String id, int due, boolean patrol) {
         var source = MobDrops.TABLE.get(id);
         if (source == null || !source.chase() || source.insomnia() || due < 1) return null;
         var level = p.level();
@@ -109,11 +118,14 @@ final class MobDropOrder implements Skill, NightWork {
                 || p.getHealth() < 14 || p.getFoodData().getFoodLevel() <= 6 || !weapon(p)
                 || !MenuActions.hasRoom(p, new ItemStack(item(id)))) return null;
         int goal = Math.min(MobDrops.MAX, p.getInventory().countItem(item(id)) + due);
-        var order = new MobDropOrder(claims, new MobDrops.Request(id, goal), p.blockPosition(), true, false);
+        var order = new MobDropOrder(claims, new MobDrops.Request(id, goal), p.blockPosition(), true, patrol);
+        if (patrol) return night ? order : null;
         var seen = order.choose(p, level.getGameTime(), night);
         claims.release(order);
         return seen == null ? null : order;
     }
+
+    String item() { return source.item(); }
 
     /** Crew selection: prefer someone who already holds some, is armed and, for phantoms, has a bow. */
     static double fit(EntityPlayerMPFake p, MobDrops.Request want) {

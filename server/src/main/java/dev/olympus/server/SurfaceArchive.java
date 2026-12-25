@@ -63,7 +63,7 @@ final class SurfaceArchive {
         if (saved.materials != null) {
             if (saved.materials.size() > 4096 || !saved.materials.stream().allMatch(StudioPalette::allowed))
                 throw new IOException("Invalid discovery catalogue");
-            saved.materials.forEach(palette::observe);
+            palette.restore(saved.materials);
         }
         return List.copyOf(saved.tiles);
     }

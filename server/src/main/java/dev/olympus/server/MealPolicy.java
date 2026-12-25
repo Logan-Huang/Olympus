@@ -52,6 +52,16 @@ final class MealPolicy {
         return level <= 12 || level < 18 && health <= 12;
     }
 
+    /** Hurt, and too hungry to heal. Not urgent, but it does not get better by itself either. */
+    static boolean sore(int level, float health) { return level < 18 && health <= SORE; }
+    static final int SORE = 16;
+
+    /**
+     * Time for a real meal to be cooked or brought. After that a raw steak is better than another night with open wounds,
+     * and so is rotten flesh. It gives four food, and the Hunger it may bring takes back less than one.
+     */
+    static boolean endured(int waiting) { return waiting >= 1200; }
+
     static boolean critical(int level, float health) {
         return level == 0 || health <= 6 && level < 18;
     }

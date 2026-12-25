@@ -6,7 +6,9 @@ import java.util.Map;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -21,6 +23,7 @@ final class SchematicSight {
     static final int RAYS_PER_TICK = 12;
     private static final double RANGE = 16;
     private static final double STEP = 0.3;
+    private static final double REACH = 6;
     private static final Vec3[] DIRECTIONS = directions(900);
 
     private final LongOpenHashSet seen = new LongOpenHashSet();
@@ -61,6 +64,29 @@ final class SchematicSight {
             var way = Vec3.atCenterOf(column.above(dy)).subtract(eye);
             if (way.lengthSqr() > 0.01) cast(p, eye, way.normalize());
         }
+    }
+
+    /** A look on purpose into one cell, for example under the lip of a wall. A few rays, no further than the cell. */
+    boolean peek(ServerPlayer p, BlockPos cell) {
+        var eye = p.getEyePosition();
+        for (var point : FoundationWork.POINTS) {
+            if (known(cell)) return true;
+            var to = new Vec3(cell.getX() + point[0], cell.getY() + point[1], cell.getZ() + point[2]);
+            if (eye.distanceToSqr(to) > REACH * REACH) continue;
+            var hit = Sight.ray(p, to, (int) RANGE + 1, ClipContext.Fluid.ANY);
+            if (hit != null && (hit.getType() == HitResult.Type.MISS || hit.getBlockPos().equals(cell))) learn(cell);
+        }
+        return known(cell);
+    }
+
+    /**
+     * One layer of snow hides the block it lies on, and lies on nothing one could sink into. A seen layer is footing,
+     * whatever is underneath. Without this a snowy yard is a yard nobody can stand in.
+     */
+    boolean snowed(BlockGetter level, BlockPos feet) {
+        if (!known(feet)) return false;
+        var state = level.getBlockState(feet);
+        return state.is(Blocks.SNOW) && state.getCollisionShape(level, feet).isEmpty();
     }
 
     private void cast(ServerPlayer p, Vec3 eye, Vec3 direction) {

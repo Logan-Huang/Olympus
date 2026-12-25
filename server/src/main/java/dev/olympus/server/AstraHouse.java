@@ -3,7 +3,9 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 
-import java.util.LinkedHashSet;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -17,15 +19,72 @@ final class AstraHouse {
     static final boolean ENABLED = MODE != null || System.getProperty("olympus.test.phase") == null;
     static boolean waitingForGrant() { return ENABLED && !"1".equals(MODE); }
     static boolean authored(String name) { return name.matches("Astra-[0-9a-f-]{36}\\.schem"); }
-    record Survey(SiteMaterials resources, List<String> surroundings, List<String> materials,
-                  List<String> gatherable, Map<String,Integer> stock, int homes, boolean portal) {
+    /**
+     * What Astra learns about one site, and the check of what comes back. The controller reads the fields. The judgement
+     * behind them stays here, so an accepted design is one that the same crew can really supply.
+     */
+    static final class Survey {
+        private final SiteMaterials resources;
+        private final List<String> surroundings, materials, gatherable;
+        private final Map<String,Integer> stock;
+        private final int homes;
+        private final boolean portal;
+        private final List<MaterialAccess.Line> offer;
+        private final transient MaterialAccess access;
+
+        /** A fixed list without a crew behind it. */
+        Survey(SiteMaterials resources, List<String> surroundings, List<String> materials,
+               List<String> gatherable, Map<String,Integer> stock, int homes, boolean portal) {
+            this.resources = resources;
+            this.surroundings = surroundings;
+            this.materials = List.copyOf(materials);
+            this.gatherable = List.copyOf(gatherable);
+            this.stock = Map.copyOf(stock);
+            this.homes = homes;
+            this.portal = portal;
+            offer = null;
+            access = null;
+        }
+
+        /** @param ground the surface blocks seen around the site, one for each column */
+        Survey(Collection<String> ground, List<String> surroundings, MaterialAccess access, int homes, boolean portal) {
+            resources = SiteMaterials.count(ground);
+            this.surroundings = surroundings;
+            this.access = access;
+            this.homes = homes;
+            this.portal = portal;
+            offer = access.offer(false, MaterialGates.near(ground));
+            materials = offer.stream().flatMap(line -> line.blocks().stream()).toList();
+            gatherable = materials.stream().filter(block -> access.open(BlockFamilies.row(block).item())).toList();
+            var held = new TreeMap<String,Integer>();
+            for (var block : materials) {
+                String item = BlockFamilies.row(block).item();
+                int count = access.get(item).stock();
+                if (count > 0) held.put(item, Math.min(4096, count));
+            }
+            stock = Collections.unmodifiableMap(held);
+        }
+
+        List<String> materials() { return materials; }
+        List<MaterialAccess.Line> offer() { return offer; }
+        int homes() { return homes; }
+        boolean portal() { return portal; }
+
+        /** The offer has something to put up whole walls with, not only a few pieces from a pack. */
+        boolean builds() { return offer.stream().anyMatch(line -> line.limit() == null) || !stock.isEmpty(); }
+
+        /** @param bill items, as the finished plan counts them */
         boolean covers(Map<String,Integer> bill) {
-            return bill.entrySet().stream().allMatch(e -> materials.contains(e.getKey())
+            if (access == null) return bill.entrySet().stream().allMatch(e -> materials.contains(e.getKey())
                     && (gatherable.contains(e.getKey()) || stock.getOrDefault(e.getKey(), 0) >= e.getValue()));
+            var most = new HashMap<String,Integer>();
+            for (var line : offer) for (var block : line.blocks())
+                most.merge(BlockFamilies.row(block).item(), line.limit() == null ? Integer.MAX_VALUE : line.limit(), Math::max);
+            return bill.entrySet().stream().allMatch(e -> most.getOrDefault(e.getKey(), 0) >= e.getValue()) && access.covers(bill);
         }
     }
     private record Request(UUID requestId, UUID ownerId, String instruction, Consultation.Observation observation,
-                           Survey house) {}
+                           Survey house, String problem) {}
     private final ControllerLink link;
     private final Agent agent;
     private final UUID id = UUID.randomUUID();
@@ -36,27 +95,10 @@ final class AstraHouse {
     final boolean expansion, ordered;
     final List<Agent> crew;
     private boolean closed;
-
-    static List<String> materials(SiteMaterials r, Map<String,Integer> stock) {
-        var options = new LinkedHashSet<String>();
-        if (r.sand() > 0) options.add("sandstone");
-        if (r.redSand() > 0) options.add("red_sandstone");
-        if (r.rock() > 0) options.add("cobblestone");
-        if (r.timber() != null) {
-            options.add(r.timber() + "_log");
-            options.add(r.timber() + "_planks");
-            options.add(r.timber() + "_slab");
-            options.add(r.timber() + "_fence");
-            options.addAll(List.of("crafting_table", "chest"));
-        }
-        if (r.sand() + r.redSand() > 0 && r.rock() > 0) options.addAll(List.of("glass", "glass_pane"));
-        if (r.rock() > 0) options.add("furnace");
-        options.addAll(stock.keySet());
-        return options.stream().filter(s -> AstraDrawing.MATERIAL.matcher(s).matches()).limit(32).toList();
-    }
+    private int requests = 1;
 
     AstraHouse(ControllerLink link, List<Agent> crew, List<EntityPlayerMPFake> players, LiveSnapshot live,
-               BlockPos center, int homes, boolean expansion, boolean ordered, boolean portal) {
+               BlockPos center, int homes, boolean expansion, boolean ordered, boolean portal, String problem) {
         this.center = center;
         this.expansion = expansion;
         this.ordered = ordered;
@@ -70,23 +112,22 @@ final class AstraHouse {
         var view = new Consultation.Observation(link.world(), agent.id(), agent.alias(), p.getHealth(),
                 p.getFoodData().getFoodLevel(), Map.of(), List.of(), List.of(), List.of(), List.of("design", "wait"), null);
         ticket = link.request(id, agent.id(), "architecture",
-                new Request(id, Consultation.CONSOLE, "Draw a survival house", view, survey));
+                new Request(id, Consultation.CONSOLE, "Draw a survival house", view, survey, problem));
     }
 
+    /** Null until the scouts have mapped the ground and something to build with is known. */
     static Survey survey(LiveSnapshot live, BlockPos center, List<EntityPlayerMPFake> players, int homes, boolean portal) {
-        var resources = live.materials(center, players);
-        var stock = new TreeMap<String,Integer>();
-        for (var player : players) for (var item : MenuActions.inventory(player))
-            if (AstraDrawing.MATERIAL.matcher(item.id()).matches())
-                stock.merge(item.id(), item.count(), (a,b) -> Math.min(4096, a + b));
-        var materials = materials(resources, stock);
+        var ground = live.ground(center, players);
         var map = live.surroundings(center.getX(), center.getZ());
-        if (map == null || materials.isEmpty() || resources.columns() == 0) return null;
-        return new Survey(resources, map, materials, materials(resources, Map.of()), Map.copyOf(stock), homes, portal);
+        var access = live.access(center, players);
+        if (map == null || access == null || ground.isEmpty()) return null;
+        var survey = new Survey(ground, map, access, homes, portal);
+        return survey.builds() ? survey : null;
     }
 
-    // Allow five seconds beyond the five-minute controller deadline.
+    // Five seconds beyond the shared controller budget for the entire design.
     static final long DRAWING_TIMEOUT_NS = 305_000_000_000L;
+    static final long STUDIO_TIMEOUT_NS = DRAWING_TIMEOUT_NS;
 
     Protocol.Drawing poll() {
         if (link.connected(ticket) && System.nanoTime() - start < DRAWING_TIMEOUT_NS) {
@@ -95,9 +136,18 @@ final class AstraHouse {
             if (reply instanceof Protocol.Proposal vote && vote.source().equals("chatgpt")
                     && vote.requestId().equals(id) && vote.agentId().equals(agent.id()) && vote.worldId().equals(link.world())
                     && vote.action() instanceof Protocol.Drawing drawing) return drawing;
+            if (reply instanceof Protocol.Proposal answer && answer.requestId().equals(id)
+                    && answer.action() instanceof Protocol.Refused refused) {
+                requests = Math.max(1, refused.tries());
+                throw new IllegalStateException("Astra has no house drawing yet. " + refused.detail());
+            }
         }
         throw new IllegalStateException("Astra did not return a valid house drawing");
     }
+
+    /** Ticks until the crew asks again: 20 seconds for each request it has cost the owner's plan, doubled up to 16 times. */
+    static int pause(int requests, int failures) { return 400 * requests << Math.min(4, failures); }
+    int pause(int failures) { return pause(requests, failures); }
 
     void finish(String status, String reason) {
         if (!closed) ticket.finish(new Tasks.Completion(id, agent, status, reason));

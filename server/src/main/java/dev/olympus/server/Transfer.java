@@ -59,8 +59,13 @@ final class Transfer implements Skill {
         return new Transfer(item, count, true, chest, ledger, true);
     }
 
+    /** Out of a box of the crew, no more than it has put in there itself. */
+    static Transfer take(String item, int count, BlockPos chest, StorageLedger ledger) {
+        return new Transfer(item, count, false, chest, ledger, true);
+    }
+
     private Transfer(String item, int count, boolean deposit, BlockPos chest, StorageLedger ledger, boolean shared) {
-        if (!(shared && deposit ? TransferPlan.crewCargo(item) : TransferPlan.allowed(item)))
+        if (!(shared ? TransferPlan.crewCargo(item) : TransferPlan.allowed(item)))
             throw new IllegalArgumentException("Unsupported transfer item");
         this.shared = shared;
         if (count < 1 || count > 64) throw new IllegalArgumentException("Transfer count must be 1 to 64");
@@ -139,12 +144,20 @@ final class Transfer implements Skill {
                 || !UseBlock.open(player, chest, shared ? player.level().getBlockState(chest).getBlock() : Blocks.CHEST)
                 || !(player.containerMenu instanceof ChestMenu opened)) return fail("Cannot open chest");
         menu = opened;
-        int rows = destination != null && destination.paired() ? 6 : 3;
-        if (menu.getRowCount() != rows) return fail("Unexpected chest size");
         // Only inspect the two inventories exposed through the active menu.
-        var storage = menu.slots.stream().filter(slot -> slot.container == menu.getContainer()).toList();
+        List<Slot> storage;
+        if (shared) {
+            var box = BoxSlots.of(player, chest, menu);
+            if (box == null) return fail("Unexpected chest menu");
+            storage = box.own();
+        } else {
+            int rows = destination != null && destination.paired() ? 6 : 3;
+            if (menu.getRowCount() != rows) return fail("Unexpected chest size");
+            storage = menu.slots.stream().filter(slot -> slot.container == menu.getContainer()).toList();
+            if (storage.size() != rows*9) return fail("Unexpected chest menu");
+        }
         var inventory = menu.slots.stream().filter(slot -> slot.container == player.getInventory()).toList();
-        if (storage.size() != rows*9 || inventory.size() != 36) return fail("Unexpected chest menu");
+        if (inventory.size() != 36) return fail("Unexpected chest menu");
         source = deposit ? inventory : storage;
         target = deposit ? storage : inventory;
         expectedSource = snapshot(source);
@@ -155,7 +168,7 @@ final class Transfer implements Skill {
         int limit = source.stream().filter(slot -> item.equals(read(slot.getItem()).id()))
                 .mapToInt(slot -> slot.getItem().getMaxStackSize()).findFirst().orElse(0);
         var batch = TransferPlan.prepare(item, count, limit,
-                required == null ? expectedSource : required.credited(), expectedTarget, shared && deposit);
+                required == null ? expectedSource : required.credited(), expectedTarget, shared);
         if (batch.isEmpty()) return fail("Insufficient items or space");
         plan = batch.get();
         return outcome;

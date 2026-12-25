@@ -43,6 +43,20 @@ class CrewOrderTest {
         assertThrows(IllegalStateException.class,()->CrewOrder.plan(List.of(1,2,7),six,first));
         assertThrows(IllegalArgumentException.class,()->CrewOrder.plan(List.of(1,2,2),six,first));
     }
+    @Test void aRestartDraftsNobodyInManualMode() {
+        assertEquals(List.of(2,4,6), CrewOrder.volunteers(six, i -> i % 2 == 0));
+        var crew = CrewOrder.volunteers(six, i -> i > 2);
+        assertEquals(List.of(3,4,5), CrewOrder.plan(List.of(3), crew, List.of()).crew());
+        assertEquals(six, CrewOrder.volunteers(six, i -> true));
+    }
+    @Test void aCrewShortOfVolunteersWaitsWithAPlainReason() {
+        var refused = assertThrows(IllegalStateException.class, () -> CrewOrder.volunteers(six, i -> i < 3));
+        assertEquals("It takes three builders, and 4 of those here are in manual mode", refused.getMessage());
+        assertThrows(IllegalStateException.class, () -> CrewOrder.volunteers(List.of(1,2,3), i -> false));
+        // Too few online at all is another reason, and the plan names it.
+        assertEquals(List.of(1,2), CrewOrder.volunteers(List.of(1,2), i -> true));
+        assertEquals(List.of(), CrewOrder.volunteers(List.<Integer>of(), i -> true));
+    }
     @Test void fiveConcurrentCrewsCanUseAllFifteenResidents() {
         var team = java.util.stream.IntStream.rangeClosed(1,15).boxed().toList();
         var earlier = List.of(team.subList(0,3),team.subList(3,6),team.subList(6,9),team.subList(9,12));

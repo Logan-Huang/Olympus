@@ -1,0 +1,175 @@
+package dev.olympus.server;
+
+import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * A load of stone for a building site, from any rock face in view and one step up or down. {@link Quarry} takes only a
+ * block with bare air above and a floor of exactly its own height beside it, which leaves out nearly everything on
+ * snowy or stepped ground. Every block here is seen by a ray first, mined from where the crosshair reaches it, and paid
+ * when its drop is in the pack.
+ */
+final class RockFaces implements Skill {
+    /** Columns looked at in one tick. Three heights and at most four rays for each make 72 rays. A whole look takes 74 ticks. */
+    static final int COLUMNS = 6;
+    /** One load: what is due and eight more for a furnace, but never fewer than half a stack for all the walking. */
+    static int load(int due) { return Math.clamp(due + 8, 32, 64); }
+    /** Blocks that would not come out before this place is given up, and ticks for each block of the load. */
+    private static final int MISSES = 12, PER_BLOCK = 160;
+    /** Walks to rock that somebody on the crew has seen lately, and the longest of them. */
+    private static final int REPORTS = 2, FAR = 64;
+    /** Enough for eight stacks of stone, less what is on the way. */
+    private static final int COAL = 16;
+    private static final int[] STEPS = {0, 1, -1};
+
+    record Face(BlockPos pos, BlockState state, Vec3 point) {}
+
+    private final Claims claims;
+    private final int count;
+    private final Block source;
+    private final Item product;
+    private final Set<BlockPos> missed = new HashSet<>();
+    private QuarryScan scan;
+    private BlockPos from;
+    private Face face;
+    private Skill child;
+    private int ticks, start = -1, settle, reports;
+    /** Where it set out. The load goes back there, to the bench and to the job it is for. */
+    private BlockPos home;
+    private boolean homeward;
+    private String detail = "looking for rock";
+
+    RockFaces(Claims claims, int count, boolean slate) {
+        this.claims = claims;
+        this.count = Math.clamp(count, 1, SupplyPlan.PACK);
+        source = slate ? Blocks.DEEPSLATE : Blocks.STONE;
+        product = slate ? Items.COBBLED_DEEPSLATE : Items.COBBLESTONE;
+    }
+
+    boolean slate() { return source == Blocks.DEEPSLATE; }
+
+    /** A part of this stone that the player sees from here, or null. The block is only read once a ray has hit it. */
+    static Face face(EntityPlayerMPFake p, Claims claims, BlockPos pos, Block source) { return face(p, claims, pos, state -> state.is(source)); }
+
+    private static Face face(EntityPlayerMPFake p, Claims claims, BlockPos pos, java.util.function.Predicate<BlockState> source) {
+        if (claims.inYard(pos) || claims.building(pos) || claims.building(pos.above()) || !Protection.permits(p, pos)
+                || pos.equals(p.blockPosition().below()) || Craters.homeGround(p.level(), pos)) return null;
+        var eye = p.getEyePosition();
+        var center = Vec3.atCenterOf(pos);
+        for (int i = 0; i < 4; i++) {
+            var point = switch (i) {
+                case 0 -> center;
+                case 1 -> center.add(eye.x < center.x ? -0.47 : 0.47, 0.2, 0);
+                case 2 -> center.add(0, 0.2, eye.z < center.z ? -0.47 : 0.47);
+                default -> center.add(0, 0.47, 0);
+            };
+            if (!Sight.hits(Sight.ray(p, point), pos)) continue;
+            var state = p.level().getBlockState(pos);
+            return source.test(state) ? new Face(pos.immutable(), state, point) : null;
+        }
+        return null;
+    }
+
+    private Outcome finish(EntityPlayerMPFake p, String why) {
+        stop(p);
+        if (!homeward && !home.closerThan(p.blockPosition(), 12)) {
+            homeward = true;
+            detail = "back from the rock, " + why;
+            child = new Walk(home, 4).surfaceTrip(p.blockPosition());
+            return Outcome.RUNNING;
+        }
+        int got = Math.max(0, p.getInventory().countItem(product) - start);
+        detail = "rock " + got + "/" + count + " " + why;
+        return got > 0 ? Outcome.SUCCESS : Outcome.FAILED;
+    }
+
+    @Override public Outcome tick(EntityPlayerMPFake p) {
+        if (start < 0) {
+            start = p.getInventory().countItem(product);
+            home = p.blockPosition().immutable();
+        }
+        if (homeward) {
+            if (child != null && Farm.ready(p) && child.tick(p) == Outcome.RUNNING) return Outcome.RUNNING;
+            return finish(p, "back");
+        }
+        if (++ticks > 200 + PER_BLOCK * count) return finish(p, "timeout");
+        if (!Farm.ready(p)) return finish(p, "unsafe or busy");
+        if (child != null) {
+            var result = child.tick(p);
+            if (result == Outcome.RUNNING) return result;
+            child.stop(p);
+            boolean cut = child instanceof Seam;
+            child = null;
+            if (cut) {
+                if (result == Outcome.FAILED) missed.add(face.pos());
+                face = null;
+                scan = null;
+                settle = 3;
+            } else if (face == null) scan = null;
+            else {
+                // Look again from here. What was a face from over there may be round a corner now.
+                var again = face(p, claims, face.pos(), source);
+                if (again == null || !inReach(p, again)) missed.add(face.pos());
+                face = again != null && inReach(p, again) ? again : null;
+            }
+            return Outcome.RUNNING;
+        }
+        if (settle-- > 0 || !p.onGround()) return Outcome.RUNNING;
+        int got = p.getInventory().countItem(product) - start;
+        if (got >= count) return finish(p, "done");
+        if (missed.size() >= MISSES) return finish(p, "no way to more of it");
+        if (p.getInventory().getFreeSlot() < 0) return finish(p, "no room for more");
+        if (face == null) {
+            if (scan == null) {
+                scan = new QuarryScan();
+                from = p.blockPosition().immutable();
+            }
+            for (int i = 0; i < COLUMNS && face == null; i++) {
+                if (scan.exhausted()) {
+                    var seen = got == 0 && ++reports <= REPORTS ? claims.vision.locate(p, source == Blocks.DEEPSLATE ? "deepslate" : "stone", claims) : null;
+                    if (seen == null || claims.inYard(seen) || !seen.closerThan(p.blockPosition(), FAR)) return finish(p, "no rock in sight");
+                    detail = "walking to rock seen at " + seen.toShortString();
+                    child = new Walk(seen.atY(p.getBlockY()), 3).surfaceTrip(p.blockPosition());
+                    return Outcome.RUNNING;
+                }
+                var offset = scan.next();
+                for (int dy : STEPS) {
+                    var pos = from.offset(offset.x(), dy, offset.z());
+                    if (!missed.contains(pos) && (face = face(p, claims, pos, source)) != null) break;
+                }
+            }
+            if (face == null) return Outcome.RUNNING;
+        }
+        detail = "rock " + got + "/" + count + " at " + face.pos().toShortString();
+        child = inReach(p, face) ? new Seam(claims, cut(face), count - got, Set.of(product, Items.COAL), this::cut)
+                : new Walk(face.pos().atY(p.getBlockY()), 1.8).surfaceTrip(p.blockPosition());
+        return Outcome.RUNNING;
+    }
+
+    private Excavate cut(Face face) { return new Excavate(claims, face.pos(), face.state(), face.point()); }
+    private Excavate cut(EntityPlayerMPFake p, BlockPos pos) {
+        // The coal beside it is what this stone burns with.
+        boolean coal = p.getInventory().countItem(Items.COAL) < COAL && FieldTools.level(p, "pickaxe") > 0;
+        var seen = missed.contains(pos) ? null : face(p, claims, pos, state -> state.is(source) || coal && (state.is(Blocks.COAL_ORE) || state.is(Blocks.DEEPSLATE_COAL_ORE)));
+        return seen != null && inReach(p, seen) ? cut(seen) : null;
+    }
+
+    private static boolean inReach(EntityPlayerMPFake p, Face face) { return p.getEyePosition().distanceTo(face.point()) <= 4.25; }
+
+    @Override public String detail() { return detail; }
+    @Override public String skillName() { return "quarry"; }
+    @Override public boolean yieldForRetreat(EntityPlayerMPFake p) { return child == null || child.yieldForRetreat(p); }
+    @Override public void stop(EntityPlayerMPFake p) {
+        if (child != null) child.stop(p);
+        child = null;
+    }
+}

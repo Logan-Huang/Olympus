@@ -15,23 +15,31 @@ import java.util.Map;
 /** Only an open vanilla menu can supply counts. A remembered placement is a lead,
  * never permission to access a new chest at those coordinates. */
 final class StorageLedger {
-    static final int LIMIT = 128;
+    static final int LIMIT = 512, SHOWN = 128;
+    /** @param home the building the box stands in, or null
+     *  @param tidy true for a crew box in the open that will be emptied and picked up, else null */
     record Chest(String dimension, int x, int y, int z, long observedAt, String kind, boolean crew,
                  boolean opened, boolean fresh, Map<String, Integer> items, Map<String, Integer> available,
-                 Map<String, Integer> reserved) {}
+                 Map<String, Integer> reserved, String home, Boolean tidy) {}
     record Location(String dimension, int x, int y, int z) {
         static Location of(EntityPlayerMPFake p, BlockPos pos) {
             return new Location(p.level().dimension().identifier().toString(), pos.getX(), pos.getY(), pos.getZ());
         }
     }
+    /** @param home the building this box was set down for, empty for a box in the open */
     record Entry(Location at, String kind, long placement, long revision, long observedAt,
-                 boolean opened, Map<String, Integer> items, Map<String, Integer> credited, Map<String, Integer> reserved) {
+                 boolean opened, Map<String, Integer> items, Map<String, Integer> credited, Map<String, Integer> reserved,
+                 String home) {
+        Entry(Location at, String kind, long placement, long revision, long observedAt,
+              boolean opened, Map<String, Integer> items, Map<String, Integer> credited, Map<String, Integer> reserved) {
+            this(at, kind, placement, revision, observedAt, opened, items, credited, reserved, "");
+        }
         Entry {
             items = Map.copyOf(items);
             credited = Map.copyOf(credited);
             reserved = Map.copyOf(reserved);
             if (items.size() + reserved.size() > 27 || placement == 0 && !credited.isEmpty()
-                    || !opened && (!items.isEmpty() || !reserved.isEmpty()))
+                    || !opened && (!items.isEmpty() || !reserved.isEmpty()) || home.length() > NAME)
                 throw new IllegalArgumentException("Invalid storage receipt");
             for (var c : credited.entrySet()) {
                 if (c.getValue() < 1 || c.getValue() > items.getOrDefault(c.getKey(), 0))
@@ -39,7 +47,14 @@ final class StorageLedger {
             }
         }
         boolean crew() { return placement != 0; }
+        /** Something in it was not brought by the crew, or somebody else has taken from it. */
+        boolean mixed() { return opened && (!items.equals(credited) || !reserved.isEmpty()); }
+        BlockPos pos() { return new BlockPos(at.x(), at.y(), at.z()); }
     }
+    static final int NAME = 64;
+    /** Where a box stands and whether the crew means to clear it away. {@link HomeStores} knows the buildings. */
+    java.util.function.Function<Entry, String> building = Entry::home;
+    java.util.function.Predicate<Entry> loose = entry -> false;
 
     private final LinkedHashMap<Location, Entry> boxes = new LinkedHashMap<>();
     private final Map<Location, WeakReference<StorageMark>> witnesses = new HashMap<>();
@@ -70,6 +85,37 @@ final class StorageLedger {
                 SortPlan.household(slots, limits, receipt) != null));
     }
     private final Runnable dirty;
+    /** Finished buildings whose boxes are all in this ledger, or were looked for and are not there. */
+    private final java.util.LinkedHashSet<String> surveyed = new java.util.LinkedHashSet<>();
+    static final int BUILDINGS = 256;
+
+    java.util.Collection<String> surveyed() { return java.util.Collections.unmodifiableSet(surveyed); }
+    void surveyed(String building) {
+        if (building.isEmpty() || building.length() > 128 || !surveyed.add(building)) return;
+        if (surveyed.size() > BUILDINGS) surveyed.removeFirst();
+        dirty.run();
+    }
+
+    /** Boxes in cells of a building receipt that hold something the crew did not bring, with the name of the building.
+     * They are private until the owner shares the house. */
+    private final Map<Location, String> left = new java.util.LinkedHashMap<>();
+
+    /** Whether the crew may take over a box that stands where its building receipt names one. Drawings built before
+     * December 24, 2026 carry no marks, and nobody on the crew ever used an unmarked box. So one with something in it is
+     * a player's, or was put there by a player, and only the owner can share it.
+     * @param marked the crew set this very box down
+     * @param agreed the owner shared the house */
+    static boolean adoptable(boolean marked, List<Stack> stacks, boolean agreed) {
+        return marked || agreed || stacks.stream().allMatch(s -> s.count() == 0);
+    }
+
+    Map<Location, String> left() { return java.util.Collections.unmodifiableMap(left); }
+    void leave(Location at, String home) {
+        if (home.isEmpty() || home.length() > NAME || home.equals(left.put(at, home))) return;
+        if (left.size() > BUILDINGS) left.remove(left.keySet().iterator().next());
+        dirty.run();
+    }
+    void share(Location at) { if (left.remove(at) != null) dirty.run(); }
 
     StorageLedger() { this(List.of(), () -> {}); }
     StorageLedger(List<Entry> remembered, Runnable dirty) {
@@ -86,7 +132,10 @@ final class StorageLedger {
         if (entity != null) witnesses.put(key, new WeakReference<>(entity));
         else witnesses.remove(key);
         if (boxes.size() > LIMIT) {
-            var evicted = boxes.pollFirstEntry().getKey();
+            // Forget a chest somebody showed us before one of our own.
+            var evicted = boxes.values().stream().filter(e -> !e.crew() && !e.at().equals(key)).findFirst()
+                    .orElse(boxes.firstEntry().getValue()).at();
+            boxes.remove(evicted);
             witnesses.remove(evicted);
             spaces.remove(evicted);
         }
@@ -94,7 +143,19 @@ final class StorageLedger {
     }
 
     boolean placed(EntityPlayerMPFake p, BlockPos pos) {
-        return StorageProof.placed(this, p, pos);
+        return StorageProof.placed(this, p, pos, "");
+    }
+
+    /** A box that belongs to a building. Harmless to repeat, and refused for a box the crew has not set down. */
+    boolean laid(EntityPlayerMPFake p, BlockPos pos, String home) {
+        return StorageProof.placed(this, p, pos, home.length() > NAME ? home.substring(0, NAME) : home);
+    }
+
+    void rename(Entry old, String home, StorageMark mark) {
+        var space = spaces.get(old.at());
+        put(new Entry(old.at(), old.kind(), old.placement(), old.revision(), old.observedAt(), old.opened(), old.items(),
+                old.credited(), old.reserved(), home), mark);
+        if (space != null) spaces.put(old.at(), space);
     }
 
     Entry known(Location at) { return boxes.get(at); }
@@ -169,17 +230,39 @@ final class StorageLedger {
         return Map.copyOf(credit);
     }
 
+    /** Of what a repair has just put back into these halves of a chest this much was not the crew's. Nobody spends it. */
+    void withhold(java.util.Set<Location> halves, String item, int count) {
+        for (var at : halves) {
+            var old = boxes.get(at);
+            var witness = witnesses.get(at);
+            int less = old == null ? 0 : Math.min(count, old.credited().getOrDefault(item, 0));
+            if (less == 0 || witness == null || witness.get() == null) continue;
+            var credit = new HashMap<>(old.credited());
+            if (credit.merge(item, -less, Integer::sum) == 0) credit.remove(item);
+            var space = spaces.get(old.at());
+            put(new Entry(old.at(), old.kind(), old.placement(), old.revision(), old.observedAt(), old.opened(), old.items(), credit,
+                    old.reserved(), old.home()), witness.get());
+            if (space != null) spaces.put(old.at(), space);
+            count -= less;
+        }
+    }
+
     boolean observe(EntityPlayerMPFake p, BlockPos pos, ChestMenu menu, List<Stack> slots, String item, int delta) {
         return StorageProof.observe(this, p, pos, menu, slots, item, delta);
     }
 
+    /** What the dashboard shows: the crew's own boxes first, each group with the latest look first. */
     List<Chest> snapshot() {
-        var result = new ArrayList<Chest>(boxes.size());
-        for (var entry : boxes.reversed().values()) {
+        var recent = new ArrayList<>(boxes.reversed().values());
+        recent.sort(java.util.Comparator.comparing(entry -> !entry.crew()));
+        var result = new ArrayList<Chest>(Math.min(SHOWN, recent.size()));
+        for (var entry : recent.subList(0, Math.min(SHOWN, recent.size()))) {
             var at = entry.at();
             boolean fresh = fresh(entry);
+            var home = entry.crew() ? building.apply(entry) : "";
             result.add(new Chest(at.dimension(), at.x(), at.y(), at.z(), entry.observedAt(), entry.kind(),
-                    entry.crew(), entry.opened(), fresh, entry.items(), fresh ? entry.credited() : Map.of(), entry.reserved()));
+                    entry.crew(), entry.opened(), fresh, entry.items(), fresh ? entry.credited() : Map.of(), entry.reserved(),
+                    home.isEmpty() ? null : home, loose.test(entry) ? true : null));
         }
         return List.copyOf(result);
     }

@@ -40,9 +40,25 @@ final class SchematicFile {
     private static final Set<String> SKIPPED = Set.of("Entities", "entities", "BlockEntities", "TileEntities",
             "PendingBlockTicks", "PendingFluidTicks", "Biomes", "nbt");
 
-    /** Palette indices per cell, X fastest, then Z, then Y. -1 marks an unspecified cell. */
+    /** The master plan of a large base, as written by Design Studio. Read only by {@link MegabasePlan}. */
+    static final String SECTIONS = "OlympusSections";
+    static final int MAX_SECTIONS_TAG = 16 * 1024;
+    /** The layer of a base that takes the place of the turf. What lies below is dug out. */
+    static final String GROUND = "OlympusGround";
+    static final int MAX_GROUND = 64;
+
+    /** Palette indices per cell, X fastest, then Z, then Y. -1 marks an unspecified cell. {@code sections} is null for
+     * an ordinary file, and {@code ground} is 0 there. */
     record Model(String format, int width, int height, int length, List<String> palette, short[] cells,
-                 int specified, int entities, int blockEntities, int dataVersion, int regions) {
+                 int specified, int entities, int blockEntities, int dataVersion, int regions, String sections, int ground) {
+        Model(String format, int width, int height, int length, List<String> palette, short[] cells,
+              int specified, int entities, int blockEntities, int dataVersion, int regions) {
+            this(format, width, height, length, palette, cells, specified, entities, blockEntities, dataVersion, regions, null, 0);
+        }
+        Model withSections(String text, int ground) {
+            return new Model(format, width, height, length, palette, cells, specified, entities, blockEntities, dataVersion,
+                    regions, text, ground);
+        }
         int index(int x, int y, int z) { return (y * length + z) * width + x; }
         String state(int x, int y, int z) {
             int id = cells[index(x, y, z)];
@@ -486,7 +502,21 @@ final class SchematicFile {
             cells[i] = map[value];
         }
         require(cursor == indices.length, "Extra Sponge blocks");
-        return model("schem", w, h, l, palette, cells, dv, 1);
+        String sections = sections(data);
+        return model("schem", w, h, l, palette, cells, dv, 1).withSections(sections, sections == null ? 0 : ground(data, h));
+    }
+
+    /** Other tools write their own metadata, so only our own field is looked at. */
+    private static String sections(Map<String, Object> data) throws IOException {
+        if (!(data.get("Metadata") instanceof Map<?, ?> meta) || !(meta.get(SECTIONS) instanceof String text)) return null;
+        require(text.length() <= MAX_SECTIONS_TAG, "Oversized section plan");
+        return text;
+    }
+
+    private static int ground(Map<String, Object> data, int height) throws IOException {
+        if (!(((Map<?, ?>) data.get("Metadata")).get(GROUND) instanceof Number layer)) return 0;
+        require(layer.longValue() >= 0 && layer.longValue() <= MAX_GROUND && layer.longValue() < height, "Invalid ground layer");
+        return layer.intValue();
     }
 
     private Model litematic(Map<String, Object> root) throws IOException {

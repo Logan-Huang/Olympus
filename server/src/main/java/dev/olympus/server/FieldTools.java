@@ -13,9 +13,13 @@ final class FieldTools {
 
     private static final List<String> TIERS = List.of("wooden", "stone", "copper", "iron", "diamond", "netherite");
     static int tier(String id) {
+        return tool(id.substring(id.indexOf('_') + 1)) ? rank(id) : 0;
+    }
+
+    /** The same for any tool, such as a shovel. */
+    static int rank(String id) {
         int split = id.indexOf('_');
-        if (split < 1 || !tool(id.substring(split + 1))) return 0;
-        return 1 + TIERS.indexOf(id.substring(0, split));
+        return split < 1 ? 0 : 1 + TIERS.indexOf(id.substring(0, split));
     }
 
     private static boolean tool(String kind) { return kind.equals("pickaxe") || kind.equals("axe"); }
@@ -41,9 +45,9 @@ final class FieldTools {
             var stack = p.getInventory().getItem(i);
             if (!usable(stack)) continue;
             String item = id(stack);
-            if (!item.endsWith("_" + kind) || tier(item) == 0) continue;
+            if (!item.endsWith("_" + kind) || rank(item) == 0) continue;
             // An enchanted tool beats a plain one of the same tier.
-            int value = tier(item) * 10000 + (stack.isEnchanted() ? 5000 : 0) + stack.getMaxDamage() - stack.getDamageValue();
+            int value = rank(item) * 10000 + (stack.isEnchanted() ? 5000 : 0) + stack.getMaxDamage() - stack.getDamageValue();
             if (value > score) {
                 slot = i;
                 score = value;

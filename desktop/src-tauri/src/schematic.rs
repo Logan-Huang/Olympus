@@ -10,7 +10,10 @@ use std::{
 use tauri::Manager;
 use tempfile::NamedTempFile;
 
-const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BYTES: usize = 20 * 1024 * 1024;
+/// A merged base of 256 by 256 by 128 blocks.
+const MAX_VOLUME: usize = 8_388_608;
+const MAX_SECTIONS: usize = 16 * 1024;
 
 #[tauri::command(async)]
 pub fn save_schematic(app: tauri::AppHandle, name: String, data: String) -> Result<String> {
@@ -149,13 +152,24 @@ fn validate(input: &mut Input<'_>) -> Option<()> {
         (1..=256).contains(&size).then_some(())?;
         volume *= size;
     }
-    (volume <= 1_048_576).then_some(())?;
+    (volume <= MAX_VOLUME).then_some(())?;
     input.tag(11, b"Offset")?;
     (input.int()? == 3 && input.take(12)? == [0; 12]).then_some(())?;
     input.tag(10, b"Metadata")?;
     input.tag(8, b"Name")?;
     let name = input.text()?;
     ((1..=384).contains(&name.len()) && name.iter().all(|&b| b >= 32 && b != 127)).then_some(())?;
+    // The parts of a large base as one line of JSON. The server checks each of them again.
+    if input.0.first()? == &8 {
+        input.tag(8, b"OlympusSections")?;
+        let text = std::str::from_utf8(input.text()?).ok()?;
+        (text.len() <= MAX_SECTIONS && !text.chars().any(char::is_control)).then_some(())?;
+        let rows: Vec<serde_json::Map<String, serde_json::Value>> =
+            serde_json::from_str(text).ok()?;
+        (1..=64).contains(&rows.len()).then_some(())?;
+        input.tag(3, b"OlympusGround")?;
+        (input.int()? <= 64).then_some(())?;
+    }
     (input.byte()? == 0).then_some(())?;
     input.tag(10, b"Blocks")?;
     input.tag(10, b"Palette")?;
@@ -248,7 +262,7 @@ mod tests {
         }
         raw.push(0);
         assert!(save_into(temp.path(), "Briar", &STANDARD.encode(raw)).is_err());
-        assert!(save_into(temp.path(), "Briar", &"A".repeat(6 * 1024 * 1024)).is_err());
+        assert!(save_into(temp.path(), "Briar", &"A".repeat(28 * 1024 * 1024)).is_err());
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 
@@ -275,6 +289,34 @@ mod tests {
             raw[data] = bad;
             assert!(!valid_studio_export(&raw));
         }
+    }
+
+    #[test]
+    fn a_large_base_names_its_parts_and_ground_layer() {
+        let raw = STANDARD.decode(SAMPLE).unwrap();
+        let at = raw.windows(5).position(|w| w == b"Briar").unwrap() + 5;
+        let tagged = |sections: &str, ground: u32| {
+            let mut bytes = raw[..at].to_vec();
+            for text in ["OlympusSections", sections] {
+                if text == "OlympusSections" {
+                    bytes.push(8);
+                }
+                bytes.extend((text.len() as u16).to_be_bytes());
+                bytes.extend(text.as_bytes());
+            }
+            bytes.push(3);
+            bytes.extend(13_u16.to_be_bytes());
+            bytes.extend(b"OlympusGround");
+            bytes.extend(ground.to_be_bytes());
+            bytes.extend(&raw[at..]);
+            valid_studio_export(&bytes)
+        };
+        assert!(tagged(r#"[{"name":"Keep","kind":"keep"}]"#, 6));
+        assert!(!tagged(r#"[{"name":"Keep","kind":"keep"}]"#, 65));
+        for bad in ["", "[]", "{}", "[1]", "[{\"name\":\n1}]", "[{}"] {
+            assert!(!tagged(bad, 0));
+        }
+        assert!(!tagged(&format!("[{{\"name\":\"{}\"}}]", "a".repeat(16_400)), 0));
     }
 
     #[cfg(unix)]

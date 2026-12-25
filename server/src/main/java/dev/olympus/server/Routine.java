@@ -50,6 +50,9 @@ final class Routine {
     private final Map<Agent, Integer> shifts = new HashMap<>();
     private final Map<Agent, NightPlan.Reason> reasons = new HashMap<>();
     private final Set<Agent> held = new HashSet<>();
+    /** When each resident last stood watch, so that everybody has a turn. */
+    private final Map<Agent, Integer> watched = new HashMap<>();
+    private int beat;
     private int lastRound = Integer.MIN_VALUE / 2, planSince = -1, sleepable = -1, giveUpUntil, doubts;
     private long night = Long.MIN_VALUE;
     private boolean enabled = true;
@@ -69,6 +72,7 @@ final class Routine {
         idleSince.remove(agent);
         reasons.remove(agent);
         held.remove(agent);
+        watched.remove(agent);
     }
 
     /** On a night job of ours. Any real work, chosen or ordered, replaces it at once. */
@@ -259,6 +263,10 @@ final class Routine {
 
     /** Nobody sleeps tonight, so nobody stands around: give each free agent a job near home. */
     private void nightShift(int tick, long dayTime, List<Member> members, Predicate<Agent> engaged) {
+        long posted = members.stream().filter(m -> tasks.job(m.agent()) instanceof WatchRound).count();
+        int wanted = NightPlan.watch(members.size());
+        // Whoever has waited longest for a turn is asked first.
+        if (posted < wanted) members.sort(java.util.Comparator.comparingInt(m -> watched.getOrDefault(m.agent(), Integer.MIN_VALUE)));
         for (var m : members) {
             var agent = m.agent();
             var player = m.player();
@@ -273,7 +281,9 @@ final class Routine {
             if (tick - since < 80) continue;
             var home = home(agent, player);
             if (home == null || home.distSqr(player.blockPosition()) > 96 * 96) continue;
-            var job = shift(agent, player, home, tick);
+            Skill job = posted < wanted ? watch(agent, player, tick) : null;
+            if (job != null) posted++;
+            else job = shift(agent, player, home, tick);
             if (job == null) continue;
             var id = UUID.randomUUID();
             ours.put(agent, id);
@@ -283,9 +293,19 @@ final class Routine {
             tasks.start(agent, player, id, job, result -> {
                 ours.remove(agent, id);
                 // Real work taking over is not a failed shift.
-                if (result.status().equals("failed")) shifts.merge(agent, kind.equals("quarry") ? 1 : 2, Integer::sum);
+                if (result.status().equals("failed") && !kind.equals("watch")) shifts.merge(agent, kind.equals("quarry") ? 1 : 2, Integer::sum);
             });
         }
+    }
+
+    /** A turn on the watch for somebody fit to meet a creeper. Each turn goes on where the last one ended. */
+    private Skill watch(Agent agent, EntityPlayerMPFake player, int tick) {
+        if (!Combat.sentry(player)) return null;
+        var ring = tasks.claims().precinct().ring(player.level(), player.position());
+        if (ring.isEmpty()) return null;
+        watched.put(agent, tick);
+        beat += WatchRound.STOPS;
+        return new WatchRound(tasks.claims(), tasks.settlement.completed(), ring, beat);
     }
 
     /** Role first: guards patrol, miners mine, anyone carrying torches lights the dark. */

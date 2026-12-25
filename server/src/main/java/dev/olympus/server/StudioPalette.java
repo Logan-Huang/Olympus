@@ -80,12 +80,30 @@ final class StudioPalette {
         changed = false;
     }
 
+    /** The numbering of an earlier session, exactly as it was. Whatever this version adds goes behind it. */
+    void restore(List<String> saved) {
+        var added = List.copyOf(known);
+        known.clear();
+        known.addAll(saved);
+        known.addAll(added);
+        cached = null;
+        choices = null;
+        // A newer version may imply more from the same sightings.
+        for (var id : saved) imply(id);
+    }
+
+    int size() { return known.size(); }
+
     void observe(String id) {
         if (known.contains(id) || !allowed(id)) return;
         known.add(id);
         changed = true;
         cached = null;
         choices = null;
+        imply(id);
+    }
+
+    private void imply(String id) {
         if (roof(id)) {
             known.add(cut(id)+"_stairs");
             known.add(cut(id)+"_slab");

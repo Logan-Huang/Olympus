@@ -107,7 +107,18 @@ final class LiveSnapshot implements AutoCloseable {
     record Event(long timestamp, String agent, String detail, String status) {}
     /** Active sites carry the same immutable view used for review. Archived sites stay compact. */
     record Site(String name, String status, List<String> workers, int completed, int total,
-                Integer x, Integer y, Integer z, int width, int depth, String fingerprint, Integer prefilled, Project preview) {
+                Integer x, Integer y, Integer z, int width, int depth, String fingerprint, Integer prefilled, Project preview,
+                String kind, Integer phase, List<Megabase.SectionView> sections, List<Megabase.Need> materials) {
+        Site(String name, String status, List<String> workers, int completed, int total, Integer x, Integer y, Integer z,
+             int width, int depth, String fingerprint, Integer prefilled, Project preview) {
+            this(name, status, workers, completed, total, x, y, z, width, depth, fingerprint, prefilled, preview, null, null, null, null);
+        }
+        /** One row for a whole base. Its open sections do not appear a second time. */
+        static Site of(Megabase.View v) {
+            var b = v.base();
+            return new Site(StudioDesigns.title(b.file()), v.status(), v.workers(), v.completed(), v.total(), b.x(), b.y(), b.z(),
+                    b.width(), b.length(), b.fingerprint(), null, null, "megabase", v.phase(), v.sections(), v.materials());
+        }
         Site(SchematicArchive.Site saved) {
             this(StudioDesigns.title(saved.name()), saved.running() ? "waiting" : "stopped", List.of(),
                     saved.done().cardinality(), saved.targets(), saved.x(), saved.y(), saved.z(),
@@ -136,7 +147,8 @@ final class LiveSnapshot implements AutoCloseable {
                  List<ProtectedArea> protectedAreas, List<Event> events, Project project,
                  String profile, String effectiveProfile, int activeTasks, int loadedChunks, double pathMillis, String worldId,
                  List<StorageLedger.Chest> storage, List<Settlement.Building> buildings, int expansion,
-                 LiveSurface.Surface surface, List<DistrictJobs.View> projects, TechnicalDesk.View technical, List<Site> construction) {
+                 LiveSurface.Surface surface, List<DistrictJobs.View> projects, TechnicalDesk.View technical, List<Site> construction,
+                 Discoveries.View discoveries, List<MaterialDesk.Row> access, MaterialDesk.Review supply) {
         Frame {
             humans = List.copyOf(humans);
             agents = List.copyOf(agents);
@@ -160,6 +172,12 @@ final class LiveSnapshot implements AutoCloseable {
     private final LiveSurface surface;
     GroveChart groves() { return surface.groves; }
     StudioPalette palette() { return surface.palette(); }
+    /** What the whole crew knows how to build with. Shared by all residents and saved with the world. */
+    Discoveries discoveries() { return surface.discoveries(); }
+    private final DiscoveryNews news = new DiscoveryNews();
+    final MaterialDesk access;
+    /** What the crew of one site can build with, from its packs and the shared chests in walking distance. */
+    MaterialAccess access(BlockPos center, List<EntityPlayerMPFake> crew) { return access.at(center, crew, storage); }
     DistrictLayout.Chart districtChart() { return surface.districtChart(); }
     private List<DistrictJobs.View> projects = List.of();
     private List<Site> sites = List.of();
@@ -167,7 +185,9 @@ final class LiveSnapshot implements AutoCloseable {
     private TechnicalDesk.View technical;
     void technical(TechnicalDesk.View view) { technical = view; }
     List<String> surroundings(int centerX, int centerZ) { return surface.surroundings(centerX, centerZ); }
-    SiteMaterials materials(BlockPos center, List<EntityPlayerMPFake> crew) {
+    SiteMaterials materials(BlockPos center, List<EntityPlayerMPFake> crew) { return SiteMaterials.count(ground(center, crew)); }
+    /** The surface block of every column around a site that somebody has seen. */
+    java.util.Collection<String> ground(BlockPos center, List<EntityPlayerMPFake> crew) {
         var columns = new HashMap<Long, String>();
         // Sample remembered ground within 24 blocks of this site, never the whole world's palette.
         for (int x = -24; x <= 24; x += 2) for (int z = -24; z <= 24; z += 2) {
@@ -187,7 +207,7 @@ final class LiveSnapshot implements AutoCloseable {
                     columns.put(BlockPos.asLong(at.getX(), 0, at.getZ()), id.getPath());
             }
         }
-        return SiteMaterials.count(columns.values());
+        return columns.values();
     }
 
     LiveTerrain.Cell seen(int x, int z) { return terrain.seen(x,z); }
@@ -208,7 +228,8 @@ final class LiveSnapshot implements AutoCloseable {
         this.roster = List.copyOf(roster.members());
         players = new EntityPlayerMPFake[this.roster.size()];
         surface = new LiveSurface(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT));
-        terrain = new LiveTerrain(this.roster.size(), surface.palette());
+        terrain = new LiveTerrain(this.roster.size(), surface.discoveries());
+        access = new MaterialDesk(server, () -> discoveries().known());
         writer = new LiveSnapshotWriter<>(Path.of("olympus-live.json"));
         lastTick = server.getTickCount();
         lastSample = System.nanoTime();
@@ -235,6 +256,7 @@ final class LiveSnapshot implements AutoCloseable {
                     players[i] = player;
                 }
             }
+            discoveries().day(Math.floorDiv(server.overworld().getOverworldClockTime(), 24_000));
             terrain.sample(server.overworld(), players, performance.active().mapRays());
             surface.sample(server.overworld(), players, server.getTickCount(), 1 + performance.active().mapRays() / 4);
 
@@ -256,12 +278,11 @@ final class LiveSnapshot implements AutoCloseable {
                     .map(player -> player.getGameProfile().name()).toList();
             storage = ledger.snapshot();
             for (var chest : storage) if (chest.fresh() && chest.opened()) {
-                for (var item : chest.available().keySet()) {
-                    if (StudioPalette.allowed(item) && BuiltInRegistries.ITEM.getValue(
-                            net.minecraft.resources.Identifier.fromNamespaceAndPath("minecraft",item))
-                            instanceof net.minecraft.world.item.BlockItem) surface.palette().observe(item);
-                }
+                for (var item : chest.available().keySet()) discoveries().held(item, true, () ->
+                        new Discoveries.Witness(null, new Discoveries.Spot(chest.dimension(), chest.x(), chest.y(), chest.z())));
             }
+            report(tick);
+            access.tick(players, storage);
             worldId = controller == null ? null : controller.world().toString();
             String link = controller == null ? "off" : controller.ready() ? "ready" : "connecting";
             var selected = project.get();
@@ -282,9 +303,10 @@ final class LiveSnapshot implements AutoCloseable {
         var inventory = new ArrayList<Stack>();
         for (int slot = 0; slot < Inventory.INVENTORY_SIZE; ++slot) {
             var stack = player.getInventory().getItem(slot);
-            if (stack.getItem() instanceof net.minecraft.world.item.BlockItem) surface.palette().observe(item(stack));
+            if (!stack.isEmpty()) discoveries().held(item(stack), false, () -> here(agent, player));
             if (!stack.isEmpty()) inventory.add(new Stack(item(stack), stack.getCount(), slot));
         }
+        discoveries().stands(player.level().dimension().identifier().toString(), () -> here(agent, player));
         var gear = new HashMap<String, String>();
         for (var slot : GEAR) {
             var stack = player.getItemBySlot(slot);
@@ -294,6 +316,29 @@ final class LiveSnapshot implements AutoCloseable {
                 player.getHealth(), player.getFoodData().getFoodLevel(), player.getX(), player.getY(), player.getZ(),
                 player.level().dimension().identifier().toString(), inventory, gear,
                 initiative.mode(agent), initiative.priority(agent), initiative.home(agent), initiative.goal(agent, state));
+    }
+
+    private static Discoveries.Witness here(Agent agent, EntityPlayerMPFake player) {
+        var at = player.blockPosition();
+        return new Discoveries.Witness(agent.alias(), new Discoveries.Spot(player.level().dimension().identifier().toString(),
+                at.getX(), at.getY(), at.getZ()));
+    }
+
+    /** New materials go to the feed. The owners also read the bigger ones in chat, a line a minute at most. */
+    private void report(int tick) {
+        var finds = discoveries().takeNews();
+        for (var find : finds) Olympus.LOG.info("event=discovery family={} how={} via={} agent={}", find.family(), find.how(), find.via(), find.by());
+        news.add(finds, tick);
+        var line = news.feed(tick);
+        if (line != null) event(finder(line), line.text(), "discovery");
+        line = news.chat(tick);
+        if (line == null) return;
+        var text = net.minecraft.network.chat.Component.literal("[Olympus] " + (line.by() == null ? "" : line.by() + ": ") + line.text());
+        for (var person : server.getPlayerList().getPlayers()) if (Olympus.authorized(person)) person.sendSystemMessage(text);
+    }
+
+    private Agent finder(DiscoveryNews.Line line) {
+        return roster.stream().filter(agent -> agent.alias().equals(line.by())).findFirst().orElse(null);
     }
 
     static String item(ItemStack stack) {
@@ -315,12 +360,14 @@ final class LiveSnapshot implements AutoCloseable {
                 controller, humans, members, terrain.cells(), Protection.areas(), List.copyOf(history), project,
                 performance.profile(), performance.active().name(), activeTasks, chunks, performance.consumePathMillis(), worldId, storage,
                 settlement.buildings(), online ? settlement.pending() : 0, surface.snapshot(server.getTickCount(), !online),
-                online ? projects : List.of(), online ? technical : null, online ? sites : List.of());
+                online ? projects : List.of(), online ? technical : null, online ? sites : List.of(), discoveries().view(),
+                online ? access.rows() : List.of(), online ? access.review(project) : null);
     }
 
     @Override public void close() {
         if (closed) return;
         closed = true;
+        access.close();
         var offline = roster.stream().map(agent -> member(agent, null, "offline", false, false)).toList();
         // Preserve the last verified transfer even when shutdown precedes the next desktop poll.
         storage = StockArchive.of(server.overworld()).snapshot();

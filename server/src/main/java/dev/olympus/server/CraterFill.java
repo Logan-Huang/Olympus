@@ -3,6 +3,7 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.server.level.ServerLevel;
@@ -15,9 +16,11 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
@@ -31,13 +34,20 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-/** Refill a creeper crater near home, bottom-up, with owned natural blocks placed by ordinary use.
- * Only cells the explosion removed. A project receipt keeps its exact BlastRepair. An opening the
- * explosion did not make, including anything dug or replaced since, stays open. */
+/** Refill a crater or a hole near home, bottom-up, with owned natural blocks placed by ordinary use.
+ * Only cells on record: what the explosion or the crew's own digging took, and for a hole nobody has a record of, what is
+ * seen open from its edge. A paid block of a building is left to the building's own repair. An opening that is not on
+ * record, including anything a human dug, stays open. */
 final class CraterFill implements Skill {
     private enum Stage { APPROACH, DROPS, FILL, SUPPLY, SWEEP }
     /** A steady, human rhythm: four placements a second at most. */
     private static final int PACE = 5;
+    /** Blocks of ore one job takes along before it buries them, and the most earth one trip fetches. */
+    private static final int ORES = 8, LOAD = 128;
+    /** How far an unrecorded hole may lead on, in cells and downwards, before it counts as a cave or a mine. */
+    private static final int BEYOND = 64, DEEPEST = 7;
+    /** Ticks without a block set, a cell found or a drop picked up, after which the job ends. A walk round two houses takes about 400. */
+    private static final int STILL = 1000;
     private static final Direction[] FACES = {Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST,
             Direction.WEST, Direction.UP};
 
@@ -49,6 +59,17 @@ final class CraterFill implements Skill {
     private final Set<BlockPos> pockets = new HashSet<>();
     private final Set<BlockPos> openings = new HashSet<>();
     private final Set<BlockPos> refused = new HashSet<>();
+    /** Not now: a crew still works on that ground, or nobody knows yet whose cell it is. */
+    private final Set<BlockPos> later = new HashSet<>();
+    /** Cells of an unrecorded hole that have been looked round. */
+    private final Set<BlockPos> surveyed = new HashSet<>();
+    /** Looked at from the footing the worker has now. */
+    private final Set<BlockPos> glanced = new HashSet<>();
+    private int progress, moved;
+    /** The dark under a cave's roof that the blast has torn open. The ground is closed over it. */
+    private final Set<BlockPos> caves = new HashSet<>();
+    private final boolean crew;
+    private int grown, ores, beyond;
     private final Map<BlockPos, Integer> attempts = new HashMap<>();
     private final Map<String, Integer> used = new TreeMap<>();
     private final Map<String, Integer> brought = new HashMap<>();
@@ -72,6 +93,8 @@ final class CraterFill implements Skill {
     private boolean visited, supplying, fallback, wanting;
     private String needBefore;
     private boolean failed;
+    /** The ore that is being taken out. */
+    private BlockPos digging;
     private ItemEntity pursued;
     private int pickupWait;
     private BlockPos finishing;
@@ -84,11 +107,17 @@ final class CraterFill implements Skill {
     private double bestCost;
     private NavigationTerrain terrain;
 
-    CraterFill(Tasks tasks, Agent agent, Craters.Crater crater) {
+    /** @param crew the crew that repairs the building asks: then the ground under its own site is part of the job */
+    CraterFill(Tasks tasks, Agent agent, Craters.Crater crater, boolean crew) {
         this.tasks = tasks;
         this.agent = agent;
         this.crater = crater;
-        detail = "checking the creeper crater at " + crater.center.toShortString();
+        this.crew = crew;
+        detail = "checking the " + hole();
+    }
+
+    private String hole() {
+        return (crater.kind == CraterPlan.Kind.BLAST ? "crater at " : "hole at ") + crater.center.toShortString();
     }
 
     @Override public String skillName() { return "crater"; }
@@ -96,32 +125,22 @@ final class CraterFill implements Skill {
     private void start(EntityPlayerMPFake p) {
         level = p.level();
         worker = p.getUUID();
-        recorded.addAll(crater.cells.keySet());
-        surface = crater.surface();
-        for (var pos : recorded) if (receipt(pos)) receipts.add(pos);
+        deadline = 1800;
+        sync();
         for (int i = 0; i < 36; i++) {
             var stack = p.getInventory().getItem(i);
             if (stack.isEmpty()) continue;
             brought.merge(MenuActions.read(stack).id(), stack.getCount(), Integer::sum);
         }
-        deadline = 1800 + 150 * recorded.size();
     }
 
-    /** A verified placement of any recorded project. BlastRepair restores it with the exact material. */
-    private boolean receipt(BlockPos pos) {
-        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
-        if (tasks.claims().halls().reserved(x, y, z)) return true;
-        var projects = new ArrayList<>(tasks.settlement.completed());
-        var unfinished = BlastDamage.unfinished(level);
-        if (unfinished != null) projects.add(unfinished);
-        for (var e : projects) {
-            if (!e.covers(x, y, z)) continue;
-            for (int n : e.verified()) {
-                var b = e.cells().get(n);
-                if (e.x() + b.x() == x && e.y() + b.y() == y && e.z() + b.z() == z) return true;
-            }
-        }
-        return false;
+    /** Another blast, sand that slid in, or a dug ore can add cells while the job is on. */
+    private void sync() {
+        int before = recorded.size();
+        grown = crater.grown;
+        recorded.addAll(crater.cells.keySet());
+        surface = before == 0 ? crater.surface() : Math.max(surface, crater.surface());
+        deadline += 150 * (recorded.size() - before);
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
@@ -133,14 +152,24 @@ final class CraterFill implements Skill {
             if (!crater.cells.isEmpty()) return fail("someone is digging in the crater");
             // Every cell is back. All that remains is to shut a door opened for the job.
             complete = true;
-        } else Craters.renew(level, crater, worker);
+        } else {
+            Craters.renew(level, crater, worker);
+            if (Craters.interrupted(level, crater)) return fail("a player is digging at the " + hole());
+            if (grown != crater.grown) sync();
+        }
         if (++ticks > deadline) return placed > 0 ? succeed(p) : fail("crater fill deadline");
+        int now = placed + recorded.size() + visits;
+        if (now != progress || supplying) {
+            progress = now;
+            moved = ticks;
+        } else if (ticks - moved > STILL) return placed > 0 ? succeed(p) : fail("no footing at the " + hole());
         if (!Farm.ready(p) || p.getHealth() <= 8) return fail("unsafe or busy");
         if (child != null) {
             var result = child.tick(p);
             if (result == Outcome.RUNNING) return result;
             var done = child;
             child = null;
+            glanced.clear();
             done.stop(p);
             finished(p, done, result);
             return failed ? Outcome.FAILED : Outcome.RUNNING;
@@ -161,6 +190,15 @@ final class CraterFill implements Skill {
     }
 
     private void finished(EntityPlayerMPFake p, Skill done, Outcome result) {
+        if (digging != null) {
+            var at = digging;
+            digging = null;
+            if (level.getBlockState(at).canBeReplaced()) {
+                Craters.extend(level, crater, at, "stone");
+                Olympus.LOG.info("event=crater_ore agent={} at={}", agent.alias(), at.toShortString());
+            } else refused.add(at);
+            return;
+        }
         if (stage == Stage.APPROACH && result == Outcome.FAILED && ++approaches > 2 && horizontal(p) > 10) {
             fail("cannot reach the crater");
         } else if (supplying) {
@@ -176,7 +214,7 @@ final class CraterFill implements Skill {
 
     private Outcome approach(EntityPlayerMPFake p) {
         if ((horizontal(p) > 6 || Math.abs(p.getY() - surface) > 3) && approaches <= 2) {
-            detail = "walking to the creeper crater at " + crater.center.toShortString();
+            detail = "walking to the " + hole();
             child = new Walk(new BlockPos(crater.center.getX(), surface, crater.center.getZ()), 3.5);
             return Outcome.RUNNING;
         }
@@ -226,7 +264,7 @@ final class CraterFill implements Skill {
         stageVisits++;
         chased.add(drop.getUUID());
         pursued = drop;
-        detail = "picking up blocks the creeper threw";
+        detail = "picking up blocks the explosion threw";
         child = new Walk(drop.blockPosition(), 0.6);
         return Outcome.RUNNING;
     }
@@ -235,6 +273,7 @@ final class CraterFill implements Skill {
 
     private List<BlockPos> open(EntityPlayerMPFake p) {
         var open = new ArrayList<BlockPos>();
+        later.clear();
         for (var entry : List.copyOf(crater.cells.entrySet())) {
             var pos = entry.getKey();
             if (receipts.contains(pos) || pockets.contains(pos) || openings.contains(pos) || refused.contains(pos)) continue;
@@ -242,15 +281,58 @@ final class CraterFill implements Skill {
                 refused.add(pos);
                 continue;
             }
+            var owner = SiteDamage.owner(level, pos);
+            if (owner == SiteDamage.Owner.BUILDING) {
+                receipts.add(pos);
+                continue;
+            }
+            if (owner == SiteDamage.Owner.UNDECIDED || !crew && Craters.plot(level, pos)) {
+                later.add(pos);
+                continue;
+            }
             var state = level.getBlockState(pos);
-            // Only an empty or flooded cell. Anything else got there by itself and owes nothing.
-            if (!state.isAir() && state.getFluidState().isEmpty()) {
+            // An empty or flooded cell, or one with nothing but snow or grass in it. Anything else got there by itself.
+            if (!state.canBeReplaced()) {
                 refused.add(pos);
                 continue;
             }
             open.add(pos);
         }
         return open;
+    }
+
+    /** Nobody knows how far an unrecorded hole goes, under a floor for example. Look from its edge into every cell beside the
+     * known ones. True while there is more to look at in this tick. Null when it leads on into a cave or a mine. */
+    private Boolean survey(EntityPlayerMPFake p, List<BlockPos> open) {
+        for (var at : open) {
+            // From one footing every cell gets one look. The same hidden corners would use up the rays of every tick for ever.
+            if (surveyed.contains(at) || glanced.contains(at)) continue;
+            // A cell that is out of sight from here gets another look from the next footing.
+            if (at.distToCenterSqr(p.getEyePosition()) > 36) continue;
+            if (rays > 12) return true;
+            boolean all = true;
+            for (var side : Direction.values()) {
+                var next = at.relative(side);
+                if (side == Direction.UP || recorded.contains(next) || next.getY() >= surface
+                        || next.getY() == surface - 1 && !Craters.under(level, next)) continue;
+                rays++;
+                var hit = Sight.ray(p, Vec3.atCenterOf(next));
+                if (hit != null && hit.getType() != HitResult.Type.MISS
+                        && hit.getLocation().distanceToSqr(Vec3.atCenterOf(next)) > 0.0004 && !hit.getBlockPos().equals(next)) {
+                    all = false;
+                    continue;
+                }
+                if (!level.getBlockState(next).canBeReplaced() || !level.getFluidState(next).isEmpty()) continue;
+                if (++beyond > BEYOND || surface - next.getY() > DEEPEST) return null;
+                if (Craters.extend(level, crater, next, "dirt")) {
+                    recorded.add(next);
+                    deadline += 150;
+                }
+            }
+            glanced.add(at);
+            if (all) surveyed.add(at);
+        }
+        return false;
     }
 
     private boolean solid(BlockPos pos) {
@@ -303,10 +385,26 @@ final class CraterFill implements Skill {
             enter(Stage.SWEEP);
             return Outcome.RUNNING;
         }
+        if (crater.kind == CraterPlan.Kind.FOUND) {
+            var more = survey(p, open);
+            if (more == null) {
+                Craters.settle(level, crater, "leads on underground");
+                return fail("the " + hole() + " leads on underground");
+            }
+            if (more || grown != crater.grown) return Outcome.RUNNING;
+        }
         var pending = open.stream().map(CraterFill::cell).toList();
-        var layer = CraterPlan.classify(pending, pockets.stream().map(CraterFill::cell).collect(Collectors.toSet()),
-                c -> solid(pos(c).below()));
+        var bridged = new HashSet<CraterPlan.Cell>();
+        for (var at : pockets) bridged.add(cell(at));
+        for (var at : caves) bridged.add(cell(at));
+        var layer = CraterPlan.classify(pending, bridged, c -> solid(pos(c).below()));
         for (var c : layer.overOpening()) {
+            // The floor of a found hole counts only once somebody has looked at it from close by.
+            if (crater.kind == CraterPlan.Kind.FOUND && !surveyed.contains(pos(c))) return seek(p, pos(c), new HashSet<>(open));
+            if (crater.kind == CraterPlan.Kind.BLAST && cave(p, pos(c).below())) {
+                caves.add(pos(c).below());
+                return Outcome.RUNNING;
+            }
             openings.add(pos(c));
             Olympus.LOG.info("event=crater_opening agent={} cell={} below={}", agent.alias(), pos(c).toShortString(),
                     pos(c).below().toShortString());
@@ -314,6 +412,8 @@ final class CraterFill implements Skill {
         if (layer.ready().isEmpty()) return Outcome.RUNNING;
         var eye = p.getEyePosition();
         var ready = new ArrayList<>(layer.ready());
+        // A roof grows from its edge inwards.
+        if (!caves.isEmpty() && ready.stream().anyMatch(c -> !hangs(pos(c)))) ready.removeIf(c -> hangs(pos(c)));
         ready.sort(CraterPlan.order(eye.x, eye.y, eye.z, c -> {
             var above = pos(c).above();
             return !recorded.contains(above) && !level.getBlockState(above).getCollisionShape(level, above).isEmpty();
@@ -363,6 +463,7 @@ final class CraterFill implements Skill {
             }
             if (Place.occupied(p, target) || !keepsExit(p, target)
                     || pits.shutsIn(p, target, level.getServer().getTickCount(), other -> other == p) != null) continue;
+            if (sweep(p, target) || ore(p, target)) return Outcome.RUNNING;
             var hit = support(p, target, openSet);
             if (hit != null) {
                 place(p, target, item, hit, before, top);
@@ -377,9 +478,69 @@ final class CraterFill implements Skill {
         return Outcome.RUNNING;
     }
 
+    /** Nothing solid on any side yet that a block could be set against. */
+    private boolean hangs(BlockPos at) {
+        for (var side : Direction.values()) if (side != Direction.UP && solid(at.relative(side))) return false;
+        return true;
+    }
+
+    /** Wide open under the crater, with nothing in sight that a player has set there. A narrow shaft is somebody's way down. */
+    private boolean cave(EntityPlayerMPFake p, BlockPos below) {
+        if (Craters.kept(level, below) || !level.getFluidState(below).isEmpty()) return false;
+        int wide = 0;
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var next = below.relative(side);
+            if (!recorded.contains(next) && passable(next)) wide++;
+        }
+        if (wide < 2) return false;
+        for (var near : BlockPos.betweenClosed(below.offset(-3, -3, -3), below.offset(3, 1, 3)))
+            if (GroundHoles.sign(BuiltInRegistries.BLOCK.getKey(level.getBlockState(near).getBlock()).getPath())
+                    && Sight.sees(p, near)) return false;
+        return true;
+    }
+
+    /** Snow of two layers and more is in the way of a block. A single layer gives way to it by itself. */
+    private boolean sweep(EntityPlayerMPFake p, BlockPos target) {
+        var state = level.getBlockState(target);
+        if (!state.is(Blocks.SNOW) || state.getValue(SnowLayerBlock.LAYERS) < 2
+                || Sight.aim(p, target, Vec3.atBottomCenterOf(target).add(0, 0.1, 0)) == null) return false;
+        detail = "clearing snow from the " + hole();
+        child = new SchematicBreak(tasks.claims(), target).snowOnly();
+        return true;
+    }
+
+    /** Ore laid open beside the next cell comes out first if this worker has the pick for it. Its place is filled like the rest. */
+    private boolean ore(EntityPlayerMPFake p, BlockPos target) {
+        if (ores >= ORES || p.getInventory().getFreeSlot() < 0) return false;
+        for (var side : Direction.values()) {
+            var at = target.relative(side);
+            if (side == Direction.UP || recorded.contains(at) || refused.contains(at)) continue;
+            var state = level.getBlockState(at);
+            if (!BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath().endsWith("_ore")) continue;
+            int tool = SchematicBreak.tool(p, state);
+            var stack = tool < 0 ? null : p.getInventory().getItem(tool);
+            if (stack == null || !stack.isCorrectToolForDrops(state) || stack.getMaxDamage() - stack.getDamageValue() < 5
+                    || SiteDamage.owner(level, at) != SiteDamage.Owner.NONE || !Protection.permits(p, at) || lavaNear(at)
+                    || Sight.aim(p, at, Vec3.atCenterOf(at).add(side.getOpposite().getUnitVec3().scale(0.49))) == null) continue;
+            ores++;
+            digging = at;
+            detail = "taking the ore out of the " + hole();
+            child = new SchematicBreak(tasks.claims(), at);
+            return true;
+        }
+        return false;
+    }
+
     /** The exact visible face of a solid neighbour that bounds the target, within reach. */
     private BlockHitResult support(EntityPlayerMPFake p, BlockPos target, Set<BlockPos> open) {
         if (!Protection.permits(p, target) || !p.isWithinBlockInteractionRange(target, 0)) return null;
+        var there = level.getBlockState(target);
+        if (!there.isAir() && there.getFluidState().isEmpty()) {
+            // A click on thin snow or a tuft of grass puts the block in its place.
+            var shape = there.getShape(level, target);
+            var hit = shape.isEmpty() ? null : Sight.aim(p, target, shape.bounds().getCenter().add(Vec3.atLowerCornerOf(target)));
+            if (hit != null) return hit;
+        }
         for (var toward : FACES) {
             var support = target.relative(toward);
             if (open.contains(support) || !Protection.permits(p, support)) continue;
@@ -446,7 +607,7 @@ final class CraterFill implements Skill {
         if (target.equals(focus)) focus = null;
         used.merge(item, 1, Integer::sum);
         pause = PACE;
-        detail = "filling the creeper crater at " + crater.center.toShortString() + ", " + placed + " placed";
+        detail = "filling the " + hole() + ", " + placed + " placed";
         Olympus.LOG.info("event=crater_place agent={} at={} before={} item={} top={} feet={}", agent.alias(),
                 target.toShortString(), before, item, top, p.blockPosition().toShortString());
         if (top && CraterMaterials.finish(before) != null) {
@@ -571,8 +732,10 @@ final class CraterFill implements Skill {
     private void consider(EntityPlayerMPFake p, NavigationTerrain terrain, BlockPos column, BlockPos target,
                           Set<CraterPlan.Cell> pending) {
         var floor = terrain.at(new NavigationRoute.Cell(column.getX(), column.getZ()));
-        if (!floor.usable() || Math.abs(floor.y() - Math.rint(floor.y())) > 1e-3) return;
-        var feet = new BlockPos(column.getX(), (int) Math.rint(floor.y()), column.getZ());
+        if (!floor.usable()) return;
+        var feet = new BlockPos(column.getX(), (int) Math.floor(floor.y() + 1e-3), column.getZ());
+        // Firm ground, or up to three layers of snow on it.
+        if (floor.y() - feet.getY() > (level.getBlockState(feet).is(Blocks.SNOW) ? 0.26 : 1e-3)) return;
         if (stances.getOrDefault(target, Set.of()).contains(feet) || feet.equals(p.blockPosition())) return;
         var f = cell(feet);
         var t = cell(target);
@@ -645,17 +808,18 @@ final class CraterFill implements Skill {
 
     // ----- Supplies -----
 
-    /** Dirt still needed: every waiting cell whose own layer takes soil, less the soil carried. */
+    /** Earth still needed: every waiting cell, less all that is carried and fits somewhere. One trip should do for the whole hole. */
     private int shortfall(EntityPlayerMPFake p) {
-        int soil = 0;
-        for (var cell : crater.cells.entrySet()) {
-            var pos = cell.getKey();
-            if (waiting(pos) && CraterMaterials.fills(cell.getValue(), false, false, false).stream()
-                    .anyMatch(CraterMaterials::soil)) soil++;
+        int cells = 0, room = 0;
+        for (var pos : crater.cells.keySet()) if (waiting(pos) && !later.contains(pos)) cells++;
+        for (int n : spendable(p).values()) cells -= n;
+        for (int i = 0; i < 36; i++) {
+            var stack = p.getInventory().getItem(i);
+            if (stack.isEmpty()) room += 64;
+            else if (stack.is(Items.DIRT)) room += 64 - stack.getCount();
         }
-        int have = 0;
-        for (var entry : spendable(p).entrySet()) if (CraterMaterials.soil(entry.getKey())) have += entry.getValue();
-        return Math.clamp(soil - have + 2, 4, 32);
+        // One slot stays free for what turns up on the way.
+        return Math.clamp(cells + 2, 4, Math.clamp(room - 64, 4, LOAD));
     }
 
     private boolean waiting(BlockPos pos) {
@@ -690,9 +854,9 @@ final class CraterFill implements Skill {
         if (borrowTrips < 3) {
             var home = Craters.home(level, crater.center);
             borrowTrips++;
-            deadline += 3000;
+            deadline += 3000 + 160 * need;
             detail = "digging dirt outside town for the crater";
-            child = new BorrowSoil(tasks.claims(), level, crater.center, home == null ? p.blockPosition() : home, need);
+            child = new BorrowSoil(tasks.claims(), level, crater.center, home == null ? p.blockPosition() : home, need, borrowTrips);
             supplying = true;
             return Outcome.RUNNING;
         }
@@ -865,19 +1029,23 @@ final class CraterFill implements Skill {
         for (var pos : crater.cells.keySet()) if (!receipts.contains(pos)) left++;
         String materials = used.isEmpty() ? "nothing" : used.entrySet().stream()
                 .map(e -> e.getValue() + " " + e.getKey().replace('_', ' ')).collect(Collectors.joining(", "));
-        detail = "filled the creeper crater at " + crater.center.toShortString() + " with " + materials
+        detail = "filled the " + hole() + " with " + materials
                 + (left > 0 ? ", " + left + " cells left" : "");
         Olympus.LOG.info("event=crater_filled agent={} at={} placed={} materials={} left={} openings={} pockets={} receipts={} ticks={}",
                 agent.alias(), crater.center.toShortString(), placed, materials.replace(", ", "+"), left, openings.size(),
                 pockets.size(), receipts.size(), ticks);
-        // Receipts stay with BlastRepair. Openings stay open. A cell that only lacked material
+        // A building's cells belong to its own repair. Openings stay open. A cell that only lacked material
         // keeps the crater for a later visit, after a backoff.
         wanting = crater.cells.keySet().stream().anyMatch(this::waiting);
-        String where = crater.center.toShortString();
-        if (placed > 0) report(p, left == 0 ? "I filled the creeper hole at " + where + " with " + materials + "."
-                : wanting ? "I filled most of the creeper hole at " + where + " with " + materials + ". I'll finish it when I have more dirt."
-                : "I patched the creeper hole at " + where + " with " + materials + ". A few blocks were out of reach.");
+        if (placed > 0) {
+            crater.failures = 0;
+            report(p, left == 0 ? "I filled the " + hole() + " with " + materials + "."
+                    : !wanting ? "I patched the " + hole() + " with " + materials + ". A few blocks were out of reach."
+                    : later.isEmpty() ? "I filled most of the " + hole() + " with " + materials + ". I'll finish it when I have more dirt."
+                    : "I filled part of the " + hole() + " with " + materials + ". The rest has to wait for the builders.");
+        }
         if (!wanting) Craters.settle(level, crater, left > 0 ? "partly filled" : "filled");
+        else for (var pos : List.copyOf(crater.cells.keySet())) if (!waiting(pos)) Craters.leave(level, crater, pos);
         return Outcome.SUCCESS;
     }
 

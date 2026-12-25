@@ -206,6 +206,7 @@ public final class NightsProbe {
             var p = list.getPlayer(track.agent.id());
             LOG.info("NIGHTS doing agent={} tick={} hp={} at={} task={}", track.agent.slot(), ticks, one(p.getHealth()), p.blockPosition().toShortString(),
                     reflexes.state(track.agent).isEmpty() ? tasks.state(track.agent) : reflexes.state(track.agent));
+            if (p.isAlive()) kit(track.agent, p);
         }
         if (ticks < budget) return false;
         for (var track : tracks.values()) if (track.fight != null) close(track, "open");
@@ -455,6 +456,23 @@ public final class NightsProbe {
             }
             LOG.info("NIGHTS around agent={} y={} {}", track.agent.slot(), y, row);
         }
+    }
+
+    /** What somebody would meet the next monster with, and whether there was anything to hunt. For the reader of the log only. */
+    private void kit(Agent agent, ServerPlayer p) {
+        int ready = 0, raw = 0, iron = p.getInventory().countItem(Items.IRON_INGOT);
+        for (var stack : p.getInventory().getNonEquipmentItems()) {
+            if (Reflexes.edible(stack)) ready += stack.getCount();
+            else if (!stack.is(Items.ROTTEN_FLESH) && (stack.is(ItemTags.MEAT) || stack.is(Items.COD) || stack.is(Items.SALMON))) raw += stack.getCount();
+        }
+        int game = 0;
+        for (var animal : p.level().getEntitiesOfClass(net.minecraft.world.entity.animal.Animal.class, p.getBoundingBox().inflate(48, 12, 48)))
+            if (animal.isAlive() && !animal.isBaby() && Hunt.species(animal) != null && p.hasLineOfSight(animal)) game++;
+        LOG.info("NIGHTS kit agent={} tick={} place={} hp={} food={} full={} armor={} shield={} ready={} raw={} iron={} game={} rawIron={} boards={} coal={} y={}", agent.slot(), ticks,
+                place(p), one(p.getHealth()), p.getFoodData().getFoodLevel(), one(p.getFoodData().getSaturationLevel()), p.getArmorValue(),
+                p.getOffhandItem().is(Items.SHIELD), ready, raw, iron, game,
+                p.getInventory().countItem(Items.RAW_IRON), p instanceof carpet.patches.EntityPlayerMPFake body ? SupplyWork.boards(body) : 0,
+                p.getInventory().countItem(Items.COAL), p.getBlockY());
     }
 
     private void first(Track track, First what) {

@@ -23,6 +23,7 @@ final class WaterDelivery extends JobSteps {
     private boolean installing;
     private boolean delivering;
     private boolean delivered;
+    private HouseTrip home;
     private String activity = "Preparing water bucket";
 
     WaterDelivery(Tasks tasks, Agent agent, DeliveryStore store, boolean deposit) {
@@ -66,7 +67,9 @@ final class WaterDelivery extends JobSteps {
             return ascent.action();
         }
         if (!bucket) return supplies(p, "bucket", 0);
-        if (deposit && box == null && count(p, "chest") == 0) return supplies(p, "chest", 8);
+        // A finished house with storage takes the bucket. Only without one does a chest go up out here.
+        boolean indoors = deposit && box == null && tasks.homes.takes(p, "water_bucket");
+        if (deposit && box == null && !indoors && count(p, "chest") == 0) return supplies(p, "chest", 8);
         if (!full) {
             stage = 1;
             activity = "Collecting water";
@@ -78,6 +81,10 @@ final class WaterDelivery extends JobSteps {
         }
         stage = 2;
         activity = "Delivering water bucket";
+        if (indoors) {
+            home = tasks.homes.deliver(agent, p, tasks, new HomeChest.Gift("water_bucket", 1));
+            if (home != null) return home;
+        }
         if (bank.distSqr(p.blockPosition()) > 9) return new Walk(bank, 1.5);
         if (box == null) {
             box = space(p);
@@ -125,8 +132,13 @@ final class WaterDelivery extends JobSteps {
         return null;
     }
 
+    @Override boolean recover(EntityPlayerMPFake p, Skill failed) { return failed == home && Farm.ready(p) && steps < 80; }
+
     @Override void completed(EntityPlayerMPFake p, Skill child) {
-        if (installing) {
+        if (child == home) {
+            delivered = home.moved().containsKey("water_bucket");
+            if (delivered) activity = "Put a water bucket into our storage at home";
+        } else if (installing) {
             installing = false;
             if (!store.remember(p, box) || !tasks.storage().owns(p, box)) fail("could not verify the new chest");
         } else if (delivering) {

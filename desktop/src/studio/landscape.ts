@@ -16,7 +16,7 @@ export function plotOrigin(size:Size,[x,y,z]:readonly [number,number,number]):Si
 // Retain a value key across live polls. Distant tile and inventory changes
 // shouldn't tear down a WebGL context, reset an orbit or rebuild the mesh.
 export function siteTiles(surface:MapSurface|undefined, origin:SiteOrigin|undefined, size:Size) {
-  if(!surface||!origin||size.width>80||size.depth>80)return;
+  if(!surface||!origin||size.width>128||size.depth>128)return;
   const {x,y,z}=origin;
   const margin=20;
   const tiles=surface.tiles.filter(t=>t.x>=((x-margin)>>4)&&t.x<=((x+size.width+margin-1)>>4)
@@ -35,7 +35,7 @@ export function landscape(plan:StudioPlan,patch:string|undefined) {
   if(!patch)return;
   const {x:x0,y:y0,z:z0,tiles,margin}=JSON.parse(patch) as SiteOrigin & {tiles:MapSurface['tiles'];margin:number};
   const map=surfaceIndex({tiles,colors:[]});
-  const key=(x:number,z:number)=>x+z*128;
+  const key=(x:number,z:number)=>x+z*256;
   const bottom=new Map<number,number>();
   for(const b of plan.blocks) {
     const k=key(b.x,b.z);
@@ -91,10 +91,24 @@ export function landscape(plan:StudioPlan,patch:string|undefined) {
   const blocks=[...columns.values()];
   // Close visible risers only. Limit pathological cliffs in fragmented maps.
   for(const [k,p] of columns) {
-    const low=Math.min(...[k-1,k+1,k-128,k+128].map(i=>columns.get(i)?.y??p.y));
+    const low=Math.min(...[k-1,k+1,k-256,k+256].map(i=>columns.get(i)?.y??p.y));
     for(let y=p.y-1;y>low && y>=p.y-10 && blocks.length<20000;y--){
       blocks.push({...p,y,state:p.state==='grass_block'?'dirt':p.state});
     }
   }
   return {blocks,covered,area:plan.width*plan.depth,x:x0,y:y0,z:z0};
+}
+
+/** Only the renderer sees this padded copy. Rebase the survey (including negative
+ * heights) into the worker's unsigned grid and keep the camera on the drawing. */
+export function terrainView(plan:StudioPlan,ground:readonly GroundBlock[]) {
+  const margin=20;
+  const local=ground.filter(b=>b.y>=-30&&b.y<=48);
+  const base=local.reduce((lo,p)=>Math.min(lo,p.y-2),0);
+  const roof=local.reduce((hi,p)=>Math.max(hi,p.y-1),plan.height);
+  if(!local.length||roof-base>192||plan.blocks.length+local.length>524_288)return;
+  const blocks=plan.blocks.map(b=>({...b,x:b.x+margin,y:b.y-base,z:b.z+margin}));
+  for(const b of local)blocks.push({...b,x:b.x+margin,y:b.y-2-base,z:b.z+margin,role:'detail'});
+  const model:StudioPlan={name:plan.name,blocks,width:plan.width+2*margin,depth:plan.depth+2*margin,height:roof-base};
+  return {model,focus:plan,margin,up:-base};
 }

@@ -111,6 +111,7 @@ export function Atlas({ data, full = false, inspect, plan, catalog, liveAreas }:
   const over = pointer && structures && buildings.findLast(b =>
     pointer.x >= b.x && pointer.x < b.x + b.width && pointer.z >= b.z && pointer.z < b.z + b.depth);
   const overSite = pointer && sites.findLast(s=>s.bounds && inside(s.bounds,pointer));
+  const overPart = pointer && overSite?.sections.findLast(s=>inside(s.bounds,pointer));
   const overArea = pointer && saved.findLast(area=>inside(area,pointer));
 
   useEffect(() => {
@@ -205,6 +206,12 @@ export function Atlas({ data, full = false, inspect, plan, catalog, liveAreas }:
       ctx.fillRect(...rect);
       ctx.strokeStyle='#522909';ctx.lineWidth=4;ctx.strokeRect(...rect);
       ctx.strokeStyle='#ffb35a';ctx.lineWidth=2;ctx.strokeRect(...rect);
+      // The parts of a megabase fill with their verified share.
+      for(const {bounds,share,status} of site.sections) {
+        const l=px(bounds.a.x),t=pz(bounds.a.z),w=widthOf(bounds)*zoom,h=depthOf(bounds)*zoom;
+        ctx.fillStyle=status==='complete'?'#7ee0a855':'#ffb35a66';ctx.fillRect(l,t+h*(1-share),w,h*share);
+        ctx.strokeStyle=status==='blocked'?'#ff8a75':status==='complete'?'#7ee0a8':'#ffb35a';ctx.lineWidth=1;ctx.strokeRect(l,t,w,h);
+      }
     }
     ctx.restore();
     if (plan) {
@@ -365,7 +372,7 @@ export function Atlas({ data, full = false, inspect, plan, catalog, liveAreas }:
           {!!sitesExtent.length && <button className="icon" aria-label="Fit areas and construction"
             title="Fit areas and construction" onClick={()=>move(fit(sitesExtent,width,height))}><Crosshair/></button>}
         </div>
-        <div className="map-readout">{overSite ? [overSite.name,overSite.progress].filter(Boolean).join(' · ')+' · '
+        <div className="map-readout">{overSite ? [overSite.name,overPart?overPart.name+' '+Math.floor(100*overPart.share)+'%':overSite.progress].filter(Boolean).join(' · ')+' · '
           : overArea ? overArea.name+' · ' : over && over.name + ' · '}{at ? humanize(at.block) + ' · ' + position(at) : 'X ' + Math.floor(pointer?.x ?? x) + '   Z ' + Math.floor(pointer?.z ?? z)}
           {chunks && pointer && ' · Chunk ' + (pointer.x >> 4) + ', ' + (pointer.z >> 4)}</div>
         {!plan&&selected && <ChestRecord chest={selected} close={() => choose('')}/>}

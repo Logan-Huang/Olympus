@@ -1,8 +1,10 @@
 import { MAX_PALETTE, MAX_VOLUME, vanilla } from './schematic.ts';
-import type { StudioBlock, StudioPlan } from './types.ts';
+import { gridPlan } from './grid.ts';
+import { limits } from './model.ts';
+import type { StudioPlan } from './types.ts';
 
 const invalid = 'This file is not a complete Sponge v3 house schematic.';
-const maximum = 4 * 1024 * 1024;
+const maximum = 20 * 1024 * 1024;
 type Tags = Map<string, number | string | Uint8Array | Tags | null>;
 
 // Read the bounded subset produced by Studio. Ignore offsets and metadata other
@@ -62,22 +64,26 @@ function decode(bytes:Uint8Array, file:string):StudioPlan {
   const tags=readTags(bytes);
   const axis=(name:string,max:number)=>{
     const n=tags.get(name);
-    if (typeof n!=='number' || n<1 || n>max) throw Error('3D previews support up to 120 × 120 blocks and 118 blocks in height.');
+    if (typeof n!=='number' || n<1 || n>max) throw Error('3D previews support up to '+limits.side+' × '+limits.side+' blocks and '+limits.height+' blocks in height.');
     return n;
   };
-  const width=axis('Width',120),depth=axis('Length',120),height=axis('Height',118);
+  const width=axis('Width',limits.side),depth=axis('Length',limits.side),height=axis('Height',limits.height);
   const volume=width*depth*height;
   const group=tags.get('Blocks');
   if (volume>MAX_VOLUME || !(group instanceof Map)) throw Error(invalid);
   const entries=group.get('Palette'), data=group.get('Data');
   if (!(entries instanceof Map) || entries.size>MAX_PALETTE || !(data instanceof Uint8Array)) throw Error(invalid);
-  const palette=new Map<number,string>();
+  // 0 stays free for untouched ground and 1 for cleared cells, as in a drawing.
+  const palette=['structure_void','air'],numbers=new Int32Array(MAX_PALETTE).fill(-1);
   for (const [state,id] of entries) {
-    if (typeof id!=='number' || id<0 || id>=MAX_PALETTE || palette.has(id)) throw Error(invalid);
-    palette.set(id,vanilla(state).slice('minecraft:'.length));
+    if (typeof id!=='number' || id<0 || id>=MAX_PALETTE || numbers[id]!>=0) throw Error(invalid);
+    const name=vanilla(state).slice('minecraft:'.length);
+    if (name==='structure_void') numbers[id]=0;
+    else if (name==='air' || name==='cave_air' || name==='void_air') numbers[id]=1;
+    else numbers[id]=palette.push(name)-1;
   }
-  const blocks:StudioBlock[]=[];
-  let at=0;
+  const cells=new Uint16Array(volume);
+  let at=0,blocks=0;
   // Sponge uses X first, then Z, then Y. Each occupied cell already includes
   // its full state, even the second halves of doors and beds.
   for (let pos=0;pos<volume;pos++) {
@@ -88,19 +94,18 @@ function decode(bytes:Uint8Array, file:string):StudioPlan {
       if (!high || high>31) throw Error(invalid);
       id=(id&127)|(high<<7);
     }
-    const state=palette.get(id);
-    if (!state) throw Error(invalid);
-    // Structure void marks an untouched part of the slope. It has no preview geometry.
-    if (state==='air' || state==='cave_air' || state==='void_air' || state==='structure_void') continue;
-    if (blocks.length>=50_000) throw Error('This design exceeds the 50,000-block 3D preview limit.');
-    blocks.push({x:pos%width,z:Math.floor(pos/width)%depth,y:Math.floor(pos/(width*depth)),state,role:'detail'});
+    const cell=numbers[id]??-1;
+    if (cell<0) throw Error(invalid);
+    cells[pos]=cell;
+    // Neither cleared nor untouched cells have any geometry.
+    if (cell>1 && ++blocks>limits.blocks) throw Error('This design exceeds the '+limits.blocks.toLocaleString('en')+'-block 3D preview limit.');
   }
-  if (at!==data.length || !blocks.length) throw Error(invalid);
+  if (at!==data.length || !blocks) throw Error(invalid);
   const metadata=tags.get('Metadata');
   const title=metadata instanceof Map && metadata.get('Name');
   const name=typeof title==='string' && title.trim() && title.length<=128 && !/[\p{Cc}\p{Cf}\uFFFD]/u.test(title)
     ? title : file.replace(/\.schem$/i,'');
-  return {name,width,depth,height,blocks};
+  return gridPlan(name,{width,depth,height},{palette,cells,blocks});
 }
 
 export async function readSchematic(file:File):Promise<StudioPlan> {
@@ -115,7 +120,7 @@ export async function readSchematic(file:File):Promise<StudioPlan> {
       if (done) break;
       if (length+value.length>maximum) {
         await reader.cancel();
-        throw Error('The unpacked schematic exceeds the 4 MiB local preview limit.');
+        throw Error('The unpacked schematic exceeds the 20 MiB local preview limit.');
       }
       bytes.set(value,length);
       length+=value.length;

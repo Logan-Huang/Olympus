@@ -52,7 +52,7 @@ export function projectRows(data:Snapshot) {
   if(data.construction) {
     const sites=data.construction.map((site,i)=>({...site,active:activeSite(site),
       key:site.fingerprint ? ['scheme',site.fingerprint,site.x,site.y,site.z].join('/') : 'construction/'+i,
-      kind:site.fingerprint?'Schematic':'Construction',detail:undefined}));
+      kind:site.kind==='megabase'?'Megabase':site.fingerprint?'Schematic':'Construction',detail:undefined}));
     return [...sites.filter(s=>s.active),...rows.filter(r=>r.active),
       ...sites.filter(s=>!s.active),...rows.filter(r=>!r.active)];
   }

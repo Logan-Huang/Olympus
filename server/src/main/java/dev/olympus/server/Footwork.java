@@ -1,5 +1,7 @@
 package dev.olympus.server;
 
+import net.minecraft.world.phys.Vec3;
+
 import java.util.List;
 
 /**
@@ -138,5 +140,19 @@ final class Footwork {
     static double travelled(int ticks, boolean run) {
         int moving = run ? Math.max(0, ticks - TURN) : ticks;
         return (run ? RUN : WALK) * (moving - 1.2 * (1 - Math.pow(0.546, moving)));
+    }
+
+    /**
+     * How good a place is to jump down to from a pillar: far from the nearest of them, rather off a wall than against it, and
+     * never within four blocks of one unless it is nearer still up here.
+     */
+    static double landing(Vec3 from, Vec3 feet, List<Vec3> foes, Vec3 outward) {
+        double near = 32, now = 32;
+        for (var foe : foes) {
+            near = Math.min(near, foe.subtract(feet).horizontalDistance());
+            now = Math.min(now, foe.subtract(from).horizontalDistance());
+        }
+        if (near < 4 && near <= now) return -Double.MAX_VALUE;
+        return near + 1.5 * feet.subtract(from).horizontal().normalize().dot(outward);
     }
 }

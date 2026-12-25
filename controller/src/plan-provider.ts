@@ -1,42 +1,17 @@
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { maxSchematicChars } from './astra-schematic.js';
-import type { DrawingIssue } from './house-drawing.js';
 import { delayFor } from './api.js';
-import type { Action } from './contracts.js';
+import { houseContext, orderContext, repairContext } from './architect.js';
+import { astraSchematic, maxSchematicChars } from './astra-schematic.js';
+import { designLimits, type Action } from './contracts.js';
+import { designBudget, reviewDesign, type Verdict } from './design-check.js';
 import { districtContext } from './district.js';
-import { InferenceError } from './queue.js';
-import { DrawingFailure, prompt, parseJson, parsePlan, type ReasoningInput, type ReasoningProvider, type ProviderUsage } from './reasoning.js';
+import { DesignRefused, InferenceError } from './queue.js';
+import { prompt, parseJson, parsePlan, type ReasoningInput, type ReasoningProvider, type ProviderUsage } from './reasoning.js';
 import { slots, slotId } from './profiles.js';
 
 export const slug = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,126}$/u);
 export type TokenSupplier = (signal: AbortSignal) => Promise<string>;
 export const manage = 'https://chatgpt.com/settings/usage';
-// Complete block drawings can take much longer than chat or a palette vote.
-export const drawingTimeoutMs = 295_000;
-
-// One correction on the next explicit matching Studio request. Never reissue
-// a paid request, keep model text, or send the previous owner's brief.
-const correction: Record<DrawingIssue,string> = {
-  FLOATING:'A component floated. Build outward from the grounded structure. Trace every overhang, railing, tip and roof layer back through adjacent faces to that structure. Remove isolated ornaments.',
-  ENTRY:'The room was inaccessible. Recheck the entrance after furnishings. Carve the opening last, through the full wall thickness at y=1 and y=2.',
-  MATERIAL:'An unavailable material was used. Check every record against the allowed IDs, including decorative parts.',
-  STOCK:'A limited block was overused. Prefer materials without a stock limit and count every remaining limited block.',
-  BOUNDS:'Part of the design was out of bounds. Keep even the eaves within the allowed coordinates.',
-  SIZE:'The returned dimensions differed from the fixed plot. Keep the full requested width and depth.',
-  BUDGET:'The final drawing was empty or over budget. Check the final occupied volume and use hollow interiors.',
-  FORMAT:'The drawing format failed. Use the SCHEM header, one record per line and END. Check the palette and all coordinate triples.',
-  RESPONSE:'The response was incomplete. Return a complete schematic ending with END. Use repeated offsets to keep it compact.',
-};
-
-function draftKey(input: ReasoningInput) {
-  if (!input.drawing || !input.remoteContext) return;
-  try {
-    const {instruction}=z.object({instruction:z.string().max(512)}).parse(JSON.parse(input.remoteContext));
-    // Preserve the brief and relative map. Nearby workers' finite stock changes as they move.
-    return createHash('sha256').update(instruction.split(' · Local samples ')[0]!).digest('hex');
-  } catch { return; }
-}
 const models = z.object({ models: z.array(z.object({
   visibility: z.string(), slug: z.string(), display_name: z.string(),
 })).max(1000) });
@@ -84,8 +59,16 @@ export async function catalog(token: TokenSupplier) {
       && !/[\p{Cc}\p{Cf}]/u.test(row.display_name) && row.display_name.length <= 100);
 }
 
+/** Characters of context and answer, and bytes of the event stream around it. A stream repeats its text several times. */
+const plain = { context: 4096, answer: 4096, stream: 512 * 1024 };
+const design = { context: 98_304, answer: maxSchematicChars, stream: 24 * 1024 * 1024 };
+/** One design: the first request and at most two that repair it. */
+const maxTries = 3;
+/** The least time worth starting a repair with. It takes about as long as the answer before it. */
+const repairTime = 25_000;
+
 // No intermediate deltas are displayed or executed. Only a completed, tool-free response is usable.
-function readCompletion(text: string, drawing?: ProviderUsage['lastDrawing']) {
+function readCompletion(text: string, limit: number) {
   let result: z.infer<typeof completion> | undefined;
   for (const group of text.split(/\r?\n\r?\n/u)) {
     const data = group.split(/\r?\n/u).filter(line => line.startsWith('data:'))
@@ -102,12 +85,37 @@ function readCompletion(text: string, drawing?: ProviderUsage['lastDrawing']) {
   }
   const messages = result?.response.output.filter(item => item.type === 'message');
   if (!result || messages?.length !== 1 || !messages[0]) throw new InferenceError('invalid_response');
-  const output = messages[0].content[0].text;
-  if (!drawing && output.length > 4096) throw new InferenceError('invalid_response');
-  if (drawing) {
-    drawing.characters = output.length;
+  const answer = messages[0].content[0].text;
+  if (answer.length > limit || (answer.length > designLimits.answer && !answer.trimStart().startsWith('SCHEM '))) throw new InferenceError('invalid_response');
+  return { answer, usage: result.response.usage };
+}
+
+/** A design may come back inside a code fence. Anything else around it makes the answer unreadable. */
+// Master plans and older drawing receipts retain their wire format. A mapped
+// drawing must always pass the site, stock and section checks below.
+function reviewAnswer(input: ReasoningInput, answer: string): Verdict {
+  if (input.order?.kind === 'plan' || !answer.trimStart().startsWith('SCHEM '))
+    return reviewDesign(input, readDesign(answer));
+  const lines = answer.trim().split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const heading = /^SCHEM +(\d{1,3}) +(\d{1,3}) +([A-Za-z0-9][A-Za-z0-9 '-]{0,63})$/.exec(lines.shift() ?? '');
+  if (!heading || lines.pop() !== 'END') throw new DesignRefused(['Use SCHEM width depth Name, one stroke per line, then END']);
+  if (lines.some(s => s.startsWith('@') || /^[A-Z]\s*=/.test(s))) {
+    if (!input.order || input.order.section || input.order.offer || input.order.map || input.order.safe || input.order.samples)
+      throw new DesignRefused(['Use full block names and parts on surveyed plots']);
+    try { return { action: astraSchematic(answer, input.order), score: 100, advice: [] }; }
+    catch { throw new DesignRefused(['Check the palette, size, supports and entrances']); }
   }
-  return { value: drawing ? output : parseJson(output), usage: result.response.usage };
+  const strokes = lines.map(line => {
+    const row = line.replace(/^minecraft:/, '').replace(/ +/g, ' ');
+    const single = /^([a-z_][a-z0-9_]*(?:\[[a-z0-9_,=]+\])?) (\d+ \d+ \d+)$/.exec(row);
+    return single && !['repeat','put'].includes(single[1]!) ? row+' '+single[2] : row;
+  });
+  return reviewDesign(input, { type: 'drawing', width: Number(heading[1]), depth: Number(heading[2]), title: heading[3], strokes });
+}
+
+function readDesign(answer: string): unknown {
+  try { return JSON.parse(/^\s*```(?:json)?\s*([^]*?)\s*```\s*$/u.exec(answer)?.[1] ?? answer); }
+  catch { throw new DesignRefused(['The answer was not one complete JSON object']); }
 }
 
 /** Zero is reserved for an uncapped, architecture-only Astra grant. Provider limits still apply. */
@@ -116,7 +124,6 @@ export class ChatPlan {
   private readonly providers = new Map<string, ReasoningProvider>();
   private remaining: number;
   private next = 0;
-  private lastRejected?: {key:string; issue:DrawingIssue};
 
   constructor(readonly ownerId: string, assignments: ReadonlyMap<string, string>, maxRequests: number,
       private readonly token: TokenSupplier, private readonly alert?: (reason: 'limit' | 'cap' | 'session') => void,
@@ -142,63 +149,116 @@ export class ChatPlan {
       getUsageStatus: () => ({ ...usage, ...(Number.isFinite(this.remaining) && { requestsRemaining: this.remaining }),
         cooldownMs: Math.max(0, Math.ceil(this.next - performance.now())) }),
       generateStructuredPlan: async (input, signal) => {
-        if ((input.house || input.drawing) && (!this.designOnly || model !== 'gpt-6.3-astra'
-            || input.house && input.remoteContext !== JSON.stringify(input.house))) throw new InferenceError('unavailable');
+        const drawing = !!(input.house || input.order);
+        if (drawing && (!this.designOnly || model !== 'gpt-6.3-astra' || !!input.house === !!input.order
+            || input.remoteContext !== (input.house ? houseContext(input.house) : orderContext(input.order!))))
+          throw new InferenceError('unavailable');
         if (input.district && (!this.designOnly || model !== 'gpt-6.3-astra'
             || input.remoteContext !== districtContext(input.district))) throw new InferenceError('unavailable');
         if (input.task !== 'architecture' && (this.designOnly || input.task !== 'dialogue')) throw new InferenceError('unavailable');
-        if (this.remaining <= 0) throw new InferenceError('budget');
-        if (this.next > performance.now()) throw new InferenceError('unavailable');
-        signal.throwIfAborted();
-        const start = performance.now();
-        this.remaining--;
-        if (this.remaining === 0) this.alert?.('cap');
-        usage.requests++;
+        if (drawing) return this.design(input, model, usage, signal);
         try {
-          const deadline = AbortSignal.timeout(input.drawing || input.house ? drawingTimeoutMs : 30_000);
-          const action = await this.request(input, model, usage, AbortSignal.any([signal, deadline]));
+          const action = parsePlan(input, parseJson(await this.ask(input, input.remoteContext, model, usage, signal, 30_000, plain)));
           usage.completed++;
           usage.health = 'ready';
           return action;
         } catch (error) {
           signal.throwIfAborted();
-          if (error instanceof DrawingFailure) {
-            usage.health = error.countsAsServiceFailure ? 'error' : 'ready';
-            throw error;
-          }
           usage.health = 'error';
-          throw new InferenceError('unavailable');
-        } finally { usage.lastElapsedMs = performance.now() - start; }
+          throw error instanceof InferenceError && error.code === 'budget' ? error : new InferenceError('unavailable');
+        }
       },
     };
     this.providers.set(model, provider);
     return provider;
   }
 
-  private async request(input: ReasoningInput, model: string, usage: ProviderUsage, signal: AbortSignal): Promise<Action> {
-    // Keep only sizes and validation progress. Never retain prompts, deltas or rejected output.
-    const drawing: ProviderUsage['lastDrawing'] = input.house || input.drawing ? { stage:'request' } : undefined;
-    if (drawing) usage.lastDrawing = drawing;
-    if (!input.remoteContext || Buffer.byteLength(input.remoteContext) > 4096) throw new InferenceError('budget');
+  /**
+   * One design from request to accepted answer. A refused answer goes back with the reasons, a sound one that lacks
+   * something gets one chance to add it. The last sound design always survives a failed repair.
+   */
+  private async design(input: ReasoningInput, model: string, usage: ProviderUsage, signal: AbortSignal): Promise<Action> {
+    const end = input.deadline ?? performance.now() + designBudget(input);
+    let content = input.remoteContext;
+    let refusal: DesignRefused | undefined;
+    let sound: Verdict | undefined, spare: Action | undefined;
+    for (let tries = 1; ; tries++) {
+      try {
+        const text = await this.ask(input, content, model, usage, signal, end - performance.now(), design);
+        usage.health = 'ready';
+        const verdict = reviewAnswer(input, text);
+        usage.completed++;
+        // One request for something better, then the better of the two.
+        if (sound) return (verdict.score >= sound.score ? verdict : sound).action;
+        if (!verdict.advice.length) return verdict.action;
+        sound = verdict;
+        refusal = new DesignRefused(verdict.advice, JSON.stringify(verdict.action));
+      } catch (error) {
+        signal.throwIfAborted();
+        if (sound) return sound.action;
+        // A repair that never arrived leaves the reasons of the drawing before it.
+        if (!(error instanceof DesignRefused)) {
+          if (spare) return spare;
+          throw refusal ?? error;
+        }
+        refusal = error;
+        refusal.tries = tries;
+        spare = error.salvage ?? spare;
+      }
+      if (tries >= maxTries || this.remaining <= 0 || this.next > performance.now()
+          || end - performance.now() < Math.max(repairTime, 0.8 * (usage.lastElapsedMs ?? 0))) {
+        const kept = sound?.action ?? spare;
+        if (kept) return kept;
+        throw refusal;
+      }
+      content = repairContext(input.remoteContext!, refusal.previous, refusal.reasons);
+    }
+  }
+
+  /** One request against the plan and its cap. Returns the completed text. */
+  private async ask(input: ReasoningInput, content: string | undefined, model: string, usage: ProviderUsage, signal: AbortSignal,
+      timeout: number, limits: typeof plain): Promise<string> {
+    if (this.remaining <= 0 || !content || Buffer.byteLength(content) > limits.context) throw new InferenceError('budget');
+    if (this.next > performance.now()) throw new InferenceError(this.next === Number.MAX_SAFE_INTEGER ? 'session' : 'limit');
+    signal.throwIfAborted();
+    const start = performance.now();
+    this.remaining--;
+    if (this.remaining === 0) this.alert?.('cap');
+    usage.requests++;
+    try {
+      return await this.request(input, content, model, usage,
+        AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.ceil(timeout)))]), limits);
+    } catch (error) {
+      signal.throwIfAborted();
+      usage.health = 'error';
+      if (error instanceof DOMException && error.name === 'TimeoutError') throw new InferenceError('deadline');
+      throw error instanceof InferenceError ? error : new InferenceError('unavailable');
+    } finally { usage.lastElapsedMs = performance.now() - start; }
+  }
+
+  private async request(input: ReasoningInput, content: string, model: string, usage: ProviderUsage,
+      signal: AbortSignal, limits: typeof plain): Promise<string> {
     const access = await this.token(signal);
     signal.throwIfAborted();
-    const key=draftKey(input);
-    const prior=this.lastRejected;
-    const feedback=key && prior?.key===key ? '\nPrevious validation result. '+correction[prior.issue] : '';
     const response = await fetch('https://api.openai.com/v1/responses', {
       method: 'POST', redirect: 'error', signal,
       headers: { authorization: 'Bearer ' + access, 'content-type': 'application/json', accept: 'text/event-stream' },
       body: JSON.stringify({
-        model, stream: true, store: false, ...(drawing && {reasoning:{effort:'xhigh'}}), instructions: prompt(input).system+feedback,
-        input: [{ role: 'user', content: input.remoteContext }],
+        model, stream: true, store: false, instructions: prompt(input).system,
+        ...(limits === design && { reasoning: { effort: 'xhigh' } }),
+        input: [{ role: 'user', content }],
       }),
     });
     if (response.status === 429) {
       this.next = Math.max(this.next, performance.now() + delayFor(response.headers.get('retry-after')));
       this.alert?.('limit');
+      await response.body?.cancel();
+      throw new InferenceError('limit');
     } else if (response.status === 401 || response.status === 403) {
       this.next = Number.MAX_SAFE_INTEGER;
       this.alert?.('session');
+      await response.body?.cancel();
+      throw new InferenceError('session');
     }
     // Some plan streams omit Content-Type. Accept only a bounded SSE envelope
     // at this fixed HTTPS endpoint and still require a single tool-free completion.
@@ -207,31 +267,13 @@ export class ChatPlan {
       await response.body?.cancel();
       throw new InferenceError('invalid_response');
     }
-    // The wire includes an event envelope around every delta, plus the final
-    // complete message. Large palette files have many more deltas than short dialogue.
-    if (drawing) drawing.stage = 'stream';
-    const stream = await limitedText(response, drawing ? 24 * 1024 * 1024 : undefined);
-    if (drawing) {
-      drawing.stage = 'completion';
-      drawing.bytes = Buffer.byteLength(stream);
-    }
+    const stream = await limitedText(response, limits.stream);
     if (media === undefined && !/^(?:event: *response\.|data: *\{)/u.test(stream.trimStart())) {
       throw new InferenceError('invalid_response');
     }
-    try {
-      const data = readCompletion(stream, drawing);
-      usage.inputTokens += data.usage?.input_tokens ?? 0;
-      usage.outputTokens += data.usage?.output_tokens ?? 0;
-      if (drawing) drawing.stage = 'validation';
-      const action = parsePlan(input, data.value);
-      if (key && this.lastRejected?.key===key) delete this.lastRejected;
-      if (drawing) drawing.stage = 'accepted';
-      return action;
-    } catch (error) {
-      if (!drawing) throw error;
-      drawing.issue = error instanceof DrawingFailure ? error.issue : 'RESPONSE';
-      if (key) this.lastRejected={key,issue:drawing.issue};
-      throw new DrawingFailure(drawing.issue);
-    }
+    const data = readCompletion(stream, limits.answer);
+    usage.inputTokens += data.usage?.input_tokens ?? 0;
+    usage.outputTokens += data.usage?.output_tokens ?? 0;
+    return data.answer;
   }
 }

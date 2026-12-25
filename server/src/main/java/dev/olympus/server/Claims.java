@@ -17,12 +17,14 @@ final class Claims {
     }
 
     private final ProjectJournal buildings;
+    private final Precinct precinct;
     final FieldOfView vision = new FieldOfView();
     private final GroveMemory groves = new GroveMemory();
     final TimberDrops timberDrops = new TimberDrops();
     final Treetops treetops = new Treetops();
     final Salvage salvage = new Salvage();
-    final FieldKilns kilns = new FieldKilns();
+    final KilnLoads loads = new KilnLoads();
+    final FieldKilns kilns = new FieldKilns(loads);
     final HerdMemory herds = new HerdMemory();
 
     /** Stones the crew has put against running water underground. They are nobody's building and may come out again. */
@@ -143,6 +145,7 @@ final class Claims {
     Claims(ProjectJournal buildings, GroveChart chart) {
         this.buildings = buildings;
         this.chart = chart;
+        precinct = new Precinct(this, buildings);
     }
 
     /** The crew's map of the last seen top of each column, when there is one. */
@@ -157,6 +160,11 @@ final class Claims {
         var key = GlobalPos.of(player.level().dimension(), pos.immutable());
         var existing = holders.putIfAbsent(key, task);
         return existing == null || existing == task;
+    }
+
+    /** Somebody works at this block at the moment. */
+    boolean inUse(ServerPlayer player, BlockPos pos) {
+        return holders.containsKey(GlobalPos.of(player.level().dimension(), pos.immutable()));
     }
 
     /** Avoid having two lumberjacks stand under the same suspended trunk. Uses no block reads. */
@@ -232,6 +240,12 @@ final class Claims {
         yards.put(owner,next);
     }
     void releaseYard(ConstructionJob owner) { yards.remove(owner); }
+    /** The footprints that crews hold today. */
+    java.util.List<net.minecraft.world.phys.AABB> yards() { return yards.values().stream().map(Yard::bounds).toList(); }
+    /** Every building and site the crew knows, with distances. */
+    Precinct precinct() { return precinct; }
+    /** Every project with a yard of its own. */
+    java.util.Set<ConstructionJob> sites() { return java.util.Collections.unmodifiableSet(yards.keySet()); }
     /** Another crew already holds this ground or the path round its walls. */
     boolean contested(ConstructionJob owner, int x, int z, int width, int depth) {
         for (var e : yards.entrySet()) {
@@ -265,6 +279,14 @@ final class Claims {
         return !yards.isEmpty() || job != null && !job.state().equals("built") && job.workers().contains(agent.alias());
     }
     boolean inYard(BlockPos pos) { for (var yard : yards.values()) if (yard.contains(pos)) return true; return false; }
+    /**
+     * A step out of a hole goes on the list of the crew whose yard it stands in. Beside a house that is finished there is no
+     * yard any more, and the crew next door takes it down.
+     */
+    void stepped(BlockPos pos) {
+        for (boolean yard : new boolean[] {true, false}) for (var e : java.util.List.copyOf(yards.entrySet()))
+            if (e.getKey() != null && (!yard || e.getValue().contains(pos)) && e.getKey().stepped(pos)) return;
+    }
     /** In a yard where this player does not work. */
     boolean foreignYard(BlockPos pos, java.util.UUID player) {
         for (var e : yards.entrySet()) if (e.getValue().contains(pos) && (e.getKey() == null || !e.getKey().digs(player))) return true;
@@ -331,8 +353,14 @@ final class Claims {
     }
 
     boolean building(BlockPos pos) {
-        return buildings.reserved(pos.getX(), pos.getY(), pos.getZ());
+        // A house from a drawing has its receipt elsewhere. Finished it is as much a building as any other, and one that waits
+        // for its crew, as after a restart or a stop, is nobody's quarry either. While a crew holds the yard, the yard decides.
+        return buildings.reserved(pos.getX(), pos.getY(), pos.getZ())
+                || drawn != null && drawn.covers(pos.getX(), pos.getY(), pos.getZ(), inYard(pos));
     }
+
+    private SchematicArchive drawn;
+    void drawn(SchematicArchive receipts) { drawn = receipts; }
 
     /** In the open yard, or inside the unfinished house this yard belongs to. */
     boolean workSite(BlockPos pos) {

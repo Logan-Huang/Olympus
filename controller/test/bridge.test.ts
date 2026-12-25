@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { connect } from 'node:net';
 import { createInterface } from 'node:readline';
 import { test, type TestContext } from 'node:test';
-import { listenBridge, OlympusEngine, type Bridge, type OwnerCommand } from '../src/index.js';
+import { designLimits, listenBridge, OlympusEngine, type Bridge, type OwnerCommand } from '../src/index.js';
 import { configuration } from '../src/launcher.js';
 
 const ownerId = '00000000-0000-4000-8000-000000000001';
@@ -153,7 +153,7 @@ test('no recovery within sessions after malformed framing, invalid UTF-8, unboun
   const { bridge, engine } = await fixture(t);
   const badOutcome = { ...scope, requestId: command.requestId, status: 'succeeded', detail: 'Invented' };
   for (const invalid of [
-    Buffer.from([0xc3, 0x28, 0x0a]), 'not json\n', 'x'.repeat(32_769),
+    Buffer.from([0xc3, 0x28, 0x0a]), 'not json\n', 'x'.repeat(designLimits.frame + 1),
     '{"type":"ping","extra":"junk"}\n', JSON.stringify({ type: 'outcome', outcome: badOutcome }) + '\n',
   ]) {
     const peer = await authenticate(bridge);
@@ -161,7 +161,7 @@ test('no recovery within sessions after malformed framing, invalid UTF-8, unboun
     assert.equal(await peer.read(), undefined);
   }
   const peer = await authenticate(bridge);
-  peer.socket.write(ping.trim().padEnd(32_768) + '\n');
+  peer.socket.write(ping.trim().padEnd(designLimits.frame) + '\n');
   assert.deepEqual(await peer.read(), { type: 'pong' });
   peer.socket.end();
   assert.deepEqual(engine.recall({ ...scope, query: '' }), []);

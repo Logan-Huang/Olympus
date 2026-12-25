@@ -24,7 +24,7 @@ final class StockRun implements Skill {
 
         HomeChest.Gift match(Map<String,Integer> credited) {
             return credited.entrySet().stream()
-                    .filter(e -> TransferPlan.allowed(e.getKey()))
+                    .filter(e -> TransferPlan.crewCargo(e.getKey()))
                     .map(e -> {
                         String id = e.getKey();
                         int need = materials.getOrDefault(id, HouseEnvelope.log(id) ? logs :

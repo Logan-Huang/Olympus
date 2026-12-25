@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { previewSignature, SchematicReport, snapshot } from '../src/data.ts';
-import { feasibility } from '../src/schematicFeasibility.ts';
+import { feasibility, timeText } from '../src/schematicFeasibility.ts';
 
 // The shape the server's SchematicPlan.Report record serialises to, as measured in the phase 93 smoke run.
 const report = {
@@ -30,6 +30,10 @@ test('schematic reports are bounded and internally consistent', () => {
   assert.ok(!SchematicReport.safeParse({ ...report, width: 513 }).success);
   assert.ok(!SchematicReport.safeParse({ ...report, materials: [{ item: 'Bad Item', count: 1, tier: 'supplied', source: 'x' }] }).success);
   assert.ok(!SchematicReport.safeParse({ ...report, skipped: [{ ...report.skipped[0]!, reason: 'a\u202eb' }] }).success);
+});
+
+test('time for one worker is told in words that fit its length', () => {
+  assert.deepEqual([1, 59, 60, 749, 2879, 21_600].map(timeText), ['1 min', '59 min', '1 hour', '12 hours', '2 days', '15 days']);
 });
 
 test('feasibility lists supplies first and never invents counts', () => {

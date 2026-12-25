@@ -5,13 +5,17 @@ precision highp sampler2DShadow;
 uniform vec3 eye, rightAxis, above, forwardAxis;
 uniform vec2 lens, shift;
 uniform vec3 origin, sun, sunRight, sunUp;
-uniform float shadowRadius;
-uniform bool surveyed;
+uniform float shadowRadius, shadowOffset;
+// The visible part of the building. A cell belongs to the side its surface looks away from.
+uniform vec3 cutLo, cutHi;
+// Near and far plane follow the size of the plan, so thin carpets keep their depth on a megabase.
+uniform vec2 clip;
 vec4 project(vec3 p) {
   vec3 v=p-eye;
   float d=dot(v,forwardAxis);
-  return vec4(dot(v,rightAxis)*lens.x+shift.x*d,dot(v,above)*lens.y+shift.y*d,d*1.0005-.45,d);
+  return vec4(dot(v,rightAxis)*lens.x+shift.x*d,dot(v,above)*lens.y+shift.y*d,d*clip.x+clip.y,d);
 }
+bool cutAway(vec3 p) { return any(lessThan(p,cutLo))||any(greaterThan(p,cutHi)); }
 vec3 sunSpace(vec3 p) {
   vec3 r=p-origin;
   return vec3(dot(r,sunRight),dot(r,sunUp),-dot(r,sun))/shadowRadius;
@@ -20,9 +24,9 @@ vec3 sunSpace(vec3 p) {
 const lighting=`
 uniform sampler2DShadow depth;
 float shadow(vec3 p,vec3 n) {
-  vec3 coord=sunSpace(p+n*.042)*.5+.5;
+  vec3 coord=sunSpace(p+n*shadowOffset)*.5+.5;
   coord.z-=.00038;
-  if(any(greaterThan(abs(coord.xy-.5),vec2(.491))))return 1.;
+  if(any(greaterThan(abs(coord.xy-.5),vec2(.491)))||coord.z>.999)return 1.;
   vec2 t=1./vec2(textureSize(depth,0));
   float value=0.;
   for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++)
@@ -34,45 +38,54 @@ vec3 roll(vec3 c) {
   return min(c,vec3(.84))+over/(1.+over*5.6);
 }
 `;
+// Packed by mesh.ts: positions and texture coordinates in 1/128 blocks, one block above zero.
 const geometry=`
-layout(location=0) in vec3 position;
-layout(location=1) in vec3 normal;
-layout(location=2) in vec3 tex;
-layout(location=3) in vec3 light;
-layout(location=4) in vec2 flags;
-out vec3 uv;
+layout(location=0) in vec3 place;
+layout(location=1) in float material;
+layout(location=2) in vec3 normal;
+layout(location=3) in float kind;
+layout(location=4) in vec2 tex;
+layout(location=5) in vec4 light;
+out vec3 uv,point,n;
+void unpack() {
+  point=place/128.-1.;n=normal;uv=vec3(tex/128.-1.,material);
+}
 `;
 export const depthVert=common+geometry+`
 void main(){
-  uv=tex;gl_Position=vec4(sunSpace(position),1.);
+  unpack();gl_Position=vec4(sunSpace(point),1.);
 }
 `;
 export const depthFrag=common+`
 uniform sampler2DArray atlas;
-in vec3 uv;
-void main(){ if(texture(atlas,uv).a<.45)discard; }
+in vec3 uv,point,n;
+void main(){ if(texture(atlas,uv).a<.45||cutAway(point-n*.01))discard; }
 `;
 export const houseVert=common+geometry+`
-out vec3 point,n,baked;
+out vec3 baked;
 flat out vec2 fx;
 void main(){
-  point=position;n=normal;uv=tex;baked=light;fx=flags;
-  gl_Position=project(position);
+  unpack();baked=vec3(light.x/200.,light.yz/64.);fx=vec2(light.w/100.,kind);
+  gl_Position=project(point);
 }
 `;
 export const houseFrag=common+lighting+`
 uniform sampler2DArray atlas;
+uniform sampler2D noiseMap;
 in vec3 uv,point,n,baked;
 flat in vec2 fx;
 out vec4 pixel;
 void main() {
-  if(!surveyed && point.y<1.9)discard;
+  vec3 inside=point-n*.01;
+  if(point.y<1.9||cutAway(inside))discard;
   vec4 sampleColor=texture(atlas,uv);
   if(sampleColor.a<.45 && fx.y!=3.)discard;
   vec3 base=sampleColor.rgb, view=normalize(eye-point);
   float light=shadow(point,n), diffuse=max(dot(n,sun),0.);
   float sky=clamp(.52+.44*n.y,.07,1.);
-  float ao=baked.x;
+  // A slight difference from block to block, also within one large merged face.
+  ivec3 cell=ivec3(floor(inside));
+  float ao=baked.x*(.94+.12*texelFetch(noiseMap,ivec2(cell.x+cell.y*37,cell.z+cell.y*101)&255,0).r);
   if(fx.y==1.){
     diffuse=.31+.62*diffuse;
     ao=ao*.67+.33;
@@ -95,7 +108,7 @@ void main() {
   if(fx.y==4.) color+=.096*light;
   // Sunlit edges on the far side, and a slight wash of aerial perspective.
   color+=vec3(.11,.068,.035)*smoothstep(0.,.6,dot(sun,n))*light*pow(1.-abs(dot(n,view)),3.);
-  float haze=smoothstep(-18.,62.,dot(point-origin,forwardAxis))*.17;
+  float haze=smoothstep(-18.,62.,dot(point-origin,forwardAxis)*min(1.,40./shadowRadius))*.17;
   color=mix(color,vec3(.84,.79,.72),haze);
   float opacity=1.;
   if(fx.y==3.) {
@@ -125,6 +138,7 @@ in vec2 ndc;
 out vec4 pixel;
 float noiseAt(vec2 p){return texture(noiseMap,(p+.5)/256.).r;}
 float field(vec2 p){return noiseAt(p)*.58+noiseAt(p*2.18)*.26+noiseAt(p*4.65)*.12+noiseAt(p*9.95)*.04;}
+uniform bool surveyed;
 void main(){
   vec3 ray=normalize(forwardAxis+rightAxis*(ndc.x-shift.x)/lens.x+above*(ndc.y-shift.y)/lens.y);
   float h=ray.y;
@@ -152,13 +166,11 @@ void main(){
     mountain=mix(mountain,vec3(.99,.817,.61),pow(flare,7.)*.62);
     sky=mix(sky,mountain+soft*.17,1.-smoothstep(edge-.001,edge+.001,h));
   }
-  if(surveyed){
-    sky=mix(sky,vec3(.56,.70,.83),smoothstep(-.06,.08,-h));
-  } else if(h<-.001){
+  if(!surveyed&&h<-.001){
     float d=(eye.y-1.91)/-h;
     vec3 p=eye+d*ray;
     float distanceFromSite=length(max(abs(p.xz-origin.xz)-extent,vec2(0.)));
-    float light=distanceFromSite<42.?shadow(p,vec3(0.,1.,0.)):1.;
+    float light=distanceFromSite<max(42.,shadowRadius)?shadow(p,vec3(0.,1.,0.)):1.;
     float tint=field(p.xz*.116+vec2(8.2));
     float blade=noiseAt(floor(p.xz*10.));
     vec3 turf=mix(vec3(.245,.414,.117),vec3(.659,.742,.285),tint);
@@ -183,6 +195,7 @@ void main(){
   vec3 center=position+facing*(params.x<.9?.62:.29);
   gl_Position=project(center+(local.x*rightAxis+local.y*above)*(1.65*params.x));
   light=params;
+  if(cutAway(position))gl_Position=vec4(2.,2.,2.,1.);
 }
 `;
 export const glowFrag=common+`

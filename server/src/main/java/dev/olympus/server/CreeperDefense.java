@@ -16,7 +16,8 @@ import java.util.ArrayList;
  * each struck as it comes into reach. An unarmed worker breaks contact for good:
  * beyond the 16 blocks at which a vanilla creeper keeps following its target,
  * curving toward an armed teammate, or back toward where the escape began once
- * it is far from there, so a follower is never led across the map. With the
+ * it is far from there, so a follower is never led across the map. Near a building
+ * it runs away from the walls first, because the blast comes where the chase ends. With the
  * way out blocked it is punched back, shut out with a block or two, or met
  * behind a shield. */
 final class CreeperDefense {
@@ -29,6 +30,8 @@ final class CreeperDefense {
     static final double FUSE_MARGIN = 4.5;
     /** Beyond this distance from where an escape began, it curves back. */
     private static final double HOME = 24;
+    /** This high over a creeper nobody can light it. */
+    private static final double ABOVE = 3;
     /** Ticks on one spot facing creepers that come no nearer. */
     private static final int STANDOFF = 200;
     private Vec3 stoodAt;
@@ -52,6 +55,7 @@ final class CreeperDefense {
     private Vec3 origin;
     private final FightGround ground = new FightGround();
     private final Barricade barricade = new Barricade();
+    private final PerchLeap leap = new PerchLeap();
     private int lastSeen;
     private String detail = "watching a creeper";
 
@@ -114,6 +118,13 @@ final class CreeperDefense {
             braced = 0;
         }
         previous = seen.position();
+        // It lights within three blocks. Whoever stands higher than that over it, on a scaffold or a wall, is safe there and
+        // works on. Climbing down would bring the two together, right at the foot of the wall.
+        if (calm(seen) && p.onGround() && p.getY() - seen.getY() >= ABOVE && !separating) {
+            watching = true;
+            braced = 0;
+            return null;
+        }
         boolean unsafe = primed(seen) || seen.isIgnited() || seen.isPowered() || crowded;
         // A calm mob on a different ledge can stay visible without ever
         // getting close enough to light its fuse. A blocked sprint is no
@@ -188,6 +199,9 @@ final class CreeperDefense {
      */
     boolean respond(EntityPlayerMPFake p, Creeper c, Claims claims, Navigator navigator, Vec3 rally) {
         double distance = p.distanceTo(c);
+        if (leap.tick(p)) return false;
+        ground.keepOut(claims.precinct().nearest(p.level(), p.position(), EscapeLane.WALLS) == null || claims.building(p.blockPosition())
+                ? null : claims::building);
         // Someone's named or kept creeper is only ever avoided.
         boolean fair = fair(p, c) && p.containerMenu == p.inventoryMenu && !p.isUsingItem();
         // While one is still red from the last blow, the next may already be in reach.
@@ -222,7 +236,7 @@ final class CreeperDefense {
         boolean exchange = armed && !separating && !crowded && !c.isPowered() && !c.isIgnited() && !p.isMobilityRestricted()
                 && c.getSwelling(1) <= .12f && braced < BRACE && Math.abs(p.getY() - c.getY()) <= 1.1;
         if (exchange) {
-            brace(p, c, navigator);
+            brace(p, c, claims, navigator);
             return false;
         }
 
@@ -233,7 +247,18 @@ final class CreeperDefense {
             Olympus.LOG.info("event=creeper_break player={} distance={} health={} rally={}", p.getScoreboardName(),
                     Math.round(distance * 10) / 10.0, p.getHealth(), rally != null);
         }
-        var toward = nearby.size() > 1 ? null : breaking && rally != null && rally.distanceTo(p.position()) > 3
+        // Beside a building the first thing is to get it away from the walls. A teammate or home on the far side of them can wait.
+        var outward = claims.precinct().outward(p.level(), p.position(), c.isPowered() ? 2 * EscapeLane.WALLS : EscapeLane.WALLS);
+        if (rally != null && outward.dot(rally.subtract(p.position()).horizontal()) < 0) rally = null;
+        // On a pillar or a low scaffold there is no lane to run along. Off it while the fuse is still cold.
+        if (p.getY() - c.getY() >= 1.5 && !ground.open(p, lastSeen, c.position()) && leap.ready(p, foes(c), outward)) {
+            navigator.stop(p);
+            leap.tick(p);
+            escape = null;
+            detail = "jumping down to get clear of a creeper";
+            return false;
+        }
+        var toward = nearby.size() > 1 ? null : outward != Vec3.ZERO && (rally == null || !breaking) ? outward : breaking && rally != null && rally.distanceTo(p.position()) > 3
                 ? rally.subtract(p.position()).horizontal().normalize()
                 : origin != null && p.position().subtract(origin).horizontalDistance() > HOME
                 ? origin.subtract(p.position()).horizontal().normalize() : null;
@@ -267,8 +292,16 @@ final class CreeperDefense {
         Navigator.face(p, c.getBoundingBox().getCenter(), 60);
         if (Equipment.guardHand(p)) return true;
         // Use what room is left. Every block of distance takes several hearts off the blast.
-        give(p, c, 28, 6.5);
+        give(p, c, 28, 6.5, outward);
         return false;
+    }
+
+    /** Where the nearest one and the others close by stand. */
+    private java.util.List<Vec3> foes(Creeper nearest) {
+        var at = new ArrayList<Vec3>(LIMIT);
+        at.add(nearest.position());
+        for (var other : pack) if (other != nearest && other.isAlive()) at.add(other.position());
+        return at;
     }
 
     private static boolean fair(EntityPlayerMPFake p, Creeper c) {
@@ -296,6 +329,8 @@ final class CreeperDefense {
     private static final double APART = 6.5;
     /** Ticks a worker waits for a creeper that comes no closer, such as one across a fence. */
     private static final int BRACE = 18;
+    /** Out in front of a wall a worker walks up to a creeper this near and waits for it there. */
+    private static final double MEET = 5;
 
     /** From now on, distance. */
     private void part(EntityPlayerMPFake p) {
@@ -324,8 +359,9 @@ final class CreeperDefense {
     /**
      * Wait for it with the weapon charged. While it recharges, step back so the creeper does not get within its fuse
      * radius. Without room for that the next blow is still the best way to keep it off, so the worker stays facing it.
+     * In front of a wall the worker goes to meet it instead, and gives no more ground than it has to.
      */
-    private void brace(EntityPlayerMPFake p, Creeper c, Navigator navigator) {
+    private void brace(EntityPlayerMPFake p, Creeper c, Claims claims, Navigator navigator) {
         navigator.stop(p);
         detail = "bracing for a creeper";
         Navigator.face(p, c.getBoundingBox().getCenter(), 55);
@@ -333,8 +369,12 @@ final class CreeperDefense {
         int charge = Math.max(c.hurtTime, CombatPlan.ticksToCharge(p.getAttackStrengthScale(0), cooldown));
         double distance = p.distanceTo(c);
         for (var other : pack) distance = Math.min(distance, p.distanceTo(other));
+        var wall = claims.precinct().nearest(p.level(), p.position(), EscapeLane.WALLS);
+        var outward = wall == null ? Vec3.ZERO : Precinct.outward(wall, p.position());
+        boolean before = wall != null && wall.distanceToSqr(c.position()) > wall.distanceToSqr(p.position());
         if (charge == 0) {
             braced++;
+            if (before && distance > MEET && pack.size() == 1 && ground.walk(p, heading(c.getX() - p.getX(), c.getZ() - p.getZ()), false)) return;
             if (distance > 3) {
                 ground.stand(p);
                 return;
@@ -342,19 +382,23 @@ final class CreeperDefense {
         }
         // The recharge is worth its full length in distance where there is room for it. A second creeper, a stumble or a
         // blow that something was in the way of then still leaves time to get clear.
-        if (charge > 2 && distance < APART && ground.open(p, lastSeen, c.position())) give(p, c, charge + 2, 4.2);
+        if (!before && charge > 2 && distance < APART && ground.open(p, lastSeen, c.position())) give(p, c, charge + 2, 4.2, outward);
         else if (distance - Hostiles.pace(c) * charge > 3.3) ground.stand(p);
-        else give(p, c, charge + 2, 3.1);
+        else give(p, c, charge + 2, 3.1, outward);
     }
 
-    /** Back away while still facing it, as far as the ground allows. */
-    private void give(EntityPlayerMPFake p, Creeper c, int ticks, double reach) {
+    private static int heading(double x, double z) {
+        return Math.floorMod(Math.round((float) (Math.atan2(x, z) * Footwork.HEADINGS / (2 * Math.PI))), Footwork.HEADINGS);
+    }
+
+    /** Back away while still facing it, as far as the ground allows, and rather along a wall than up against it. */
+    private void give(EntityPlayerMPFake p, Creeper c, int ticks, double reach, Vec3 pull) {
         if (!p.onGround()) return;
         var foes = new ArrayList<Footwork.Foe>(LIMIT);
         foes.add(new Footwork.Foe(c.getX() - p.getX(), c.getZ() - p.getZ(), reach, Hostiles.pace(c), 12));
         for (var other : pack) if (other != c && other.isAlive() && Math.abs(other.getY() - p.getY()) < 3)
             foes.add(new Footwork.Foe(other.getX() - p.getX(), other.getZ() - p.getZ(), reach, Hostiles.pace(other), 12));
-        var step = Footwork.choose(foes, ground.room(p, lastSeen), ground.brink(), Math.clamp(ticks, 6, 16), 0, 0, ground.heading(), false);
+        var step = Footwork.choose(foes, ground.room(p, lastSeen), ground.brink(), Math.clamp(ticks, 6, 16), pull.x, pull.z, ground.heading(), false);
         if (step.stand() || !ground.walk(p, step.heading(), false)) ground.stand(p);
     }
 }

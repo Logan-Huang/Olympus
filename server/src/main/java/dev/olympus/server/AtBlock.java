@@ -32,7 +32,7 @@ final class AtBlock implements Skill {
     public Outcome tick(EntityPlayerMPFake player) {
         if (!Protection.permits(player, pos) || !claims.acquire(player, pos, holder)) return fail("unavailable station");
         if (!using) {
-            boolean furnace = interaction instanceof Smelt;
+            boolean furnace = interaction instanceof Smelt || interaction instanceof KilnMenu;
             if (++walking > 360 || !Sight.sees(player, pos) && !(furnace && UseBlock.seesFurnaceTop(player, pos)))
                 return fail("lost station");
             if (player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) > 4.3) {

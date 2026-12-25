@@ -173,8 +173,10 @@ final class HoleWatch {
         /** When a reflex last had the controls instead of the job. */
         int taken = Integer.MIN_VALUE / 2;
         int pinned = Integer.MIN_VALUE / 2, looked = Integer.MIN_VALUE / 2, pins, patience;
-        /** What takes it out: {@link HoleExit}, or {@link TreeDescent} from a crown nobody walks off. */
+        /** What takes it out: {@link HoleExit}, {@link TreeDescent} from a crown nobody walks off, or {@link ShelfDescent} from a wall. */
         Skill exit;
+        /** Where it has tried to step down from up here. */
+        final Set<BlockPos> leapt = new HashSet<>();
         BlockPos hole;
         int holeTick, began, leaves = Integer.MIN_VALUE / 2;
         /** Walls hold it, not only a walk that gets nowhere. */
@@ -325,11 +327,15 @@ final class HoleWatch {
 
     /** Columns of a hollow somebody can pace about in without finding the way out. */
     private static final int HOLLOW = 64;
+    /** How much higher the job has to lie. A block up nobody needs help for. */
+    private static final double RIM = 1.5;
     /** Ways out begun in one place without an end to any of them. */
     private static final int STARTS = 6;
     private static final int AIR = 120;
     /** Ticks until the second try in a yard of others. Nothing there changes by waiting. */
     private static final int PRESSED = 40;
+    /** Ticks between two tries to step off a wall. */
+    private static final int LEAP = 100;
     /** Ticks without a reflex before a climb begins. */
     private static final int CALM = 20;
 
@@ -391,6 +397,7 @@ final class HoleWatch {
         }
         if (!body.rounds.begins(feet.getX(), feet.getY(), feet.getZ(), now)) {
             body.exits.clear();
+            body.leapt.clear();
             body.pressed = false;
         }
         if (body.rounds.count >= STARTS) {
@@ -407,8 +414,10 @@ final class HoleWatch {
         body.held = !crown && !free;
         // The careful way down has not worked from here. Next time the last resort is allowed too.
         var descent = body.rounds.count > 0 ? new TreeDescent(claims).bold() : new TreeDescent(claims);
-        body.exit = crown ? descent : free ? way.stroll() : way;
-        Olympus.LOG.info("event={} agent={} at={} cells={} busy={} waited={} again={}", crown ? "crown_found" : free ? "stuck_found" : "hole_found", p.getScoreboardName(), feet.toShortString(),
+        // The job lies higher and this is the floor of a wide pit: a few steps on it are still in there.
+        boolean sunk = free && errand && body.goal.y - p.getY() >= RIM && HoleExit.sunk(p);
+        body.exit = crown ? descent : sunk ? way.climb() : free ? way.stroll() : way;
+        Olympus.LOG.info("event={} agent={} at={} cells={} busy={} waited={} again={}", crown ? "crown_found" : sunk ? "pit_found" : free ? "stuck_found" : "hole_found", p.getScoreboardName(), feet.toShortString(),
                 pocket.cells().size(), busy, body.stay.length(now), body.rounds.count);
         return Turn.START;
     }
@@ -434,8 +443,29 @@ final class HoleWatch {
         return false;
     }
 
+    /**
+     * Not in a hole but up on a wall or in a window, with a drop on the open sides that no walk takes. Whoever is healthy
+     * steps off as a person would, and has the bruises for it. One look over 24 edges, at each place below once.
+     */
+    private static boolean down(EntityPlayerMPFake p, Body body, int now) {
+        if (p.level() != p.level().getServer().overworld()) return false;
+        var leap = ShelfDescent.offHouse(p, body.leapt);
+        if (leap == null) {
+            body.leapt.clear();
+            return false;
+        }
+        body.leapt.add(leap.landing());
+        body.exit = leap;
+        body.held = false;
+        body.began = now;
+        Olympus.LOG.info("event=wall_leap agent={} from={} to={} hp={}", p.getScoreboardName(), body.hole.toShortString(),
+                leap.landing().toShortString(), p.getHealth());
+        return true;
+    }
+
     private Turn done(EntityPlayerMPFake p, Body body, Skill.Outcome result, int now) {
         body.exit.stop(p);
+        boolean leaping = body.exit instanceof ShelfDescent;
         // A descent keeps no account of a hole.
         var exit = body.exit instanceof HoleExit way ? way : new HoleExit(claims, null);
         String detail = body.exit.detail();
@@ -449,12 +479,18 @@ final class HoleWatch {
         if (out) {
             if (exit.exit() != null) body.exits.merge(exit.exit(), 150, Integer::sum);
             // Back in the same hole after that: the way goes through it. Walks take another one from now on.
-            if (body.rounds.count > 0) for (var cell : exit.hole()) remember(p, cell);
+            if (body.rounds.count > 0 && !exit.climbed()) for (var cell : exit.hole()) remember(p, cell);
             body.quiet = now + 20;
             if (body.rounds.count < 3) return Turn.OUT;
             // Said once. The next job has a fresh start, and all others keep out of this hole.
             body.rounds.count = 0;
             return Turn.AGAIN;
+        }
+        if (detail.equals(HoleExit.SHUT) && down(p, body, now)) return Turn.BUSY;
+        // Somebody may have stood below, or the floor was not what it seemed. Another side is worth a try soon.
+        if (leaping) {
+            body.quiet = now + LEAP;
+            return Turn.NONE;
         }
         // Said once. The job goes on by its own means or gives up, and a later one may find things changed.
         int rest = body.rounds.count == 0 ? 600 : 2400;

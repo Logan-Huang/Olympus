@@ -1,3 +1,4 @@
+import { terrainView } from '../src/studio/landscape.ts';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {landscape,plotOrigin,siteTiles} from '../src/studio/landscape.ts';
@@ -24,7 +25,7 @@ test('mapped previews use the NW floor, even centre and negative chunks without 
   assert.deepEqual(site.blocks.slice(0,3),[{x:1,y:1,z:0,state:'snow_block'},
     {x:2,y:-7,z:0,state:'ice'},{x:4,y:-7,z:0,state:'water'}]);
   const view={...plan,height:4,blocks:plan.blocks.map(b=>({...b,y:b.y+2}))};
-  assert.ok(mesh(view,site.blocks).quads>mesh(view).quads);
+  assert.ok(mesh(terrainView(plan,site.blocks)!.model,2).quads>mesh(view).quads);
   assert.deepEqual(plan,before);
 });
 test('only a shallow, observed dry bank rises to meet the paid floor',()=>{

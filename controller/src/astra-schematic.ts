@@ -1,5 +1,6 @@
 import { gzipSync } from 'node:zlib';
-import { buildingBlock, studioBlock, checkedCells, DrawingValidation, type DrawingIssue } from './house-drawing.js';
+import { buildingBlock } from './house-drawing.js';
+import { studioBlock, checkedCells, DrawingValidation, type DrawingIssue } from './schematic-cells.js';
 import { encode, MAX_VOLUME, vanilla } from './sponge.js';
 import type { HouseSurvey } from './contracts.js';
 

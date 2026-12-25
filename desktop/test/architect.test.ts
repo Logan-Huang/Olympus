@@ -45,7 +45,12 @@ test('Studio uses the launch grant before any resident joins and reports actual 
   assert.match(reason({agents:agents.map(a=>({...a,state:'stopped'}))}),/unpaused/);
   assert.match(reason({host:null}),/grant/);
   assert.match(reason({host:{plan:{model:'other',slots:['Atlas']}}}),/grant/);
-  assert.match(reason({inbox:{ready:true,notes:[{purpose:'design',alias:'Hermes',sentAt:1,nonce:'abc',text:'design'}]}}),/previous/);
+  const waiting=(alias:string)=>({purpose:'design' as const,alias,sentAt:1,nonce:alias,text:'design'});
+  // Two designs may run side by side, each with its own designer.
+  const second=studioDesigners({...session,inbox:{ready:true,notes:[waiting('Hermes')]}},'Hermes');
+  assert.deepEqual([second.reason,second.designer?.alias,second.free.length],['','Atlas',1]);
+  assert.match(reason({inbox:{ready:true,notes:[waiting('Hermes'),waiting('Atlas')]}}),/previous/);
+  assert.match(reason({host:{plan:{model:'gpt-6.3-astra',slots:['Atlas']}},inbox:{ready:true,notes:[waiting('Atlas')]}}),/previous/);
   const receipt='Studio · hearth · 13 × 20 · spruce · timber · grand · meadow · stone_bricks · mixed · concept '
     +'castle/courtyard/flat/cone/3/4/slit/ornate/battlements+gatehouse+banners/royal/border/dining+library. Draft only in Design studio.';
   const size={width:13,depth:20};

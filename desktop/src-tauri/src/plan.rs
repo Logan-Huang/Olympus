@@ -29,6 +29,13 @@ pub struct Draft {
     id: String,
     consent: bool,
     instruction: String,
+    /// One drawing and at most two repairs of it.
+    #[serde(default = "single")]
+    requests: u8,
+}
+
+fn single() -> u8 {
+    1
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,7 +79,7 @@ pub struct Summary {
 
 fn configure(cmd: &mut Command, op: &str, options: &impl Serialize) -> Result<()> {
     let json = serde_json::to_string(options).map_err(|_| "Invalid plan options")?;
-    if json.len() > 2048 {
+    if json.len() > 24_576 {
         return Err("Plan options are too long");
     }
     cmd.args([SCRIPT, op]).env("OLYMPUS_DESKTOP_PLAN", json);
@@ -112,14 +119,17 @@ pub fn account(mut cmd: Command, action: Action, closing: impl Fn() -> bool) -> 
 
 pub fn draft(mut cmd: Command, input: Draft, closing: impl Fn() -> bool) -> Result<String> {
     if !input.consent
-        || !input.instruction.starts_with("Studio draft ")
-        || input.instruction.encode_utf16().count() > 512
+        || !(1..=3).contains(&input.requests)
+        || !["Studio draft ", "Studio master plan "]
+            .iter()
+            .any(|start| input.instruction.starts_with(start))
+        || input.instruction.encode_utf16().count() > 8000
         || input.instruction.chars().any(char::is_control)
     {
         return Err("Invalid Studio draft");
     }
     configure(&mut cmd, "draft", &input)?;
-    // Leave time for the controller's 300s design budget and helper startup.
+    // The controller spends up to 240 seconds on one design and its repairs.
     request(cmd, closing, 320)
 }
 
@@ -196,6 +206,36 @@ mod tests {
         assert!(grant(invalid.clone()).apply(&mut cmd).is_err());
         invalid[0] = "Unknown".into();
         assert!(grant(invalid).apply(&mut cmd).is_err());
+    }
+
+    #[test]
+    fn drafts_are_one_bounded_line_for_a_design_or_a_master_plan() {
+        let draft = |instruction: String, requests| Draft {
+            id: "a".repeat(64),
+            consent: true,
+            instruction,
+            requests,
+        };
+        for input in [
+            draft("Build a house".into(), 1),
+            draft("Studio draft Custom 48x40 · Hall\nstop".into(), 1),
+            draft(format!("Studio draft {}", "x".repeat(8000)), 1),
+            draft("Studio draft Custom 48x40 · Hall · Drawing".into(), 0),
+            draft("Studio master plan 128x128 · Castle · Plan".into(), 4),
+        ] {
+            assert_eq!(
+                super::draft(Command::new("node"), input, || true).err(),
+                Some("Invalid Studio draft")
+            );
+        }
+        let old: Draft = serde_json::from_str(
+            r#"{"id":"a","consent":true,"instruction":"Studio draft Custom 9x9 · Hut · Drawing"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.requests, 1);
+        let mut cmd = Command::new("node");
+        let long = draft(format!("Studio master plan {}", "x".repeat(7900)), 3);
+        assert!(configure(&mut cmd, "draft", &long).is_ok());
     }
 
     #[test]

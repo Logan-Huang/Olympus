@@ -7,6 +7,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -212,14 +215,85 @@ class ProtocolTest {
         assertThrows(IOException.class, () -> Protocol.decode(PROPOSAL.formatted(input)));
     }
 
+    private static final String PLAN = """
+            {"type":"masterplan","name":"Harrowgate","style":"Stone walls and steep roofs","width":64,"depth":96,"entrance":"gate",
+            "palette":["stone_bricks","spruce_log","lantern"],"sections":[
+            {"id":"gate","kind":"gate","x":20,"y":0,"z":88,"width":16,"depth":8,"height":14,"phase":3,"purpose":"The way in","connects":["keep"]},
+            {"id":"keep","kind":"keep","x":10,"y":-2,"z":40,"width":48,"depth":48,"height":40,"phase":3,"purpose":"Hall, rooms and a tower","connects":[]}]}""";
+
+    private static Protocol.Action design(String source, String action) throws IOException {
+        return ((Protocol.Proposal) Protocol.decode(PROPOSAL.replace("deterministic", source).formatted(action))).action();
+    }
+
+    @Test
+    void aMasterPlanIsClosedDataForTheOwnersDesktop() throws IOException {
+        var plan = (MasterPlan) design("chatgpt", PLAN);
+        assertEquals(List.of("gate", "keep"), plan.sections().stream().map(MasterPlan.Section::id).toList());
+        assertEquals(-2, plan.sections().getLast().y());
+        assertEquals(plan, design("chatgpt", plan.receipt().substring(6)));
+        assertFalse(Protocol.allowed(plan, true, true));
+        for (var source : List.of("ollama", "deterministic", "fallback", "api"))
+            assertThrows(IOException.class, () -> design(source, PLAN));
+        for (var bad : List.of(PLAN.replace("Harrowgate", "/op me"), PLAN.replace("The way in", "a §4 b"), PLAN.replace("The way in", "\\n"),
+                PLAN.replace("\"gate\",\"kind\"", "\"../gate\",\"kind\""), PLAN.replace("\"kind\":\"keep\"", "\"kind\":\"command\""),
+                PLAN.replace("\"entrance\":\"gate\"", "\"entrance\":\"attic\""), PLAN.replace("[\"keep\"]", "[\"attic\"]"),
+                PLAN.replace("[\"keep\"]", "[\"keep\",\"keep\"]"), PLAN.replace("[\"keep\"]", "\"keep\""), PLAN.replace("[\"keep\"]", "[1]"),
+                PLAN.replace("\"width\":48", "\"width\":49"), PLAN.replace("\"x\":10", "\"x\":17"), PLAN.replace("\"y\":-2", "\"y\":1.5"),
+                PLAN.replace("\"depth\":96", "\"depth\":257"), PLAN.replace("\"phase\":3,\"purpose\":\"The", "\"phase\":8,\"purpose\":\"The"),
+                PLAN.replace("\"stone_bricks\",\"spruce_log\",", ""), PLAN.replace("stone_bricks", "minecraft:stone"),
+                PLAN.replace("\"id\":\"keep\"", "\"id\":\"gate\""), PLAN.replace("\"x\":10", "\"x\":10,\"dimension\":\"end\""),
+                PLAN.replace("\"name\"", "\"execute\":[],\"name\""), PLAN.replace("{\"id\":\"gate\"", "[],{\"id\":\"gate\"")))
+            assertThrows(IOException.class, () -> design("chatgpt", bad), bad);
+    }
+
+    @Test
+    void theLargestDrawingPassesAndOneStrokeMoreDoesNot() throws IOException {
+        var stroke = "\"stone_bricks 0 0 0 63 0 63\"";
+        var frame = "{\"type\":\"drawing\",\"width\":128,\"depth\":3,\"strokes\":[%s]}";
+        var full = (Protocol.Drawing) design("chatgpt", frame.formatted(String.join(",", java.util.Collections.nCopies(512, stroke))));
+        assertEquals(512, full.strokes().size());
+        assertTrue(full.receipt().length() < Protocol.DESIGN_CHARS);
+        for (var bad : List.of(frame.formatted(String.join(",", java.util.Collections.nCopies(513, stroke))),
+                frame.formatted(stroke).replace("128", "129"), frame.formatted(stroke).replace(":3,", ":2,"),
+                frame.formatted("\"/give @a stone\""), frame.formatted("[" + stroke + "]"), frame.formatted("{}")))
+            assertThrows(IOException.class, () -> design("chatgpt", bad));
+    }
+
+    @Test
+    void aRefusalOnlyExplains() throws IOException {
+        var frame = "{\"type\":\"refused\",\"code\":\"drawing\",\"tries\":3,\"detail\":\"Refused after 3 tries: Floating blocks at 3 9 4\"}";
+        var refused = (Protocol.Refused) design("fallback", frame);
+        assertEquals("Refused after 3 tries: Floating blocks at 3 9 4", refused.detail());
+        assertFalse(Protocol.allowed(refused, true, true));
+        assertThrows(IOException.class, () -> design("chatgpt", frame));
+        for (var bad : List.of(frame.replace("\"drawing\"", "\"other\""), frame.replace(":3,", ":4,"), frame.replace("Floating", "§4Floating"),
+                frame.replace("Floating", "a".repeat(240)), frame.replace("Refused after", "\\n"), frame.replace("\"tries\"", "\"x\":1,\"tries\"")))
+            assertThrows(IOException.class, () -> design("fallback", bad), bad);
+    }
+
     @Test
     void framesAreStrictlyBounded() throws IOException {
         var reader = new ControllerLink.Frames(new ByteArrayInputStream(
-                ("héllo\n" + "a".repeat(32768) + "\n" + "a".repeat(32769) + "\n").getBytes(StandardCharsets.UTF_8)));
+                ("héllo\n" + "a".repeat(Protocol.FRAME_BYTES) + "\n" + "a".repeat(Protocol.FRAME_BYTES + 1) + "\n").getBytes(StandardCharsets.UTF_8)));
         assertEquals("héllo", reader.read());
-        assertEquals(32768, reader.read().length());
+        assertEquals(98_304, reader.read().length());
         assertThrows(IOException.class, reader::read);
         var invalid = new ControllerLink.Frames(new ByteArrayInputStream(new byte[]{(byte) 0xff, 10}));
         assertThrows(IOException.class, invalid::read);
+    }
+
+    /** The longest order a player can write, beside an offer of the whole block table, and the first one that is too long. */
+    @Test void aRequestTooLongForTheLinkIsRefusedBeforeItIsSent() {
+        var skills = MaterialGates.skills(VanillaBook.RECIPES);
+        var known = Set.copyOf(BlockFamilies.rows().keySet());
+        var offer = MaterialAccess.of(new MaterialAccess.Facts(known, Map.of(), Set.of("iron_pickaxe"),
+                MaterialGates.shut(known, true, true, item -> true)), skills).offer(true);
+        var longest = Map.of("instruction", "\u6728".repeat(Protocol.REQUEST_CHARS), "offer", offer);
+        assertEquals("architecture", ControllerLink.frame("architecture", longest).getAsJsonObject().get("type").getAsString());
+        var empty = ControllerLink.frame("a", "").toString().length();
+        assertNotNull(ControllerLink.frame("a", "x".repeat(Protocol.FRAME_BYTES - empty)));
+        var refused = assertThrows(IllegalStateException.class,
+                () -> ControllerLink.frame("a", "x".repeat(Protocol.FRAME_BYTES - empty + 1)));
+        assertEquals("The request is too long. Shorten the brief", refused.getMessage());
     }
 }

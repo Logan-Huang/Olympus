@@ -18,6 +18,24 @@ final class CraterPlanTest {
         return cells;
     }
 
+    @Test void nobodyMinesBesideOrUnderAHouseOrInACrater() {
+        var house = List.of(new CraterPlan.Area(10, 64, 8, 11, 9));
+        // The three stairs of the scene, five blocks beside the house, from their first tread to the last open one.
+        for (var tread : List.of(new Cell(25, 63, 17), new Cell(25, 59, 22), new Cell(25, 59, 4), new Cell(11, 63, 22), new Cell(5, 59, 22)))
+            assertTrue(CraterPlan.homeGround(tread, house, c -> false), tread.toString());
+        assertTrue(CraterPlan.homeGround(new Cell(15, 50, 12), house, c -> false));
+        // The slope behind the yard and a tunnel far below the cellar are free.
+        assertFalse(CraterPlan.homeGround(new Cell(29, 63, 12), house, c -> false));
+        assertFalse(CraterPlan.homeGround(new Cell(15, 47, 12), house, c -> false));
+        // An open crater counts wherever it is, with two blocks round it, until it is filled.
+        var crater = Set.of(new Cell(60, 63, 60), new Cell(60, 62, 60));
+        assertTrue(CraterPlan.homeGround(new Cell(60, 62, 60), house, crater::contains));
+        assertTrue(CraterPlan.homeGround(new Cell(62, 60, 58), house, crater::contains));
+        assertFalse(CraterPlan.homeGround(new Cell(63, 62, 60), house, crater::contains));
+        assertFalse(CraterPlan.homeGround(new Cell(60, 62, 60), house, c -> false));
+        assertFalse(CraterPlan.homeGround(new Cell(0, 63, 60), List.of(), c -> false));
+    }
+
     @Test void fillsTheBottomLayerFirst() {
         var cells = bowl();
         var layer = CraterPlan.classify(cells, Set.of(), c -> c.y() == 1 || !(c.x() == 0 && c.z() == 0));
@@ -93,7 +111,7 @@ final class CraterPlanTest {
 
     @Test void aSavedMemoryIsBoundedAndValidated() {
         var good = new CraterPlan.SavedCell(1, -1, 0, "grass_block");
-        var cells = List.of(good, good, new CraterPlan.SavedCell(13, 0, 0, "dirt"),
+        var cells = List.of(good, good, new CraterPlan.SavedCell(25, 0, 0, "dirt"),
                 new CraterPlan.SavedCell(0, 0, 1, "oak_planks"), new CraterPlan.SavedCell(0, -2, 0, "dirt"));
         var saved = new CraterPlan.Saved(1, List.of(
                 new CraterPlan.SavedCrater(0, 64, 0, 100, cells),
@@ -107,5 +125,22 @@ final class CraterPlanTest {
                 new CraterPlan.SavedCrater(0, 64, 0, 100, cells))), 1000, 1000, 32, 1).getFirst().cells().size());
         assertThrows(IllegalArgumentException.class, () -> CraterPlan.accept(new CraterPlan.Saved(2, List.of()), 0, 1, 1, 1));
         assertThrows(IllegalArgumentException.class, () -> CraterPlan.accept(null, 0, 1, 1, 1));
+    }
+
+    @Test void olderSavesHoldExplosionsAndNoMarks() {
+        var gson = new com.google.gson.GsonBuilder().setStrictness(com.google.gson.Strictness.STRICT).create();
+        var old = gson.fromJson("{\"version\":1,\"craters\":[{\"x\":1,\"y\":64,\"z\":2,\"time\":5,\"cells\":[{\"dx\":0,\"dy\":-1,\"dz\":0,\"block\":\"dirt\"}]}]}",
+                CraterPlan.Saved.class);
+        var kept = CraterPlan.accept(old, 10, Long.MAX_VALUE, 32, 256);
+        assertEquals(1, kept.size());
+        assertEquals(CraterPlan.Kind.BLAST, CraterPlan.Kind.of(kept.getFirst().kind()));
+        assertEquals(List.of(), CraterPlan.marks(old, 10, 8));
+        var hole = new CraterPlan.SavedCrater(0, 64, 0, 3, List.of(new CraterPlan.SavedCell(0, -1, 0, "dirt")), "DUG");
+        var marks = List.of(new CraterPlan.SavedMark(1, 2, 3, 4, true), new CraterPlan.SavedMark(1, 2, 3, 99, true),
+                new CraterPlan.SavedMark(5, 2, 3, 4, false), new CraterPlan.SavedMark(40_000_000, 2, 3, 4, false));
+        var read = gson.fromJson(gson.toJson(new CraterPlan.Saved(1, List.of(hole), marks)), CraterPlan.Saved.class);
+        assertEquals(CraterPlan.Kind.DUG, CraterPlan.Kind.of(CraterPlan.accept(read, 10, Long.MAX_VALUE, 32, 256).getFirst().kind()));
+        assertEquals(2, CraterPlan.marks(read, 10, 8).size());
+        assertEquals(List.of(new CraterPlan.SavedMark(5, 2, 3, 4, false)), CraterPlan.marks(read, 10, 1));
     }
 }

@@ -1,6 +1,29 @@
 # Session handoff · December 24, 2026
 
-**December 24 · Astra schematic generation staged locally.** The controller, server and desktop now share the [schematic contract](DECISIONS/0044-astra-schematic-files.md). Use matching builds together. The running app and current world were left alone. See [verification](PROGRESS.md#december-24--astra-schematic-generation) and [reproduction](TESTING.md#astra-house-drawings). The next check, with fresh credit authorization, is one preview using a connected Astra profile. Confirm the model accepts xhigh, the elapsed time and the returned title and geometry. Preserve the open Studio draft before any restart. No live call was made for this change.
+**December 24 · Local integration of 9b4ba00 and e8f0d9f.** The [combined checks](PROGRESS.md#december-24--integration-with-e8f0d9f) used disposable worlds. Neither the running game nor its save was changed. Earlier entries describe their own builds and installations. Keep the controller, desktop and server together for [the updated drawing contract](DECISIONS/0052-astra-schematic-files.md).
+
+The two-order fixture finished both buildings on seed 1. It is a reconstruction, so it cannot establish the state of the player's world. Next, when an update is authorized, verify the existing orders and roster in place. Compare actual progress and workshop output with the fixture before making any new order. Live Astra quality and timing remain unmeasured by this merge.
+
+**December 24 · Construction, materials, storage and blasts.** On `main` together with the food and shield work and the server work of the snapshot. Nothing is installed or restarted. The before numbers belong to the snapshot of the [reproduction brief](CLAUDE_CONSTRUCTION_JOB.md). Read the [results and open points](PROGRESS.md) first. Both saved orders keep their files, coordinates and fingerprints, and the receipts of the old version are read.
+
+- Before the live server gets this, take a backup of the world. Then watch the two open orders for `schematic_stats` every 1,200 ticks. `gap` is the time since the last block, `reasons`, `waits` and `cells` say what the crew is stuck on.
+- `event=schematic_unseal` means that the crew took away its own block to get at a cell that was shut in. Once in a while is right. Often means that supports stay up too long.
+- `event=workshop_refused`, `kiln_missed` and `schematic_errand … brought=0` are the first places to look when a house waits for glass or bricks.
+- One order holds at most the crew that has something to do. Those who find nothing go back to their own work and are asked again. There is still no system of fixed jobs, as the owner wishes.
+- Only `SchematicBuild` decides what is laid next. `StationPlan`, `SupplyPlan`, `SupportPlan`, `NearbyWork` and `CrewBalance` are parts without state of the world. Change one of them with its unit test and then run [both orders at once](TESTING.md#two-orders-at-once-and-the-building-scenes).
+- `Discoveries` is the one record of materials. A new block family needs an entry in `controller/src/families.json` and, when it is not found lying about, a source in `WildSource` or `NetherMaterial`.
+- Studio and Astra may now ask for up to three model requests for one house and about 16 to 30 for a large base. The owner has to approve each of them as before. No paid request was made for this work.
+- `NightPlan.watch` returning 0 switches the night watch round the houses off. has unit tests, was never seen running in a scene.
+- `Craters.homeGround` keeps residents from starting a mine beside or under a building. A stone load near a house can therefore be a longer walk.
+- A part that fails while the server stops is logged as `event=close_failed` and no longer keeps the world from being saved.
+- A crew packs its furnaces out of its own yard, and whoever waits keeps the space round them free (`offTop` in `SchematicBuild`, `Kind.KILN` in `Excavate`). A step in a pit beside the plot can still be forgotten, because `raised` ignores everything below the ground of the order.
+- Nobody walks out of a house or off a wall on a guess any more. `outFirst` looks out of the door and takes the ditch before it, `firstDown` comes before every trip, and `hop` refuses the step down (`NoWay`) while a shaft is the only lower place known. A new trip for a builder needs the same two calls before it starts, otherwise its walk waits in the room or on the roof.
+- `tempPlaced` is only a note that a support was laid. `select` checks the cell again before it asks for the next one up. `tempSpent` marks a support that `unseal` cleared for its own block, and that one stays ticked off until its block is lost again. Whoever adds another way to clear a support for good has to set it, or the crew lays and removes the same block for ever.
+- A missing block that a teammate at the site has in the pack is no reason for a trip: `CrewStock.soon` holds everybody back for up to 1,200 ticks, and `ask` tries again every 40. After that a trip goes out as before, because the holder may be the trouble.
+- `smokeCoordination` fails about once in ten to twenty runs on old and new code, see [progress](PROGRESS.md). A donor that throws from a little further away would settle it.
+- Next: 1) the closed rooms upstairs, 2) repairs over a restart, 3) time spent on fetching and waiting for the course below, 4) the cost per server tick with 25 residents, 5) a Nether run on the lava fix before the trips are switched on.
+
+**December 24 · Astra schematic generation staged locally.** The controller, server and desktop now share the [schematic contract](DECISIONS/0052-astra-schematic-files.md). Use matching builds together. The running app and current world were left alone. See [verification](PROGRESS.md#december-24--astra-schematic-generation) and [reproduction](TESTING.md#astra-house-drawings). The next check, with fresh credit authorization, is one preview using a connected Astra profile. Confirm the model accepts xhigh, the elapsed time and the returned title and geometry. Preserve the open Studio draft before any restart. No live call was made for this change.
 
 **December 24 · Local Sunspire export only.** The full design and two separate greenhouse files are in the ignored `distribution/dist/Schematics` directory. The offline atlas and build kit are one directory above. The greenhouses are already in the full plan. See [offline checks](PROGRESS.md#december-24--sunspire-citadel). No game or application changes. Keep the existing orders intact. A future isolated farm trial should verify the four outputs before any large construction test. The live priorities below are unchanged.
 
@@ -24,6 +47,19 @@ Next compare individual placement retries, supply trips and returns during dayli
 
 **December 23 · Frozen shoreline and timber swims.** [Measurements](PROGRESS.md) cover bot8's original first-kit approach, a claimed tree across a channel and a distant grove across open water. [Frozen inlet](TESTING.md#check-ice-timber) and [swimming trials](TESTING.md#check-swim) reproduce them. Keep ice permission specific to travel. Site checks, long drops and sprint jumps still require normal traction. A swim needs full starting air and a visible exit. The gatherer retains its target and checks it again on landing. Watch for repeated `timber_skip` near banks and compare `swim_start` with `swim_end`. Multi-worker throughput on mixed shorelines remains unmeasured.
 
+**December 23 · Food and shields for miners.** On `main`. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
+
+- Miners hunt now (`Hunt.forMine`), but only from a herd with more than two adults in sight, and with bare hands while they have no axe. `HerdWalk` goes back to a herd out of `HerdMemory`. That memory only gives a place to walk to, and `Hunt` checks the animal from scratch there.
+- `Navigator` refuses goals beyond 32 blocks. A job that may go farther needs a `Walk` or a `Trek` first. `Hunt.approach` is the example.
+- `MealPolicy.sore` and `endured` decide when a wound is worth raw meat or rotten flesh. The clock belongs to the wound and runs until health is above 16, so do not reset it after a bite.
+- `FieldMeal` puts down a furnace for a carried catch only when somebody is hurt. It counts its steps and stops after six in 2,400 ticks.
+- `SmeltPlan` burns coal and not the last boards when there are two or more. `Smelt` accepts a furnace that is still hot, and `FieldKilns` packs one. Both still refuse a furnace with anything in it.
+- `FieldKit.shieldWood` is part of the kit for the first descent. `MineTrail.fourthIron` gives a miner 1,800 ticks, once, to find the iron for the shield.
+- Run the food list after every change to eating, hunting or furnaces: `smokeLastResort` with all `hungerHunt` cases, `smokeMining -PmineStore=1` with `hunt`, `herd`, `kiln`, `rations` and `pantry`, `smokeFoodTrip`, `smokeMealRun`, `smokeFieldRelief` and `smokeSalvage -PfieldKilns=true`. It was not part of the last rounds.
+- Miners have a shield and can heal far more often now, but the number of miners who die is unchanged at about one in each run of 48,000 ticks. Do not read a single run as progress on deaths.
+- Eight of 147 scenarios failed at the first try. PROGRESS says for each one what is known, and which of them fail on `a262688` as well. `smokeCommons` and `smokeFoodRequest` always fail there too and wait for a repair of the test.
+- Next: miners who drown. Sand or gravel falls into a flooded shaft, and the miner swims up under rock and does not cut its way out in time. Look for `response=SUFFOCATING` followed by `SURFACE` and `cause=drown`. After that food near a start with few animals, a shield before the first cave, and the workbench on a food trip that the server sometimes does not confirm (`event=placement_unconfirmed`, `event=food_trip_cook_failed`).
+
 **December 23 · First tools and diamond gear.** Pushed to main. No install, live read, restart or world change. Read the [results and open points](PROGRESS.md) first.
 
 - `GemPlan` is the only place that decides what a diamond is for. `FieldKit`, `ArmorSupply` and `ArmorShare` ask it. A test that expects armor right after the diamond pickaxe is out of date.
@@ -35,7 +71,7 @@ Next compare individual placement retries, supply trips and returns during dayli
 - After every change to walking or to holes run `smokeMining`, `smokeLoadedReturn` with its returns, `smokeSparePick` and `smokeCaveAscent`. Five of these cases had been failing unnoticed. Two of them broke on December 22.
 - `Place.underfoot` cuts the grass a builder stands in. Look for `event=support_missing` when a house stops at one block. The line names what the builder saw.
 - `OrionFloodProbe` holds the hole watch while it fills the pit. Before, the bot climbed out by itself in about half of all runs, on `0c49620` as well.
-- Next: food and a shield for miners before they go into caves. Look for `event=hole_shut` when a bot stays in one place, and for `event=archer_truce`, `mine_retraced` and `deep_dark_left` to see whether the limits fire too often.
+- Food and a shield for miners came next, see the entry above. Look for `event=hole_shut` when a bot stays in one place, and for `event=archer_truce`, `mine_retraced` and `deep_dark_left` to see whether the limits fire too often.
 
 **December 23 · Tree, fight, hole, site and gear work merged with `232282c` and pushed to main.** No install, live read, restart or world change. Read the [merge results](PROGRESS.md) first, then the integration notes further down. Ship server, controller and desktop from the same commit when an update is approved.
 

@@ -149,6 +149,7 @@ final class Place implements Skill {
         var state = block.defaultBlockState();
         return state.is(BlockTags.PLANKS) || state.is(BlockTags.WOODEN_DOORS)
                 || block == Blocks.CRAFTING_TABLE || block == Blocks.FURNACE || block == Blocks.CHEST
+                || block == Blocks.STONECUTTER
                 || block == Blocks.COBBLESTONE || block == Blocks.COBBLED_DEEPSLATE
                 || block == Blocks.TORCH || block == Blocks.DIRT;
     }
@@ -165,6 +166,8 @@ final class Place implements Skill {
             structural |= workstation && stack.is(Blocks.LECTERN.asItem()) && stack.getComponentsPatch().isEmpty();
             structural |= station && stack.getComponentsPatch().isEmpty() && (stack.is(Blocks.ENCHANTING_TABLE.asItem())
                     || stack.is(Blocks.BOOKSHELF.asItem()) || stack.is(Blocks.BREWING_STAND.asItem()));
+            // A bridge in the Nether. No house is offered it as a wall.
+            structural |= stack.is(Blocks.NETHERRACK.asItem()) && stack.getComponentsPatch().isEmpty();
             if ((permittedItem(stack) || structural)
                     && BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().equals("minecraft:" + item)) {
                 return i;
@@ -387,7 +390,7 @@ final class Place implements Skill {
                 : mineFlow ? MineFlood.support(player, target, claims)
                 : backing == null ? support(player, target, door || block == Blocks.TORCH || pillar || slab || slope != null
                 || timber && FramePalette.post(item)) : anchor(player);
-        if (hit == null && (block == Blocks.FURNACE || block == Blocks.CRAFTING_TABLE)
+        if (hit == null && (block == Blocks.FURNACE || block == Blocks.CRAFTING_TABLE || block == Blocks.STONECUTTER)
                 && !claims.building(target) && !claims.inYard(target)) hit = stationSnow(player, target);
         if (hit == null && leaf != null && Protection.permits(player, target) && player.level().getBlockState(target).isAir()
                 && player.level().getBlockState(leaf).is(net.minecraft.tags.BlockTags.LEAVES)
@@ -549,7 +552,10 @@ final class Place implements Skill {
         }
         if (block == Blocks.CHEST || block == Blocks.BARREL)
             StockArchive.of(player.level()).placed(player, target);
-        if (portableKiln) claims.kilns.placed(player, target);
+        if (portableKiln) {
+            claims.kilns.placed(player, target);
+            Workshop.learn(player.level(), target, true);
+        }
         detail = "placed " + item + " at " + target.toShortString();
         return Outcome.SUCCESS;
     }

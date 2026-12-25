@@ -103,7 +103,8 @@ final class HomeChest {
             this.deposit = deposit;
             this.carrying = carrying;
             Skill action;
-            if (gift != null) action = new Transfer(gift.item(), gift.count(), deposit, piece.at(), tasks.storage()).shared();
+            if (gift != null) action = deposit ? new Transfer(gift.item(), gift.count(), true, piece.at(), tasks.storage()).shared()
+                    : Transfer.take(gift.item(), gift.count(), piece.at(), tasks.storage());
             else if (deposit) action = new StockCheck(tasks.storage(), piece.at()).stowTools();
             else if (agent != null) action = SortItems.household(piece.at(), tasks.storage());
             else action = new StockCheck(tasks.storage(), piece.at());

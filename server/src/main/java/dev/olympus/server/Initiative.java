@@ -39,6 +39,7 @@ final class Initiative implements AutoCloseable {
     private final Porch porch = new Porch();
     private final CourtyardWork courtyard = new CourtyardWork();
     private final Hunt.Supplies game = new Hunt.Supplies();
+    private final FieldMeal fieldMeal = new FieldMeal();
     private final Commons commons = new Commons();
     private final Endgame endgame = new Endgame();
     private final Map<UUID, Home> homes = new HashMap<>();
@@ -409,6 +410,13 @@ final class Initiative implements AutoCloseable {
             obstacles.remove(agent);
             return release;
         }
+        if (failures.getOrDefault(agent, 0) % 3 == 2) {
+            var exit = tasks.homes.leave(player);
+            if (exit != null) {
+                goals.put(agent, new Civilization.Goal("Leave the house", List.of("Use the front door"), 0, "Blocked indoors", ""));
+                return exit;
+            }
+        }
         if (tasks.claims().building(player.blockPosition())) {
             int failuresHere = failures.getOrDefault(agent, 0);
             if (failuresHere < 2 || failuresHere % 3 != 2) return null;
@@ -484,7 +492,13 @@ final class Initiative implements AutoCloseable {
     Skill choose(Agent agent, EntityPlayerMPFake player, Tasks tasks, Settlement settlement, boolean defense,
                  boolean spareBuilders) {
         // The chores below assume the Overworld. Anywhere else they only send a worker further from its portal.
-        if (player.level().dimension() == net.minecraft.world.level.Level.END) return null;
+        if (player.level().dimension() == net.minecraft.world.level.Level.END) {
+            var back = endgame.end(agent, player);
+            if (back == null) return null;
+            goals.put(agent, back.goal());
+            obstacles.remove(agent);
+            return back.action();
+        }
         if (player.level().dimension() == net.minecraft.world.level.Level.NETHER) {
             var back = endgame.nether(agent, player, tasks);
             if (back == null) return null;
@@ -674,6 +688,12 @@ final class Initiative implements AutoCloseable {
                 goals.put(agent, ready.goal());
                 obstacles.remove(agent);
                 return ready.action();
+            }
+            var meal = retries == 0 ? fieldMeal.plan(agent, player, tasks, trail, Civilization.heading(agent, bearing)) : null;
+            if (meal != null) {
+                goals.put(agent, meal.goal());
+                obstacles.remove(agent);
+                return meal.action();
             }
             if (trail.shouldBank(player)) {
                 boolean begins = !trail.returning();
@@ -993,6 +1013,12 @@ final class Initiative implements AutoCloseable {
                     obstacles.remove(agent);
                     return link.action();
                 }
+            }
+            var tidy = trail.active() ? null : tasks.tidy.next(agent, player, tasks);
+            if (tidy != null) {
+                goals.put(agent, TidyStores.goal());
+                obstacles.remove(agent);
+                return tidy;
             }
             var decision = Civilization.plan(agent, player, tasks, retries, bearing, trail, false, landmarks);
             if (decision.action() == null && !Civilization.miner(agent)) {

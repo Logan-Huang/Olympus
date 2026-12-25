@@ -131,8 +131,28 @@ final class Groundworks extends JobSteps {
     }
 
     @Override void completed(EntityPlayerMPFake player, Skill child) {
+        int before = verified;
         if (child instanceof TemporarySupport) verified += 2;
         else if (child instanceof Place || child instanceof BridgeReach || child instanceof Cultivate) verified++;
+        if (verified > before && verified == plan.steps().size()) receipt(player);
+    }
+
+    /** What stands now is repaired after a blast. Beds of a garden change every day and are none of that. */
+    private void receipt(EntityPlayerMPFake player) {
+        if (plan.kind().equals("garden")) return;
+        var cells = new LinkedHashMap<BlockPos, net.minecraft.world.level.block.state.BlockState>();
+        for (var step : plan.steps()) {
+            var pos = cell(step.along(), step.depth()).above(step.height());
+            var state = player.level().getBlockState(pos);
+            // The support under a balcony is gone again.
+            if (!CellMatch.gone(state)) cells.put(pos, state);
+        }
+        SiteDamage.finished(player.level(), switch (plan.kind()) {
+            case "road" -> "Footpath";
+            case "wall" -> "Town wall";
+            case "lamps" -> "Street lights";
+            default -> Character.toUpperCase(plan.kind().charAt(0)) + plan.kind().substring(1);
+        }, cells);
     }
 
     private BlockPos cell(int along, int depth) {

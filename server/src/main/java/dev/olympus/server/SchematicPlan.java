@@ -14,23 +14,26 @@ import net.minecraft.util.datafix.fixes.References;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.LevelReader;
-import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.FlowerPotBlock;
 import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.block.state.properties.SlabType;
 
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -113,16 +116,24 @@ final class SchematicPlan {
     int length() { return model.length(); }
 
     static final Set<String> SOURCES = FieldMaterials.sources("oak_log", "spruce_log", "birch_log", "jungle_log", "acacia_log",
-            "dark_oak_log", "mangrove_log", "cherry_log", "pale_oak_log", "cobblestone", "cobbled_deepslate", "sand",
-            "red_sand", "dirt", "white_wool", "quartz", "blackstone", "crimson_stem", "crimson_fungus",
-            "iron_ingot", "copper_ingot");
+            "dark_oak_log", "mangrove_log", "cherry_log", "pale_oak_log", "poplar_log", "cobblestone", "cobbled_deepslate", "sand",
+            "red_sand", "dirt", "white_wool", "quartz", "blackstone", "crimson_stem", "crimson_fungus");
     /** CustomSupply heats only these. A furnace recipe for anything else needs a supplied input or output. */
     static final Set<String> SMELTED = FieldMaterials.furnace();
-    static final Set<SchematicMaterials.Kind> SKILLS = Set.of(SchematicMaterials.Kind.CRAFT, SchematicMaterials.Kind.SMELT);
+    static final Set<SchematicMaterials.Kind> SKILLS = Set.of(SchematicMaterials.Kind.CRAFT, SchematicMaterials.Kind.SMELT,
+            SchematicMaterials.Kind.STONECUT, SchematicMaterials.Kind.WORLD);
+    /** Without a stonecutter. Every shape it cuts has a recipe for the bench too. */
+    static final Set<SchematicMaterials.Kind> BENCH = Set.of(SchematicMaterials.Kind.CRAFT, SchematicMaterials.Kind.SMELT,
+            SchematicMaterials.Kind.WORLD);
+
+    /** The lowest layer lies on the ground, which gets a footing where it is missing. */
+    final boolean grounded;
+    /** The sections of a large base, or null for an ordinary drawing. */
+    final MegabasePlan master;
 
     private SchematicPlan(String name, SchematicFile.Model model, Entry[] entries, List<Target> targets, int[] order,
                           int[] rank, int[] stage, int[][] deps, boolean[] support, List<SchematicOrder.Temp> temps,
-                          Map<String, Integer> bill, Report report, String fingerprint) {
+                          Map<String, Integer> bill, Report report, String fingerprint, boolean grounded) {
         this.name = name;
         this.model = model;
         this.entries = entries;
@@ -138,6 +149,9 @@ final class SchematicPlan {
         this.fingerprint = fingerprint;
         this.chestPairs = SchematicChests.pairs(this);
         this.indoorAir = indoorAir();
+        this.grounded = grounded;
+        var sections = MegabasePlan.of(model);
+        this.master = sections == null ? null : sections.outline();
     }
 
     /** Explicit air over a planned floor with headroom and a higher cover in the
@@ -274,16 +288,23 @@ final class SchematicPlan {
         return new Entry(text, state, Mode.PLACE, tier, itemId, null, units, wet, null);
     }
 
+    /** Why no crew can put a block into exactly this state, or null when ordinary clicks do. A drawing asks before it takes a state. */
+    static String unplaceable(BlockState state) {
+        var entry = classify("", state, item -> true);
+        return entry.mode() == Mode.SKIP ? entry.reason()
+                : SchematicRules.unreachable(SchematicRules.State.parse(BlockStateParser.serialize(state)));
+    }
+
     static boolean secondary(BlockState state) {
         if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF))
             return state.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.UPPER;
-        return state.getBlock() instanceof BedBlock && state.getValue(BedBlock.PART) == BedPart.HEAD;
+        return state.getBlock() instanceof AbstractBedBlock && state.getValue(AbstractBedBlock.PART) == BedPart.HEAD;
     }
 
     /** The other cell a primary half occupies, or null. */
     static BlockPos partner(BlockState state, BlockPos pos) {
         if (state.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)) return pos.above();
-        if (state.getBlock() instanceof BedBlock) return pos.relative(state.getValue(BedBlock.FACING));
+        if (state.getBlock() instanceof AbstractBedBlock) return pos.relative(state.getValue(BlockStateProperties.HORIZONTAL_FACING));
         return null;
     }
 
@@ -295,19 +316,49 @@ final class SchematicPlan {
 
     /** Only the furnace outputs our crew can actually produce enter the planner. */
     static List<SchematicMaterials.Recipe> executable(List<SchematicMaterials.Recipe> recipes) {
-        return recipes.stream().filter(r -> r.kind() == SchematicMaterials.Kind.CRAFT
-                || r.kind() == SchematicMaterials.Kind.SMELT && SMELTED.contains(r.output())).toList();
+        return recipes.stream().filter(r -> r.kind() != SchematicMaterials.Kind.SMELT || SMELTED.contains(r.output())).toList();
+    }
+
+    /** What stands beside or inside the drawing without being part of it, such as the next section of a base. Null for nothing. */
+    interface Beside {
+        Beside NOTHING = (x, y, z) -> null;
+        BlockState at(int x, int y, int z);
+        /** Right below the drawing is the ground. Not so below a bridge. */
+        default boolean ground() { return true; }
     }
 
     /** Read-only view of the plan as if every target were present, for vanilla survival checks. */
-    private record Snapshot(BlockState[] grid, int w, int h, int l) {
+    record Snapshot(BlockState[] grid, short[] cells, int w, int h, int l, Beside beside) {
         BlockState get(BlockPos pos, BlockPos removed) {
             if (pos.equals(removed)) return Blocks.AIR.defaultBlockState();
             int x = pos.getX(), y = pos.getY(), z = pos.getZ();
-            if (y < 0) return Blocks.GRASS_BLOCK.defaultBlockState();
-            if (x < 0 || x >= w || z < 0 || z >= l || y >= h) return Blocks.AIR.defaultBlockState();
-            var s = grid[(y * l + z) * w + x];
+            if (y < 0 && beside.ground()) return Blocks.GRASS_BLOCK.defaultBlockState();
+            var s = part(x, y, z) ? grid[(y * l + z) * w + x] : foreign(x, y, z);
             return s == null ? Blocks.AIR.defaultBlockState() : s;
+        }
+
+        /** The drawing says something about this cell. */
+        private boolean part(int x, int y, int z) {
+            return x >= 0 && x < w && z >= 0 && z < l && y >= 0 && y < h && cells[(y * l + z) * w + x] >= 0;
+        }
+
+        /** A cell of the lowest layer that the drawing leaves alone keeps the ground that is there. */
+        BlockState foreign(int x, int y, int z) {
+            var other = beside.at(x, y, z);
+            if (other != null) return other;
+            return beside.ground() && y == 0 && x >= 0 && x < w && z >= 0 && z < l ? Blocks.GRASS_BLOCK.defaultBlockState() : null;
+        }
+
+        /** A block that is there already holds this one on a side of use to it, so it needs no neighbor from the drawing first. */
+        boolean leans(int x, int y, int z, java.util.Collection<Direction> sides) {
+            if (y == 0 && beside.ground() && sides.contains(Direction.DOWN)) return true;
+            for (var d : sides) {
+                int nx = x + d.getStepX(), ny = y + d.getStepY(), nz = z + d.getStepZ();
+                if (part(nx, ny, nz)) continue;
+                var other = foreign(nx, ny, nz);
+                if (other != null && !other.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty()) return true;
+            }
+            return false;
         }
 
         LevelReader reader(BlockPos[] removed) {
@@ -323,6 +374,46 @@ final class SchematicPlan {
         }
     }
 
+    /**
+     * Whether a block waits for the one below it. Not when the plan lays the lower one later: an upside-down stair or a beam
+     * under a ceiling hangs from the block above, and each of the two would wait for the other.
+     */
+    boolean waitsFor(int upper, int lower) {
+        return stage[lower] < SchematicOrder.CLOSING && rank[lower] < rank[upper] && Arrays.stream(deps[lower]).noneMatch(d -> d == upper);
+    }
+
+    /** A slab clicked onto the open face of a like one joins it instead of going into the next cell. */
+    private static List<Direction> apart(BlockState state, List<Direction> sides, Snapshot plan, Target at) {
+        if (!(state.getBlock() instanceof SlabBlock)) return sides;
+        return sides.stream().filter(side -> {
+            if (side.getAxis() != Direction.Axis.Y) return true;
+            var beside = plan.get(new BlockPos(at.x(), at.y() + side.getStepY(), at.z()), null);
+            return beside.getBlock() != state.getBlock() || beside.getValue(SlabBlock.TYPE) == SlabType.DOUBLE
+                    || beside.getValue(SlabBlock.TYPE) == (side == Direction.DOWN ? SlabType.TOP : SlabType.BOTTOM);
+        }).toList();
+    }
+
+    /** A slab or stair with whole blocks on five sides or all six goes in together with them. Afterwards nobody can click there. */
+    private static boolean boxed(LevelReader plan, BlockPos pos) {
+        int open = 0;
+        for (var side : Direction.values()) if (!plan.getBlockState(pos.relative(side)).isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)) open++;
+        return open <= 1;
+    }
+
+    /** Which halves of its sides this block has, for upper and lower slabs next to it. */
+    private static int grip(BlockState state) {
+        var shape = state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+        return shape.isEmpty() ? 0 : (shape.min(Direction.Axis.Y) < 0.4 ? SchematicOrder.LOW : 0) | (shape.max(Direction.Axis.Y) > 0.6 ? SchematicOrder.HIGH : 0);
+    }
+
+    private static final LevelReader NOWHERE = new Snapshot(new BlockState[0], new short[0], 0, 0, 0, new Beside() {
+        @Override public BlockState at(int x, int y, int z) { return null; }
+        @Override public boolean ground() { return false; }
+    }).reader(new BlockPos[1]);
+
+    /** Whether the block stays where it is with nothing round it, so that the support it was clicked on can go again. */
+    static boolean standsAlone(BlockState state) { return !(state.getBlock() instanceof FallingBlock) && survives(state, NOWHERE, BlockPos.ZERO); }
+
     private static boolean survives(BlockState state, LevelReader reader, BlockPos pos) {
         try {
             return state.canSurvive(reader, pos);
@@ -333,17 +424,36 @@ final class SchematicPlan {
         }
     }
 
-    static SchematicPlan analyze(String name, SchematicFile.Model model, List<SchematicMaterials.Recipe> allRecipes,
+    static SchematicPlan analyze(String name, SchematicFile.Model drawn, List<SchematicMaterials.Recipe> allRecipes,
                                  Map<String, String> substitutes) {
+        return analyze(name, drawn, allRecipes, substitutes, Beside.NOTHING);
+    }
+
+    /** The drawing with the ground as it will be once everything stands. */
+    static SchematicGround.Settled settled(SchematicFile.Model drawn, Entry[] entries, Beside beside, java.util.function.Predicate<String> own) {
+        var grid = new BlockState[drawn.cells().length];
+        for (int i = 0; i < grid.length; i++) if (drawn.cells()[i] >= 0) grid[i] = entries[drawn.cells()[i]].state();
+        return SchematicGround.settle(drawn, entries, new Snapshot(grid, drawn.cells(), drawn.width(), drawn.height(), drawn.length(), beside)
+                .reader(new BlockPos[1]), own);
+    }
+
+    static SchematicPlan analyze(String name, SchematicFile.Model drawn, List<SchematicMaterials.Recipe> allRecipes,
+                                 Map<String, String> substitutes, Beside beside) {
         var recipes = executable(allRecipes);
-        int w = model.width(), h = model.height(), l = model.length();
-        var palette = model.palette();
-        var entries = new Entry[palette.size()];
+        int w = drawn.width(), h = drawn.height(), l = drawn.length();
+        var states = new ArrayList<BlockState>();
+        for (var text : drawn.palette()) states.add(parse(text, drawn.dataVersion(), substitutes));
+        var hung = DoorSwing.fit(drawn, states::get);
+        var palette = hung.palette();
+        var parsed = new Entry[palette.size()];
         var own = SchematicMaterials.sourcing(recipes, SOURCES, SKILLS);
-        for (int i = 0; i < entries.length; i++) {
-            var state = parse(palette.get(i), model.dataVersion(), substitutes);
-            entries[i] = classify(palette.get(i), state, own);
+        for (int i = 0; i < parsed.length; i++) {
+            if (i >= states.size()) states.add(parse(palette.get(i), drawn.dataVersion(), substitutes));
+            parsed[i] = classify(palette.get(i), states.get(i), own);
         }
+        var settled = settled(hung, parsed, beside, own);
+        var model = settled.model();
+        var entries = settled.entries();
         short[] cells = model.cells();
         var grid = new BlockState[cells.length];
         int blocks = 0;
@@ -364,7 +474,7 @@ final class SchematicPlan {
             }
             grid[i] = e.state();
         }
-        var snapshot = new Snapshot(grid, w, h, l);
+        var snapshot = new Snapshot(grid, cells, w, h, l, beside);
         var removed = new BlockPos[1];
         var reader = snapshot.reader(removed);
         var targets = new ArrayList<Target>();
@@ -401,10 +511,13 @@ final class SchematicPlan {
                     && support.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO)) suspended.set(t);
         }
         var temps = new ArrayList<SchematicOrder.Temp>();
+        var held = new BitSet(primaries);
         for (int t = 0; t < primaries; t++) {
             var target = targets.get(t);
             var e = entries[target.entry()];
             var state = e.state();
+            var helpful = apart(state, ClickSpots.sides(state), snapshot, target);
+            if (snapshot.leans(target.x(), target.y(), target.z(), helpful)) held.set(t);
             var pos = new BlockPos(target.x(), target.y(), target.z());
             var deps = new ArrayList<Integer>();
             removed[0] = null;
@@ -421,6 +534,8 @@ final class SchematicPlan {
                 if (!survives(state, reader, pos)) deps.add(nt);
                 removed[0] = null;
             }
+            // What the game itself asks for also gives the click. The waits below do not.
+            boolean attached = !deps.isEmpty() || e.mode() == Mode.BUCKET;
             if (suspended.get(t)) {
                 int above = targetAt[target.cell() + plane];
                 if (!deps.contains(above)) deps.add(above);
@@ -429,7 +544,7 @@ final class SchematicPlan {
             if (falling && target.y() > 0) {
                 int below = targetAt[((target.y() - 1) * l + target.z()) * w + target.x()];
                 if (below >= 0) { if (!deps.contains(below)) deps.add(below); }
-                else gravityOverAir++;
+                else if (reader.getBlockState(pos.below()).isAir()) gravityOverAir++;
             }
             // A pair is placed whole from its primary half. The partner cell only has to be clear.
             var partner = partner(state, pos);
@@ -445,7 +560,7 @@ final class SchematicPlan {
             }
             // Vanilla can place a floating bed. In a furnished room that can seal the unfinished
             // floor under its head before a worker has a chance to strip the wood with an axe.
-            if (state.getBlock() instanceof BedBlock && partner != null && target.y() > 0) {
+            if (state.getBlock() instanceof AbstractBedBlock && partner != null && target.y() > 0) {
                 for (var cell : List.of(pos, partner)) {
                     if (cell.getX() < 0 || cell.getX() >= w || cell.getZ() < 0 || cell.getZ() >= l) continue;
                     int below = targetAt[((cell.getY() - 1) * l + cell.getZ()) * w + cell.getX()];
@@ -459,18 +574,21 @@ final class SchematicPlan {
             else if (state.getBlock() instanceof net.minecraft.world.level.block.DoorBlock
                     || state.getBlock() instanceof net.minecraft.world.level.block.FenceGateBlock) stage = SchematicOrder.CLOSING;
             else if (partner != null) stage = SchematicOrder.PAIRED;
-            else if (falling) stage = SchematicOrder.GRAVITY;
-            else if (!deps.isEmpty() && !full) stage = deps.stream().anyMatch(d -> entries[targets.get(d).entry()].mode() == Mode.BUCKET)
+            // Once something lies on top of gravel nobody gets at its cell any more, so it goes in with the rest of the floor.
+            else if (falling && !full) stage = SchematicOrder.GRAVITY;
+            else if ((attached || suspended.get(t)) && !full) stage = deps.stream().anyMatch(d -> entries[targets.get(d).entry()].mode() == Mode.BUCKET)
                     ? SchematicOrder.ON_FLUID : SchematicOrder.ATTACHED;
             else if (full) stage = target.y() == 0 ? SchematicOrder.FOUNDATION : SchematicOrder.SOLID;
-            else stage = shape.isEmpty() ? SchematicOrder.ATTACHED : SchematicOrder.SHAPED;
+            else stage = shape.isEmpty() ? SchematicOrder.ATTACHED : boxed(reader, pos) ? SchematicOrder.SOLID : SchematicOrder.SHAPED;
             boolean clickable = e.mode() != Mode.BUCKET && !state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty();
             int[] depArray = deps.stream().mapToInt(Integer::intValue).toArray();
             depLists.add(depArray);
             stages.add(stage);
             supports.add(clickable);
+            int sides = 0;
+            for (var d : helpful) sides |= SchematicOrder.side(d.getStepX(), d.getStepY(), d.getStepZ());
             orderTargets.add(new SchematicOrder.Target(target.x(), target.y(), target.z(), stage, depArray, clickable,
-                    !deps.isEmpty() || e.mode() == Mode.BUCKET));
+                    attached, sides, grip(state)));
         }
         // Waterlogging targets follow their block and the fluid stage.
         for (int t = 0; t < primaries; t++) {
@@ -486,8 +604,13 @@ final class SchematicPlan {
             orderTargets.add(new SchematicOrder.Target(target.x(), target.y(), target.z(), SchematicOrder.FLUID, dep, false, true));
         }
         var free = new BitSet(cells.length);
-        for (int i = 0; i < cells.length; i++) if (targetAt[i] < 0 && (cells[i] < 0 || grid[i] == null)) free.set(i);
-        var result = SchematicOrder.order(orderTargets, w, h, l, targetAt, free);
+        var standing = targetAt.clone();
+        for (int i = 0; i < cells.length; i++) if (targetAt[i] < 0 && (cells[i] < 0 || grid[i] == null)) {
+            var other = cells[i] >= 0 ? null : snapshot.foreign(i % w, i / (w * l), i / w % l);
+            if (other == null || other.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty()) free.set(i);
+            else standing[i] = SchematicOrder.STANDS;
+        }
+        var result = SchematicOrder.order(orderTargets, w, h, l, standing, free, held, beside.ground());
         temps.addAll(result.temps());
         // Bill of materials and feasibility.
         var bill = new TreeMap<String, Integer>();
@@ -536,12 +659,15 @@ final class SchematicPlan {
         if (!temps.isEmpty()) notes.add(temps.size() + " temporary supports will be placed and removed");
         if (result.unsupported().cardinality() > 0)
             notes.add(result.unsupported().cardinality() + " blocks have no buildable support path");
+        if (settled.changed() > 0) notes.add(settled.changed() + " cells of covered ground are built as dirt or netherrack, which they would turn into");
         if (bill.containsKey("grass_block")) notes.add("Grass blocks need Silk Touch or an existing supply.");
         if (bill.keySet().stream().anyMatch(id -> SchematicRules.unstripped(id) != null))
             notes.add("Workers can strip matching logs and wood in place with an axe.");
+        if (hung != drawn) notes.add("Some doors swing the other way: the game hangs a door on the wall beside it");
         if (model.regions() > 1) notes.add(model.regions() + " Litematica regions merged");
         long effort = planned.effortTicks() + (long) temps.size() * 2 * SchematicMaterials.PLACE_TICKS;
-        var fingerprint = fingerprint(model, entries);
+        // Of the file as it was, or a site begun before a door was turned would not be known again.
+        var fingerprint = fingerprint(drawn, Arrays.copyOf(parsed, drawn.palette().size()));
         var report = new Report(name, model.format(), w, h, l, blocks, targets.size(), buildable, supplied, unsupported,
                 impossible, temps.size(), model.entities(), model.blockEntities(), model.regions(), effort, fingerprint,
                 List.copyOf(lines.subList(0, Math.min(512, lines.size()))),
@@ -550,7 +676,7 @@ final class SchematicPlan {
         boolean[] supportArray = new boolean[supports.size()];
         for (int i = 0; i < supportArray.length; i++) supportArray[i] = supports.get(i);
         return new SchematicPlan(name, model, entries, List.copyOf(targets), result.order(), result.rank(), stageArray,
-                depLists.toArray(int[][]::new), supportArray, List.copyOf(temps), Map.copyOf(bill), report, fingerprint);
+                depLists.toArray(int[][]::new), supportArray, List.copyOf(temps), Map.copyOf(bill), report, fingerprint, beside.ground());
     }
 
     /** Stable identity of the decoded content, independent of file name and compression. */
@@ -558,11 +684,19 @@ final class SchematicPlan {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             digest.update(ByteBuffer.allocate(12).putInt(model.width()).putInt(model.height()).putInt(model.length()).array());
+            // A master plan is part of what the owner approves. Ordinary drawings keep the identity they always had.
+            if (model.sections() != null) digest.update((model.ground() + model.sections()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             for (var e : entries) digest.update((e.state() == null ? e.text() : BlockStateParser.serialize(e.state()))
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            var buffer = ByteBuffer.allocate(model.cells().length * 2);
-            for (short c : model.cells()) buffer.putShort(c);
-            digest.update(buffer.array());
+            var buffer = ByteBuffer.allocate(1 << 15);
+            for (short c : model.cells()) {
+                if (!buffer.hasRemaining()) {
+                    digest.update(buffer.flip());
+                    buffer.clear();
+                }
+                buffer.putShort(c);
+            }
+            digest.update(buffer.flip());
             return HexFormat.of().formatHex(digest.digest(), 0, 8);
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);

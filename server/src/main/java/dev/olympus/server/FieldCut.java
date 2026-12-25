@@ -14,6 +14,10 @@ final class FieldCut implements Skill {
     private final PickupRoute pickup = new PickupRoute();
     private final Navigator walk = new Navigator().detour().lavaMargin();
     private boolean dug;
+    /** A stalk comes down in pieces. The first one in the pack is not the end of it. */
+    private boolean pieces;
+    /** Leaves and gravel often give something else or nothing at all. That is no failure. */
+    private boolean chance;
     private int age;
 
     FieldCut(Claims claims, Excavate cut, EntityPlayerMPFake p, Item drop) {
@@ -24,6 +28,15 @@ final class FieldCut implements Skill {
         this.before = p.getInventory().countItem(drop);
     }
 
+    FieldCut pieces() { pieces = true; return this; }
+    FieldCut chance() { chance = true; return this; }
+
+    private boolean lying(EntityPlayerMPFake p) {
+        return !p.level().getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
+                new net.minecraft.world.phys.AABB(at).inflate(4), d -> d.isAlive() && d.getItem().is(drop)
+                        && Recovery.visible(p, d)).isEmpty();
+    }
+
     @Override public Outcome tick(EntityPlayerMPFake p) {
         if (!dug) {
             var result = cut.tick(p);
@@ -31,7 +44,8 @@ final class FieldCut implements Skill {
             cut.stop(p);
             dug = true;
         }
-        if (p.getInventory().countItem(drop) > before) return Outcome.SUCCESS;
+        if (p.getInventory().countItem(drop) > before && (!pieces || age > 90 || age > 12 && !lying(p))) return Outcome.SUCCESS;
+        if (chance && age == 12 && !lying(p)) return Outcome.SUCCESS;
         if (++age > 100 || p.isInLiquid() || p.getHealth() <= 6 || !p.isAlive()) return Outcome.FAILED;
         var result = pickup.station(p, walk, claims, at, drop, age);
         return result == Navigator.Result.WALKING || result == Navigator.Result.ARRIVED && age < 28

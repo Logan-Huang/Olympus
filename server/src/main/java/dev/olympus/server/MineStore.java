@@ -139,6 +139,14 @@ final class MineStore {
         var load = cargo(p, needed);
         if (load == null) return null;
         var rock = load.item();
+        // Home storage first. What follows is for a crew without a building that can take the load.
+        var home = tasks.homes.unload(agent, p, tasks, actor -> {
+            if (builder && actor.getInventory().getNonEquipmentItems().stream().filter(s -> s.isEmpty()).count() >= BuildCargo.SLOTS)
+                return null;
+            var next = cargo(actor, needed);
+            return next == null ? null : new HomeChest.Gift(next.item(), next.count());
+        });
+        if (home != null) return home;
         if (!builder && !tasks.settlement.completed().isEmpty() && (!overflow(p,tasks,rock)
                 || nearby(p,tasks,p.blockPosition(),rock)==null && spot(p,tasks,trail,p.blockPosition())==null)) return null;
         var start = p.blockPosition().immutable();
@@ -149,6 +157,8 @@ final class MineStore {
         if (builder && (tasks.claims().inYard(start) || !clearing(p) || spot(p, tasks, trail, start) == null))
             return TransferPlan.allowed(rock) ? tasks.furnishings.donate(agent, p, tasks,
                     new HomeChest.Gift(rock, load.count()), new java.util.HashSet<>()) : null;
+        // One chest in the open is enough for a place, also when it is full.
+        if (tasks.homes.dropped(p.level(), start, RANGE)) return null;
         if (p.getInventory().countItem(Items.CHEST) > 0) return visit;
         var reserve = FieldKit.reserve(p, trail);
         if (reserve.timber() >= (reserve.bench() ? 8 : 12) && p.getInventory().getFreeSlot() >= 0) return visit;
@@ -305,7 +315,8 @@ final class MineStore {
             var at = entry.at();
             if (!entry.crew() || !at.dimension().equals(dimension)) continue;
             var pos = new BlockPos(at.x(), at.y(), at.z());
-            if (pos.distSqr(start) > RANGE * RANGE || Math.abs(pos.getY() - start.getY()) > 6 || tasks.claims().inYard(pos)) continue;
+            if (pos.distSqr(start) > RANGE * RANGE || Math.abs(pos.getY() - start.getY()) > 6 || tasks.claims().inYard(pos)
+                    || !entry.home().isEmpty()) continue;
             var space = ledger.space(entry);
             int room = space == null ? 64 : space.capacity(rock);
             if (room <= 0 || room < whole) continue;
@@ -365,7 +376,7 @@ final class MineStore {
         HomeChest.Gift chosen = null;
         for (var entry : ledger.entries()) {
             var at = entry.at();
-            if (!entry.crew() || !entry.kind().equals("chest") || !at.dimension().equals(dimension)) continue;
+            if (!entry.crew() || !entry.kind().equals("chest") || !at.dimension().equals(dimension) || !entry.home().isEmpty()) continue;
             var pos = new BlockPos(at.x(), at.y(), at.z());
             boolean bank = surface && at.y() >= 48 && entry.credited().containsKey("diamond") && ledger.fresh(entry);
             if (tried.contains(pos) || avoid.contains(pos) || tasks.claims().inYard(pos) || tasks.claims().building(pos)
@@ -425,7 +436,8 @@ final class MineStore {
                 }
                 sent = true;
                 return new AtBlock(tasks.claims(), pos,
-                        new Transfer(gift.item(), gift.count(), donation != null, pos, ledger).shared());
+                        donation != null ? new Transfer(gift.item(), gift.count(), true, pos, ledger).shared()
+                                : Transfer.take(gift.item(), gift.count(), pos, ledger));
             }
         };
         if (donation != null) return trip;
@@ -538,7 +550,7 @@ final class MineStore {
             }
             if (stacks > 0) return leaveAisle(p);
             if (placed != null || ++prep > 6 || !builder && !tasks.settlement.completed().isEmpty() && !overflow(p,tasks,material)
-                    || p.getBlockY() < 48 || p.blockPosition().distSqr(start) > 16)
+                    || p.getBlockY() < 48 || p.blockPosition().distSqr(start) > 16 || tasks.homes.dropped(p.level(), start, RANGE))
                 return fail("no surface storage site");
             if (!clearing(p)) return fail("underground");
             if (p.getInventory().countItem(Items.CHEST) == 0) {

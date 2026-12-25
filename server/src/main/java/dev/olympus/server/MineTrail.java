@@ -38,6 +38,19 @@ final class MineTrail {
     }
 
     void deepShift() { ironTurns.clear(); }
+
+    /** Three iron make the pickaxe and leave none for a shield. How long a miner looks for the fourth before it goes deeper. */
+    static final int FOURTH_IRON = 1800;
+    private int shieldUntil;
+
+    boolean fourthIron(EntityPlayerMPFake p) {
+        int tick = p.level().getServer().getTickCount();
+        if (shieldUntil == 0) {
+            shieldUntil = tick + FOURTH_IRON;
+            Olympus.LOG.info("event=shield_iron agent={} at={}", p.getScoreboardName(), p.blockPosition().toShortString());
+        }
+        return tick < shieldUntil;
+    }
     // Local to this expedition. An exposed lake below the staircase is a
     // reason to keep a level branch for a while, not forbid all deep mining.
     private final LinkedHashSet<BlockPos> hazards = new LinkedHashSet<>();

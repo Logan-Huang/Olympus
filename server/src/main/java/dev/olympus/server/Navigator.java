@@ -91,6 +91,11 @@ final class Navigator {
     private boolean conserveFood;
 
     void conserveFood() { conserveFood = true; }
+    private boolean fields;
+
+    /** At a walk and never at a run, because a jump would trample what grows there. */
+    void overFields() { fields = conserveFood = true; }
+    boolean onFields() { return fields; }
     private boolean detour;
     private boolean onward;
     private boolean passing;
@@ -225,7 +230,7 @@ final class Navigator {
      * after touchdown is seen, level, free of hazards and has headroom for the arc. Nothing in the air is replanned.
      */
     private boolean hopClear(EntityPlayerMPFake player, NavigationTerrain terrain, Vec3 delta, double radius) {
-        if (urgent || player.getFoodData().getFoodLevel() < HOP_FOOD || player.getHealth() < 12
+        if (urgent || NavigationTerrain.onField(player) || player.getFoodData().getFoodLevel() < HOP_FOOD || player.getHealth() < 12
                 || player.isInLiquid() || Walk.crowded(player)) return false;
         var heading = delta.horizontal().normalize();
         float course = (float) Math.toDegrees(Math.atan2(-heading.x, heading.z));
@@ -293,11 +298,13 @@ final class Navigator {
         }
 
         var terrain = new NavigationTerrain(player, !emergency && delta.y < -1, mineStairs && delta.y > 0 && delta.y <= 1.01);
-        if (!mineStairs && !roof && !lavaMargin) terrain.onFoot();
+        if (!mineStairs && !roof && lavaMargin) terrain.overDrifts();
+        else if (!mineStairs && !roof) terrain.onFoot();
         if (surfaceOnly && !emergency) terrain.surfaceTrip();
         if (roof && !emergency) terrain.roofTrip();
         if (lavaMargin) terrain.lavaMargin();
         if (country) terrain.country();
+        if (fields) terrain.overFields();
         var here = new Cell(player.getBlockX(), player.getBlockZ());
         if (roof && !emergency && terrain.crossTread(goal)) {
             clearPath();
@@ -458,7 +465,9 @@ final class Navigator {
         Vec3 delta = towards(player, next);
         if (delta.y > 1.5 || delta.y < -3.01 || delta.horizontalDistance() > 1.9) return Result.UNSAFE;
         var terrain = new NavigationTerrain(player, delta.y < -1);
-        if (!mineStairs && !roof && !lavaMargin) terrain.onFoot();
+        if (fields) terrain.overFields();
+        if (!mineStairs && !roof && lavaMargin) terrain.overDrifts();
+        else if (!mineStairs && !roof) terrain.onFoot();
         var landing = terrain.at(next.cell());
         if (landing == Surface.DANGER) return Result.UNSAFE;
         if (!landing.usable() || Math.abs(landing.y() - next.y()) > 0.01) return Result.WALKING;

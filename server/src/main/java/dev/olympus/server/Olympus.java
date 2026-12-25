@@ -346,7 +346,11 @@ public final class Olympus implements DedicatedServerModInitializer {
                         .then(argument("pos", BlockPosArgument.blockPos())
                         .then(argument("fingerprint", StringArgument.word())
                         .executes(c -> run(c, () -> manager.construction(StringArgument.getString(c, "action"),
-                                BlockPosArgument.getBlockPos(c, "pos"), StringArgument.getString(c, "fingerprint"))))))))
+                                BlockPosArgument.getBlockPos(c, "pos"), StringArgument.getString(c, "fingerprint"))))
+                        .then(argument("section", IntegerArgument.integer(0, MegabasePlan.MAX_PARTS - 1))
+                        .executes(c -> run(c, () -> manager.construction(StringArgument.getString(c, "action"),
+                                BlockPosArgument.getBlockPos(c, "pos"), StringArgument.getString(c, "fingerprint"),
+                                IntegerArgument.getInteger(c, "section")))))))))
                 .then(literal("project").executes(c -> run(c, () -> manager.projectStatus()))
                         // Stop the active project for the owner's own design. Receipts stay for "finish the house".
                         .then(literal("replace").executes(c -> run(c, () -> manager.replaceProject()))))
@@ -384,6 +388,7 @@ public final class Olympus implements DedicatedServerModInitializer {
                                 .executes(c -> run(c, () -> manager.craft(agent(c), StringArgument.getString(c, "recipe"),
                                         IntegerArgument.getInteger(c, "times"))))))))
                 .then(literal("stock").executes(c -> run(c, () -> manager.stock())))
+                .then(literal("sharehouse").executes(c -> run(c, () -> manager.shareHouse(c.getSource().getPlayer()))))
                 .then(literal("share").then(agentArgument().then(agentArgument("recipient")
                         .then(argument("item", StringArgument.word())
                                 .suggests(serverOnly((server, context, builder) -> suggest(Transfer.items(), builder)))

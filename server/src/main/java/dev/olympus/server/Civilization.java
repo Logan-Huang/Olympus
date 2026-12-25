@@ -179,10 +179,12 @@ final class Civilization {
         Skill action = null;
         // The first tree has paid for the pickaxe already. The rest of the kit comes before the first stair, now with an axe.
         // When others cut the crew's timber, handles and fuel for the first iron are enough to start on.
-        if (stage == 3 && stone == 0 && failures == 0 && miner(a) && !toolTrip && !forIron && !trail.active() && p.getBlockY() >= 48) {
+        // One job that did not work out is no reason to go down without it.
+        if (stage == 3 && stone == 0 && failures < 2 && miner(a) && !toolTrip && !forIron && !trail.active() && p.getBlockY() >= 48) {
             boolean bench = inv.countItem(Items.CRAFTING_TABLE) > 0 || Workshop.visible(p, Blocks.CRAFTING_TABLE) != null;
             int kit = (bench ? 8 : 12) - Math.min(sticks, 4) / 2;
             if (!tasks.timberCovered(a)) kit += 12 + BRANCH_SUPPLIES + (MineStore.needsBoards(p, tasks) ? 8 : 0);
+            kit += FieldKit.shieldWood(p);
             int missing = kit - planks - logs * 4;
             if (missing > 0) {
                 action = tasks.mineStore.timber(a, p, tasks, missing);
@@ -214,6 +216,9 @@ final class Civilization {
                     && reserve.canSpend(sticks <= 2 ? 2 : 0, sticks <= 2 ? 0 : Math.min(4, sticks - 2))) {
                 action = sticks <= 2 ? tasks.craft("sticks", 1)
                         : tasks.craft("torch", Math.min(4, Math.min(fuel, sticks - 2)));
+            } else if (!trail.active() && Craters.homeGround(p.level(), p.blockPosition())) {
+                // Out of the village first. Beside a house all four headings are refused.
+                action = new Relocate(tasks.claims(), tasks.claims().prospect(p));
             } else {
                 var branch = trail.branch(p.blockPosition(), direction);
                 if (branch != null && ironPick && stage == 8 && p.getBlockY() <= -46 && landmarks != null
@@ -228,8 +233,12 @@ final class Civilization {
                     // Disconnected from a remembered return route, try to climb out of a dry or flooded pocket.
                     if (failures >= 2) trail.retry(p.blockPosition(), direction);
                 }
+                // Iron lies up here and hardly any of it on the way to the diamonds. Whoever met a skeleton down there
+                // without a shield died in one cave fight out of eight.
+                boolean shield = stage == 8 && !forIron && miner(a) && raw + ingots == 0 && p.getBlockY() >= 8 && p.getBlockY() <= 40
+                        && FieldKit.shieldWood(p) > 0 && planks + logs * 4 >= 7 && trail.fourthIron(p);
                 action = new Prospect(tasks, branch == null ? direction : branch, failures >= 2, trail,
-                        forIron || conserve ? Prospect.Goal.IRON : Prospect.Goal.DIAMOND);
+                        forIron || conserve || shield ? Prospect.Goal.IRON : Prospect.Goal.DIAMOND);
             }
         } else if (stage < MINE.size()) {
             boolean furnace = stage == 6;
@@ -331,7 +340,7 @@ final class Civilization {
         // Carry enough for a side chest and handles before a long descent.
         // A failed timber search may still take the shorter normal trip.
         int cache = miner(agent) && failures == 0 && p.getBlockY() >= 48
-                ? Math.max(0, BRANCH_SUPPLIES - p.getInventory().countItem(Items.CHEST) * 8) : 0;
+                ? Math.max(0, BRANCH_SUPPLIES - p.getInventory().countItem(Items.CHEST) * 8) + FieldKit.shieldWood(p) : 0;
         int missing = reserve.packingBoards() + cache - reserve.timber();
         int stage;
         Skill action;

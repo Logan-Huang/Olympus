@@ -1,41 +1,29 @@
-import { bearings, connects, steps } from './blocks.ts';
+import { bearings, steps } from './blocks.ts';
+import { settle } from './settle.ts';
 import { styleOf, timber } from './survival.ts';
 import type { StudioBlock, StudioBrief, StudioPlan } from './types.ts';
 
 type Cell = {x:number;y:number;z:number;state:string;role:string};
-const key=(x:number,y:number,z:number)=>x+64*(z+64*y);
 
 // Projects and the local .schem export derive connections and implicit halves identically.
 export function customScene(name:string,cells:Cell[],roof=true):StudioPlan {
-  const grid=new Map(cells.map(p=>[key(p.x,p.y,p.z),p.state]));
   let width=0,depth=0,height=0;
-  const blocks:StudioBlock[]=[];
+  const size=(p:Cell)=>{width=Math.max(width,p.x+1);depth=Math.max(depth,p.z+1);height=Math.max(height,p.y+1);};
   for(const p of cells) {
-    const {x,y,z}=p;
+    size(p);
+    // The head of a bed at the edge belongs to the outline as well.
+    const facing=p.state.includes('_bed[')&&!p.state.includes('part=head')&&bearings.find(dir=>p.state.includes('facing='+dir));
+    if(facing) size({...p,x:p.x+steps[facing][0],z:p.z+steps[facing][1]});
+  }
+  const blocks:StudioBlock[]=[];
+  const all=settle(cells,width,depth);
+  width=depth=height=0;
+  for(const p of all) {
     if(!roof && p.role==='roof')continue;
-    width=Math.max(width,x+1);depth=Math.max(depth,z+1);height=Math.max(height,y+1);
+    size(p);
     const role=p.role==='floor'?'foundation':p.role==='furniture'?'interior':
       p.role==='roof'||p.role==='detail'?p.role:'wall';
-    let state=p.state;
-    if(state==='glass_pane'||state.endsWith('_fence')) {
-      state+='['+bearings.map(dir=>{
-        const [dx,dz]=steps[dir],nx=x+dx,nz=z+dz;
-        return dir+'='+(nx>=0 && nx<64 && nz>=0 && nz<64 && connects(p.state,dir,grid.get(key(nx,y,nz))??''));
-      }).join(',')+']';
-    }
-    blocks.push({x,y,z,role,state});
-    if(state.includes('_door[') && state.includes('half=lower') && !grid.has(key(x,y+1,z))) {
-      height=Math.max(height,y+2);
-      blocks.push({x,y:y+1,z,role,state:state.replace('half=lower','half=upper')});
-    }
-    if(state.includes('_bed[') && state.includes('part=foot')) {
-      const facing=bearings.find(dir=>state.includes('facing='+dir));
-      if (!facing) continue;
-      const [dx,dz]=steps[facing], hx=x+dx, hz=z+dz;
-      if (hx<0 || hz<0 || hx>=64 || hz>=64 || grid.has(key(hx,y,hz))) continue;
-      width=Math.max(width,hx+1);depth=Math.max(depth,hz+1);
-      blocks.push({x:hx,y,z:hz,role,state:state.replace('part=foot','part=head')});
-    }
+    blocks.push({x:p.x,y:p.y,z:p.z,role,state:p.state});
   }
   return {name,width,depth,height,blocks};
 }

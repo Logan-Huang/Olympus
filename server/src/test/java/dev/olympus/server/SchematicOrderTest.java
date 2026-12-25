@@ -37,6 +37,11 @@ class SchematicOrderTest {
             targets.add(new Target(x, y, z, stage, deps, support, deps.length > 0));
             return targets.size() - 1;
         }
+        int beam(int x, int y, int z, int sides) {
+            at[cell(x, y, z)] = targets.size();
+            targets.add(new Target(x, y, z, SchematicOrder.SOLID, new int[0], true, false, sides, SchematicOrder.BOTH));
+            return targets.size() - 1;
+        }
         SchematicOrder.Result order() {
             for (int i = 0; i < at.length; i++) if (at[i] < 0) free.set(i);
             return SchematicOrder.order(targets, w, h, l, at, free);
@@ -84,6 +89,56 @@ class SchematicOrderTest {
         }
         assertEquals(List.of(0, 1, 2), r.temps().stream().map(SchematicOrder.Temp::y).toList());
         assertFalse(r.unsupported().get(floating));
+    }
+
+    /** A neighbour above or below a lying beam turns it upright. Only one at its ends does, or a paid block there for a while. */
+    @Test void aBeamWaitsForANeighbourAtItsEnd() {
+        int ends = SchematicOrder.side(1, 0, 0) | SchematicOrder.side(-1, 0, 0);
+        var g = new Grid(5, 2, 2);
+        int post = g.add(1, 0, 0, SchematicOrder.FOUNDATION, new int[0], true);
+        // In front of the post, where nothing touches its ends.
+        int beam = g.beam(1, 0, 1, ends), second = g.beam(2, 0, 1, ends), third = g.beam(3, 0, 1, ends);
+        var r = g.order();
+        assertTrue(r.rank()[post] < r.rank()[beam]);
+        assertEquals(1, r.temps().size());
+        assertEquals(new SchematicOrder.Temp(0, 0, 1, beam), r.temps().getFirst());
+        assertTrue(r.rank()[beam] < r.rank()[second] && r.rank()[second] < r.rank()[third]);
+        assertTrue(r.unsupported().isEmpty());
+    }
+
+    @Test void aBeamAlongTheWallNeedsNoHelp() {
+        int ends = SchematicOrder.side(1, 0, 0) | SchematicOrder.side(-1, 0, 0);
+        var g = new Grid(4, 1, 1);
+        int far = g.beam(3, 0, 0, ends), near = g.beam(1, 0, 0, ends), middle = g.beam(2, 0, 0, ends);
+        int post = g.add(0, 0, 0, SchematicOrder.SOLID, new int[0], true);
+        var r = g.order();
+        assertTrue(r.temps().isEmpty());
+        assertArrayEquals(new int[]{post, near, middle, far}, r.order());
+    }
+
+    @Test void anUpperSlabGetsItsHelpBesideItAndNotBelow() {
+        int hanging = SchematicOrder.ANY & ~SchematicOrder.GROUND;
+        var g = new Grid(3, 3, 1);
+        int slab = g.beam(1, 2, 0, hanging);
+        var r = g.order();
+        assertEquals(3, r.temps().size());
+        for (var temp : r.temps()) assertNotEquals(1, temp.x());
+        assertEquals(List.of(0, 1, 2), r.temps().stream().map(SchematicOrder.Temp::y).toList());
+        assertTrue(r.temps().stream().allMatch(t -> t.forTarget() == slab));
+        // A lower slab beside it is no help either, a full block is.
+        for (int grip : new int[]{SchematicOrder.LOW, SchematicOrder.BOTH}) {
+            var ramp = new Grid(4, 1, 1);
+            ramp.at[ramp.cell(0, 0, 0)] = 0;
+            ramp.targets.add(new Target(0, 0, 0, SchematicOrder.SHAPED, new int[0], true, false, SchematicOrder.ANY, grip));
+            ramp.beam(1, 0, 0, hanging);
+            assertEquals(grip == SchematicOrder.LOW ? List.of(new SchematicOrder.Temp(2, 0, 0, 1)) : List.of(), ramp.order().temps());
+        }
+        // In a drawing without any spare cell the crew looks for a face outside of it.
+        var tight = new Grid(1, 1, 1);
+        tight.beam(0, 0, 0, hanging);
+        var alone = tight.order();
+        assertTrue(alone.temps().isEmpty() && alone.unsupported().isEmpty());
+        assertEquals(1, alone.order().length);
     }
 
     @Test void doorsAndLanternsWaitForTheirFloorOrCeiling() {

@@ -27,3 +27,11 @@ export function materialCoverage(plan: Project, stock: Map<string, number>) {
   }).filter(row => row.amount > 0);
   return { lines, exact };
 }
+
+/** Crew storage belongs inside buildings. Boxes left in the open are emptied and picked up by the crew.
+ * A double chest is two entries, one for each half with its own slots, so nothing is counted twice. */
+export function containerPlace(box: Pick<Chest, 'home' | 'tidy'>) {
+  if (box.home) return { text: 'In ' + box.home };
+  if (box.tidy) return { text: 'Outside, will be tidied up' };
+  return undefined;
+}

@@ -1,8 +1,10 @@
 import { z } from 'zod';
 import { LocalModel } from '../data.ts';
-import type { StudioSize } from '../houseSize.ts';
+import { studioSize, type StudioSize } from '../houseSize.ts';
+import { stateCounts } from './grid.ts';
 import { themes, type StudioBrief, type StudioPlan } from './types.ts';
-import type { Concept } from './concept.ts';
+import { conceptCode, parseConceptCode, type Concept } from './concept.ts';
+import { DrawingReceipt, requestLimits, type Drawing } from './receipt.ts';
 
 export const gardens = ['rose','meadow','lavender'] as const;
 export const facades = ['clock','rose','timber'] as const;
@@ -15,11 +17,11 @@ export const StudioAnswer = z.strictObject({
   model:LocalModel, design:Palette, elapsedMs:z.int().nonnegative().max(60_000),
 });
 export const description = z.string().transform(text=>text.replace(/[\r\n\t]+/gu,' '))
-  .pipe(z.string().trim().min(1).max(512).refine(value => !/[\p{Cc}\p{Cf}]/u.test(value)));
+  .pipe(z.string().trim().min(1).max(requestLimits.brief).refine(value => !/[\p{Cc}\p{Cf}]/u.test(value)));
 export type Choices = z.infer<typeof Palette>;
 /** `concept` composes a preview-only plot design. `frame` shows the survival frame the crew can build instead. */
 export type Edition = { brief:StudioBrief; mountain?:boolean; source:string; detail?:string; wood?:string;
-  concept?:Concept; frame?:boolean; drawing?:StudioPlan };
+  concept?:Concept; frame?:boolean; drawing?:Drawing; compact?:Required<Pick<StudioPlan,'width'|'depth'|'height'|'grid'>>; title?:string };
 type SavedView = { text:string; span:StudioSize|undefined };
 export type Book = { editions:(Edition & {view?:SavedView})[]; index:number; slot:string; text:string };
 export const initialBook: Book = {
@@ -30,6 +32,12 @@ export const initialBook: Book = {
 export function revise(book: Book, change: Edition): Book {
   const editions = [...book.editions.slice(0,book.index+1),change].slice(-24);
   return { ...book, editions, index:editions.length - 1 };
+}
+
+/** Adds a design that took its time. Whatever was changed meanwhile stays one step behind it. */
+export function append(book:Book, made:Edition):Book {
+  const editions=[...book.editions,made].slice(-24);
+  return {...book,editions,index:editions.length-1};
 }
 
 // A Projects prompt replaces both editor fields. Remember them on the inactive
@@ -106,10 +114,53 @@ export function reroll(seed:number) {
 /** Counts occupied schematic cells by base block ID. No recipe or survival cost assumptions. */
 export function materialsOf(plan:StudioPlan) {
   const totals = new Map<string,number>();
-  for (const block of plan.blocks) {
-    const key = block.state.split('[')[0]!.replace(/^minecraft:/,'');
+  for (const [state,count] of stateCounts(plan)) {
+    const key = state.split('[')[0]!.replace(/^minecraft:/,'');
     if (key === 'air' || key === 'cave_air' || key === 'void_air' || key === 'structure_void') continue;
-    totals.set(key,(totals.get(key) ?? 0) + 1);
+    totals.set(key,(totals.get(key) ?? 0) + count);
   }
   return [...totals].sort(([a,n],[b,m]) => m-n || a.localeCompare(b));
+}
+
+const whole=z.int().min(0).max(256);
+export const savedEdition=z.object({
+  brief:z.object({ theme:Palette.shape.theme, tower:Palette.shape.tower, garden:Palette.shape.garden, seed:Seed,
+    facade:Palette.shape.facade.optional(), skyline:Palette.shape.skyline.optional(),
+    finish:z.object({panel:z.string().max(64),tile:z.string().max(64)}).optional(),
+    amenities:z.object({portal:z.boolean(),enchanting:z.boolean(),storage:whole}).optional(),
+    fit:z.object({width:whole,depth:whole,left:whole,front:whole,across:whole,back:whole}).optional() }),
+  mountain:z.boolean().optional(), source:z.string().max(120), detail:z.string().max(320).optional(),
+  wood:z.string().max(32).optional(), concept:z.string().max(200).optional(), frame:z.boolean().optional(),
+  compact:z.object({
+    width:z.int().min(5).max(120),depth:z.int().min(5).max(120),height:z.int().positive().max(118),
+    grid:z.object({cells:z.instanceof(Uint16Array),blocks:z.int().positive().max(50_000),
+      palette:z.array(z.string().min(1).max(256)).min(3).max(4098)}),
+  }).refine(({width,depth,height,grid})=>grid.cells.length===width*depth*height
+    && grid.cells.every(n=>n<grid.palette.length) && grid.cells.reduce((n,v)=>n+Number(v>1),0)===grid.blocks).optional(),
+  drawing:DrawingReceipt.optional(), title:z.string().max(80).optional(),
+});
+const savedBook=z.object({ version:z.literal(1), editions:z.array(savedEdition).min(1).max(24), index:z.int().min(0),
+  slot:z.string().max(16), text:z.string().max(requestLimits.brief) })
+  .refine(b=>b.index<b.editions.length);
+
+/** Everything the owner drew here. Map coordinates belong to a world and are left out. */
+export function bookRecord(book:Book) {
+  return { version:1, index:book.index, slot:book.slot, text:book.text,
+    editions:book.editions.map(({view:_,concept,...edition})=>({...edition,...(concept&&{concept:conceptCode(concept)})})) };
+}
+/** The plot a drawing was made for, so that it opens again as it was. */
+export const drawnSpan=(book:Book)=>{
+  const edition=book.editions[book.index], drawing=edition?.drawing??edition?.compact;
+  return drawing&&studioSize({width:drawing.width,depth:drawing.depth});
+};
+/** Undefined when nothing usable was saved. */
+export function restoreBook(value:unknown):Book|undefined {
+  const parsed=savedBook.safeParse(value);
+  if (!parsed.success) return;
+  const {editions,index,slot,text}=parsed.data;
+  const clean=<T extends object>(row:T)=>Object.fromEntries(Object.entries(row).filter(([,v])=>v!==undefined));
+  return { index,slot,text,editions:editions.map(({concept,...edition})=>{
+    const known=concept===undefined?undefined:parseConceptCode(concept);
+    return {...clean(edition),...(known&&{concept:known})} as Edition;
+  }) };
 }

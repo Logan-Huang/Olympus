@@ -51,6 +51,32 @@ class InboxTest {
         }
     }
 
+    @Test void aStudioDesignCarriesItsPlanAndMapWhereAChatMessageMayNot() {
+        for (String head : new String[]{"Studio draft Custom 128x40 · ", "Studio master plan 256x96 · "}) {
+            String full = head + "ü".repeat(8000 - head.length());
+            var message = Inbox.decode(encode(full).replace(" talk ", " design "), world);
+            assertEquals(full, message.body());
+            assertTrue(message.studioDraft());
+            assertThrows(IllegalArgumentException.class, () -> Inbox.decode(encode(full + "x").replace(" talk ", " design "), world));
+            assertThrows(IllegalArgumentException.class, () -> Inbox.decode(encode(full), world));
+        }
+        String wide = "Studio draft Custom 48x48 · " + "\u20ac".repeat(7972);
+        assertEquals(wide, Inbox.decode(encode(wide).replace(" talk ", " design "), world).body());
+        for (String other : new String[]{"design a farm " + "x".repeat(600), "Studio draft Custom 48x48 · /x\n", "Studio draft Custom 48x48 · §c"})
+            assertThrows(IllegalArgumentException.class, () -> Inbox.decode(encode(other).replace(" talk ", " design "), world));
+        for (String other : new String[]{"Studio master plan 8x96 · x", "Studio master plan 96x96", "Studio master plan 1000x96 · x", "Studio draft Custom 1000x9 · x"})
+            assertFalse(new Inbox.Message(id, "design", other).studioDraft());
+    }
+
+    @Test void theReplyFileKeepsWholeDesignsWithinItsWindow(@TempDir Path dir) {
+        try (var inbox = new Inbox(world, dir.resolve("replies.json"))) {
+            for (int i = 0; i < 12; i++) inbox.publish(UUID.randomUUID(), new Agent("Atlas", "Atlas"), "design", "succeeded",
+                    "Astra " + i + " " + "a".repeat(Protocol.DESIGN_CHARS - 10), "chatgpt", 239_000);
+            var kept = inbox.frame().replies();
+            assertTrue(kept.size() == 8 && kept.getLast().text().startsWith("Astra 11 ") && kept.getLast().elapsedMs() == 239_000);
+        }
+    }
+
     @Test void privateInboxRejectsDuplicatesAndClearsOnClose(@TempDir Path dir) throws IOException {
         var path = dir.resolve("replies.json");
         var agent = new Agent("Atlas", "Atlas");
