@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -24,7 +25,8 @@ final class SupplyPlan {
 
     /** @param count of the item, on top of what the worker carries
      * @param quick a few pieces for blocks that can be laid at once. It comes straight back with them. */
-    record Load(Work work, String item, int count, boolean quick) {
+    record Load(Work work, String item, int count, boolean quick, SchematicMaterials.Step quote) {
+        Load(Work work, String item, int count, boolean quick) { this(work, item, count, quick, null); }
         Load(Work work, String item, int count) { this(work, item, count, false); }
     }
 
@@ -61,6 +63,7 @@ final class SupplyPlan {
     private final String wood;
     /** The site wants furnaces for its own fire, and not only as blocks of the house. */
     private final boolean row;
+    private final boolean cutWall;
     /** The raw material for the same, as if the crew had nothing yet. */
     private final Map<String, Integer> first, whole;
     private final Stock stock;
@@ -73,11 +76,24 @@ final class SupplyPlan {
      * @param wood the kind for a box or a bench that takes any, or null
      */
     SupplyPlan(Map<String, Integer> now, Map<String, Integer> soon, Map<String, Integer> all, Stock stock, int crew, Routes routes, String wood) {
+        this(now, soon, all, stock, crew, routes, wood, false);
+    }
+
+    SupplyPlan(Map<String, Integer> now, Map<String, Integer> soon, Map<String, Integer> all, Stock stock, int crew, Routes routes,
+               String wood, boolean cutterHere) {
         this.crew = Math.max(1, crew);
         this.stock = stock;
         this.routes = routes;
         this.wood = wood;
         bill = now;
+        // Keep actual layable items in bill. Only price the missing input, through the grid and furnace.
+        cutWall = cutterHere && Stonecutting.oneWall(all, routes) && stock.packs.getOrDefault(Stonecutting.WALL, 0) == 0
+                && stock.coming.getOrDefault(Stonecutting.WALL, 0) == 0 && stock.here.getOrDefault(Stonecutting.WALL, 0) == 0;
+        if (cutWall) {
+            now = Stonecutting.cutBill(now);
+            soon = Stonecutting.cutBill(soon);
+            all = Stonecutting.cutBill(all);
+        }
         this.now = plan(now, sum(stock.here, stock.back));
         lacking = plan(now, sum(stock.packs, stock.quick));
         waits = plan(now, stock.packs);
@@ -111,6 +127,11 @@ final class SupplyPlan {
 
     /** Raw material nobody has or brings yet. */
     Map<String, Integer> gather() { return all.gather(); }
+
+    /** A PLACE fallback asks for an absolute pack count. Keep the crew's other clay costs in the estimate. */
+    int wallClay(int held, int asked) {
+        return cutWall ? Math.min(asked, held + all.gather().getOrDefault("clay_ball", 0)) : asked;
+    }
 
     /**
      * Whether somebody out for a whole load should bring what it has of this: nothing on the site pays for any block that
@@ -154,14 +175,50 @@ final class SupplyPlan {
      * What the worker can make out of its own pack comes before another trip, and so does the fire, which takes longest.
      */
     Load next(Map<String, Integer> held, Predicate<Load> open) {
+        return next(held, open, false);
+    }
+
+    Load next(Map<String, Integer> held, Predicate<Load> open, boolean vineLead) {
+        return next(held, open, vineLead, null);
+    }
+
+    Load next(Map<String, Integer> held, Predicate<Load> open, boolean vineLead, SchematicMaterials.Step shears) {
+        int vines = vineLead || shears != null ? vineLoad() : 0;
+        UnaryOperator<Load> gather = candidate -> {
+            if (open.test(candidate)) return candidate;
+            if (vines <= 0 || !candidate.item().equals("moss_block")) return null;
+            // Pay at the worker's grid first. Only the next dispatch with actual shears may claim the vine.
+            if (!vineLead) {
+                if (stock.coming.getOrDefault("shears", 0) > 0 || stock.out.getOrDefault("shears", 0) > 0
+                        || SchematicMaterials.allocate(shears, held).affordable() < 1) return null;
+                var tool = new Load(Work.CRAFT, "shears", 1, false, shears);
+                return open.test(tool) ? tool : null;
+            }
+            var alternate = new Load(Work.GATHER, "vine", Math.min(candidate.count(), vines), true);
+            return open.test(alternate) ? alternate : null;
+        };
         var load = make(now, held, open, false);
-        if (load == null && stock.runners < hands()) load = handful(open);
+        if (load == null && stock.runners < hands()) load = handful(gather);
         if (load == null) load = make(soon, held, open, false);
         if (load == null) load = make(all, held, open, true);
-        if (load == null) load = fetch(soon, first, open);
+        if (load == null) load = fetch(soon, first, gather);
         if (load == null) load = make(all, held, open, false);
-        if (load == null) load = fetch(all, whole, open);
-        return load == null ? again(open) : load;
+        if (load == null) load = fetch(all, whole, gather);
+        return load == null ? again(gather) : load;
+    }
+
+    /** One small errand for the interchangeable part only. The whole plan already spent held and incoming vines. */
+    private int vineLoad() {
+        int missing = all.gather().getOrDefault("moss_block", 0);
+        if (missing <= 0 || !routes.source("vine") || stock.out.getOrDefault("vine", 0) > 0
+                || stock.coming.getOrDefault("vine", 0) > 0
+                || stock.out.getOrDefault("moss_block", 0) > 0 && stock.coming.getOrDefault("moss_block", 0) == 0
+                || routes.ways("mossy_cobblestone").stream().noneMatch(r -> "vine".equals(MossRecipes.plant(r)))) return 0;
+        int runs = 0;
+        for (var step : all.steps()) if (step.recipe().output().equals("mossy_cobblestone")
+                && "moss_block".equals(MossRecipes.plant(step.recipe()))) runs += step.batches();
+        int covered = stock.packs.getOrDefault("moss_block", 0) + stock.coming.getOrDefault("moss_block", 0);
+        return Math.min(FEW, Math.min(missing, runs - covered));
     }
 
     /** Whether this pack holds something for the fire that the house still needs. */
@@ -174,7 +231,7 @@ final class SupplyPlan {
      * A few pieces of what the wall waits for and nobody has cut yet. Not what burns first: that cannot be laid when it is
      * here, and at the lodge eighteen hands walked twelve hundred ticks each for four sand while one brought eighty-four.
      */
-    private Load handful(Predicate<Load> open) {
+    private Load handful(UnaryOperator<Load> gather) {
         var direct = new HashMap<>(lacking.gather());
         for (var step : lacking.steps()) if (step.recipe().kind() == Kind.SMELT)
             for (var input : step.inputs()) direct.merge(input, -step.batches(), Integer::sum);
@@ -188,8 +245,8 @@ final class SupplyPlan {
             // Most of a short trip is the way. As long as the house takes far more of it nobody walks for less than this.
             int worth = worth(e.getKey());
             if (all.gather().getOrDefault(e.getKey(), 0) >= 2 * worth) count = Math.max(count, worth);
-            var load = new Load(Work.GATHER, e.getKey(), count, true);
-            if (open.test(load)) return load;
+            var load = gather.apply(new Load(Work.GATHER, e.getKey(), count, true));
+            if (load != null) return load;
         }
         return null;
     }
@@ -215,11 +272,14 @@ final class SupplyPlan {
      * Nothing else to do, and the wall waits for something that nobody has in the pack yet. Whoever is out for it may be
      * looking in the wrong direction, so one more goes, too. Never more than twice what is due.
      */
-    private Load again(Predicate<Load> open) {
+    private Load again(UnaryOperator<Load> gather) {
         for (var e : waits.gather().entrySet()) {
+            // One fresh clay promise covers the cut. A stalled errand falls out of coming as usual.
+            if (cutWall && e.getKey().equals("clay_ball") && !all.gather().containsKey("clay_ball")) continue;
             if (stock.coming.getOrDefault(e.getKey(), 0) >= 2 * e.getValue() || !room(e.getKey(), 1)) continue;
-            var load = new Load(Work.GATHER, e.getKey(), Math.min(HANDFUL, Math.max(FEW, Math.min(e.getValue(), worth(e.getKey())))), true);
-            if (open.test(load)) return load;
+            int count = Math.min(HANDFUL, Math.max(FEW, Math.min(e.getValue(), worth(e.getKey()))));
+            var load = gather.apply(new Load(Work.GATHER, e.getKey(), count, true));
+            if (load != null) return load;
         }
         return null;
     }
@@ -232,13 +292,25 @@ final class SupplyPlan {
             // The bark comes off at the wall, on the block that is laid.
             if (recipe.output().startsWith("stripped_")) continue;
             if (fire && recipe.kind() != Kind.SMELT && !kiln) continue;
-            int runs = Math.min(SchematicMaterials.allocate(recipe, held).affordable(), runs(recipe));
+            int due = runs(recipe);
+            // Preserve the actual boards chosen for sticks. A new first-fit choice
+            // can consume the very species reserved for the parent fence.
+            var quote = recipe.output().equals("stick") && !recipe.table() ? part.steps().get(i) : null;
+            var available = quote == null ? SchematicMaterials.allocate(recipe, held) : SchematicMaterials.allocate(quote, held);
+            int runs = Math.min(available.affordable(), due);
+            if (recipe.kind() == Kind.SMELT && recipe.output().equals("glass") && recipe.slots().size() == 1) {
+                int load = SchematicMaterials.glassLoad(due, recipe.slots().getFirst(), held);
+                if (load > 0) runs = due = load;
+            }
             if (kiln) runs = Math.min(runs, kilns(held));
             int count = Math.min(STACK, runs * recipe.count());
             // One loader for each coal of pieces. The last odd stone does not send seven to the furnaces.
-            if (recipe.kind() == Kind.SMELT && stock.out.getOrDefault(recipe.output(), 0) >= Math.max(1, Math.ceilDiv(runs(recipe), SmeltPlan.LEAST))) continue;
-            if (runs < 1 || !kiln && count < Math.min(LEAST, runs(recipe) * recipe.count())) continue;
-            var load = new Load(recipe.kind() == Kind.SMELT ? Work.SMELT : Work.CRAFT, recipe.output(), count);
+            if (recipe.kind() == Kind.SMELT && stock.out.getOrDefault(recipe.output(), 0) >= Math.max(1, Math.ceilDiv(due, SmeltPlan.LEAST))) continue;
+            // Once all the clay is on site, two half loads in separate packs must not wait for another dig.
+            boolean splitClay = recipe.kind() == Kind.SMELT && recipe.output().equals("brick")
+                    && stock.here.getOrDefault("clay_ball", 0) >= due && !owed("clay_ball");
+            if (runs < 1 || !kiln && !splitClay && quote == null && count < Math.min(LEAST, due * recipe.count())) continue;
+            var load = new Load(recipe.kind() == Kind.SMELT ? Work.SMELT : Work.CRAFT, recipe.output(), count, false, quote);
             if (open.test(load)) return load;
         }
         return null;
@@ -257,7 +329,7 @@ final class SupplyPlan {
         return runs;
     }
 
-    private Load fetch(Plan part, Map<String, Integer> total, Predicate<Load> open) {
+    private Load fetch(Plan part, Map<String, Integer> total, UnaryOperator<Load> gather) {
         // The smallest part covered first, then the most work, then the name, whatever order a map has. What burns for
         // another thousand ticks comes a little earlier than its turn. The panes of the cottage were the last thing to come.
         var fire = fire(part);
@@ -267,8 +339,8 @@ final class SupplyPlan {
                 .thenComparing(Map.Entry::getKey)).toList();
         for (var e : missing) {
             if (!room(e.getKey(), 0)) continue;
-            var load = new Load(Work.GATHER, e.getKey(), load(e.getKey()));
-            if (open.test(load)) return load;
+            var load = gather.apply(new Load(Work.GATHER, e.getKey(), load(e.getKey())));
+            if (load != null) return load;
         }
         return null;
     }

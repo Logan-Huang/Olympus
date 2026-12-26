@@ -37,6 +37,16 @@ class WayWantTest {
         assertEquals(1, WayWant.of(Map.of("sand", SupplyPlan.HANDFUL), "spruce_log", item -> true).size());
     }
 
+    @Test void bringOneFurnaceLoadOfClayAndSmallMasonryInputsEvenOnABulkOrder() {
+        var due = Map.of("clay_ball", 51, "moss_block", 34, "flowering_azalea", 1, "sand", 84, "vine", 20);
+        var wants = WayWant.of(due, "spruce_log", item -> !item.equals("vine"));
+        assertEquals(List.of(new WayWant("clay_ball", SupplyPlan.LEAST), new WayWant("moss_block", 4),
+                new WayWant("flowering_azalea", 1)), wants);
+        var shears = WayWant.of(due, "clay_ball", item -> true);
+        assertTrue(shears.contains(new WayWant("vine", 4)));
+        assertFalse(shears.stream().anyMatch(w -> w.item().equals("clay_ball")));
+    }
+
     @Test void rareThingsAndHerdsAreNoErrandInPassing() {
         for (var item : List.of("honeycomb", "white_wool", "leather", "wheat_seeds", "spore_blossom", "cinnabar", "bamboo", "mycelium", "oak_log", "iron_ingot"))
             assertFalse(WayWant.passing(item), item);

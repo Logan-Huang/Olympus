@@ -71,7 +71,10 @@ function refusal(error?: unknown): Refusal {
     case 'limit': return plain('limit', 'The ChatGPT plan has reached its usage limit for now. Try again later');
     case 'session': return plain('session', 'The ChatGPT session has ended. Connect the profile again in AI providers');
     case 'budget': return plain('grant', 'This launch has used all its design requests, or the request is too long');
-    case 'deadline': return plain('timeout', 'Astra did not finish the design in time');
+    case 'deadline': return plain('timeout', 'The design timed out before Astra returned a finished drawing.');
+    case 'stream_lost': return plain('unavailable', 'The Astra stream ended with an incomplete response. No partial drawing was used.');
+    case 'provider_http': return plain('unavailable', 'ChatGPT returned an error before sending the drawing. No extra request was made.');
+    case 'invalid_response': return plain('unavailable', 'Astra returned an incomplete or unsupported response. No drawing was accepted.');
     case 'capacity': return plain('unavailable', 'Too many designs are waiting. Try again in a minute');
     case 'circuit_open': return plain('unavailable', 'ChatGPT failed several times. Olympus tries again in half a minute');
     default: return plain('unavailable', error === undefined ? 'No Astra designer is available' : 'ChatGPT could not be reached or gave no usable answer');

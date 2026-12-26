@@ -126,7 +126,7 @@ final class AstraHouse {
     }
 
     // Five seconds beyond the shared controller budget for the entire design.
-    static final long DRAWING_TIMEOUT_NS = 305_000_000_000L;
+    static final long DRAWING_TIMEOUT_NS = java.util.concurrent.TimeUnit.SECONDS.toNanos(15 * 60 + 5);
     static final long STUDIO_TIMEOUT_NS = DRAWING_TIMEOUT_NS;
 
     Protocol.Drawing poll() {

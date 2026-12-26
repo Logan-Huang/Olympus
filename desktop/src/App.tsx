@@ -186,7 +186,7 @@ export function App() {
                 edit(old=>revise(old,{...current,mountain:style==='chalet'}));
               } else if (!plot.span) editPlot({...plot,span:plot.anchor?.size??suggestedSize});
             }}/>
-          : <Studio monitor={m} book={book} edit={edit} go={go} plot={plot} houseRequest={houseRequest} desk={desk}
+          : <Studio monitor={m} book={book} edit={edit} go={go} plot={plot} mapKey={mapKey} houseRequest={houseRequest} desk={desk}
             openBase={()=>editBase(old=>({...old,open:true}))} warning={kept.warning||desk.warning}
             areas={planAreas} editPlot={editPlot} build={review} halt={haltStudio}/>}
         </Suspense>}

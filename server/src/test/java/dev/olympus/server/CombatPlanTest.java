@@ -8,6 +8,72 @@ import static dev.olympus.server.CombatPlan.Move.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class CombatPlanTest {
+    @Test void twoBowWoundsCanOutpaceRealBareHits() {
+        var duel = CombatPlan.BareDuel.begin(2, 12, true, "hostile", false);
+        // closeBelow. Three punches before the first wound, five more before the second.
+        duel.observe(22, 8, 2, 17);
+        assertFalse(duel.tryExit(22, 17));
+        duel.observe(82, 8, -1, 12);
+        duel.observe(83, 4, 2, 12);
+        assertTrue(duel.tryExit(88, 12), "still losing after landing");
+        assertFalse(duel.tryExit(89, 12), "no repeated route tests while boxed in");
+        assertFalse(duel.leaving(89, 2), "a failed step grants no retreat");
+    }
+
+    @Test void aCheckedExitOnlyCarriesPastTheSameShooterForOneDraw() {
+        var duel = CombatPlan.BareDuel.begin(2, 12, true, "retaliate", false);
+        duel.observe(22, 8, 2, 17);
+        duel.observe(83, 4, 2, 12);
+        assertTrue(duel.tryExit(88, 12));
+        duel.departing(88);
+        assertTrue(duel.leaving(89, 2));
+        assertFalse(duel.leaving(89, 3));
+        assertFalse(duel.leaving(88 + ArcherRules.FULL_DRAW, 2));
+    }
+
+    @Test void closeCountersRemainWhenWinningOrStillAbleToTakeAnotherArrow() {
+        var duel = CombatPlan.BareDuel.begin(2, 16, true, "hostile", false);
+        duel.observe(20, 12, 2, 19);
+        duel.observe(80, 8, 2, 17);
+        assertFalse(duel.tryExit(80, 17));
+        duel.observe(140, 5, 2, 13);
+        assertFalse(duel.tryExit(140, 13), "more than one comparable shot left");
+        duel.observe(200, 2, 2, 7);
+        assertFalse(duel.tryExit(200, 7), "six blows between shots and one closing punch");
+        duel.observe(260, 1, 2, 2);
+        assertFalse(duel.tryExit(260, 2));
+    }
+
+    @Test void noExitForStaleHitsOtherSourcesOrAnUnconfirmedWound() {
+        for (int other : new int[]{-1, 3}) {
+            var duel = CombatPlan.BareDuel.begin(2, 12, true, "hostile", false);
+            duel.observe(22, 8, other, 17);
+            duel.observe(65, 8, 2, 15);
+            duel.observe(83, 4, 2, 12);
+            assertFalse(duel.tryExit(88, 12));
+        }
+        var duel = CombatPlan.BareDuel.begin(2, 12, true, "hostile", false);
+        duel.observe(10, 8, 2, 17);
+        duel.observe(111, 4, 2, 12);
+        assertFalse(duel.tryExit(111, 12));
+        duel.observe(161, 2, 2, 10);
+        assertFalse(duel.tryExit(161 + ArcherRules.FULL_DRAW, 10));
+    }
+
+    @Test void noAutomaticExitForOrdersOrAnIdleGuard() {
+        for (var reason : List.of("hunt", "defend", "reach"))
+            assertNull(CombatPlan.BareDuel.begin(2, 12, true, reason, false));
+        assertNull(CombatPlan.BareDuel.begin(2, 12, true, "hostile", true));
+        assertNull(CombatPlan.BareDuel.begin(2, 12, false, "hostile", false));
+    }
+
+    @Test void armorShieldAndUsableWeaponsAllKeepTheirOwnCombatRules() {
+        assertTrue(CombatPlan.BareDuel.exposed(0, false, false));
+        assertFalse(CombatPlan.BareDuel.exposed(1, false, false));
+        assertFalse(CombatPlan.BareDuel.exposed(0, true, false));
+        assertFalse(CombatPlan.BareDuel.exposed(0, false, true));
+    }
+
     @Test void onlyAnOngoingCloseExchangeExtendsTheArchersLeash() {
         assertTrue(CombatPlan.closeDuel(8, 12, 3.5, 38, 36));
         assertFalse(CombatPlan.closeDuel(0, 12, 3.5, 38, 36));

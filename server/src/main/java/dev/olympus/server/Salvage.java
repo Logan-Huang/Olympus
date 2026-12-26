@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.Stats;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
@@ -24,6 +25,7 @@ import java.util.UUID;
 
 /** Per-server shared observations. No remote polling of drops or other players' inventories. */
 final class Salvage {
+    private static final int TIMBER_RADIUS = 16;
     private static final EntityTypeTest<Entity, ItemEntity> ITEMS = EntityTypeTest.forClass(ItemEntity.class);
     private record PrivateSite(ResourceKey<Level> world, Vec3 site, long until) {}
     private record ArrowWarning(ResourceKey<Level> world, Vec3 site, long until) {}
@@ -33,6 +35,7 @@ final class Salvage {
     private final ArrayDeque<PrivateSite> privateSites = new ArrayDeque<>();
     private final ArrayDeque<ArrowWarning> warnings = new ArrayDeque<>();
     private final ArrayDeque<Recovery> reports = new ArrayDeque<>();
+    private final Map<Recovery, UUID> owners = new HashMap<>();
     private final Map<UUID, Trip> trips = new HashMap<>();
     private final Map<Recovery, Integer> dispatch = new HashMap<>();
     private final Map<Recovery, Scout> searching = new HashMap<>();
@@ -72,8 +75,9 @@ final class Salvage {
                     dead.blockPosition().toShortString(), delay);
         }
         if (civic && receipt.witnessed()) {
-            if (reports.size() >= 32) reports.removeLast();
+            if (reports.size() >= 32) owners.remove(reports.removeLast());
             reports.addFirst(receipt);
+            owners.put(receipt, dead.getUUID());
             next.clear();
             Olympus.LOG.info("event=drop_report agent={} stock={} at={}", dead.getScoreboardName(), receipt.detail(),
                     dead.blockPosition().toShortString());
@@ -201,21 +205,30 @@ final class Salvage {
         return result;
     }
 
-    Skill plan(EntityPlayerMPFake p, Claims claims, boolean mining) {
-        int tick = p.level().getServer().getTickCount();
+    private boolean beginScan(EntityPlayerMPFake p, int tick) {
         if (!p.onGround() || !Farm.ready(p) || next.getOrDefault(p.getUUID(), 0) > tick
-                || !Protection.canWalk(p, p.blockPosition())) return null;
+                || !Protection.canWalk(p, p.blockPosition())) return false;
         if (tick != round) {
             round = tick;
             scans = 0;
         }
-        if (++scans > 2) return null;
+        if (++scans > 2) return false;
         next.put(p.getUUID(), tick + 10);
         missed.values().removeIf(previous -> tick >= previous.next + 1200);
         stranded.values().removeIf(previous -> tick >= previous.next + 12000);
-        reports.removeIf(r -> r.expired(p.level().getGameTime()));
+        reports.removeIf(r -> {
+            if (!r.expired(p.level().getGameTime())) return false;
+            owners.remove(r);
+            return true;
+        });
         dispatch.keySet().removeIf(r -> !reports.contains(r));
-        var visible = select(p, claims, mining, tick, null);
+        return true;
+    }
+
+    Skill plan(EntityPlayerMPFake p, Claims claims, boolean mining) {
+        int tick = p.level().getServer().getTickCount();
+        if (!beginScan(p, tick)) return null;
+        var visible = select(p, claims, mining, tick, null, null);
         if (visible != null) return visible;
         for (var receipt : reports) if (receipt.retry(p)) return receipt;
         if (!mining && p.getInventory().getFreeSlot() >= 0 && p.getHealth() >= 10) {
@@ -232,25 +245,62 @@ final class Salvage {
         return null;
     }
 
-    private Trip select(EntityPlayerMPFake p, Claims claims, boolean mining, int tick, Recovery only) {
+    boolean hasReports() { return !reports.isEmpty(); }
+
+    /** Look only alongside the current walk. Never start a distress search or a personal retry. */
+    Skill timber(EntityPlayerMPFake p, Claims claims, String log) {
+        int tick = p.level().getServer().getTickCount();
+        if (reports.isEmpty() || !beginScan(p, tick)) return null;
+        return select(p, claims, false, tick, null, log);
+    }
+
+    // A personal recovery can be on its way before collecting() becomes true.
+    // Ask only whether the owner still has first refusal. Never steer towards the owner.
+    private boolean freeForTimber(EntityPlayerMPFake p, Recovery report, int tick) {
+        var id = owners.get(report);
+        if (id == null || report.expired(p.level().getGameTime()) || tick < dispatch.getOrDefault(report, 0)) return false;
+        var owner = p.level().getServer().getPlayerList().getPlayer(id);
+        return mayAssist(p.getUUID(), id, owner instanceof EntityPlayerMPFake resident && report.available(resident),
+                report.collecting(tick), searching.containsKey(report));
+    }
+
+    static boolean mayAssist(UUID scout, UUID owner, boolean ownerCanRecover, boolean collecting, boolean searching) {
+        return !owner.equals(scout) && !ownerCanRecover && !collecting && !searching;
+    }
+
+    static boolean matchesTimber(String log, ItemStack stack, double distanceSquared) {
+        return distanceSquared <= TIMBER_RADIUS * TIMBER_RADIUS && log.endsWith("_log") && HouseEnvelope.log(log)
+                && stack.getComponentsPatch().isEmpty() && log.equals(FieldTools.id(stack));
+    }
+
+    static boolean timberReceipt(int contact, int gain, int picked) {
+        return contact > 0 && gain == contact && picked == contact;
+    }
+
+    private Trip select(EntityPlayerMPFake p, Claims claims, boolean mining, int tick, Recovery only, String log) {
         var drops = new ArrayList<ItemEntity>();
-        p.level().getEntities(ITEMS, p.getBoundingBox().inflate(24, 10, 24), Entity::isAlive, drops, 64);
+        int radius = log == null ? 24 : TIMBER_RADIUS;
+        p.level().getEntities(ITEMS, p.getBoundingBox().inflate(radius, 10, radius), Entity::isAlive, drops, 64);
         double best = Double.NEGATIVE_INFINITY;
         ItemEntity selected = null;
+        Recovery timber = null;
         String kind = "";
         for (var drop : drops) {
             var attempt = missed.get(new Attempt(p.getUUID(), drop.getUUID()));
-            if (p.distanceToSqr(drop) > 24 * 24 || attempt != null && attempt.next > tick || stranded(drop, tick)
+            double distance = p.distanceToSqr(drop);
+            if (distance > radius * radius || attempt != null && attempt.next > tick || stranded(drop, tick)
                     || !Recovery.visible(p, drop)
                     || drop.hasPickUpDelay() || !drop.onGround()
                     || !unclaimed(drop) || protectedDrop(drop) || reserved(p, drop) || claims.harvesting(p, drop.blockPosition())
-                    || !MenuActions.hasRoom(p, drop.getItem().copyWithCount(1))) continue;
+                    || log != null && (!matchesTimber(log, drop.getItem(), distance) || trips.containsKey(drop.getUUID()))
+                    || !MenuActions.hasRoom(p, log == null ? drop.getItem().copyWithCount(1) : drop.getItem())) continue;
             Recovery report = null;
             for (var receipt : reports) if (receipt.recognizes(drop)) {
                 report = receipt;
                 break;
             }
             boolean personal = report != null && report.personal(p);
+            if (log != null && (report == null || !freeForTimber(p, report, tick))) continue;
             // Leave a redundant crew tool for someone who can use it. Recover
             // personal drops as usual and put incidental spares into storage.
             if (only != null && report != only) continue;
@@ -266,10 +316,11 @@ final class Salvage {
             if (score <= best || !safe(p, drop)) continue;
             best = score;
             selected = drop;
+            if (log != null) timber = report;
             kind = personal ? "personal" : report != null ? "crew" : "loose";
         }
         if (selected != null) {
-            var trip = new Trip(selected, kind, claims);
+            var trip = new Trip(selected, kind, claims, timber);
             trips.put(selected.getUUID(), trip);
             return trip;
         }
@@ -301,7 +352,7 @@ final class Salvage {
                     || !Protection.canWalk(p, site)) return Outcome.FAILED;
             if (age % 6 == 1 && p.onGround()) {
                 if (!safePath(p, Vec3.atBottomCenterOf(site))) return Outcome.FAILED;
-                pickup = select(p, claims, false, tick, report);
+                pickup = select(p, claims, false, tick, report, null);
                 if (pickup != null) {
                     walk.stop(p);
                     return pickup.tick(p);
@@ -309,7 +360,7 @@ final class Salvage {
             }
             var result = walk.tick(p);
             if (result == Outcome.SUCCESS) {
-                pickup = select(p, claims, false, tick, report);
+                pickup = select(p, claims, false, tick, report, null);
                 if (pickup == null) return Outcome.FAILED;
                 walk.stop(p);
                 return pickup.tick(p);
@@ -349,12 +400,19 @@ final class Salvage {
         final ItemStack stack;
         final Navigator navigator = new Navigator().singleHop();
         final PickupRoute route;
+        final Recovery timber;
+        final Claims claims;
+        TimberPickup contact;
+        int picked;
         int age, before, possible, unseen;
         String reason = "";
         boolean gained, unreachable, canopy;
 
-        Trip(ItemEntity drop, String source, Claims claims) {
-            route = new PickupRoute(claims);
+        Trip(ItemEntity drop, String source, Claims claims, Recovery timber) {
+            this.timber = timber;
+            this.claims = claims;
+            // A passing timber party may walk to the pile, never cut its way in.
+            route = timber == null ? new PickupRoute(claims) : new PickupRoute();
             this.drop = drop;
             this.source = source;
             world = drop.level().dimension();
@@ -384,8 +442,11 @@ final class Salvage {
             if (p.level().dimension() != world || !Farm.ready(p)) return fail("unsafe to collect");
             if (++age > 240) return stranded("pickup timed out");
             int now = count(p);
-            if (possible > 0 && now > before && (!drop.isAlive() || Recovery.visible(p, drop)
-                    && drop.getItem().getCount() < possible)) {
+            if (possible > 0 && now > before && (timber == null
+                    ? !drop.isAlive() || Recovery.visible(p, drop) && drop.getItem().getCount() < possible
+                    : !drop.isAlive() && contact != null && p instanceof TimberPickup.Holder picker
+                            && contact.confirmed(picker, possible, now - before,
+                                    p.getStats().getValue(Stats.ITEM_PICKED_UP, stack.getItem()) - picked))) {
                 gained = true;
                 for (var report : reports) report.collected(drop.getUUID(), Math.min(possible, now - before));
                 Olympus.LOG.info("event=salvage agent={} source={} item={} count={} confirmed=true",
@@ -394,8 +455,9 @@ final class Salvage {
             }
             if (!drop.isAlive() || drop.level() != p.level()) return fail("stack gone");
             if (!unclaimed(drop) || protectedDrop(drop)) return fail("reserved item");
-            if (!MenuActions.hasRoom(p, stack.copyWithCount(1))) return fail("pack full");
+            if (!MenuActions.hasRoom(p, timber == null ? stack.copyWithCount(1) : stack)) return fail("pack full");
             if (!Recovery.visible(p, drop)) {
+                if (timber != null) return fail("lost sight of timber");
                 // Crossing a dip can put the far bank between the player and the
                 // stack. Continue toward the last sighting only. A hidden item
                 // cannot redirect the walk or establish a pickup receipt.
@@ -409,14 +471,24 @@ final class Salvage {
                         ? Outcome.RUNNING : stranded("stack out of sight at last location");
             }
             unseen = 0;
+            if (timber != null && (!freeForTimber(p, timber, p.level().getServer().getTickCount())
+                    || !timber.recognizes(drop) || !drop.onGround() || drop.hasPickUpDelay()
+                    || p.distanceToSqr(drop) > TIMBER_RADIUS * TIMBER_RADIUS || claims.harvesting(p, drop.blockPosition())))
+                return fail("timber unavailable");
             if (p.distanceToSqr(drop) > 26 * 26 || !safe(p, drop)) return fail("unsafe approach");
             if (!ItemStack.isSameItemSameComponents(drop.getItem(), stack) || drop.getItem().getCount() > stack.getCount())
                 return fail("stack changed");
             seen = drop.position();
-            canopy = PickupRoute.inCanopy(p, drop);
+            canopy = timber == null && PickupRoute.inCanopy(p, drop);
             before = now;
             possible = p.getBoundingBox().inflate(1.35, .75, 1.35).intersects(drop.getBoundingBox())
                     ? drop.getItem().getCount() : 0;
+            if (timber != null && possible > 0) {
+                if (contact == null && p instanceof TimberPickup.Holder picker)
+                    contact = TimberPickup.begin(picker, drop.getUUID());
+                if (contact == null) return fail("cannot verify timber pickup");
+                picked = p.getStats().getValue(Stats.ITEM_PICKED_UP, stack.getItem());
+            } else if (contact != null) releaseContact();
             // On a slope the item itself can be in an impassable cell. Give the
             // adjacent-stance search a chance before marking the pile unreachable.
             var move = route.approach(p, navigator, drop, age + 18);
@@ -424,8 +496,14 @@ final class Salvage {
                     ? Outcome.RUNNING : stranded("cannot reach stack · " + move);
         }
 
+        private void releaseContact() {
+            if (contact != null) contact.stop();
+            contact = null;
+        }
+
         @Override public String detail() { return "collecting " + source + " supplies · " + stack.getItem() + reason; }
         @Override public void stop(EntityPlayerMPFake p) {
+            releaseContact();
             route.stop(p);
             navigator.stop(p);
             if (!gained && unreachable) strand(drop.getUUID(), p.level().getServer().getTickCount());

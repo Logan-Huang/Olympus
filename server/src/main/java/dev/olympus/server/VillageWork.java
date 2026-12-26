@@ -1,6 +1,7 @@
 package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -65,95 +66,199 @@ final class VillageWork {
 
     private final Map<Agent,Integer> helpAfter = new HashMap<>();
     private int nextHelp;
+    private int nextVolunteerCheck;
+    private int nextPlanting;
 
-    Skill helpFields(Agent volunteer, EntityPlayerMPFake p, Tasks tasks) {
-        return helpFields(volunteer, p, tasks, null);
+    /** Read remembered aisles without visiting, dispatching or claiming them. */
+    boolean kitchenField(Agent hand, BlockPos feet, BlockPos yard, int tick,
+                         java.util.function.Predicate<BlockPos> free) {
+        return kitchenPlot(hand, feet, yard, tick, free) != null;
     }
 
-    /** Count only visible wheat. The worker checks the aisle again on arrival. */
-    private static boolean canHarvest(EntityPlayerMPFake p, RiversideGarden.Site patch, boolean feed, boolean bake) {
-        int need = Math.max(1, 3 - p.getInventory().countItem(Items.WHEAT));
-        for (var at : patch.plots()) {
-            if (!Protection.permits(p, at) || Farm.cropAim(p, at) == null) continue;
-            var crop = p.level().getBlockState(at);
-            if (!crop.is(Blocks.WHEAT)) continue;
-            if (((net.minecraft.world.level.block.CropBlock) Blocks.WHEAT).isMaxAge(crop)) {
-                if (bake && --need <= 0) return true;
-            } else if (feed) return true;
+    RiversideGarden.Site kitchenPlot(Agent hand, BlockPos feet, BlockPos yard, int tick,
+                                     java.util.function.Predicate<BlockPos> free) {
+        if (yard == null || yard.distSqr(feet) > 64 * 64 || tick < nextHelp
+                || tick < nextVolunteerCheck || tick < helpAfter.getOrDefault(hand, 0)) return null;
+        RiversideGarden.Site best = null;
+        for (var garden : gardens.values()) {
+            if (!garden.worthChecking(tick)) continue;
+            var center = garden.site().center();
+            if (Math.abs(center.getY() - feet.getY()) <= 40 && center.distSqr(feet) <= 112 * 112
+                    && (best == null || center.distSqr(feet) < best.center().distSqr(feet))
+                    && free.test(center)) best = garden.site();
         }
-        return false;
+        return best;
+    }
+
+    Skill helpFields(Agent volunteer, EntityPlayerMPFake p, Tasks tasks) {
+        var help = helpFields(volunteer, p, tasks, null);
+        if (help != null) return help;
+        // During a build the usual tool and timber jobs can keep an equipped
+        // planter from ever getting to the sowing step. Only use a spare shift.
+        int tick = p.level().getServer().getTickCount();
+        if (tick < nextPlanting || !p.onGround() || !Farm.ready(p) || p.level() != p.level().getServer().overworld()
+                || p.getHealth() < 14 || p.getFoodData().getFoodLevel() < 14
+                || Math.floorMod(p.level().getOverworldClockTime(), 24000L) >= 11000L
+                || gardenFor(volunteer).site() != null
+                || Cultivate.tool(p, true, GardenLayout.HOE) < 0 || Cultivate.tool(p, false, 3) < 0) return null;
+        var yard = tasks.claims().meetingPoint();
+        if (yard == null || yard.distSqr(p.blockPosition()) > 64 * 64 || tasks.claims().inYard(p.blockPosition())
+                || gardens.values().stream().filter(g -> g.site() != null && g.site().center().distSqr(yard) <= 96 * 96).count() >= 4
+                || CaveAscent.underBank(p) || CaveAscent.minePassage(p)) return null;
+        int seeds = RiversideGarden.seeds(p);
+        if (seeds < GardenLayout.SEEDS) {
+            if (p.getInventory().getFreeSlot() < 0 || Progression.count(p, Items.WHEAT) >= 3) return null;
+            // Growers already know how to pool small finds and look for grass.
+            // Other volunteers only make a trip for a complete, credited packet.
+            var gather = grower(volunteer) ? gardenFor(volunteer).plan(volunteer, p, tasks, 0).action()
+                    : Pantry.collect(volunteer, p, tasks, GardenLayout.SEEDS - seeds, true);
+            if (gather != null) nextPlanting = tick + 200;
+            return gather;
+        }
+        nextPlanting = tick + 1200;
+        return gardenFor(volunteer).plant(p, tasks, true);
+    }
+
+    enum FieldWork { NONE, CHECK, FEED, HARVEST }
+
+    static FieldWork fieldWork(int ripe, int wheat, boolean canFeed, boolean bake, boolean check) {
+        if (bake && ripe >= Math.max(1, 3 - wheat)) return FieldWork.HARVEST;
+        if (canFeed) return FieldWork.FEED;
+        return check ? FieldWork.CHECK : FieldWork.NONE;
+    }
+
+    /** A shared table can serve a witnessed loaf here, never a speculative trip to another row. */
+    static boolean borrowForHarvest(double aisleDistanceSqr, int ripe, int wheat) {
+        return aisleDistanceSqr <= FieldHelp.BENCH_RANGE_SQR && wheat < 3 && ripe >= 3 - wheat;
+    }
+
+    // Farm needs two empty slots for a first harvest without seed. With a
+    // carried seed packet or partial wheat stack those pickups can merge.
+    static int harvestSlots(boolean emergency, int tables, int seeds, int wheat) {
+        boolean seedRoom = seeds > 0 && seeds <= 52;
+        if (emergency && tables == 1 && seedRoom && wheat < 3) return 1;
+        return 1 + (tables > 0 ? 0 : 1) + (seedRoom ? 0 : 1) + (wheat == 0 || seeds == 0 ? 1 : 0);
     }
 
     Skill helpFields(Agent volunteer, EntityPlayerMPFake p, Tasks tasks, EntityPlayerMPFake patient) {
         return helpFields(volunteer, p, tasks, patient, false);
     }
 
+    /** Called between site jobs. A paid loaf at hand needs no field visit or aisle claim. */
+    Skill workerMeal(Agent volunteer, EntityPlayerMPFake p, Tasks tasks) {
+        if (!MealRequests.needs(p) || p.getHealth() < 9 || p.getFoodData().getFoodLevel() < 4
+                || !p.onGround() || !Farm.ready(p) || MealRun.portions(p) > 0
+                || !Protection.permits(p, p.blockPosition()) || p.level() != p.level().getServer().overworld()) return null;
+        var pack = WorkerBread.Pack.read(MenuActions.inventory(p));
+        if (pack.wheat() > 0) for (var site : tasks.claims().sites()) {
+            if (site instanceof SchematicBuild build && (build.working(volunteer) || build.volunteers(volunteer))
+                    && WorkerBread.reserved(build.due())) return null;
+        }
+        return WorkerBread.choose(pack, () -> Workshop.rescueBread(tasks, p),
+                () -> helpFields(volunteer, p, tasks, p, false, true));
+    }
+
     Skill helpFields(Agent volunteer, EntityPlayerMPFake p, Tasks tasks, EntityPlayerMPFake patient, boolean resting) {
+        return helpFields(volunteer, p, tasks, patient, resting, false);
+    }
+
+    private Skill helpFields(Agent volunteer, EntityPlayerMPFake p, Tasks tasks, EntityPlayerMPFake patient,
+                             boolean resting, boolean crew) {
         int tick = p.level().getServer().getTickCount();
         var own = gardenFor(volunteer).site();
         boolean emergency = patient == p && MealPolicy.critical(p.getFoodData().getFoodLevel(), p.getHealth());
         if (tick < nextHelp || tick < helpAfter.getOrDefault(volunteer,0) || !p.onGround() || !Farm.ready(p, emergency)
                 || p.level() != p.level().getServer().overworld()
-                || patient == null && own != null && own.accessible(p, tasks.claims())) return null;
+                || patient == null && tick < nextVolunteerCheck
+                || patient == null && grower(volunteer) && own != null && tasks.claims().meetingPoint() == null
+                && own.accessible(p, tasks.claims())) return null;
         boolean feed = !emergency && (Farm.slot(p, Items.BONE_MEAL) >= 0 || Farm.slot(p, Items.BONE) >= 0
                 && p.getInventory().getFreeSlot() >= 0);
-        boolean table = Farm.slot(p, Items.CRAFTING_TABLE) >= 0;
+        int tables = Progression.count(p, Items.CRAFTING_TABLE);
         boolean self = patient == p;
         if (self) {
             if (MealRun.portions(p) > 0 || !Protection.permits(p, p.blockPosition())
                     || Math.floorMod(p.level().getOverworldClockTime(), 24000L) >= 12000L) return null;
             helpAfter.put(volunteer, tick + 80);
         }
-        int slots = table ? 3 : 4;
-        // Three wheat become a single loaf. A carried bench frees its
-        // own slot while baking and existing seeds can take the next crop.
-        if (emergency && table && p.getInventory().countItem(Items.CRAFTING_TABLE) == 1
-                && p.getInventory().countItem(Items.WHEAT) < 3) {
-            int seeds = p.getInventory().countItem(Items.WHEAT_SEEDS);
-            if (seeds > 0 && seeds <= 52) slots = 1;
-        }
-        boolean bake = MealRun.portions(p) < 2
+        int wheat = Progression.count(p, Items.WHEAT);
+        int slots = harvestSlots(emergency, tables, RiversideGarden.seeds(p), wheat);
+        var yard = tasks.claims().meetingPoint();
+        boolean room = MealRun.portions(p) < 2
                 && p.getInventory().getNonEquipmentItems().stream().filter(net.minecraft.world.item.ItemStack::isEmpty)
-                .limit(slots).count() >= slots
-                && (table || patient != null && CraftPlan.prepare("crafting_table", 1, 2, MenuActions.inventory(p)).isPresent());
-        if (!bake && (!feed || patient != null)) return null;
+                .limit(slots).count() >= slots;
+        boolean bake = room && (tables > 0 || (patient != null || yard != null)
+                && CraftPlan.prepare("crafting_table", 1, 2, MenuActions.inventory(p)).isPresent());
+        boolean shift = patient == null && yard != null && p.getHealth() >= 14 && p.getFoodData().getFoodLevel() >= 14
+                && Math.floorMod(p.level().getOverworldClockTime(), 24000L) < 11000L;
+        boolean borrow = shift && room && !bake && wheat < 3;
+        if (!bake && !borrow && (!feed || patient != null)) return null;
+        // At most one unsolicited survey per tick. Leave meal requests independent.
+        if (patient == null) nextVolunteerCheck = tick + 1;
         int radius = !self && p.getHealth() >= 14 && p.getFoodData().getFoodLevel() >= 14 ? 48 : 24;
+        int rangeSqr = bake || feed ? radius * radius : FieldHelp.BENCH_RANGE_SQR;
         // Do not repeatedly send the whole crew to the closest immature
         // plot. Prefer useful visible work, then check an unvisited aisle.
-        RiversideGarden.Site patch = null, inspect = null;
-        double best = Double.POSITIVE_INFINITY, nearest = Double.POSITIVE_INFINITY;
+        RiversideGarden.Site patch = null;
+        FieldHelp borrowed = null;
+        FieldWork best = FieldWork.NONE;
+        double nearest = Double.POSITIVE_INFINITY;
         for (var garden : gardens.values()) {
             var site = garden.site();
-            if (site == null || Math.abs(site.center().getY() - p.getBlockY()) > 5) continue;
+            if (!garden.available(tick) || Math.abs(site.center().getY() - p.getBlockY()) > 5) continue;
             double d = site.center().distSqr(p.blockPosition());
-            if (d > radius * radius || d >= best || patient != null && site.center().distSqr(patient.blockPosition()) > 48 * 48
-                    || !site.accessible(p, tasks.claims())) continue;
-            if (canHarvest(p, site, feed, bake)) {
-                best = d;
-                patch = site;
-            } else if (!self && d < nearest && garden.worthChecking(tick)) {
+            if (d > rangeSqr || best == FieldWork.HARVEST && d >= nearest
+                    || patient != null && site.center().distSqr(patient.blockPosition()) > 48 * 48
+                    || !tasks.claims().availableStation(p, site.center()) || !site.accessible(p, tasks.claims())) continue;
+            var crops = FieldHelp.visible(p, site, tasks.claims());
+            if (borrow && borrowForHarvest(d, crops.ripe(), wheat) && site.established(p, tasks.claims())) {
+                borrow = false; // At most one short table search per survey.
+                borrowed = FieldHelp.borrow(tasks, p, site);
+                if (borrowed != null) {
+                    bake = true;
+                    patch = site;
+                    break;
+                }
+                if (!feed) return null;
+            }
+            if (!bake && !feed) continue;
+            var job = fieldWork(crops.ripe(), wheat, feed && crops.young() != null, bake, !self && garden.worthChecking(tick));
+            if (job != FieldWork.NONE && (job.compareTo(best) > 0 || job == best && d < nearest)) {
                 nearest = d;
-                inspect = site;
+                best = job;
+                patch = site;
             }
         }
-        if (patch == null) patch = inspect;
-        // A hungry resident can check an older crew plot across the hill
-        // before setting out on a long hunt. No remote crop reads. On arrival
-        // FieldHelp verifies the aisle and enough visible wheat for a loaf.
-        if (patch == null && self && (resting || emergency || p.getHealth() >= 8 && p.getFoodData().getFoodLevel() <= 12)
+        // A healthy food volunteer can also check a remembered crew plot from
+        // the build site. Only the walker at the aisle can confirm a harvest.
+        boolean atYard = shift && yard.distSqr(p.blockPosition()) <= 64 * 64;
+        // A spare log can travel to a remembered plot. Never cut it during a
+        // survey or use it to bypass a refused table beside the current aisle.
+        boolean portable = patch == null && atYard && borrow && !Workshop.waiting(tasks.claims(), p, false)
+                && p.getInventory().getNonEquipmentItems().stream().anyMatch(s -> s.is(ItemTags.LOGS));
+        boolean stock = atYard && (bake || portable);
+        boolean hungry = self && (crew || resting || emergency || p.getHealth() >= 8 && p.getFoodData().getFoodLevel() <= 12);
+        if (patch == null && (stock || hungry)
                 && !CaveAscent.underBank(p) && !CaveAscent.minePassage(p)) {
+            int height = crew || stock ? 40 : resting || emergency ? 6 : 16;
+            int range = crew || stock ? 112 : resting || emergency ? 24 : 64;
             patch = gardens.values().stream().filter(g -> g.worthChecking(tick)).map(KitchenGarden::site)
-                    .filter(f -> Math.abs(f.center().getY() - p.getBlockY()) <= (resting || emergency ? 6 : 16)
-                            && f.center().distSqr(p.blockPosition()) <= (resting || emergency ? 24 * 24 : 64 * 64)
-                            && f.accessible(p, tasks.claims()))
+                    .filter(f -> Math.abs(f.center().getY() - p.getBlockY()) <= height
+                            && f.center().distSqr(p.blockPosition()) <= range * range
+                            && (!portable || f.center().distSqr(p.blockPosition()) > FieldHelp.BENCH_RANGE_SQR)
+                            && tasks.claims().availableStation(p, f.center()) && f.accessible(p, tasks.claims()))
                     .min(java.util.Comparator.comparingDouble(f -> f.center().distSqr(p.blockPosition()))).orElse(null);
         }
         if (patch == null) return null;
-        for (var g : gardens.values()) if (patch.equals(g.site())) g.checking(tick);
-        nextHelp = tick + 200;
+        var visit = borrowed != null ? borrowed
+                : patient == null ? new FieldHelp(tasks, patch, bake || portable) : FieldHelp.meal(tasks, patch, emergency);
+        if (portable && !visit.carryLog(volunteer, p)) return null;
+        if (stock || !emergency && bake && crew) visit.stockUp();
+        for (var g : gardens.values()) if (patch.equals(g.site())) g.dispatch(tick);
+        nextHelp = tick + 20;
         helpAfter.put(volunteer,tick + (feed ? 600 : 1200));
         if (self) Olympus.LOG.info("event=field_meal agent={} center={}", p.getScoreboardName(), patch.center().toShortString());
-        return emergency ? FieldHelp.recovery(tasks, patch) : new FieldHelp(tasks,patch,bake);
+        return visit;
     }
 
     Civilization.Decision next(Agent agent, EntityPlayerMPFake p, Tasks tasks, int turns, int retries,

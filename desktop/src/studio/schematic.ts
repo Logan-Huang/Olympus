@@ -141,6 +141,11 @@ function encode(plan: StudioPlan): Uint8Array<ArrayBuffer> {
   nbt.tag(11, 'Offset'); nbt.int(3); nbt.int(0); nbt.int(0); nbt.int(0)
   nbt.tag(10, 'Metadata')
   nbt.tag(8, 'Name'); nbt.text(name)
+  if (plan.earthwork) {
+    nbt.tag(3, 'OlympusSiteFloor'); nbt.int(plan.earthwork.floor)
+    nbt.tag(3, 'OlympusSiteCut'); nbt.int(plan.earthwork.cut)
+    nbt.tag(3, 'OlympusSiteFill'); nbt.int(plan.earthwork.fill)
+  }
   if (sections) {
     nbt.tag(8, 'OlympusSections'); nbt.text(sections)
     nbt.tag(3, 'OlympusGround'); nbt.int(plan.ground ?? 0)

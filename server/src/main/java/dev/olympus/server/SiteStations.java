@@ -21,13 +21,16 @@ final class SiteStations {
     private final int[] owner, until;
     private final Map<BlockPos, int[]> poor = new HashMap<>();
     private final Map<Long, Integer> changes = new HashMap<>();
-    private int turns, tick, found = -1000;
+    private int turns, tick, found = -1000, nextOwner;
 
     SiteStations(int targets) {
         owner = new int[targets];
         until = new int[targets];
         Arrays.fill(owner, -1);
     }
+
+    /** Crew positions change whenever a helper leaves. A reservation follows the shift. */
+    int join() { return nextOwner++; }
 
     /** Whether this builder may search now. */
     boolean turn(int now) {

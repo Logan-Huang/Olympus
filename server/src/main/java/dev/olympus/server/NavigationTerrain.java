@@ -118,7 +118,7 @@ final class NavigationTerrain {
         surfaceOnly = true;
         return this;
     }
-    private Cell occupiedLip;
+    private Cell occupiedLip, vineHeel;
     private final Map<Cell, Surface> observations = new HashMap<>();
 
     NavigationTerrain(EntityPlayerMPFake player) {
@@ -340,16 +340,28 @@ final class NavigationTerrain {
                 return Surface.UNKNOWN;
             }
             double y = hit.getLocation().y;
+            boolean vine = false;
             if (!clear(px, y + 0.2, pz) || !clear(px, y + 1.1, pz) || !clear(px, y + 1.85, pz)) {
-                return Surface.UNKNOWN;
+                // A recovery can finish inside a vine. Only leave from a witnessed full tread
+                // already under the body. Never count the vine as support or a takeoff.
+                if (offset != 0 || !passing || !surfaceOnly || mineStairs || roof || survey
+                        || y != pos.getY() || y != player.getY() || !player.onGround() || player.isInLiquid()
+                        || !player.getBoundingBox().intersects(new AABB(pos)) || ice
+                        || !block.isCollisionShapeFullBlock(level, support) || !dryVine(pos)) return Surface.UNKNOWN;
+                vine = true;
             }
             var space = new AABB(x - 0.33, y, z - 0.33, x + 0.33, y + 1.8, z + 0.33);
             if (!survey && (cell.x() != player.getBlockX() || cell.z() != player.getBlockZ()) && occupied(space)) {
                 // Keep the cell impassable. Remember only a witnessed, level tread for edge recovery.
-                if (Math.abs(y - player.getY()) <= 0.01) occupiedLip = cell;
+                if (!vine && Math.abs(y - player.getY()) <= 0.01) occupiedLip = cell;
                 return Surface.UNKNOWN;
             }
             boolean here = offset == 0 && player.getBlockX() == cell.x() && player.getBlockZ() == cell.z();
+            if (vine) {
+                if (here) return new Surface(y, false);
+                vineHeel = cell;
+                return Surface.UNKNOWN;
+            }
             boolean takeoff = mineStairs && here;
             boolean above = clear(px, y + 2.1, pz, takeoff);
             boolean headroom = above && clear(px, y + 3.1, pz, takeoff);
@@ -390,6 +402,81 @@ final class NavigationTerrain {
             return new Surface(y, headroom || country && above, drop);
         }
         return Surface.UNKNOWN;
+    }
+
+    private boolean dryVine(BlockPos feet) {
+        var head = feet.above();
+        if (!Protection.permits(player, feet) || !Protection.permits(player, head)) return false;
+        double x = feet.getX() + .5, y = feet.getY(), z = feet.getZ() + .5;
+        return cast(x, y + .2, z).getType() == HitResult.Type.MISS
+                && cast(x, y + 1.1, z).getType() == HitResult.Type.MISS
+                && cast(x, y + 1.85, z).getType() == HitResult.Type.MISS
+                && vineColumn(level, feet);
+    }
+
+    static boolean vineColumn(ServerLevel level, BlockPos feet) {
+        boolean vine = false;
+        for (int i = 0; i < 2; i++) {
+            var pos = feet.above(i);
+            var state = level.getBlockState(pos);
+            if (state.isAir()) continue;
+            if (!state.is(Blocks.VINE) || dangerous(state) || !state.getCollisionShape(level, pos).isEmpty()) return false;
+            vine = true;
+        }
+        return vine;
+    }
+
+    // After crossing the edge the heels can still overlap the vine. The next sweep
+    // may shed that overlap, but the route planner must never select it as a step.
+    boolean leavingVine(Cell cell, Vec3 direction) {
+        return cell.equals(vineHeel) && movingAway(player.blockPosition(), cell, direction);
+    }
+
+    static boolean movingAway(BlockPos feet, Cell heel, Vec3 direction) {
+        double x = (feet.getX() - heel.x()) * direction.x, z = (feet.getZ() - heel.z()) * direction.z;
+        return x >= 0 && z >= 0 && x + z > 0;
+    }
+
+    /** Only for the last stride off a porch. Confirm both exposed halves again
+     * while the heels are still on them. A sideways stair is not a descent. */
+    boolean porchTread(BlockPos feet, Direction out) {
+        var support = feet.below();
+        if (!loaded(level, player.blockPosition(), support) || !Protection.canWalk(player, support)) return false;
+        var center = Vec3.atBottomCenterOf(feet);
+        var side = out.getUnitVec3().scale(.25);
+        var top = center.subtract(side);
+        var high = cast(top.x, top.y - .005, top.z);
+        if (!Sight.hits(high, support) || high.getDirection() != Direction.UP
+                || Math.abs(high.getLocation().y - top.y) > .01) return false;
+        var state = level.getBlockState(support);
+        if (dangerous(state)) return false;
+        boolean stair = TimberExit.downhill(state, out);
+        if (!stair && !state.isCollisionShapeFullBlock(level, support)) return false;
+        var toe = center.add(side).add(0, stair ? -.5 : 0, 0);
+        var low = cast(toe.x, toe.y - .005, toe.z);
+        return Sight.hits(low, support) && low.getDirection() == Direction.UP
+                && Math.abs(low.getLocation().y - toe.y) < .01
+                && (player.getY() == top.y || player.getY() == toe.y)
+                && clear(top.x, top.y + .2, top.z) && clear(top.x, top.y + 1.85, top.z)
+                && !occupied(new AABB(feet).expandTowards(0, 1, 0));
+    }
+
+    /** A flat path in daylight, one stair below. Never add this edge to the normal route graph. */
+    double porchLanding(BlockPos feet, Direction out) {
+        var support = feet.below();
+        if (!loaded(level, player.blockPosition(), support) || !Protection.canWalk(player, support)) return Double.NaN;
+        var point = Vec3.atBottomCenterOf(feet).add(out.getUnitVec3().scale(.25));
+        var hit = cast(point.x, point.y - .07, point.z);
+        if (!Sight.hits(hit, support) || hit.getDirection() != Direction.UP) return Double.NaN;
+        var state = level.getBlockState(support);
+        double y = hit.getLocation().y;
+        if (dangerous(state) || !(state.is(Blocks.DIRT_PATH) || state.isCollisionShapeFullBlock(level, support))
+                || y > point.y || y < point.y - 1.0 / 16) return Double.NaN;
+        double x = feet.getX() + .5, z = feet.getZ() + .5;
+        if (!clear(x, y + .2, z) || !clear(x, y + 1.1, z) || !clear(x, y + 1.85, z)
+                || !clear(x, y + 2.95, z) || !level.canSeeSky(feet.above())
+                || occupied(new AABB(x - .49, y, z - .49, x + .49, point.y + 3, z + .49))) return Double.NaN;
+        return y;
     }
 
     /** Emergency route only. Require the exposed top of a full natural block and
@@ -469,7 +556,11 @@ final class NavigationTerrain {
         // Walking into a patch does not authorize a builder to replace or break it.
         // A thin dusting has no collision. Keep the actual dry, witnessed
         // support checks. Never grant a building site or snow removal here.
+        // Field workers and anyone already standing in a planted row may walk through
+        // a dry crop. It remains occupied for surveys, building and clearing.
         return state.isAir() || state.is(Blocks.TORCH) || cover(state)
+                || passing && !survey && state.getBlock() instanceof net.minecraft.world.level.block.CropBlock
+                    && tilled() && !dangerous(state) && state.getCollisionShape(level, pos).isEmpty()
                 || passing && !survey && state.is(Blocks.SNOW) && !dangerous(state)
                     && state.getCollisionShape(level, pos).isEmpty()
                 || passing && (state.is(Blocks.WILDFLOWERS) || state.is(Blocks.PINK_PETALS) || state.is(Blocks.SUGAR_CANE)

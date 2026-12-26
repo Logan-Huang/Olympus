@@ -19,7 +19,9 @@ final class Tasks {
     private final ControllerLink controller;
     /** Portals and lava pools the crew has seen in this world. */
     final PortalBook portals;
-    Tasks(LiveSnapshot live, ControllerLink controller, ProjectJournal journal, StorageLedger storage, Landmarks landmarks, PortalBook portals) {
+    Tasks(LiveSnapshot live, ControllerLink controller, ProjectJournal journal, StorageLedger storage, Landmarks landmarks, PortalBook portals,
+          VillageWork village) {
+        this.village = village;
         this.landmarks = landmarks;
         this.portals = portals;
         this.claims = new Claims(journal, live.groves());
@@ -41,6 +43,7 @@ final class Tasks {
     final TidyStores tidy = new TidyStores();
     final StairMemory stairs = new StairMemory();
     final IronStock ironStock = new IronStock();
+    final VillageWork village;
     final Landmarks landmarks;
     final Settlement settlement;
     private final Map<Agent, Job> jobs = new HashMap<>();
@@ -443,7 +446,14 @@ final class Tasks {
                 else if (point == null && job != null && !job.skill().canResumeAway()) job.skill().displaced(player);
             }
             case AGAIN -> {
-                if (job != null) finish(agent, player, "failed", "stuck in the same place again and again");
+                if (job != null) {
+                    // A checkpoint can retain the original walk while a different route is in control.
+                    if (point == null && jobs.get(agent) == job && SchematicBuild.turnScoutAfterEscape(job.skill(), player))
+                        return true;
+                    if (point == null) SchematicBuild.stuckApproach(job.skill(), player.level().getServer().getTickCount(),
+                            () -> SchematicSupply.held(player));
+                    finish(agent, player, "failed", "stuck in the same place again and again");
+                }
             }
         }
         return true;
@@ -493,12 +503,14 @@ final class Tasks {
         Olympus.LOG.info("event=scout_stop agent={} id={} task={}", agent.alias(), job.id(), visit.detail());
     }
 
-    void tick(Agent agent, EntityPlayerMPFake player) {
+    /** Only the assigned skill that took this turn and is still running can accept follow-up work.
+     * A free escape owns its landing tick too, even though holes.leaving is already false then. */
+    Skill tick(Agent agent, EntityPlayerMPFake player) {
         var job = currentJob(agent,player);
-        if ((job == null || job.dimension() == player.level().dimension()) && escape(agent, player, job) || job == null) return;
+        if ((job == null || job.dimension() == player.level().dimension()) && escape(agent, player, job) || job == null) return null;
         if (job.dimension() != player.level().dimension() || Protection.blocked(player.level(), player.blockPosition())) {
             finish(agent, player, "failed", "dimension changed or inside protected area");
-            return;
+            return null;
         }
         try {
             var point = interrupted.get(agent);
@@ -509,42 +521,42 @@ final class Tasks {
                             : point.detour instanceof TreasureDig ? 480 : 240;
                     if (away >= limit || point.detour.tick(player) != Skill.Outcome.RUNNING)
                         point.endDetour(player);
-                    return;
+                    return null;
                 }
                 if (++point.ticks > 800) {
                     if (point.back != null) point.back.stop(player);
                     if (job.skill().displaced(player)) {
                         interrupted.remove(agent);
-                        return;
+                        return null;
                     }
                     finish(agent, player, "failed", "couldn't safely return to " + job.skill().detail());
-                    return;
+                    return null;
                 }
-                if (!player.onGround() && point.back == null) return;
+                if (!player.onGround() && point.back == null) return null;
                 // Check an automatic unload before retracing the route.
                 // A second interruption also clears the return walk.
                 if (point.back == null) {
                     String reason = MineStore.recheckAfterRecovery(job.skill(), player, away);
                     if (reason != null) {
                         finish(agent, player, "failed", reason);
-                        return;
+                        return null;
                     }
                 }
                 if (point.work != null && (point.back != null || player.position().distanceToSqr(
                         net.minecraft.world.phys.Vec3.atBottomCenterOf(point.work)) > 0.64)) {
                     if (point.back == null) point.back = new Walk(point.work, 0.24);
                     var outcome = point.back.tick(player);
-                    if (outcome == Skill.Outcome.RUNNING) return;
+                    if (outcome == Skill.Outcome.RUNNING) return null;
                     point.back.stop(player);
                     if (outcome == Skill.Outcome.FAILED) {
                         if (job.skill().displaced(player)) {
                             interrupted.remove(agent);
                             Olympus.LOG.info("event=task_displaced agent={} id={} at={} task={}", agent.alias(), job.id(),
                                     player.blockPosition().toShortString(), job.skill().detail());
-                            return;
+                            return null;
                         }
                         finish(agent, player, "failed", "unsafe return route to " + job.skill().detail());
-                        return;
+                        return null;
                     }
                 }
                 interrupted.remove(agent);
@@ -553,13 +565,13 @@ final class Tasks {
                         agent.alias(), job.id(), job.skill().skillName(), away);
             }
             var result = job.skill().tick(player);
-            if (result != Skill.Outcome.RUNNING) {
-                finish(agent, player, result == Skill.Outcome.SUCCESS ? "succeeded" : "failed", job.skill().detail());
-            }
+            if (result == Skill.Outcome.RUNNING) return job.skill();
+            finish(agent, player, result == Skill.Outcome.SUCCESS ? "succeeded" : "failed", job.skill().detail());
         } catch (RuntimeException e) {
             Olympus.LOG.error("event=task_error agent={} id={}", agent.alias(), job.id(), e);
             finish(agent, player, "failed", "unexpected interaction error");
         }
+        return null;
     }
 
     UUID yieldForRetreat(Agent agent, EntityPlayerMPFake player) {

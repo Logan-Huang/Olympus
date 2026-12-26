@@ -138,6 +138,40 @@ final class CrewStock {
                 || item.equals("chest") || item.equals("water_bucket") || item.endsWith("_bed");
     }
 
+    /** Admission estimate only. Count scarce ingredients through the vanilla batch sizes
+     * without running the recipe planner for every resident. A delivery still needs a real trip. */
+    record Inputs(int clay, int moss, int glass, int wool) {
+        boolean missing() { return clay > 0 || moss > 0 || glass > 0 || wool > 0; }
+
+        int brings(Map<String, Integer> pack, int directWool) {
+            return Math.min(clay, pack.getOrDefault("clay_ball", 0))
+                    + Math.min(moss, pack.getOrDefault("moss_block", 0) + pack.getOrDefault("vine", 0))
+                    + Math.min(glass, pack.getOrDefault("glass", 0))
+                    + Math.min(wool, Math.max(0, pack.getOrDefault("white_wool", 0) - directWool));
+        }
+    }
+
+    static int stairWool(Map<String, Integer> due, int stairsHeld) {
+        return 6 * Math.ceilDiv(Math.max(0, due.getOrDefault("white_wool_stairs", 0) - stairsHeld), 4);
+    }
+
+    static Inputs inputs(Map<String, Integer> due, Map<String, Integer> held) {
+        java.util.function.ToIntFunction<String> left = item -> Math.max(0,
+                due.getOrDefault(item, 0) - held.getOrDefault(item, 0));
+        // Six brick blocks make six walls. Spend held blocks before pricing the kiln run.
+        int blocks = Math.max(0, due.getOrDefault("bricks", 0) + 6 * Math.ceilDiv(left.applyAsInt("brick_wall"), 6)
+                - held.getOrDefault("bricks", 0));
+        int clay = 4 * blocks + 3 * left.applyAsInt("flower_pot") - held.getOrDefault("brick", 0)
+                - held.getOrDefault("clay_ball", 0);
+        int moss = left.applyAsInt("mossy_cobblestone") + left.applyAsInt("mossy_stone_bricks")
+                - held.getOrDefault("moss_block", 0) - held.getOrDefault("vine", 0);
+        int glass = 6 * Math.ceilDiv(left.applyAsInt("glass_pane"), 16) - held.getOrDefault("glass", 0);
+        // Reserve the wool blocks themselves before pricing the remaining stair batches.
+        int wool = stairWool(due, held.getOrDefault("white_wool_stairs", 0))
+                - Math.max(0, held.getOrDefault("white_wool", 0) - due.getOrDefault("white_wool", 0));
+        return new Inputs(Math.max(0, clay), Math.max(0, moss), Math.max(0, glass), Math.max(0, wool));
+    }
+
     /** Whether a bill still has a use for an item, as it is or as an ingredient. Follows at most 256 items. */
     static boolean uses(String item, Map<String, Integer> bill, List<SchematicMaterials.Recipe> recipes) {
         Set<String> wanted = new HashSet<>();

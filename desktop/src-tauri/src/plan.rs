@@ -129,8 +129,8 @@ pub fn draft(mut cmd: Command, input: Draft, closing: impl Fn() -> bool) -> Resu
         return Err("Invalid Studio draft");
     }
     configure(&mut cmd, "draft", &input)?;
-    // The controller spends up to 240 seconds on one design and its repairs.
-    request(cmd, closing, 320)
+    // Allow the controller its full design budget and time to start and exit.
+    request(cmd, closing, 15 * 60 + 20)
 }
 
 fn request<T: serde::de::DeserializeOwned>(

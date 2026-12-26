@@ -16,6 +16,7 @@ import java.util.Set;
 final class LoadedReturn extends JobSteps {
     record Evidence(int cobblestone, int deepslate, int ore, boolean full, boolean pick) {
         static final int MIN_RISE = 10;
+        static final int HAUL_RADIUS = 192;
         private static final int MAX_TREADS = 160;
 
         // Town is a horizontal landmark. Depth is paid for separately, one
@@ -28,7 +29,7 @@ final class LoadedReturn extends JobSteps {
         // trail on restart must not strand a full pack beyond the normal
         // regroup radius. Only extend travel to a known settlement.
         static boolean inHaulRange(int rise, double horizontalSquared) {
-            return rise >= -MAX_TREADS && rise <= MAX_TREADS && horizontalSquared <= 192 * 192;
+            return rise >= -MAX_TREADS && rise <= MAX_TREADS && horizontalSquared <= HAUL_RADIUS * HAUL_RADIUS;
         }
 
         // Losing a long branch can leave a loaded miner outside the ordinary
@@ -71,6 +72,42 @@ final class LoadedReturn extends JobSteps {
                     && cobblestone + deepslate >= 128;
         }
     }
+
+    /** One miner's optional rallies. A second walk from the same landing has
+     * already failed. Give the route watchdog a turn before asking again. */
+    static final class SiteRetry {
+        private static final int REST = 600;
+        private BlockPos landing, yard;
+        private int failedAt;
+
+        LoadedReturn plan(Tasks tasks, EntityPlayerMPFake p, BlockPos destination) {
+            var route = forSite(tasks, p, destination, 8);
+            if (route == null || waiting(p.blockPosition(), destination, p.level().getServer().getTickCount(),
+                    p.getInventory().getFreeSlot() < 0, p.getHealth(), p.getFoodData().getFoodLevel())) return null;
+            route.retry = this;
+            return route;
+        }
+
+        private static boolean sameLanding(BlockPos first, BlockPos here) {
+            return first.getY() == here.getY() && first.distSqr(here) <= 2;
+        }
+
+        void blocked(BlockPos first, BlockPos here, BlockPos home, int now) {
+            if (!sameLanding(first, here)) return;
+            landing = here.immutable();
+            yard = home.immutable();
+            failedAt = now;
+        }
+
+        boolean waiting(BlockPos here, BlockPos home, int now, boolean full, float health, int food) {
+            // A full bag may qualify for the mine exit. Never postpone a rescue.
+            return landing != null && !full && health > 12 && !MealPolicy.low(food, health)
+                    && now >= failedAt && now - failedAt < REST && yard.equals(home)
+                    && sameLanding(landing, here);
+        }
+    }
+
+    private SiteRetry retry;
     private final Tasks tasks;
     private final BlockPos home;
     private final boolean stairsOnly;
@@ -88,7 +125,7 @@ final class LoadedReturn extends JobSteps {
     private int lastRoof = Integer.MIN_VALUE;
     private int highest = Integer.MIN_VALUE;
     private int startY;
-    private boolean checked, climbing, approaching;
+    private boolean checked, climbing, approaching, surface;
     private int repairs, recentered;
     private boolean passage;
     private boolean exitOnly;
@@ -114,7 +151,7 @@ final class LoadedReturn extends JobSteps {
             return null;
         var here = p.blockPosition();
         if (!Evidence.inHaulRange(destination.getY() - here.getY(), here.atY(destination.getY()).distSqr(destination))
-                || p.position().distanceToSqr(net.minecraft.world.phys.Vec3.atBottomCenterOf(destination)) <= radius * radius)
+                || Walk.arrived(p.position(), Vec3.atBottomCenterOf(destination), radius))
             return null;
         var route = new LoadedReturn(tasks, destination, false, radius);
         route.siteHaul = true;
@@ -169,7 +206,12 @@ final class LoadedReturn extends JobSteps {
     /** It knows the stair and has its own ways up. Whoever queues on a narrow one stands in no hole. */
     @Override public boolean leavesHoles() { return true; }
 
+    // Tasks asks after a successful yield. A surface walk can plan from the dry
+    // landing. A mine tread, repair or underground approach still needs its checkpoint.
+    @Override public boolean canResumeAway() { return surface; }
+
     @Override boolean reposition(EntityPlayerMPFake p, Walk walk) {
+        surface = false;
         if (reportedTo != null) {
             if (walk.obstructed()) tasks.stairs.blocked(reportedFrom, reportedTo);
             reported.clear();
@@ -188,6 +230,7 @@ final class LoadedReturn extends JobSteps {
     }
 
     @Override void completed(EntityPlayerMPFake p, Skill child) {
+        surface = false;
         // A paid haul stops after eight treads even on a much deeper
         // branch. Search the new landing before attempting another lift.
         if (siteHaul && child instanceof CaveAscent && p.getBlockY() > highest
@@ -398,8 +441,13 @@ final class LoadedReturn extends JobSteps {
                 if (!stranded && !siteHaul) return fail("no safe haul landing · " + CaveAscent.landingView(p));
             }
             var escape = stranded ? CaveAscent.haul(p, tasks, home) : null;
-            if (escape == null && siteHaul && Prospect.packHeavy(p) && stock.atRim(failedWalks, drift))
+            if (escape == null && siteHaul && Prospect.packHeavy(p) && stock.atRim(failedWalks, drift)) {
                 escape = CaveAscent.siteBank(p, tasks, home);
+                if (escape == null && !stranded) {
+                    if (retry != null) retry.blocked(blocked, here, home, p.level().getServer().getTickCount());
+                    return fail("no safe site haul landing at " + here.toShortString());
+                }
+            }
             if (escape == null && !stranded) return fail("no established mining haul");
             if (escape == null) return fail("no witnessed mine exit · " + CaveAscent.landingView(p));
             climbing = true;
@@ -419,20 +467,24 @@ final class LoadedReturn extends JobSteps {
             return fail("no visible way out at " + here.toShortString());
         // Before founding a settlement we have no surface meeting point yet.
         if (exitOnly && !roof && lastRoof >= startY && here.getY() >= lastRoof + 2) return null;
+        // Keep a hard-won mine landing after exhausting its level and uphill approaches.
+        boolean keep = roof && uphill && checked && (!stairsOnly || passage && exitOnly) && here.getY() == highest
+                && (siteHaul || highest <= 50 && home.getY() - highest >= Evidence.MIN_RISE)
+                && CaveAscent.minePassage(p);
+        return approach(here, roof, uphill, keep, tasks.claims());
+    }
+
+    Walk approach(BlockPos here, boolean roof, boolean uphill, boolean keep, Claims claims) {
         approaching = true;
+        surface = false;
         var route = new Walk(home, radius).homeward();
         if (ravineBank && !roof && uphill) return route.surfaceTrip(here).mineApproach(highest);
-        if (roof && uphill) {
-            // The surface bearing can point straight back down a deep stair.
-            // Keep the landing once a local search in an enclosed passage
-            // has exhausted every level and uphill approach. A rescue can
-            // then start here without repeatedly jumping the same step.
-            boolean keep = checked && (!stairsOnly || passage && exitOnly) && here.getY() == highest
-                    && (siteHaul || highest <= 50 && home.getY() - highest >= Evidence.MIN_RISE)
-                    && CaveAscent.minePassage(p);
-            return route.mineApproach(highest, keep);
-        }
-        return roof || exitOnly ? route.surfaceTrip(here) : route.timberReturn(here, tasks.claims());
+        if (roof && uphill) return route.mineApproach(highest, keep);
+        // A stair survey has no permission to cut a new bank on the surface.
+        if (roof || exitOnly) return route.surfaceTrip(here);
+        if (stairsOnly) return route.surfaceHome(here);
+        surface = true;
+        return route.loadedReturn(here, claims);
     }
 
     // A high bank blocks the home bearing at eye level. Look along its face

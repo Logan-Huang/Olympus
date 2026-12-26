@@ -7,8 +7,8 @@ package dev.olympus.server;
  * <p>A campfire needs three sticks, one coal or charcoal and three logs at a crafting table, and
  * burns without fuel. A furnace needs eight cobblestone and fuel; the ordinary furnace menu
  * accepts coal, charcoal or planks. A field furnace is used only with a pickaxe, so it can be
- * packed again. Planks are preferred as fuel because they burn out with the last item, so the
- * furnace can be packed straight away. A campfire breaks into charcoal, so nothing is left behind.
+ * packed again. Keep the furnace menu's preference for spare coal when timber is scarce.
+ * A campfire breaks into charcoal, so nothing is left behind.
  */
 final class CookPlan {
     private CookPlan() {}
@@ -35,9 +35,12 @@ final class CookPlan {
     static final int NEAR_HOME = 32;
 
     /** Plank batches (one log each) so the furnace can cook every raw item, plus {@code reserved}
-     * planks for something else such as a table. Falls back to coal. −1 when neither suffices. */
+     * planks for something else such as a table. −1 when neither wood nor coal suffices. */
     static int fuel(Pack pack, int reserved) {
         int boards = Math.ceilDiv(pack.raw() * COOK_TICKS, PLANK_TICKS) + reserved;
+        // SmeltPlan would use one spare coal for a short batch instead of the newly milled boards.
+        if (pack.coal() >= SmeltPlan.SPARE_COAL && pack.raw() * COOK_TICKS <= COAL_TICKS)
+            boards = reserved;
         int batches = Math.max(0, Math.ceilDiv(boards - pack.planks(), 4));
         if (batches <= pack.logs()) return batches;
         if (pack.coal() * COAL_TICKS < pack.raw() * COOK_TICKS) return -1;

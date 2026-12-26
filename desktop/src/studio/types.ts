@@ -5,6 +5,7 @@ export type Grid = {palette: readonly string[]; cells: Uint16Array; blocks: numb
 export type StudioPlan = {name: string; width: number; height: number; depth: number; blocks: StudioBlock[]; preserveGround?: boolean; clearGround?: {x:number;z:number}[];
   /** Large designs carry their grid. `blocks` is then only spelled out when somebody asks for it. */
   grid?: Grid;
+  earthwork?: {cut:number;fill:number;floor:number};
   /** The parts of a megabase, written into the file so that crews can open them one after another. */
   sections?: readonly SectionTag[];
   /** The layer of a base that lies flush in the ground. Cellars are below it. */

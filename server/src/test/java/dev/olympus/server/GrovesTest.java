@@ -5,6 +5,22 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GrovesTest {
+    @Test void freshReceiptsRenewTheRetryBudgetButRepeatedLossesStop() {
+        var misses = new Groves.Misses();
+        for (int tree = 0; tree < 8; tree++) {
+            assertTrue(misses.retry(false, 5));
+            misses.rescan(tree * 5, tree * 5 + 5);
+        }
+        assertTrue(misses.retry(false, 5));
+        misses.rescan(40, 40);
+        assertTrue(misses.retry(false, 5));
+        misses.rescan(40, 39);
+        assertFalse(misses.retry(false, 5));
+        // Finish a standing trunk or dismantle its paid steps within the original allowance.
+        for (int i = 4; i <= 7; i++) assertTrue(misses.retry(true, 8));
+        assertFalse(misses.retry(true, 8));
+    }
+
     @Test void aHalfLoadGoesOnToTheNextGrove() {
         // Thirty-two ordered, twenty-one felled, and no free trunk left around.
         assertTrue(Groves.another(32, 21, 0, 1));

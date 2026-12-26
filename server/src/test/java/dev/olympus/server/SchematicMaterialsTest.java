@@ -67,6 +67,55 @@ class SchematicMaterialsTest {
         assertEquals(types, SchematicMaterials.allocate(sticks, Map.of("oak_planks", 1, "spruce_planks", 1)).inputs());
     }
 
+    @Test void stickCraftLeavesAnEntireFenceBatchInThePack() {
+        var routes = SchematicMaterials.routes(VanillaBook.RECIPES, SchematicPlan.SOURCES, SchematicPlan.SKILLS);
+        for (var wood : List.of("spruce", "birch")) {
+            String boards = wood + "_planks";
+            String spare = wood.equals("spruce") ? "birch_planks" : "spruce_planks";
+            var bill = Map.of(wood + "_fence", 3);
+            var stock = new java.util.HashMap<>(Map.of(boards, 4, spare, 2));
+            var quote = SchematicMaterials.plan(bill, stock, routes, wood + "_log");
+            assertTrue(quote.gather().isEmpty());
+            var sticks = quote.steps().stream().filter(s -> s.recipe().output().equals("stick")).findFirst().orElseThrow();
+            assertEquals(List.of(spare, spare), sticks.inputs());
+            var run = SchematicMaterials.allocate(sticks, stock);
+            assertEquals(sticks.inputs(), run.inputs());
+            assertEquals(1, run.affordable());
+            for (var id : run.inputs()) stock.merge(id, -1, Integer::sum);
+            stock.put("stick", sticks.recipe().count());
+            var after = SchematicMaterials.plan(bill, stock, routes, wood + "_log");
+            assertTrue(after.gather().isEmpty(), after.toString());
+            assertEquals(1, SchematicMaterials.allocate(after.steps().getLast(), stock).affordable());
+        }
+    }
+
+    @Test void identicalPacksHonorOppositeFenceOrdersAndRecheckMissingBoards() {
+        var routes = SchematicMaterials.routes(VanillaBook.RECIPES, SchematicPlan.SOURCES, SchematicPlan.SKILLS);
+        var stock = Map.of("spruce_planks", 4, "birch_planks", 4);
+        var spruce = SchematicMaterials.plan(Map.of("spruce_fence", 3), stock, routes).steps().getFirst();
+        var birch = SchematicMaterials.plan(Map.of("birch_fence", 3), stock, routes).steps().getFirst();
+        assertEquals(spruce.recipe(), birch.recipe());
+        assertEquals(List.of("birch_planks", "birch_planks"), SchematicMaterials.allocate(spruce, stock).inputs());
+        assertEquals(List.of("spruce_planks", "spruce_planks"), SchematicMaterials.allocate(birch, stock).inputs());
+        assertEquals(1, SchematicMaterials.allocate(spruce, stock).affordable());
+        var shortPack = Map.of("spruce_planks", 4, "birch_planks", 1);
+        var missing = SchematicMaterials.allocate(spruce, shortPack);
+        assertEquals(0, missing.affordable());
+        assertEquals(List.of("birch_planks"), missing.missing());
+        assertTrue(missing.inputs().isEmpty());
+        assertEquals(2, SchematicMaterials.allocate(spruce.recipe(), shortPack).affordable());
+    }
+
+    @Test void boardsOwedToTheWallAreClaimedBeforeAnEarlierFenceBuysSticks() {
+        var routes = SchematicMaterials.routes(VanillaBook.RECIPES, SchematicPlan.SOURCES, SchematicPlan.SKILLS);
+        var bill = Map.of("spruce_fence", 3, "spruce_planks", 2);
+        var stock = Map.of("spruce_planks", 6, "birch_planks", 2);
+        var quote = SchematicMaterials.plan(bill, stock, routes, "spruce_log");
+        assertEquals(Map.of("spruce_planks", 2), quote.fromStock());
+        assertTrue(quote.gather().isEmpty(), quote.toString());
+        assertEquals(List.of("birch_planks", "birch_planks"), quote.steps().getFirst().inputs());
+    }
+
     @Test void quartzIsGatheredRawAndChargedThroughBothRecipeSteps() {
         var raw = List.of("quartz");
         var recipes = List.of(

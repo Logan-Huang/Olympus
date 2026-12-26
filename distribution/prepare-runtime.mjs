@@ -106,8 +106,9 @@ function controller(tmp) {
   npm(dir, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', ...(cross ? ['--os=win32', '--cpu=x64'] : []))
   npm(dir, 'run', 'build')
   put(join(dir, 'package.json'), 'controller/package.json')
+  const drawingData = new Set(['blocks.json', 'examples/cottage.json', 'examples/lodge.json'])
   walk(join(dir, 'build', 'src'), (file, name) => {
-    if (name.endsWith('.js') && name !== 'credential.js') put(file, 'controller/build/src/' + name)
+    if (drawingData.has(name) || (name.endsWith('.js') && name !== 'credential.js')) put(file, 'controller/build/src/' + name)
   })
   // Only the platform's locked OS-vault binding is needed by optional ChatGPT sign-in.
   const target = winTarget ? 'win32-x64-msvc' : platform
@@ -115,6 +116,10 @@ function controller(tmp) {
   put(join(binding, 'keyring.' + target + '.node'), 'controller/build/src/plan-keyring.node')
   put(join(dir, 'node_modules', '@napi-rs', 'keyring', 'LICENSE'), 'licenses/keyring.txt')
   put(join(binding, 'LICENSE.third-party.md'), 'licenses/keyring-third-party.txt')
+  walk(join(dir, 'node_modules', 'undici'), (file, name) => {
+    if (name === 'LICENSE' || name === 'package.json' || name === 'index.js'
+        || name.startsWith('lib/') && (name.endsWith('.js') || name.endsWith('/LICENSE'))) put(file, 'controller/node_modules/undici/' + name)
+  })
   walk(join(dir, 'node_modules', 'zod'), (file, name) => {
     if (name === 'LICENSE' || name === 'package.json' || name === 'index.js'
         || name.startsWith('v4/') && name.endsWith('.js')) put(file, 'controller/node_modules/zod/' + name)

@@ -6,6 +6,7 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -86,6 +87,14 @@ final class HoleWatch {
             roams = false;
         }
 
+        /** A planned crossing has its own exit and timeout. Leave the failed
+         * land approach behind when the swimmer takes over. */
+        boolean crossing(int now, boolean deliberate, boolean urgent) {
+            if (!deliberate || urgent) return false;
+            settle(now);
+            return true;
+        }
+
         /** A walk was given up from here. Several legs of one plan fail at once and count once. */
         void refused(int now) {
             if (refusals > 0 && now >= lastRefusal && now - lastRefusal < APART) return;
@@ -133,14 +142,44 @@ final class HoleWatch {
         static final int SAME = 4, LATER = 12_000, BESIDE = 9, SOON = 600;
         private int firstX, firstY, firstZ, x, y, z, tick;
         private boolean any;
+        private HolePlan.At lastLanding, repeatedLanding;
+        private HolePlan.At firstTread;
+        private HolePlan.Side extension;
         int count;
+
+        /** Only completed exits count. A new attempt may itself be interrupted. */
+        void finish(boolean held, BlockPos exit) {
+            finish(held, exit, null);
+        }
+
+        void finish(boolean held, BlockPos exit, BlockPos opened) {
+            var at = held && exit != null ? HoleSight.at(exit) : null;
+            extension = null;
+            if (count == 0) firstTread = at != null && opened != null ? HoleSight.at(opened) : null;
+            // Two successes, both landing in fresh cuts. The second has extended the trench by one.
+            if (count == 1 && firstTread != null && lastLanding != null && at != null && exit.equals(opened)) {
+                for (var side : HolePlan.Side.values()) if (lastLanding.relative(side).equals(at)) extension = side;
+            }
+            repeatedLanding = at != null && at.equals(lastLanding) ? at : null;
+            lastLanding = at;
+        }
+
+        HoleExit prepare(HoleExit way, Map<BlockPos, Integer> costs, boolean held, int room) {
+            if (held && count == 2 && extension != null) way.trench(firstTread, lastLanding, extension);
+            return way.avoiding(costs, held ? repeatedLanding : null).room(room);
+        }
 
         /** @return whether this is the same place as last time. Otherwise it counts afresh. */
         boolean begins(int nx, int ny, int nz, int now) {
             int since = now - tick;
             boolean again = any && since >= 0 && (since < LATER && closer(nx - x, ny - y, nz - z, SAME)
                     || since < SOON && closer(nx - firstX, ny - firstY, nz - firstZ, BESIDE));
+            if (!again || since >= SOON || count >= 2) {
+                firstTread = null;
+                extension = null;
+            }
             if (!again) {
+                lastLanding = repeatedLanding = null;
                 firstX = nx;
                 firstY = ny;
                 firstZ = nz;
@@ -160,7 +199,8 @@ final class HoleWatch {
     private static final class Body {
         final Stay stay = new Stay();
         final Rounds rounds = new Rounds();
-        final Map<BlockPos, Integer> exits = new HashMap<>();
+        final Detours detours = new Detours();
+        final LinkedHashMap<BlockPos, Integer> exits = new LinkedHashMap<>();
         Vec3 goal;
         int goalTick = Integer.MIN_VALUE / 2, watched = Integer.MIN_VALUE / 2, quiet = Integer.MIN_VALUE / 2;
         /** Nothing to be done here for somebody without a job. One with a job may still have reason to leave. */
@@ -210,6 +250,43 @@ final class HoleWatch {
 
     private static Body body(EntityPlayerMPFake p) { return BODIES.computeIfAbsent(p.getUUID(), id -> new Body()); }
     private static int now(EntityPlayerMPFake p) { return p.level().getServer().getTickCount(); }
+
+    /** Recreating a Walk at the same shore should not replay the exact failed route.
+     * Keep only the last local miss of each kind per worker. A new landing or
+     * destination allows a fresh attempt. No terrain is inferred from a miss. */
+    static final class Detours {
+        // Taking one step sideways and back at the waterline is still the same attempt.
+        static boolean samePatch(BlockPos from, BlockPos to) {
+            return from.getY() == to.getY() && from.distSqr(to) <= 2;
+        }
+
+        private record Miss(BlockPos feet, Vec3 goal, int tick) {
+            boolean recent(BlockPos from, Vec3 to, int now) {
+                return now >= tick && now - tick < 400 && samePatch(feet, from) && goal.equals(to);
+            }
+        }
+
+        private Miss trail, skirt;
+        private boolean bothSides;
+
+        boolean tryTrail(BlockPos feet, Vec3 goal, int now) {
+            return trail == null || !trail.recent(feet, goal, now);
+        }
+
+        void missedTrail(BlockPos feet, Vec3 goal, int now) { trail = new Miss(feet.immutable(), goal, now); }
+
+        int skirtSide(BlockPos feet, Vec3 goal, int now) {
+            if (skirt == null || !skirt.recent(feet, goal, now)) return 1;
+            return bothSides ? 0 : -1;
+        }
+
+        void missedSkirt(BlockPos feet, Vec3 goal, int now, int side) {
+            bothSides = side == -1;
+            skirt = new Miss(feet.immutable(), goal, now);
+        }
+    }
+
+    static Detours detours(EntityPlayerMPFake p) { return body(p).detours; }
 
     /** A walk is under way to there. The furthest goal of a tick counts: the legs of a long walk are short. */
     static void wants(EntityPlayerMPFake p, Vec3 goal) {
@@ -354,6 +431,7 @@ final class HoleWatch {
             var result = body.exit.tick(p);
             return result == Skill.Outcome.RUNNING ? Turn.BUSY : done(p, body, result, now);
         }
+        if (body.stay.crossing(now, !p.isOnFire() && Swim.deliberate(p), body.urgent)) return Turn.NONE;
         var feet = p.blockPosition();
         body.stay.feet(feet.getX(), feet.getZ(), now);
         body.stay.job(busy);
@@ -410,16 +488,27 @@ final class HoleWatch {
         }
         body.hole = feet.immutable();
         body.holeTick = body.began = now;
-        var way = new HoleExit(claims, body.pressed ? HoleExit.pressed(claims) : HoleExit.ordinary(claims), errand ? body.goal : null).avoiding(Map.copyOf(body.exits)).room(room);
         body.held = !crown && !free;
         // The careful way down has not worked from here. Next time the last resort is allowed too.
         var descent = body.rounds.count > 0 ? new TreeDescent(claims).bold() : new TreeDescent(claims);
         // The job lies higher and this is the floor of a wide pit: a few steps on it are still in there.
         boolean sunk = free && errand && body.goal.y - p.getY() >= RIM && HoleExit.sunk(p);
+        var costs = exitCosts(body.exits, free && !sunk && body.rounds.count > 0);
+        var rules = body.pressed ? HoleExit.pressed(claims) : HoleExit.ordinary(claims);
+        var way = body.rounds.prepare(new HoleExit(claims, rules, errand ? body.goal : null), costs, body.held, room);
         body.exit = crown ? descent : sunk ? way.climb() : free ? way.stroll() : way;
         Olympus.LOG.info("event={} agent={} at={} cells={} busy={} waited={} again={}", crown ? "crown_found" : sunk ? "pit_found" : free ? "stuck_found" : "hole_found", p.getScoreboardName(), feet.toShortString(),
                 pocket.cells().size(), busy, body.stay.length(now), body.rounds.count);
         return Turn.START;
+    }
+
+    /** The open-ground walk only checks REFUSED. A soft cost still leaves a
+     * narrow pit's sole exit usable, but sends a stalled scout back in circles. */
+    static Map<BlockPos, Integer> exitCosts(Map<BlockPos, Integer> exits, boolean repeatedStroll) {
+        if (!repeatedStroll || exits.isEmpty()) return Map.copyOf(exits);
+        var avoid = new HashMap<BlockPos, Integer>();
+        for (var exit : exits.keySet()) avoid.put(exit, HolePlan.REFUSED);
+        return Map.copyOf(avoid);
     }
 
     private static boolean doors(EntityPlayerMPFake p, HolePlan.Pocket pocket) {
@@ -476,8 +565,12 @@ final class HoleWatch {
                 body.hole.toShortString(), p.blockPosition().toShortString(), now - body.began, exit.cuts(), exit.placed(), detail);
         body.shut = out ? null : p.blockPosition().immutable();
         body.shutTick = now;
+        body.rounds.finish(body.held, out ? exit.exit() : null, exit.openedTread());
         if (out) {
-            if (exit.exit() != null) body.exits.merge(exit.exit(), 150, Integer::sum);
+            if (exit.exit() != null) {
+                body.exits.merge(exit.exit(), HolePlan.REPEATED_EXIT, Integer::sum);
+                if (body.exits.size() > STARTS) body.exits.pollFirstEntry();
+            }
             // Back in the same hole after that: the way goes through it. Walks take another one from now on.
             if (body.rounds.count > 0 && !exit.climbed()) for (var cell : exit.hole()) remember(p, cell);
             body.quiet = now + 20;

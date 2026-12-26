@@ -60,6 +60,19 @@ final class NearbyWork {
     /** @param ready the block can be laid out of this builder's pack now; everything else comes after all of that */
     static int band(int y, int tries, boolean ready) { return y / SchematicOrder.BAND + tries / PATIENCE + (ready ? 0 : LATER); }
 
+    /** Misses already move a carried block back among its peers. They must not turn it into a supply trip. */
+    static int priority(boolean stocked, boolean craft, boolean equipped, boolean accessible) {
+        if (stocked) return 3;
+        if (!accessible) return 0;
+        return craft ? 2 : equipped ? 1 : 0;
+    }
+
+    /** Only plain, recoverable floor material. No containers, machines, gravity blocks or attachments. */
+    static boolean floorTile(String item) {
+        return item.equals("cobblestone") || item.equals("andesite") || item.equals("mossy_cobblestone")
+                || item.endsWith("_planks");
+    }
+
     /** @param supply how ready the material is, more is better; {@code cost} compares only within one band and supply */
     static boolean better(int band, int supply, double cost, int bestBand, int bestSupply, double bestCost) {
         if (band != bestBand) return band < bestBand;

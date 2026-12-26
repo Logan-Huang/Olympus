@@ -15,12 +15,13 @@ export interface Note {
 /** A design request also carries the map and the offers of a whole site. Talk stays short. */
 export const bodyLimit = (purpose: Purpose) => purpose === 'design' ? 8000 : 512;
 /** A design may be drawn, checked and repaired twice before the answer is final. */
-export const patience = (purpose: Purpose) => purpose === 'design' ? 310_000 : 50_000;
+export const designMinutes = 15;
+export const patience = (purpose: Purpose) => purpose === 'design' ? designMinutes * 60_000 + 10_000 : 50_000;
 export const Body = z.string().trim().min(1).max(8000).refine(text =>
   !/[§\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(text) && !text.normalize('NFKC').trimStart().startsWith('/'));
 const reply = z.object({
   nonce: z.uuid(), alias: z.string().regex(/^[a-zA-Z0-9_]{1,13}$/), purpose: z.enum(['design', 'talk']),
-  status: z.enum(['pending', 'succeeded', 'failed', 'cancelled']), elapsedMs: z.int().min(0).max(310_000),
+  status: z.enum(['pending', 'succeeded', 'failed', 'cancelled']), elapsedMs: z.int().min(0).max(patience('design')),
   text: z.string().max(48_064).refine(text => !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(text)),
   timestamp: z.int().nonnegative(), source: z.enum(['ollama', 'chatgpt', 'api', 'server', 'deterministic', 'fallback']),
 }).refine(r=>r.purpose==='design'||r.elapsedMs<=120_000).refine(r=>r.text.length<=320||r.purpose==='design'&&r.status==='succeeded'&&r.source==='chatgpt'

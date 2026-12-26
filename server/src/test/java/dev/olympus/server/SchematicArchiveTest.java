@@ -94,7 +94,8 @@ class SchematicArchiveTest {
     @Test
     void rejectsMalformedTemporaryEntries() {
         assertThrows(IllegalArgumentException.class, () -> site(List.of(List.of(1, -60))));
-        assertThrows(IllegalArgumentException.class, () -> site(List.of(List.of(1, -60, 2, 2))));
+        assertEquals(2, site(List.of(List.of(1, -60, 2, 2))).temporary().getFirst().get(3));
+        assertThrows(IllegalArgumentException.class, () -> site(List.of(List.of(1, -60, 2, 3))));
         assertThrows(IllegalArgumentException.class, () -> site(List.of(List.of(1, -60, 2, 1, 1))));
     }
 }

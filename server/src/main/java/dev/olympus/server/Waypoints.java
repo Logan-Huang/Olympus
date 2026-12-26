@@ -32,6 +32,14 @@ final class Waypoints {
     record Bearing(int forward, int side, int rise) {}
 
     static Bearing hillside(double distance, double previous, boolean longHaul) {
+        return hillside(distance, previous, longHaul, false);
+    }
+
+    static Bearing hillside(double distance, double previous, boolean longHaul, boolean loaded) {
+        // A loaded miner can emerge on a rim near the far end of the haul range.
+        // Try one contour there without aiming down into the cut just climbed.
+        if (loaded && longHaul && previous == 0 && distance >= 112 && distance <= LoadedReturn.Evidence.HAUL_RADIUS)
+            return new Bearing(12, -34, 0);
         if (!Double.isFinite(distance) || distance < 16 || distance >= (longHaul ? 112 : 64)) return null;
         if (previous > 0) {
             // Keep the hard-won ground on the second crossing. Walk a little
@@ -48,6 +56,8 @@ final class Waypoints {
 
     private final double x, y, z, radius;
     private final boolean canopy;
+    private final boolean bearing;
+    private boolean preferAscent;
     private final Set<Cell> recent;
     private final List<Pocket> pockets;
     private final Pocket leave;
@@ -104,6 +114,12 @@ final class Waypoints {
      * away from that pocket's centre. */
     Waypoints(Cell origin, Surface floor, double x, double y, double z, double radius,
               Collection<Cell> recent, boolean canopy, List<Pocket> pockets, Pocket leave) {
+        this(origin, floor, x, y, z, radius, recent, canopy, pockets, leave, false);
+    }
+
+    Waypoints(Cell origin, Surface floor, double x, double y, double z, double radius,
+              Collection<Cell> recent, boolean canopy, List<Pocket> pockets, Pocket leave, boolean bearing) {
+        this.bearing = bearing;
         this.pockets = List.copyOf(pockets);
         this.leave = leave;
         this.span = leave != null ? WIDE_SPAN : SPAN;
@@ -122,7 +138,16 @@ final class Waypoints {
         }
     }
 
+    /** A loaded return to a known, higher floor may see just one tread of the way up. */
+    Waypoints preferAscent() {
+        preferAscent = !bearing && !canopy && leave == null && y - start.step.y() > NavigationRoute.verticalTolerance(radius);
+        return this;
+    }
+
     private double remaining(Cell cell, double height) {
+        // A compass direction has no destination altitude. Score horizontal
+        // progress only. Visit still checks every rise, drop and landing.
+        if (bearing && !canopy) return Math.max(0, cell.distance(x, z) - radius);
         // The trunk of a reported tree can be directly underneath its crown. A visible
         // lower landing on the outside is a better approach than circling above the trunk.
         double elevation = Math.max(0, Math.abs(height - y) - NavigationRoute.verticalTolerance(radius));
@@ -182,7 +207,13 @@ final class Waypoints {
                 double progress = start.remaining - node.remaining;
                 double distance = cell.distance(start.step.cell().x() + 0.5, start.step.cell().z() + 0.5);
                 // Prefer new viewpoints even if moving along the edge briefly increases distance.
-                double score = 1.4 * progress + distance - node.penalty;
+                // From a steep bank only the very next tread may be visible.
+                // Seven sideways steps along it must not beat one step forward.
+                double score = (bearing && !canopy && leave == null && progress > 0 ? 1.4 + span : 1.4)
+                        * progress + distance - node.penalty;
+                if (preferAscent && node.step.y() > start.step.y() && node.step.y() <= y
+                        && cell.distance(x, z) < start.step.cell().distance(x, z) && !recent.contains(cell))
+                    score += span;
                 if (alongEdge != null && progress < 3) {
                     var from = start.step.cell();
                     int along = (cell.x() - from.x()) * (alongEdge.x() - from.x())
@@ -219,7 +250,9 @@ final class Waypoints {
         var floor = neighbors.floor(cell);
         // A report can be one block above the surrounding ground. Accept a landing
         // inside its normal arrival band. The observed fall limit and headroom still apply.
-        double approach = canopy && Math.abs(floor.y() - y) <= NavigationRoute.verticalTolerance(radius)
+        // A compass leg may descend a witnessed bank. The fall still requires
+        // an unobstructed column and the player's safe fall distance.
+        double approach = bearing || canopy && Math.abs(floor.y() - y) <= NavigationRoute.verticalTolerance(radius)
                 ? floor.y() : y;
         if (!floor.reachableFrom(neighbors.floor(from.step.cell()), approach)) return;
         double rise = floor.y() - from.step.y();

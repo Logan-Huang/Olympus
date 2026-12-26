@@ -21,7 +21,7 @@ final class RepairCase {
             steps = steps == null ? List.of() : steps.stream().map(List::copyOf).toList();
             boxes = boxes == null ? List.of() : List.copyOf(boxes);
             if (id == null || id.length() > 160 || name == null || name.length() > 64 || repaired < 0 || steps.size() > 8192
-                    || steps.stream().anyMatch(p -> p.size() != 3 && !(p.size() == 4 && p.get(3) == 1)) || boxes.size() > 64)
+                    || steps.stream().anyMatch(p -> !SchematicArchive.validStep(p)) || boxes.size() > 64)
                 throw new IllegalArgumentException("Invalid repair");
         }
     }

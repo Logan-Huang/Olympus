@@ -1,3 +1,4 @@
+import { siteStamp } from './studio/earthworks';
 import { useState, type FormEvent } from 'react';
 import { AlertTriangle, ArrowRight } from 'lucide-react';
 import type { Control, Monitor } from './monitor';
@@ -208,6 +209,10 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
       if (!selected.success || !m.host?.blueprintFiles.includes(selected.data)) { fail('Choose an available blueprint file.'); return; }
       action = { type: 'preview', file: selected.data };
     } else if (request.type === 'hallCrew') {
+      if(area?.siteFloor!==undefined&&(!useArea||changed||!m.studioPlan||!area.stamp||
+        area.stamp!==siteStamp(m.data?.surface,m.studioPlan,{x:area.near[0],z:area.near[2]}))){
+        fail('The hillside changed. Review the site in Design studio before sending the crew.');return;
+      }
       if (useArea&&!near) {fail('Choose a known dry center on the map.');return;}
       if (!approved || !(plan?.custom || plan?.schematic) || previewSignature(plan)!==approved || useArea && area!==m.studioArea) {
         fail('The plan or site changed. Review the preview again.'); return;
@@ -379,14 +384,14 @@ function Order({ monitor: m, request, close }: { monitor: Monitor; request: Stan
           <div><dt>Placements</dt><dd>{m.data.project.total}</dd></div>
         </dl>}
         {request.type==='hallCrew' ? <>
-          <label className="row"><input type="checkbox" checked={useArea} onChange={e=>focusArea(e.target.checked)}/>
+          <label className="row"><input type="checkbox" disabled={area?.siteFloor!==undefined} checked={useArea} onChange={e=>focusArea(e.target.checked)}/>
             Build at a map location{area?.district&&!changed?' · '+area.district:''}</label>
           {useArea&&<>
             <div className="form-pair">{(['x','z'] as const).map(axis=>
-              <label key={axis}>Center {axis.toUpperCase()}<input required value={center[axis]}
+              <label key={axis}>Center {axis.toUpperCase()}<input required readOnly={area?.siteFloor!==undefined} value={center[axis]}
                 onChange={e=>setCenter({...center,[axis]:e.target.value})}/></label>)}</div>
             <small className="form-help" aria-live="polite">{plan&&near?
-              plotText(footprint({x:near[0],z:near[2]},modelSize(plan)))+' · Floor Y '+near[1]+'. The crew walks there first.'
+              plotText(footprint({x:near[0],z:near[2]},modelSize(plan)))+' · Floor Y '+(area?.siteFloor??near[1])+(area?.siteFloor!==undefined?'. Terraced for this site. Change the plot in Studio.':'. The crew walks there first.')
               :'Enter whole numbers at a known dry spot on the map.'}</small>
           </>}
         </> : area&&<label className="row"><input type="checkbox" checked={useArea} onChange={e=>focusArea(e.target.checked)}/>

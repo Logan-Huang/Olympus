@@ -59,7 +59,7 @@ public final class FoodTripProbe {
         }
         boolean trip = tasks.skill(agent).equals("foodtrip");
         if (mode.equals("reports") && trip)
-            check(p.getZ() >= origin.z - 8, "Set off toward a reported breeding pair");
+            check(p.getZ() >= origin.z - 8, "Set off toward a breeding pair or an out-of-range report");
         if (waystation != null && !missing && tasks.report(agent).contains("cooking at a furnace on the way")) {
             // Simulate the portable station's owner packing it before Atlas arrives.
             p.level().setBlockAndUpdate(waystation, Blocks.AIR.defaultBlockState());
@@ -153,8 +153,21 @@ public final class FoodTripProbe {
         level.getServer().tickRateManager().setTickRate(80);
         origin = p.position();
         home = p.blockPosition();
+        check(FoodTrip.canDepart(p), "No departure from the open flat starting ground");
         var bag = p.getInventory();
         bag.clearContent();
+        if (mode.equals("furnace")) {
+            // Test-only full pack. Check the ordinary hand swap and cargo before issuing the trip kit.
+            for (int i = 0; i < 35; i++) bag.setItem(i, new ItemStack(Items.DIRT, 64));
+            bag.setItem(35, new ItemStack(Items.SPRUCE_LOG, 12));
+            var carried = new CarriedRock();
+            check(FoodTrip.alcoveSpace(p, StockProbe.tasks(), carried) != null && bag.getFreeSlot() >= 0
+                    && p.getOffhandItem().is(Items.DIRT) && p.getOffhandItem().getCount() == 64
+                    && bag.countItem(Items.SPRUCE_LOG) == 12, "Lost cargo making room at the field furnace");
+            check(carried.restore(p) && bag.countItem(Items.DIRT) == 35 * 64 && p.getOffhandItem().isEmpty(),
+                    "Could not restore the held stack");
+            bag.clearContent();
+        }
         bag.setItem(0, new ItemStack(Items.STONE_AXE));
         switch (mode) {
             case "home", "reports" -> {
@@ -205,8 +218,9 @@ public final class FoodTripProbe {
                 wild.add(spawn(level, EntityTypes.COW, 2, 96));
                 waystation = home.offset(4, 0, 96);
                 level.setBlockAndUpdate(waystation, Blocks.FURNACE.defaultBlockState());
-                // Test-only crew reports, neither group visible at home.
+                // Test-only reports. The closest on the map is far above Atlas.
                 var reports = StockProbe.tasks().claims().herds;
+                reports.remember("sheep", home.getX(), home.getY() + 200, home.getZ() - 30, 4, level.getGameTime());
                 reports.remember("pig", home.getX(), home.getY(), home.getZ() - 64, 2, level.getGameTime());
                 reports.remember("cow", home.getX() + 2, home.getY(), home.getZ() + 96, 1, level.getGameTime());
             }

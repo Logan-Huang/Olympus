@@ -20,14 +20,19 @@ record WayWant(String item, int count) {
 
     /**
      * The kinds worth a look, those of the house itself before its flowers and the largest part first.
-     * @param due raw material that nobody has or brings, @param main what the trip itself is for. More than a handful of one
-     *            kind is a trip of its own: at the lodge of the 24th seven who went for logs dug four hundred sand on the way,
-     *            where eighty-four were due, and some of them sat in the pit for thousands of ticks
+     * @param due raw material that nobody has or brings, @param main what the trip itself is for. Keep large sand
+     *            orders on their own trips. Two clay blocks pay for the smallest bulk furnace load.
      */
     static List<WayWant> of(Map<String, Integer> due, String main, Predicate<String> equipped) {
         var wants = new ArrayList<WayWant>();
         due.forEach((item, count) -> {
-            if (count > 0 && count <= SupplyPlan.HANDFUL && !item.equals(main) && passing(item) && equipped.test(item)) wants.add(new WayWant(item, count));
+            if (count <= 0 || item.equals(main) || !passing(item)) return;
+            int take = count <= SupplyPlan.HANDFUL ? count : switch (item) {
+                case "clay_ball" -> SupplyPlan.LEAST;
+                case "moss_block", "vine" -> SupplyPlan.FEW;
+                default -> 0;
+            };
+            if (take > 0 && equipped.test(item)) wants.add(new WayWant(item, take));
         });
         wants.sort(Comparator.comparing((WayWant want) -> Trim.late(want.item())).thenComparing(want -> -want.count()).thenComparing(WayWant::item));
         return List.copyOf(wants.subList(0, Math.min(KINDS, wants.size())));

@@ -55,3 +55,20 @@ test('unknown sites fall back to house alone and distant updates do not reset th
   assert.equal(landscape(plan,siteTiles(surface,{...origin,x:0},plan)),undefined);
   assert.equal(landscape(plan,siteTiles(surface,{...origin,z:0},plan)),undefined);
 });
+
+test('older plant pixels do not become one- and two-block dirt pillars beside the house',()=>{
+  const values=[(1<<9)+65+69,(7<<9)+65+70,(1<<9)+65+69,(7<<9)+65+71,(1<<9)+65+69,(1<<9)+65+71];
+  const view={...plan,blocks:[]};
+  const preview=landscape(view,siteTiles({colors:[],tiles:[tile(-1,-1,values)]},origin,view))!;
+  assert.equal(preview.drop,0);
+  assert.deepEqual(preview.blocks.slice(0,6).map(p=>p.y),[0,0,0,0,0,2]);
+});
+
+test('steep ground under the paid floor stays at the mapped height and reports its drop',()=>{
+  const patch=(color:number,y:number)=>siteTiles({colors:[],tiles:[tile(-1,-1,[(color<<9)+65+y])]},origin,plan);
+  const hill=landscape(plan,patch(1,63))!;
+  assert.equal(hill.drop,7);
+  assert.equal(hill.blocks[0]?.y,-6);
+  assert.equal(landscape(plan,patch(7,71))?.blocks[0]?.y,1);
+  assert.equal(landscape(plan,patch(12,62))?.drop,0);
+});

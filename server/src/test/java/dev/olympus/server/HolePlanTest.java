@@ -14,6 +14,13 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HolePlanTest {
+    @Test void reserveOnlyDropsTheWorkerCanTake() {
+        assertFalse(BankFill.safeDrop(12.5f, 5));
+        assertTrue(BankFill.safeDrop(12.5f, 3));
+        assertTrue(BankFill.safeDrop(15, 6));
+        assertFalse(BankFill.safeDrop(20, 8));
+    }
+
     /** Flat ground with its surface at feet height 0. Everything is in view unless it is said not to be. */
     private static final class Land implements HolePlan.Ground {
         final Map<At, Kind> changed = new HashMap<>();
@@ -43,6 +50,23 @@ class HolePlanTest {
         }
 
         boolean hole(int x, int y, int z) { return HolePlan.pocket(this, new At(x, y, z)).hole(); }
+    }
+
+    @Test void upwardEscapeRequiresStockAndASafeVisibleCut() {
+        var land = new Land().set(Kind.FIRM, 0, 2, 0);
+        var feet = new At(0, 0, 0);
+        var head = feet.above(2);
+        var plan = new HolePlan(land, 1, 0, 0, 0);
+        assertEquals(List.of(head), plan.digUp(feet).cuts());
+        assertNull(new HolePlan(land, 0, 0, 0, 0).digUp(feet));
+        land.falling.add(head.above());
+        assertNull(plan.digUp(feet));
+        land.falling.clear();
+        land.kept.add(head);
+        assertNull(plan.digUp(feet));
+        land.kept.clear();
+        land.changed.put(head, Kind.UNKNOWN);
+        assertNull(plan.digUp(feet));
     }
 
     private static final int[][] TWO = {{0, 0}, {0, 1}};
@@ -132,6 +156,39 @@ class HolePlanTest {
     @Test void aBlockFromThePackIsTheQuickestWayUp() {
         assertEquals(List.of(Act.PILLAR, Act.CLIMB), acts(new Land().dig(2, TWO).plan(0, -2, 0, 5)));
         assertEquals(List.of(Act.PILLAR, Act.PILLAR, Act.CLIMB), acts(new Land().dig(3, TWO).plan(0, -3, 0, 5)));
+    }
+
+    @Test void anExposedRiseNeedsTheStockFloorAndClearanceForItsLedge() {
+        var ledge = new Land().dig(6, new int[]{0, -1}, new int[]{0, 1}, new int[]{-1, 0});
+        ledge.cut = HolePlan.NEVER;
+        for (int y = 0; y < 3; y++) ledge.set(Kind.FIRM, 1, y, 0);
+        assertNull(ledge.plan(0, 0, 0, 1));
+        assertEquals(List.of(Act.PILLAR, Act.PILLAR, Act.CLIMB), acts(ledge.plan(0, 0, 0, 2)));
+        for (var hidden : List.of(new At(0, 1, 0), new At(0, 2, 0), new At(0, 3, 0), new At(0, 4, 0),
+                new At(1, 2, 0), new At(1, 3, 0), new At(1, 4, 0))) {
+            var seen = ledge.kind(hidden);
+            ledge.changed.put(hidden, Kind.UNKNOWN);
+            assertNull(ledge.plan(0, 0, 0, 2), hidden.toString());
+            ledge.changed.put(hidden, seen);
+        }
+        // A visible overhead obstruction can still be cleared before spending the first support.
+        ledge.cut = 17;
+        for (int y = 0; y < 3; y++) ledge.kept.add(new At(1, y, 0));
+        var head = new At(0, 2, 0);
+        ledge.changed.put(head, Kind.FIRM);
+        var plan = ledge.plan(0, 0, 0, 2);
+        assertEquals(List.of(Act.PILLAR, Act.PILLAR, Act.CLIMB), acts(plan));
+        assertEquals(List.of(head), plan.first().cuts());
+        ledge.kept.add(head);
+        assertNull(ledge.plan(0, 0, 0, 2));
+    }
+
+    @Test void anEnclosedSingleCellCanStillRiseWithoutSeeingTheRim() {
+        var shaft = new Land().dig(20, new int[]{0, 0});
+        shaft.cut = HolePlan.NEVER;
+        var plan = shaft.plan(0, -20, 0, 2);
+        assertFalse(plan.open());
+        assertEquals(List.of(Act.PILLAR, Act.PILLAR), acts(plan));
     }
 
     @Test void emptyHandsCutOneBlockOutOfAShallowHole() {
@@ -374,6 +431,22 @@ class HolePlanTest {
         assertTrue(headway.made(new At(0, 0, 0), 1, 1000), "not longer than 300 ticks");
         assertFalse(headway.made(new At(0, 0, 0), 1, 1001));
         assertTrue(headway.made(new At(5, 0, 0), 1, 1400), "a cell further on");
+    }
+
+    @Test void slowAlternatingEscapesResetButReturningToTheSameHoleStillCounts() {
+        // Observed recovery positions, with 35/50 seconds expressed at nominal 20 TPS.
+        // These are hole starts, not the origins of compass walks.
+        var alternating = new HoleWatch.Rounds();
+        var same = new HoleWatch.Rounds();
+        int tick = 0;
+        for (int i = 0; i < 4; i++) {
+            boolean first = i % 2 == 0;
+            assertFalse(first ? alternating.begins(18, 64, 325, tick) : alternating.begins(14, 68, 328, tick));
+            assertEquals(0, alternating.count);
+            assertEquals(i > 0, same.begins(18, 64, 325, tick));
+            assertEquals(i, same.count);
+            tick += first ? 700 : 1000;
+        }
     }
 
     @Test void twoPitsThatLeadIntoEachOtherAreOnePlace() {

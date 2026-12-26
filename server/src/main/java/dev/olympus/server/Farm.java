@@ -30,7 +30,15 @@ import java.util.UUID;
 
 /** Harvest one mature crop. Only a gardener tending its own first wheat may use fresh seed drops. */
 final class Farm implements Skill {
-    private enum Stage { APPROACH, SEED, REPLANT, PICKUP }
+    enum Stage {
+        APPROACH, SEED, RETURN_SEED, REPLANT, PICKUP;
+
+        // The drop can lead us to another edge of this crop. Never retry from the return leg.
+        boolean canReturn(Vec3 cut, Vec3 here) {
+            return this == SEED && here.distanceToSqr(cut) <= 3 * 3
+                    && here.subtract(cut).horizontalDistanceSqr() > .22 * .22;
+        }
+    }
     private record Crop(Item seed, Item yield) {}
     private static final Map<Block, Crop> CROPS = Map.of(
             Blocks.WHEAT, new Crop(Items.WHEAT_SEEDS, Items.WHEAT),
@@ -87,7 +95,7 @@ final class Farm implements Skill {
         }
         return switch (stage) {
             case APPROACH -> approach(player);
-            case SEED -> recoverSeed(player);
+            case SEED, RETURN_SEED -> recoverSeed(player);
             case REPLANT -> replant(player);
             case PICKUP -> pickup(player);
         };
@@ -147,6 +155,8 @@ final class Farm implements Skill {
                 || !player.hasCorrectToolForDrops(state) || !(state.getDestroyProgress(player, player.level(), target) >= 1)) {
             return fail("no clear harvest and planting reach");
         }
+        // Remember the actual checked footing, which can differ from the navigation goal.
+        if (firstCrop) stance = player.position();
         // These crops have zero hardness. Vanilla processes their entire break on the first press.
         player.connection.handlePlayerAction(new ServerboundPlayerActionPacket(
                 Action.START_DESTROY_BLOCK, target, hit.getDirection(), 0));
@@ -172,7 +182,13 @@ final class Farm implements Skill {
 
     private Outcome recoverSeed(EntityPlayerMPFake player) {
         int seed = slot(player, crop.seed);
-        if (seed < 0) {
+        if (stage == Stage.RETURN_SEED) {
+            if (seed < 0 || !field.accessible(player, claims) || !Protection.canWalk(player, BlockPos.containing(stance)))
+                return fail("lost seed or garden access");
+            var movement = recovery ? navigator.recover(player, stance, .22) : navigator.tick(player, stance, .22);
+            if (movement == Navigator.Result.WALKING) return Outcome.RUNNING;
+            if (movement != Navigator.Result.ARRIVED) return fail("return to crop " + movement);
+        } else if (seed < 0) {
             var item = visibleDrop(player, crop.seed);
             if (item == null) return fail("no visible seed to replant");
             return approachDrop(player, item);
@@ -180,12 +196,20 @@ final class Farm implements Skill {
         navigator.stop(player);
         if (!player.onGround() || player.getDeltaMovement().horizontalDistance() > 0.03) return Outcome.RUNNING;
         if (!Craft.select(player, seed)) return fail("cannot select recovered seed");
-        stage = Stage.REPLANT;
         return replant(player);
     }
 
     private Outcome replant(EntityPlayerMPFake player) {
-        if (ownWheat && !field.established(player, claims)) return fail("garden or water changed");
+        if (ownWheat && !field.established(player, claims)) {
+            // A ripe neighbor can hide the far path after a seed pickup. Keep the cut and
+            // both claims, then check the whole field again from the original stance.
+            if (!stage.canReturn(stance, player.position()) || !field.accessible(player, claims))
+                return fail("garden or water changed");
+            stage = Stage.RETURN_SEED;
+            detail = "returning with the seed to replant";
+            return Outcome.RUNNING;
+        }
+        stage = Stage.REPLANT;
         var soil = target.below();
         // Only inspect the soil once harvest has actually exposed its upper face.
         var hit = Sight.aim(player, soil, Vec3.atCenterOf(soil).add(0, 0.43, 0));

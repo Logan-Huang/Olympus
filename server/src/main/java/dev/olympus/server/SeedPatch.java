@@ -3,6 +3,7 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -33,6 +34,21 @@ final class SeedPatch extends JobSteps {
         if (Farm.slot(p, Items.BONE_MEAL) < 0 && Farm.slot(p, Items.BONE) < 0) return null;
         return available(p, claims, pos, Blocks.MOSS_BLOCK)
                 ? new SeedPatch(claims, pos, Blocks.MOSS_BLOCK, "growing a moss patch") : null;
+    }
+
+    /** A lone block on an unsuitable surface is still worth harvesting directly. */
+    boolean canSpreadMoss(EntityPlayerMPFake p) {
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var next = ground.relative(side);
+            if (next.equals(p.blockPosition().below()) || claims.building(next) || claims.inYard(next)
+                    || claims.nearSettlement(next) || !Protection.permits(p, next)) continue;
+            var hit = Sight.ray(p, aim(next));
+            if (!Sight.hits(hit, next) || hit.getDirection() != Direction.UP) continue;
+            var state = p.level().getBlockState(next);
+            if (!state.is(Blocks.MOSS_BLOCK) && state.is(BlockTags.MOSS_REPLACEABLE)
+                    && p.level().getBlockState(next.above()).isAir()) return true;
+        }
+        return false;
     }
 
     static SeedPatch grass(EntityPlayerMPFake p, Claims claims, String purpose) {

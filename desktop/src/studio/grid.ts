@@ -2,7 +2,7 @@ import type { Grid, StudioBlock, StudioPlan } from './types.ts';
 
 /** A plan around a grid. A quarter of a million block objects are only made if something needs them. */
 export function gridPlan(name:string,{width,depth,height}:{width:number;depth:number;height:number},grid:Grid,
-  base:Pick<StudioPlan,'sections'|'ground'>={}):StudioPlan {
+  base:Pick<StudioPlan,'sections'|'ground'|'earthwork'>={}):StudioPlan {
   let blocks:StudioBlock[]|undefined;
   return {name,width,depth,height,grid,...base,get blocks() { return blocks??=unpack(width,depth,grid); }};
 }

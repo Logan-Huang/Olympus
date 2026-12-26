@@ -8,7 +8,7 @@ const maximum = 20 * 1024 * 1024;
 type Tags = Map<string, number | string | Uint8Array | Tags | null>;
 
 // Read the bounded subset produced by Studio. Ignore offsets and metadata other
-// than the display name. Never interpret entities, commands or external assets.
+// than the display name and bounded grading statistics. Never interpret entities, commands or external assets.
 function readTags(bytes:Uint8Array) {
   const data=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   const decoder=new TextDecoder();
@@ -105,7 +105,12 @@ function decode(bytes:Uint8Array, file:string):StudioPlan {
   const title=metadata instanceof Map && metadata.get('Name');
   const name=typeof title==='string' && title.trim() && title.length<=128 && !/[\p{Cc}\p{Cf}\uFFFD]/u.test(title)
     ? title : file.replace(/\.schem$/i,'');
-  return gridPlan(name,{width,depth,height},{palette,cells,blocks});
+  const floor=metadata instanceof Map&&metadata.get('OlympusSiteFloor');
+  const cut=metadata instanceof Map&&metadata.get('OlympusSiteCut');
+  const fill=metadata instanceof Map&&metadata.get('OlympusSiteFill');
+  const site=typeof floor==='number'&&floor>=0&&floor<height&&typeof cut==='number'&&cut>=0&&cut<=volume
+    &&typeof fill==='number'&&fill>=0&&fill<=blocks?{earthwork:{floor,cut,fill}}:{};
+  return gridPlan(name,{width,depth,height},{palette,cells,blocks},site);
 }
 
 export async function readSchematic(file:File):Promise<StudioPlan> {

@@ -17,6 +17,9 @@
 .studio-caption small { display:block;font:11.5px/1.45 var(--mono);margin-top:4px; }
 .studio-caption i { margin-inline:8px;color:var(--muted); }
 .studio-caption .actions { gap:3px; }
+.studio-caption:has(.studio-return) { flex-wrap:wrap;gap:10px; }
+.studio-caption .studio-return { max-width:100%;min-width:0;color:var(--amber); }
+.studio-return span { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .studio-tools { display:flex;flex-direction:column; --pad:clamp(16px,1.45vw,24px); }
 @media (min-width:791px) {
   .studio-grid .studio-tools {max-height:max(570px,calc(100dvh - 161px));overflow-y:auto;scrollbar-gutter:stable;}

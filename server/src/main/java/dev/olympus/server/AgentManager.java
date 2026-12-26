@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 /** All operations, including spawn completion, run on the dedicated server thread. */
@@ -221,8 +222,15 @@ final class AgentManager {
 
     private static final int TREE_TIME = 900;
 
+    // A swim stroke can briefly release SURFACE in midair. Only a distant vacancy starts a new approach.
+    static boolean backfillNeedsLanding(BlockPos feet, BlockPos rally, boolean grounded, boolean inLiquid) {
+        return (!grounded || inLiquid) && rally != null && feet.distSqr(rally) > 32 * 32;
+    }
+
     private void maintainConstruction() {
         int now = server.getTickCount();
+        // Expire even without a vacancy, including planning turns between maintenance passes.
+        var cook = returnedCook.advance(now, performance.active());
         if (now % 20 != 0) return;
         if (schematics != null) receipts.tick(server, schematics.sites(), tasks.homes);
         for (var b : construction()) if (b instanceof BaseProject house && house.misplaced()
@@ -242,9 +250,12 @@ final class AgentManager {
                 var p = online(next);
                 // A long surface walk cannot begin in a shaft. Let the miner finish escaping first.
                 if (p.level() != server.overworld() || p.getHealth() <= 6 || p.getFoodData().getFoodLevel() < 5
+                        || backfillNeedsLanding(p.blockPosition(), center, p.onGround(), p.isInLiquid())
                         || center != null && p.blockPosition().distSqr(center) > 32 * 32
                         && (CaveAscent.underBank(p) || p.getBlockY() < center.getY() - 24 && CaveAscent.enclosed(p))
                         && (!(b instanceof SchematicBuild) || LoadedReturn.forSite(tasks, p, center, 8) == null)) continue;
+                // Keep looking for a replacement while this cook awaits the first ordinary meal decision.
+                if (next.equals(cook) && !next.equals(prior)) continue;
                 freeBuilder(next);
                 b.transfer(prior, next);
                 if (b == project) assignBuilder(project, next);
@@ -358,7 +369,8 @@ final class AgentManager {
         this.conversations = new Conversations(server, controller, library, this::team, this::answerQuestion, live);
         conversations.technical(technical);
         this.tasks = new Tasks(live, controller, journal, StockArchive.of(server.overworld()), initiative.landmarks(),
-                new PortalBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)));
+                new PortalBook(server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)), initiative.village());
+        tasks.claims().vision.forage.open(server.overworld());
         live.access.notes(tasks.portals, tasks.claims().vision.forage);
         if (schematics != null) this.tasks.claims().drawn(schematics);
         tasks.homes.sites(() -> schematics == null ? List.of() : schematics.sites());
@@ -548,13 +560,13 @@ final class AgentManager {
                     if (planningEnabled && (server.getTickCount() + agent.id().hashCode()) % 10 == 0
                             && initiative.mode(agent).equals("civilization"))
                         tasks.scoutStop(agent, independentForage.get(agent), player);
-                    tasks.tick(agent, player);
+                    var step = tasks.tick(agent, player);
                     // A confirmed click can leave a single tick between construction jobs.
                     // Take a pending repair here even when the next planning turn is later.
-                    var step = tasks.job(agent);
                     // The ground of a damaged building has a helper of its own.
                     if (planningEnabled && SchematicBuild.betweenJobs(step, player) && !repairs.working(agent)
-                            && Craters.available(player.level()) && tasks.assigned(agent, step) && canPatch(agent)) {
+                            && Craters.available(player.level()) && tasks.assigned(agent, step) && canPatch(agent)
+                            && !SchematicBuild.payGradeFirst(step, player)) {
                         var repair = Craters.offer(agent, player, tasks);
                         if (repair != null) SchematicBuild.patchGround(step, repair);
                     }
@@ -574,6 +586,7 @@ final class AgentManager {
             var runtime = Runtime.getRuntime();
             performance.sample(server.getAverageTickTimeNanos() / 1e6,
                     (runtime.totalMemory() - runtime.freeMemory()) / (double) runtime.maxMemory());
+            returnedCook.cadence(performance.active());
         }
         if (!planningEnabled && server.getTickCount() >= planningResumes) planningEnabled = true;
         if (!stopped && server.getTickCount() % performance.active().decisionInterval() == 0) {
@@ -630,6 +643,7 @@ final class AgentManager {
     }
 
     private void interrupt(Agent agent, EntityPlayerMPFake player) {
+        returnedCook.interrupt(agent);
         peers.forget(agent);
         idle.forget(agent);
         routine.forget(agent);
@@ -752,6 +766,18 @@ final class AgentManager {
         return false;
     }
 
+    private void startForage(Agent patient, EntityPlayerMPFake recipient, Skill own) {
+        meals.start(patient);
+        releaseScouts(java.util.List.of(patient));
+        initiative.provision(patient, own.detail());
+        tasks.start(patient, recipient, UUID.randomUUID(), own, result -> {
+            int now = server.getTickCount();
+            meals.finish(patient, patient, now, result.status().equals("succeeded"));
+            initiative.outcome(result, now);
+            if (result.status().equals("succeeded")) initiative.nextDecision(patient, now);
+        });
+    }
+
     private boolean deliverMeal(java.util.List<Agent> idle, int tick) {
         var hungry = active.keySet().stream().filter(a -> meals.ready(a, tick, requestsFood(a)))
                 .sorted(java.util.Comparator.comparing((Agent a) -> !reflexes.requestsFood(a))
@@ -768,15 +794,7 @@ final class AgentManager {
                 if (own == null && (resting || meals.overdue(patient, tick)))
                     own = initiative.reliefField(patient, recipient, tasks, recipient);
                 if (own != null) {
-                    meals.start(patient);
-                    releaseScouts(java.util.List.of(patient));
-                    initiative.provision(patient, own.detail());
-                    tasks.start(patient, recipient, UUID.randomUUID(), own, result -> {
-                        int now = server.getTickCount();
-                        meals.finish(patient, patient, now, result.status().equals("succeeded"));
-                        initiative.outcome(result, now);
-                        if (result.status().equals("succeeded")) initiative.nextDecision(patient, now);
-                    });
+                    startForage(patient, recipient, own);
                     return true;
                 }
             }
@@ -807,7 +825,7 @@ final class AgentManager {
                     if (!urgent && (!resting || !initiative.canShare(donor) || player.distanceToSqr(recipient) > 24 * 24
                             || Provisions.count(player) == 0 || MealRun.crowded(recipient, player))) continue;
                     delivery = reliefScout.plan(player, tasks, journal.settlement(), recipient, requested,
-                            reflexes.combat(donor), () -> reflexes.meeting(patient, player),
+                            reflexes.combat(donor), urgent ? plan -> reflexes.meeting(patient, player, plan) : null,
                             () -> initiative.reliefField(donor, player, tasks, recipient));
                     if (delivery == null) continue;
                 } else if (source == MealRun.Source.EMERGENCY) {
@@ -838,7 +856,8 @@ final class AgentManager {
             }
             // Nobody nearby could help. Look farther afield for game, cook it and come home.
             var trip = available && !resting ? meals.expedition(patient, recipient, tasks, journal.settlement(),
-                    reflexes.combat(patient), initiative.home(patient), tick) : null;
+                    reflexes.combat(patient), initiative.home(patient), tick,
+                    tasks.busy(patient) || initiative.onExpedition(patient) ? 0 : nextContribution.getOrDefault(patient, 0)) : null;
             if (trip != null) {
                 meals.start(patient);
                 meals.tripStarted(patient);
@@ -847,8 +866,7 @@ final class AgentManager {
                 tasks.start(patient, recipient, UUID.randomUUID(), trip, result -> {
                     int now = server.getTickCount();
                     boolean fed = result.status().equals("succeeded");
-                    meals.tripFinished(patient, now, fed);
-                    meals.finish(patient, patient, now, fed);
+                    meals.huntEnded(patient, now, result.status(), trip.returnedEmpty(recipient));
                     initiative.outcome(result, now);
                     if (fed) initiative.nextDecision(patient, now);
                 });
@@ -983,6 +1001,318 @@ final class AgentManager {
     /** Residents a site still has room for after this round. They do not set out on a trip of their own before the next one. */
     private final Set<Agent> wanted = new HashSet<>();
 
+    private final KitchenTurns cooks = new KitchenTurns();
+
+    static boolean kitchenOpen(int residents, SupplyRoster supply) {
+        return residents >= 12 && supply.count(SupplyRoster.Duty.FOOD) == 0;
+    }
+
+    static boolean unanswered(MealRequests meals, Agent patient, int tick) {
+        return meals.overdue(patient, tick) && meals.ready(patient, tick, true);
+    }
+
+    /** Save ready deliveries and the timber for later courses, including small orders for trim. */
+    static Set<String> kitchenReserve(List<CrewBalance.Site> sites) {
+        var reserve = new HashSet<String>();
+        for (var site : sites) {
+            for (var line : site.due().entrySet()) {
+                String item = line.getKey();
+                if (line.getValue() <= site.held().getOrDefault(item, 0)) continue;
+                if (site.open().containsKey(item)) reserve.add(item);
+                String bark = SchematicRules.unstripped(item);
+                String input = bark == null ? item : bark;
+                String log = SchematicMaterials.raw(input, SchematicPlan.SOURCES);
+                if (!HouseEnvelope.log(log)) continue;
+                reserve.add(log);
+                if (CraftPlan.logFamily(input) != null) {
+                    reserve.add(input);
+                    reserve.add(item);
+                } else reserve.add(CraftPlan.logFamily(log) + "_planks");
+            }
+        }
+        return reserve;
+    }
+
+    enum KitchenPrep { SURVEY, FIELD, MEAL }
+
+    /** Rank only plain, unreserved stock. The chosen hand still needs a real stove, bench or field visit. */
+    static KitchenPrep kitchenPrep(Map<String, Integer> held, int slots, java.util.function.BooleanSupplier field) {
+        int wheat = held.getOrDefault("wheat", 0);
+        int tables = held.getOrDefault("crafting_table", 0);
+        if (wheat >= 3 || held.keySet().stream().anyMatch(id -> SmeltPlan.RECIPES.contains("cooked_" + id))
+                && SmeltPlan.fuel(1, held, ignored -> false).isPresent()) return KitchenPrep.MEAL;
+        if ((tables > 0 || CraftPlan.tableWood(held))
+                && slots >= VillageWork.harvestSlots(false, tables, held.getOrDefault("wheat_seeds", 0), wheat)
+                && field.getAsBoolean()) return KitchenPrep.FIELD;
+        return KitchenPrep.SURVEY;
+    }
+
+    record Cook(Agent agent, float health, int food, boolean nearby, KitchenPrep prep) {
+        Cook(Agent agent, float health, int food, boolean nearby) {
+            this(agent, health, food, nearby, KitchenPrep.SURVEY);
+        }
+        boolean fit() { return health >= 14 && food >= 16; }
+    }
+
+    static final class KitchenTurns {
+        private final DecisionTurns turns = new DecisionTurns();
+        private final Map<Agent, Integer> retry = new java.util.HashMap<>();
+        private int nextSurvey;
+        private int rotateUntil;
+        private boolean triedPrep;
+        private int checked = -1;
+        private Agent waiting;
+
+        // Multiple optional construction launches share the same decision tick.
+        boolean check(int tick) {
+            if (checked == tick) return false;
+            checked = tick;
+            waiting = null;
+            return true;
+        }
+
+        Agent waiting(int tick) { return checked == tick ? waiting : null; }
+
+        void deferRecruitment(int tick, Set<Agent> free, Set<Agent> able, Set<Agent> wanted) {
+            var hand = waiting(tick);
+            if (hand == null) return;
+            able.remove(hand);
+            free.remove(hand);
+            wanted.add(hand);
+        }
+
+        boolean begin(int tick) {
+            if (tick < nextSurvey) return false;
+            nextSurvey = tick + 40;
+            return true;
+        }
+
+        List<Cook> order(List<Agent> roster, Map<Agent, Cook> free, int tick) {
+            var candidates = turns.order(roster, List.copyOf(free.keySet())).stream().map(free::get).toList();
+            return tick < rotateUntil ? candidates.stream().filter(Cook::fit).toList() : kitchenOrder(candidates);
+        }
+
+        Cook select(List<Cook> ordered, int tick, boolean daylight, java.util.function.Predicate<Agent> safe) {
+            // One equipped hand may jump the queue. If that survey misses too,
+            // keep the original whole-roster rotation until work or a quiet spell.
+            if (tick >= rotateUntil) triedPrep = false;
+            Cook next = null;
+            for (var cook : ordered) {
+                if (tick < retry.getOrDefault(cook.agent(), 0)) continue;
+                if (next == null || daylight && !triedPrep && cook.nearby() && cook.prep().compareTo(next.prep()) > 0)
+                    next = cook;
+            }
+            if (next == null) return null;
+            boolean equipped = daylight && next.nearby() && next.prep() != KitchenPrep.SURVEY;
+            if (tick < nextSurvey && !equipped) return null;
+            if (!safe.test(next.agent())) {
+                failed(next.agent(), tick);
+                return null;
+            }
+            if (begin(tick)) {
+                if (equipped) triedPrep = true;
+                return next;
+            }
+            // Only defer optional work until the next survey. Revalidate every decision round.
+            waiting = next.agent();
+            return null;
+        }
+
+        void failed(Agent helper, int tick) { retry.put(helper, tick + 200); }
+
+        void surveyed(Agent helper, int tick, boolean foundWork) {
+            turns.dispatched(helper);
+            if (!foundWork) failed(helper, tick);
+            // While surveys keep missing, let the whole roster rotate past the yard.
+            rotateUntil = foundWork ? 0 : tick + 200;
+        }
+    }
+
+    /** Keep the rotating turn order within each group. Only free hands enter this list. */
+    static List<Cook> kitchenOrder(List<Cook> turns) {
+        var yard = new ArrayList<Cook>();
+        var away = new ArrayList<Cook>();
+        for (var cook : turns) {
+            if (!cook.fit()) continue;
+            (cook.nearby() ? yard : away).add(cook);
+        }
+        yard.addAll(away);
+        return yard;
+    }
+
+    // A nearby meeting point would enable the longer yard-to-field route.
+    static boolean localHarvest(long clock, BlockPos feet, BlockPos yard) {
+        return Math.floorMod(clock, 24000L) < 11000L && (yard == null || feet.distSqr(yard) > 64 * 64);
+    }
+
+    /** Work where the volunteer is. No trip to the yard, seed search or new planting. */
+    private Skill localKitchen(Agent helper, EntityPlayerMPFake p) {
+        var work = MealRequests.bake(tasks, p, 2);
+        if (work == null) work = MealRequests.cooking(tasks, p, 3);
+        if (work != null) return work;
+        if (!localHarvest(p.level().getOverworldClockTime(), p.blockPosition(), tasks.claims().meetingPoint())) return null;
+        work = Provisions.berries(p, tasks.claims());
+        if (work != null) return work;
+        // Visit an existing local field (48 blocks, five vertical), with a second loaf if ripe.
+        work = tasks.village.helpFields(helper, p, tasks, null);
+        if (work instanceof FieldHelp field) field.stockUp();
+        return work;
+    }
+
+    private record KitchenShift(Skill work, Agent patient, BooleanSupplier emergency) {}
+    private final CookTurn returnedCook = new CookTurn();
+
+    // One site FOOD shift at a time. No task or meal is reserved while waiting for the planner.
+    static final class CookTurn {
+        private record Offer(Agent helper, Agent patient, int finished, int interval, BooleanSupplier eligible) {}
+        private Offer pending;
+
+        void after(Tasks.Completion result, Agent patient, int now, Performance.Budget budget, BooleanSupplier eligible) {
+            pending = result.status().equals("succeeded") && patient != null && eligible.getAsBoolean()
+                    ? new Offer(result.agent(), patient, now, budget.decisionInterval(), eligible) : null;
+        }
+
+        void interrupt(Agent agent) {
+            if (pending != null && (agent.equals(pending.helper()) || agent.equals(pending.patient()))) pending = null;
+        }
+
+        void cadence(Performance.Budget budget) {
+            if (pending != null && pending.interval() != budget.decisionInterval()) pending = null;
+        }
+
+        Agent advance(int now, Performance.Budget budget) {
+            cadence(budget);
+            var offer = pending;
+            if (offer == null) return null;
+            int age = now - offer.finished();
+            int wait = Math.floorMod(-offer.finished(), offer.interval());
+            if (age < 0 || age > wait || !offer.eligible().getAsBoolean()) {
+                pending = null;
+                return null;
+            }
+            // Maintenance precedes planning on a shared tick. Include that pass, then forget the offer.
+            if (age == wait) pending = null;
+            return offer.helper();
+        }
+    }
+
+    // A field visit can end outside ordinary delivery range. Keep the cook on the same shift
+    // for a return to the active yard unless a local patient can already be served.
+    private KitchenShift kitchenReturn(Skill work, Agent helper, EntityPlayerMPFake p, List<SchematicBuild> sites, int tick) {
+        var local = new KitchenShift(work, null, () -> false);
+        if (!(work instanceof FieldHelp || work instanceof Workshop.BenchJob)) return local;
+        var kitchen = work instanceof FieldHelp field ? field.aisleFeet() : p.position();
+        var offer = local;
+        var selected = KitchenReturn.Recipient.NONE;
+        for (var patient : active.keySet()) {
+            if (!KitchenReturn.open(meals, helper, patient, tick)) continue;
+            var recipient = onlineOrNull(patient);
+            if (recipient == null || recipient.level() != p.level() || recipient.isInvisibleTo(p)
+                    || !requestsFood(patient) || !MenuActions.hasRoom(recipient, net.minecraft.world.item.Items.BREAD.getDefaultInstance())) continue;
+            BooleanSupplier urgent = () -> reflexes.requestsFood(patient)
+                    && MealPolicy.critical(recipient.getFoodData().getFoodLevel(), recipient.getHealth());
+            // Miners cannot make the longer local relief trip with a single portion.
+            if (KitchenReturn.nearby(kitchen, recipient.position(), Civilization.miner(helper) && urgent.getAsBoolean())) return local;
+            if (selected == KitchenReturn.Recipient.MEMBER) continue;
+            for (var site : sites) {
+                java.util.function.Supplier<KitchenReturn.Recipient> role = () -> KitchenReturn.recipient(tasks.claims(),
+                        site, patient, recipient.blockPosition(), urgent.getAsBoolean(),
+                        !tasks.busy(patient) && !projectMember(patient) && !conversations.pending(patient));
+                var target = role.get();
+                if (target.compareTo(selected) <= 0) continue;
+                BooleanSupplier requested = () -> onlineOrNull(helper) == p && onlineOrNull(patient) == recipient
+                        && !paused.contains(helper) && !projectMember(helper) && !conversations.pending(helper)
+                        && initiative.canShare(helper) && reflexes.state(helper).isEmpty()
+                        && role.get() == target && requestsFood(patient)
+                        && KitchenReturn.open(meals, helper, patient, server.getTickCount());
+                BooleanSupplier emergency = () -> target == KitchenReturn.Recipient.MEMBER && urgent.getAsBoolean();
+                var candidate = KitchenReturn.attach(work, kitchen, p, recipient, tasks.claims(), site, requested, emergency);
+                if (candidate == work) continue;
+                selected = target;
+                var before = KitchenReturn.Bread.read(p);
+                offer = new KitchenShift(candidate, patient, () -> planningEnabled && !stopped
+                        && !tasks.busy(helper) && !routine.holding(helper)
+                        && requested.getAsBoolean() && emergency.getAsBoolean()
+                        && p.onGround() && !p.isUsingItem() && Farm.ready(p) && recipient.isAlive() && !recipient.isRemoved()
+                        && p.level() == server.overworld() && p.level() == recipient.level() && !recipient.isInvisibleTo(p)
+                        && KitchenReturn.inBounds(p.blockPosition(), site.rally(), recipient.blockPosition())
+                        && KitchenReturn.nearby(p.position(), recipient.position(), true)
+                        && KitchenReturn.Bread.read(p).paidSingleSince(before)
+                        && KitchenReturn.canCarryLast(true, MealRun.portions(p), p.getHealth(), p.getFoodData().getFoodLevel(), false)
+                        && MealRun.lastResort(p, recipient) && MenuActions.hasRoom(recipient, net.minecraft.world.item.Items.BREAD.getDefaultInstance())
+                        && Protection.permits(p, p.blockPosition()) && Protection.permits(p, site.rally())
+                        && Protection.permits(p, recipient.blockPosition()) && Protection.permits(recipient, recipient.blockPosition()));
+                break;
+            }
+        }
+        return offer;
+    }
+
+    /** A drawing can offer work to every free resident before personal food shifts run.
+     * Spend at most one dispatch on actual food work. Never pull a worker off a job. */
+    private boolean siteKitchen(List<SchematicBuild> sites, Map<Agent, EntityPlayerMPFake> able, int tick) {
+        if (!cooks.check(tick) || sites.isEmpty() || able.isEmpty() || !kitchenOpen(active.size(), supplyRoster)) return false;
+        if (active.keySet().stream().noneMatch(a -> unanswered(meals, a, tick) && requestsFood(a))) return false;
+        boolean day = Math.floorMod(server.overworld().getOverworldClockTime(), 24000L) < 11000L;
+        boolean cooling = tick < cooks.nextSurvey;
+        if (cooling && (!day || cooks.triedPrep && tick < cooks.rotateUntil)) return false;
+        var free = new LinkedHashMap<Agent, Cook>();
+        Set<String> reserve = null;
+        for (var helper : able.keySet()) {
+            var p = able.get(helper);
+            if (tasks.busy(helper) || routine.holding(helper) || !initiative.canShare(helper)) continue;
+            boolean nearby = sites.stream().anyMatch(site -> p.blockPosition().distSqr(site.rally()) <= 64 * 64);
+            if (cooling && !nearby) continue;
+            var cook = new Cook(helper, p.getHealth(), p.getFoodData().getFoodLevel(), nearby);
+            if (!cook.fit() || p.getInventory().getFreeSlot() < 0 || MealRun.spare(p)) continue;
+            var held = SchematicSupply.held(p);
+            if (day && nearby && !held.isEmpty()) {
+                int slots = (int) p.getInventory().getNonEquipmentItems().stream().filter(s -> s.isEmpty()).count();
+                var prep = kitchenPrep(held, slots, () -> tasks.village.kitchenField(helper, p.blockPosition(),
+                        tasks.claims().meetingPoint(), tick, center -> tasks.claims().availableStation(p, center)));
+                cook = new Cook(helper, cook.health(), cook.food(), true, prep);
+            }
+            if (cooling && cook.prep() == KitchenPrep.SURVEY) continue;
+            if (!held.isEmpty()) {
+                if (reserve == null) reserve = kitchenReserve(sites.stream().map(SchematicBuild::need).toList());
+                if (held.keySet().stream().anyMatch(reserve::contains)) continue;
+            }
+            free.put(helper, cook);
+        }
+        var cook = cooks.select(cooks.order(roster.members(), free, tick), tick, day,
+                a -> !CaveAscent.underBank(able.get(a)) && !CaveAscent.minePassage(able.get(a)));
+        if (cook == null) return false;
+        var helper = cook.agent();
+        var p = able.get(helper);
+        // Only one garden or kitchen survey per interval. A miss still leaves this hand free.
+        // foodShift advances the survey cooldown. Remember which aisle was due before that check.
+        var plot = day && cook.nearby() && KitchenTimber.canCarry(p)
+                ? tasks.village.kitchenPlot(helper, p.blockPosition(), tasks.claims().meetingPoint(), tick,
+                        center -> tasks.claims().availableStation(p, center)) : null;
+        var work = cook.nearby() ? initiative.foodShift(helper, p, tasks) : localKitchen(helper, p);
+        if (work == null && plot != null) {
+            var pack = MenuActions.inventory(p);
+            work = KitchenTimber.prepare(helper, p, tasks, plot, FieldHelp.BENCH_RANGE_SQR,
+                    (log, boards) -> new FieldHelp.BenchWood(helper, log, boards).available(tasks.claims(), p, pack));
+        }
+        cooks.surveyed(helper, tick, work != null);
+        if (work == null) return false;
+        var shift = kitchenReturn(work, helper, p, sites, tick);
+        work = shift.work();
+        var id = UUID.randomUUID();
+        initiative.supplyGoal(helper, "Prepare food for the crew", work.detail());
+        tasks.start(helper, p, id, work, result -> {
+            supplyRoster.finish(helper, id);
+            returnedCook.after(result, shift.patient(), server.getTickCount(), performance.active(), shift.emergency());
+            int now = server.getTickCount();
+            if (!result.status().equals("succeeded")) cooks.failed(helper, now);
+            initiative.outcome(result, now);
+        });
+        supplyRoster.start(helper, id, SupplyRoster.Duty.FOOD);
+        Olympus.LOG.info("event=site_kitchen agent={} task={} nearby={}", helper.alias(), work.skillName(), cook.nearby());
+        return true;
+    }
+
     /** Public work is interruptible only at the same safe checkpoints as a crew shift. */
     private boolean helpOnSite() {
         wanted.clear();
@@ -1008,7 +1338,9 @@ final class AgentManager {
         var drawings = sites.stream().filter(SchematicBuild.class::isInstance).map(SchematicBuild.class::cast).toList();
         var able = new LinkedHashMap<>(free);
         able.keySet().removeIf(initiative::onExpedition);
-        var offers = CrewBalance.round(drawings, able, tick);
+        if (siteKitchen(drawings, able, tick)) return true;
+        cooks.deferRecruitment(tick, free.keySet(), able.keySet(), wanted);
+        var offers = CrewBalance.round(drawings, able, tick, helper -> !tasks.busy(helper));
         var order = new java.util.LinkedHashSet<>(offers.keySet());
         order.addAll(free.keySet());
         wanted.addAll(offers.keySet());
@@ -1036,10 +1368,18 @@ final class AgentManager {
                     }
                     expedition = initiative.onExpedition(helper);
                 }
-                if (site instanceof SchematicBuild) {
+                if (site instanceof SchematicBuild build) {
                     // A low pantry forecast is not itself an emergency. Meal deliveries and
                     // urgent reflexes still run first, and an active mine trail keeps its exit.
                     if (expedition || needsMeal && p.getHealth() <= 8 && p.getFoodData().getFoodLevel() <= 12) continue;
+                    if (needsMeal && !tasks.busy(helper) && !reflexes.requestsFood(helper)) {
+                        var meal = meals.beforeDeparture(helper, tick, build.away(p.blockPosition()),
+                                () -> Provisions.atHand(p, tasks.claims()));
+                        if (meal != null) {
+                            startForage(helper, p, meal);
+                            return true;
+                        }
+                    }
                 } else if (expedition || needsMeal || p.getHealth() < 10 || p.getFoodData().getFoodLevel() < 10
                         || CaveAscent.underBank(p) || site instanceof BaseProject
                         && (preparingMineKit(helper, p) || gatheringMineTimber(helper))) continue;
@@ -1063,11 +1403,12 @@ final class AgentManager {
     /** A free resident can fill a shortage even between personal decision rounds. */
     private boolean helpBuilders() {
         if (project == null || !project.seekingTimber()) return false;
+        var waiting = cooks.waiting(server.getTickCount());
         var candidates = new java.util.ArrayList<Agent>();
         var spare = new java.util.HashMap<Agent, Integer>();
         for (var helper : active.keySet()) {
             if (paused.contains(helper) || projectMember(helper) || !initiative.mode(helper).equals("civilization")
-                    || initiative.onExpedition(helper) || conversations.pending(helper)
+                    || initiative.onExpedition(helper) || conversations.pending(helper) || helper.equals(waiting)
                     || !reflexes.state(helper).isEmpty() || requestsFood(helper)
                     || tasks.busy(helper) && !tasks.surveyingTimber(helper, independentForage.get(helper))) continue;
             if (preparingMineKit(helper, online(helper)) || gatheringMineTimber(helper)) continue;
@@ -1342,6 +1683,7 @@ final class AgentManager {
         helping |= collectDrops(tick);
         helping |= joined || helpBuilders();
         if (helping) idle = idle.stream().filter(a -> !tasks.busy(a) && !wanted.contains(a)).toList();
+        else if (cooks.waiting(tick) != null) idle = idle.stream().filter(a -> !a.equals(cooks.waiting(tick))).toList();
         if (idle.isEmpty() && !needsCrew) return;
         // Availability for a cooperative shift is independent of the next personal decision timer.
         var available = availableBuilders(active.keySet().stream().filter(a -> !paused.contains(a)
@@ -1633,6 +1975,7 @@ final class AgentManager {
 
     String profile(String name) {
         performance.configure(name);
+        returnedCook.cadence(performance.active());
         live.event(null, "Performance profile " + name, "changed");
         return "Performance profile " + name;
     }
@@ -2026,8 +2369,8 @@ final class AgentManager {
         assignment.checkpoint();
         String status = startCommission(assignment, order, source);
         schematic = assignment;
-        Olympus.LOG.info("event=schematic_start name={} origin={} workers={} targets={} resume={}", plan.name,
-                origin.toShortString(), order.crew().size(), plan.targets.size(), resume != null);
+        Olympus.LOG.info("event=schematic_start name={} origin={} workers={} targets={} resume={} rally={}", plan.name,
+                origin.toShortString(), order.crew().size(), plan.targets.size(), resume != null, assignment.rally().toShortString());
         return status;
     }
 

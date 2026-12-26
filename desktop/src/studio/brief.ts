@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { LocalModel } from '../data.ts';
-import { studioSize, type StudioSize } from '../houseSize.ts';
+import { studioSize, type StudioPlot, type StudioSize } from '../houseSize.ts';
+import type { Example } from './exampleDesigns.ts';
 import { stateCounts } from './grid.ts';
 import { themes, type StudioBrief, type StudioPlan } from './types.ts';
 import { conceptCode, parseConceptCode, type Concept } from './concept.ts';
@@ -23,19 +24,44 @@ export type Choices = z.infer<typeof Palette>;
 export type Edition = { brief:StudioBrief; mountain?:boolean; source:string; detail?:string; wood?:string;
   concept?:Concept; frame?:boolean; drawing?:Drawing; compact?:Required<Pick<StudioPlan,'width'|'depth'|'height'|'grid'>>; title?:string };
 type SavedView = { text:string; span:StudioSize|undefined };
-export type Book = { editions:(Edition & {view?:SavedView})[]; index:number; slot:string; text:string };
+type History = { editions:(Edition & {view?:SavedView})[]; index:number; slot:string; text:string };
+export type Book = History & { returnTo?:{book:History; plot:StudioPlot; scope:string} };
 export const initialBook: Book = {
   editions:[{ brief:{theme:'tide',tower:'right',garden:'rose',seed:827,facade:'clock',skyline:'grand'}, source:'Studio preset' }],
   index:0, slot:'', text:'',
 };
 
-export function revise(book: Book, change: Edition): Book {
+/** Browse one temporary example at a time. Even a full undo/redo history stays intact. */
+export function previewHouse(book:Book, plot:StudioPlot, scope:string, example:Extract<Example,{kind:'house'}>) {
+  const returnTo=book.returnTo??{book,plot,scope};
+  const {drawing,title}=example;
+  const entry:Edition={brief:{...book.editions[book.index]!.brief,fit:undefined},drawing,title,
+    source:'Example · '+title,detail:drawing.strokes.length+' strokes'};
+  return {book:{editions:[entry],index:0,slot:book.slot,text:example.brief,returnTo},
+    plot:{span:studioSize({width:drawing.width,depth:drawing.depth})}};
+}
+
+function ownWork(book:Book):History {
+  return book.returnTo?{...book.returnTo.book,slot:book.slot}:book;
+}
+
+export function leaveExample(book:Book, scope:string) {
+  const original=ownWork(book);
+  const plot=book.returnTo?.scope===scope?book.returnTo.plot:{span:drawnSpan(original)??book.returnTo?.plot.span};
+  return {book:original,plot};
+}
+
+export function revise(current: Book, change: Edition): Book {
+  const book=ownWork(current);
   const editions = [...book.editions.slice(0,book.index+1),change].slice(-24);
   return { ...book, editions, index:editions.length - 1 };
 }
 
 /** Adds a design that took its time. Whatever was changed meanwhile stays one step behind it. */
-export function append(book:Book, made:Edition):Book {
+export function append(current:Book, made:Edition, prompt?:string):Book {
+  const book=current.returnTo
+    ? {...rememberView(ownWork(current),current.returnTo.plot.span),text:prompt??current.returnTo.book.text}
+    : current;
   const editions=[...book.editions,made].slice(-24);
   return {...book,editions,index:editions.length-1};
 }
@@ -50,7 +76,10 @@ export function rememberView(book:Book, span:StudioSize|undefined):Book {
 
 export function moveDesign(book:Book, span:StudioSize|undefined, index:number) {
   const {view,...edition}=book.editions[index]!;
-  if (!view) return {book:{...book,index},span};
+  if (!view) {
+    const next={...book,index};
+    return {book:next,span:drawnSpan(next)??span};
+  }
   const saved=rememberView(book,span);
   saved.editions[index]=edition;
   return {book:{...saved,index,text:view.text},span:view.span};
@@ -144,7 +173,8 @@ const savedBook=z.object({ version:z.literal(1), editions:z.array(savedEdition).
   .refine(b=>b.index<b.editions.length);
 
 /** Everything the owner drew here. Map coordinates belong to a world and are left out. */
-export function bookRecord(book:Book) {
+export function bookRecord(current:Book) {
+  const book=ownWork(current);
   return { version:1, index:book.index, slot:book.slot, text:book.text,
     editions:book.editions.map(({view:_,concept,...edition})=>({...edition,...(concept&&{concept:conceptCode(concept)})})) };
 }

@@ -26,7 +26,7 @@ class MaterialGatesTest {
     @Test void everyClosedSourceSaysWhatOpensIt() {
         var shut = MaterialGates.shut(MaterialAccessTest.known(), false, false, item -> false);
         assertEquals("needs a Nether trip", shut.get("quartz"));
-        assertEquals("needs Silk Touch", shut.get("grass_block"));
+        assertEquals("only isolated grass needs Silk Touch", shut.get("grass_block"));
         assertEquals("needs Silk Touch", shut.get("podzol"));
         assertEquals("nobody has seen poppy yet", shut.get("poppy"));
         assertEquals("nobody has seen cherry log yet", shut.get("cherry_log"));
@@ -91,7 +91,7 @@ class MaterialGatesTest {
             assertNull(shut(Set.of(item.equals("ice") ? "packed_ice" : item), true, true).get(item), item);
             assertNotNull(shut(Set.of(), true, true).get(item), "nobody has seen " + item);
         }
-        assertEquals("needs Silk Touch", shut(Set.of(), false, true).get("grass_block"));
+        assertEquals("only isolated grass needs Silk Touch", shut(Set.of(), false, true).get("grass_block"));
         assertNull(shut(Set.of(), true, true).get("grass_block"));
     }
 

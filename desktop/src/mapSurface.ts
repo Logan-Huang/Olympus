@@ -34,7 +34,7 @@ export function surfaceAt(tiles: Index, { x, z }: Point) {
   if (!tile) return;
   const value = pixel(tile, (z & 15) * 16 + (x & 15));
   if (!(value & 511)) return;
-  return { x, z, y: (value & 511) - 65, block: kinds[value >> 9] ?? 'surface' };
+  return { x, z, y: (value & 511) - 65, block: kinds[value >> 9] ?? 'surface', ...((value >> 9)===7&&{plant:true}) };
 }
 
 // Pack the chunks together in one texture regardless of their distance in the

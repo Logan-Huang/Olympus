@@ -32,6 +32,21 @@ class SchematicFileTest {
         assertEquals("minecraft:oak_planks", model.state(2, 2, 3));
     }
 
+    @Test void gradedSiteKeepsFloorDistinctFromBottom() throws IOException {
+        var root = sponge(3);
+        var data = root.child("Schematic");
+        assertEquals(0, decode("schem", root).ground());
+        data.put("Metadata", tag("OlympusSiteFloor", 2));
+        var graded = decode("schem", root);
+        starter(graded);
+        assertEquals(2, graded.ground());
+        assertNull(graded.sections());
+        for (Object invalid : List.of(-1, 3, "1")) {
+            data.put("Metadata", tag("OlympusSiteFloor", invalid));
+            assertThrows(IOException.class, () -> decode("schem", root));
+        }
+    }
+
     @Test void readsEveryFormatOfTheSameShelter() throws IOException {
         starter(decode("schem", sponge(3)));
         var v2 = SchematicFile.read(new ByteArrayInputStream(gzip(nbt("Schematic", sponge(2)))), "schem");

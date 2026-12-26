@@ -12,6 +12,20 @@ final class Groves {
     /** {@link Gather} has seen to everything closer than this, and nobody walks further than that for the rest of a load. */
     private static final int FELLED = 24, NEXT = 48;
 
+    /** A paid tree earns a fresh chance at the next one. Looking again at
+     * empty ground or recovering a borrowed lift log earns nothing. */
+    static final class Misses {
+        private int deferred;
+
+        boolean retry(boolean standing, int cut) {
+            return ++deferred <= (standing ? 6 : 2) + cut / 8;
+        }
+
+        void rescan(int before, int collected) {
+            if (collected > before) deferred = 0;
+        }
+    }
+
     /** @param before in the pack when the last grove was begun, @param groves felled so far. One that gave nothing was the last. */
     static boolean another(int due, int load, int before, int groves) {
         return groves < MOST && load > before && due - load >= SupplyPlan.TREE;

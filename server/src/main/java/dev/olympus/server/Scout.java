@@ -1,13 +1,19 @@
 package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.ToIntFunction;
 
 /** Pick a new visible vantage point in small batches, then reach it before looking again. */
 final class Scout {
+    private static final int VISIT = 7;
     private final List<Vec3> visited = new ArrayList<>();
     private final double radius;
     private double reach;
@@ -31,7 +37,10 @@ final class Scout {
     private Vec3 bearing;
     private OutcropChart.Route prospect;
     private GroveChart.Crown mapped;
+    private Vec3 firstCrown;
+    private boolean secondLook;
     private boolean supply;
+    private Recheck recheck;
     private final java.util.LinkedHashMap<NavigationRoute.Cell, Integer> rejected = new java.util.LinkedHashMap<>();
     private int nextMapCheck, mapTrips, stalled, lastMapWalk;
     private double closest;
@@ -41,6 +50,30 @@ final class Scout {
     boolean travelling() { return navigator != null; }
 
     void supply() { supply = true; }
+
+    private EmptyGroves empty;
+    private net.minecraft.core.BlockPos surveyedAt;
+
+    void remember(EmptyGroves empty) {
+        this.empty = empty;
+        if (empty != null) empty.begin();
+    }
+
+    void surveyed(EntityPlayerMPFake player, boolean cut) {
+        if (empty == null) return;
+        if (cut) empty.disable();
+        surveyedAt = !cut && mapped != null && player.onGround() && !player.isInLiquid() ? player.blockPosition() : null;
+    }
+
+    /** Try two more viewpoints after a paid harvest. Keep following a real lead under the
+     * ordinary walk limit, even when it first appears on the last look. */
+    record Recheck(Item log, int paidAt) {
+        boolean done(int walks, boolean guided, ToIntFunction<Item> count) {
+            return !guided && walks - paidAt >= 2 && count.applyAsInt(log) > 0;
+        }
+    }
+
+    void pickedUp(Item log) { recheck = new Recheck(log, walks); }
 
     void reject(net.minecraft.core.BlockPos trunk) {
         // Do not reconsider every height of an inaccessible column after each
@@ -117,12 +150,43 @@ final class Scout {
         clearing = claims == null ? null : new CanopyStep(claims);
     }
 
+    // A failed leg also enters visited, even if it moved far enough to earn a rescan.
+    void crownLanding(int walk, Navigator.Result result) {
+        secondLook = walk == 1 && firstCrown != null && result == Navigator.Result.ARRIVED;
+    }
+
+    /** Give the opening walk and at most its next empty survey priority over a generic chart. */
+    boolean tryCrown(Survey.TimberHint hint, Vec3 here, Vec3 origin, boolean carryingTarget) {
+        boolean follow = secondLook;
+        secondLook = false;
+        if (!supply || hint == null || !hint.namedCrown()) return false;
+        var at = Vec3.atCenterOf(hint.pos());
+        if (here.distanceToSqr(at) > Sight.RANGE * Sight.RANGE || origin.distanceToSqr(at) > reach * reach) return false;
+        // The visited filter excludes old stances. Keep the two crown search areas disjoint too.
+        if (firstCrown != null) return follow && !carryingTarget && recheck == null && rejected.isEmpty()
+                && at.subtract(firstCrown).horizontalDistanceSqr() >= 4 * VISIT * VISIT;
+        firstCrown = at;
+        return true;
+    }
+
+    static boolean carryingTarget(BlockState crown, ItemStack offhand, Iterable<ItemStack> pack) {
+        var leaves = BuiltInRegistries.BLOCK.getKey(crown.getBlock());
+        var log = BuiltInRegistries.ITEM.getValue(leaves.withPath(path -> path.replace("_leaves", "_log")));
+        if (offhand.is(log)) return true;
+        for (var stack : pack) if (stack.is(log)) return true;
+        return false;
+    }
+
     /** A chart mark changes only our bearing. Every step still needs a visible landing. */
-    private Vec3 mappedDirection(EntityPlayerMPFake p, double limit) {
+    private Vec3 mappedDirection(EntityPlayerMPFake p, double limit, Survey.TimberHint hint) {
         if (mapped != null && !claims.permitted(p, mapped)) mapped = null;
         if (mapped == null && walks >= nextMapCheck && mapTrips < 3) {
+            // Survey.timber just saw this exact leaf and verified it matches the requested species.
+            boolean loaded = secondLook && hint != null && hint.namedCrown()
+                    && carryingTarget(p.level().getBlockState(hint.pos()), p.getOffhandItem(), p.getInventory().getNonEquipmentItems());
+            if (tryCrown(hint, p.position(), visited.getFirst(), loaded)) return null;
             nextMapCheck = walks + 3;
-            mapped = claims.grove(p, net.minecraft.core.BlockPos.containing(visited.getFirst()), limit);
+            mapped = claims.grove(p, net.minecraft.core.BlockPos.containing(visited.getFirst()), limit, empty);
             if (mapped != null) {
                 mapTrips++;
                 closest = Double.POSITIVE_INFINITY;
@@ -248,6 +312,7 @@ final class Scout {
             navigator = null;
             if (result == Navigator.Result.UNSAFE && (player.isOnFire() || player.isInLiquid())) return Skill.Outcome.FAILED;
             visited.add(choice);
+            crownLanding(walks, result);
             if (result == Navigator.Result.ARRIVED || player.position().distanceToSqr(walkStart) > 9) {
                 return Skill.Outcome.SUCCESS;
             }
@@ -266,18 +331,25 @@ final class Scout {
                 if (shore != null) return tick(player, survey);
             }
             canopy = terrain.leaves(new NavigationRoute.Cell(player.getBlockX(), player.getBlockZ()));
-            var leaves = canopy ? null : timber ? survey.timber(player, claims,
-                    pos -> rejected(pos) || visited.stream().anyMatch(v -> v.subtract(Vec3.atCenterOf(pos)).horizontalDistanceSqr() < 7 * 7))
-                    : survey.nearestFoliage(player);
-            if (!timber && !canopy && leaves == null) leaves = survey.horizonTree();
+            var hint = timber && !canopy ? survey.timber(player, claims,
+                    pos -> rejected(pos) || visited.stream().anyMatch(v -> v.subtract(Vec3.atCenterOf(pos)).horizontalDistanceSqr() < VISIT * VISIT))
+                    : null;
+            var leaves = hint == null ? null : hint.pos();
+            if (!timber && !canopy) {
+                leaves = survey.nearestFoliage(player);
+                if (leaves == null) leaves = survey.horizonTree();
+            }
             boolean ranging = timber && (bearing != null || radius >= GroveChart.RANGE) && radius >= 16
                     && Math.floorMod(player.level().getOverworldClockTime(), 24000L) < 11000;
             // A miner below a surface grove has no evidence its trees are gone.
             underRock = timber && !canopy && !survey.directTrunk(leaves) && CaveAscent.rockAbove(player);
             if (timber && !canopy && !underRock) {
+                if (surveyedAt != null && surveyedAt.equals(player.blockPosition()) && !survey.directTrunk(leaves))
+                    empty.surveyed(mapped, surveyedAt.getX(), surveyedAt.getZ());
                 claims.surveyedForWood(player);
                 if (leaves != null && !survey.directTrunk(leaves) && claims.skipFoliage(player, leaves)) leaves = null;
             }
+            surveyedAt = null;
             if (ranging && leaves != null) {
                 // Extend a daytime wood survey only for a witnessed lead. Local
                 // construction suppliers and night trips retain their explicit leash.
@@ -299,12 +371,16 @@ final class Scout {
             if (!underRock && !canopy && timber && (ranging || supply || bearing != null && radius > 16)
                     && !survey.directTrunk(leaves)) {
                 double limit = ranging ? GroveChart.RANGE : Math.min(radius, GroveChart.RANGE);
-                var chart = mappedDirection(player, limit);
+                var chart = mappedDirection(player, limit, leaves == null ? null : hint);
                 if (chart != null) {
                     direction = chart;
                     timberDistance = Math.hypot(mapped.x() + .5 - player.getX(), mapped.z() + .5 - player.getZ());
                 }
             }
+            // Check only before a new directionless walk, after fresh, permitted sight and chart checks.
+            if (recheck != null && !canopy && !underRock
+                    && recheck.done(walks, leaves != null || timberDistance > 0, player.getInventory()::countItem))
+                return Skill.Outcome.FAILED;
             best = Double.NEGATIVE_INFINITY;
             choice = null;
             shortStep = false;

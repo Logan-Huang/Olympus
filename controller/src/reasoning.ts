@@ -250,6 +250,8 @@ export interface ProviderUsage {
   cooldownMs?: number;
   lastElapsedMs?: number;
   lastModelMs?: number;
+  /** Transport facts only. Never include the prompt, response text, account or provider headers. */
+  lastDesign?: { status: number; events: number; outputs: number; stage: 'profile' | 'connect' | 'stream' | 'completion' | 'drawing' };
   health?: 'unknown' | 'warming' | 'ready' | 'unavailable' | 'error';
 }
 

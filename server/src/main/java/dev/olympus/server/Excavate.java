@@ -11,6 +11,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
@@ -474,6 +475,11 @@ final class Excavate implements Skill {
     private boolean tunnelling;
     Excavate tunnelCut() { tunnelling = true; return this; }
 
+    // Silk Touch lifts a clay block, but the seam collects clay balls.
+    static boolean yieldsClayBalls(ItemEnchantments enchantments) {
+        return enchantments.keySet().stream().noneMatch(key -> key.is(Enchantments.SILK_TOUCH));
+    }
+
     private boolean equip(EntityPlayerMPFake player) {
         if (kind == Kind.NETHER_HARVEST) {
             int slot = netherTool(player, seen);
@@ -516,6 +522,7 @@ final class Excavate implements Skill {
         if (!snowCap || MenuActions.hasRoom(player, new ItemStack(Items.SNOWBALL, 4))) {
             boolean plain = kind == Kind.HAUL || emergencyStair && inv.getFreeSlot() < 0;
             for (int i = 0; i < 36; i++) if (inv.getItem(i).is(ItemTags.SHOVELS)
+                    && (kind != Kind.OUTCROP || !seen.is(Blocks.CLAY) || yieldsClayBalls(inv.getItem(i).getEnchantments()))
                     && (!plain || !inv.getItem(i).isEnchanted() && FieldTools.ordinary(inv.getItem(i))))
                 return Craft.select(player, i);
         }

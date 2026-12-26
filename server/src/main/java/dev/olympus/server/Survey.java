@@ -4,6 +4,7 @@ import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -108,8 +109,16 @@ final class Survey {
         if (leads.size() > 768) leads.pollFirstEntry();
     }
 
+    record TimberHint(BlockPos pos, boolean namedCrown) {}
+
+    /** Recheck the species at the visible hit. The remembered block may have changed. */
+    TimberHint timberHint(BlockPos pos, boolean log, BlockState state) {
+        if (log ? !trunk(state) || !wanted(state) : !foliage(state)) return null;
+        return new TimberHint(pos, !log && wood != null && CanopyStep.natural(state));
+    }
+
     /** A distant trunk is a better bearing than stray leaves beside a finished harvest. */
-    BlockPos timber(EntityPlayerMPFake player, Claims claims, java.util.function.Predicate<BlockPos> tried) {
+    TimberHint timber(EntityPlayerMPFake player, Claims claims, java.util.function.Predicate<BlockPos> tried) {
         claims.vision.contribute(player, leads, wood);
         var eye = player.getEyePosition();
         // Revisit at most one candidate per sector. A clump of stale foliage
@@ -131,14 +140,13 @@ final class Survey {
             scores[sector] = score;
         }
         double best = Double.POSITIVE_INFINITY;
-        BlockPos target = null;
+        TimberHint target = null;
         for (int i = 0; i < choices.length; i++) {
             var pos = choices[i];
             if (pos == null || scores[i] >= best || !(leads.get(pos) ? Sight.spots(player, pos) : Sight.sees(player, pos))) continue;
-            var state = player.level().getBlockState(pos);
-            if (leads.get(pos) ? !trunk(state) || !wanted(state) : !state.is(BlockTags.LEAVES)
-                    || state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true)) continue;
-            target = pos;
+            var hint = timberHint(pos, leads.get(pos), player.level().getBlockState(pos));
+            if (hint == null) continue;
+            target = hint;
             best = scores[i];
         }
         return target;

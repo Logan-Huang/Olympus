@@ -15,6 +15,16 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SupplyPlanTest {
+    @Test void stickErrandPreservesTheFenceBoardsAndRechecksThePack() {
+        var bill = Map.of("spruce_fence", 3);
+        var pack = Map.of("spruce_planks", 4, "birch_planks", 2);
+        var load = plan(bill, bill, pack, 3, VanillaBook.RECIPES).next(pack, l -> l.item().equals("stick"));
+        assertNotNull(load);
+        assertEquals(4, load.count());
+        assertEquals(List.of("birch_planks", "birch_planks"), load.quote().inputs());
+        assertEquals(0, SchematicMaterials.allocate(load.quote(), Map.of("spruce_planks", 4)).affordable());
+    }
+
     private static final List<String> STONE = List.of("stone"), ROCK = List.of("cobblestone"), PLANK = List.of("spruce_planks"), NONE = List.of();
     private static final List<Recipe> BOOK = List.of(
             new Recipe("planks", Kind.CRAFT, "spruce_planks", 4, 0, 0, List.of(List.of("spruce_log"))),
@@ -200,6 +210,96 @@ class SupplyPlanTest {
         // Boards for the wall stay boards while the wall still needs all of them.
         var boards = Map.of("spruce_planks", 12);
         assertNotEquals(Work.CRAFT, plan(Map.of("spruce_planks", 100, "stone_bricks", 40), boards, 10).next(boards, l -> true).work());
+    }
+
+    @Test void sixBrickBlocksDoNotWaitForTheLastFourClayBalls() {
+        // The front still wants timber. A worker below the field threshold can use a furnace at camp.
+        var front = Map.of("spruce_log", 108);
+        var bill = Map.of("spruce_log", 108, "bricks", 6);
+        var pack = Map.of("clay_ball", 20, "coal", 21, "furnace", 3, "cobblestone", 181);
+        var routes = ways(VanillaBook.RECIPES);
+        int kilns = SmeltPlan.kilns(SmeltPlan.pieces(bill), 13);
+        var camp = new Stock(pack, pack, OUT, OUT, OUT, 0, OUT, kilns);
+        var supply = new SupplyPlan(front, bill, bill, camp, 13, routes, "spruce_log");
+        assertEquals(4, supply.gather().get("clay_ball"));
+        assertEquals(24, supply.smelting("brick"));
+        assertTrue(supply.burns(pack));
+        assertEquals(Work.GATHER, supply.next(pack, l -> true).work());
+        assertFalse(SchematicSupply.fieldReady(8.33f, 15, false));
+        var load = supply.next(pack, l -> l.work() != Work.GATHER);
+        assertEquals(new Load(Work.SMELT, "brick", 20), load);
+        var product = SmeltPlan.product(load.item());
+        int batch = SmeltPlan.batch(product, supply.smelting(load.item()), 0, 0, kilns);
+        assertEquals(8, SiteKiln.brickLoad(product, batch, pack.get("clay_ball"), 0));
+        assertEquals(new SmeltPlan.Fuel("coal", 1), SmeltPlan.fuel(batch, pack, id -> false).orElseThrow());
+
+        // The other pack is still on the way back. Only the clay actually held can enter this furnace.
+        var split = Map.of("clay_ball", 8, "coal", 1, "furnace", 1);
+        var travel = new Stock(split, pack, Map.of("clay_ball", 12), OUT, OUT, 0, OUT, kilns);
+        var inbound = new SupplyPlan(front, bill, bill, travel, 13, routes, "spruce_log");
+        assertEquals(new Load(Work.SMELT, "brick", 8), inbound.next(split, l -> l.work() != Work.GATHER));
+        assertFalse(inbound.burns(Map.of("coal", 1, "furnace", 1)));
+    }
+
+    @Test void oneClayCutCanFinishTheNextBrickBlockBeforeTheBulkWallLoad() {
+        // Wrenstep has one loose brick left. Without a standing cutter the bench makes six walls.
+        var bill = Map.of("bricks", 2, "brick_wall", 1);
+        var bench = SchematicMaterials.routes(VanillaBook.RECIPES, SchematicPlan.SOURCES, SchematicPlan.BENCH);
+        var pack = Map.of("brick", 1, "clay_ball", 4, "oak_planks", 2);
+        var partial = new SupplyPlan(bill, bill, bill, here(pack), 13, bench, null);
+        assertEquals(31, partial.smelting("brick"));
+        assertEquals(27, partial.gather().get("clay_ball"));
+        assertFalse(partial.burns(Map.of("clay_ball", 4, "coal", 1)), "still below the bulk minimum even with fuel");
+
+        // A direct placement job prices whole blocks using this worker's own loose bricks.
+        var blocks = SmeltPlan.product("bricks");
+        int own = SiteKiln.fired("bricks", blocks, pack);
+        int batch = Math.min(blocks.pieces(2) - own, SmeltPlan.batch(blocks, 2, 0, 0, 3));
+        int fire = SiteKiln.brickLoad(blocks, batch, pack.get("clay_ball"), own);
+        assertEquals(3, fire);
+        assertEquals(new SmeltPlan.Fuel("oak_planks", 2), SmeltPlan.fuel(fire, pack, id -> false).orElseThrow());
+        assertTrue(SmeltPlan.fuel(4, pack, id -> false).isEmpty());
+        assertEquals(0, SiteKiln.brickLoad(blocks, batch, 2, own));
+        var recipe = VanillaBook.RECIPES.stream().filter(r -> r.kind() == Kind.CRAFT && r.output().equals("bricks"))
+                .findFirst().orElseThrow();
+        assertEquals(0, SchematicMaterials.allocate(recipe, Map.of("brick", fire)).affordable());
+        assertEquals(1, SchematicMaterials.allocate(recipe, Map.of("brick", fire + own)).affordable());
+
+        var full = Map.of("brick", 1, "clay_ball", 8, "coal", 1);
+        var bulk = new SupplyPlan(bill, bill, bill, here(full), 13, bench, null);
+        assertEquals(new Load(Work.SMELT, "brick", 8), bulk.next(full, l -> true));
+        assertEquals(new SmeltPlan.Fuel("coal", 1), SmeltPlan.fuel(8, full, id -> false).orElseThrow());
+    }
+
+    @Test void theLastEightClayBallsCanBeInTwoPacks() {
+        var loose = List.of("brick");
+        var ball = List.of("clay_ball");
+        var book = List.of(new Recipe("brick", Kind.SMELT, "brick", 1, 0, 0, List.of(ball)),
+                new Recipe("clay", Kind.CRAFT, "clay", 1, 2, 2, List.of(ball, ball, ball, ball)),
+                new Recipe("bricks", Kind.CRAFT, "bricks", 1, 2, 2, List.of(loose, loose, loose, loose)));
+        var bill = Map.of("bricks", 2);
+        var pack = Map.of("clay_ball", 4, "coal", 1);
+        var both = Map.of("clay_ball", 8, "coal", 2);
+        var supply = plan(bill, bill, both, 2, book);
+        assertTrue(supply.gather().isEmpty());
+        assertEquals(8, supply.smelting("brick"));
+        var load = new Load(Work.SMELT, "brick", 4);
+        assertEquals(load, supply.next(pack, l -> true));
+        assertTrue(supply.burns(pack));
+        assertFalse(supply.burns(Map.of("coal", 1)));
+
+        var busy = new Stock(both, both, OUT, OUT, OUT, 0, Map.of("brick", 1), 0);
+        assertFalse(new SupplyPlan(OUT, bill, bill, busy, 2, ways(book), null).burns(pack));
+        var after = plan(bill, bill, Map.of("clay_ball", 4, "brick", 4, "coal", 1), 2, book);
+        assertEquals(load, after.next(pack, l -> true));
+
+        var promised = new Stock(pack, pack, OUT, Map.of("clay_ball", 4), OUT, 0, OUT, 0);
+        assertFalse(new SupplyPlan(OUT, bill, bill, promised, 2, ways(book), null).burns(pack));
+        var away = new Stock(pack, both, OUT, OUT, OUT, 0, OUT, 0);
+        assertFalse(new SupplyPlan(OUT, bill, bill, away, 2, ways(book), null).burns(pack));
+        var shared = plan(bill, Map.of("bricks", 2, "clay", 1), both, 2, book);
+        assertEquals(4, shared.gather().get("clay_ball"));
+        assertFalse(shared.burns(pack));
     }
 
     @Test void aFewLeftoversAreNoReasonForTheBench() {

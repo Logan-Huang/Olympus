@@ -13,12 +13,17 @@ final class CarriedRock {
     boolean isEmpty() { return carried.isEmpty(); }
 
     boolean hold(EntityPlayerMPFake p, String rock) {
+        return hold(p, rock, 64);
+    }
+
+    /** A ration may need the last slot even when every stone stack is partial. */
+    boolean hold(EntityPlayerMPFake p, String rock, int count) {
         if (!carried.isEmpty() || !p.getOffhandItem().isEmpty() || !MenuActions.canUseMenu(p)
-                || p.containerMenu != p.inventoryMenu) return false;
+                || p.containerMenu != p.inventoryMenu || count <= 0 || count > 64) return false;
         var inv = p.getInventory();
         for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
             var stack = inv.getItem(i);
-            if (stack.getCount() != 64 || !MenuActions.read(stack).id().equals(rock)) continue;
+            if (stack.getCount() != count || !MenuActions.read(stack).id().equals(rock)) continue;
             int from = p.inventoryMenu.findSlot(inv, i).orElse(-1);
             if (from < 0 || !p.inventoryMenu.getSlot(from).mayPickup(p)) continue;
             var previous = stack.copy();

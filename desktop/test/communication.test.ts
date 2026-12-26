@@ -29,8 +29,10 @@ test('a slow Astra drawing stays pending after navigation and accepts only the o
   assert.ok(pending(updateThread(restored,answer(late),crypto.randomUUID(),82_000)[0]!));
   assert.ok(pending(updateThread(restored,answer({...late,nonce:crypto.randomUUID()}),world,82_000)[0]!));
   assert.equal(updateThread(restored,answer(late),world,82_000)[0]?.reply?.text,late.text);
-  assert.ok(updateThread(restored,null,world,312_000)[0]?.unconfirmed);
-  assert.ok(restoreThread([draft],900,312_000)[0]?.unconfirmed);
+  assert.ok(pending(updateThread(restored,null,world,312_000)[0]!));
+  assert.ok(pending(restoreThread([draft],900,312_000)[0]!));
+  assert.ok(updateThread(restored,null,world,912_000)[0]?.unconfirmed);
+  assert.ok(restoreThread([draft],900,912_000)[0]?.unconfirmed);
   assert.ok(restoreThread([draft],1100,71_000)[0]?.unconfirmed);
 });
 

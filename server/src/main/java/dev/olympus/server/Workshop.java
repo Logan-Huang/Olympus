@@ -529,11 +529,15 @@ final class Workshop {
     record Installation(Skill action, BlockPos placement) {}
 
     static Installation fieldOven(Tasks tasks, EntityPlayerMPFake p) {
-        return installation(tasks, p, p.getDirection(), true, null);
+        return fieldOven(tasks, p, p.getDirection(), null);
+    }
+
+    static Installation fieldOven(Tasks tasks, EntityPlayerMPFake p, Direction forward, MineTrail trail) {
+        return installation(tasks, p, forward, true, trail);
     }
 
     static Skill furnace(Tasks tasks, EntityPlayerMPFake p, Direction forward, MineTrail trail) {
-        return installation(tasks, p, forward, true, trail).action();
+        return fieldOven(tasks, p, forward, trail).action();
     }
 
     // A furnace flush with the yard leaves a one-block pit when packed.

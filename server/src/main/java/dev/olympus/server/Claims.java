@@ -11,6 +11,8 @@ import java.util.Map;
 final class Claims {
     private final Map<GlobalPos, Skill> holders = new HashMap<>();
     private final Map<java.util.UUID, Skill> animals = new HashMap<>();
+    boolean animalFree(java.util.UUID id) { return !animals.containsKey(id); }
+
     boolean reserveAnimal(java.util.UUID id, Skill skill) {
         var holder = animals.putIfAbsent(id, skill);
         return holder == null || holder == skill;
@@ -88,11 +90,12 @@ final class Claims {
                 c -> permitted(player,c),GroveChart.SUPPLY_RANGE);
     }
 
-    GroveChart.Crown grove(ServerPlayer player, BlockPos origin, double radius) {
+    GroveChart.Crown grove(ServerPlayer player, BlockPos origin, double radius, EmptyGroves empty) {
         var level = player.level();
         if (level != level.getServer().overworld()) return null;
         return chart.choose(player.getBlockX(), player.getBlockY(), player.getBlockZ(), level.getServer().getTickCount(),
-                c -> Math.hypot(origin.getX() - c.x(), origin.getZ() - c.z()) <= radius && permitted(player, c));
+                c -> Math.hypot(origin.getX() - c.x(), origin.getZ() - c.z()) <= radius
+                        && (empty == null || empty.allows(c)) && permitted(player, c));
     }
 
     void surveyedForWood(ServerPlayer player) {
@@ -269,7 +272,9 @@ final class Claims {
 
     BlockPos meetingPoint() {
         if (yards.isEmpty()) return null;
-        var yard = yards.values().iterator().next().margin;
+        var first = yards.entrySet().iterator().next();
+        if (first.getKey() instanceof SchematicBuild build) return build.rally();
+        var yard = first.getValue().margin;
         var center = yard.getCenter();
         return BlockPos.containing(center.x, yard.minY + 4, center.z);
     }

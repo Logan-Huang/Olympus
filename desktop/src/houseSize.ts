@@ -16,7 +16,7 @@ export type StudioPlot={span?:StudioSize|undefined;center?:{x:string;z:string}|u
 export function selectPlot(anchor:HouseAnchor):StudioPlot {
   return {span:studioSize(anchor.size),center:{x:String(anchor.x),z:String(anchor.z)},anchor};
 }
-export type PreviewArea={world:string;name:string;size:HouseSize;near:[number,number,number];district?:string|undefined};
+export type PreviewArea={world:string;name:string;size:HouseSize;near:[number,number,number];district?:string|undefined;siteFloor?:number|undefined;stamp?:string|undefined};
 export type SizeFields={width:string;depth:string};
 export const suggestedSize:HouseSize={width:19,depth:34};
 export function dimensions(scale:StudioSize):HouseSize {

@@ -2,15 +2,31 @@
 
 Open **Design studio**, choose a design and click **Export .schem**. The file contains the selected design at its current dimensions, including the foundation, grounds, building and interior blocks. Export works offline once the design is available. It sends no command to a game server.
 
+Under **Open a finished example**, pick any number of houses to compare. Use **Back to** followed by your design's name below the preview to return to your drawing, brief and footprint. For an unnamed draft, choose **Back to my design**. Browsing uses no Astra requests and leaves undo and redo intact. Reopening the app loads your own work. A map selection only returns within the same world and session.
+
+### Surveyed hillsides
+
+In **Design studio**, select a mapped build area. A saved drawing can fit inside a larger marked plot. On uneven dry ground, the house outline, low paths and gardens determine where the ground meets the building. Studio searches for a floor that balances uphill excavation against downhill fill. It grades outward up to ten columns inside the chosen area, with one-block steps where possible and two-block risers where needed. Allow extra space on steep sides. If there is no room, move the center or choose a wider dry plot.
+
+**On terrain** shows these paid blocks and the remaining observed surface. Counts for cut and fill are estimates based on the survey. **House only** shows the original drawing. **Export site .schem**, materials and **Review survival build** include the grading even when viewing the house alone. Remove the area to export just the original design. The site file contains explicit air for cuts, blocks for new ground and surface cover, and structure void for untouched ground. A grass target requires real spread or the actual block. No buried material is known from the map. Water, unknown surfaces and existing structures can limit the usable area.
+
+Builders and haulers meet at the center of the house floor. On a hillside, that can be several blocks above the lowest fill. Builders work up from the bottom of dirt columns. They can enter a narrow gap when they see a safe landing and carry enough dirt to climb back out. They leave designated air spaces open.
+
+Reviewing the site in Projects locks this order to the selected center and surveyed bottom layer. If the observed ground changes, review again. A site file is specific to that terrain. Do not manually import it at another location expecting the slope to be recalculated.
+
 On desktop, the app saves to the operating system's **Downloads** folder and displays the destination. For example, a second export of the same design produces `Olympus-Foxglove-Keep-2.schem` while preserving the first file. The save action accepts no path and refuses a linked Downloads folder. The browser preview requests a download using the browser's own download settings.
 
 Open the file in a tool that supports **Sponge schematic v3** and the Java 26.4 block registry. Unoccupied interior cells are air. Generated verges can also contain structure voids that leave the ground untouched. If you use an editor to place it, review the bounds and air handling in a separate test world first. Older readers can lack newer block names and states.
+
+**On terrain** uses the mapped surface. Olympus estimates ground height at visible grass and flowers. For drawings without a graded site, a drop warning shows how far dry ground falls below the floor when a shallow footing cannot span the gap. Changing plots keeps the last drawing visible for comparison. The house stays at its original size.
+
+For a grass block, the crew can place dirt and extend a temporary dirt bridge from nearby grass. Workers continue other placements during growth and remove their links during cleanup. Only actual grass passes final verification. An isolated lawn requires a supplied grass block or a worker with Silk Touch.
 
 The editor keeps up to 24 revisions. Export is local. Generation uses the connected ChatGPT plan and its usage limits.
 
 ## Generated house designs
 
-In **Design studio**, describe the building and choose **Generate .schem**. Specify the rooms, circulation, storage, architectural details and materials you want. GPT-6.3 Astra uses xhigh reasoning to design the blocks and name the build. Olympus writes a Sponge v3 file, checks the result and leaves the previous preview available if validation fails. Choose **Export .schem** to save it or **Review survival build** to check feasibility.
+In **Design studio**, describe the building and choose **Generate .schem**. Specify the rooms, circulation, storage, architectural details and materials you want. GPT-6.3 Astra uses xhigh reasoning to design the blocks and name the build. Olympus writes a Sponge v3 file, checks the result and leaves the previous preview available if validation fails. The elapsed timer includes checks and repairs. You can switch tabs while the request runs. The whole design has up to fifteen minutes. Choose **Export .schem** to save it or **Review survival build** to check feasibility.
 
 For a site-specific design, select an explored area on the map or attach a center in Studio. Astra receives 13 × 13 relative surface samples, terrain limits, resource observations and counts of nearby building supplies. The request includes no absolute coordinates or raw chunks. The brief can contain up to 2,000 characters. The survey shares the overall request limit. A generic draft without a site is also possible using a [connected profile](PROVIDERS.md#interactive-chatgpt-plan), even while the server is stopped.
 

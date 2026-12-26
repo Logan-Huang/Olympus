@@ -6,6 +6,7 @@ import dev.olympus.server.SupplyPlan.Work;
 import net.minecraft.core.BlockPos;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * One whole load for a building site: a stack from the field, a row of furnaces filled, or a batch at the bench. The
@@ -68,9 +69,18 @@ final class SiteErrand implements Skill {
     int open(EntityPlayerMPFake p) {
         return called ? 0 : start < 0 ? load.count() : Math.max(0, load.count() - brought(p));
     }
+    void reserveWayside(Map<String, Integer> held, Map<String, Integer> pack) {
+        if (child instanceof MaterialTrip trip) trip.reserveWayside(held, pack);
+    }
     int brought(EntityPlayerMPFake p) { return start < 0 ? 0 : Math.max(0, stock(p) - start); }
     /** On the way home, whatever is still missing. */
     boolean called() { return called; }
+    /** A moss trip revisits its departure on purpose. Measure pacing anew at the turn
+     * because a recalled worker may still be collecting drops. */
+    Skill pacingLeg() {
+        return load.work() == Work.GATHER && load.item().equals("moss_block")
+                && child instanceof MaterialTrip trip && trip.homebound() && trip.item().equals(load.item()) ? trip : this;
+    }
     int ticks(int now) { return begun < 0 ? 0 : now - begun; }
     /** The site needs it no more, or needs right now what is in the pack. Comes back at the next safe step with that. */
     void recall() {
@@ -97,6 +107,10 @@ final class SiteErrand implements Skill {
                     : needs.approve(p, SchematicSupply.next(tasks, agent, p, load.item(), have + missing, 2 * misses, recipes, site, to), missing);
             case CRAFT -> {
                 if (missing <= 0 || !SchematicRecipes.payable(load.item(), SchematicSupply.held(p), recipes)) yield null;
+                if (load.quote() != null) {
+                    var craft = SchematicSupply.onSite(tasks, p, load.item(), missing, load.quote());
+                    yield craft == null ? null : needs.approve(p, craft, 0);
+                }
                 var step = needs.approve(p, SchematicSupply.next(tasks, agent, p, load.item(), missing, steps - 1, recipes, site, to), 0);
                 if (step != null || SchematicRecipes.crafts(load.item()).isEmpty()
                         || Stonecutting.lacks(p, load.item(), missing, SchematicSupply.held(p)) != null) yield step;

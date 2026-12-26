@@ -21,9 +21,12 @@ final class MealRequests {
     private final Map<Agent, Integer> askAgain = new HashMap<>();
     private final Map<Agent, Integer> packedNotice = new HashMap<>();
     private final Map<Agent, Integer> opened = new HashMap<>();
+    private record CrewWait(int volunteerRetry, int review) {}
+    private final Map<Agent, CrewWait> crewWait = new HashMap<>();
     private record Pair(Agent donor, Agent patient) {}
     private final Map<Pair, MealPolicy.Miss> missed = new HashMap<>();
     private final Map<Agent, Integer> retry = new HashMap<>();
+    private final java.util.Set<Agent> emptyReturns = new java.util.HashSet<>();
     private int nextQuestion;
     private int nextCheck;
 
@@ -35,7 +38,11 @@ final class MealRequests {
 
     boolean ready(Agent a, int tick, boolean hungry) {
         if (!hungry) {
-            if (opened.remove(a) != null) missed.keySet().removeIf(pair -> pair.patient().equals(a));
+            // Cover and combat can interrupt a request for just one tick.
+            // Reset the emergency clock but retain the failed route's cooldown.
+            opened.remove(a);
+            emptyReturns.remove(a);
+            crewWait.remove(a);
             return false;
         }
         opened.putIfAbsent(a, tick);
@@ -53,7 +60,28 @@ final class MealRequests {
         return tick - opened.getOrDefault(patient, tick) >= 200;
     }
 
-    void start(Agent patient) { retry.put(patient, Integer.MAX_VALUE); }
+    void start(Agent patient) {
+        emptyReturns.remove(patient);
+        retry.put(patient, Integer.MAX_VALUE);
+    }
+
+    void huntEnded(Agent a, int tick, String status, boolean returnedEmpty) {
+        if (!onTrip.contains(a)) return;
+        boolean fed = status.equals("succeeded");
+        tripFinished(a, tick, fed);
+        finish(a, a, tick, fed);
+        if (returnedEmpty && status.equals("failed")) emptyReturns.add(a);
+    }
+
+    /** A distant offer can arrive in the twenty ticks before local forage resumes. Look once at the offer,
+     * leaving the ordinary retry and the long hunt cooldown intact even if nothing can be picked up. */
+    Skill beforeDeparture(Agent a, int tick, int away, java.util.function.Supplier<Skill> atHand) {
+        if (away <= CrewStock.NEAR || !emptyReturns.remove(a) || tick >= retry.getOrDefault(a, 0)
+                || tick < ownTrip.getOrDefault(a, 0)) return null;
+        var meal = atHand.get();
+        if (meal != null) ownTrip.put(a, tick + 100);
+        return meal;
+    }
 
     void finish(Agent patient, Agent helper, int tick, boolean success) {
         if (success && helper.equals(patient)) {
@@ -61,9 +89,8 @@ final class MealRequests {
             retry.remove(patient);
         } else retry.put(patient, tick + (success ? 60 : 20));
         if (!helper.equals(patient)) {
-            var pair = new Pair(helper, patient);
-            if (success) missed.remove(pair);
-            else missed.compute(pair, (key, last) -> MealPolicy.Miss.after(last, tick));
+            if (success) missed.keySet().removeIf(pair -> pair.patient().equals(patient));
+            else missed.compute(new Pair(helper, patient), (key, last) -> MealPolicy.Miss.after(last, tick));
         }
     }
 
@@ -122,24 +149,64 @@ final class MealRequests {
     }
 
     private final Map<Agent, Integer> tripAfter = new HashMap<>();
+    private final Map<Agent, Integer> missedTrips = new HashMap<>();
     private final java.util.Set<Agent> onTrip = new java.util.HashSet<>();
     private int nextTrip;
     /** Concurrent long food trips. The rest wait for a donor or a later turn. */
     static final int TRIPS = 4;
+
+    /** One failed approach per open meal request. Recheck the shortage at most once a second.
+     * A second failed shift changes the volunteer retry time and cannot extend this wait. */
+    boolean waitForCrew(Agent a, int tick, int volunteerRetry, int food, float health, boolean homeless,
+                        java.util.function.BooleanSupplier needed) {
+        if (!homeless || food != 12 || health < 14 || volunteerRetry == 0) return false;
+        var wait = crewWait.get(a);
+        if (wait == null) {
+            if (tick >= volunteerRetry) return false;
+        } else {
+            if (wait.volunteerRetry() != volunteerRetry || tick >= volunteerRetry + 600) return false;
+            if (tick < wait.review()) return true;
+        }
+        if (!needed.getAsBoolean()) return false;
+        crewWait.put(a, new CrewWait(volunteerRetry, tick + 20));
+        return true;
+    }
+
+    static boolean needsCarrier(CrewBalance.Site site, Map<String, Integer> pack) {
+        return site.welcomes(pack) || site.inputs().brings(pack, site.lacking("white_wool")) > 0;
+    }
+
+    static boolean recentApproach(Agent a, int tick, int away, ConstructionJob.Approaches approaches) {
+        // Leave a dispatch turn after the site's own cooldown. Recruitment still checks the real clock.
+        return away > CrewStock.NEAR && !approaches.ready(a, Math.max(0, tick - 40));
+    }
+
+    private boolean returning(Agent a, EntityPlayerMPFake p, Tasks tasks, int tick) {
+        if (tasks.shutIn(p) || CaveAscent.underBank(p)) return false;
+        for (var job : tasks.claims().sites()) {
+            if (job instanceof SchematicBuild site && site.commissioned && site.active()
+                    && recentApproach(a, tick, site.away(p.blockPosition()), site.approaches) && site.idled.ready(a, tick))
+                return needsCarrier(site.need(), SchematicSupply.held(p));
+        }
+        return false;
+    }
 
     /**
      * A long hunt, once nobody nearby could help and the local search came up empty.
      * Waits for donors and the doorstep forage first, then backs off after a failed trip.
      */
     FoodTrip expedition(Agent a, EntityPlayerMPFake p, Tasks tasks, Settlement town, boolean combat,
-                        Initiative.Home home, int tick) {
+                        Initiative.Home home, int tick, int volunteerRetry) {
         if (tick - opened.getOrDefault(a, tick) < 300 || tick < tripAfter.getOrDefault(a, 0) || tick < nextTrip
                 || onTrip.size() >= TRIPS || !Farm.ready(p) || !p.onGround()
                 || p.level() != p.level().getServer().overworld() || p.getInventory().getFreeSlot() < 0
                 || Provisions.count(p) > 0 || !Protection.permits(p, p.blockPosition())) return null;
+        boolean day = Math.floorMod(p.level().getOverworldClockTime(), 24000L) < 12000L;
+        if (combat && day && p.getBlockY() >= 0 && waitForCrew(a, tick, volunteerRetry,
+                p.getFoodData().getFoodLevel(), p.getHealth(), home == null,
+                () -> FoodTrip.base(p, town, null).equals(p.blockPosition()) && returning(a, p, tasks, tick))) return null;
         nextTrip = tick + 40;
         tripAfter.put(a, tick + 600);
-        boolean day = Math.floorMod(p.level().getOverworldClockTime(), 24000L) < 12000L;
         if (!HuntEthics.permit(day, p.getFoodData().getFoodLevel(), p.getHealth(), FoodTrip.armed(p), combat)) return null;
         var base = FoodTrip.base(p, town, home);
         // An underground miner keeps their ascent route. A food spiral is
@@ -155,24 +222,42 @@ final class MealRequests {
         if (CaveAscent.minePassage(p)
                 || p.getBlockY() + 12 < base.getY() && (CaveAscent.underBank(p)
                 || Civilization.miner(a) && p.getBlockY() + 40 < base.getY())) return null;
-        return new FoodTrip(a, tasks, town, base, GroveMemory.bearing(a.slot(), 0), Math.floorMod(a.slot().hashCode(), 2) == 0);
+        if (!FoodTrip.canDepart(p)) return null;
+        return new FoodTrip(a, tasks, town, base, tripBearing(a), Math.floorMod(a.slot().hashCode(), 2) == 0);
     }
+
+    int tripBearing(Agent a) { return GroveMemory.bearing(a.slot(), missedTrips.getOrDefault(a, 0)); }
 
     void tripStarted(Agent a) { onTrip.add(a); }
 
     /** A failed trip waits three minutes; a fed hunter can go again after a minute. */
     void tripFinished(Agent a, int tick, boolean success) {
-        onTrip.remove(a);
+        if (!onTrip.remove(a)) return;
+        if (success) missedTrips.remove(a);
+        else missedTrips.put(a, (missedTrips.getOrDefault(a, 0) + 1) % Roster.SLOTS.size());
         tripAfter.put(a, tick + (success ? 1200 : 3600));
     }
 
     static Skill bake(Tasks tasks, EntityPlayerMPFake p) {
+        return bake(tasks, p, 1);
+    }
+
+    static Skill bake(Tasks tasks, EntityPlayerMPFake p, int limit) {
         var bag = p.getInventory();
-        if (bag.getFreeSlot() >= 0 && bag.countItem(Items.WHEAT) >= 3 && (bag.countItem(Items.CRAFTING_TABLE) > 0
+        int loaves = loaves(bag.getNonEquipmentItems(), limit);
+        if (loaves > 0 && bag.getFreeSlot() >= 0 && (bag.countItem(Items.CRAFTING_TABLE) > 0
                 || Workshop.visible(p, Blocks.CRAFTING_TABLE) != null
                 || CraftPlan.prepare("crafting_table", 1, 2, MenuActions.inventory(p)).isPresent()))
-            return Workshop.craft(tasks, p, p.getDirection(), "bread", 1);
+            return Workshop.craft(tasks, p, p.getDirection(), "bread", loaves);
         return null;
+    }
+
+    /** Leave modified wheat untouched. The workshop still checks the actual recipe and output. */
+    static int loaves(List<ItemStack> pack, int limit) {
+        int wheat = 0;
+        for (var stack : pack)
+            if (stack.is(Items.WHEAT) && stack.getComponentsPatch().isEmpty()) wheat += stack.getCount();
+        return Math.min(wheat / 3, Math.clamp(limit, 0, 2));
     }
 
     static Skill cooking(Tasks tasks, EntityPlayerMPFake p) {

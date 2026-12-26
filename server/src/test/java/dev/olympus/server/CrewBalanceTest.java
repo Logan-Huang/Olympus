@@ -75,6 +75,34 @@ class CrewBalanceTest {
         assertTrue(offers.contains(new Offer<>("near", 0)));
     }
 
+    @Test void onlyAnIdleCarrierWithAUsableRouteGetsTheScarceInputOffer() {
+        var site = new Site(37 * 29, 25, Map.of("cobbled_deepslate_stairs", 19),
+                Map.of("cobbled_deepslate_stairs", 19, "bricks", 6, "brick_wall", 1, "flower_pot", 1,
+                        "mossy_cobblestone", 34, "glass_pane", 4),
+                Map.of("cobbled_deepslate_stairs", 39, "glass", 4), Map.of(State.WORKING, 5, State.IDLE, 10), true);
+        var pack = Map.of("clay_ball", 20, "moss_block", 1, "glass", 2);
+        var candidates = List.of(free("near", NOTHING, 1), free("surveying", pack, 1), free("blocked", pack, -1),
+                free("glass", Map.of("glass", 4), 3), free("bot7", pack, 240));
+        assertEquals(0, site.room());
+        assertEquals(List.of(new Offer<>("bot7", 0), new Offer<>("glass", 0)),
+                CrewBalance.offers(List.of(site), candidates, who -> !who.equals("surveying")));
+        assertTrue(CrewBalance.offers(List.of(site), candidates, who -> false).isEmpty());
+        // Only idle admissions see this demand. Existing helpers stay on their own projects.
+        var working = new Helper<>("busy", 1, State.WORKING, false, pack);
+        assertTrue(CrewBalance.calls(List.of(site, hall(300, 5)), List.of(working), List.of()).isEmpty());
+    }
+
+    @Test void noExtraCarrierWhenFullSuppliedOrClosed() {
+        var bill = Map.of("glass_pane", 4);
+        var crew = Map.of(State.WORKING, 3);
+        var sites = List.of(new Site(49, 3, bill, bill, NOTHING, crew, true),
+                new Site(49, 25, bill, bill, Map.of("glass", 6), crew, true),
+                new Site(49, 25, NOTHING, bill, NOTHING, crew, true),
+                new Site(49, 25, Map.of("", 1), bill, NOTHING, crew, true));
+        var carrier = free("glass", Map.of("glass", 6), 1, 1, 1, 1);
+        assertTrue(CrewBalance.offers(sites, List.of(carrier), who -> true).isEmpty());
+    }
+
     @Test void aSmallSiteIsFullAfterAFewAndTheRestGoesToTheLargeOne() {
         var crew = new HashMap<>(Map.of("hall", 5, "cottage", 3));
         var idle = new ArrayList<Free<String>>();

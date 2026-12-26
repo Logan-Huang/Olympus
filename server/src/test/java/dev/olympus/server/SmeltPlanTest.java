@@ -6,6 +6,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
+import java.util.Map;
 
 import static dev.olympus.server.SmeltPlan.Material.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -170,6 +171,45 @@ final class SmeltPlanTest {
         assertEquals(new SmeltPlan.Fuel("spruce_planks", 8), SmeltPlan.fuel(12, java.util.Map.of("coal", 1, "spruce_planks", 64), plan).orElseThrow());
         assertTrue(SmeltPlan.fuel(16, java.util.Map.of("coal", 1, "oak_planks", 10, "sand", 64), plan).isEmpty());
         assertTrue(SmeltPlan.fuel(0, java.util.Map.of("coal", 1), plan).isEmpty());
+    }
+
+    @Test void aShortKilnLoadDoesNotSendAPaidWorkerForMoreFuel() {
+        var pack = Map.of("clay_ball", 4, "birch_planks", 3);
+        assertFalse(SiteKiln.fuelled(pack));
+        assertTrue(SiteKiln.fuelled(pack, 4));
+        for (int pieces = 1; pieces <= SmeltPlan.LEAST; pieces++) {
+            for (int boards = 0; boards <= 6; boards++) {
+                var held = Map.of("birch_planks", boards);
+                assertEquals(SmeltPlan.fuel(pieces, held, id -> false).isPresent(), SiteKiln.fuelled(held, pieces));
+            }
+        }
+        assertFalse(SiteKiln.fuelled(Map.of("birch_planks", 2, "oak_planks", 1), 4));
+        assertFalse(SiteKiln.fuelled(Map.of("warped_planks", 3, "crimson_stem", 1), 4));
+        assertFalse(SiteKiln.fuelled(pack, 0));
+        assertTrue(SiteKiln.fuelled(Map.of("birch_planks", 6), 64));
+        assertTrue(SiteKiln.fuelled(Map.of("coal", 1), 4));
+        assertTrue(SiteKiln.fuelled(Map.of("oak_log", 1), 4));
+    }
+
+    @Test void kilnMillsSpareBirchBeforeSprucePosts() {
+        var stock = List.of(new CraftPlan.Stack("birch_log", 12), new CraftPlan.Stack("spruce_log", 56));
+        var cut = SiteKiln.fuelBoards(Map.of("birch_log", 12, "spruce_log", 56), 8, 8, "spruce_log"::equals);
+        assertEquals(new FrameKit.Batch("planks", "birch_planks", 2, Map.of()), cut);
+        var plans = CraftPlan.prepare(cut.recipe(), cut.times(), 2, cut.inputs(stock)).orElseThrow();
+        assertTrue(plans.stream().allMatch(plan -> plan.output().equals("birch_planks") && plan.transfers().getFirst().inventorySlot() == 0));
+        assertEquals(1, SiteKiln.fuelBoards(Map.of("spruce_log", 56, "spruce_planks", 2), 8, 64, "spruce_log"::equals).times());
+        assertNull(SiteKiln.fuelBoards(Map.of("oak_log", 1, "birch_log", 1, "warped_stem", 2), 8, 8, id -> false));
+        assertEquals("cherry_planks", SiteKiln.fuelBoards(Map.of("mangrove_log", 1, "cherry_log", 1), 3, 3, "mangrove_slab"::equals).output());
+    }
+
+    @Test void kilnKeepsSpruceBoardsWhenTheRemainingBillNamesSpruceCuts() {
+        var held = Map.of("spruce_planks", 2, "coal", 1);
+        for (var target : List.of("spruce_slab", "spruce_log", "spruce_planks", "stripped_spruce_log")) {
+            java.util.function.Predicate<String> keep = id -> SiteKiln.keepFuel(id, target::equals);
+            assertEquals(new SmeltPlan.Fuel("coal", 1), SmeltPlan.fuel(3, held, keep).orElseThrow());
+            assertEquals(new SmeltPlan.Fuel("spruce_planks", 2), SmeltPlan.fuel(3, Map.of("spruce_planks", 2), keep).orElseThrow());
+        }
+        assertEquals(new SmeltPlan.Fuel("spruce_planks", 2), SmeltPlan.fuel(3, held, id -> SiteKiln.keepFuel(id, "oak_slab"::equals)).orElseThrow());
     }
 
     @Test void looseBricksAreCountedForEveryShape() {

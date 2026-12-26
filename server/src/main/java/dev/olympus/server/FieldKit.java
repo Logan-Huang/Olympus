@@ -1,11 +1,14 @@
 package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.inventory.FurnaceMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.level.block.Blocks;
 
 import java.util.EnumSet;
@@ -248,16 +251,90 @@ final class FieldKit {
         if (order.ore() > 0) {
             var furnace = Workshop.visible(p, Blocks.FURNACE);
             if (furnace == null) {
-                if (count(stock, "furnace") > 0) return step(label, 0, Workshop.furnace(tasks, p, side, trail));
+                if (count(stock, "furnace") > 0) {
+                    var setup = Workshop.fieldOven(tasks, p, side, trail);
+                    return step(label, 0, setup.placement() == null ? setup.action()
+                            : firstBatch(tasks.claims(), p, setup, order));
+                }
                 if (CraftPlan.prepare("furnace", 1, 3, stock).isEmpty()) return null;
                 return step(label, 0, Workshop.craft(tasks, p, side, "furnace", 1, trail));
             }
-            if (p.level().getBlockState(furnace).getValue(net.minecraft.world.level.block.AbstractFurnaceBlock.LIT))
+            if (p.level().getBlockState(furnace).getValue(AbstractFurnaceBlock.LIT))
                 return null;
             return step(label, 1, tasks.smelt(order.heat(), order.ore(), furnace));
         }
         if (sticks) return step(label, 0, tasks.craft("sticks", 1));
         return step(label, 2, Workshop.craft(tasks, p, side, order.recipe(), 1, trail));
+    }
+
+    /** Only our unchanged placement can continue straight to the first input. No container contents are read here. */
+    record NewFurnace(StorageMark mark, long revision) {
+        boolean unchanged(StorageMark current) {
+            return current == mark && mark.olympus$present() && mark.olympus$revision() == revision
+                    && mark.olympus$load() == 0;
+        }
+    }
+
+    private static StorageMark available(Claims claims, EntityPlayerMPFake p, BlockPos at) {
+        if (claims.inYard(at) || claims.building(at) || claims.loads.known(SiteKiln.cell(at))
+                || !Protection.permits(p, at) || !p.isWithinBlockInteractionRange(at, 0)
+                || !Sight.sees(p, at) && !UseBlock.seesFurnaceTop(p, at)
+                || !FieldKilns.crews(p.level(), at) || p.level().getBlockState(at).getValue(AbstractFurnaceBlock.LIT))
+            return null;
+        var oven = p.level().getBlockEntity(at);
+        for (var other : p.level().players())
+            if (other != p && other.containerMenu instanceof FurnaceMenu menu
+                    && menu.getSlot(FurnaceMenu.INGREDIENT_SLOT).container == oven) return null;
+        return (StorageMark) oven;
+    }
+
+    /** Placement and the ordered smelt are one job. A later planning turn may already be salvaging empty kilns. */
+    private static Skill firstBatch(Claims claims, EntityPlayerMPFake owner, Workshop.Installation setup, Order order) {
+        var at = setup.placement();
+        return new JobSteps() {
+            private NewFurnace placed;
+            private boolean feeding, finished;
+
+            @Override String name() { return "field furnace for " + order.recipe(); }
+            @Override public String skillName() { return placed == null ? "place" : "smelt"; }
+
+            @Override Skill next(EntityPlayerMPFake p) {
+                if (placed == null) return setup.action();
+                return finished ? null : new AtBlock(claims, at, new Smelt(order.heat(), order.ore(), at), this);
+            }
+
+            @Override void completed(EntityPlayerMPFake p, Skill child) {
+                if (child != setup.action()) {
+                    finished = true;
+                    return;
+                }
+                // Place has verified the debit and released its claim. Take it over on this same server turn.
+                var mark = available(claims, p, at);
+                if (mark == null || !claims.acquire(p, at, this)) fail("new furnace unavailable");
+                else placed = new NewFurnace(mark, mark.olympus$revision());
+            }
+
+            @Override public Outcome tick(EntityPlayerMPFake p) {
+                if (p != owner) fail("field furnace owner changed");
+                else if (placed != null && !feeding) {
+                    // AtBlock can wait for a clear aim. Recheck through menu opening and up to the first debit.
+                    if (!placed.unchanged(available(claims, p, at)) || p.getInventory().getFreeSlot() < 0)
+                        fail("new furnace or pack changed");
+                    else if (p.containerMenu != p.inventoryMenu) {
+                        if (p.containerMenu instanceof FurnaceMenu menu
+                                && menu.getSlot(FurnaceMenu.INGREDIENT_SLOT).container == placed.mark() && !menu.isLit())
+                            feeding = true;
+                        else fail("lost the new furnace menu");
+                    }
+                }
+                return super.tick(p);
+            }
+
+            @Override public void stop(EntityPlayerMPFake p) {
+                try { super.stop(p); }
+                finally { claims.release(this); }
+            }
+        };
     }
 
     private static Civilization.Decision step(String label, int step, Skill skill) {

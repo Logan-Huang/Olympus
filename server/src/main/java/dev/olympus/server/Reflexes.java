@@ -137,6 +137,7 @@ final class Reflexes {
         private int now;
         private int started;
         private java.util.UUID interrupted;
+        private boolean protectCargo;
         private final RecoverySearch search = new RecoverySearch();
         private boolean requestsFood;
         private int nextMeal;
@@ -301,9 +302,11 @@ final class Reflexes {
                 if (potions.heal(player, now)) return true;
             }
             if (combat && !guarded) {
-                // Hostiles in sight are fought, busy or idle. Declined fights fall to the older counter, retreat and cover.
+                // Only uninterrupted work can pass a distant idle bow. Keep active defenses in control.
                 boolean busy = tasks.busy(agent);
-                boolean fight = fighter.plan(player, now, busy, creepers.watching(), shot);
+                var job = Combat.Duty.forTick(tasks.job(agent), response == Response.NONE,
+                        cover.active(now), cover.archer(now));
+                boolean fight = fighter.plan(player, now, busy, creepers.watching(), shot, job);
                 var killed = fighter.takeKilled();
                 if (killed != null) {
                     cover.forget(killed);
@@ -385,7 +388,8 @@ final class Reflexes {
                 boolean desperate = civic && !cover.active(now) && !search.preparing(now)
                         && (critical && response == Response.RECOVER && now - started >= (level <= 6 ? 20 : 200)
                         || !critical && !guarded && !tasks.skill(agent).equals("foodtrip")
-                        && MealPolicy.stranded(level, player.getHealth(), now - lowSince));
+                        && (MealPolicy.stranded(level, player.getHealth(), now - lowSince)
+                            || low && tasks.skill(agent).equals("worker") && MealPolicy.endured(now - lowSince)));
                 if (eat(agent, player, tasks, desperate, !critical && low && (level <= 6 || now - lowSince >= 240), wound))
                     return true;
             }
@@ -398,7 +402,7 @@ final class Reflexes {
             if (critical && !guarded) {
                 takeOver(Response.RECOVER, agent, player, tasks);
                 requestsFood = civic && level < 18 && Provisions.count(player) == 0;
-                if (requestsFood) search.tick(player, tasks, town, combat, now, now - started,
+                if (requestsFood) search.tick(player, tasks, town, combat, now, now - started, protectCargo ? null : agent,
                         () -> initiative.reliefField(agent, player, tasks, player));
                 else search.stop(player);
                 return true;
@@ -457,6 +461,9 @@ final class Reflexes {
             // A skeleton can force defense, retreat, cover and eating in succession.
             // All four share the same checkpoint until safety releases the controls.
             // Entering a fight keeps the target the fighter has just chosen.
+            // Even a cancelled trip can leave paid freight in the pack. Remember
+            // the job through chained safety responses before releasing it.
+            protectCargo = tasks.busy(agent) || response != Response.NONE && protectCargo;
             release(player, next != Response.FIGHT);
             interrupted = tasks.yieldForRetreat(agent, player);
             if (interrupted == null && tasks.busy(agent)) tasks.interruptedByDanger(agent, player);

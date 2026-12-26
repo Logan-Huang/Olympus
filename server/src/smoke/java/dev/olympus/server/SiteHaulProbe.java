@@ -14,13 +14,15 @@ import java.util.function.Consumer;
 
 /** Phase 79. After a restart, the only known home is an unfinished build. */
 final class SiteHaulProbe {
+    private final SiteFloorProbe floor = "siteFloor".equals(System.getProperty("olympus.test.shaftReturn"))
+            ? new SiteFloorProbe() : null;
     private final BlockPos start = new BlockPos(24, 51, 69);
     private final BlockPos destination = start.north(46).above(20);
     private Skill work;
     private boolean invited;
     private int ticks;
 
-    boolean enabled() { return "siteHaul".equals(System.getProperty("olympus.test.shaftReturn")); }
+    boolean enabled() { return floor != null || "siteHaul".equals(System.getProperty("olympus.test.shaftReturn")); }
 
     boolean tick(MinecraftServer server, Consumer<String> command) {
         if (!invited) {
@@ -30,6 +32,7 @@ final class SiteHaulProbe {
         // Count from the moment he is there. A slow login must not skip the ground laid at tick 20.
         if (!(server.getPlayerList().getPlayerByName("AI.Ares") instanceof EntityPlayerMPFake p)) return false;
         ticks++;
+        if (floor != null) return floor.tick(server, p, command, ticks);
         var level = server.overworld();
         var tasks = StockProbe.tasks();
         var inv = p.getInventory();

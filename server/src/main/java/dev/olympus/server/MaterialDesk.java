@@ -81,7 +81,7 @@ final class MaterialDesk implements AutoCloseable {
     private static Map<String, Integer> due(LiveSnapshot.Project project) {
         if (!project.status().startsWith("preview")) return project.materials();
         var bill = new HashMap<String, Integer>();
-        for (var line : project.schematic().materials()) bill.merge(line.item(), line.count(), Integer::sum);
+        for (var line : project.schematic().materials()) bill.merge(line.item().equals("grass_block") ? "dirt" : line.item(), line.count(), Integer::sum);
         return bill;
     }
 

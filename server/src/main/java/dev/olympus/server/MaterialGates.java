@@ -51,7 +51,7 @@ final class MaterialGates {
         return Set.copyOf(columns.keySet());
     }
 
-    /** Too rare to walk about for. A trip needs a place that somebody remembers. */
+    /** Mark uncertain sources in the estimate until someone sees one. An active build can scout for them. */
     static final List<String> LEADS = SOURCES.stream().filter(item -> FieldMaterials.BURIED.contains(item)
             || WildSource.of(item) != null && WildSource.of(item).yield() == WildSource.Yield.LEAD).sorted().toList();
 
@@ -67,7 +67,8 @@ final class MaterialGates {
             String why = null;
             if (HaulPlan.known(item))
                 why = !nether ? "needs a Nether trip" : promising.test(item) ? null : "the last Nether trip found no " + MaterialAccess.name(item);
-            else if (wild != null && wild.tool() == WildSource.Tool.SILK && !silk) why = "needs Silk Touch";
+            else if (wild != null && wild.tool() == WildSource.Tool.SILK && !silk)
+                why = item.equals("grass_block") ? "only isolated grass needs Silk Touch" : "needs Silk Touch";
             else if (unseen(item, wild, known)) why = "nobody has seen " + MaterialAccess.name(item) + " yet";
             else if (LEADS.contains(item) && !promising.test(item)) why = "no " + place(item, wild) + " found nearby";
             if (why != null) shut.put(item, why);

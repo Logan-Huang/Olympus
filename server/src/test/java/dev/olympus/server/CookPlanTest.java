@@ -49,6 +49,15 @@ final class CookPlanTest {
         assertEquals(-1, CookPlan.fuel(pack(9, 0, 0, 0, 1, 0, false, true, false, true), 0), "one coal cooks eight");
     }
 
+    @Test void savesConstructionLogsWhenTheMenuWouldUseSpareCoal() {
+        var oven = pack(1, 12, 0, 0, 2, 0, false, true, false, true);
+        assertEquals(0, CookPlan.furnace(oven).planks(), "keep the logs and a pickup slot");
+        var table = pack(3, 12, 0, 0, 2, 8, false, false, false, true);
+        assertEquals(1, CookPlan.furnace(table).planks(), "still pay four planks for the table");
+        var lastCoal = pack(1, 12, 0, 0, 1, 0, false, true, false, true);
+        assertEquals(1, CookPlan.furnace(lastCoal).planks());
+    }
+
     @Test void choosesKnownStationsOnlyWhenTheyBeatTheWalkHome() {
         var bag = pack(3, 0, 4, 0, 0, 0, false, false, false, false);
         assertEquals(Station.KNOWN, CookPlan.choose(bag, 20, 90, true).station());

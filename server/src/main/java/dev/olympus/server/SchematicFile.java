@@ -48,7 +48,7 @@ final class SchematicFile {
     static final int MAX_GROUND = 64;
 
     /** Palette indices per cell, X fastest, then Z, then Y. -1 marks an unspecified cell. {@code sections} is null for
-     * an ordinary file, and {@code ground} is 0 there. */
+     * an ordinary file. Ground is the survey floor relative to the bottom, or zero without a survey. */
     record Model(String format, int width, int height, int length, List<String> palette, short[] cells,
                  int specified, int entities, int blockEntities, int dataVersion, int regions, String sections, int ground) {
         Model(String format, int width, int height, int length, List<String> palette, short[] cells,
@@ -503,7 +503,7 @@ final class SchematicFile {
         }
         require(cursor == indices.length, "Extra Sponge blocks");
         String sections = sections(data);
-        return model("schem", w, h, l, palette, cells, dv, 1).withSections(sections, sections == null ? 0 : ground(data, h));
+        return model("schem", w, h, l, palette, cells, dv, 1).withSections(sections, sections == null ? siteFloor(data, h) : ground(data, h));
     }
 
     /** Other tools write their own metadata, so only our own field is looked at. */
@@ -511,6 +511,15 @@ final class SchematicFile {
         if (!(data.get("Metadata") instanceof Map<?, ?> meta) || !(meta.get(SECTIONS) instanceof String text)) return null;
         require(text.length() <= MAX_SECTIONS_TAG, "Oversized section plan");
         return text;
+    }
+
+    /** Single-site exports carry earthworks below their meeting level. The
+     * origin and the decoded block fingerprint stay unchanged for resumes. */
+    private static int siteFloor(Map<String, Object> data, int height) throws IOException {
+        if (!(data.get("Metadata") instanceof Map<?, ?> meta) || !meta.containsKey("OlympusSiteFloor")) return 0;
+        Object value = meta.get("OlympusSiteFloor");
+        require(value instanceof Integer layer && layer >= 0 && layer < height, "Invalid surveyed floor");
+        return (int) value;
     }
 
     private static int ground(Map<String, Object> data, int height) throws IOException {

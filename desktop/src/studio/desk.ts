@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import type { HouseSize } from '../houseSize.ts';
-import { savedEdition } from './brief.ts';
-import { pending, type Note } from '../inboxData.ts';
+import { description, savedEdition } from './brief.ts';
+import { patience, pending, type Note } from '../inboxData.ts';
 
 const size=z.object({width:z.int().min(3).max(256),depth:z.int().min(3).max(256)});
 /** What was asked for. The answer belongs to exactly this and never to whatever is open when it arrives. */
 export const Order=z.discriminatedUnion('kind',[
-  z.object({kind:z.literal('house'),size,settings:savedEdition}),
+  z.object({kind:z.literal('house'),size,settings:savedEdition,prompt:description.optional()}),
   z.object({kind:z.literal('plan'),size}),
   z.object({kind:z.literal('section'),plan:z.string().max(8),section:z.string().max(24)}),
 ]);
@@ -35,7 +35,7 @@ export function outcome(job:Job,notes:readonly Note[],world:string|undefined,rea
   if(world!==undefined&&world!==job.world) return {reason:'The session changed before Astra replied. Nothing else was lost, so you can ask again.'};
   const note=notes.find(n=>n.nonce===job.id);
   if(note?.unconfirmed) return {reason:'No answer from Astra in time. You can ask again.'};
-  if(!note) return ready&&now-job.since>15_000||now-job.since>310_000?{reason:'No answer from Astra in time. You can ask again.'}:undefined;
+  if(!note) return ready&&now-job.since>15_000||now-job.since>patience('design')?{reason:'No answer from Astra in time. You can ask again.'}:undefined;
   if(pending(note)||!note.reply) return;
   if(note.reply.status!=='succeeded') return {reason:note.reply.text||'Astra could not finish this design.'};
   return note.reply.source==='chatgpt'?{text:note.reply.text}:{reason:'This answer did not come from Astra.'};

@@ -63,6 +63,59 @@ final class ArcherRulesTest {
         assertTrue(ArcherRules.headings(List.of(new Line(north, 6)), north, 0, new Heading(1, 0)).getFirst().dot(west) < -0.9);
     }
 
+    @Test void anExposedWorkerCanLeaveBowRangeBeforeTradingPunches() {
+        assertTrue(ArcherRules.stand(1, 14.5, 0, false, false, false), "ordinary duel strength alone would allow it");
+        assertTrue(ArcherRules.withdrawOnSight(true, 14.5, 0, false, 13.17));
+        assertTrue(ArcherRules.withdrawOnSight(true, 15.5, 0, false, 16));
+        assertFalse(ArcherRules.withdrawOnSight(false, 14.5, 0, false, 13.17));
+        assertFalse(ArcherRules.withdrawOnSight(true, 16, 0, false, 13.17));
+        assertFalse(ArcherRules.withdrawOnSight(true, 14.5, 1, false, 13.17));
+        assertFalse(ArcherRules.withdrawOnSight(true, 14.5, 0, true, 13.17));
+    }
+
+    @Test void distantSightingsAndCloseCountersKeepTheirExistingRules() {
+        assertFalse(ArcherRules.withdrawOnSight(true, 14.5, 0, false, 16.1), "outside bow range");
+        assertFalse(ArcherRules.withdrawOnSight(true, 14.5, 0, false, 9.5), "closer to a trade than an exit");
+        assertTrue(ArcherRules.withdrawOnSight(true, 14.5, 0, false, 10));
+        assertFalse(ArcherRules.withdrawOnSight(true, 14.5, 0, false, 5));
+        assertFalse(ArcherRules.withdrawOnSight(true, 4, 0, false, 3));
+    }
+
+    @Test void aBareWorkerDoesNotLeaveTheYardWalkToEnterBowRange() {
+        assertTrue(ArcherRules.passDistantBow("walk", 23.137812, false, false, false));
+        assertTrue(ArcherRules.passDistantBow("build", 16.01, false, false, false));
+        assertFalse(ArcherRules.passDistantBow("walk", 16, false, false, false));
+        assertFalse(ArcherRules.passDistantBow("walk", 3, false, false, false));
+        assertFalse(ArcherRules.passDistantBow("walk", 23, true, false, false), "armed");
+        assertFalse(ArcherRules.passDistantBow("walk", 23, false, false, true), "active bow or recent exchange");
+    }
+
+    @Test void protectionAndCallsStillTakeTheDistantCandidate() {
+        for (String duty : List.of("idle", "follow", "watch", "patrol", "hunt"))
+            assertFalse(ArcherRules.passDistantBow(duty, 23, false, false, false), duty);
+        // A call counts even if this worker would already have won the ordinary allocation.
+        assertTrue(CombatPlan.assigned(1, 0, 0, 0, false, false));
+        assertFalse(ArcherRules.passDistantBow("walk", 23, false, true, false));
+    }
+
+    @Test void aRecoveredWorkerDoesNotRepeatTheBlockedBareApproach() {
+        assertTrue(ArcherRules.stand(1, 20, 0, false, false, false));
+        assertTrue(ArcherRules.withdrawAfterBreak(9, 9, true, 0, false, 13.8));
+        assertFalse(ArcherRules.withdrawAfterBreak(-1, 9, true, 0, false, 13.8), "no prior break");
+        assertFalse(ArcherRules.withdrawAfterBreak(9, 10, true, 0, false, 13.8), "different shooter");
+        assertFalse(ArcherRules.withdrawAfterBreak(9, 9, false, 0, false, 13.8), "off duty");
+        assertFalse(ArcherRules.withdrawAfterBreak(9, 9, true, 1, false, 13.8));
+        assertFalse(ArcherRules.withdrawAfterBreak(9, 9, true, 0, true, 13.8));
+    }
+
+    @Test void theSameShooterCanStillCloseForACounter() {
+        assertFalse(ArcherRules.withdrawAfterBreak(9, 9, true, 0, false, 16.1));
+        assertTrue(ArcherRules.withdrawAfterBreak(9, 9, true, 0, false, 16));
+        assertFalse(ArcherRules.withdrawAfterBreak(9, 9, true, 0, false, 9.5));
+        assertFalse(ArcherRules.withdrawAfterBreak(9, 9, true, 0, false, 5));
+        assertFalse(ArcherRules.withdrawAfterBreak(9, 9, true, 0, false, 2.72));
+    }
+
     @Test void theNumberOfArchersDecidesWhetherToStand() {
         assertTrue(ArcherRules.stand(2, 10, 0, false, true, false));
         assertFalse(ArcherRules.stand(2, 8, 0, false, true, false));

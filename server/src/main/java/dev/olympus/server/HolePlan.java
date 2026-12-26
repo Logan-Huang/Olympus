@@ -47,6 +47,7 @@ final class HolePlan {
     private static final int STROLL = 150;
     /** Dislike for a place that could not be got to. */
     static final int REFUSED = 500;
+    static final int REPEATED_EXIT = 150;
     private static final int STATES = 1500, FALL = 3, WALK = 5, CLIMB = 9, DROP = 6, PILLAR = 14, DOOR = 16, GATHER = 16, HIDDEN = 5, WADE = 12, EDGE = 8;
 
     interface Ground {
@@ -61,6 +62,8 @@ final class HolePlan {
         default boolean place(At pos) { return true; }
         /** Added to the cost of getting out here, such as where the same hole was left before. */
         default int dislike(At feet) { return 0; }
+        /** Only open-ground walks may already be standing at a previous exit. */
+        default int strollCost(At start, At from, At to) { return dislike(to); }
         /** The hole itself, which cannot be walked to any more from a block or two up, or a cell cut on this very way out. No ground outside. */
         default boolean inside(At feet) { return false; }
     }
@@ -98,7 +101,7 @@ final class HolePlan {
     }
 
     private record State(At feet, int stock) {}
-    private record Reached(State state, int cost) {}
+    private record Reached(State state, int cost, boolean repeatedDrop) {}
     private record Link(State before, Step step) {}
 
     private final Ground ground;
@@ -167,6 +170,35 @@ final class HolePlan {
     /** Whether somebody who lands there has more than a corner to stand in, as far as can be seen. Looks at three cells at most. */
     static boolean wayOn(Ground ground, At landing) { return pocket(ground, landing, 2).room(); }
 
+    /** The ordinary look can count wading room that a dry stroll cannot use. */
+    static boolean besideWater(Ground ground, At feet) {
+        if (ground.kind(feet) != Kind.OPEN || ground.kind(feet.below()) != Kind.FIRM) return false;
+        for (var side : Side.values()) {
+            var next = feet.relative(side);
+            if (ground.kind(next) == Kind.WET || ground.kind(next) == Kind.OPEN && ground.kind(next.below()) == Kind.WET)
+                return true;
+        }
+        return false;
+    }
+
+    static boolean enclosedShore(Ground ground, At feet, Pocket pocket) {
+        if (pocket.room() || pocket.doubt() || pocket.brink() || pocket.cells().size() <= ROOM || pocket.cells().size() > WIDE
+                || !besideWater(ground, feet)) return false;
+        boolean wet = false;
+        for (var cell : pocket.cells()) if (ground.kind(cell) == Kind.WET) {
+            if (ground.kind(cell.above()) != Kind.OPEN) return false;
+            // Water under an unseen surface stops a step without setting Pocket.doubt.
+            for (var side : Side.values()) {
+                var next = cell.relative(side);
+                if (pocket.cells().contains(next)) continue;
+                var edge = ground.kind(next);
+                if (edge == Kind.UNKNOWN || edge == Kind.WET) return false;
+            }
+            wet = true;
+        }
+        return wet;
+    }
+
     /**
      * Some steps over open ground, for a body that gets nowhere although nothing holds it. To the furthest place within a
      * few yards, rather on the side of the job. Empty when there is none worth the name.
@@ -189,7 +221,7 @@ final class HolePlan {
             for (var side : Side.values()) {
                 var to = step(ground, feet, feet.relative(side));
                 if (to == null || to == UNSEEN || to == BRINK || came.containsKey(to) || ground.kind(to) == Kind.WET
-                        || ground.dislike(to) >= REFUSED) continue;
+                        || ground.strollCost(start, feet, to) >= REFUSED) continue;
                 came.put(to, feet);
                 queue.add(to);
             }
@@ -225,7 +257,14 @@ final class HolePlan {
         return this;
     }
 
+    /** A repeated landing is still available when it is the only way out. */
+    HolePlan avoidingDrop(At landing) {
+        repeatedLanding = landing;
+        return this;
+    }
+
     private int least = Integer.MIN_VALUE;
+    private At repeatedLanding;
 
     private static final At UNSEEN = new At(0, Integer.MAX_VALUE, 0), BRINK = new At(0, Integer.MIN_VALUE, 0);
 
@@ -278,11 +317,12 @@ final class HolePlan {
 
     /** The cheapest way from here to open ground outside the pocket. Without one in reach, the cheapest way up. Null for neither. */
     Plan find(At start, Pocket pocket) {
-        var plan = search(start, pocket);
+        boolean perch = pocket.cells().size() == 1 && edges(ground, start) >= 3;
+        var plan = search(start, pocket, perch, false);
         if (plan != null) return plan;
         // Nothing to step on and no room for more, or something overhead that stays: down first, and through below it.
         delve = true;
-        plan = search(start, pocket);
+        plan = search(start, pocket, perch, false);
         delve = false;
         return plan;
     }
@@ -291,14 +331,19 @@ final class HolePlan {
     private int states;
     int states() { return states; }
 
-    private Plan search(At start, Pocket pocket) {
+    /** One ordinary search from dry ground. No exploratory descent or partial lift beside a pond. */
+    Plan dryExit(At start, Pocket pocket) {
+        return search(start, pocket, pocket.cells().size() == 1 && edges(ground, start) >= 3, true);
+    }
+
+    private Plan search(At start, Pocket pocket, boolean perch, boolean dry) {
         // By the blocks in hand. More of them for no more ticks is always as good.
         var best = new HashMap<At, int[]>();
         var links = new HashMap<State, Link>();
         var queue = new PriorityQueue<Reached>(Comparator.comparingInt(Reached::cost));
         var first = new State(start, supply);
         better(best, first, 0);
-        queue.add(new Reached(first, 0));
+        queue.add(new Reached(first, 0, false));
         State climbed = null, goal = null;
         int climbedCost = 0, goalCost = Integer.MAX_VALUE, taken = 0;
         while (!queue.isEmpty() && taken++ < STATES) {
@@ -308,8 +353,14 @@ final class HolePlan {
             if (reached.cost() > best.get(state.feet())[state.stock()]) continue;
             if (reached.cost() >= goalCost) break;
             var feet = state.feet();
-            if (links.containsKey(state) && out(links.get(state).step(), pocket)) {
-                int cost = reached.cost() + ground.dislike(feet) + bias(feet.x() - start.x(), feet.z() - start.z());
+            // On a lone post, height alone can keep looking like progress on every replan.
+            boolean overPost = perch && feet.column() == start.column() && feet.y() > start.y();
+            if (!overPost && links.containsKey(state) && out(links.get(state).step(), pocket)) {
+                // A new view can end the escape at the first drop, before the planned exit.
+                // Score it once here, keeping physical costs and the bounded queue unchanged.
+                int penalty = ground.dislike(feet);
+                if (reached.repeatedDrop()) penalty = Math.max(penalty, REPEATED_EXIT);
+                int cost = reached.cost() + penalty + bias(feet.x() - start.x(), feet.z() - start.z());
                 if (cost < goalCost) {
                     goal = state;
                     goalCost = cost;
@@ -317,17 +368,23 @@ final class HolePlan {
                 continue;
             }
             // Where the feet can walk to anyway is no gain.
-            if (feet.y() > start.y() && (climbed == null || feet.y() > climbed.feet().y()) && feet.y() - start.y() <= 3 && !pocket.cells().contains(feet)) {
+            if (!dry && !overPost && feet.y() > start.y() && (climbed == null || feet.y() > climbed.feet().y())
+                    && feet.y() - start.y() <= 3 && !pocket.cells().contains(feet)) {
                 climbed = state;
                 climbedCost = reached.cost();
             }
             if (Math.abs(feet.x() - start.x()) > RISE || Math.abs(feet.z() - start.z()) > RISE
                     || feet.y() - start.y() > RISE || start.y() - feet.y() > 3) continue;
             for (var link : moves(state)) {
+                if (dry && !dryStep(ground, link.step())) continue;
+                if (!dry && perch && (feet.equals(start) || overPost) && !seen(ground, link.step())) continue;
                 int cost = reached.cost() + link.cost();
                 if (!better(best, link.state(), cost)) continue;
                 links.put(link.state(), new Link(state, link.step()));
-                queue.add(new Reached(link.state(), cost));
+                boolean repeat = reached.repeatedDrop() || state == first && repeatedLanding != null
+                        && link.step().act() == Act.DROP && link.step().cuts().isEmpty()
+                        && repeatedLanding.equals(link.step().to()) && pocket.cells().contains(repeatedLanding);
+                queue.add(new Reached(link.state(), cost, repeat));
             }
         }
         if (goal == null && climbed == null) return null;
@@ -335,6 +392,27 @@ final class HolePlan {
         var steps = new ArrayList<Step>();
         for (var at = end; links.containsKey(at) && !at.equals(first); at = links.get(at).before()) steps.addFirst(links.get(at).step());
         return new Plan(List.copyOf(steps), goal != null ? goalCost : climbedCost, goal != null);
+    }
+
+    static boolean dryStep(Ground ground, Step step) {
+        if (step.act() == Act.DOOR || step.act() == Act.GATHER || ground.kind(step.to()) == Kind.WET
+                || ground.dislike(step.to()) >= REFUSED || !seen(ground, step)) return false;
+        if (step.act() == Act.PILLAR) return ground.place(step.from()) && ground.kind(step.to()) == Kind.OPEN
+                && (ground.kind(step.to().above()) == Kind.OPEN || step.cuts().contains(step.to().above()));
+        if (!step.cuts().isEmpty()) return step.act() != Act.DROP;
+        // A saved step must still land on the same visible support after the rise.
+        var beside = new At(step.to().x(), step.from().y(), step.to().z());
+        return step.to().equals(step(ground, step.from(), beside));
+    }
+
+    /** A higher ledge must be more than air guessed beyond a wall. Known cuts still pay their usual cost. */
+    private static boolean seen(Ground ground, Step step) {
+        if (step.act() == Act.GATHER) return true;
+        var to = step.to();
+        if (ground.kind(to) == Kind.UNKNOWN || ground.kind(to.above()) == Kind.UNKNOWN) return false;
+        if (step.act() == Act.PILLAR) return true;
+        if (step.act() == Act.CLIMB && ground.kind(step.from().above(2)) == Kind.UNKNOWN) return false;
+        return floor(ground, to);
     }
 
     private static boolean better(Map<At, int[]> best, State state, int cost) {
@@ -433,12 +511,24 @@ final class HolePlan {
                 break;
             }
         }
-        if (stock > 0 && ground.place(feet) && ground.kind(feet) == Kind.OPEN) {
-            var cuts = new Cuts();
-            if (cuts.open(feet.above(2), true))
-                moves.add(new Move(new State(feet.above(), stock - 1), PILLAR + worth + cuts.cost, new Step(Act.PILLAR, feet, feet.above(), cuts.list())));
-        }
+        var rise = rise(feet, stock);
+        if (rise != null) moves.add(rise);
         return moves;
+    }
+
+    /** Same checks as a planned pillar, one observed layer at a time. */
+    Step digUp(At feet) {
+        if (ground.kind(feet.above(2)) == Kind.UNKNOWN) return null;
+        var rise = rise(feet, supply);
+        return rise == null ? null : rise.step();
+    }
+
+    private Move rise(At feet, int stock) {
+        if (stock <= 0 || !ground.place(feet) || ground.kind(feet) != Kind.OPEN) return null;
+        var cuts = new Cuts();
+        if (!cuts.open(feet.above(2), true)) return null;
+        return new Move(new State(feet.above(), stock - 1), PILLAR + worth + cuts.cost,
+                new Step(Act.PILLAR, feet, feet.above(), cuts.list()));
     }
 
     /** Less than a tick would show nothing. It only settles which of two equal sides comes first. */

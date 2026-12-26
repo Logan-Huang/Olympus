@@ -75,6 +75,12 @@ public final class SchematicProbe {
     private static final boolean HANDS = PATCH || Boolean.getBoolean("olympus.test.schematicHands");
     private static final boolean SITE = "start".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean NEAR = PHASE == 93 && "near".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean UNDER_BANK = PHASE == 93 && "underBank".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean EXIT_SOIL = PHASE == 93 && "exitSoil".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean COVERED = PHASE == 93 && "coveredFloor".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean TERRACE = PHASE == 93 && "terrace".equals(System.getProperty("olympus.test.schematicHands"));
+    private static final boolean LAWN = PHASE == 93 && "lawn".equals(System.getProperty("olympus.test.schematicHands"));
+    private boolean lawnWork, lawnLink;
     private static final boolean PACK = PHASE == 93 && "pack".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean SHARED = PHASE == 93 && "shared".equals(System.getProperty("olympus.test.schematicHands"));
     private static final boolean WALL = PHASE == 93 && "wall".equals(System.getProperty("olympus.test.schematicHands"));
@@ -205,9 +211,23 @@ public final class SchematicProbe {
                     : manager.hallCrew(names, center));
             build = manager.schematicBuild();
             check(build != null && build.origin.equals(ORIGIN), "Unexpected schematic origin");
+            if (UNDER_BANK) {
+                previousSteps(world);
+                var outside = ORIGIN.offset(11, 6, -3);
+                check(build.arrival(outside).equals(build.rally().above()) && build.atSiteFloor(ORIGIN.offset(11, 5, 2))
+                        && !build.atSiteFloor(outside) && !build.atSiteFloor(ORIGIN.offset(3, 1, 4))
+                        && !build.atSiteFloor(ORIGIN.offset(0, 5, 4)) && build.atSiteFloor(build.rally().above()),
+                        "A returning worker should stop on the graded floor, never on an imaginary apron or below ground");
+                var stores = ORIGIN.offset(4, 1, 14);
+                check(!build.needsApproach(stores, 0) && build.needsApproach(stores, 6)
+                        && !build.needsApproach(build.rally().above(), 6),
+                        "A worker missing roof jobs at the low stores should regroup on the house floor");
+                check(build.rally().equals(center.above(5)) && build.rally().equals(StockProbe.tasks().claims().meetingPoint()),
+                        "Builders and haulers must meet on the floor, not at the schematic bottom");
+            }
             if (PERMIT) Protection.configure(restrictedAreas);
-            if (EAVE) roofStep(world);
-            if (WINDOW) windowReceipts();
+            if (EAVE || EXIT_SOIL) previousSteps(world);
+            if (WINDOW || COVERED) windowReceipts();
             if (WINDOW_REST) {
                 var resting = list.getPlayer(crew.getFirst().id());
                 resting.setHealth(4);
@@ -235,6 +255,26 @@ public final class SchematicProbe {
         if (RIM) check(build.ticks() < 2400, "Worker could not enter or finish the two-high rim");
         if (HANDS && !joinedBuild) joinedBuild = build.snapshot().workers().contains(crew.getLast().alias());
         if (PATCH && joinedBuild && !resumed) checkReturnToWork(world, list);
+        if (UNDER_BANK) check(build.ticks() < 3200, "No progress out of bank " + manager.projectStatus());
+        if (EXIT_SOIL) observeExit(world, list.getPlayer(crew.getFirst().id()));
+        if (COVERED) {
+            check(build.ticks() < 2400, "Covered floor stalled " + build.snapshot().materials());
+            if (!supplied.containsKey("lantern") && build.verified() == 28) {
+                check(build.due().equals(Map.of("lantern", 1)), "The trim must wait for both funded placements");
+                // Simulate loss of an earlier receipt just before the last click.
+                world.setBlockAndUpdate(ORIGIN.offset(0, 2, 2), Blocks.AIR.defaultBlockState());
+                give(list.getPlayer(crew.getFirst().id()), "lantern", 1);
+            }
+        }
+        if (LAWN) {
+            if (world.getBlockState(ORIGIN).is(Blocks.DIRT)) {
+                if (world.getBlockState(ORIGIN.offset(0, 1, 2)).is(Blocks.COBBLESTONE)) lawnWork = true;
+                if (build.temporary().stream().anyMatch(a -> a.size() == 4 && a.get(3) == 2)) lawnLink = true;
+                if (lawnWork && lawnLink && ticks % 20 == 0)
+                    world.getGameRules().set(GameRules.RANDOM_TICK_SPEED, 256, server);
+            }
+            check(build.ticks() < 4000, "Lawn stalled. Work " + lawnWork + " link " + lawnLink + " " + build.snapshot().materials());
+        }
         if (PACK) {
             var p = list.getPlayer(crew.getFirst().id());
             check(p.getBlockX() >= 0 && p.getBlockX() < spec.w() && p.getBlockZ() >= 0 && p.getBlockZ() < spec.l(),
@@ -293,6 +333,9 @@ public final class SchematicProbe {
             if (build.ticks() >= (BUDGET > 0 ? BUDGET : 6000)) return supplyProgress(list);
         }
         if (PHASE == 96 && BOOT.equals("save") && build.verified() * 5 >= build.total() * 2) {
+            // Simulate interrupted scouting only in this disposable save, without planting a sighting.
+            var forage = StockProbe.tasks().claims().vision.forage;
+            for (int i = 0; i < 5; i++) forage.departed("mangrove_log", i % 4);
             LOG.info("SCHEMATIC_SAVE verified={} total={} clicks={} ticks={}", build.verified(), build.total(),
                     build.clicks(), build.ticks());
             return true;
@@ -360,6 +403,112 @@ public final class SchematicProbe {
 
     private SchematicBuild first, second;
     private boolean progressed;
+    // The survey leaves a natural shelf, clears an uphill lip (including
+    // exterior air at Y=0), then steps the new floor down to the low side.
+    private static Spec terrace(ServerLevel world) {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int z = 0; z < 3; z++) {
+            world.setBlockAndUpdate(ORIGIN.south(z), Blocks.DIRT.defaultBlockState());
+            world.setBlockAndUpdate(ORIGIN.offset(0, 1, z), Blocks.DIRT.defaultBlockState());
+            world.setBlockAndUpdate(ORIGIN.offset(1, 0, z), Blocks.STONE.defaultBlockState());
+            put(blocks, 1, 0, z, "structure_void");
+            put(blocks, 1, 1, z, "oak_planks");
+            put(blocks, 2, 0, z, "cobblestone");
+            put(blocks, 2, 1, z, "oak_planks");
+            put(blocks, 3, 0, z, "cobblestone");
+        }
+        return new Spec("Studio-Site-Terrace", 4, 2, 3, blocks);
+    }
+
+    private static Spec lawn(ServerLevel world) {
+        world.getGameRules().set(GameRules.RANDOM_TICK_SPEED, 0, world.getServer());
+        for (int x = -9; x <= 9; x++) for (int z = -9; z <= 9; z++)
+            world.setBlockAndUpdate(ORIGIN.offset(x, -1, z), Blocks.STONE.defaultBlockState());
+        world.setBlockAndUpdate(ORIGIN.east(3), Blocks.GRASS_BLOCK.defaultBlockState());
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        put(blocks, 0, 0, 0, "grass_block");
+        put(blocks, 0, 0, 2, "cobblestone");
+        put(blocks, 0, 1, 2, "cobblestone");
+        return new Spec("lawn", 1, 2, 3, blocks);
+    }
+
+    private static final BlockPos SHAFT = ORIGIN.offset(4, 0, 4);
+    private HoleExit soilExit;
+    private int opened;
+    private boolean surveyed;
+
+    /** Same grade as underBank. The only way to the glass is up through three recorded targets.
+     * The two empty cells below them are untouched subsoil, so a step there becomes ground. */
+    private Spec exitSoil(ServerLevel world) {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int x = 0; x < 11; x++) for (int z = 0; z < 9; z++) for (int y = 0; y < 5; y++) {
+            var pos = ORIGIN.offset(x, y, z);
+            boolean shaft = pos.atY(SHAFT.getY()).equals(SHAFT);
+            if (!shaft || y >= 2) world.setBlockAndUpdate(pos, (shaft ? Blocks.DIRT : Blocks.COBBLESTONE).defaultBlockState());
+            put(blocks, x, y, z, shaft && y >= 2 ? "dirt" : "structure_void");
+        }
+        put(blocks, 9, 5, 4, "glass");
+        SiteStage.put(SiteStage.player(world.getServer(), crew.getFirst()), SHAFT);
+        return new Spec("Studio-Site-UnderBank", 11, 6, 9, blocks);
+    }
+
+    private void observeExit(ServerLevel world, net.minecraft.server.level.ServerPlayer p) {
+        var dirt = item("dirt");
+        int mined = p.getStats().getValue(Stats.BLOCK_MINED, Blocks.DIRT);
+        int due = build.due().getOrDefault("dirt", 0);
+        if (!surveyed && build.prefilled() == 3) {
+            check(build.verified() == 3 && due == 0 && mined == 0 && build.clicks() == 0, "Invalid initial bank receipts");
+            surveyed = true;
+        }
+        check(build.ticks() < 3200, "Soil escape stalled at " + p.blockPosition() + " opened=" + opened
+                + " due=" + due + " mined=" + mined + " uses=" + p.getStats().getValue(Stats.ITEM_USED, dirt)
+                + " temporary=" + build.temporary() + " " + build.status());
+        var worker = StockProbe.tasks().job(crew.getFirst());
+        if (worker == null) return;
+        try {
+            var field = worker.getClass().getDeclaredField("climb");
+            field.setAccessible(true);
+            var exit = (HoleExit) field.get(worker);
+            if (exit == null) return;
+            // An initial refusal to cut verified work may precede the first productive escape.
+            check(soilExit == null || exit == soilExit, "Repeated escape after opening the bank");
+            if (exit.cuts() == opened) return;
+            var pos = SHAFT.above(2 + opened);
+            check(surveyed && SHAFT.equals(exit.start()) && exit.cuts() == opened + 1 && opened < 3
+                    && world.getBlockState(pos).isAir() && mined == exit.cuts() && due == mined
+                    && build.prefilled() == 3 - due && build.verified() == 3 - due, "Missing reopened receipt at " + pos);
+            soilExit = exit;
+            opened++;
+            LOG.info("EXIT_SOIL cut={} at={} due={} verified={} ticks={}", opened, pos, due, build.verified(), build.ticks());
+        } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
+    }
+
+    /** Deliberately larger than SitePocket.ROOM. Both players start above
+     * the bottom of the survey but under two layers of natural dirt. */
+    private Spec underBank(ServerLevel world) {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int x = 0; x < 20; x++) for (int z = 0; z < 10; z++) {
+            for (int y = 0; y < 5; y++) {
+                boolean chamber = x > 0 && x < 10 && z > 0 && z < 9 && (y == 1 || y == 2);
+                var pos = new BlockPos(x, y, z);
+                boolean well = x == 11 && (z == 2 || z == 5 || z == 7) && y >= 1;
+                if (!chamber && (!well || z == 5 && y >= 3))
+                    world.setBlockAndUpdate(ORIGIN.offset(pos), Blocks.DIRT.defaultBlockState());
+                put(blocks, x, y, z, well ? "dirt" : "structure_void");
+            }
+            if (x >= 14 && z >= 2 && z <= 7) put(blocks, x, 5, z, "oak_planks");
+        }
+        // A hillside can have an intact turf block and short grass at the
+        // bottom of its open column. The tuft has an outline but no collision.
+        world.setBlockAndUpdate(ORIGIN.offset(11, 0, 2), Blocks.GRASS_BLOCK.defaultBlockState());
+        world.setBlockAndUpdate(ORIGIN.offset(11, 1, 2), Blocks.SHORT_GRASS.defaultBlockState());
+        for (int i = 0; i < crew.size(); i++) {
+            var pos = ORIGIN.offset(3 + i, 1, 4);
+            world.getServer().getPlayerList().getPlayer(crew.get(i).id()).setPos(pos.getX()+0.5, pos.getY(), pos.getZ()+0.5);
+        }
+        return new Spec("Studio-Site-UnderBank", 20, 6, 10, blocks);
+    }
+
     private static Spec pack() {
         var blocks = new LinkedHashMap<BlockPos, String>();
         for (int x = 3; x <= 7; x++) for (int z = 0; z <= 4; z++) {
@@ -408,18 +557,31 @@ public final class SchematicProbe {
     /** Disposable setup only. A previous worker left a single tracked dirt step
      * on the far eave, out of reach from the ground. */
     @SuppressWarnings("unchecked")
-    private void roofStep(ServerLevel world) {
+    private void previousSteps(ServerLevel world) {
         try {
             // Seed only the receipts normally read by the constructor on resume.
             // The real survey must recheck each cell and remove the tracked step.
             var receipt = SchematicBuild.class.getDeclaredField("attempted");
             receipt.setAccessible(true);
+            if (EXIT_SOIL) {
+                var attempted = (java.util.BitSet) receipt.get(build);
+                for (int i = 0; i < plan.targets.size(); i++) if (plan.targets.get(i).item().equals("dirt")) attempted.set(i);
+                return;
+            }
             ((java.util.BitSet) receipt.get(build)).set(0, plan.targets.size());
             var field = SchematicBuild.class.getDeclaredField("outstanding");
             field.setAccessible(true);
             var scaffold = (java.util.Set<BlockPos>) field.get(build);
-            world.setBlockAndUpdate(ROOF_STEP, Blocks.DIRT.defaultBlockState());
-            scaffold.add(ROOF_STEP);
+            if (UNDER_BANK) {
+                for (int y = 1; y <= 2; y++) {
+                    var support = ORIGIN.offset(11, y, 7);
+                    world.setBlockAndUpdate(support, Blocks.COBBLESTONE.defaultBlockState());
+                    scaffold.add(support);
+                }
+            } else {
+                world.setBlockAndUpdate(ROOF_STEP, Blocks.DIRT.defaultBlockState());
+                scaffold.add(ROOF_STEP);
+            }
         } catch (ReflectiveOperationException e) {
             throw new AssertionError(e);
         }
@@ -454,6 +616,21 @@ public final class SchematicProbe {
             world.setBlockAndUpdate(ORIGIN.offset(x, top + 1, z), Blocks.SNOW.defaultBlockState());
         }
         return new Spec("Snowy-Ridge", 7, 6, 7, b);
+    }
+
+    /** A paid deck over an empty masonry target. The only opening is through a recorded plank. */
+    private Spec coveredFloor(ServerLevel world) {
+        var blocks = new LinkedHashMap<BlockPos, String>();
+        for (int y = 0; y < 3; y++) for (int x = 0; x < 3; x++) for (int z = 0; z < 3; z++) {
+            boolean gap = x == 1 && y == 1 && z == 1;
+            put(blocks, x, y, z, gap ? "mossy_cobblestone" : "spruce_planks");
+            if (!gap) world.setBlockAndUpdate(ORIGIN.offset(x, y, z), Blocks.SPRUCE_PLANKS.defaultBlockState());
+        }
+        put(blocks, 1, 3, 2, "cobbled_deepslate_stairs[facing=south,half=bottom]");
+        put(blocks, 2, 3, 0, "lantern");
+        var start = ORIGIN.offset(1, 3, 0);
+        world.getServer().getPlayerList().getPlayer(crew.getFirst().id()).setPos(start.getX()+0.5, start.getY(), start.getZ()+0.5);
+        return new Spec("Studio-Site-CoveredFloor", 3, 4, 3, blocks);
     }
 
     /** Disposable resume with both ends and all sides of a missing upright beam sealed. */
@@ -813,10 +990,10 @@ public final class SchematicProbe {
         } catch (ReflectiveOperationException error) {
             throw new AssertionError(error);
         }
-        spec = RIM ? rim(world) : NEAR ? yards(world) : LANDING ? landing() : PARALLEL ? panels() : quartz != null ? QuartzProbe.spec() : switch (PHASE) {
+        spec = EXIT_SOIL ? exitSoil(world) : COVERED ? coveredFloor(world) : RIM ? rim(world) : NEAR ? yards(world) : LANDING ? landing() : PARALLEL ? panels() : quartz != null ? QuartzProbe.spec() : switch (PHASE) {
             case 94 -> hut();
             case 95 -> hall();
-            default -> WINDOW ? window(world) : COTTAGE ? cottage(world) : DRIFT ? drift(world) : WINTER ? winter(world) : SNOW ? snow(world) : PACK ? pack() : WALL ? wall() : TREED ? glade(world) : TOOLS ? toolGarden() : mixed(PHASE == 93);
+            default -> WINDOW ? window(world) : COTTAGE ? cottage(world) : DRIFT ? drift(world) : WINTER ? winter(world) : SNOW ? snow(world) : UNDER_BANK ? underBank(world) : TERRACE ? terrace(world) : LAWN ? lawn(world) : PACK ? pack() : WALL ? wall() : TREED ? glade(world) : TOOLS ? toolGarden() : mixed(PHASE == 93);
         };
         var folder = FabricLoader.getInstance().getConfigDir().resolve("olympus-blueprints");
         try {
@@ -867,6 +1044,15 @@ public final class SchematicProbe {
             // The restart boot keeps what the saved players carried.
             if (!BOOT.equals("resume")) server.getPlayerList().getPlayer(agent.id()).getInventory().clearContent();
         }
+        if (PHASE == 96 && BOOT.equals("resume")) {
+            var forage = StockProbe.tasks().claims().vision.forage;
+            String log = "mangrove_log";
+            int next = forage.freeHeading(log, 3, 0);
+            check(next == 1 && forage.reach(log) == 2 * ForageMap.FIRST_ROUND
+                    && forage.expeditionOffset(log, next) != 0f, "Timber search reset on restart");
+            LOG.info("SCHEMATIC_SEARCH_RESUME heading={} range={} offset={}", next, forage.reach(log),
+                    forage.expeditionOffset(log, next));
+        }
         LOG.info("SCHEMATIC_FIXTURE phase={} name={} size={}x{}x{} blocks={} boot={}", PHASE, spec.name(), spec.w(),
                 spec.h(), spec.l(), STUDIO.isEmpty() ? spec.blocks().size() : "Studio", BOOT);
         LOG.info("SCHEMATIC_PREVIEW {}", manager.preview(spec.name() + ".schem"));
@@ -900,6 +1086,18 @@ public final class SchematicProbe {
         } else if (ASTRA) {
             check(crew.size() >= 3 && r.skipped().isEmpty() && r.supplied() == 0 && plan.targets.size() == 97,
                     "Astra drawing must reopen with all 97 targets sourceable");
+        } else if (EXIT_SOIL) {
+            check(crew.size() == 1 && plan.model.ground() == 5 && r.skipped().isEmpty()
+                    && plan.bill.equals(Map.of("dirt", 3, "glass", 1)), "Expected one builder under three planned soil cells");
+        } else if (UNDER_BANK) {
+            check(crew.size() == 2 && r.skipped().isEmpty() && plan.targets.size() == 48, "Expected paired hillside workers");
+        } else if (COVERED) {
+            check(crew.size() == 1 && r.skipped().isEmpty() && plan.targets.size() == 29 && plan.model.ground() == 1,
+                    "Expected one builder and a surveyed deck");
+        } else if (TERRACE) {
+            check(r.skipped().isEmpty() && plan.targets.size() == 12, "Expected two paid terrace levels");
+        } else if (LAWN) {
+            check(crew.size() == 1 && r.skipped().isEmpty() && plan.targets.size() == 3, "Expected lawn with a stone post");
         } else if (PACK || WALL) {
             check(crew.size() == 1 && r.skipped().isEmpty() && plan.targets.size() == (PACK ? 20 : 33),
                     "Use one builder and the exact craft or wall fixture");
@@ -1033,6 +1231,18 @@ public final class SchematicProbe {
             return;
         }
         if (PHASE == 94) return;
+        if (EXIT_SOIL) {
+            var p = list.getPlayer(crew.getFirst().id());
+            give(p, "dirt", 12);
+            give(p, "glass", 1);
+            return;
+        }
+        if (LAWN) {
+            var p = list.getPlayer(crew.getFirst().id());
+            give(p, "dirt", 12);
+            give(p, "cobblestone", 2);
+            return;
+        }
         if (PACK) {
             var p = list.getPlayer(crew.getFirst().id());
             give(p, "oak_log", 1);
@@ -1046,6 +1256,7 @@ public final class SchematicProbe {
         int k = 0;
         for (var line : plan.bill.entrySet()) {
             if (withheld(line.getKey())) continue;
+            if (COVERED && line.getKey().equals("lantern")) continue;
             int total = line.getValue();
             if (COTTAGE) {
                 if (EAVE || !line.getKey().equals("sandstone")) continue;
@@ -1071,6 +1282,7 @@ public final class SchematicProbe {
             // Nothing to climb on but the wood of the trees, as at the start of an ordinary house.
             if (TREED) continue;
             for (var block : scaffold) give(player, block, 64);
+            if (UNDER_BANK) give(player, "dirt", 16);
             if (scaffold.contains("netherrack")) give(player, "stone_pickaxe", 1);
             if (plan.targets.stream().anyMatch(t -> t.mode() == SchematicPlan.Mode.PATH)) give(player, "wooden_shovel", 1);
             if (plan.targets.stream().anyMatch(t -> t.mode() == SchematicPlan.Mode.TILL)) give(player, "wooden_hoe", 1);
@@ -1210,6 +1422,7 @@ public final class SchematicProbe {
             var s = world.getBlockState(pos);
             boolean inside = x >= 0 && z >= 0 && y < plan.height() && x < plan.width() && z < plan.length();
             if (inside) continue;
+            if (LAWN && pos.equals(ORIGIN.east(3)) && s.is(Blocks.GRASS_BLOCK)) continue;
             if (WINTER && (s.is(Blocks.SNOW) || s.is(Blocks.FURNACE) || s.is(Blocks.CRAFTING_TABLE))) continue;
             if ((DRIFT || COTTAGE) && s.is(Blocks.SNOW)) continue;
             if (TOOLS && y == 0 && WELL.distManhattan(pos) <= 1) {
@@ -1275,12 +1488,72 @@ public final class SchematicProbe {
                         p.getStats().getValue(Stats.ITEM_USED, item(id))).sum() == 2, "Missing paid " + id);
             LOG.info("WINTER_WORKSHOP indoorCleared=2 roofKept=25 bricks=2 glass=2");
         }
-        if (PHASE != 94 && !PACK && !WINTER && !BOOT.equals("resume")) {
+        if (UNDER_BANK) {
+            for (var agent : crew) {
+                var player = list.getPlayer(agent.id());
+                int placed = player.getStats().getValue(Stats.ITEM_USED, item("oak_planks"));
+                check(placed > 0 && player.getBlockY() >= ORIGIN.getY()+5, "Builder did not reach surface and resume work: " + agent.alias());
+                LOG.info("HILLSIDE_RETURN agent={} y={} paid={} ticks={}", agent.alias(), player.getBlockY(), placed, build.ticks());
+            }
+        }
+        if (TERRACE) {
+            for (int z = 0; z < 3; z++) {
+                check(world.getBlockState(ORIGIN.south(z)).isAir() && world.getBlockState(ORIGIN.offset(0, 1, z)).isAir(),
+                        "Unexcavated terrace");
+                check(world.getBlockState(ORIGIN.offset(1, 0, z)).is(Blocks.STONE), "Natural shelf disturbed");
+            }
+            LOG.info("SCHEMATIC_TERRACE exact={} excavated=6 preserved=3 ticks={}", exact, build.ticks());
+        }
+        if (LAWN) {
+            check(lawnWork && lawnLink && world.getBlockState(ORIGIN).is(Blocks.GRASS_BLOCK)
+                    && world.getBlockState(ORIGIN.east(3)).is(Blocks.GRASS_BLOCK), "Expected growth via a temporary bridge");
+            LOG.info("SCHEMATIC_LAWN exact={} linkRemoved=true postWhileGrowing=true ticks={}", exact, build.ticks());
+        }
+        if (PHASE != 94 && !PACK && !LAWN && !WINTER && !BOOT.equals("resume")) {
             for (var line : plan.bill.entrySet()) {
                 if (withheld(line.getKey()) || TOOLS && line.getKey().equals("stripped_oak_log")) continue;
                 var item = item(line.getKey());
                 int left = list.getPlayers().stream().mapToInt(p -> p.getInventory().countItem(item)).sum();
                 int paid = supplied.getOrDefault(line.getKey(), 0) - left;
+                if (COVERED && line.getKey().equals("spruce_planks")) {
+                    var p = list.getPlayer(crew.getFirst().id());
+                    int picked = p.getStats().getValue(Stats.ITEM_PICKED_UP, item);
+                    // While the fixture withholds the lantern, the worker can prepare
+                    // one batch of sticks for its torch. Account for both plank sinks.
+                    int sticks = p.getStats().getValue(Stats.ITEM_CRAFTED, item("stick"));
+                    int placed = p.getStats().getValue(Stats.ITEM_USED, item);
+                    check((sticks == 0 || sticks == 4) && p.getInventory().countItem(item("stick")) == sticks,
+                            "Unexpected stick inventory during repair: " + sticks);
+                    check(exact == 29 && build.clicks() == 5 && placed == 2 && paid + picked == placed + sticks / 2,
+                            "Cap repair exact=" + exact + " clicks=" + build.clicks() + " plank uses=" + placed
+                                    + " net=" + paid + " pickups=" + picked + " sticks=" + sticks);
+                    LOG.info("COVERED_FLOOR exact={} clicks={} placed={} picked={} sticks={}", exact, build.clicks(), placed, picked, sticks);
+                    continue;
+                }
+                if (EXIT_SOIL && line.getKey().equals("dirt")) {
+                    var p = list.getPlayer(crew.getFirst().id());
+                    int picked = p.getStats().getValue(Stats.ITEM_PICKED_UP, item);
+                    int used = p.getStats().getValue(Stats.ITEM_USED, item);
+                    int mined = p.getStats().getValue(Stats.BLOCK_MINED, Blocks.DIRT);
+                    check(opened == 3 && soilExit.placed() > 0 && p.getBlockY() >= ORIGIN.getY() + 5
+                            && exact == 4 && build.verified() == 4 && build.prefilled() == 0 && build.clicks() == 4
+                            && build.temporary().isEmpty() && build.due().isEmpty(), "Unfinished escape repair");
+                    check(paid + picked == used && used >= soilExit.placed() + 3 && used - mined == 2
+                            && world.getBlockState(SHAFT).is(Blocks.DIRT) && world.getBlockState(SHAFT.above()).is(Blocks.DIRT),
+                            "Soil mismatch mined=" + mined + " picked=" + picked + " used=" + used + " left=" + left);
+                    LOG.info("EXIT_SOIL repaired=3 steps={} mined={} picked={} used={} left={} ticks={}",
+                            soilExit.placed(), mined, picked, used, left, build.ticks());
+                    continue;
+                }
+                if (UNDER_BANK && line.getKey().equals("dirt")) {
+                    // Both players recover soil from the ceiling and the cap.
+                    int picked = list.getPlayers().stream().mapToInt(p -> p.getStats().getValue(Stats.ITEM_PICKED_UP, item)).sum();
+                    int used = list.getPlayers().stream().mapToInt(p -> p.getStats().getValue(Stats.ITEM_USED, item)).sum();
+                    check(paid + picked == used && used >= line.getValue() && build.clicks() == 48,
+                            "Hillside dirt mismatch " + paid + " net, " + picked + " pickups, " + used + " uses, " + build.clicks() + " clicks");
+                    LOG.info("HILLSIDE_SOIL holes=3 paid={} uses={} pickups={}", line.getValue(), used, picked);
+                    continue;
+                }
                 if ("dirt".equals(line.getKey()) && !paidSoil.isEmpty()) {
                     int picked = list.getPlayers().stream().mapToInt(p -> p.getStats().getValue(Stats.ITEM_PICKED_UP, item)).sum();
                     check(paid + picked == dirtUses, "Dirt inventory does not reconcile with pickups and uses");
@@ -1446,6 +1719,11 @@ public final class SchematicProbe {
         blocks.put("BlockEntities", new ListTag());
         var schematic = new CompoundTag();
         schematic.putInt("Version", 3);
+        if (spec.name().equals("Studio-Site-UnderBank") || spec.name().equals("Studio-Site-CoveredFloor")) {
+            var metadata = new CompoundTag();
+            metadata.putInt("OlympusSiteFloor", spec.name().equals("Studio-Site-UnderBank") ? 5 : 1);
+            schematic.put("Metadata", metadata);
+        }
         if (sections != null) {
             var metadata = new CompoundTag();
             metadata.putString(SchematicFile.SECTIONS, sections);

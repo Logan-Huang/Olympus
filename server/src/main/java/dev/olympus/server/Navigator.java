@@ -638,7 +638,7 @@ final class Navigator {
             var surface = terrain.at(cell);
             if (surface == Surface.DANGER) return Corridor.DANGER;
             if (next != null && next.cell().equals(cell)) continue;
-            if (!sameTread(surface, player)) blocked = true;
+            if (!sameTread(surface, player) && !terrain.leavingVine(cell, direction)) blocked = true;
         }
         return blocked ? Corridor.BLOCKED : Corridor.CLEAR;
     }

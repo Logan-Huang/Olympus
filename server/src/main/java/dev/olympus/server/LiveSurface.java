@@ -5,6 +5,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.MapColor;
@@ -145,6 +148,18 @@ final class LiveSurface {
             }
             int color = state.is(BlockTags.LEAVES) ? GroveChart.LEAVES : state.is(BlockTags.LOGS) ? GroveChart.LOGS
                     : state.getMapColor(chunk, pos).id;
+            // WORLD_SURFACE includes blades and flower heads. Estimate their ground from the
+            // visible plant itself. Never inspect a covered cell, including below a tree.
+            if (state.is(Blocks.SHORT_GRASS)
+                    || state.is(Blocks.TALL_GRASS)
+                    || state.is(Blocks.FERN)
+                    || state.is(Blocks.LARGE_FERN)
+                    || state.is(BlockTags.FLOWERS) && !state.is(BlockTags.LEAVES) && !state.is(Blocks.SPORE_BLOSSOM)) {
+                var half = BlockStateProperties.DOUBLE_BLOCK_HALF;
+                y -= state.hasProperty(half) && state.getValue(half) == DoubleBlockHalf.UPPER ? 2 : 1;
+                if (y < -64) continue;
+                color = MapColor.GRASS.id;
+            }
             // Big endian. Seven bits of map colour, nine of height. Zero marks void.
             int value = (color << 9) | (y + 65);
             pixels[i * 2] = (byte) (value >>> 8);

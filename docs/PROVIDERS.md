@@ -68,7 +68,7 @@ The optional `controller/run/astra-designs-only` marker cannot authorize a plan 
 
 **Design studio → Generate .schem** uses the active grant or [a standalone design](DECISIONS/0037-astra-studio.md) of up to three requests: the drawing and two repairs. The consent text names that number. A master plan and each section of a megabase are such designs too. Studio works with the server stopped or running locally. The standalone path uses the name Studio. An active plan uses the assigned alias. An attached map adds a relative surface grid, material observations, local building stock and safe bounds. Without an area, only the brief and dimensions guide the draft. Only a separate build order starts construction from a preview. **Messages → Design** needs a running server and a surveyed resident. Signed player chat stays local.
 
-Design requests use GPT-6.3 Astra at xhigh with up to five minutes for the whole design, including any repairs. Olympus checks the named text drawing, then writes a Sponge v3 schematic for export or construction. Large standalone files can also use a compact palette and offsets. [Schematic formats and limits](DECISIONS/0052-astra-schematic-files.md) cover the two encodings.
+Design requests use GPT-6.3 Astra at xhigh with up to fifteen minutes for the whole design, including any repairs. Olympus checks the named text drawing, then writes a Sponge v3 schematic for export or construction. Large standalone files can also use a compact palette and offsets. [Schematic formats and limits](DECISIONS/0052-astra-schematic-files.md) cover the two encodings.
 
 From a trusted interactive terminal in `controller/` with the prerequisites in [the controller guide](../controller/README.md), run these commands separately.
 

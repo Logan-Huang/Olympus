@@ -8,6 +8,47 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class FoodSearchTest {
+    @Test void aLongEmptySearchEndsEarlierWhenTheReturnMealIsAtRisk() {
+        assertFalse(FoodSearch.turnBack(3, 1499));
+        assertTrue(FoodSearch.turnBack(3, 1500));
+        assertFalse(FoodSearch.turnBack(4, 1500));
+        assertFalse(FoodSearch.turnBack(6, 2999));
+        assertTrue(FoodSearch.turnBack(6, 3000));
+        assertTrue(FoodSearch.turnBack(2, 2600));
+        assertFalse(FoodSearch.turnBack(8, 8999));
+    }
+
+    @Test void checksObservedFirstStepsOnLowFlatGroundAndHighPillars() {
+        var origin = new NavigationRoute.Cell(-30, 186);
+        var flat = new NavigationRoute.Surface(-60, true);
+        var seen = new java.util.HashSet<NavigationRoute.Cell>();
+        assertTrue(FoodSearch.canLeave(origin, -60, cell -> {
+            assertTrue(seen.add(cell));
+            return flat;
+        }));
+        assertTrue(seen.contains(new NavigationRoute.Cell(-29, 187)), "open diagonal");
+        assertTrue(seen.size() <= 9);
+
+        var pillar = new NavigationRoute.Surface(318, false);
+        var east = new NavigationRoute.Cell(-29, 186);
+        assertFalse(FoodSearch.canLeave(origin, 318, cell ->
+                cell.equals(origin) ? pillar : NavigationRoute.Surface.UNKNOWN));
+        assertFalse(FoodSearch.canLeave(origin, 318, cell ->
+                cell.equals(origin) ? pillar : new NavigationRoute.Surface(107, true)));
+        assertFalse(FoodSearch.canLeave(origin, 318, cell ->
+                cell.equals(origin) ? pillar : new NavigationRoute.Surface(319, true)), "low ceiling");
+        assertTrue(FoodSearch.canLeave(origin, 318, cell -> cell.equals(origin) ? pillar
+                : cell.equals(east) ? new NavigationRoute.Surface(317, true) : NavigationRoute.Surface.DANGER));
+    }
+
+    @Test void rejectsReportsFarAboveOrBelowTheWalker() {
+        var herd = new HerdMemory.Sighting("cow", -27, 107, 249, 4, 0);
+        assertFalse(FoodSearch.inRange(herd, -30, 318, 186));
+        assertFalse(FoodSearch.inRange(herd, -30, -60, 186));
+        assertTrue(FoodSearch.inRange(herd, -30, 114, 186));
+        assertTrue(FoodSearch.inRange(herd, -27, 107, 129));
+    }
+
     private static List<FoodSearch.Point> all(FoodSearch search, FoodSearch.Usable usable) {
         var points = new ArrayList<FoodSearch.Point>();
         for (var p = search.next(usable); p != null; p = search.next(usable)) points.add(p);

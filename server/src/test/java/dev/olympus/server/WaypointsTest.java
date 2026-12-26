@@ -18,6 +18,19 @@ final class WaypointsTest {
     private static final Surface FLAT = new Surface(64, true);
     private static final Cell HOME = new Cell(0, 0);
 
+    @Test void followAHeadingAcrossVisibleBanksWithoutAssumingADestinationHeight() {
+        var next = new Cell(1, 0);
+        for (var landing : List.of(new Surface(65, true), new Surface(62, true, true),
+                new Surface(62, true), new Surface(60, true, true), Surface.DANGER)) {
+            var search = new Waypoints(HOME, FLAT, 44, 64, .5, 3, List.of(), false, List.of(), null, true);
+            for (int step = 0; step < 50; step++)
+                if (search.advance(cell -> cell.equals(next) ? landing
+                        : cell.x() == 0 ? FLAT : Surface.UNKNOWN, 3)) break;
+            assertEquals(landing.y() == 65 || landing.y() == 62 && landing.dropClear(),
+                    search.path().stream().anyMatch(s -> s.cell().equals(next)));
+        }
+    }
+
     @Test void aLongHaulCanSkirtTwoDistinctBanksButNeverCircleOneIndefinitely() {
         assertNull(Waypoints.hillside(90, 0, false), "a survey or recovery keeps its short range");
         assertNull(Waypoints.hillside(112, 0, true));
@@ -31,6 +44,38 @@ final class WaypointsTest {
         assertNull(Waypoints.hillside(15, 90, true), "already near home");
         assertNotNull(Waypoints.hillside(22, 0, false), "ordinary valley crossing");
         assertNull(Waypoints.hillside(22, 35, false));
+    }
+
+    @Test void aDistantCarrierCanReplanAroundTheShoreAndClimbToTheHouseFloor() {
+        // A 603-block return with an impassable inlet and thirteen uphill steps.
+        Function<Cell, Surface> terrain = c -> {
+            if (c.x() >= 270 && c.x() <= 273 && Math.abs(c.z()) <= 9) return Surface.DANGER;
+            return new Surface(95 + Math.clamp((c.x() - 560) / 2, 0, 13), true);
+        };
+        var walked = new ArrayDeque<Cell>();
+        var here = HOME;
+        boolean around = false;
+        for (int leg = 0; leg < 130 && here.distance(603.5, .5) > 4; leg++) {
+            var floor = terrain.apply(here);
+            var route = new Waypoints(here, floor, 603.5, 108, .5, 4, walked).preferAscent();
+            // A look from below cannot map the whole staircase.
+            var path = finish(route, here, cell -> {
+                var seen = terrain.apply(cell);
+                return seen.y() > floor.y() + 1 ? Surface.UNKNOWN : seen;
+            });
+            assertFalse(path.isEmpty());
+            for (var step : path) {
+                assertEquals(1, Math.max(Math.abs(here.x() - step.cell().x()), Math.abs(here.z() - step.cell().z())));
+                assertTrue(terrain.apply(step.cell()).reachableFrom(terrain.apply(here), 108));
+                here = step.cell();
+                if (here.x() == 270 && Math.abs(here.z()) > 9) around = true;
+                walked.addLast(here);
+                if (walked.size() > 64) walked.removeFirst();
+            }
+        }
+        assertTrue(around);
+        assertTrue(here.distance(603.5, .5) <= 4);
+        assertEquals(108, terrain.apply(here).y());
     }
 
     @Test void retraceOnlySafePreviouslyOccupiedTreadsAndDoNotReverseIntoTheTrap() {
