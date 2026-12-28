@@ -35,7 +35,11 @@ final class StationVisit implements Skill {
                     station.furnace() ? "furnace" : "crafting_table", pos.toShortString());
         }
         var result = walk.tick(p);
-        if (result == Outcome.RUNNING) return result;
+        if (result == Outcome.RUNNING) {
+            if (p.level().getServer().getTickCount() - began <= SharedStations.PATIENCE) return result;
+            walk.stop(p);
+            return missed(p);
+        }
         // The block is read only once the worker looks at it.
         if (Sight.sees(p, pos) || station.furnace() && UseBlock.seesFurnaceTop(p, pos)) {
             if (p.level().getBlockState(pos).is(block())) {
@@ -50,6 +54,10 @@ final class StationVisit implements Skill {
             Workshop.STATIONS.forget(station);
             return fail("is gone");
         }
+        return missed(p);
+    }
+
+    private Outcome missed(EntityPlayerMPFake p) {
         int now = p.level().getServer().getTickCount();
         Olympus.LOG.info("event=workshop_missed agent={} at={} ticks={} pause={}", p.getScoreboardName(), pos.toShortString(),
                 now - began, Workshop.STATIONS.missed(station, now));

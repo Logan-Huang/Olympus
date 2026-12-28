@@ -20,6 +20,8 @@ final class Toss {
     private static final double HAND = 0.3, SPEED = 0.3, LIFT = 0.1, SPREAD = 0.1, SIDE = 0.02, FALL = 0.04, AIR = 0.98, GROUND = 0.6 * 0.98;
     /** Until it can be picked up. */
     private static final int FLIGHT = 40;
+    /** The same with some ticks more, because nobody walks at quite the same pace. */
+    static final int LIES = FLIGHT + 10;
     private static final double STEP = 1.0 / 16;
     /** The farthest throws are rare. So much of them may miss. */
     private static final double LOOSE = 0.25;
@@ -35,6 +37,26 @@ final class Toss {
      * stretch on the tighter side. Below zero a rare throw misses. */
     record Aim(double pitch, double near, double far, double room) {}
     record Point(double along, double height) {}
+
+    /**
+     * Whether somebody who goes on as in the last tick comes within reach of a spot before an item there is anybody's.
+     *
+     * @param x from the spot to them, as {@code z}, @param stepX their way in one tick, as {@code stepZ}
+     */
+    static boolean comesBy(double x, double z, double stepX, double stepZ) {
+        double from = 0, to = LIES, near = REACH + 0.1;
+        for (int axis = 0; axis < 2; axis++) {
+            double at = axis == 0 ? x : z, step = axis == 0 ? stepX : stepZ;
+            if (Math.abs(step) < 0.001) {
+                if (Math.abs(at) > near) return false;
+                continue;
+            }
+            double in = (-near - at) / step, out = (near - at) / step;
+            from = Math.max(from, Math.min(in, out));
+            to = Math.min(to, Math.max(in, out));
+        }
+        return from <= to;
+    }
 
     /**
      * The longest stretch on the line to the other one that catches the item, or null: out of one's own reach and within

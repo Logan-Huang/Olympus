@@ -7,7 +7,7 @@ import net.minecraft.world.phys.AABB;
 import java.util.UUID;
 
 /** A yard that is nobody's blueprint: the ordinary way out of a hole in it, for one who builds there and for a passer-by. */
-final class YardHole extends ConstructionJob {
+class YardHole extends ConstructionJob {
     private final Agent builder;
     private final BlockPos corner;
 

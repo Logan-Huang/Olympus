@@ -154,7 +154,7 @@ final class FightGround {
                 var surface = terrain.at(new NavigationRoute.Cell(cellX, cellZ));
                 if (!surface.usable() || !Protection.canWalk(p, new BlockPos(cellX, p.getBlockY(), cellZ))) {
                     ended = clear;
-                    drops = !surface.usable() && terrain.across(new NavigationRoute.Cell(cellX, cellZ), height) != LandRoute.Look.BARRIER;
+                    drops = !surface.usable() && terrain.across(new NavigationRoute.Cell(cellX, cellZ), height).kind() != LandRoute.Kind.BARRIER;
                     return Math.max(0, clear - BRAKE);
                 }
                 lowest = Math.min(lowest, surface.y());

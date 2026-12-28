@@ -14,9 +14,11 @@ record ProtectedArea(String dimension, int minX, int minY, int minZ, int maxX, i
     }
 
     boolean contains(String world, int x, int y, int z) {
-        return world.equals(dimension) && x >= minX && x <= maxX && y >= minY && y <= maxY
-                && z >= minZ && z <= maxZ;
+        return holds(x, y, z) && world.equals(dimension);
     }
+
+    /** In whatever world. */
+    boolean holds(int x, int y, int z) { return x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ; }
 
     boolean intersects(String world, int x0, int y0, int z0, int x1, int y1, int z1) {
         return world.equals(dimension) && minX <= x1 && maxX >= x0

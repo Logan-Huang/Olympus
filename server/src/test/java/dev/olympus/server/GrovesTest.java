@@ -31,6 +31,19 @@ class GrovesTest {
         assertFalse(Groves.next(40, 40));
     }
 
+    @Test void afterABareGroveTheSearchIsShort() {
+        assertEquals(600, Groves.after(0, 1200));
+        assertEquals(900, Groves.after(900, 1200), "it never gets longer again");
+        assertEquals(1800, Groves.after(200, 2400), "twice as far, and the same rest");
+    }
+
+    @Test void aWayThatLeadsNowhereSaysNothingAboutTheTrees() {
+        assertTrue(Groves.astray(1300, 900, 1200));
+        assertFalse(Groves.astray(1300, 0, 1200), "it looked about all that time");
+        assertFalse(Groves.astray(2400, 900, 1200), "it looked long enough all the same");
+        assertFalse(Groves.astray(900, 900, 1200), "it was not given up");
+    }
+
     @Test void fourOfSixIsALoad() {
         assertFalse(Groves.another(6, 4, 0, 1));
         // A bare spot closes no more than its own trees.

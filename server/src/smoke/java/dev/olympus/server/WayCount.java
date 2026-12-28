@@ -52,6 +52,8 @@ final class WayCount {
         final StringBuilder trace = new StringBuilder();
         double shortest = Double.NaN;
         final Map<String, double[]> causes = new HashMap<>();
+        /** For a way over the site the same once more, with what lay ahead of the feet, see {@link SiteWayCause}. */
+        final Map<String, double[]> brakes = new HashMap<>();
         double straight() { return to.subtract(from).horizontalDistance(); }
         double lost() { return ticks - straight() / SPRINT; }
     }
@@ -65,6 +67,61 @@ final class WayCount {
         double floor;
         boolean ran, flew;
         int grounded = AGAIN;
+        /** The highest place since the feet were last on the ground, the health a tick ago and the last way over the site. */
+        double top = Double.NaN;
+        float health = Float.NaN;
+        int siteWay = -1000;
+        /** Where the feet were last on the ground, on which way and before which of its steps. */
+        Vec3 off = Vec3.ZERO;
+        Object offWay;
+        int offIndex;
+        /** The way over the site of a tick ago: whether it was at a run, whether on its own keys, for how long, and the ticks at its last step. */
+        Object feet;
+        boolean runs, swift, last;
+        int spent, stall, atEnd;
+        final Track track = new Track();
+    }
+
+    /** The last two blocks walked on one way, to find its turns. */
+    private static final class Track {
+        private record Point(double x, double z, double walked) {}
+        private final java.util.ArrayDeque<Point> points = new java.util.ArrayDeque<>();
+        private double walked, turned;
+
+        void clear() {
+            points.clear();
+            walked = turned = 0;
+        }
+
+        /** @return the angle between the last block and the one before it, at most once a block, or -1 */
+        double angle(Vec3 at, double moved) {
+            if (moved < 0.01) return -1;
+            walked += moved;
+            points.add(new Point(at.x, at.z, walked));
+            Point first = null, middle = null;
+            for (var p : points) {
+                if (p.walked <= walked - 2) first = p;
+                if (p.walked <= walked - 1) middle = p;
+            }
+            if (first == null) return -1;
+            while (points.getFirst() != first) points.removeFirst();
+            double ax = middle.x - first.x, az = middle.z - first.z, bx = at.x - middle.x, bz = at.z - middle.z, a = Math.hypot(ax, az), b = Math.hypot(bx, bz);
+            if (a < 0.75 || b < 0.75 || walked - turned < 1) return -1;
+            double angle = Math.toDegrees(Math.acos(Math.clamp((ax * bx + az * bz) / (a * b), -1, 1)));
+            if (angle < 60) return -1;
+            turned = walked;
+            return angle;
+        }
+    }
+
+    /** What the feet did in one part of the world. A turn of 60 to 120 degrees within two blocks is one at a right angle, a sharper one goes back. */
+    private static final class Ground {
+        int ticks, run, leaps, square, back;
+        double walked, ran;
+        @Override public String toString() {
+            return String.format(Locale.ROOT, "ticks=%d run=%.1f%% runWithItsLeaps=%.1f%% blocks=%.0f ranOfThem=%.1f%% rightAngles=%d per100=%.1f back=%d per100=%.1f", ticks, 100.0 * run / Math.max(1, ticks),
+                    100.0 * (run + leaps) / Math.max(1, ticks), walked, 100 * ran / Math.max(1, walked), square, 100 * square / Math.max(1, walked), back, 100 * back / Math.max(1, walked));
+        }
     }
 
     private static final class Sum {
@@ -91,15 +148,57 @@ final class WayCount {
             }
             w.causes.forEach((cause, spent) -> { var row = causes.computeIfAbsent(cause, c -> new double[2]); row[0] += spent[0]; row[1] += spent[1]; });
         }
+        /** Only the length of a way over the site and what braked it. */
+        void brakes(Way w) {
+            ways++;
+            ticks += w.ticks;
+            length += w.length;
+            w.brakes.forEach((cause, spent) -> { var row = causes.computeIfAbsent(cause, c -> new double[2]); row[0] += spent[0]; row[1] += spent[1]; });
+        }
     }
 
     private final Logger log;
     private final Map<UUID, Body> bodies = new HashMap<>();
     private final List<Way> ways = new ArrayList<>();
     private final Map<String, Integer> pauses = new HashMap<>();
-    private int tick, present;
+    /** Falls of more than two and of more than three blocks and what cost health: everywhere, and on ways over the site or up to a second later. */
+    private final Map<String, double[]> harm = new java.util.TreeMap<>();
+    /** How the ways over the site were walked to their end, and where a run or the own keys were given up. */
+    private final Map<String, Integer> feet = new java.util.TreeMap<>();
+    private final Map<String, Ground> grounds = new java.util.TreeMap<>();
+    private BlockPos plot;
+    private int plotWidth, plotLength;
+    private int tick, present, siteTicks, falls;
+    private SchematicBuild site;
 
     WayCount(Logger log) { this.log = log; }
+
+    /** Where the house stands or will stand. */
+    void plot(SchematicBuild build, SchematicPlan plan) {
+        site = build;
+        plot = build.origin;
+        plotWidth = plan.width();
+        plotLength = plan.length();
+    }
+
+    /** Inside the plot or up to 16 blocks beside it. */
+    private boolean onSite(Vec3 at) {
+        return plot != null && at.x >= plot.getX() - 16 && at.x <= plot.getX() + plotWidth + 16 && at.z >= plot.getZ() - 16 && at.z <= plot.getZ() + plotLength + 16;
+    }
+
+    private boolean outside(Vec3 at) {
+        return plot == null || at.x < plot.getX() || at.x > plot.getX() + plotWidth || at.z < plot.getZ() || at.z > plot.getZ() + plotLength;
+    }
+
+    private void ground(Ground sum, double moved, boolean run, boolean leap, double angle) {
+        sum.ticks++;
+        sum.walked += moved;
+        if (run) sum.run++;
+        if (leap) sum.leaps++;
+        if (run || leap) sum.ran += moved;
+        if (angle > 120) sum.back++;
+        else if (angle >= 0) sum.square++;
+    }
 
     /** Once for each resident and tick, after the bodies have moved. */
     void look(String who, EntityPlayerMPFake p, String state, int now) {
@@ -112,6 +211,8 @@ final class WayCount {
         float turned = Math.abs(Mth.wrapDegrees(p.getYRot() - body.yaw));
         body.at = p.position();
         body.yaw = p.getYRot();
+        harm(p, body, note, now, moved);
+        feet(p, body, note);
         if (moved > 3) moved = 0; // Woke up at the spawn.
         if (p.onGround()) {
             body.grounded = body.flew ? 1 : body.grounded + 1;
@@ -139,6 +240,7 @@ final class WayCount {
             way.began = now;
             way.food = p.getFoodData().getFoodLevel();
             way.goal = goal(note);
+            body.track.clear();
         }
         var way = body.way;
         way.ticks++;
@@ -149,7 +251,12 @@ final class WayCount {
         if (run) way.run++;
         else if (moved >= 0.06) way.walked++;
         else way.stood++;
-        if (!run && !p.onGround() && body.ran && moved >= 0.06) way.leaps++;
+        boolean leap = !run && !p.onGround() && body.ran && moved >= 0.06;
+        if (leap) way.leaps++;
+        double angle = body.track.angle(p.position(), moved);
+        boolean here = onSite(p.position());
+        ground(grounds.computeIfAbsent(here ? "on the site" : "elsewhere", k -> new Ground()), moved, run, leap, angle);
+        if (here && note.outer.getClass().getSimpleName().equals("Follow")) ground(grounds.computeIfAbsent("on the site by its own steps", k -> new Ground()), moved, run, leap, angle);
         // The first ticks inside the radius belong to the way: it ends with a body at rest.
         boolean inside = note.outer == note.navigator && note.goal.subtract(p.position()).horizontalDistance() <= note.radius + 0.1;
         boolean waits = way.there && inside && moved < 0.06;
@@ -158,6 +265,11 @@ final class WayCount {
         var row = way.causes.computeIfAbsent(run ? "run" : waits ? "wait at the goal" : (moved >= 0.06 ? "walk " : "stand ") + cause(note, p, turned, body), c -> new double[2]);
         row[0]++;
         row[1] += 1 - Math.min(1, moved / SPRINT);
+        if (note.outer.getClass().getSimpleName().equals("Follow") && !waits) {
+            var brake = way.brakes.computeIfAbsent(run ? "run" + SiteWayCause.mate(p) : SiteWayCause.of(note.outer, p, note.pressed, note.wanted, note.runs, body.ran), c -> new double[2]);
+            brake[0]++;
+            brake[1] += 1 - Math.min(1, moved / SPRINT);
+        }
         double left = way.goal == null ? 0 : Vec3.atBottomCenterOf(way.goal).subtract(p.position()).horizontalDistance();
         if (left <= way.nearest - 1) {
             way.nearest = left;
@@ -169,6 +281,120 @@ final class WayCount {
             way.end = note.detail == null ? note.outcome : note.outcome + "(" + note.detail + ")";
             close(body);
         }
+    }
+
+    private void harm(EntityPlayerMPFake p, Body body, WayNotes.Note note, int now, double moved) {
+        if (note != null && note.outer != null && note.outer.getClass().getSimpleName().equals("Follow")) {
+            body.siteWay = now;
+            siteTicks++;
+        }
+        String where = now - body.siteWay <= 20 ? "site " : "elsewhere ";
+        double fell = Double.isNaN(body.top) || moved > 3 ? 0 : body.top - p.getY();
+        if (p.onGround() || p.isInWater() || p.onClimbable() || moved > 3) body.top = p.getY();
+        else body.top = Double.isNaN(body.top) ? p.getY() : Math.max(body.top, p.getY());
+        if (p.onGround() && fell > 2.01) harm.computeIfAbsent(where + (fell > 3.01 ? "fell over three" : "fell over two"), k -> new double[2])[0]++;
+        if (p.onGround() && fell > 3.01 && falls++ < 200) log.info("WAYS fall {} {}tick={} fell={} off={} at={} speed={} {}", p.getScoreboardName(), where, now,
+                String.format(Locale.ROOT, "%.2f", fell), spot(body.off), spot(p.position()), String.format(Locale.ROOT, "%.2f", p.getDeltaMovement().horizontalDistance()), planned(body.offWay, body.offIndex) + around(body.offWay, body.off));
+        if (p.onGround()) {
+            body.off = p.position();
+            body.offWay = note == null ? null : note.outer;
+            body.offIndex = body.offWay != null && body.offWay.getClass().getSimpleName().equals("Follow") ? get(body.offWay, "index") : 0;
+        }
+        float lost = body.health - p.getHealth();
+        body.health = p.getHealth();
+        if (!(lost > 0)) return;
+        var source = p.getLastDamageSource();
+        var row = harm.computeIfAbsent(where + "hurt by " + (source == null ? "?" : source.getMsgId()), k -> new double[2]);
+        row[0]++;
+        row[1] += lost;
+    }
+
+    private static String spot(Vec3 at) { return String.format(Locale.ROOT, "%.2f,%.2f,%.2f", at.x, at.y, at.z); }
+
+    /** The next steps of a way over the site from where the body stands, for a fall that begins now. */
+    private static String planned(Object way, int index) {
+        String name = way == null ? "no way" : way.getClass().getSimpleName();
+        if (!name.equals("Follow")) return name;
+        List<SchematicRoute.Step> steps = get(way, "steps");
+        var text = new StringBuilder(has(way, "course") && get(way, "course") != null ? "Follow at a run:" : "Follow:");
+        for (int i = Math.max(0, index - 1); i < Math.min(steps.size(), index + 5); i++)
+            text.append(' ').append(steps.get(i).feet().x()).append(',').append(steps.get(i).y()).append(',').append(steps.get(i).feet().z()).append(steps.get(i).ladder() != null ? "L" : "");
+        return text.toString();
+    }
+
+    /** Steps of a way to the end of the walk on foot without a fall over three blocks, as the crew knows the ground just after one. */
+    private String around(Object way, Vec3 off) {
+        if (site == null || way == null || !way.getClass().getSimpleName().equals("Follow")) return "";
+        List<SchematicRoute.Step> steps = get(way, "steps");
+        SchematicRoute.Ground ground;
+        try {
+            var method = SchematicBuild.class.getDeclaredMethod("ground");
+            method.setAccessible(true);
+            ground = (SchematicRoute.Ground) method.invoke(site);
+        } catch (ReflectiveOperationException error) {
+            return " around=?";
+        }
+        // The body can hang over the edge with its middle. Its last whole step is where the way round begins.
+        var from = steps.stream().filter(step -> Math.abs(step.y() - off.y) < 0.1).min(Comparator.comparingDouble(step ->
+                Math.hypot(step.feet().x() + 0.5 - off.x, step.feet().z() + 0.5 - off.z))).orElse(null);
+        var to = steps.getLast().feet();
+        if (from == null) return " around=?";
+        var far = new HashMap<SchematicRoute.Cell, Integer>(Map.of(from.feet(), 0));
+        var next = new java.util.ArrayDeque<>(List.of(from.feet()));
+        while (!next.isEmpty() && far.size() < 6000) {
+            var at = next.poll();
+            if (at.equals(to)) return " around=" + far.get(at);
+            double stand = ground.stand(at);
+            for (int side = 0; side < 4; side++) for (int dy = 1; dy >= -3; dy--) {
+                var cell = at.offset(side == 0 ? 1 : side == 1 ? -1 : 0, dy, side == 2 ? 1 : side == 3 ? -1 : 0);
+                double y = ground.stand(cell);
+                if (far.containsKey(cell) || Double.isNaN(y) || y - stand < -3.01 || !SchematicRoute.canStep(ground, at, stand, cell, y)) continue;
+                far.put(cell, far.get(at) + 1);
+                next.add(cell);
+            }
+        }
+        return next.isEmpty() ? " around=none of " + far.size() : " around=far";
+    }
+
+    /** Whether a way over the site ends at rest by itself, or only because its patience for a step or for standing about ran out. */
+    private void feet(EntityPlayerMPFake p, Body body, WayNotes.Note note) {
+        var way = note != null && note.outer != null && note.outer.getClass().getSimpleName().equals("Follow") ? note.outer : null;
+        if (way == null) {
+            body.feet = null;
+            return;
+        }
+        boolean runs = has(way, "course") && get(way, "course") != null, swift = get(way, "swift");
+        String where = body.last ? "at the end " : "on the way ", why = body.stall >= 10 ? "stood" : body.spent >= 60 ? "too long" : "no way on";
+        if (body.feet != way) body.atEnd = 0;
+        else {
+            if (body.runs && !runs) feet.merge(where + "run given up, " + why, 1, Integer::sum);
+            if (body.swift && !swift) feet.merge(where + "own keys given up, " + (body.stall >= 10 ? "stood" : "too long"), 1, Integer::sum);
+        }
+        List<SchematicRoute.Step> steps = get(way, "steps");
+        var end = steps.getLast();
+        if (Math.hypot(end.feet().x() + 0.5 - p.getX(), end.feet().z() + 0.5 - p.getZ()) < 0.6 && Math.abs(end.y() - p.getY()) < 0.3) body.atEnd++;
+        if ("SUCCESS".equals(note.outcome)) {
+            String how = runs ? "arrived at a run" : swift ? "arrived from cell to cell" : "arrived with the navigator";
+            feet.merge(how, 1, Integer::sum);
+            feet.merge(how + ", ticks at the end", body.atEnd, Integer::sum);
+            if (body.atEnd > 20) feet.merge(how + " after more than 20 ticks at the end", 1, Integer::sum);
+        }
+        body.feet = way;
+        body.runs = runs;
+        body.swift = swift;
+        body.last = WayCount.<Integer>get(way, "index") == steps.size() - 1;
+        body.spent = get(way, "ticks");
+        body.stall = get(way, "stall");
+    }
+
+    /** An older version of the way may lack the field. */
+    private static boolean has(Object from, String name) {
+        return java.util.Arrays.stream(from.getClass().getDeclaredFields()).anyMatch(field -> field.getName().equals(name));
+    }
+
+    /** How the ways over the site ended, places left out. */
+    private static String ending(String end) {
+        return !end.startsWith("FAILED") ? end : end.replaceAll("\\[[^]]*]|-?\\d+", "").replaceAll("[ ,]+", " ").trim();
     }
 
     private void close(Body body) {
@@ -201,6 +427,8 @@ final class WayCount {
             if (note.navigator == null) return "trek plan";
         }
         var navigator = note.navigator;
+        // Keys do little in the air. How the body took off decides about these ticks.
+        if (navigator == null && note.pressed && !p.onGround()) return "site steps in the air " + (p.getY() < body.floor - 0.1 ? "down" : "up") + (body.ran ? " from a run" : " from a walk");
         if (navigator == null) return !note.pressed ? "no steps" : !note.wanted ? "site steps walked" : note.runs ? "site steps getting up speed" : "site steps head still turning";
         Runner runner = get(navigator, "runner");
         boolean planned = !WayCount.<Collection<?>>get(navigator, "path").isEmpty() || runner != null && !runner.course().isEmpty();
@@ -277,6 +505,20 @@ final class WayCount {
                 w.ticks, w.run, w.walked, w.stood, w.vain, round(w.length), round(w.straight()), round(w.shortest), causes(w.causes, 4), w.trace));
         all.stream().filter(w -> w.end.startsWith("FAILED")).limit(24).forEach(w -> log.info("WAYS {} failed {} {} tick={} from={} to={} goal={} ticks={} {}", when, w.who, w.job, w.began,
                 BlockPos.containing(w.from).toShortString(), BlockPos.containing(w.to).toShortString(), w.goal == null ? "-" : w.goal.toShortString(), w.ticks, w.end));
+        var ends = new java.util.TreeMap<String, Integer>();
+        for (var way : all) if (way.job.startsWith("Follow")) ends.merge(ending(way.end), 1, Integer::sum);
+        log.info("WAYS {} harm residentTicks={} siteWayTicks={} {} | ends of site ways {}", when, present, siteTicks, harm.entrySet().stream()
+                .map(e -> e.getKey() + "=" + (int) e.getValue()[0] + (e.getValue()[1] > 0 ? "/" + round(e.getValue()[1]) : "")).collect(Collectors.joining(", ")), ends);
+        log.info("WAYS {} feet of site ways {}", when, feet);
+        for (boolean outside : new boolean[]{false, true}) for (boolean far : new boolean[]{false, true}) {
+            var sum = new Sum();
+            for (var way : all) if (way.job.startsWith("Follow") && outside(way.from) == outside && way.ticks >= VAIN == far) sum.brakes(way);
+            if (sum.ways > 0) log.info("WAYS {} site ways {}, {}: ways={} ticks={} walked={} speed={} lost={} | {}", when, outside ? "from outside the plot" : "inside the plot",
+                    far ? "100 ticks or more" : "under 100 ticks", sum.ways, sum.ticks, round(sum.length), String.format(Locale.ROOT, "%.3f", sum.length / Math.max(1, sum.ticks)),
+                    round(sum.ticks - sum.length / SPRINT), sum.causes.entrySet().stream().sorted(Comparator.comparingDouble(e -> -e.getValue()[1])).limit(40)
+                            .map(e -> String.format(Locale.ROOT, "%s=%.0f/%.0f", e.getKey(), e.getValue()[0], e.getValue()[1])).collect(Collectors.joining("; ")));
+        }
+        grounds.forEach((where, sum) -> log.info("WAYS {} ground {}: {}", when, where, sum));
         log.info("WAYS {} standing between ways {}", when, pauses.entrySet().stream().sorted(Comparator.comparingInt(e -> -e.getValue())).limit(16)
                 .map(e -> e.getKey() + "=" + e.getValue()).collect(Collectors.joining(" | ")));
     }
@@ -311,7 +553,7 @@ final class WayCount {
     private static final Map<String, Field> FIELDS = new HashMap<>();
 
     @SuppressWarnings("unchecked")
-    private static <T> T get(Object from, String name) {
+    static <T> T get(Object from, String name) {
         try {
             var key = from.getClass().getName() + "." + name;
             var field = FIELDS.get(key);

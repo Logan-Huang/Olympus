@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -110,6 +111,8 @@ final class DoorRooms {
 
     /** Where somebody stands: in a room, in the yard, or in neither, on the roof for example. */
     private int standing(Cell feet) {
+        // In the frame of a shut door the leaf is behind one, and one steps out only to the side that the door faces.
+        for (var link : links) if (feet.equals(link.foot)) return link.ahead.room;
         if (!within.test(feet)) return YARD;
         int room = at(feet);
         // Under a porch one is still inside the drawing. From up on the house no walk leads down.
@@ -166,6 +169,35 @@ final class DoorRooms {
             }
         }
         return null;
+    }
+
+    private final Map<Cell, Boolean> open = new HashMap<>();
+
+    /**
+     * Whether something that stands or hangs here is out in the open, although it is within the drawing: from the first footing below it one walks into the yard and through
+     * no door. At a lodge of the 26th the pillars under the eaves counted as things in the house, and all three doors waited for them. Worked out once for each cell.
+     */
+    boolean outdoors(Cell cell) {
+        return open.computeIfAbsent(cell, from -> {
+            if (!within.test(from)) return true;
+            for (int down = 0; down <= HIGH && drawing.clear(from.offset(0, -down, 0)); down++) {
+                var floor = from.offset(0, -down, 0);
+                if (at(floor) != NOWHERE) return false;
+                if (Double.isNaN(drawing.stand(floor))) continue;
+                left = CELLS;
+                return flood(floor, new HashSet<>()) && left > 0;
+            }
+            return false;
+        });
+    }
+
+    /** Whether these doors lead from here into the yard, also for somebody on a pillar: from the first floor below. */
+    boolean leadsOut(Cell from) {
+        for (int down = 0; down <= HIGH && drawing.clear(from.offset(0, -down, 0)); down++) {
+            var floor = from.offset(0, -down, 0);
+            if (at(floor) != NOWHERE) return toward(floor, null, door -> false, door -> false) != null;
+        }
+        return false;
     }
 
     /** Open doors without those that somebody is walking through. Such a door falls shut again right after that. */

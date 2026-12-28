@@ -8,6 +8,8 @@ import net.minecraft.world.level.block.SnowLayerBlock;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.function.Predicate;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -37,6 +39,28 @@ class SiteSpoilTest {
         assertTrue(SiteSpoil.light(Blocks.OAK_LEAVES.defaultBlockState()));
         assertFalse(SiteSpoil.light(Blocks.OAK_LOG.defaultBlockState()));
         assertFalse(SiteSpoil.light(Blocks.COBBLESTONE.defaultBlockState()));
+    }
+
+    @Test void rockThatNobodyTakesComesOutByHand() {
+        Predicate<String> stone = "cobblestone"::equals, nothing = item -> false;
+        assertTrue(SiteSpoil.byHand(Blocks.SANDSTONE.defaultBlockState(), stone));
+        assertFalse(SiteSpoil.byHand(Blocks.STONE.defaultBlockState(), stone), "the house takes the stone");
+        assertTrue(SiteSpoil.byHand(Blocks.STONE.defaultBlockState(), nothing));
+        assertFalse(SiteSpoil.byHand(Blocks.DEEPSLATE.defaultBlockState(), nothing), "too hard");
+        assertFalse(SiteSpoil.byHand(Blocks.IRON_ORE.defaultBlockState(), nothing));
+    }
+
+    @Test void sandAndRockArePickedUpWhileTheHouseTakesMore() {
+        Predicate<String> glass = "sand"::equals, stone = "cobblestone"::equals, nothing = item -> false;
+        assertFalse(SiteSpoil.light(Blocks.SAND.defaultBlockState(), glass));
+        assertFalse(SiteSpoil.light(Blocks.RED_SAND.defaultBlockState(), glass), "glass is made of either sand");
+        assertTrue(SiteSpoil.light(Blocks.SAND.defaultBlockState(), nothing));
+        assertTrue(SiteSpoil.light(Blocks.SANDSTONE.defaultBlockState(), glass));
+        assertFalse(SiteSpoil.light(Blocks.STONE.defaultBlockState(), stone));
+        assertTrue(SiteSpoil.light(Blocks.DIRT.defaultBlockState(), item -> true));
+        // Wood is always worth a stop, and so is what nobody has thought of here.
+        assertFalse(SiteSpoil.light(Blocks.OAK_LOG.defaultBlockState(), nothing));
+        assertFalse(SiteSpoil.light(Blocks.IRON_ORE.defaultBlockState(), nothing));
     }
 
     @Test void nobodyWalksForEarthNobodyNeeds() {

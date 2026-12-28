@@ -21,18 +21,32 @@ final class StonePits {
     /** The site that each pit was dug for. */
     private final Map<StonePit, BlockPos> sites = new HashMap<>();
     private boolean restored;
-    private final List<BlockPos> refused = new ArrayList<>();
+    private final List<BlockPos> refused = new ArrayList<>(), wet = new ArrayList<>();
     private final Map<String, Integer> bare = new LinkedHashMap<>();
+    /** Ground that somebody is on the way to, and the tick until which it is kept. */
+    private record Booked(StonePit pit, int until) {}
+    private final Map<UUID, Booked> booked = new HashMap<>();
+    /** Longer than the longest walk to a place and the look round there. After that the ground is free again, whatever became of whoever wanted it. */
+    private static final int KEPT = 700;
+    /** So far around a stair that has met rock there will be rock again. */
+    private static final int NEAR = 24;
 
-    /** The nearest pit that this worker may dig in too. */
-    StonePit near(UUID who, BlockPos from, Predicate<BlockPos> free, int now) {
+    /** The nearest pit that this worker may dig in too. One with two in it only when there is no other. */
+    StonePit near(UUID who, BlockPos from, Predicate<BlockPos> free, int now) { return near(who, from, free, false, now); }
+
+    /** @param bare without a pickaxe. Then it is one whose stair is still in the earth */
+    StonePit near(UUID who, BlockPos from, Predicate<BlockPos> free, boolean bare, int now) {
         pits.forEach(pit -> pit.prune(now));
-        return pits.stream().filter(pit -> pit.joins(who) && StonePit.flat(from, pit.mouth()) <= StonePit.FAR && free.test(pit.mouth()))
-                .min(Comparator.comparingDouble(pit -> StonePit.flat(from, pit.mouth()))).orElse(null);
+        return pits.stream().filter(pit -> pit.joins(who) && (!bare || pit.soft()) && StonePit.flat(from, pit.mouth()) <= StonePit.FAR && free.test(pit.mouth()))
+                .min(Comparator.<StonePit>comparingInt(pit -> pit.mates(who) > 1 ? 1 : 0).thenComparingDouble(pit -> StonePit.flat(from, pit.mouth()))).orElse(null);
     }
 
-    /** Pits that a crew begins at the same time, at least and at most, and the stones that are worth each of them. The next one can begin when a stair is down. */
-    static final int BEGUN = 2, MANY = 4, EACH = 50;
+    /**
+     * Pits that a crew begins at the same time, at least and at most, and the stones that are worth each of them. The next one can begin when a stair is
+     * down. A second one finds room in a pit after some twenty stones, so the pits decide how many bring stones at once. At a lodge of the 25th five
+     * brought sixty each and were home 2,350 ticks after they had set out. The stair is a third of that, and thirty stones are half of the rest.
+     */
+    static final int BEGUN = 2, MANY = 8, EACH = 32;
 
     /**
      * How many can dig for a site at the same time: those who fit into the pits around it, and those who begin another, {@link #BEGUN}
@@ -56,7 +70,7 @@ final class StonePits {
      */
     StonePit left(UUID who, BlockPos site, Predicate<BlockPos> over, int now) {
         pits.forEach(pit -> pit.prune(now));
-        return pits.stream().filter(pit -> pit.users() == 0 && !pit.isLost(who) && !pit.lid().isEmpty() && StonePit.flat(site, pit.mouth()) <= 2 * StonePit.FAR && over.test(sites.get(pit))).findFirst().orElse(null);
+        return pits.stream().filter(pit -> pit.users() == 0 && !pit.isLost(who) && !pit.rests(now) && !pit.lid().isEmpty() && StonePit.flat(site, pit.mouth()) <= 2 * StonePit.FAR && over.test(sites.get(pit))).findFirst().orElse(null);
     }
 
     void add(StonePit pit, BlockPos site) {
@@ -72,6 +86,9 @@ final class StonePits {
     private StonePit covered(StonePit fresh) {
         return pits.stream().filter(one -> one != fresh && one.lid().isEmpty() && one.users() == 0).findFirst().orElse(null);
     }
+
+    /** Pits with a hole in the ground that nobody has closed yet. */
+    int open() { return (int) pits.stream().filter(pit -> !pit.lid().isEmpty()).count(); }
 
     /** All that somebody has begun to dig, for the save of the world. */
     List<PitArchive.Hole> holes() {
@@ -115,18 +132,50 @@ final class StonePits {
     /** No pit runs into another one, open or closed. */
     boolean apart(StonePit fresh) { return pits.stream().allMatch(fresh::apart); }
 
+    /** The same, and clear of the ground that somebody else is on the way to. Three at once walked to the best place and two of them on, from one to the next. */
+    boolean apart(StonePit fresh, UUID who, int now) {
+        return apart(fresh) && booked.entrySet().stream().allMatch(e -> e.getKey().equals(who) || e.getValue().until <= now || fresh.apart(e.getValue().pit));
+    }
+
+    /** One place for each worker, so there are never more of them than workers. */
+    void book(UUID who, StonePit fresh, int now) {
+        booked.values().removeIf(one -> one.until <= now);
+        booked.put(who, new Booked(fresh, now + KEPT));
+    }
+    void unbook(UUID who) { booked.remove(who); }
+
+    /**
+     * How doubtful it is that a stair here meets rock: not at all where one close by has, twice as much where one has ended in the soil. At a lodge
+     * of the 25th two of nine stairs went down twelve steps through nothing but earth, for 2,000 ticks, and there was rock under seven others.
+     */
+    int doubt(BlockPos mouth) {
+        int doubt = 1;
+        for (var pit : pits) if (StonePit.flat(pit.mouth(), mouth) <= NEAR) {
+            if (pit.foot() > 0) return 0;
+            if (pit.closed() != null) doubt = 2;
+        }
+        return doubt;
+    }
+
+    /** The open pit that somebody with the feet here stands in, or null. At most {@link #MOST} pits. */
+    StonePit holding(BlockPos feet) { return pits.stream().filter(pit -> !pit.lid().isEmpty() && pit.holds(feet)).findFirst().orElse(null); }
+
     /** Part of a pit or right beside it. The rock there holds the stair, and only its own diggers take any. */
     boolean owns(BlockPos pos) { return pits.stream().anyMatch(pit -> pit.covers(pos)); }
 
     /** Nobody cuts away what others walk on down there. Somebody who comes up from under it may have no other way. */
     boolean carries(BlockPos pos, int feet) { return feet > pos.getY() && pits.stream().anyMatch(pit -> pit.walked() && pit.carries(pos)); }
 
-    /** Where this worker looks for ground, as near as it can. Not where another pit takes all the room, and not before a hole is closed when there are too many. */
-    BlockPos place(BlockPos from, Predicate<BlockPos> free) {
+    /**
+     * Where this worker looks for ground, as near as it can. Not where another pit takes all the room, and not before a hole is closed when
+     * there are too many.
+     * @param fits whether a whole pit has room there in one of the four directions
+     */
+    BlockPos place(BlockPos from, Predicate<BlockPos> free, Predicate<BlockPos> fits) {
         if (pits.size() >= MOST && covered(null) == null) return null;
         var dug = pits.stream().map(pit -> pit.ground(2 - StonePit.LEFT)).toList();
         var found = StonePit.outside(from, pos -> free.test(pos) && dug.stream().noneMatch(area -> area.minX <= pos.getX() && pos.getX() < area.maxX
-                && area.minZ <= pos.getZ() && pos.getZ() < area.maxZ), refused);
+                && area.minZ <= pos.getZ() && pos.getZ() < area.maxZ), fits, refused);
         return found.isEmpty() ? null : found.getFirst();
     }
 
@@ -138,6 +187,13 @@ final class StonePits {
         refused.add(place.immutable());
         if (refused.size() > 4 * MOST) refused.removeFirst();
     }
+
+    /** Water or lava that somebody has met in the ground. It is there from every side, whoever comes. */
+    void water(BlockPos at) {
+        wet.add(at.immutable());
+        if (wet.size() > 4 * MOST) wet.removeFirst();
+    }
+    boolean isWet(StonePit fresh) { return wet.stream().anyMatch(fresh::reaches); }
 
     /** Somebody has looked around here and seen no rock. */
     void bare(BlockPos at, int now) {

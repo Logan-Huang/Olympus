@@ -121,10 +121,16 @@ final class Hostiles {
         BODIES.put(EntityTypes.ZOMBIFIED_PIGLIN, new Body(0.17, 20, 5));
         BODIES.put(EntityTypes.ENDERMAN, new Body(0.44, 40, 7));
         BODIES.put(EntityTypes.CREEPER, new Body(0.138, 20, 12));
+        // Mounts, at the pace of their riders' charge. None of them hits anybody.
+        BODIES.put(EntityTypes.ZOMBIE_HORSE, new Body(0.3, 25, 0));
+        BODIES.put(EntityTypes.CAMEL_HUSK, new Body(0.28, 32, 0));
+        BODIES.put(EntityTypes.CHICKEN, new Body(0.138, 4, 0));
+        BODIES.put(EntityTypes.SKELETON_HORSE, new Body(0.2, 15, 0));
     }
 
-    /** How fast it comes after a player. A baby zombie runs half as fast again as its parents. */
+    /** How fast it comes after a player. A baby zombie runs half as fast again as its parents. In the saddle the mount sets the pace. */
     static double pace(Mob mob) {
+        if (Riders.mount(mob) instanceof Mob mount) return BODIES.getOrDefault(mount.getType(), USUAL).pace();
         double pace = BODIES.getOrDefault(mob.getType(), USUAL).pace();
         return mob.isBaby() && mob instanceof Enemy ? pace * 2.25 : pace;
     }
@@ -144,11 +150,20 @@ final class Hostiles {
         if (!held.isEmpty()) blow = held.getOrDefault(net.minecraft.core.component.DataComponents.ATTRIBUTE_MODIFIERS,
                 net.minecraft.world.item.component.ItemAttributeModifiers.EMPTY).compute(
                 net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE, blow, net.minecraft.world.entity.EquipmentSlot.MAINHAND);
+        // A spear is either thrust like any weapon or carried into somebody at a run.
+        if (Riders.spear(mob) instanceof net.minecraft.world.item.component.KineticWeapon spear)
+            blow = Math.max(blow, Tilt.blow(BODIES.getOrDefault(mob.getType(), USUAL).blow(), pace(mob), spear.damageMultiplier()));
         return CombatPlan.onDifficulty(blow, mob.level().getDifficulty().getId());
     }
 
     /** Centre to centre, how far a hit lands on a player. Vanilla grows the mob's box by 0.83 blocks and needs a touch. */
-    static double reach(Mob mob) { return mob.getBbWidth() / 2 + 0.83 + 0.3; }
+    static double reach(Mob mob) {
+        // From the saddle it hits all round the mount. A spear reaches from the eyes of its bearer.
+        var mount = Riders.mount(mob);
+        double arm = Math.max(mob.getBbWidth(), mount == null ? 0 : mount.getBbWidth()) / 2 + 0.83 + 0.3;
+        var range = Riders.spear(mob) == null ? null : Riders.range(mob);
+        return range == null ? arm : Math.max(arm, Tilt.reach(range.effectiveMaxRange(mob), range.hitboxMargin(), pace(mob)));
+    }
 
     private static final java.util.Set<EntityType<?>> WEAK = java.util.Set.of(EntityTypes.ZOMBIE, EntityTypes.HUSK,
             EntityTypes.DROWNED, EntityTypes.ZOMBIE_VILLAGER, EntityTypes.SPIDER, EntityTypes.SILVERFISH,

@@ -31,7 +31,12 @@ import java.util.function.Consumer;
  * stands in a long room, the recipient some steps behind its wall, the door is ten blocks along the same wall or in the one on the far
  * side, and somebody of the crew has walked out of it and round. {@code snow} is level ground with up to three layers on it, as
  * in the yard of a site in the taiga, where the two stand on cells with one layer or none.
- * {@code -PlabCase=house,corner} runs only those.
+ * In {@code pass} the third one goes to and fro right past the recipient all the time, as people do in the yard of a site with twenty-five
+ * of them, half of the times at a run. An item on the ground belongs to whoever is there first when it can be picked up.
+ * The donor of {@code open}, {@code close} and {@code ledge} has other work to go on with once it has thrown: {@code hands} are the ticks from its last
+ * throw until it is free for that, and then it walks back to its mark. Both packs and what is counted as flying make up what there was at the start,
+ * in each tick of such a gift.
+ * {@code -PlabCase=house,corner} runs only those, and a case that is named twice has twice as many gifts.
  * {@code -PlabReport=true} only counts.
  */
 public final class GiftProbe implements SiteLab {
@@ -41,9 +46,12 @@ public final class GiftProbe implements SiteLab {
     /** For "wall" alone: two throws take about 90 ticks, and each has a walk before it to look round the corner. Set after a
      * run in which one of six gave up at 168 with "it fell back twice". */
     private static final int WALL = 240;
+    /** Cases without a third one close by, in which the donor goes on by itself afterwards, and the ticks after a throw for which it may still stand there. */
+    private static final java.util.Set<String> FREE = java.util.Set.of("open", "close", "ledge");
+    private static final int HANDS = 5;
     private static final List<List<String>> CREWS = List.of(List.of("Atlas", "Hermes", "Athena"),
             List.of("Apollo", "Hephaestus", "Hades"), List.of("Demeter", "Artemis", "Ares"));
-    private static final List<String> CASES = List.of(System.getProperty("olympus.test.labCase", "open,close,ledge,hollow,slope,corridor,corner,wall,crowd,drop,walk,away,house,snow").split(","));
+    private static final List<String> CASES = List.of(System.getProperty("olympus.test.labCase", "open,close,ledge,hollow,slope,corridor,corner,wall,crowd,drop,walk,away,house,snow,pass").split(","));
 
     private record Trip(String name, int turn) {}
 
@@ -55,7 +63,9 @@ public final class GiftProbe implements SiteLab {
         Skill give, receive;
         /** Of the corner case. */
         Crew site;
-        int settle, ticks, beside, thrown;
+        int settle, ticks, beside, thrown, freed, had;
+        Skill.Outcome outcome;
+        boolean west;
         Lane(List<String> crew, BlockPos mark) { this.crew = crew; this.mark = mark; }
     }
 
@@ -94,8 +104,8 @@ public final class GiftProbe implements SiteLab {
         if (over < trips.size()) return false;
         ends.forEach((name, seen) -> {
             var sum = sums.get(name);
-            LOG.info("LAB_RESULT scene=gift case={} delivered={}/{} meanTicks={} meanStandingBeside={} {}", name, sum[0], REPEATS,
-                    sum[1] / REPEATS, sum[2] / REPEATS, seen);
+            LOG.info("LAB_RESULT scene=gift case={} delivered={}/{} meanTicks={} meanStandingBeside={} meanHands={} {}", name, sum[0], seen.size(),
+                    sum[1] / seen.size(), sum[2] / seen.size(), sum[3] / Math.max(1, sum[4]), seen);
         });
         LOG.info("LAB_RESULT scene=gift wrong={} {}", wrong.size(), wrong);
         TwinStage.check(REPORT || wrong.isEmpty(), "Gifts ended the wrong way: " + wrong);
@@ -110,11 +120,16 @@ public final class GiftProbe implements SiteLab {
 
     private void step(MinecraftServer server, Lane lane) {
         var donor = body(server, lane.crew.get(0));
-        var recipient = body(server, lane.crew.get(1));
-        var third = body(server, lane.crew.get(2));
         if (lane.trip == null) {
             if (next == trips.size()) return;
             lane.trip = trips.get(next++);
+            lane.settle = -1;
+        }
+        // Of two who reach an item in the same tick the one who joined first gets it. In "pass" that is not the recipient.
+        boolean pass = lane.trip.name.equals("pass");
+        var recipient = body(server, lane.crew.get(pass ? 2 : 1));
+        var third = body(server, lane.crew.get(pass ? 1 : 2));
+        if (lane.settle < 0) {
             stage(donor.level(), lane, donor, recipient, third);
             lane.settle = 10;
             return;
@@ -124,6 +139,7 @@ public final class GiftProbe implements SiteLab {
             if (lane.site == null) lane.site = new Crew(server, lane);
             if (!lane.site.look(donor, recipient, third) && lane.gift == null) return;
         }
+        if (pass) traffic(third, lane);
         if (lane.gift == null) {
             lane.gift = new CrewGift(donor, recipient, "oak_log", LOGS, false);
             var site = lane.site;
@@ -132,9 +148,11 @@ public final class GiftProbe implements SiteLab {
                 LOG.info("LAB_WAY case={} from={} to={} known={}", lane.trip.name, donor.blockPosition().subtract(lane.mark).toShortString(),
                         to.subtract(lane.mark).toShortString(), way != null);
                 return way;
-            }, () -> false);
+            }, false);
             lane.receive = lane.gift.receive();
-            lane.ticks = lane.beside = lane.thrown = 0;
+            lane.ticks = lane.beside = lane.thrown = lane.freed = 0;
+            lane.outcome = Skill.Outcome.RUNNING;
+            lane.had = Procure.stock(donor, "oak_log") + Procure.stock(recipient, "oak_log");
         }
         lane.ticks++;
         int held = Procure.stock(donor, "oak_log");
@@ -142,22 +160,38 @@ public final class GiftProbe implements SiteLab {
         boolean walks = lane.trip.name.equals("away") || lane.trip.name.equals("walk") && lane.ticks <= 80;
         if (walks) stroll(recipient, lane);
         else lane.receive.tick(recipient);
-        var outcome = lane.give.tick(donor);
-        if (lane.thrown == 0 && Procure.stock(donor, "oak_log") < held) lane.thrown = lane.ticks;
+        if (lane.outcome == Skill.Outcome.RUNNING) {
+            lane.outcome = lane.give.tick(donor);
+            if (lane.outcome != Skill.Outcome.RUNNING) {
+                lane.freed = lane.ticks;
+                lane.give.stop(donor);
+            }
+        } else if (lane.outcome == Skill.Outcome.SUCCESS && FREE.contains(lane.trip.name)) back(donor, lane);
+        if (Procure.stock(donor, "oak_log") < held) lane.thrown = lane.ticks;
+        // Twice in the count and somebody waits for what is not there, not at all and somebody makes it again.
+        int counted = Procure.stock(donor, "oak_log") + Procure.stock(recipient, "oak_log") + lane.gift.flying();
+        if (FREE.contains(lane.trip.name) && lane.gift.result() == null && counted != lane.had && wrong.size() < 40)
+            wrong.add(lane.trip.name + "#" + lane.trip.turn + " counted " + counted + " of " + lane.had + " at " + lane.ticks);
         var gap = recipient.position().subtract(donor.position());
         if (lane.thrown == 0 && gap.horizontalDistance() <= 2.4 && donor.getDeltaMovement().horizontalDistance() < 0.02) lane.beside++;
-        if (outcome == Skill.Outcome.RUNNING && lane.ticks < 1_000) return;
-        boolean done = outcome == Skill.Outcome.SUCCESS;
+        if ((lane.outcome == Skill.Outcome.RUNNING || lane.gift.result() == null) && lane.ticks < 1_000) return;
+        boolean done = Boolean.TRUE.equals(lane.gift.result());
+        int hands = lane.thrown == 0 ? -1 : lane.freed - lane.thrown;
         String name = lane.trip.name, why = done ? "" : " " + lane.give.detail().replaceFirst("^.* · ", "");
         ends.computeIfAbsent(name, n -> new ArrayList<>()).add((done ? "delivered@" : "failed@") + lane.ticks + " thrown@" + lane.thrown
-                + " beside=" + lane.beside + why);
-        var sum = sums.computeIfAbsent(name, n -> new int[3]);
+                + " hands=" + hands + " beside=" + lane.beside + why);
+        var sum = sums.computeIfAbsent(name, n -> new int[5]);
         if (done) sum[0]++;
         sum[1] += lane.ticks;
         sum[2] += lane.beside;
+        if (hands >= 0) {
+            sum[3] += hands;
+            sum[4]++;
+        }
         // A gift to somebody who never stops may arrive or not. It must not take long.
-        if (name.equals("away") || name.equals("wall") ? !done && lane.ticks > (name.equals("wall") ? WALL : SOON) : !done || lane.beside > 60) wrong.add(name + "#" + lane.trip.turn + (done ? " slow" : why));
-        lane.give.stop(donor);
+        if (name.equals("away") || name.equals("wall") ? !done && lane.ticks > (name.equals("wall") ? WALL : SOON) : name.equals("pass") ? !done : !done || lane.beside > 60) wrong.add(name + "#" + lane.trip.turn + (done ? " slow" : why));
+        if (FREE.contains(name) && hands > HANDS) wrong.add(name + "#" + lane.trip.turn + " stood there for " + hands + " after the throw");
+        if (lane.outcome == Skill.Outcome.RUNNING) lane.give.stop(donor);
         lane.receive.stop(recipient);
         lane.trip = null;
         lane.gift = null;
@@ -210,6 +244,20 @@ public final class GiftProbe implements SiteLab {
         }
     }
 
+    /** Across the lane and back, one block in front of the recipient or behind them. */
+    private static void traffic(EntityPlayerMPFake p, Lane lane) {
+        double from = p.getX() - lane.mark.getX() - 0.5;
+        if (from >= 7) lane.west = true;
+        else if (from <= -7) lane.west = false;
+        Survival.inputs(p).setSprinting(lane.trip.turn % 2 == 1).look(lane.west ? 90 : -90, 0).setStrafing(0).setForward(1);
+    }
+
+    /** Whoever has given its logs away goes back to where it came from. */
+    private static void back(EntityPlayerMPFake p, Lane lane) {
+        boolean there = p.getZ() < lane.mark.getZ() + 0.5;
+        Survival.inputs(p).setSprinting(!there).look(180, 0).setStrafing(0).setForward(there ? 0 : 1);
+    }
+
     /** Along the lane and back, at a walk. */
     private static void stroll(EntityPlayerMPFake p, Lane lane) {
         boolean back = lane.ticks / 60 % 2 == 1;
@@ -246,7 +294,8 @@ public final class GiftProbe implements SiteLab {
         put(recipient, lane, off, name.equals("ledge") ? 1 : name.equals("hollow") ? -1 : name.equals("slope") ? 6 : 0, house ? 7 : 8, off / 2);
         boolean crowd = name.equals("crowd");
         boolean corner = name.equals("corner");
-        put(third, lane, crowd ? turn % 2 == 0 ? 1 : -1 : corner ? 4 : house ? 2 : 11, 0, crowd ? 8 + turn % 3 : corner ? 2 : house ? -3 : -11, 0);
+        boolean pass = name.equals("pass");
+        put(third, lane, pass ? turn - 6 : crowd ? turn % 2 == 0 ? 1 : -1 : corner ? 4 : house ? 2 : 11, 0, pass ? turn % 3 == 1 ? 9 : 7 : crowd ? 8 + turn % 3 : corner ? 2 : house ? -3 : -11, 0);
         donor.getInventory().add(new ItemStack(Items.OAK_LOG, turn % 2 == 0 ? LOGS : 8));
         if (name.equals("drop")) {
             // Its pick-up delay never ends, like a log that a full pack leaves behind.

@@ -28,6 +28,12 @@ abstract class JobSteps implements Skill {
 
     boolean done() { return done; }
 
+    /** The step that is on is of no use any more. The next one is chosen in the next tick. */
+    void drop(EntityPlayerMPFake player) {
+        if (current != null) current.stop(player);
+        current = null;
+    }
+
     @Override public Outcome tick(EntityPlayerMPFake player) {
         // Construction can chain confirmed clicks from one stance. Never tick
         // a running action twice or speed up movement, digging or menu work.

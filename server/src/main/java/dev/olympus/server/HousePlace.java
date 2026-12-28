@@ -32,6 +32,9 @@ record HousePlace(BlockPos stand, Direction facing, boolean here) {
                 + "and the crew looks for better ground close by.";
     }
 
+    /** Nothing can stand in front of the owner, and the map of the crew has nothing round about. An honest answer is better than a house in a lake. */
+    static final String NOWHERE = "The crew knows no dry and fairly level ground for it within " + StudioSite.WIDE + " blocks of you. Stand somewhere else and ask again.";
+
     /** Where to look for a house that does not stand right in front of its owner, or an empty text. */
     String told(BlockPos middle, int width, int length) {
         var corner = corner(middle, width, length);

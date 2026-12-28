@@ -27,7 +27,16 @@ final class SiteSteps {
     private SiteSteps() {}
 
     /** Everywhere a body can walk to from here, or only the places it can also walk back from. */
-    static Set<Cell> area(Ground ground, Cell from, double standing, boolean back, int limit) {
+    static Set<Cell> area(Ground ground, Cell from, double standing, boolean back, int limit) { return area(ground, from, standing, back, limit, null); }
+
+    /** On a small ledge up on the house from which no step leads to the ground or the floor. A look at one place more than {@code most}. */
+    static boolean ledge(Ground ground, Cell from, double standing, int floor, int most) {
+        var area = area(ground, from, standing, false, most + 1);
+        return area.size() <= most && area.stream().noneMatch(at -> at.y() <= floor);
+    }
+
+    /** @param until who only wants to know whether it can get there needs no place beyond, or null */
+    private static Set<Cell> area(Ground ground, Cell from, double standing, boolean back, int limit, Cell until) {
         var found = new LinkedHashSet<Cell>();
         double start = ground.stand(from);
         if (Double.isNaN(start)) start = standing;
@@ -43,7 +52,10 @@ final class SiteSteps {
                 double y = ground.stand(next);
                 if (Double.isNaN(y) || !SchematicRoute.canStep(ground, at.feet, at.y, next, y)) continue;
                 if (back && !SchematicRoute.canStep(ground, next, y, at.feet, at.y)) break;
-                if (found.add(next)) queue.add(new Place(next, y));
+                if (found.add(next)) {
+                    if (next.equals(until)) return found;
+                    queue.add(new Place(next, y));
+                }
                 break;
             }
         }
@@ -79,7 +91,7 @@ final class SiteSteps {
      * Whether people still get from one side of a doorway to the other with the door shut, by another way in.
      *
      * @param door  the lower cell of the door
-     * @param front the cell in front of it, and {@code back} the one behind it
+     * @param front the cell in front of it, and {@code back} the one behind it. The ground there may lie a step lower than the doorstep
      * @param near  the cells worth a look: the building and a strip round it, and not the fields
      * @param limit places looked at, at most
      */
@@ -92,7 +104,14 @@ final class SiteSteps {
                 return leaf(feet) || leaf(feet.offset(0, 1, 0)) || !near.test(feet) ? Double.NaN : ground.stand(feet);
             }
         };
-        return area(shut, front, Double.NaN, true, limit).contains(back);
+        var inside = foot(shut, back);
+        return area(shut, foot(shut, front), Double.NaN, true, limit, inside).contains(inside);
+    }
+
+    /** Where somebody stands who goes through a doorway: on its level, or a step below it as in front of most houses. */
+    private static Cell foot(Ground ground, Cell beside) {
+        var lower = beside.offset(0, -1, 0);
+        return Double.isNaN(ground.stand(beside)) && !Double.isNaN(ground.stand(lower)) ? lower : beside;
     }
 
     /**

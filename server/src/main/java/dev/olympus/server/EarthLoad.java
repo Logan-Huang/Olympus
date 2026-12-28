@@ -29,21 +29,33 @@ final class EarthLoad implements Skill {
     private static final int MOVES = 8, SWEEPS = 30, ROCK = 4, FAILS = 8, LONGEST = 1600;
     /** Blocks from the walls for a look at another side of the site. */
     private static final int ROUND = 7;
+    /** So high the ground beside a house may be. */
+    private static final int BANK = 3;
 
     private final Tasks tasks;
     private final BlockPos from, to;
     private final int load;
     private final EarthSpots spots;
     private final List<BlockPos> soil = new ArrayList<>(), snow = new ArrayList<>();
+    /** What the crew has seen before this trip. Gone through once, and {@code search} says that this is still going on. */
+    private SeenEarth seen;
+    private boolean search;
     /** Footings already walked to. */
     private final Set<BlockPos> tried = new HashSet<>();
+    /** How far down the walks to the sides of the site may lead. One for all of them, or each would go another three blocks down. */
+    private final Downhill slope = new Downhill();
     private Skill child;
     private BlockPos goal;
+    /** Ticks of the walk that is on, and how many it may take. {@code corner} says that it only leads to a place to look round from. */
+    private int out, budget;
+    private boolean corner;
     /** {@code far} counts the rays of the last look that went further than two blocks. */
     private int start = -1, ray = -1, ticks, moves, sweeps, rock, fails, far;
     /** Rock came out from under the snow where this builder stood last. The snow beside it is no better. */
     private boolean rocky;
     private String trouble = "";
+    /** Where the walks led and where there was nothing in reach, seen from the corner of the site, for the log. */
+    private final StringBuilder went = new StringBuilder();
     private String detail = "looking for earth";
 
     /** Too long for the others to wait for the block. */
@@ -64,6 +76,13 @@ final class EarthLoad implements Skill {
         ticks++;
         if (child != null) {
             var result = child.tick(p);
+            if (result == Outcome.RUNNING && goal != null && ++out > budget && p.onGround() && child.yieldForRetreat(p)) {
+                trouble = "too long a way to " + goal.toShortString();
+                vain(now);
+                child.stop(p);
+                child = null;
+                return result;
+            }
             if (result == Outcome.RUNNING) return result;
             arrived(p, result, now, held);
             child.stop(p);
@@ -86,13 +105,29 @@ final class EarthLoad implements Skill {
             detail = next instanceof SchematicBreak ? "sweeping snow off the ground" : "digging earth";
             return Outcome.RUNNING;
         }
-        if (allowed(p, p.blockPosition().below())) spots.bare(here, now);
+        if (allowed(p, p.blockPosition().below())) {
+            spots.bare(here, now);
+            went.append(" none:").append(here.x() - from.getX()).append(',').append(here.z() - from.getZ());
+        }
         rocky = rock > 0;
         sweeps = rock = 0;
         // Most of a load is enough. Another walk for the rest costs more than it brings.
         if (held - start >= (load - start) * 2 / 3 && held > start || moves >= MOVES) return end(p, held);
         var known = spots.nearest(here, at -> allowed(p, at(at).below()) && !tried.contains(at(at)));
         if (known != null && go(p, at(known), 1.2)) return Outcome.RUNNING;
+        // The others have been over the ground round the site all day. What they have seen comes before a look from here.
+        if (seen == null && spots.seen() != null) {
+            seen = new SeenEarth(from, to, FARTHEST);
+            search = true;
+        }
+        if (search) {
+            search = !seen.look(at -> kind(p, at));
+            return Outcome.RUNNING;
+        }
+        if (seen != null) {
+            seen.found().removeIf(at -> !soil(p.level().getBlockState(at)));
+            if (go(p, best(p, now, seen.found()), 1.2)) return Outcome.RUNNING;
+        }
         soil.clear();
         snow.clear();
         ray = far = 0;
@@ -103,7 +138,10 @@ final class EarthLoad implements Skill {
     /** What the last step brought. */
     private void arrived(EntityPlayerMPFake p, Outcome result, int now, int before) {
         if (goal != null) {
-            if (result == Outcome.FAILED) trouble = child.detail();
+            if (result == Outcome.FAILED) {
+                trouble = child.detail();
+                vain(now);
+            }
             goal = null;
             return;
         }
@@ -124,14 +162,27 @@ final class EarthLoad implements Skill {
         }
     }
 
+    /** The next one of the crew would walk there in vain as well. At a lodge of the 26th three did, one after the other. */
+    private void vain(int now) {
+        if (corner) spots.bare(cell(goal), now);
+        else spots.refused(cell(goal.below()), now);
+        goal = null;
+    }
+
+    /**
+     * Ticks for a walk to earth, or to a place to look for it. Those that got there took seven or eight for each block of the straight line. Two
+     * that did not took 1,513 for 39 blocks and 764 for 12.
+     */
+    static int patience(double blocks) { return 100 + (int) Math.ceil(12 * blocks); }
+
     private Outcome end(EntityPlayerMPFake p, int held) {
-        Olympus.LOG.info("event=earth_load agent={} got={} held={} wanted={} moves={} ticks={} at={} trouble=\"{}\"", p.getScoreboardName(),
-                held - start, held, load, moves, ticks, p.blockPosition().toShortString(), trouble);
+        Olympus.LOG.info("event=earth_load agent={} got={} held={} wanted={} moves={} ticks={} at={} trouble=\"{}\" went=[{}]", p.getScoreboardName(),
+                held - start, held, load, moves, ticks, p.blockPosition().toShortString(), trouble, went.toString().trim());
         detail = held > start ? "carrying earth" : "no earth beside the site";
         return held > start ? Outcome.SUCCESS : Outcome.FAILED;
     }
 
-    /** Looks at the ground all round. Whatever stops the ray is in sight, and nothing else is read. */
+    /** Looks at the ground all round, between the blades of the grass as well. Whatever stops the ray is in sight, and nothing else is read. */
     private void look(EntityPlayerMPFake p) {
         var eye = p.getEyePosition();
         for (int n = 0; n < RAYS; n++, ray++) {
@@ -141,8 +192,8 @@ final class EarthLoad implements Skill {
             }
             double turn = 2 * Math.PI * (ray % BEARINGS + ray / BEARINGS * 0.5) / BEARINGS;
             // Through that point of the ground on this level, and on to three blocks below it.
-            double down = p.getY() - 3.1 - eye.y, far = RINGS[ray / BEARINGS] * down / (p.getY() - eye.y);
-            var hit = Sight.ray(p, eye.add(Math.cos(turn) * far, down, Math.sin(turn) * far));
+            double down = p.getY() - 3.1 - eye.y, reach = RINGS[ray / BEARINGS] * down / (p.getY() - eye.y);
+            var hit = Sight.throughGrass(p, eye.add(Math.cos(turn) * reach, down, Math.sin(turn) * reach), Sight.VIEW, net.minecraft.world.level.ClipContext.Fluid.NONE);
             if (hit != null && hit.getLocation().subtract(eye).horizontalDistanceSqr() > 4) far++;
             if (hit == null || hit.getType() != HitResult.Type.BLOCK || hit.getDirection() != Direction.UP) continue;
             var at = hit.getBlockPos().immutable();
@@ -158,10 +209,12 @@ final class EarthLoad implements Skill {
         BlockPos best = null;
         double least = Double.MAX_VALUE;
         for (var at : patch) {
-            if (!allowed(p, at) || spots.isKept(cell(at)) || tried.contains(at.above()) || spots.isBare(cell(at.above()), now)
+            if (!allowed(p, at) || spots.isRefused(cell(at), now) || tried.contains(at.above()) || spots.isBare(cell(at.above()), now)
                     || Place.occupied(p, at.above())) continue;
+            double away = Math.sqrt(at.above().distSqr(p.blockPosition()));
+            if (away - 2 * 4 >= least) continue;
             long round = patch.stream().filter(other -> other.distManhattan(at) <= 4).count();
-            double cost = Math.sqrt(at.above().distSqr(p.blockPosition())) - 2 * Math.min(4, round);
+            double cost = away - 2 * Math.min(4, round);
             if (cost >= least) continue;
             best = at.above();
             least = cost;
@@ -180,7 +233,15 @@ final class EarthLoad implements Skill {
         moves++;
         tried.add(footing);
         goal = footing;
-        child = new Walk(footing, radius).surfaceTrip(p.blockPosition());
+        corner = radius > 2;
+        went.append(corner ? " look:" : " dig:").append(footing.getX() - from.getX()).append(',').append(footing.getZ() - from.getZ());
+        out = 0;
+        budget = patience(Math.sqrt(footing.distSqr(p.blockPosition())));
+        var walk = new Walk(footing, radius).surfaceTrip(p.blockPosition());
+        // Nobody has seen how high the ground lies on another side. Any height in that column will do. At a lodge of the 25th the corners lay
+        // inside the hill at the height of the yard, and somebody five blocks over them walked round for 500 ticks, three times in a row.
+        // Down from a roof or a column the way ends in the yard.
+        child = radius > 2 && footing.getY() >= p.getBlockY() ? walk.overland(slope) : walk;
         detail = radius > 2 ? "looking for earth on another side" : "walking to a patch of earth";
         return true;
     }
@@ -189,21 +250,35 @@ final class EarthLoad implements Skill {
     private BlockPos side(EntityPlayerMPFake p, int now) {
         BlockPos best = null;
         // With walls all round, down in a gully or a hole, the way goes up to the site. On a slope it goes on at this height.
-        int height = lookout(p.getBlockY(), from.getY(), far);
+        int height = lookout(p.getBlockY(), from.getY(), far, tasks.claims().inYard(p.blockPosition()));
         int[] xs = {from.getX() - ROUND, (from.getX() + to.getX()) / 2, to.getX() + ROUND};
         int[] zs = {from.getZ() - ROUND, (from.getZ() + to.getZ()) / 2, to.getZ() + ROUND};
         for (int i = 0; i < 9; i++) {
             var at = new BlockPos(xs[i / 3], height, zs[i % 3]);
-            if (i == 4 || tried.contains(at) || spots.isBare(cell(at), now) || !allowed(p, at.below())
+            if (i == 4 || tried.stream().anyMatch(been -> been.getX() == at.getX() && been.getZ() == at.getZ()) || spots.isBareAt(at.getX(), at.getZ(), now)
+                    || !allowed(p, at.below())
                     || best != null && at.distSqr(p.blockPosition()) >= best.distSqr(p.blockPosition())) continue;
             best = at;
         }
         return best;
     }
 
-    /** The height of the next look round, for somebody at {@code here} beside a floor at {@code floor}. */
-    static int lookout(int here, int floor, int far) {
+    /**
+     * The height of the next look round, for somebody at {@code here} beside a floor at {@code floor}.
+     * @param yard whether they stand in a yard. High up in there it is a roof or a column and no hill, and at that height there is only air.
+     */
+    static int lookout(int here, int floor, int far, boolean yard) {
+        if (yard && here > floor + BANK) return floor;
         return here < floor && far * 4 < RINGS.length * BEARINGS ? floor : here;
+    }
+
+    /** A cell as the crew knows it. */
+    private SeenEarth.Kind kind(EntityPlayerMPFake p, BlockPos at) {
+        if (!spots.seen().test(at) || !p.level().isLoaded(at)) return SeenEarth.Kind.UNSEEN;
+        var state = p.level().getBlockState(at);
+        if (soil(state)) return SeenEarth.Kind.SOIL;
+        if (state.is(net.minecraft.tags.BlockTags.LEAVES)) return SeenEarth.Kind.LEAVES;
+        return state.getFluidState().isEmpty() && state.getCollisionShape(p.level(), at).isEmpty() ? SeenEarth.Kind.FREE : SeenEarth.Kind.OTHER;
     }
 
     static boolean soil(BlockState state) {

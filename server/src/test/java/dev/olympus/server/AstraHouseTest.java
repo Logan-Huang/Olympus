@@ -70,6 +70,18 @@ class AstraHouseTest {
         assertThrows(IOException.class, () -> AstraDrawing.prepare(config, drawing, few, VanillaBook.RECIPES));
     }
 
+    private static String timber(List<String> ground, String wood) {
+        VanillaBook.blocks();
+        var known = MaterialAccessTest.known("oak_log", "birch_log", "spruce_log");
+        return new AstraHouse.Survey(ground, List.of(), MaterialAccessTest.judge(known, Map.of(), Map.of()), wood, 0, false).resources().timber();
+    }
+
+    @Test void theArchitectIsToldTheWoodOfWhichThereIsEnough() {
+        var mixed = List.of("oak_leaves", "oak_leaves", "oak_log", "birch_leaves", "grass_block");
+        assertEquals("birch", timber(mixed, "birch"));
+        assertEquals("oak", timber(mixed, null), "nobody knows, so what grows here most");
+    }
+
     @Test void stockOnlyMaterialsAreLimitedToTheCountInHand() {
         var forest = new SiteMaterials(22, 0, 0, 0, 12, "spruce");
         var survey = new AstraHouse.Survey(forest, List.of(), List.of("spruce_log", "glass"),

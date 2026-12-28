@@ -20,6 +20,12 @@ record StudioTimber(String wood, String missing, Map<String, Integer> needs, Lis
 
     static String species(String id) { return id.substring(0, id.lastIndexOf('_')); }
 
+    /** The log that boards, stairs, slabs and all else out of boards begin with, or null for what is made of something else. */
+    static String source(String item) {
+        String boards = CustomSupply.Cut.price(item, 1) instanceof CustomSupply.Cut cut ? cut.input() : item;
+        return HouseEnvelope.family(boards, "_planks") ? log(species(boards)) : null;
+    }
+
     static boolean accepts(String id, String family) {
         return family == null || id.equals(log(family)) || id.equals(family + "_planks");
     }

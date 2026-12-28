@@ -512,6 +512,7 @@ final class FoodTrip implements Skill {
         // A safe workshop spot may be diagonal. Recheck the exact position
         // of our paid placement on the next step after it succeeds.
         var setup = Workshop.fieldOven(tasks, p);
+        if (setup.looks()) placements--;
         furnace = setup.placement();
         steps.addFirst(this::placeFurnace);
         return setup.action();

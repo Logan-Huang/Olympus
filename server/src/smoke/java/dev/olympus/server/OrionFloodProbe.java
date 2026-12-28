@@ -81,7 +81,7 @@ final class OrionFloodProbe {
                 job.stop(p);
                 job = null;
             }
-            exit.escape(p, true, tasks.claims());
+            exit.escape(p, true, tasks.claims(), tasks.claims());
             return false;
         }
         if (wet > 0 && exit.landing(p)) return false;

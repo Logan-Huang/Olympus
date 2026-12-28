@@ -28,7 +28,9 @@ final class SchematicBreak implements Skill {
     private int ticks, collecting, after = Integer.MIN_VALUE;
     private Navigator route;
     private String detail;
-    private boolean snowOnly, onward, light;
+    private boolean snowOnly, onward, light, byHand;
+    private final SandSlide slide = new SandSlide();
+    private java.util.function.BooleanSupplier slides = () -> false;
     private BlockState required;
 
     SchematicBreak only(BlockState state) {
@@ -45,6 +47,18 @@ final class SchematicBreak implements Skill {
     /** One of many in a row. Nobody stops for what drops: it is not worth it, or a walk over the ground picks it all up later. */
     SchematicBreak onward() {
         onward = true;
+        return this;
+    }
+
+    /** Sand and gravel come after. The cell is clear when nothing more follows, and until then the cut goes on. */
+    SchematicBreak until(java.util.function.BooleanSupplier slides) {
+        this.slides = slides;
+        return this;
+    }
+
+    /** With whatever is in the hand. Without the tool for it the block breaks slowly and leaves nothing, as for every player. */
+    SchematicBreak byHand() {
+        byHand = true;
         return this;
     }
 
@@ -90,10 +104,16 @@ final class SchematicBreak implements Skill {
         return -1;
     }
 
+    private static boolean carries(EntityPlayerMPFake p, BlockState state) {
+        for (int i = 0; i < 36; i++) if (p.getInventory().getItem(i).isCorrectToolForDrops(state)) return true;
+        return false;
+    }
+
     @Override public Outcome tick(EntityPlayerMPFake p) {
         if (collecting > 0) return collect(p);
         var level = p.level();
         var state = level.getBlockState(pos);
+        if (slide.look(state.isAir()) == SandSlide.Next.WAIT) return Outcome.RUNNING;
         if (required != null && state != required) {
             if (side != null) abort(p);
             return state.isAir() ? Outcome.SUCCESS : fail("work surface changed");
@@ -126,11 +146,13 @@ final class SchematicBreak implements Skill {
             if (hit != null) break;
         }
         if (hit == null) return fail("cannot see " + pos.toShortString());
+        // A tool for it has come into the pack in the middle of the cut. Eighty ticks by hand are twelve with that.
+        if (byHand && side != null && state.requiresCorrectToolForDrops() && !p.hasCorrectToolForDrops(state) && carries(p, state)) abort(p);
         if (side == null) {
             int slot = tool(p, state);
             if (slot < 0 || !Craft.select(p, slot)) return fail("no free hand");
             // A hand can clear a snow layer in survival, forfeiting its drops.
-            if (!snowOnly && state.requiresCorrectToolForDrops() && !p.hasCorrectToolForDrops(state))
+            if (!snowOnly && !byHand && state.requiresCorrectToolForDrops() && !p.hasCorrectToolForDrops(state))
                 return fail("needs a tool for " + SchematicPlan.path(state.getBlock()));
             tool = p.getMainHandItem().copy();
             seen = state;
@@ -161,7 +183,13 @@ final class SchematicBreak implements Skill {
         if (snowOnly) return p.level().getBlockState(pos).isAir() ? Outcome.SUCCESS : fail("snow still present");
         if (!p.level().getBlockState(pos).isAir() && !p.level().getBlockState(pos).canBeReplaced())
             return fail("break rejected at " + pos.toShortString());
-        if (onward) return done(p);
+        if (onward) {
+            return switch (slide.dug(slides.getAsBoolean())) {
+                case CLEAR -> done(p);
+                case LATER -> fail("more sand comes down at " + pos.toShortString());
+                default -> Outcome.RUNNING;
+            };
+        }
         // Cleanup forgets this support only when the child returns success. Hold the
         // cell through pickup so another worker cannot rebuild it in the meantime.
         // stop() releases the claim on success, interruption and failure.

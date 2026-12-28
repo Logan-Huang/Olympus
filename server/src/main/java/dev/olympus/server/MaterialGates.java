@@ -76,6 +76,20 @@ final class MaterialGates {
         return shut;
     }
 
+    /**
+     * Those of the closed ones that somebody only has to go and look for. A designer leaves them out. For a house that a person has ordered the crew sends
+     * scouts, see {@link Scouts}: in an order of the 26th December 102 posts of spruce were due, nobody had seen a spruce, and for 16,000 ticks the plan did not
+     * say a word about them. Not what is too rare to walk about for.
+     */
+    static Set<String> searched(Map<String, String> shut, Set<String> known) {
+        var open = new HashSet<String>();
+        for (var item : shut.keySet()) {
+            var wild = WildSource.of(item);
+            if (SOURCES.contains(item) && !HaulPlan.known(item) && !LEADS.contains(item) && (wild == null || wild.tool() != WildSource.Tool.SILK) && unseen(item, wild, known)) open.add(item);
+        }
+        return open;
+    }
+
     private static String place(String item, WildSource wild) {
         return item.equals("ink_sac") ? "squid" : MaterialAccess.name(wild == null || wild.blocks().isEmpty() ? item : wild.blocks().getFirst());
     }

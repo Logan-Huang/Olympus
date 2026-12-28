@@ -10,7 +10,11 @@ import java.util.List;
 /** Construct bounded alternative work packages from the client's chart and verified door records. */
 final class DistrictLayout {
     static final int UNKNOWN = -1000, WATER = -1001, HAZARD = -1002;
-    interface Chart { int feet(int x, int z); }
+    interface Chart {
+        int feet(int x, int z);
+        /** Whether bare rock lies on top there, going by its colour on the map. */
+        default boolean rock(int x, int z) { return false; }
+    }
 
     record Row(int group, String kind, BlockPos start, Direction direction, int length) {
         BlockPos end() { return start.relative(direction, length - 1); }

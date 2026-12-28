@@ -20,4 +20,44 @@ class SiteStationsTest {
         stations.changed(TOP.offset(-2, 0, -2));
         assertFalse(stations.isPoor(TOP, 121));
     }
+
+    /** Helpers come and go. Whoever comes after one that has left does not get its cells, and the others keep their own. */
+    @Test void theCellsOfABuilderStayWithItWhenAnotherOneLeaves() {
+        var stations = new SiteStations(4);
+        int first = stations.claimant(), second = stations.claimant();
+        stations.keep(first, new int[]{0, 1}, 300);
+        stations.keep(second, new int[]{2, 3}, 300);
+        stations.leave(first, new int[]{0, 1});
+        int third = stations.claimant();
+        assertFalse(stations.others(second, 0, 10));
+        assertFalse(stations.others(second, 2, 10));
+        assertTrue(stations.others(third, 2, 10));
+        assertFalse(stations.others(third, 2, 300));
+    }
+
+    @Test void theBeginningOfARowStaysFreeForTheFeet() {
+        var stations = new SiteStations(2);
+        int first = stations.claimant(), second = stations.claimant();
+        stations.keepFeet(SiteStations.NOBODY, 0, 100, 160);
+        assertTrue(stations.forFeet(first, 0, 120));
+        assertFalse(stations.comes(first, 0, 120), "it is free to go there");
+        stations.keepFeet(first, 0, 120, 400);
+        assertTrue(stations.comes(second, 0, 130));
+        assertFalse(stations.forFeet(first, 0, 130));
+        stations.keepFeet(SiteStations.NOBODY, 0, 140, 200);
+        assertTrue(stations.comes(second, 0, 300), "still kept for the one who comes");
+        assertFalse(stations.forFeet(second, 0, 400));
+        assertFalse(stations.forFeet(second, 1, 130));
+    }
+
+    @Test void aRowThatNobodyLaysDoesNotKeepTheRoofOpenForGood() {
+        var stations = new SiteStations(1);
+        int now = 1_000;
+        for (; now < 1_000 + SiteStations.VACANT; now += 40) {
+            stations.keepFeet(SiteStations.NOBODY, 0, now, now + 60);
+            assertTrue(stations.forFeet(0, 0, now));
+        }
+        stations.keepFeet(SiteStations.NOBODY, 0, now, now + 60);
+        assertFalse(stations.forFeet(0, 0, now));
+    }
 }

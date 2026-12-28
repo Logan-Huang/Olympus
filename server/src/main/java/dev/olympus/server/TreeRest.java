@@ -17,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * What is left of the growing trees that a job other than wood gathering cut into: a trunk somebody climbed down
@@ -31,13 +32,18 @@ final class TreeRest {
     /** Cells beside the cuts of one tree to look at again, and how many of them somebody looks at in one go. */
     private static final int HIDDEN = 64, GLANCE = 8;
 
+    /** Logs named in the log for good, with the reason why they stay. */
+    private static final int TOLD = 64;
+
     private final Claims claims;
     private final ConstructionJob site;
-    private final Survey survey = new Survey();
+    /** What the crew itself has put up here. A branch beside the new wall was taken for a beam of somebody's house, and stayed. */
+    private final Predicate<BlockPos> own;
+    private final Set<BlockPos> told = new HashSet<>();
     private final List<Tree> trees = new ArrayList<>();
     /** Level logs that turned out to carry boards. Not every place shows them. */
     private final Set<BlockPos> spared = new HashSet<>();
-    private int turn;
+    private int turn, again;
 
     private static final class Tree {
         final Block wood;
@@ -62,12 +68,13 @@ final class TreeRest {
     }
 
     /** For a worker who takes the rest down later. */
-    TreeRest(Claims claims) { this(claims, null); }
+    TreeRest(Claims claims) { this(claims, null, pos -> false); }
 
     /** For a crew that takes the rest down itself, in its own yard. */
-    TreeRest(Claims claims, ConstructionJob site) {
+    TreeRest(Claims claims, ConstructionJob site, Predicate<BlockPos> own) {
         this.claims = claims;
         this.site = site;
+        this.own = own;
     }
 
     static boolean wood(BlockState state) { return state.is(BlockTags.OVERWORLD_NATURAL_LOGS); }
@@ -121,6 +128,47 @@ final class TreeRest {
         return found;
     }
 
+    /** Looks at one tree each in a round. */
+    static final int TURNS = 4;
+
+    /**
+     * What the crew knows of these trees and nobody has on the list. The look round above goes by the eyes of one, and takes a branch only after the trunk is cut
+     * {@link #LOW} lower and somebody sees the branch once more. Behind a wall that has gone up meanwhile nobody does: of one oak something was left at 7 of 25 lodges.
+     * One tree at a time, see {@link NeighbourTree#rest}, and four in one round.
+     * @param turn the how manieth of the round, from zero on. With fewer trees than that nobody looks at one twice
+     */
+    List<BlockPos> rest(net.minecraft.world.level.Level level, NeighbourTree.Wood wood, int turn) {
+        var found = new ArrayList<BlockPos>();
+        // What came into view through the leaves beside a cut, from one spot, is out of view again as soon as a wall stands.
+        if (turn < Math.min(TURNS, trees.size())) {
+            var tree = trees.get(Math.floorMod(again++, trees.size()));
+            for (var part : NeighbourTree.rest(tree.cut, pos -> tree.unsure.contains(pos) && level.getBlockState(pos).is(tree.wood), wood)) for (var log : part.logs()) {
+                if (tree.left.containsKey(log)) continue;
+                var state = level.getBlockState(log);
+                if (part.why() != null || !state.is(tree.wood) || spared.contains(log)) {
+                    stays(tree, log, part.why() != null ? part.why() : spared.contains(log) ? "a beam" : "other wood");
+                    continue;
+                }
+                tree.left.put(log, state);
+                tree.unsure.remove(log);
+                found.add(log);
+            }
+        }
+        return found;
+    }
+
+    /** Whoever asks why a log still hangs finds it here. Once for each log. */
+    private void stays(Tree tree, BlockPos log, String why) {
+        if (told.size() < TOLD && told.add(log.immutable()))
+            Olympus.LOG.info("event=tree_part_stays at={} foot={} cut={} why=\"{}\"", log.toShortString(), tree.foot.toShortString(), tree.cut.size(), why);
+    }
+
+    /** One line for each tree that somebody has cut into: what is known to be left of it, and how many logs or cells are not settled. For the log. */
+    List<String> line() {
+        return trees.stream().map(tree -> tree.foot.toShortString().replace(" ", "") + " cut=" + tree.cut.size() + " left=" + tree.left.size() + " unsure=" + tree.unsure.size()
+                + " unseen=" + tree.hidden.size()).toList();
+    }
+
     private void hide(EntityPlayerMPFake p, Tree tree, BlockPos cell) {
         if (tree.hidden.size() < HIDDEN && near(tree, cell) && !tree.cut.contains(cell) && !tree.left.containsKey(cell) && !known(p, cell))
             tree.hidden.add(cell.immutable());
@@ -147,24 +195,22 @@ final class TreeRest {
 
     /** One more log of the same wood in view, near enough and nobody's work. */
     private boolean open(EntityPlayerMPFake p, Tree tree, BlockPos next) {
-        return tree.cut.size() + tree.left.size() + tree.unsure.size() < TimberCut.TREE_LIMIT
-                && !tree.cut.contains(next) && !tree.left.containsKey(next) && !spared.contains(next)
-                && near(tree, next) && !closed(p, next) && limb(p, tree, next);
+        if (tree.cut.contains(next) || tree.left.containsKey(next) || spared.contains(next) || !Treetops.Tree.visible(p, next) || !p.level().getBlockState(next).is(tree.wood)) return false;
+        String why = tree.cut.size() + tree.left.size() + tree.unsure.size() >= TimberCut.TREE_LIMIT ? "too many logs" : !near(tree, next) ? "too far from the foot"
+                : closed(p, next) ? "protected, or in another yard or a building" : Survey.joinery(p, next, own) ? "boards beside it" : null;
+        if (why != null) stays(tree, next, why);
+        return why == null;
     }
 
     /** Whether this log shows from here that somebody built with it. Then it is left alone for good. */
     boolean built(EntityPlayerMPFake p, BlockPos log) {
-        if (!spared.contains(log) && !survey.joinery(p, log)) return false;
-        spared.add(log.immutable());
+        if (!spared.contains(log) && !Survey.joinery(p, log, own)) return false;
+        if (spared.add(log.immutable())) for (var tree : trees) if (tree.left.containsKey(log) || tree.unsure.contains(log)) stays(tree, log, "boards beside it");
         for (var tree : trees) {
             tree.left.remove(log);
             tree.unsure.remove(log);
         }
         return true;
-    }
-
-    private boolean limb(EntityPlayerMPFake p, Tree tree, BlockPos next) {
-        return Treetops.Tree.visible(p, next) && p.level().getBlockState(next).is(tree.wood) && !survey.joinery(p, next);
     }
 
     private static void add(EntityPlayerMPFake p, Tree tree, BlockPos log, List<BlockPos> found) {
@@ -219,13 +265,13 @@ final class TreeRest {
         return state.isAir() || !wood(state) && grown(state);
     }
 
-    private boolean closed(EntityPlayerMPFake p, BlockPos pos) {
+    boolean closed(EntityPlayerMPFake p, BlockPos pos) {
         return !Protection.permits(p, pos) || claims.building(pos) || (site == null ? claims.inYard(pos) : claims.inYard(pos, site));
     }
 
     /** Its own leaves in view beside or above the cut. A cabin wall has none. */
     private boolean growing(EntityPlayerMPFake p, BlockPos pos) {
-        if (survey.joinery(p, pos)) return false;
+        if (Survey.joinery(p, pos, own)) return false;
         for (int up = 0; up <= 8; up += 2) for (var side : Direction.Plane.HORIZONTAL) {
             var hit = Sight.ray(p, Vec3.atCenterOf(pos.above(up).relative(side, 2)));
             if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
@@ -243,7 +289,7 @@ final class TreeRest {
             uncover(p, tree, HIDDEN);
             look(p, tree, new ArrayList<>(), Integer.MAX_VALUE);
             // From down here a beam may show the boards it carries.
-            tree.left.keySet().removeIf(log -> survey.joinery(p, log));
+            tree.left.keySet().removeIf(log -> Survey.joinery(p, log, own));
             remember(p, tree, tree.left);
         }
         trees.clear();

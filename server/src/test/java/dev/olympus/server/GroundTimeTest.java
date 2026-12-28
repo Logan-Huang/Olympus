@@ -33,10 +33,28 @@ class GroundTimeTest {
         assertTrue(time.line().contains("item3:1/2"));
     }
 
+    @Test void showsWhatLetThoseGoWhoSetOut() {
+        var time = new GroundTime();
+        for (int i = 0; i < 3; i++) time.gone(i == 1 ? "rock" : "enough");
+        assertEquals("gaveUp=0/0 trips=\"\" floor={} then={} gone={enough=2, rock=1}", time.line());
+    }
+
+    @Test void showsWhyADiggerLeavesItsPlace() {
+        var time = new GroundTime();
+        for (int i = 0; i < 3; i++) time.stands(i == 1 ? GroundTime.Stand.LAYER : GroundTime.Stand.DIGS);
+        assertEquals("gaveUp=0/0 trips=\"\" floor={} then={} stands=\"digs:2 layer:1\"", time.line());
+    }
+
     @Test void showsWhyNobodyDigsOutAFloor() {
         var time = new GroundTime();
         for (int i = 0; i < 3; i++) time.floorGivenUp(i == 1 ? "enough" : "layer");
         time.then("other");
         assertEquals("gaveUp=0/0 trips=\"\" floor={enough=1, layer=2} then={other=1}", time.line());
+    }
+
+    @Test void showsWhatEverybodyIsAtWhileGroundIsLeft() {
+        var time = new GroundTime();
+        for (int i = 0; i < 3; i++) time.hand(i == 1 ? GroundTime.Hand.FIRE : GroundTime.Hand.DIGS);
+        assertEquals("gaveUp=0/0 trips=\"\" floor={} then={} hands=\"digs:2 fire:1\"", time.line());
     }
 }

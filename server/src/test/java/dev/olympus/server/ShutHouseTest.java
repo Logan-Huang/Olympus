@@ -55,6 +55,21 @@ class ShutHouseTest {
     }
 
     @Test
+    void theSizeOfTheHouseIsThatOfItsPlan() {
+        assertEquals(SitePits.HOUSE, SitePits.places(9, 11, 7), "a cottage and the ground before it");
+        assertTrue(SitePits.places(19, 34, 9) > 3 * 17 * 32, "three floors of the first design, and one of them has 544 places already");
+        assertEquals(SitePits.LARGE, SitePits.places(512, 512, 384));
+        // 17 by 62 places on one level, about as many as two floors of that house, with walls on all sides.
+        SchematicRoute.Ground hall = new SchematicRoute.Ground() {
+            @Override public boolean known(Cell c) { return true; }
+            @Override public boolean clear(Cell c) { return c.x() > 0 && c.z() > 0 && c.x() < 18 && c.z() < 63 && c.y() > 0; }
+            @Override public double stand(Cell c) { return c.y() == 1 && clear(c) ? 1 : Double.NaN; }
+        };
+        assertTrue(SitePocket.room(hall, FEET, 1, SitePits.HOUSE).open(), "with the old number it was open ground");
+        assertFalse(SitePocket.room(hall, FEET, 1, SitePits.places(19, 34, 9)).open());
+    }
+
+    @Test
     void theOpeningWithTheLeastBeforeIt() {
         var site = new Site().bank(4, 0, 10);
         // Only one block above the threshold. The lintel leaves no room to step up onto it.

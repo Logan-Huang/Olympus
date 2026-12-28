@@ -75,4 +75,25 @@ class ForageMapTest {
         notes.add(ForageMap.square(113, 16), 450, apollo);
         assertEquals(200, asks.apply(ares).x());
     }
+
+    /** One came home from a beach with nine of 105 sandstones, went there again for eleven, and again for one. */
+    @Test void nobodyGoesAgainWhereThereWasNextToNothing() {
+        var map = new ForageMap();
+        map.remember("sandstone", 60, 64, 0, 100);
+        map.remember("sandstone", 60, 64, 20, 100);
+        map.remember("sandstone", 60, 64, 60, 100);
+        map.remember("sand", 64, 64, 0, 100);
+        map.spend("sandstone", new BlockPos(61, 63, 2), 200);
+        assertEquals(60, map.lead("sandstone", 0, 0, 0, 0, 200, 300).z(), "what lies close to it is the same place");
+        assertNotNull(map.lead("sand", 0, 0, 0, 0, 200, 300), "nobody has asked it for sand");
+        map.spend("sandstone", new BlockPos(60, 64, 60), 400);
+        assertFalse(map.sighted("sandstone", 0, 0, 200, 500), "nor the sand beside it, so somebody looks for another place");
+        assertFalse(map.sighted("sandstone", 0, 0, 200, 20_000), "it does not grow back");
+    }
+
+    @Test void aThirdOfALoadIsWorthAnotherWay() {
+        assertTrue(MaterialTrip.little(1, 105, 16) && MaterialTrip.little(1, 9, 64) && MaterialTrip.little(4, 31, 64) && MaterialTrip.little(21, 420, 64));
+        assertFalse(MaterialTrip.little(30, 54, 64) || MaterialTrip.little(2, 3, 64) || MaterialTrip.little(8, 20, 64));
+        assertFalse(MaterialTrip.little(9, 105, 16) || MaterialTrip.little(36, 420, 64), "more than half a stack of sand is a load");
+    }
 }

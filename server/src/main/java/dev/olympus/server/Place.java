@@ -27,6 +27,14 @@ final class Place implements Skill {
         portableKiln = true;
         return this;
     }
+
+    private boolean leavesWay;
+
+    /** A furnace or a table of a crew. At the click itself nobody may lose the way out by it: two of them choose their places in the same second. */
+    Place leavesWay() {
+        leavesWay = true;
+        return this;
+    }
     private final BlockPos target;
     private final String item;
     private String detail;
@@ -91,6 +99,14 @@ final class Place implements Skill {
     Place offLeaf(BlockPos leaf) {
         if (!leaf.closerThan(target, 1.1)) throw new IllegalArgumentException("Expected the leaf beside the target");
         this.leaf = leaf.immutable();
+        return this;
+    }
+
+    private boolean underfoot;
+
+    /** A stone to walk on or to get up on, see {@link TrailWalk#isStep}. */
+    Place toStepOn() {
+        underfoot = true;
         return this;
     }
 
@@ -312,6 +328,9 @@ final class Place implements Skill {
         return null;
     }
 
+    /** Air, or loose grass that a block put there replaces. */
+    static boolean bare(EntityPlayerMPFake player, BlockPos pos) { return player.level().getBlockState(pos).isAir() || plant(player, pos); }
+
     private static boolean plant(EntityPlayerMPFake player, BlockPos pos) {
         if (!Protection.permits(player, pos.below())) return false;
         var state = player.level().getBlockState(pos);
@@ -516,6 +535,11 @@ final class Place implements Skill {
             return fail("upper cell protected or claimed");
         }
         if (jumpTicks>0 && occupied(player,target)) return fail("work space occupied during jump");
+        if (leavesWay) {
+            var pens = claims.pens(player, target, player.blockPosition(), portableKiln);
+            if (pens == null) return Outcome.RUNNING;
+            if (pens) return fail("it would take the way out from somebody");
+        }
         if (!Craft.select(player, slot) || !player.mayUseItemAt(target, hit.getDirection(), player.getMainHandItem())) {
             return fail("cannot select or use material");
         }
@@ -556,6 +580,9 @@ final class Place implements Skill {
             claims.kilns.placed(player, target);
             Workshop.learn(player.level(), target, true);
         }
+        if (!claims.building(target) && !claims.inYard(target)) TrailWalk.shuts(player, target, underfoot ? "step" : "block");
+        TrailWalk.changed(level, target);
+        if (underfoot) TrailWalk.stone(player, target);
         detail = "placed " + item + " at " + target.toShortString();
         return Outcome.SUCCESS;
     }

@@ -36,6 +36,36 @@ class CrewStockTest {
         assertEquals(0, CrewStock.stock(List.of(scout("Ares", 900, 3, 0, 0))));
     }
 
+    @Test void nobodyOutOnATripIsAskedWhateverIsInThePack() {
+        assertTrue(new Hand<>("Atlas", true, 3, 1, false, 12, 0, Promise.NONE, 0, 0).near());
+        assertFalse(new Hand<>("Atlas", true, 3, 1, true, 12, 0, Promise.TRIP, 0, 0).near(), "at the trees with twelve stairs");
+        assertFalse(new Hand<>("Atlas", true, CrewStock.YARD + 1, 1, false, 12, 0, Promise.NONE, 0, 0).near());
+        assertFalse(new Hand<>("Atlas", true, 3, 1, false, 0, 0, Promise.NONE, 0, 0).near(), "it has none");
+        assertTrue(CrewStock.patience(true) < CrewStock.patience(false), "new ones are made sooner when the others are away for something else");
+    }
+
+    @Test void whoeverComesHomeOverASlopeIsAskedAgainInAMoment() {
+        assertEquals(CrewStock.COMING, CrewStock.closed(4, 0));
+        assertEquals(CrewStock.NO_WAY, CrewStock.closed(0, 0), "up on the house nothing changes in a moment");
+        assertEquals(CrewStock.NO_WAY, CrewStock.closed(4, CrewStock.HOLD + 1), "stays out there");
+    }
+
+    @Test void severalWithoutWorkShareWhatIsMissing() {
+        assertEquals(23, CrewStock.part(23, 1, 0), "nobody else stands by");
+        assertEquals(4, CrewStock.part(23, 1, 4), "the owner takes a part as well");
+        assertEquals(8, CrewStock.part(23, 8, 4), "all of its own row");
+        assertEquals(20, CrewStock.part(80, 1, 2));
+        assertEquals(3, CrewStock.part(3, 1, 4), "no more than is missing");
+    }
+
+    @Test void severalTogetherPayForOneClimb() {
+        var one = new Hand<>("Atlas", true, 3, 1, false, 5, CrewStock.HOLD + 1, Promise.NONE, 0, 0);
+        var two = new Hand<>("Iris", true, 9, 1, false, 4, CrewStock.HOLD + 1, Promise.NONE, 0, 0);
+        var away = new Hand<>("Hades", true, 40, 1, false, 12, CrewStock.HOLD + 1, Promise.NONE, 0, 0);
+        assertEquals(9, CrewStock.spare(List.of(one, two, away, hand("Ares", 30), scout("Hermes", 3, 12, 0, 0)), CrewStock.YARD));
+        assertEquals(one, CrewStock.donor(List.of(two, one), 9, CrewStock.YARD));
+    }
+
     @Test void sandForTheFireCountsForAsLongAsItsOwnerIsAbout() {
         var idle = new Hand<>("Artemis", true, 3, 1, false, 64, 2000, Promise.NONE, 0, 0);
         assertEquals(0, CrewStock.cover(List.of(idle)).counts(false));
@@ -116,6 +146,16 @@ class CrewStockTest {
         assertNull(CrewStock.donor(List.of(away), 11, CrewStock.NEAR));
     }
 
+    @Test void theWayToTheOneWhoAsksDecidesAndNotTheOneToThePlot() {
+        int idle = CrewStock.HOLD + 1;
+        var roof = new Hand<>("Apollo", true, 0, 1, false, 54, idle, Promise.NONE, 0, 0);
+        var yard = new Hand<>("Hades", true, 6, 1, false, 3, idle, Promise.NONE, 0, 0);
+        assertSame(roof, CrewStock.donor(List.of(roof, yard), 3, CrewStock.YARD), "over the plot, twelve blocks up");
+        var way = Map.of("Apollo", 27.0, "Hades", 5.0);
+        assertSame(yard, CrewStock.donor(List.of(roof, yard), 3, CrewStock.YARD, hand -> way.get(hand.who()), hand -> true));
+        assertSame(roof, CrewStock.donor(List.of(roof, yard), 16, CrewStock.YARD, hand -> way.get(hand.who()), hand -> true), "the whole need is worth the way");
+    }
+
     @Test void aNeighbourIsNotAskedForWhatItsOwnHouseStillNeeds() {
         var recipes = List.of(new SchematicMaterials.Recipe("sandstone", SchematicMaterials.Kind.CRAFT, "sandstone", 1, 2, 2,
                 List.of(List.of("sand"), List.of("sand"), List.of("sand"), List.of("sand"))));
@@ -157,5 +197,20 @@ class CrewStockTest {
         assertFalse(CrewStock.joins(0, 3, 4));
         assertFalse(CrewStock.joins(2, 4, 4), "the other one makes it alone");
         assertFalse(CrewStock.joins(5, 3, 4), "this one does");
+        // Two, one and one: the largest pack takes them one after the other.
+        assertTrue(CrewStock.joins(2, 1, 4, 4, false));
+        assertFalse(CrewStock.joins(1, 2, 4, 4, true));
+        assertFalse(CrewStock.joins(2, 1, 4, 3, true), "all of them are too few");
+        assertTrue(CrewStock.joins(1, 1, 4, 4, true));
+        assertFalse(CrewStock.joins(1, 1, 4, 4, false), "one of the two");
+        assertTrue(CrewStock.joins(1, 3, 4, 4, false), "together they are enough");
+        assertFalse(CrewStock.joins(4, 1, 4, 5, true));
+    }
+
+    /** The last four stones of a house once lay in three packs, so the old way stays for the end. */
+    @Test void nobodyWaitsForThreeBurntStonesWhileThereIsOtherWork() {
+        assertFalse(CrewStock.waitsForRest(true, false));
+        assertTrue(CrewStock.waitsForRest(true, true));
+        assertTrue(CrewStock.waitsForRest(false, false), "raw stones for a furnace, as before");
     }
 }

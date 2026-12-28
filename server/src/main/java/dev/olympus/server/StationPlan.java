@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Where a builder should stand next, and what it lays from there. A player picks a place with many open blocks in
@@ -21,7 +22,9 @@ final class StationPlan {
             /** To begin a pillar and to take away the last of it, however high it is, and to stop once on the way up. */
             PILLAR = 20, STOP = 6,
             /** Counted for every change of place, so that two places with ten blocks each lose to one with nineteen. */
-            PAUSE = 5;
+            PAUSE = 5,
+            /** One jump on the spot. Two blocks go in from it, see {@link JumpLay}. */
+            JUMP = 14;
     static final int RADIUS = 4, CELLS = 512, LOOKS = 24, MOST = 96;
     /** Stops without a block after which a pillar is not followed any higher. */
     private static final int DRY = 5;
@@ -33,6 +36,8 @@ final class StationPlan {
     interface Site {
         /** An open block this builder has the material for and nobody else is at, or -1. */
         int open(int x, int y, int z);
+        /** The same for a block that is laid right after the one it hangs on, by the same builder. */
+        default int follows(int x, int y, int z) { return open(x, y, z); }
         /** This open block waits only for the one right under it. */
         boolean waits(int target);
         /** The neighbors that can be clicked for it, one bit for each side. A lying log needs one at its end. */
@@ -52,6 +57,10 @@ final class StationPlan {
         boolean room(int x, int y, int z);
         /** Somebody else stands here or is on the way. */
         boolean taken(int x, int z);
+        /** No click came from these feet a while ago, and nothing near them has changed. */
+        default boolean poor(int x, int y, int z) { return false; }
+        /** A builder on this footing has room for a jump, and no deep drop beside it. */
+        default boolean jumps(int x, int y, int z) { return false; }
     }
 
     /** Feet of the builder. Spent when nothing more can be laid from there. */
@@ -73,11 +82,16 @@ final class StationPlan {
     private final boolean[] laid;
     private final int[] cells;
     private final int[] cx, cy, cz;
+    /** {@link Site#waits} and {@link Site#item} for each of the cells, asked once and not at every look from every place. */
+    private final boolean[] waits = new boolean[CELLS];
+    private final int[] items = new int[CELLS];
     private int count;
     /** Cells of the box laid on paper from one pillar, in that order, and how many blocks of each material that takes. */
     private final int[] order = new int[MOST], spent = new int[64];
     /** Open blocks in reach from every height of every column, by the rough count. */
     private short[] inReach;
+    /** How many of the last {@link #work} take a jump. */
+    private int jumped;
 
     private static final byte SOLID = 1, SEEN_SOLID = 2, ROOM = 4, SEEN_ROOM = 8;
 
@@ -103,6 +117,8 @@ final class StationPlan {
                 if (t < 0) continue;
                 opens[index(x, y, z)] = count;
                 cells[count] = t;
+                waits[count] = site.waits(t);
+                items[count] = site.item(t) & 63;
                 cx[count] = x;
                 cy[count] = y;
                 cz[count++] = z;
@@ -148,22 +164,27 @@ final class StationPlan {
     }
 
     /** The best places round one box of the site, best first, no more than {@code most}. */
-    static List<Station> find(Site site, Body body, int[] lo, int[] hi, int most) {
+    static List<Station> find(Site site, Body body, int[] lo, int[] hi, int most) { return find(site, body, lo, hi, most, more -> { }); }
+
+    /** @param past told when the best places are all poor, with whether there is another one behind them */
+    static List<Station> find(Site site, Body body, int[] lo, int[] hi, int most, Consumer<Boolean> past) {
         var plan = new StationPlan(site, lo, hi);
         if (plan.count == 0) return List.of();
-        var found = plan.find(body, most, false);
+        var found = plan.find(body, most, false, past);
         // One block that is hard to get at can hold up a whole wall. Then only those count that can be laid at once.
-        return found.isEmpty() ? plan.find(body, most, true) : found;
+        return found.isEmpty() ? plan.find(body, most, true, past) : found;
     }
 
     private record Place(int x, int base, int z, int climb, double way, double rate) {}
 
-    private List<Station> find(Body body, int most, boolean ready) {
+    private List<Station> find(Body body, int most, boolean ready, Consumer<Boolean> past) {
         // How many open blocks are in reach from every height of every column: marks where that begins and ends. Once for
         // those whose lower neighbor's top the eye looks down on, once with those that also have a neighbor beside them.
         var sure = new short[w * l * (h + 1)];
         short[] maybe = new short[sure.length], sureFrom = new short[sure.length], maybeFrom = new short[sure.length];
         inReach = new short[sure.length];
+        // Those two over the feet, on a block that the eye only looks down on from a jump.
+        var leap = new short[sure.length];
         var beside = beside();
         var under = new boolean[count];
         for (int c = 0; c < count; c++) under[c] = (site.sides(cells[c]) & 1) != 0
@@ -174,6 +195,7 @@ final class StationPlan {
             int column = ((cz[c] + dz - z0) * w + cx[c] + dx - x0) * (h + 1);
             boolean top = over >= -1 && under[c];
             if (top) mark(sure, sureFrom, column, cy[c] - 1, cy[c] + over);
+            if (top && !beside[c] && cy[c] - JumpLay.UP >= y0) leap[column + cy[c] - JumpLay.UP - y0]++;
             if (beside[c]) mark(maybe, maybeFrom, column, cy[c] + low, cy[c] + high);
             else if (top) mark(maybe, maybeFrom, column, cy[c] - 1, cy[c] + over);
         }
@@ -189,7 +211,8 @@ final class StationPlan {
             for (int y = y0; y < y0 + h - 1; y++) {
                 below += sure[column + y - y0];
                 reach += maybe[column + y - y0];
-                inReach[column + y - y0] = (short) reach;
+                int leaps = leap[column + y - y0];
+                inReach[column + y - y0] = (short) (reach + leaps);
                 double walk = site.way(x, y, z);
                 if (walk >= 0) {
                     base = y;
@@ -204,8 +227,9 @@ final class StationPlan {
                     sureOnes += sureFrom[column + y - y0];
                     others += maybeFrom[column + y - y0];
                 }
-                if (base == Integer.MIN_VALUE || y - base > climb || reach == 0 || body.spent && x == body.x && z == body.z && y == body.y) continue;
+                if (base == Integer.MIN_VALUE || y - base > climb || reach == 0 && (leaps == 0 || y != base) || body.spent && x == body.x && z == body.z && y == body.y) continue;
                 double ticks = way + pillar(y - base), rate = Math.max(rate(sureOnes, ticks), rate(others, ticks + SETTLE));
+                if (y == base && leaps > 0) rate = Math.max(rate, rate(sureOnes + leaps, ticks + jumps(leaps)));
                 if (best == null || best.base != base || rate > best.rate) {
                     if (best != null && best.base != base) places.add(best);
                     best = new Place(x, base, z, climb, way, rate);
@@ -230,7 +254,24 @@ final class StationPlan {
             }
         }
         out.sort(Comparator.comparingDouble((Station s) -> -s.rate()).thenComparingDouble(Station::ticks));
-        return out.size() > most ? List.copyOf(out.subList(0, most)) : out;
+        return best(out, most, past);
+    }
+
+    /**
+     * The first ones of the list that are not poor. They were cut to so many before anybody asked for that, and with the best six poor the search ended there.
+     * From tick 1,000 to 4,000 of nine lodges 21 searches ended like that and 32 found a place. No more questions than it takes to fill the list. With
+     * nothing but poor ones it is the best of those, as the answer that there is something and no click for it.
+     */
+    private List<Station> best(List<Station> all, int most, Consumer<Boolean> past) {
+        var good = new ArrayList<Station>(most);
+        int before = 0;
+        for (var s : all) {
+            if (good.size() == most) break;
+            if (!site.poor(s.x(), s.y(), s.z())) good.add(s);
+            else if (good.isEmpty()) before++;
+        }
+        if (before >= most || before > 0 && good.isEmpty()) past.accept(!good.isEmpty());
+        return !good.isEmpty() ? good : all.size() > most ? List.copyOf(all.subList(0, most)) : all;
     }
 
     /**
@@ -252,13 +293,15 @@ final class StationPlan {
             }
             dry = 0;
             total += found.length;
-            double ticks = at.way + pillar(y - at.base);
+            double ticks = at.way + pillar(y - at.base) + (y == at.base ? jumps(jumped) : 0);
             if (first == null) first = new Station(at.x, at.base, y, at.z, found, ticks, 0);
             best = Math.max(best, rate(total, ticks + STOP * stops++));
         }
         for (int k = 0; k < total; k++) laid[order[k]] = false;
         return first == null ? null : new Station(first.x, first.base, first.y, first.z, first.cells, first.ticks, best);
     }
+
+    private static double jumps(int blocks) { return JUMP * ((blocks + 1) / 2); }
 
     private static double pillar(int height) { return height == 0 ? 0 : PILLAR + (UP + DOWN) * height; }
 
@@ -276,7 +319,7 @@ final class StationPlan {
 
     /** Nothing has to be laid before this one. */
     private boolean ready(int c) {
-        if (site.waits(cells[c])) return false;
+        if (waits[c]) return false;
         int sides = site.sides(cells[c]);
         for (int d = 0; d < 6; d++) if ((sides >> d & 1) != 0 && solid(cx[c] + SIDES[d][0], cy[c] + SIDES[d][1], cz[c] + SIDES[d][2])) return true;
         return false;
@@ -313,15 +356,21 @@ final class StationPlan {
         }
         var out = new int[Math.min(n, MOST - done)];
         int found = 0;
-        // From the bottom up. A block that opened another one beside or under it is followed by one more round.
-        for (boolean more = true; more && found < out.length; ) {
+        jumped = 0;
+        boolean jumps = y == base && site.jumps(x, y, z), up = false;
+        // From the bottom up. A block that opened another one beside or under it is followed by one more round. With nothing left to
+        // lay from the ground comes a jump, and after that the ground again.
+        for (boolean more = true; found < out.length && (more || jumps && !up); ) {
+            up = !more;
             more = false;
             for (int k = 0; k < n && found < out.length; k++) {
                 int c = near[k];
                 if (c < 0) continue;
-                int item = site.item(cells[c]) & 63;
+                int item = items[c];
                 if (spent[item] >= site.stock(item)) { near[k] = -1; continue; }
-                if (site.waits(cells[c]) && !standing(cx[c], cy[c] - 1, cz[c]) || !clickable(c, x, base, y, z, ex, ey, ez)) continue;
+                if (waits[c] && !standing(cx[c], cy[c] - 1, cz[c])
+                        || !(up ? leaps(c, x, base, y, z) : clickable(c, x, base, y, z, ex, ey, ez))) continue;
+                if (up) jumped++;
                 laid[order[done + found] = index(cx[c], cy[c], cz[c])] = true;
                 out[found++] = cells[c];
                 spent[item]++;
@@ -330,6 +379,14 @@ final class StationPlan {
             }
         }
         return Arrays.copyOf(out, found);
+    }
+
+    /** Whether the top of the block under it shows from the top of a jump. */
+    private boolean leaps(int c, int x, int base, int y, int z) {
+        if (cy[c] != y + JumpLay.UP || (site.sides(cells[c]) & 1) == 0 || site.look(cells[c]) >= 2 || !standing(cx[c], cy[c] - 1, cz[c])) return false;
+        double ex = x + 0.5, ey = y + EYE + JumpLay.TOP, ez = z + 0.5, tx = cx[c] + 0.5, tz = cz[c] + 0.5;
+        double dx = tx - ex, dy = cy[c] - ey, dz = tz - ez;
+        return dx * dx + dy * dy + dz * dz <= REACH * REACH && clear(ex, ey, ez, tx, cy[c] - 0.02, tz, x, base, y, z);
     }
 
     private boolean standing(int x, int y, int z) {
@@ -341,8 +398,9 @@ final class StationPlan {
         int look = site.look(cells[c]);
         if (look >= 2) {
             double dx = x + 0.5 - ex, dz = z + 0.5 - ez;
-            // The view must point clearly to that side, or the last step turns the block.
-            if (SIDES[look][0] * dx + SIDES[look][2] * dz < 1.3 * Math.abs(SIDES[look][0] * dz + SIDES[look][2] * dx)) return false;
+            // The view must point clearly to that side, or the last step turns the block. Right beside it the corner does, see CornerStep.
+            if (SIDES[look][0] * dx + SIDES[look][2] * dz < 1.3 * Math.abs(SIDES[look][0] * dz + SIDES[look][2] * dx))
+                return corner(c, look, px, base, py, pz);
         }
         int sides = site.sides(cells[c]);
         for (int d = 0; d < 6; d++) {
@@ -356,6 +414,18 @@ final class StationPlan {
             if (clear(ex, ey, ez, fx - side[0] * 0.02, fy - side[1] * 0.02, fz - side[2] * 0.02, px, base, py, pz)) return true;
         }
         return false;
+    }
+
+    /** From the corner of the block beside it, with room for the body there, on the one side that the view goes to. */
+    private boolean corner(int c, int look, int px, int base, int py, int pz) {
+        int x = cx[c], y = cy[c], z = cz[c], ax = SIDES[look][0], az = SIDES[look][2], sx = x - px, sz = z - pz;
+        if (Math.abs(sx) + Math.abs(sz) != 1 || ax * sx + az * sz != 0 || (site.sides(cells[c]) >> look & 1) == 0 || !standing(x + ax, y, z + az)) return false;
+        for (int h = py; h < py + 2; h++) if (standing(px - ax, h, pz - az) || standing(px + sx, h, pz + sz) || standing(px + sx - ax, h, pz + sz - az)) return false;
+        double ex = px + 0.5 + (sx - ax) * CornerStep.OFF, ey = py + EYE, ez = pz + 0.5 + (sz - az) * CornerStep.OFF;
+        // The near half of that face, as the click looks for it as well.
+        double tx = x + 0.5 + ax * 0.48 - sx * 0.3, ty = y + 0.5, tz = z + 0.5 + az * 0.48 - sz * 0.3;
+        double dx = tx - ex, dy = ty - ey, dz = tz - ez;
+        return dx * dx + dy * dy + dz * dz <= REACH * REACH && clear(ex, ey, ez, tx, ty, tz, px, base, py, pz);
     }
 
     /** Nothing in the way from the eye to this point. Walks from cell to cell, never more than sixteen. */

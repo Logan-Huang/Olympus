@@ -65,7 +65,8 @@ final class YardPace {
         var gap = goal.subtract(p.position());
         var motion = p.getDeltaMovement();
         boolean run = gap.horizontalDistance() > RUN_FROM && mayRun(p);
-        press(p, gap, Gait.level(gap.x, gap.z, motion.x, motion.z, stop, run && p.isSprinting()), run);
+        boolean sprints = run && p.isSprinting();
+        press(p, gap, stop ? Gait.rest(gap.x, gap.z, motion.x, motion.z, sprints) : Gait.level(gap.x, gap.z, motion.x, motion.z, false, sprints), run);
     }
 
     /** Up one block. The jump waits until nothing carries the body to the side. */
@@ -94,9 +95,15 @@ final class YardPace {
     }
 
     /** The limits of the ordinary walk: neither hungry nor hurt, and not against a wall. */
-    private static boolean mayRun(EntityPlayerMPFake p) {
+    static boolean mayRun(EntityPlayerMPFake p) {
         return p.onGround() && p.getFoodData().getFoodLevel() >= 10 && p.getHealth() >= 12 && !p.isUsingItem() && !p.horizontalCollision
                 && !p.isInLiquid();
+    }
+
+    /** What the feet of a {@link Course} are to do. */
+    static void follow(EntityPlayerMPFake p, Course.Order order) {
+        press(p, new Vec3(order.dx(), order.dy(), order.dz()), order.push(), order.run());
+        if (order.jump()) Survival.inputs(p).start(ActionType.JUMP, Action.once());
     }
 
     /**

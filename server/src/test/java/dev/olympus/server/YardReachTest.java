@@ -44,7 +44,7 @@ class YardReachTest {
         var in = new Cell(1, 64, 1);
         var out = List.of(new Cell(-1, 64, 1), new Cell(-1, 64, 2), new Cell(-1, 64, 3), in, new Cell(-1, 64, 4));
         // The place inside comes first. Two of the others stay, in case the walker sees what the crew does not know.
-        assertEquals(List.of(in, out.get(0), out.get(1)), reach.order(out, Function.identity()));
+        assertEquals(List.of(in, out.get(0), out.get(1)), reach.order(out, Function.identity(), (at, far) -> far));
     }
 
     @Test void aDoorwayLeadsOut() {
@@ -56,6 +56,18 @@ class YardReachTest {
         assertTrue(reach.cells().contains(new Cell(7, 64, 3)));
     }
 
+    /** Out through the doorway in the west and round to the north wall: the place right behind that wall is the farthest. */
+    @Test void aPlaceBehindTheWallIsAsFarAsTheWayRound() {
+        var walls = walls();
+        walls.remove(new Cell(0, 64, 3));
+        walls.remove(new Cell(0, 65, 3));
+        var reach = from(ground(walls, Set.of()), new Cell(5, 64, 1));
+        Cell behind = new Cell(5, 64, -1), door = new Cell(-1, 64, 3), room = new Cell(2, 64, 4);
+        assertEquals(List.of(room, door, behind), reach.order(List.of(behind, door, room), Function.identity(), (at, far) -> far));
+        // Something else can still weigh more than the way.
+        assertEquals(List.of(behind, room, door), reach.order(List.of(door, room, behind), Function.identity(), (at, far) -> far - (at.equals(behind) ? 20 : 0)));
+    }
+
     @Test void whatNobodyHasSeenMayLeadOut() {
         var walls = walls();
         var gap = Set.of(new Cell(0, 64, 3), new Cell(0, 65, 3));
@@ -64,7 +76,7 @@ class YardReachTest {
         assertFalse(reach.whole());
         assertEquals(25, reach.cells().size());
         var out = List.of(new Cell(-1, 64, 1), new Cell(-1, 64, 2), new Cell(-1, 64, 3));
-        assertEquals(out, reach.order(out, Function.identity()));
+        assertEquals(out, reach.order(out, Function.identity(), (at, far) -> far));
     }
 
     /** The air in the doorway is seen from afar, the floor under it is not. */

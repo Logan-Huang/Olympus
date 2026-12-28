@@ -7,6 +7,18 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ToolWoodTest {
+    @Test void twoDigTheStairByHandOnceEnoughAreOutForTheWood() {
+        assertFalse(ToolWood.digs(false, 91, 3, 2, 0), "a third one goes for wood first");
+        assertTrue(ToolWood.digs(false, 91, 3, 3, 0), "before the two who go in case somebody fails");
+        assertTrue(ToolWood.digs(false, 91, 3, 5, 1));
+        assertFalse(ToolWood.digs(false, 91, 3, 5, 2), "no more pits than a crew begins at once");
+        assertTrue(ToolWood.digs(false, 20, 1, 5, 0));
+        assertFalse(ToolWood.digs(false, 20, 1, 5, 1), "one hole for twenty stones");
+        assertFalse(ToolWood.digs(true, 91, 3, 5, 0), "whoever has a pickaxe digs the stair as fast and the rock as well");
+        assertFalse(ToolWood.digs(false, 3, 0, 1, 0), "for three stones nobody digs a stair ahead");
+        assertFalse(ToolWood.digs(false, 91, 0, 0, 0), "without anybody out for wood no pickaxe ever comes");
+    }
+
     @Test void anEmptyPackLacksThreeLogs() {
         assertEquals(3, ToolWood.logs(Map.of(), false), "nine boards with the bench");
         assertEquals(2, ToolWood.logs(Map.of(), true), "five boards beside a bench");
@@ -67,7 +79,7 @@ class ToolWoodTest {
             done.add(step.recipe() + " " + step.times());
             switch (step.recipe()) {
                 case "planks" -> { held.merge("oak_log", -step.times(), Integer::sum); held.merge("oak_planks", 4 * step.times(), Integer::sum); }
-                case "sticks" -> { held.merge("oak_planks", -2, Integer::sum); held.merge("stick", 4, Integer::sum); }
+                case "sticks" -> { held.merge("oak_planks", -2 * step.times(), Integer::sum); held.merge("stick", 4 * step.times(), Integer::sum); }
                 case "crafting_table" -> { held.merge("oak_planks", -4, Integer::sum); held.put("crafting_table", 1); }
                 default -> { return done; }
             }
@@ -76,14 +88,14 @@ class ToolWoodTest {
     }
 
     @Test void threeLogsBecomeAPickaxeInFourSteps() {
-        assertEquals(java.util.List.of("planks 3", "sticks 1", "crafting_table 1", "wooden_pickaxe 1"), crafts(Map.of("oak_log", 3), false));
+        assertEquals(java.util.List.of("planks 3", "sticks 1", "crafting_table 1", "wooden_pickaxe 1"), crafts(Map.of("oak_log", 3, "wooden_shovel", 1), false));
         assertEquals(java.util.List.of("planks 2", "sticks 1", "wooden_pickaxe 1"), crafts(Map.of("oak_log", 2), true));
         assertEquals(java.util.List.of("wooden_pickaxe 1"), crafts(Map.of("crafting_table", 1, "stick", 2, "oak_planks", 3), false));
         assertEquals(java.util.List.of(), crafts(Map.of("oak_log", 2), false), "nothing is begun that the wood does not pay for");
     }
 
     @Test void enoughWoodAlsoTakesTheBenchAndTheSticksToTheRock() {
-        assertEquals(java.util.List.of("planks 3", "sticks 1", "crafting_table 1", "wooden_pickaxe 1"), crafts(Map.of("oak_log", 5), true), "the bench of the site stays there");
+        assertEquals(java.util.List.of("planks 3", "sticks 1", "crafting_table 1", "wooden_pickaxe 1"), crafts(Map.of("oak_log", 5, "wooden_shovel", 1), true), "the bench of the site stays there");
         assertEquals(java.util.List.of("sticks 1", "crafting_table 1", "wooden_pickaxe 1"), crafts(Map.of("stick", 2, "oak_planks", 9), true), "an axe has used up the first two sticks");
         assertEquals(java.util.List.of("wooden_pickaxe 1"), crafts(Map.of("stick", 2, "oak_planks", 8), true), "short of wood the wooden one will do");
         assertEquals(java.util.List.of("wooden_pickaxe 1"), crafts(Map.of("stick", 4, "crafting_table", 1, "oak_planks", 3), false));
@@ -91,10 +103,32 @@ class ToolWoodTest {
         assertEquals(0, ToolWood.kit(Map.of("birch_log", 2, "oak_planks", 1)));
     }
 
+    @Test void twoLogsAtTheBenchOfTheSiteAreOneBoardShort() {
+        assertEquals(1, ToolWood.bench(Map.of("wooden_pickaxe", 1, "stick", 2, "oak_planks", 3)));
+        assertEquals(6, ToolWood.bench(Map.of("wooden_pickaxe", 1)));
+        assertEquals(2, ToolWood.bench(Map.of("crafting_table", 1, "stick", 1)));
+        assertEquals(0, ToolWood.bench(Map.of("crafting_table", 1, "stick", 2)));
+        assertEquals(0, ToolWood.bench(Map.of("birch_log", 2)));
+    }
+
+    /** Three logs are twelve boards: three and one for the heads, four for eight sticks and four for the bench. */
+    @Test void threeLogsPayForAShovelAsWell() {
+        assertEquals(java.util.List.of("planks 3", "sticks 2", "crafting_table 1", "wooden_pickaxe 1"), crafts(Map.of("oak_log", 3), false));
+        assertEquals(java.util.List.of("sticks 1", "wooden_pickaxe 1"), crafts(Map.of("stick", 4, "crafting_table", 1, "oak_planks", 6), false));
+        assertTrue(ToolWood.shovel(Map.of("stick", 6, "crafting_table", 1, "oak_planks", 4)), "the last step makes both");
+        assertFalse(ToolWood.shovel(Map.of("stick", 6, "crafting_table", 1, "oak_planks", 3)), "the pickaxe comes first");
+        assertFalse(ToolWood.shovel(Map.of("stick", 4, "crafting_table", 1, "oak_planks", 5)), "and so do the sticks for the one of stone");
+        assertFalse(ToolWood.shovel(Map.of("oak_log", 5, "stone_shovel", 1)), "one is enough");
+        assertEquals(12, ToolWood.outfit(Map.of()));
+        assertEquals(1, ToolWood.outfit(Map.of("birch_log", 2, "oak_planks", 3)));
+    }
+
     @Test void theyStayOutOfTheWallAndOutOfGifts() {
         assertEquals(Map.of("oak_planks", 7), ToolWood.withoutKit(Map.of("crafting_table", 1, "stick", 2, "oak_planks", 7)));
         assertEquals(Map.of("crafting_table", 1, "stick", 3), ToolWood.withoutKit(Map.of("crafting_table", 2, "stick", 5)), "a second bench is for the house");
         assertEquals(Map.of("cobblestone", 3), ToolWood.withoutKit(Map.of("cobblestone", 3)));
+        assertEquals(Map.of("oak_planks", 3), ToolWood.withoutKit(Map.of("stick", 2, "oak_planks", 7)), "the boards for the bench are kept as well");
+        assertEquals(Map.of("oak_log", 1), ToolWood.withoutKit(Map.of("oak_planks", 3, "oak_log", 2)));
     }
 
     /** The house of the restart scene, with exactly its bill in three packs and no tree anywhere. */
@@ -133,6 +167,22 @@ class ToolWoodTest {
         assertFalse(ToolWood.axePays(3, handle, true, false), "90 ticks saved for 90 at the bench");
         assertFalse(ToolWood.axePays(10, none, true, true), "a mate loses the time, too");
         assertTrue(ToolWood.axePays(11, none, true, true));
+        // The next way counts, too, but not for the last log of this one.
+        assertTrue(ToolWood.axePays(ToolWood.axeLogs(3, 11), none, false, false));
+        assertFalse(ToolWood.axePays(ToolWood.axeLogs(3, 0), none, false, false));
+        assertFalse(ToolWood.axePays(ToolWood.axeLogs(1, 24), none, false, false));
+    }
+
+    @Test void stonesMakeABetterAxeBeforeALongLoad() {
+        var stones = Map.of("cobblestone", 3, "stick", 2);
+        assertFalse(ToolWood.stoneAxe(8, stones, true));
+        assertTrue(ToolWood.stoneAxe(9, stones, true));
+        assertFalse(ToolWood.stoneAxe(24, stones, false), "no boards for a bench");
+        var boards = Map.of("cobblestone", 3, "oak_planks", 6);
+        assertFalse(ToolWood.stoneAxe(12, boards, false));
+        assertTrue(ToolWood.stoneAxe(24, boards, false));
+        assertTrue(ToolWood.stoneAxe(12, boards, true));
+        assertFalse(ToolWood.stoneAxe(24, Map.of("cobblestone", 2, "oak_planks", 6), true));
     }
 
     @Test void anAxeNeedsNoKitForTheRock() {

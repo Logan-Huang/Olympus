@@ -54,18 +54,30 @@ class HeadsTest {
         assertFalse(Heads.counts(0, 1201, -1, -1), "a look around");
     }
 
+    @Test void theBillWaitsForWhoeverWalksToAKnownPlace() {
+        assertTrue(Heads.promises(0, 400, 400, -1, -1));
+        assertFalse(Heads.promises(0, 401, 401, -1, -1), "nobody has seen any");
+        assertTrue(Heads.promises(0, 800, 800, -1, 80), "a hundred ticks for twenty blocks, twice");
+        assertFalse(Heads.promises(0, 801, 801, -1, 80));
+        assertTrue(Heads.promises(0, 1100, 1100, 300, 80));
+        assertFalse(Heads.promises(0, 1500, 1500, 601, 80), "there is none");
+        assertFalse(Heads.promises(5, 401, 1500, 900, 80), "it had some and got no more");
+    }
+
     @Test void whatNobodyFindsGetsOneHead() {
         var sought = new Sought();
-        sought.out("sand", false, 1000);
-        assertEquals(Map.of(), sought.most(Set.of("sand"), 2199));
-        assertEquals(Map.of("sand", 1), sought.most(Set.of("sand"), 2200));
-        sought.out("sand", false, 2300);
-        assertEquals(Map.of("sand", 1), sought.most(Set.of(), 9000), "nobody has found any since");
-        sought.out("sand", true, 9100);
-        assertEquals(Map.of(), sought.most(Set.of("sand"), 9200));
+        sought.out("birch_log", false, 1000);
+        assertNull(most(sought, Set.of("birch_log"), 2199));
+        assertEquals(1, most(sought, Set.of("birch_log"), 2200));
+        sought.out("birch_log", false, 2300);
+        assertEquals(1, most(sought, Set.of(), 9000), "nobody has found any since");
+        sought.out("birch_log", true, 9100);
+        assertNull(most(sought, Set.of("birch_log"), 9200));
         // The house needed none for a while. That is no search in vain.
-        assertEquals(Map.of(), sought.most(Set.of(), 9300));
-        sought.out("sand", false, 20000);
-        assertEquals(Map.of(), sought.most(Set.of("sand"), 20100));
+        assertNull(most(sought, Set.of(), 9300));
+        sought.out("birch_log", false, 20000);
+        assertNull(most(sought, Set.of("birch_log"), 20100));
     }
+
+    private static Integer most(Sought sought, Set<String> out, int now) { return sought.most(out, 24, now).get("birch_log"); }
 }

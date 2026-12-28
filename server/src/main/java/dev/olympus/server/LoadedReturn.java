@@ -90,7 +90,7 @@ final class LoadedReturn extends JobSteps {
     private int startY;
     private boolean checked, climbing, approaching;
     private int repairs, recentered;
-    private boolean passage;
+    private boolean passage, cuts;
     private boolean exitOnly;
     private boolean ravineBank;
     private boolean siteHaul;
@@ -162,6 +162,29 @@ final class LoadedReturn extends JobSteps {
         this.home = home.immutable();
         this.stairsOnly = stairsOnly;
         this.radius = radius;
+    }
+
+    /** Whoever comes to the end of the stairs may cut on from there. */
+    LoadedReturn orUp() {
+        cuts = true;
+        return this;
+    }
+
+    /**
+     * These stairs lead no further. One of the crew was sent to look for the way five times in a row from such a spot, and two others stood behind them. So
+     * whoever has come to the end cuts on upwards from it, once in a job, and with that it is a way out for everybody. Often it is only a few blocks under
+     * the grass and hardly lower than the house.
+     */
+    private Skill ended(EntityPlayerMPFake p, BlockPos here, boolean roof, String why) {
+        if (cuts && !climbing && roof && (exitOnly || home.getY() > here.getY())) {
+            var up = CaveAscent.rescue(p, tasks, MinerWay.toward(here, home), true);
+            if (up != null) {
+                Olympus.LOG.info("event=stairs_end agent={} at={} why=\"{}\"", p.getScoreboardName(), here.toShortString(), why);
+                climbing = true;
+                return up;
+            }
+        }
+        return fail(why);
     }
 
     @Override String name() { return stairsOnly ? "following the stairs home" : "hauling mining supplies home"; }
@@ -335,10 +358,10 @@ final class LoadedReturn extends JobSteps {
             }
             // A long surface walk can immediately undo the last climb. Stop
             // at this landing when a second local search finds no higher exit.
-            if (stairsOnly && roof && failedWalks > 0 && steps > 0) return fail("no visible way out at " + here.toShortString());
+            if (stairsOnly && roof && failedWalks > 0 && steps > 0) return ended(p, here, roof, "no visible way out at " + here.toShortString());
         }
         if (failedWalks == 2 && !climbing) {
-            if (stairsOnly) return fail("no visible way out");
+            if (stairsOnly) return ended(p, here, roof, "no visible way out");
             var inv = p.getInventory();
             var stock = new Evidence(inv.countItem(Items.COBBLESTONE), inv.countItem(Items.COBBLED_DEEPSLATE),
                     inv.countItem(Items.DIAMOND) + inv.countItem(Items.RAW_IRON) + inv.countItem(Items.RAW_COPPER),
@@ -416,7 +439,7 @@ final class LoadedReturn extends JobSteps {
         // A return without a house must never "arrive" at its own starting
         // cell while still underground. Let another escape action try.
         if (exitOnly && roof && checked && here.distSqr(home) <= radius * radius)
-            return fail("no visible way out at " + here.toShortString());
+            return ended(p, here, roof, "no visible way out at " + here.toShortString());
         // Before founding a settlement we have no surface meeting point yet.
         if (exitOnly && !roof && lastRoof >= startY && here.getY() >= lastRoof + 2) return null;
         approaching = true;

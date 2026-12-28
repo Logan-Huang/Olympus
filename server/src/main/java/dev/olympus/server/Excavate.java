@@ -49,6 +49,8 @@ final class Excavate implements Skill {
             best = stack.getDestroySpeed(seen);
             slot = i;
         }
+        // In a full pack without a tool for it, a block in the hand digs like the bare hand.
+        for (int i = 0; slot < 0 && i < 36; i++) if (!player.getInventory().getItem(i).isDamageableItem()) slot = i;
         return slot;
     }
     private FieldKilns.Receipt kiln;
@@ -144,6 +146,14 @@ final class Excavate implements Skill {
             throw new IllegalArgumentException("Expected one uphill step");
         var job = new Excavate(claims, pos, state, point);
         job.emergencyStair = true;
+        job.wetOrigin = from.immutable();
+        return job;
+    }
+
+    /** The top block of a natural bank that is one too high to climb, dug by a swimmer who keeps to the cell of water beside it. */
+    static Excavate bankStep(Claims claims, BlockPos from, BlockPos pos, BlockState state, Vec3 point) {
+        if (pos.getY() != from.getY() + 1 || pos.atY(from.getY()).distManhattan(from) != 1) throw new IllegalArgumentException("Expected the bank beside the swimmer");
+        var job = new Excavate(claims, pos, state, point).waste();
         job.wetOrigin = from.immutable();
         return job;
     }
@@ -481,6 +491,9 @@ final class Excavate implements Skill {
     }
 
     private boolean tunnelling;
+    /** Nothing has to come out of it. It only has to go, with the fastest tool that the pack has. */
+    private boolean waste;
+    Excavate waste() { waste = true; return this; }
     Excavate tunnelCut() { tunnelling = true; return this; }
 
     private boolean equip(EntityPlayerMPFake player) {
@@ -490,7 +503,7 @@ final class Excavate implements Skill {
         }
         if (wild != null) return Craft.select(player, WildSource.of(wild).tool() == WildSource.Tool.HAND
                 && WildSource.of(wild).shape() == WildSource.Shape.BLOCK ? handy(player) : StudioHarvest.slot(player, wild));
-        if (kind == Kind.GENERATOR && !seen.requiresCorrectToolForDrops()) return Craft.select(player, handy(player));
+        if (waste || kind == Kind.GENERATOR && !seen.requiresCorrectToolForDrops()) return Craft.select(player, handy(player));
         if (kind == Kind.REED) return Craft.select(player, player.getInventory().getFreeSlot());
         if (kind == Kind.SPRIG) return Craft.select(player, seen.is(net.minecraft.tags.BlockTags.LEAVES)
                 ? GardenStock.shears(player) : player.getInventory().getFreeSlot());
@@ -536,7 +549,7 @@ final class Excavate implements Skill {
 
     private boolean appropriate(EntityPlayerMPFake player) {
         if (kind == Kind.HAUL && snowCap(seen) && !player.getMainHandItem().isDamageableItem()) return true;
-        return kind == Kind.ESCAPE ? player.getMainHandItem().isEmpty() : player.hasCorrectToolForDrops(seen);
+        return waste || (kind == Kind.ESCAPE ? player.getMainHandItem().isEmpty() : player.hasCorrectToolForDrops(seen));
     }
 
     // Only the lower half of a witnessed side exit under a patched ceiling
@@ -607,7 +620,7 @@ final class Excavate implements Skill {
                     && (pos.getY() == player.getBlockY() || pos.getY() == player.getBlockY() + 1)
                     && pos.atY(player.getBlockY()).distManhattan(player.blockPosition()) == 1;
         };
-        if (++ticks > (kind == Kind.ESCAPE ? 320 : 160) || wetOrigin == null && !player.onGround() || !player.isAlive()
+        if (++ticks > (waste || kind == Kind.ESCAPE ? 320 : 160) || wetOrigin == null && !player.onGround() || !player.isAlive()
                 || (emergencyStair ? !uphill(player) : kind != Kind.UNBURY
                     && (player.getHealth() <= 6 || player.getFoodData().getFoodLevel() == 0))
                 || !permitted
@@ -670,7 +683,7 @@ final class Excavate implements Skill {
             // Clearing the sand or gravel intersecting our body is urgent. A full
             // pack simply leaves its drop in the world under ordinary pickup rules.
             if (kind != Kind.HAUL && kind != Kind.KILN && kind != Kind.UNBURY && player.getInventory().getFreeSlot() < 0
-                    && cacheFrom == null && !(emergencyStair && haulReady(player))
+                    && cacheFrom == null && !(emergencyStair && haulReady(player)) && !(waste && kind == Kind.BREACH)
                     && !(kind == Kind.ORDINARY && ore(seen) && ExposedOre.canStack(player, seen))) {
                 blockedByPack = true;
                 return fail("need inventory space");
@@ -703,6 +716,7 @@ final class Excavate implements Skill {
         var check = Sight.ray(player, point);
         if (check == null || check.getType() != HitResult.Type.MISS || !player.level().getBlockState(pos).isAir())
             return fail("break rejected or filled");
+        TrailWalk.changed(player.level(), pos);
         if (kind == Kind.UNBURY) {
             pickupTicks = 14;
             detail = "collecting the loose block";

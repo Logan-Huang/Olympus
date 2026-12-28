@@ -67,6 +67,10 @@ final class OutcropSight {
         this.to = to;
     }
 
+    /** Nothing within so many blocks of a finished house counts. */
+    void keepOff(int margin) { this.margin = margin; }
+    private int margin;
+
     void skip(Find find) {
         if (missed.size() >= 96) missed.clear();
         missed.add(find.pos());
@@ -111,6 +115,12 @@ final class OutcropSight {
         return null;
     }
 
+    /** The same from the top, and through the water over it. */
+    Excavate shoal(EntityPlayerMPFake p, BlockPos at) {
+        var find = inspect(p, Sight.solid(p, Vec3.atBottomCenterOf(at).add(0, .98, 0), Sight.RANGE), true);
+        return find == null || !find.pos().equals(at) ? null : cut(p, find, true);
+    }
+
     /** Flowers are offset within their cell. Check four low outline points without exceeding sixteen rays a tick. */
     Find near(EntityPlayerMPFake p, int pass) {
         if (wanted.endsWith("_log")) {
@@ -145,11 +155,16 @@ final class OutcropSight {
         return plant ? wild.on(id) : wanted.equals(id) || wanted.equals("terracotta") && id.equals("clay") || FieldMaterials.substitute(wanted).equals(id);
     }
 
-    Find inspect(EntityPlayerMPFake p, BlockHitResult hit) {
+    Find inspect(EntityPlayerMPFake p, BlockHitResult hit) { return inspect(p, hit, false); }
+
+    /** @param wet water over it is no obstacle */
+    private Find inspect(EntityPlayerMPFake p, BlockHitResult hit, boolean wet) {
         if (hit == null || hit.getType() != HitResult.Type.BLOCK) return null;
         var pos = hit.getBlockPos();
         if (pos.getY() < bankFloor || missed.contains(pos) || pos.equals(p.blockPosition().below())
                 || left(pos.getX(), pos.getZ())) return null;
+        // Nobody walks to the bottom of a river. The look came through the cell in front of this face.
+        if (!plant && !wet && !p.level().getFluidState(pos.relative(hit.getDirection())).isEmpty()) return null;
         var state = p.level().getBlockState(pos);
         var id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
         if (Protection.permits(p, pos)) claims.vision.fieldSource(state, pos, p.level().getServer().getTickCount());
@@ -164,7 +179,7 @@ final class OutcropSight {
                 && pos.getZ() >= from.getZ() - 4 && pos.getZ() <= to.getZ() + 4) return null;
         // A timber hint only starts Gather. That skill independently verifies a real tree, rejects
         // joinery, respects construction claims and never replants near homes.
-        if (claims.inYard(pos) || claims.building(pos) || !wanted.endsWith("_log") && claims.nearSettlement(pos)
+        if (claims.inYard(pos) || claims.building(pos) || !wanted.endsWith("_log") && claims.nearSettlement(pos) || margin > 0 && claims.besideHouse(pos, margin)
                 || !Protection.permits(p, pos)) return null;
         if (plant && !harvestable(p, pos, state)) return null;
         // The middle of a cell lies above a layer of snow.
@@ -182,7 +197,9 @@ final class OutcropSight {
         return wanted.equals("cactus") != standing;
     }
 
-    Excavate cut(EntityPlayerMPFake p, Find target) {
+    Excavate cut(EntityPlayerMPFake p, Find target) { return cut(p, target, false); }
+
+    private Excavate cut(EntityPlayerMPFake p, Find target, boolean wet) {
         if (wanted.endsWith("_log")) return null;
         var pos = target.pos();
         if (p.getEyePosition().distanceTo(target.point()) > 4.25 || !Sight.hits(Sight.ray(p, target.point()), pos)
@@ -191,7 +208,8 @@ final class OutcropSight {
             return BookCane.upper(p, claims, pos) ? Excavate.reed(claims, pos, target.state()) : null;
         // An intact crown can have several layers of natural leaves above the one in reach.
         if (!plant || wild.shape() == WildSource.Shape.BLOCK) {
-            var clear = Sight.soil(p, Vec3.atCenterOf(pos.above()));
+            var over = Vec3.atCenterOf(pos.above());
+            var clear = wet ? Sight.solid(p, over, Sight.RANGE) : Sight.soil(p, over);
             if (clear == null || clear.getType() != HitResult.Type.MISS) return null;
         }
         return Excavate.outcrop(claims, pos, target.state(), target.point(), plant ? wanted : null);

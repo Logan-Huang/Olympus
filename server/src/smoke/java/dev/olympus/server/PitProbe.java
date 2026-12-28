@@ -32,9 +32,18 @@ import java.util.function.Consumer;
  * wall, no hole within eight blocks of the field, and no room under it. {@code cellar}: a house with a room under it that nobody
  * has seen, six blocks beside the first pit of the other cases. {@code wooden}: each has a wooden pickaxe and two logs and wants 64.
  * {@code pocket}: there are four stones in the room of the first pit and earth all round.
+ * {@code dike}: one alone finds a row of stone behind the stair and then three rows of diorite right across the room.
  * {@code wall}: the site calls whoever has sixteen stones, as it does when no block can be laid. They come home with those.
  * {@code brink}: somebody on the stair is pushed to the front edge of a tread before the last block of the next step.
  * {@code dune}: sand six deep lies where the first pits would be. There may be a stair in it, but no room under it.
+ * {@code fall} and {@code rise}: the ground lies one block lower or two higher from the fifth step on, as beside most houses on real ground.
+ * {@code kiln}: one with a wooden pickaxe, a bench and four sticks brings 47 stones and two furnaces out of them, eight stones each, and
+ * {@code kilns}: all three do. What counts is when they stand at the site with both. {@code -PlabKits=true} gives the same packs to every other case.
+ * {@code pair}: two of them like that, the second one 900 ticks later, when the first one stands at the stone, as in the second wave for a lodge.
+ * {@code ore}: one alone with that pack meets copper ore on the fifth step, which a wooden pickaxe gets nothing out of. At a lodge of the 25th that was the end of the pit.
+ * {@code pond}: the bank of a pond over the sixth step. A pit of five crews ended at the same one on the 25th.
+ * {@code under}: a cave with water in it lies three blocks deep under the room. At a lodge of the 25th two went down there and did not find back.
+ * {@code ledge}: the same one alone, and a ledge of bare rock stands on the grass ten blocks off, as close to the lodge of the 25th.
  * {@code tread}: somebody has cut the third step away while a worker is below. It has to be back when all are home.
  * Reading the heightmap is for the scene alone: it finds dry ground for the site and shows what was left open afterwards.
  */
@@ -55,6 +64,8 @@ public final class PitProbe implements SiteLab {
         final EntityPlayerMPFake p;
         final StoneRun run;
         BlockPos from;
+        /** The tick at which this one sets out. */
+        int sets;
         int done = -1;
         float lowest = 20;
         /** Where somebody on the way home was last five blocks from, since when, and the longest that anybody took to get on from there. */
@@ -67,7 +78,8 @@ public final class PitProbe implements SiteLab {
         int at, slowest;
 
         Hand(Agent agent, EntityPlayerMPFake p, StoneRun run) { this.agent = agent; this.p = p; this.run = run; }
-        int stones() { return p.getInventory().countItem(Items.COBBLESTONE); }
+        int stones() { return p.getInventory().countItem(Items.COBBLESTONE) + SmeltPlan.ROCK * kilns(); }
+        int kilns() { return p.getInventory().countItem(Items.FURNACE); }
     }
 
     /** One way to come by the stones, asked again as long as they are not all there. */
@@ -183,8 +195,8 @@ public final class PitProbe implements SiteLab {
         return clock - shut < 450 || java.util.Arrays.stream(jobs).anyMatch(java.util.Objects::nonNull);
     }
 
-    private static final java.util.Set<String> EVENTS = java.util.Set.of("death", "recall", "restart", "worn", "farm", "light", "house", "mouth", "cellar", "wooden", "tread", "dune", "wall", "brink");
-    private static final java.util.Set<String> QUIET = java.util.Set.of("worn", "farm", "light", "house", "cellar", "wooden", "dune", "wall");
+    private static final java.util.Set<String> EVENTS = java.util.Set.of("death", "recall", "restart", "worn", "farm", "light", "house", "mouth", "cellar", "wooden", "tread", "dune", "wall", "brink", "kiln", "kilns", "pair", "ledge");
+    private static final java.util.Set<String> QUIET = java.util.Set.of("worn", "farm", "light", "house", "cellar", "wooden", "dune", "wall", "kiln", "kilns", "pair", "ledge");
 
     /** What somebody else has built here. */
     private List<Thing> built = List.of();
@@ -355,9 +367,24 @@ public final class PitProbe implements SiteLab {
         var room = pit.mouth().relative(pit.ahead(), 11).below(8);
         switch (what) {
             case "water" -> level.setBlockAndUpdate(room.above(), net.minecraft.world.level.block.Blocks.WATER.defaultBlockState());
+            // The lowest leaf of a tree, right over the head of whoever stands at the mouth.
+            case "leaf" -> level.setBlockAndUpdate(pit.mouth().above(2), net.minecraft.world.level.block.Blocks.OAK_LEAVES.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true));
+            case "ore" -> level.setBlockAndUpdate(pit.tread(5, 0), net.minecraft.world.level.block.Blocks.COPPER_ORE.defaultBlockState());
             case "lava" -> level.setBlockAndUpdate(room.above(), net.minecraft.world.level.block.Blocks.LAVA.defaultBlockState());
             case "cave" -> {
                 for (var at : BlockPos.betweenClosed(room.offset(-1, 0, -1), room.offset(1, 1, 1))) level.setBlockAndUpdate(at, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
+            }
+            // The bank of a pond, one block deep and a block lower than the grass, over the sixth step and the next four.
+            case "pond" -> {
+                for (int step = 6; step <= 10; step++) for (int lane = -3; lane <= 4; lane++) for (int h = 1; h <= 2; h++)
+                    level.setBlockAndUpdate(pit.turf(step).relative(pit.ahead().getClockWise(), lane).below(h - 1),
+                            (h == 1 ? net.minecraft.world.level.block.Blocks.AIR : net.minecraft.world.level.block.Blocks.WATER).defaultBlockState());
+            }
+            // A cave with water in it right under the floor of the room, three deep. What is cut over it falls in.
+            case "under" -> {
+                for (var at : BlockPos.betweenClosed(room.offset(-1, -3, -1), room.offset(1, -1, 1)))
+                    level.setBlockAndUpdate(at, (at.getY() == room.getY() - 3 ? net.minecraft.world.level.block.Blocks.WATER : net.minecraft.world.level.block.Blocks.AIR).defaultBlockState());
             }
             case "gravel" -> {
                 for (var at : BlockPos.betweenClosed(room.offset(-2, 3, -2), room.offset(2, 3, 2))) level.setBlockAndUpdate(at, net.minecraft.world.level.block.Blocks.GRAVEL.defaultBlockState());
@@ -367,6 +394,12 @@ public final class PitProbe implements SiteLab {
                 for (int step = 9; step <= 10; step++) for (int lane = StonePit.LEFT; lane <= StonePit.RIGHT; lane++) for (int h = 0; h < 4; h++)
                     level.setBlockAndUpdate(pit.mouth().relative(pit.ahead(), step).relative(pit.ahead().getClockWise(), lane).below(8 - h),
                             (h == 1 ? net.minecraft.world.level.block.Blocks.DIRT : net.minecraft.world.level.block.Blocks.GRANITE).defaultBlockState());
+            }
+            case "dike" -> {
+                // One row of stone behind the foot of the stair, and then three rows of something else right across the room.
+                for (int step = 10; step <= 12; step++) for (int lane = StonePit.LEFT - 1; lane <= StonePit.RIGHT + 1; lane++) for (int h = -1; h <= StonePit.HEIGHT; h++)
+                    level.setBlockAndUpdate(pit.mouth().relative(pit.ahead(), step).relative(pit.ahead().getClockWise(), lane).below(8 - h),
+                            net.minecraft.world.level.block.Blocks.DIORITE.defaultBlockState());
             }
             case "pocket" -> {
                 // Four stones behind the foot of the stair, and nothing but earth all round them.
@@ -380,11 +413,38 @@ public final class PitProbe implements SiteLab {
                 for (int step = 5; step <= 8; step++) for (int h = 1; h <= 2; h++)
                     level.setBlockAndUpdate(pit.mouth().relative(pit.ahead(), step).below(h), net.minecraft.world.level.block.Blocks.SAND.defaultBlockState());
             }
+            // The ground lies one block lower from the fifth step on, so the stair comes out of the hill there.
+            case "fall" -> slope(level, pit, -1);
+            // It lies two blocks higher there, with sand under the grass over two of the steps, as at the lodge of the 25th.
+            case "rise" -> {
+                slope(level, pit, 2);
+                for (int step = 5; step <= 6; step++) for (int up = 0; up <= 2; up++)
+                    level.setBlockAndUpdate(pit.turf(step).above(up), net.minecraft.world.level.block.Blocks.SAND.defaultBlockState());
+            }
             default -> throw new AssertionError("No such hazard: " + what);
         }
         LOG.info("LAB_HIDDEN {} at {}", what, room.toShortString());
         return true;
     }
+
+    /** Ten steps of ground from the fifth on, eight blocks to both sides, that many blocks higher. */
+    private void slope(ServerLevel level, StonePit pit, int by) {
+        for (int step = StonePit.HEAD + 1; step <= StonePit.HEAD + 10; step++) for (int lane = -8; lane <= 8; lane++) {
+            var turf = pit.turf(step).relative(pit.ahead().getClockWise(), lane);
+            for (int up = -1; up <= 4; up++) level.setBlockAndUpdate(turf.above(up), (up < by ? net.minecraft.world.level.block.Blocks.DIRT : net.minecraft.world.level.block.Blocks.AIR).defaultBlockState());
+            level.setBlockAndUpdate(turf.above(by), net.minecraft.world.level.block.Blocks.GRASS_BLOCK.defaultBlockState());
+            int x = turf.getX() - site.getX() + AROUND, z = turf.getZ() - site.getZ() + AROUND;
+            if (x >= 0 && z >= 0 && x < ground.length && z < ground.length) ground[x][z] += by;
+        }
+    }
+
+    /** Furnaces that each of them brings, and whether they carry what a crew has at the start. */
+    private static final int KILNS = 2;
+    private static final boolean KITS = Boolean.getBoolean("olympus.test.labKits");
+    private static final int LATER = 900;
+    private boolean fires() { return KITS || !hazards.isEmpty() && kiln(hazards.get(next - 1)); }
+    private static boolean kiln(String what) { return what.startsWith("kiln") || what.equals("pair") || what.equals("ore") || what.equals("ledge"); }
+    private boolean complete(Hand hand) { return hand.stones() >= wanted() && (!fires() || hand.kilns() >= KILNS); }
 
     private boolean wall() { return !hazards.isEmpty() && hazards.get(next - 1).equals("wall"); }
     private int wanted() { return wall() ? SupplyPlan.HANDFUL : want; }
@@ -403,16 +463,18 @@ public final class PitProbe implements SiteLab {
         var p = hand.p;
         hand.lowest = Math.min(hand.lowest, p.getHealth());
         p.getFoodData().setFoodLevel(20);
-        if (hand.done >= 0 && jobs[i] == null || !p.isAlive()) return;
+        if (hand.done >= 0 && jobs[i] == null || !p.isAlive() || clock < hand.sets) return;
         if (jobs[i] == null) {
-            if ((called || hand.stones() >= wanted()) && p.getBlockY() >= hand.from.getY() - 1 && p.blockPosition().closerThan(hand.from, 16)) {
+            if ((called || complete(hand)) && p.getBlockY() >= hand.from.getY() - 1 && p.blockPosition().closerThan(hand.from, 16)) {
                 hand.done = clock;
                 return;
             }
             if (!p.onGround()) return;
             // The spare one lies at home.
             if (FieldTools.level(p, "pickaxe") <= 0 && p.blockPosition().closerThan(hand.from, 16)) p.getInventory().add(new ItemStack(Items.STONE_PICKAXE));
-            jobs[i] = called || hand.stones() >= wanted() ? new Walk(hand.from, 6).surfaceTrip(p.blockPosition())
+            boolean near = p.getBlockY() >= hand.from.getY() - 1 && p.blockPosition().closerThan(hand.from, 16);
+            jobs[i] = called || hand.stones() >= wanted() && !near ? new Walk(hand.from, 6).surfaceTrip(p.blockPosition())
+                    : hand.stones() >= wanted() ? Workshop.craft(tasks, p, p.getDirection(), "furnace", KILNS - hand.kilns())
                     : hand.run.next(p, want - hand.stones(), tries[i]++);
             had[i] = hand.stones();
         }
@@ -494,20 +556,29 @@ public final class PitProbe implements SiteLab {
         for (var entity : level.getEntities((Entity) null, new AABB(at).inflate(96), e -> e instanceof Enemy)) entity.discard();
         var spot = places().get(next - 1);
         boolean alone = spot.length > 2;
+        boolean one = alone || !hazards.isEmpty() && List.of("kiln", "ore", "ledge", "dike").contains(hazards.get(next - 1));
         String what = alone ? "wooden" : hazards.isEmpty() ? "" : hazards.get(next - 1);
         built = what.equals("farm") ? build(level, at) : what.equals("house") ? house(level, at) : what.equals("cellar") ? cellar(level, at) : what.equals("dune") ? dune(level, at) : List.of();
-        want = what.equals("light") ? 4 * LOAD : what.equals("wooden") && !alone ? 2 * LOAD : LOAD;
+        want = what.equals("light") ? 4 * LOAD : what.equals("wooden") && !alone ? 2 * LOAD : kiln(what) ? 47 : LOAD;
         worst.clear();
         shade = null;
         ground = heights(level);
+        // It is on top of the ground, so what is taken of it leaves no hole.
+        if (what.equals("ledge")) for (var rock : BlockPos.betweenClosed(at.offset(-HALF - 7, 0, -HALF - 16), at.offset(-HALF + 4, 2, -HALF - 12)))
+            level.setBlockAndUpdate(rock, net.minecraft.world.level.block.Blocks.STONE.defaultBlockState());
         tasks.claims().releaseYard();
         tasks.claims().reserveYard(new AABB(at.offset(-HALF, 0, -HALF)).expandTowards(2 * HALF, 8, 2 * HALF));
         var fresh = new ArrayList<Hand>();
         for (int i = 0; i < crew.size(); i++) {
             var p = (EntityPlayerMPFake) server.getPlayerList().getPlayer(crew.get(i).id());
             p.getInventory().clearContent();
-            var pick = new ItemStack(what.equals("wooden") ? Items.WOODEN_PICKAXE : Items.STONE_PICKAXE);
+            var pick = new ItemStack(what.equals("wooden") || fires() ? Items.WOODEN_PICKAXE : Items.STONE_PICKAXE);
             if (what.equals("wooden")) p.getInventory().add(new ItemStack(Items.OAK_LOG, 2));
+            if (fires()) {
+                p.getInventory().add(new ItemStack(Items.OAK_LOG, 3));
+                p.getInventory().add(new ItemStack(Items.CRAFTING_TABLE));
+                p.getInventory().add(new ItemStack(Items.STICK, 4));
+            }
             if (what.equals("worn") && i == 0) pick.setDamageValue(pick.getMaxDamage() - 15);
             p.getInventory().add(pick);
             if (what.equals("light")) {
@@ -523,7 +594,8 @@ public final class PitProbe implements SiteLab {
             p.connection.resetPosition();
             var hand = new Hand(crew.get(i), p, OLD ? mine(crew.get(i)) : pit(crew.get(i)));
             hand.from = from;
-            if (alone && i > 0) hand.done = 1;
+            if (one && i > 0 || what.equals("pair") && i > 1) hand.done = 1;
+            if (what.equals("pair") && i == 1) hand.sets = LATER;
             fresh.add(hand);
             jobs[i] = null;
             tries[i] = had[i] = 0;
@@ -574,6 +646,12 @@ public final class PitProbe implements SiteLab {
         long down = hands.stream().filter(hand -> hand.p.isAlive() && hand.p.getBlockY() < (hazards.isEmpty()
                 // Real ground goes up and down. There it is somebody with ground overhead.
                 ? top(level, hand.p.getBlockX(), hand.p.getBlockZ()) : hand.from).getY() - 2).count();
+        // What stands round a hole that nobody has closed.
+        for (var pit : dug) if (StonePit.flat(pit.mouth(), site) < 100) for (var at : pit.lid()) for (int lane = -2; lane <= 2; lane++) {
+            var column = new StringBuilder();
+            for (int h = 3; h >= -4; h--) column.append(' ').append(FieldOfView.id(level.getBlockState(at.relative(pit.ahead().getClockWise(), lane).above(h))));
+            LOG.info("LAB_HOLE mouth={} step={} lane={} from {} down:{}", pit.mouth().toShortString(), pit.step(at), lane, at.getY() + 3, column);
+        }
         if (shade != null) text.append(" dark=").append(shade[0]).append('/').append(shade[1]);
         worst.forEach((about, most) -> LOG.info("LAB_COST place={} {}={}us over5ms={}", next, about, most[0], most[1]));
         if (!built.isEmpty()) text.append(" made=").append(tasks.claims().vision.made(new AABB(site).inflate(60), StonePits::made).size());
@@ -582,8 +660,9 @@ public final class PitProbe implements SiteLab {
         // Every bench is back in a pack.
         int benches = 0;
         for (var pit : dug) if (StonePit.flat(pit.mouth(), site) < 100) for (int step = 0; step <= StonePit.DEEPEST + StonePit.LENGTH; step++) for (int lane = StonePit.LEFT; lane <= StonePit.RIGHT; lane++)
-            for (int h = -1; h <= StonePit.HEAD; h++) if (PitPick.bench(level.getBlockState(pit.tread(step, lane).above(h)))) benches++;
+            for (int h = -1; h <= StonePit.HEAD; h++) if (level.getBlockState(pit.tread(step, lane).above(h)) instanceof net.minecraft.world.level.block.state.BlockState state && (PitPick.bench(state) || state.is(net.minecraft.world.level.block.Blocks.FURNACE))) benches++;
         if (benches > 0) text.append(" benches=").append(benches);
+        if (fires()) text.append(" kilns=").append(hands.stream().map(Hand::kilns).toList());
         boolean mended = cut == null || !level.getBlockState(cut).isAir();
         if (cut != null) text.append(" step=").append(mended ? "back" : "gone");
         text.append(" below=").append(down).append(" closing=").append(over ? clock - shut : 0).append(" open=").append(open).append(" deepest=").append(deepest).append(" hole=").append(hole).append(" cover=").append(cover);

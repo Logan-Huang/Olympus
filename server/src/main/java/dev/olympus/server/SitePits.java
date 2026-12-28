@@ -21,17 +21,32 @@ final class SitePits {
     /** A minute. The ground on a site changes, so a hole is looked at again. */
     private static final int REMEMBER = 1200;
     private static final int FRESH = 10;
-    /** More places than any one floor of a house has. */
-    private static final int HOUSE = 600;
+    /** At least so many places are looked at before a house counts as open. And at most, once in 100 ticks for each builder, or in 20 for one who knows no way out. */
+    static final int HOUSE = 600, LARGE = 2048;
     private static final double NEAR = 12, HEIGHT = 8;
+    /** Places of a gap in a wall, such as an open gable. A porch roof has more, and there a pillar beside it helps. */
+    private static final int LEDGE = 3;
 
     private record Look(BlockPos feet, int tick, SitePocket.Room room) {}
 
     private final Supplier<Ground> ground;
+    private final int house;
     private final Map<UUID, Look> looks = new HashMap<>();
     private final Map<BlockPos, Integer> marks = new HashMap<>();
 
-    SitePits(Supplier<Ground> ground) { this.ground = ground; }
+    SitePits(Supplier<Ground> ground) { this(ground, HOUSE); }
+
+    /** @param house more places than the house of this plan has, see {@link #places} */
+    SitePits(Supplier<Ground> ground, int house) {
+        this.ground = ground;
+        this.house = house;
+    }
+
+    /**
+     * How many places a house of this size has at most, with a floor every three blocks. With one number for all, a house of 19 by 34 had more on its first
+     * floor alone, and whoever was shut in there seemed to stand in the open.
+     */
+    static int places(int width, int length, int height) { return Math.clamp((long) width * length * Math.max(1, height / 3), HOUSE, LARGE); }
 
     private static Cell cell(BlockPos pos) { return new Cell(pos.getX(), pos.getY(), pos.getZ()); }
     private static BlockPos pos(Cell cell) { return new BlockPos(cell.x(), cell.y(), cell.z()); }
@@ -59,13 +74,13 @@ final class SitePits {
 
     /** The same inside a whole house, where the only door leads to ground nobody has looked at. Goes over the house once. */
     BlockPos[] outside(Player p) {
-        var room = SitePocket.room(ground.get(), cell(p.blockPosition()), p.getY(), HOUSE);
+        var room = SitePocket.room(ground.get(), cell(p.blockPosition()), p.getY(), house);
         return room.edge() == null ? null : new BlockPos[]{pos(room.edge()), pos(room.beyond())};
     }
 
     /** The whole house this player is shut up in, or null with any way out that is known or not looked at yet. Goes over it once. */
     SitePocket.Room shutHouse(Player p) {
-        var room = SitePocket.room(ground.get(), cell(p.blockPosition()), p.onGround() ? p.getY() : Double.NaN, HOUSE);
+        var room = SitePocket.room(ground.get(), cell(p.blockPosition()), p.onGround() ? p.getY() : Double.NaN, house);
         return room.open() ? null : room;
     }
 
@@ -87,6 +102,26 @@ final class SitePits {
         }
         return null;
     }
+
+    /** Somebody up on the house whom a full block here would leave on a ledge with no way on foot, or null. A few places for each of them. */
+    Player perches(Player builder, BlockPos block, Predicate<Player> except) {
+        var box = new AABB(block).inflate(LEDGE + 1, HEIGHT, LEDGE + 1);
+        for (var other : builder.level().players()) {
+            if (other.isSpectator() || !other.isAlive() || !other.onGround() || !box.contains(other.position()) || except.test(other)) continue;
+            if (SitePocket.perches(ground.get(), cell(other.blockPosition()), other.getY(), cell(block), LEDGE)) return other;
+        }
+        return null;
+    }
+
+    /** Whether somebody who lays this block from this footing is left on such a ledge. */
+    boolean perches(BlockPos stance, BlockPos block) {
+        var view = ground.get();
+        double y = view.stand(cell(stance));
+        return SitePocket.perches(view, cell(stance), Double.isNaN(y) ? stance.getY() : y, cell(block), LEDGE);
+    }
+
+    /** Whether this player stands on a few places with walls and deep falls round them. */
+    boolean perched(Player p) { return p.onGround() && !ledge(p, LEDGE).isEmpty(); }
 
     /** Somebody who has no way out any more once this block is gone, or null. */
     Player strands(Player worker, BlockPos block, int now) {
@@ -122,7 +157,9 @@ final class SitePits {
 
     /** Where a player steps before this block goes in, or null. */
     BlockPos out(Player p, BlockPos block, int now) {
-        var out = SitePocket.out(ground.get(), room(p, now, true), cell(p.blockPosition()), p.getY(), cell(block));
+        var out = SitePocket.perches(ground.get(), cell(p.blockPosition()), p.getY(), cell(block), LEDGE)
+                ? SitePocket.off(ground.get(), cell(p.blockPosition()), p.getY(), cell(block), LEDGE)
+                : SitePocket.out(ground.get(), room(p, now, true), cell(p.blockPosition()), p.getY(), cell(block));
         return out == null ? null : pos(out);
     }
 

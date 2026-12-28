@@ -15,6 +15,8 @@ final class WorkshopPause {
     record Key(UUID worker, boolean furnace) {}
     /** A refusal counts for the ground this close to it. Elsewhere the worker looks again. */
     static final int AROUND = 4;
+    /** Whoever has gone this far since looks at new ground, and the pause is over. */
+    static final int AWAY = 16;
     private static final class Entry { int asked, trips, refusals, since, until, x, z; }
     private final Map<Key, Entry> entries = new HashMap<>();
 
@@ -28,6 +30,12 @@ final class WorkshopPause {
     boolean here(Key key, int x, int z) {
         var e = entries.get(key);
         return e != null && Math.max(Math.abs(e.x - x), Math.abs(e.z - z)) <= AROUND;
+    }
+
+    /** The worker stands here now. A refusal at a bench in the woods says nothing about the ground at the house. */
+    void at(Key key, int x, int z) {
+        var e = entries.get(key);
+        if (e != null && e.refusals > 0 && Math.max(Math.abs(e.x - x), Math.abs(e.z - z)) >= AWAY) entries.remove(key);
     }
 
     /** Counts a refusal that costs nothing yet. True from the second one on, until a station finds its place. */
@@ -55,4 +63,29 @@ final class WorkshopPause {
     }
 
     void cleared(Key key) { entries.remove(key); }
+
+    /** Ticks for which nobody looks along the yard again who has just found no place there. */
+    static final int BARE = 600;
+    private final Map<UUID, Integer> bare = new HashMap<>();
+
+    void bare(UUID worker, int now) { bare.put(worker, now); }
+
+    boolean rimless(UUID worker, int now) {
+        var since = bare.get(worker);
+        return since != null && now >= since && now - since < BARE;
+    }
+
+    /** Ticks for which a bench is as good as none for somebody who has not got to it. */
+    static final int BEYOND = 600;
+    private record Missed(int x, int y, int z, int since) {}
+    /** The last one for each worker. */
+    private final Map<UUID, Missed> missed = new HashMap<>();
+
+    /** In sight and out of reach, behind a wall that stands since or across the water. */
+    void missed(UUID worker, int x, int y, int z, int now) { missed.put(worker, new Missed(x, y, z, now)); }
+
+    boolean beyond(UUID worker, int x, int y, int z, int now) {
+        var m = missed.get(worker);
+        return m != null && m.x == x && m.y == y && m.z == z && now >= m.since && now - m.since < BEYOND;
+    }
 }

@@ -28,6 +28,8 @@ final class Replant implements Skill {
             new Tree(Items.SPRUCE_LOG, Items.SPRUCE_SAPLING, Blocks.SPRUCE_SAPLING));
     /** Six blocks round a house stay free, and a crown is three wide. */
     static final int HOUSE = 9;
+    /** Spots with free soil in one tick whose whole surroundings are looked at. */
+    private static final int LOOKS = 3;
     private static final int[][] SPOTS = {{0,0}, {1,0}, {-1,0}, {0,1}, {0,-1},
             {1,1}, {-1,1}, {1,-1}, {-1,-1}, {2,0}, {-2,0}, {0,2}, {0,-2},
             {2,1}, {-2,-1}, {1,-2}, {-1,2}};
@@ -116,14 +118,21 @@ final class Replant implements Skill {
             fallen = null;
         }
         if (!p.onGround() || p.getDeltaMovement().horizontalDistance() > 0.035) return Outcome.RUNNING;
-        if (index == SPOTS.length) return Outcome.FAILED;
-        // One candidate per tick. The productive harvest never depends on finding a site.
-        var offset = SPOTS[index++];
-        var target = origin.offset(offset[0], 0, offset[1]);
-        boolean snowy = nursery && thinSnow(p,target);
-        if (!nursery && claims.nearSettlement(target) || claims.besideHouse(target, HOUSE) || p.getBoundingBox().intersects(new AABB(target)) || !p.isWithinBlockInteractionRange(target.below(), 0)
-                || !snowy && (!clear(p, target) || !soil(p, target)) || Place.occupied(p, target)
-                || !space(p, target)) return Outcome.RUNNING;
+        // The productive harvest never depends on finding a site. Whoever stood 18 ticks beside a stump had tried one spot in each. At most the 17
+        // spots in one tick, and only three of them with the long look at the clearing round it. A nursery turns to each spot, so there it is one.
+        for (int looks = 0; index < SPOTS.length;) {
+            var offset = SPOTS[index++];
+            var target = origin.offset(offset[0], 0, offset[1]);
+            boolean snowy = nursery && thinSnow(p,target);
+            boolean open = (nursery || !claims.nearSettlement(target)) && !claims.besideHouse(target, HOUSE) && !p.getBoundingBox().intersects(new AABB(target))
+                    && p.isWithinBlockInteractionRange(target.below(), 0) && (snowy || clear(p, target) && soil(p, target)) && !Place.occupied(p, target);
+            if (open && space(p, target)) return plant(p, slot, target, snowy);
+            if (nursery || open && ++looks == LOOKS) return Outcome.RUNNING;
+        }
+        return Outcome.FAILED;
+    }
+
+    private Outcome plant(EntityPlayerMPFake p, int slot, BlockPos target, boolean snowy) {
         try {
             if (!reserve(p, target)) return Outcome.RUNNING;
             var ground = target.below();

@@ -38,6 +38,11 @@ final class HouseEdge {
         return wrong;
     }
 
+    /** Whether a body in this place gets out on no side: something stands before its feet or before its head on all four. */
+    static boolean shut(BlockPos feet, Predicate<BlockPos> clear) {
+        return Direction.Plane.HORIZONTAL.stream().noneMatch(side -> clear.test(feet.relative(side)) && clear.test(feet.relative(side).above()));
+    }
+
     /** Where somebody inside goes to be out of the plan: past the nearest side, after a failed walk past the next one. */
     static BlockPos outside(BlockPos from, BlockPos origin, int width, int length, int attempt) {
         int y = origin.getY() + 1;

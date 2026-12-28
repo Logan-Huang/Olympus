@@ -20,6 +20,8 @@ final class Survey {
     private final Set<BlockPos> logs = new HashSet<>();
     private final Set<BlockPos> leaves = new HashSet<>();
     private final Set<BlockPos> tables = new HashSet<>();
+    /** Logs that lie sideways. Only a large oak and its like have them. */
+    private final Set<BlockPos> limbs = new HashSet<>();
     // Steering evidence belongs to one sweep. Older foliage can still identify
     // a crown we walked under, but must never pull us back to yesterday's stump.
     private final LinkedHashMap<BlockPos, Boolean> leads = new LinkedHashMap<>();
@@ -64,7 +66,8 @@ final class Survey {
         var hit = lookThroughLeaves ? Sight.throughLeaves(player, end) : Sight.ray(player, end, Sight.VIEW);
         if (hit == null || hit.getType() != HitResult.Type.BLOCK || lookThroughLeaves && hit.isInside()) return null;
         var pos = hit.getBlockPos().immutable();
-        return !lookThroughLeaves || trunk(player.level().getBlockState(pos)) ? pos : null;
+        var state = player.level().getBlockState(pos);
+        return !lookThroughLeaves || trunk(state) || limb(state) ? pos : null;
     }
 
     /** Quick horizon check during open-country travel. Inspect the entire tree before harvesting. */
@@ -77,6 +80,7 @@ final class Survey {
                 var pos = sample(player, end, pitch == 0 || pitch == 8 || pitch == -6);
                 if (pos == null) continue;
                 var block = player.level().getBlockState(pos);
+                if (limb(block) && wanted(block) && limbs.size() < 256) limbs.add(pos);
                 boolean trunk = trunk(block) && wanted(block);
                 if (!trunk && !foliage(block)) continue;
                 if (!Protection.permits(player, pos)) continue;
@@ -101,6 +105,15 @@ final class Survey {
     static boolean trunk(net.minecraft.world.level.block.state.BlockState state) {
         return state.is(BlockTags.OVERWORLD_NATURAL_LOGS)
                 && state.getOptionalValue(BlockStateProperties.AXIS).orElse(null) == net.minecraft.core.Direction.Axis.Y;
+    }
+
+    private static boolean limb(net.minecraft.world.level.block.state.BlockState state) {
+        return state.is(BlockTags.OVERWORLD_NATURAL_LOGS) && !trunk(state);
+    }
+
+    /** Whether somebody who only needs a tree sees at this one that it is a large one. Goes by what this look round has shown. */
+    boolean large(BlockPos foot) {
+        return limbs.stream().anyMatch(pos -> SmallOrder.limb(pos.getX() - foot.getX(), pos.getY() - foot.getY(), pos.getZ() - foot.getZ()));
     }
 
     private void witness(BlockPos pos, boolean trunk) {
@@ -148,12 +161,22 @@ final class Survey {
 
     boolean timberSweep(EntityPlayerMPFake player) { return sweep(player, true); }
 
+    /** Degrees of the look round that are what somebody has right in front. */
+    private static final int FRONT = 120;
+    private float first;
+
+    /** The detailed look round begins with what this one faces. Only before it has begun. */
+    void facing(EntityPlayerMPFake player) { if (yaw == 0) first = player.getYRot() - FRONT / 2f; }
+
+    /** Exactly once in each look round: everything in front has been seen, and nothing of the rest. */
+    boolean front() { return full && yaw == FRONT; }
+
     private boolean sweep(EntityPlayerMPFake player, boolean timber) {
         var eye = player.getEyePosition();
         for (int i = 0; i < 2 && yaw < 360; i++, yaw += 3) {
             for (int pitch : PITCHES) {
                 int range = Sight.VIEW;
-                var end = eye.add(Vec3.directionFromRotation(pitch, yaw).normalize().scale(range));
+                var end = eye.add(Vec3.directionFromRotation(pitch, first + yaw).normalize().scale(range));
                 var pos = sample(player, end, timber && (pitch == 0 || pitch == -10 || pitch == 9 || pitch == 30
                         || pitch == -20 || pitch == -38 || pitch == -68 || pitch == -89));
                 if (pos == null) continue;
@@ -162,6 +185,8 @@ final class Survey {
                     witness(pos, true);
                     if (player.distanceToSqr(Vec3.atCenterOf(pos)) <= Sight.RANGE * Sight.RANGE) logs.add(pos);
                     else if (nearest == null || player.distanceToSqr(Vec3.atCenterOf(pos)) < player.distanceToSqr(Vec3.atCenterOf(nearest))) nearest = pos;
+                } else if (limb(state) && wanted(state)) {
+                    if (limbs.size() < 256) limbs.add(pos);
                 } else if (foliage(state)) {
                     leaves.add(pos);
                     witness(pos, false);
@@ -188,6 +213,7 @@ final class Survey {
         nearest = null;
         leads.clear();
         logs.clear();
+        limbs.clear();
         // A nearby branch can hide the crown once we walk underneath. Retain witnessed foliage only.
         if (leaves.size() > 1024) leaves.clear();
     }
@@ -231,11 +257,14 @@ final class Survey {
     }
 
     /** A post on a deck or tied into a visible frame is not a wild tree, even next to natural leaves. */
-    static boolean joinery(EntityPlayerMPFake player, BlockPos root) {
-        if (made(player, root.below()) || roof(player, root.above())) return true;
+    static boolean joinery(EntityPlayerMPFake player, BlockPos root) { return joinery(player, root, pos -> false); }
+
+    /** @param own a cell of the house or the scaffold that the one who asks has put up. It says nothing about a log beside it. */
+    static boolean joinery(EntityPlayerMPFake player, BlockPos root, java.util.function.Predicate<BlockPos> own) {
+        if (!own.test(root.below()) && made(player, root.below()) || !own.test(root.above()) && roof(player, root.above())) return true;
         for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
             var adjacent = root.relative(dir);
-            if (made(player, adjacent) || made(player, adjacent.above(2))) return true;
+            if (!own.test(adjacent) && made(player, adjacent) || !own.test(adjacent.above(2)) && made(player, adjacent.above(2))) return true;
         }
         return false;
     }

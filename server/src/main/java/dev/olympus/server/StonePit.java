@@ -29,12 +29,18 @@ final class StonePit {
     private static final UUID NOBODY = new UUID(0, 0);
     /** Colleagues whom one more may find in one room, how long one of them may keep the narrow stair, and after how long without a sign one is gone. */
     private static final int CREW = 2, PASSAGE = 160, GONE = 400;
-    /** Places to stand in the room for each one who digs there. With fewer the next one finds nothing in reach and only stands in the way. */
-    private static final int ELBOW = 12;
+    /**
+     * Places to stand in the room for each one who digs there. With fewer the next one finds nothing in reach and only stands in the way. With twelve a
+     * second one came in only when the first had taken sixty stones, and dug a stair of their own for 550 ticks beside an open pit.
+     */
+    private static final int ELBOW = 4;
     /** How long somebody has the bench for themselves. */
     private static final int BENCH = 300;
-    /** The room: steps ahead of the foot, lanes to both sides of the stair, height. 384 blocks, more than most houses need. */
-    static final int LENGTH = 16, LEFT = -3, RIGHT = 4, HEIGHT = 3;
+    /**
+     * The room: steps ahead of the foot, lanes to both sides of the stair, height. 240 blocks, several loads for everybody who fits in. With 384 a pit
+     * took 34 by 10 blocks of ground, and round a lodge of the 25th nobody found a place for the sixth one.
+     */
+    static final int LENGTH = 10, LEFT = -3, RIGHT = 4, HEIGHT = 3;
 
     private final BlockPos mouth;
     private final Direction ahead, side;
@@ -45,7 +51,7 @@ final class StonePit {
     /** Whoever has not found the way, or did not get the hole closed, with the tick until which others try. */
     private final Map<UUID, Integer> lost = new HashMap<>();
     private UUID passing, smith, riser;
-    private int foot, until, vain, benched, risen, from, least = ROOF;
+    private int foot, furthest, until, vain, benched, risen, from, least = ROOF;
     private String closed;
     /** From before the last start of the server. What was open then is not known cell by cell. */
     private boolean old;
@@ -62,6 +68,15 @@ final class StonePit {
     /** The last tread, or 0 as long as nobody has met rock at the height of the ceiling. */
     int foot() { return foot; }
     void foot(int step) { if (foot == 0 && step >= least) foot = step; }
+    /**
+     * The room begins above this step, because nobody gets out what lies in it: an ore that takes a better pickaxe. Its floor is that of the
+     * step before, and not where the ground over it would be too thin.
+     */
+    boolean shorten(int step) {
+        if (step <= least) return false;
+        foot = step - 1;
+        return true;
+    }
     /** The lowest ground over the room, where somebody would stand on it. Two blocks of it stay over the ceiling. */
     boolean under(int ground) {
         least = Math.max(least, mouth.getY() - ground + ROOF);
@@ -86,10 +101,25 @@ final class StonePit {
         return lane(feet) == 0 && step >= 0 && step <= lane(step) && feet.getY() == floor(step);
     }
 
+    /** Whether somebody with the feet here is down in the pit. On falling ground one stands lower than the mouth beside the stair as well, so only what has been dug counts. */
+    boolean holds(BlockPos feet) {
+        return feet.getY() < mouth.getY() && (open.contains(feet) || open.contains(feet.above()) || onStair(feet));
+    }
+    /**
+     * Whether the lid would shut this one in: one of the diggers, somebody in what has been dug, or deeper than all of it, where a cave let them in.
+     * Whoever cuts a tree on lower ground ahead is out in the open. For that a hole of three blocks stayed open for 260 ticks and the next visit.
+     */
+    boolean shuts(UUID who, BlockPos feet) {
+        return inside(feet) && (old || users.containsKey(who) || holds(feet) || open.stream().allMatch(pos -> feet.getY() < pos.getY()));
+    }
+    /** Whether somebody has to come up the stair before going home. Whoever never got in may stand on a lower bank beside it. */
+    boolean below(BlockPos feet, boolean entered) { return entered ? feet.getY() < mouth.getY() : holds(feet); }
+
     /** The last place up to this step that one walks straight on to from the stair. */
     private int lane(int step) {
         int last = foot == 0 ? DEEPEST : foot;
-        while (foot > 0 && last < Math.min(step, foot + LENGTH) && open.contains(tread(last + 1, 0)) && open.contains(tread(last + 1, 0).above())) last++;
+        while (foot > 0 && last < Math.min(step, foot + LENGTH) && open.contains(tread(last + 1, 0)) && open.contains(tread(last + 1, 0).above())
+                && !hollow.contains(tread(last + 1, 0))) last++;
         return last;
     }
 
@@ -100,29 +130,75 @@ final class StonePit {
     }
 
     boolean isOpen(BlockPos pos) { return open.contains(pos); }
-    void opened(BlockPos pos) { open.add(pos.immutable()); }
+    void opened(BlockPos pos) {
+        open.add(pos.immutable());
+        furthest = Math.max(furthest, step(pos));
+    }
     /** Somebody has begun to cut this one. If it is gone at the next look, there is no cave behind it. */
     void take(BlockPos pos) { taking.add(pos.immutable()); }
     boolean taking(BlockPos pos) { return open.contains(pos) || taking.contains(pos); }
     /** Granite, earth or ore in the room. Nobody wants it, but there may be stone behind it. */
     void vein(BlockPos pos) { veins.add(pos.immutable()); }
     /** Those of them with an open cell beside them. */
-    List<BlockPos> veins() { return veins.stream().filter(pos -> !open.contains(pos) && !shut.contains(pos) && beside(pos)).toList(); }
+    List<BlockPos> veins() { return veins.stream().filter(pos -> !open.contains(pos) && !shut.contains(pos) && beside(pos) && !overhangs(pos)).toList(); }
     private boolean beside(BlockPos pos) {
         for (var way : Direction.values()) if (open.contains(pos.relative(way))) return true;
+        return false;
+    }
+    /** Two high is enough to go through, straight on from the stair. With the highest row and the sides taken as well 24 blocks of diorite were hardly four steps. */
+    int detour(BlockPos vein) { return 3 * Math.abs(lane(vein)) + step(vein) + (vein.getY() - floor(foot) == HEIGHT - 1 ? 4 : 0); }
+    /** The highest row of the room with something still under it. It is not due yet, and nobody walks round the room to look at it. */
+    boolean high(BlockPos pos) { return pos.getY() - floor(foot) == HEIGHT - 1 && !(open.contains(pos.below()) && open.contains(pos.below(2))); }
+    /**
+     * Whether somebody who stands in the room can see a side of it at all. Through a hole of one block nobody does, and in a scene the digger walked to five
+     * other places for each of those, with the next block of the way right before their eyes.
+     */
+    boolean shows(BlockPos pos) {
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var beside = pos.relative(side);
+            if (open.contains(beside) && (open.contains(beside.above()) || open.contains(beside.below()))) return true;
+        }
         return false;
     }
     /** Sand or gravel has come down here. */
     void filled(BlockPos pos) { open.remove(pos); }
     /** This step has to be looked at again. */
     void again(int step) { for (int h = 0; h < HEAD; h++) open.remove(tread(step, 0).above(h)); }
-    /** Turf over the stair: that of the first steps, and sand that has come down further on. It goes back when nobody needs the pit any more. */
-    void uncovered(BlockPos pos) { if (step(pos) <= DEEPEST && pos.getY() == mouth.getY() - 1 && !lid.contains(pos)) lid.add(pos.immutable()); }
+    /** Somebody has cut this. Over the first steps the highest such block is turf, and it goes back when nobody needs the pit any more. */
+    void uncovered(BlockPos pos) { if (step(pos) <= HEAD && pos.getY() < mouth.getY()) hole(pos); }
+    /** The sky shows over one of the steps further down. The lid is due here, see {@link #rim}. One piece for each step. */
+    void hole(BlockPos pos) { if (step(pos) <= DEEPEST && !noted(step(pos))) lid.add(pos.immutable()); }
+    /** Whether a piece of the lid is due over this step already. */
+    boolean noted(int step) { return lid.stream().anyMatch(pos -> step(pos) == step); }
+    /** So much higher or lower than at the mouth the ground over the stair is looked for. */
+    static final int RISE = 3;
+    /** Where the piece over this step may lie, from the top: three above the turf, the turf, and three below it. Whoever stands on the step fits under all of them. */
+    List<BlockPos> heights(int step) {
+        return java.util.stream.IntStream.rangeClosed(-RISE, RISE).mapToObj(down -> turf(step).below(down)).filter(pos -> pos.getY() > floor(step) + 1).toList();
+    }
+    /**
+     * At which of these heights the lid goes in: the highest with ground on both sides, level with the grass. With ground on one side only it is not
+     * higher than the turf, or it would hang on a cliff. None where the stair comes out of the hill, as no block holds in the air.
+     */
+    static int rim(List<Boolean> left, List<Boolean> right) {
+        for (int i = 0; i < left.size(); i++) if (left.get(i) && right.get(i)) return i;
+        for (int i = RISE; i < left.size(); i++) if (left.get(i) || right.get(i)) return i;
+        return -1;
+    }
     /** The turf right over this step. */
     BlockPos turf(int step) { return mouth.relative(ahead, step).below(); }
     /** On the grass beside a hole over the stair. */
-    BlockPos bank(BlockPos hole) { return hole.relative(side, 2).above(); }
+    BlockPos bank(BlockPos hole, boolean other) { return hole.relative(other ? side.getOpposite() : side, 2).above(); }
+    BlockPos bank(BlockPos hole) { return bank(hole, false); }
     void shut(BlockPos pos) { shut.add(pos.immutable()); }
+    /** Places at the floor of the room with a cave under them. */
+    private final HashSet<BlockPos> hollow = new HashSet<>();
+    /** Nothing carries anybody here. What still lies around it on the floor stays in, and with that nobody gets any further over the cave. */
+    void hollow(BlockPos feet) { hollow.add(feet.immutable()); }
+    /** The place itself or one of the eight around it. */
+    boolean overhangs(BlockPos pos) {
+        return hollow.stream().anyMatch(at -> at.getY() == pos.getY() && Math.abs(at.getX() - pos.getX()) <= 1 && Math.abs(at.getZ() - pos.getZ()) <= 1);
+    }
 
     /** The first step that is not walked in yet, or one past the last. */
     int front() {
@@ -134,24 +210,38 @@ final class StonePit {
     /** The stair leads down to the room. */
     boolean ready() { return foot > 0 && front() > foot; }
 
+    /** The step that somebody without a pickaxe had to stop at. */
+    private int hard;
+    void hard(int step) { hard = step; }
+    /** The next step is earth as far as anybody knows. */
+    boolean soft() { return !ready() && front() != hard; }
+
     /** What is left to take out of this step, from the top. */
     List<BlockPos> cells(int step) {
         var cells = new ArrayList<BlockPos>();
         for (int h = HEAD - 1; h >= 0; h--) {
             var pos = tread(step, 0).above(h);
-            if (!open.contains(pos)) cells.add(pos);
+            if (!open.contains(pos) && !(spare(pos) && shut.contains(pos))) cells.add(pos);
         }
         return cells;
     }
+
+    /** The highest cell of a step, where it is not the turf. Three high is enough to walk down there and to jump up. */
+    boolean spare(BlockPos pos) {
+        int step = step(pos);
+        return lane(pos) == 0 && step > 0 && step != HEAD && step <= (foot == 0 ? DEEPEST : foot) && pos.getY() == floor(step) + HEAD - 1;
+    }
+    /** The same under the ground. */
+    boolean roof(BlockPos pos) { return step(pos) > HEAD && spare(pos); }
 
     boolean inRoom(BlockPos pos) {
         int step = step(pos), lane = lane(pos), height = pos.getY() - floor(foot);
         return foot > 0 && step > foot && step <= foot + LENGTH && lane >= LEFT && lane <= RIGHT && height >= 0 && height < HEIGHT;
     }
 
-    /** Open cells beside the lane, on the floor or one above it. A bench there is in nobody's way. */
+    /** Open cells beside the lane, on the floor or one above it. A bench there is in nobody's way. With one worker down there the lane does as well. */
     List<BlockPos> niches() {
-        return foot == 0 ? List.of() : open.stream().filter(pos -> lane(pos) != 0 && inRoom(pos) && pos.getY() <= floor(foot) + 1).toList();
+        return foot == 0 ? List.of() : open.stream().filter(pos -> (lane(pos) != 0 || users.size() <= 1) && inRoom(pos) && pos.getY() <= floor(foot) + 1 && !hollow.contains(pos)).toList();
     }
 
     /** Somebody sets up a bench down here. */
@@ -169,7 +259,7 @@ final class StonePit {
         if (foot == 0) return cells;
         for (int step = foot + 1; step <= foot + LENGTH; step++) for (int lane = LEFT; lane <= RIGHT; lane++) for (int h = 0; h < HEIGHT; h++) {
             var pos = tread(step, lane).above(h);
-            if (!open.contains(pos) && !shut.contains(pos) && !veins.contains(pos) && beside(pos)) cells.add(pos);
+            if (!open.contains(pos) && !shut.contains(pos) && !veins.contains(pos) && beside(pos) && !overhangs(pos)) cells.add(pos);
         }
         return cells;
     }
@@ -179,7 +269,7 @@ final class StonePit {
         var cells = new ArrayList<BlockPos>();
         for (int step = foot; step <= foot + LENGTH; step++) for (int lane = LEFT; lane <= RIGHT; lane++) {
             var pos = tread(step, lane);
-            if (open.contains(pos) && open.contains(pos.above())) cells.add(pos);
+            if (open.contains(pos) && open.contains(pos.above()) && !hollow.contains(pos)) cells.add(pos);
         }
         return cells;
     }
@@ -242,9 +332,12 @@ final class StonePit {
         return cells;
     }
 
+    /** The furthest step that this pit may ever take. Once the stair is down that is much nearer, and nobody digs on in a closed one. */
+    private int last() { return closed != null && !old ? furthest + 1 : (foot == 0 ? DEEPEST : foot) + LENGTH; }
+
     /** The ground over all that this pit may ever take, and so much around it. */
     net.minecraft.world.phys.AABB ground(int beside) {
-        return net.minecraft.world.phys.AABB.encapsulatingFullBlocks(tread(-1, LEFT), tread(DEEPEST + LENGTH, RIGHT)).inflate(beside, 24, beside);
+        return net.minecraft.world.phys.AABB.encapsulatingFullBlocks(tread(-1, LEFT), tread(last(), RIGHT)).inflate(beside, 24, beside);
     }
     /** The hole that somebody sees in the grass, and so much around it. */
     net.minecraft.world.phys.AABB hole(int beside) {
@@ -273,6 +366,30 @@ final class StonePit {
     static String lid(int open, int dirt, int stones) {
         return dirt + stones < Math.min(open, HEAD) ? null : dirt > 0 ? "dirt" : "cobblestone";
     }
+
+    /**
+     * The step to stand on to lay a piece over this one: the grass for the first three, further down the step before it, or -1 when it is out of
+     * reach from there. The arm reaches as high over the mouth as the stair does not go down for it.
+     * @param above blocks from the mouth up to the piece, -1 for the turf
+     */
+    static int stance(int step, int above) { return step < HEAD ? 0 : step == HEAD ? 1 : above <= HEAD + 2 - step ? step - 1 : -1; }
+
+    /**
+     * Whether the piece goes in from the grass beside the hole. From there as well once it did not go in from the stair: the pieces over the first steps
+     * were laid meanwhile, and nobody gets down there any more. In an owner's run of the 26th two came back for the one over the fourth step, and it
+     * stayed open.
+     * @param tried how often this one has not got it in
+     */
+    static boolean fromBank(int stance, int tried) { return stance < 0 || stance > 0 && tried > 0; }
+
+    /** Visits in a row that have not laid a single piece, and when the next one is worth it. */
+    private int vainVisits, restsUntil;
+    /** Ten went to three holes one after the other and laid nothing, 2,750 ticks. After each such visit the pit rests for longer, eight minutes at most. */
+    void visited(boolean laid, int now) {
+        vainVisits = laid ? 0 : Math.min(8, vainVisits + 1);
+        restsUntil = now + 1200 * vainVisits;
+    }
+    boolean rests(int now) { return now < restsUntil; }
 
     /** Somebody has cut something here. */
     boolean dug() { return old || !open.isEmpty(); }
@@ -308,6 +425,8 @@ final class StonePit {
         for (var who : List.copyOf(users.keySet())) if (now - users.get(who) > GONE) leave(who);
     }
     int users() { return users.size(); }
+    /** Those who are in it beside this one. */
+    int mates(UUID who) { return users.size() - (users.containsKey(who) ? 1 : 0); }
     void leave(UUID who) {
         users.remove(who);
         passed(who);
@@ -334,7 +453,7 @@ final class StonePit {
 
     /** Whether the ground of both pits and one block around it is apart, with all that either of them may still take. */
     boolean apart(StonePit other) {
-        BlockPos a = tread(-1, LEFT - 1), b = tread(DEEPEST + LENGTH, RIGHT + 1), c = other.tread(-1, LEFT - 1), d = other.tread(DEEPEST + LENGTH, RIGHT + 1);
+        BlockPos a = tread(-1, LEFT - 1), b = tread(last(), RIGHT + 1), c = other.tread(-1, LEFT - 1), d = other.tread(other.last(), RIGHT + 1);
         return Math.max(a.getX(), b.getX()) < Math.min(c.getX(), d.getX()) || Math.max(c.getX(), d.getX()) < Math.min(a.getX(), b.getX())
                 || Math.max(a.getZ(), b.getZ()) < Math.min(c.getZ(), d.getZ()) || Math.max(c.getZ(), d.getZ()) < Math.min(a.getZ(), b.getZ());
     }
@@ -346,17 +465,27 @@ final class StonePit {
                 && pos.getY() < mouth.getY() + HEAD && pos.getY() >= floor(DEEPEST) - 1;
     }
 
+    /** Within all that this pit may ever take, or one block beside it, as deep as it goes. */
+    boolean reaches(BlockPos pos) {
+        int step = step(pos), lane = lane(pos);
+        return step >= -1 && step <= last() && lane >= LEFT - 1 && lane <= RIGHT + 1 && pos.getY() < mouth.getY() + HEAD && pos.getY() >= floor(DEEPEST) - 1;
+    }
+
+    /** Somebody who stands there is still down in the pit or on its stair. */
+    boolean inside(BlockPos pos) { return pos.getY() < mouth.getY() && covers(pos); }
+
     /**
      * Free ground around somebody, the nearest first: here or in one of sixteen directions, outside of what others live and
      * work in, and with some more free ground behind it for the room.
+     * @param fits whether a pit has room there, asked only where the ground is free
      */
-    static List<BlockPos> outside(BlockPos from, java.util.function.Predicate<BlockPos> free, Collection<BlockPos> refused) {
+    static List<BlockPos> outside(BlockPos from, java.util.function.Predicate<BlockPos> free, java.util.function.Predicate<BlockPos> fits, Collection<BlockPos> refused) {
         var found = new ArrayList<BlockPos>();
         for (int way = 0; way < 16; way++) {
             double dx = Math.cos(Math.PI * way / 8), dz = Math.sin(Math.PI * way / 8);
             for (int d = 0; d <= FAR; d += 4) {
                 var at = from.offset((int) Math.round(dx * d), 0, (int) Math.round(dz * d));
-                if (!free.test(at) || !free.test(at.offset((int) Math.round(dx * 8), 0, (int) Math.round(dz * 8))) || refused.stream().anyMatch(no -> flat(no, at) < APART)) continue;
+                if (!free.test(at) || !free.test(at.offset((int) Math.round(dx * 8), 0, (int) Math.round(dz * 8))) || refused.stream().anyMatch(no -> flat(no, at) < APART) || !fits.test(at)) continue;
                 found.add(at);
                 break;
             }

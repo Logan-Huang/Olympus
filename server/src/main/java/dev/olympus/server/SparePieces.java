@@ -29,6 +29,14 @@ final class SparePieces {
 
     static boolean few(int left) { return left > 0 && left <= FEW; }
 
+    /**
+     * Whether these are made for the work and not for the wall. The plan of a lodge has two furnaces of its own. So every furnace in a pack was one of the
+     * last pieces, one builder made the spare for all, and the others stood by with 45 stones each: five furnaces for a thousand ticks where the house was
+     * worth 25.
+     * @param standing furnaces of the site, @param wanted how many it is worth
+     */
+    static boolean tool(String item, int standing, int wanted) { return item.equals("furnace") && standing < wanted; }
+
     /** A gift out of this pack has failed, or nobody knows a way for it. @param pack see {@link CrewGift#pair} */
     void lose(String pack) { lost.add(pack); }
     /** One came out of this pack after all. */

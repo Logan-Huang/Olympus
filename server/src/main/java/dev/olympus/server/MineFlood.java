@@ -139,11 +139,12 @@ final class MineFlood {
         for (int up = 0; up <= 1; up++) for (var direction : Direction.Plane.HORIZONTAL) {
             var pos = feet.relative(direction).above(up);
             if (!upstream(p, pos, claims)) continue;
+            boolean water = Dams.water(p, pos);
             var seal = new Place(claims, material, pos).sealMineFlow();
             try {
                 if (seal.tick(p) != Skill.Outcome.SUCCESS) return false;
                 paid++;
-                claims.plug(pos);
+                claims.dams.laid(pos, water, p.level().getServer().getTickCount());
                 Olympus.LOG.info("event=mine_flow_sealed agent={} at={} block={}",
                         p.getScoreboardName(), pos.toShortString(), material);
                 return true;

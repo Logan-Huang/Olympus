@@ -47,6 +47,9 @@ final class Transfer implements Skill {
     private List<Stack> expectedSource;
     private List<Stack> expectedTarget;
     private List<TransferPlan> plan;
+    /** The pair of slots at hand and what still goes between them, less than zero for what goes back. */
+    private TransferPlan pair;
+    private final java.util.ArrayDeque<Integer> moves = new java.util.ArrayDeque<>();
     private Outcome outcome = Outcome.RUNNING;
     private int moved;
     private String detail;
@@ -108,17 +111,19 @@ final class Transfer implements Skill {
         if (menu == null) return open(player);
         if (!unchanged(player, 0) || !authorized(player)) return fail("Chest or inventory changed");
 
-        var step = plan.get(moved);
-        var from = source.get(step.source());
-        var to = target.get(step.target());
-        int available = expectedSource.get(step.source()).count(), held = expectedTarget.get(step.target()).count();
-        // One regular left click can carry the whole stack. Never move more
-        // than the exact source / destination pair approved by the plan.
-        int n = shared || destination != null ? Math.min(available, to.getMaxStackSize(from.getItem()) - held) : 1;
-        if (n > count - moved || n < 1 || !step.equals(plan.get(moved+n-1))) n = 1;
-        if (!MenuActions.move(player, from, to, n)) return fail("Transfer rejected");
-        expectedSource.set(step.source(), available == n ? Stack.EMPTY : new Stack(item, available - n));
-        expectedTarget.set(step.target(), new Stack(item, held + n));
+        if (moves.isEmpty()) begin(player);
+        // One move a tick, two or three ordinary clicks with an empty cursor at the end.
+        int n = moves.removeFirst();
+        boolean back = n < 0;
+        int size = Math.abs(n), out = back ? pair.target() : pair.source(), in = back ? pair.source() : pair.target();
+        var giving = back ? target : source;
+        var taking = back ? source : target;
+        if (!MenuActions.move(player, giving.get(out), taking.get(in), size)) return fail("Transfer rejected");
+        var less = back ? expectedTarget : expectedSource;
+        var more = back ? expectedSource : expectedTarget;
+        int left = less.get(out).count() - size;
+        less.set(out, left == 0 ? Stack.EMPTY : new Stack(item, left));
+        more.set(in, new Stack(item, more.get(in).count() + size));
         if (!unchanged(player, shared || destination != null ? deposit ? n : -n : 0)) return fail("Transfer unconfirmed");
         moved += n;
         detail = progress();
@@ -127,6 +132,27 @@ final class Transfer implements Skill {
             player.closeContainer();
         }
         return outcome;
+    }
+
+    /**
+     * The moves for the next pair of slots. In a box of the crew they may be halves, and more than wanted may be out of it for a tick,
+     * but never more than the crew has put in there. What is brought to the box of somebody else only goes in, and everywhere else one piece goes after the other.
+     */
+    private void begin(EntityPlayerMPFake player) {
+        pair = plan.get(moved);
+        int n = 1;
+        while (moved + n < count && plan.get(moved + n).equals(pair)) n++;
+        int here = expectedSource.get(pair.source()).count(), there = expectedTarget.get(pair.target()).count();
+        if (!shared && destination == null) {
+            for (int i = 0; i < n; i++) moves.add(1);
+            return;
+        }
+        int most = destination == null ? here : n;
+        if (!deposit) {
+            var entry = ledger.remembered(player, chest);
+            most = entry == null ? n : Math.clamp(entry.credited().getOrDefault(item, 0), n, here);
+        }
+        moves.addAll(StackMoves.plan(here, there, n, target.get(pair.target()).getMaxStackSize(source.get(pair.source()).getItem()), most, destination == null));
     }
 
     private boolean singleChest(EntityPlayerMPFake player) {

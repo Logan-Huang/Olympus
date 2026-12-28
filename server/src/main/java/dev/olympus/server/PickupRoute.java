@@ -74,21 +74,41 @@ final class PickupRoute {
         return leaf != null && shake.clear(p, leaf);
     }
 
+    private ItemEntity table;
+    private final LooseTable loose = new LooseTable();
+    private boolean taken;
+
+    /** The table went into the pack of somebody else before one's own eyes, and no other lies there. */
+    boolean taken() { return taken; }
+
+    private void watch(EntityPlayerMPFake p, ItemEntity nearest) {
+        int now = p.level().getServer().getTickCount();
+        if (table == null || !table.isAlive()) {
+            if (nearest == null) {
+                taken = table != null && loose.taken(false, false, now);
+                return;
+            }
+            table = nearest;
+        }
+        if (Recovery.visible(p, table)) loose.seen(now);
+    }
+
     /** A portable station can bounce off its original shelf. Track only a fresh,
      * visible drop. Without a sighting we can approach the opening we just made. */
     Navigator.Result station(EntityPlayerMPFake p, Navigator navigator, Claims claims, BlockPos at, Item item, int age) {
         var center = Vec3.atBottomCenterOf(at);
         if (!MenuActions.hasRoom(p, new ItemStack(item)) || !Protection.canWalk(p, at)
                 || !claims.salvage.safePath(p, center)) return Navigator.Result.UNSAFE;
-        if (age <= 8) {
-            navigator.stop(p);
-            return Navigator.Result.WALKING;
-        }
         var drops = new java.util.ArrayList<ItemEntity>();
         p.level().getEntities(net.minecraft.world.level.entity.EntityTypeTest.forClass(ItemEntity.class),
                 new AABB(at).inflate(3), d -> d.isAlive() && Recovery.visible(p,d) && d.getAge() <= age+16
                         && d.getItem().is(item) && Salvage.unclaimed(d) && !claims.salvage.protectedDrop(d), drops, 8);
         var drop = drops.stream().min(java.util.Comparator.comparingDouble(d -> d.distanceToSqr(center))).orElse(null);
+        watch(p, drop);
+        if (age <= 8) {
+            navigator.stop(p);
+            return Navigator.Result.WALKING;
+        }
         if (drop != null && drop.onGround()) {
             if (!claims.salvage.safe(p,drop)) return Navigator.Result.UNSAFE;
             return approach(p,navigator,drop,age+18);

@@ -24,6 +24,8 @@ import java.util.function.Consumer;
  *     any, and there is sand 42 blocks away on every side.</li>
  * <li>{@code perch}: one sandstone low in the wall is open. The only one is in a pack up on the roof, with nothing to climb
  *     down on. The others have sand.</li>
+ * <li>{@code huddle}: one sandstone in the roof is open. Whoever has it has nothing to climb on, one mate has earth, and two without work stand
+ *     so close that they would pick up what is thrown.</li>
  * <li>{@code yard}: the pair of chests again, but nobody has wood, and the trees stand 28 blocks west. A look around for a tree
  *     covers sixteen.</li>
  * <li>{@code grove}: the twelve are spruce logs, and the only trees stand 150 blocks west, where nobody has been.

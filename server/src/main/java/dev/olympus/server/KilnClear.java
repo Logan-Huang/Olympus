@@ -73,7 +73,7 @@ final class KilnClear extends JobSteps {
             emptied = true;
             var kiln = loads.known(cell) ? loads.at(cell) : loads.learn(cell, SiteKiln.cell(stand.site()), SiteKiln.cell(stand.stance()),
                     FieldKilns.left(p.level(), at), now);
-            if (kiln.loaded()) return new KilnVisit(tasks, kiln, KilnMenu.empty(loads, kiln));
+            if (kiln.loaded()) return new KilnVisit(tasks, kiln, KilnMenu.clear(loads, kiln));
         }
         if (loads.loaded(cell)) return fail("the furnace is still burning");
         packed = true;

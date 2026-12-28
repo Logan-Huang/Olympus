@@ -5,6 +5,7 @@ import dev.olympus.server.SchematicRoute.Cell;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Predicate;
+import net.minecraft.core.BlockPos;
 
 /**
  * Where a crew has dug earth beside its site and where there was none, so that nobody looks twice in the same place.
@@ -30,6 +31,14 @@ final class EarthSpots {
 
     boolean isKept(Cell ground) { return kept.test(ground); }
 
+    private Predicate<BlockPos> seen;
+
+    /** Which cells round the site somebody of the crew has seen. */
+    void sees(Predicate<BlockPos> seen) { this.seen = seen; }
+
+    /** The same, or null for a builder without a crew. */
+    Predicate<BlockPos> seen() { return seen; }
+
     void dug(Cell footing, int now) { put(dug, footing, now, KEPT); }
 
     void bare(Cell footing, int now) {
@@ -43,6 +52,12 @@ final class EarthSpots {
 
     boolean isBare(Cell at, int now) {
         for (var e : bare.entrySet()) if (now - e.getValue() < FORGET && beside(e.getKey(), at, REACH)) return true;
+        return false;
+    }
+
+    /** Somebody has stood in this column or near it, at whatever height, and had no earth round the feet. */
+    boolean isBareAt(int x, int z, int now) {
+        for (var e : bare.entrySet()) if (now - e.getValue() < FORGET && beside(e.getKey(), new Cell(x, e.getKey().y(), z), REACH)) return true;
         return false;
     }
 

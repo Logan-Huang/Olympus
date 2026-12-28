@@ -9,7 +9,9 @@ import java.util.stream.Collectors;
 final class StationRefusal {
     enum Cause {
         YARD("in a work yard"), BUILDING("in a building"), PROTECTED("protected"), RETURN("on the way back"),
-        BODY("under the worker"), EAVE("under an eave"), OCCUPIED("occupied"), FOOTING("without dry footing");
+        BODY("under the worker"), EAVE("under an eave"), OCCUPIED("occupied"), FOOTING("without dry footing"),
+        ROW("behind or in front of a furnace"), WAY("in the only way out from the furnaces"),
+        APART("away from the other furnaces");
         private final String text;
         Cause(String text) { this.text = text; }
     }

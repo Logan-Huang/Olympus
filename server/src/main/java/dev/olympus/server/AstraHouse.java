@@ -48,7 +48,12 @@ final class AstraHouse {
 
         /** @param ground the surface blocks seen around the site, one for each column */
         Survey(Collection<String> ground, List<String> surroundings, MaterialAccess access, int homes, boolean portal) {
-            resources = SiteMaterials.count(ground);
+            this(ground, surroundings, access, null, homes, portal);
+        }
+
+        /** @param wood the one of which the crew can bring enough, null for whatever grows here */
+        Survey(Collection<String> ground, List<String> surroundings, MaterialAccess access, String wood, int homes, boolean portal) {
+            resources = SiteMaterials.count(ground).with(wood);
             this.surroundings = surroundings;
             this.access = access;
             this.homes = homes;
@@ -66,6 +71,7 @@ final class AstraHouse {
         }
 
         List<String> materials() { return materials; }
+        SiteMaterials resources() { return resources; }
         List<MaterialAccess.Line> offer() { return offer; }
         int homes() { return homes; }
         boolean portal() { return portal; }
@@ -126,7 +132,7 @@ final class AstraHouse {
         var map = live.surroundings(center.getX(), center.getZ());
         var access = live.access(center, players);
         if (map == null || access == null || ground.isEmpty()) return null;
-        var survey = new Survey(ground, map, access, homes, portal);
+        var survey = new Survey(ground, map, access, live.wood(center), homes, portal);
         return survey.builds() ? survey : null;
     }
 

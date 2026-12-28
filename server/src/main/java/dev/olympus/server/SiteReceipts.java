@@ -152,7 +152,7 @@ final class SiteReceipts implements AutoCloseable {
             if (known == null) known = new Building(id, site.name(), new BlockPos(site.x(), site.y(), site.z()),
                     site.width(), site.height(), site.length(), () -> drawing(site.fingerprint(), site.name()));
             // Given up with every block laid counts too. Only scaffolding was left behind there, and no crew comes back for it.
-            known.finished = site.complete() || !site.running() && site.done().cardinality() == site.targets();
+            known.finished = site.stands();
             found.put(id, known);
         }
         // Last, because a house can stand on an old path.

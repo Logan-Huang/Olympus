@@ -31,15 +31,7 @@ final class Claims {
     final LeftSteps leftSteps = new LeftSteps();
     final HerdMemory herds = new HerdMemory();
 
-    /** Stones the crew has put against running water underground. They are nobody's building and may come out again. */
-    private final java.util.LinkedHashSet<BlockPos> plugs = new java.util.LinkedHashSet<>();
-
-    void plug(BlockPos pos) {
-        plugs.addLast(pos.immutable());
-        if (plugs.size() > 512) plugs.removeFirst();
-    }
-
-    boolean plugged(BlockPos pos) { return plugs.contains(pos); }
+    final Dams dams = new Dams();
 
     void timberPickup(ServerPlayer player) {
         timberPickup(player, null);
@@ -84,12 +76,14 @@ final class Claims {
     }
 
     private int nextSupplyGrove;
-    GroveChart.Crown supplyGrove(ServerPlayer player) {
+    /** @param log the wood that is wanted. The chart knows no kinds: eight of the 26th December walked to oaks for spruce, and nobody had seen a spruce at all. */
+    GroveChart.Crown supplyGrove(ServerPlayer player, String log) {
         int now = player.level().getServer().getTickCount();
-        if (now < nextSupplyGrove || player.level() != player.level().getServer().overworld()) return null;
+        if (now < nextSupplyGrove || player.level() != player.level().getServer().overworld()
+                || !vision.forage.sighted(log, player.getBlockX(), player.getBlockZ(), MaterialTrip.KNOWN, now)) return null;
         nextSupplyGrove = now + 5;
         return chart.choose(player.getBlockX(),player.getBlockY(),player.getBlockZ(),now,
-                c -> permitted(player,c),GroveChart.SUPPLY_RANGE);
+                c -> permitted(player,c) && vision.forage.stands(log, c.x(), c.z(), now),GroveChart.SUPPLY_RANGE);
     }
 
     GroveChart.Crown grove(ServerPlayer player, BlockPos origin, double radius) {
@@ -114,6 +108,9 @@ final class Claims {
         return player.level() == player.level().getServer().overworld()
                 && chart.unavailable(hint.getX(), hint.getZ(), player.level().getServer().getTickCount());
     }
+
+    /** Logs of each wood in the trees around a place, as far as the crew has seen them, see {@link KnownWoods}. */
+    java.util.Map<String, Integer> woods(BlockPos at, int range) { return vision.forage.woods.logs(at.getX(), at.getZ(), range, chart::leaves); }
 
     boolean permitted(ServerPlayer player, GroveChart.Crown c) {
         var level = player.level();
@@ -155,6 +152,8 @@ final class Claims {
     /** The crew's map of the last seen top of each column, when there is one. */
     java.util.function.BiFunction<Integer, Integer, LiveTerrain.Cell> map = (x, z) -> null;
     LiveTerrain.Cell sighted(int x, int z) { return map.apply(x, z); }
+    /** The crew's chart of the ground, which keeps what somebody saw long ago. A new one for each question, since it remembers what it read. */
+    java.util.function.Supplier<DistrictLayout.Chart> surface = () -> (x, z) -> DistrictLayout.UNKNOWN;
 
     boolean availableStation(ServerPlayer player, BlockPos pos) {
         return !holders.containsKey(GlobalPos.of(player.level().dimension(), pos));
@@ -259,6 +258,20 @@ final class Claims {
     void releaseYard(ConstructionJob owner) { yards.remove(owner); }
     /** The footprints that crews hold today. */
     java.util.List<net.minecraft.world.phys.AABB> yards() { return yards.values().stream().map(Yard::bounds).toList(); }
+    /** Every house that stands or is going up. */
+    java.util.List<Roofs.House> houses() {
+        var houses = new java.util.ArrayList<Roofs.House>();
+        for (var yard : yards()) houses.add(new Roofs.House((int) yard.minX, (int) yard.minZ, (int) yard.maxX, (int) yard.maxZ, yard.minY));
+        for (var home : buildings.settlement().completed()) houses.add(house(home));
+        for (var home : buildings.beside()) houses.add(house(home));
+        if (buildings.latest() != null) houses.add(house(buildings.latest()));
+        if (drawn != null) for (var home : drawn.finished())
+            houses.add(new Roofs.House(home.x(), home.z(), home.x() + home.width(), home.z() + home.length(), home.y()));
+        return houses;
+    }
+    private static Roofs.House house(ProjectJournal.Entry home) {
+        return new Roofs.House(home.x(), home.z(), home.x() + home.width(), home.z() + home.depth(), home.y());
+    }
     /** Every building and site the crew knows, with distances. */
     Precinct precinct() { return precinct; }
     /** Every project with a yard of its own. */
@@ -304,6 +317,17 @@ final class Claims {
         for (boolean yard : new boolean[] {true, false}) for (var e : java.util.List.copyOf(yards.entrySet()))
             if (e.getKey() != null && (!yard || e.getValue().contains(pos)) && e.getKey().stepped(pos)) return;
     }
+    /** A block somebody stood up on that may come out again: in no house that stands, and in no yard, or on the list of the crew there of what
+     * comes down in the end. Inside a house whose crew was called away it is still only a step. */
+    boolean spare(BlockPos pos) {
+        if (buildings.reserved(pos.getX(), pos.getY(), pos.getZ()) || drawn != null && drawn.covers(pos.getX(), pos.getY(), pos.getZ(), true)) return false;
+        for (var e : yards.entrySet()) if (e.getValue().contains(pos) && (e.getKey() == null || !e.getKey().laid(pos))) return false;
+        return true;
+    }
+    /** It is out. The crew has one less to fetch. */
+    void spared(BlockPos pos) {
+        for (var e : java.util.List.copyOf(yards.entrySet())) if (e.getKey() != null && e.getValue().contains(pos) && e.getKey().laid(pos)) e.getKey().takenOut(pos);
+    }
     /** In a yard where this player does not work. */
     boolean foreignYard(BlockPos pos, java.util.UUID player) {
         for (var e : yards.entrySet()) if (e.getValue().contains(pos) && (e.getKey() == null || !e.getKey().digs(player))) return true;
@@ -329,6 +353,44 @@ final class Claims {
             own = true;
         }
         return own;
+    }
+    /** Where the first furnace for the house goes that this player builds, see {@link KilnGround}. Null without such a place. */
+    SchematicRoute.Cell kilnGround(carpet.patches.EntityPlayerMPFake p) {
+        for (var e : yards.entrySet()) if (e.getKey() != null && e.getKey().builds(p.getUUID())) {
+            return e.getKey().kilnGround(p, edge(e.getValue()));
+        }
+        return null;
+    }
+    /** The outermost columns of a yard: least x and z, greatest x and z. */
+    private static int[] edge(Yard yard) {
+        var box = yard.margin;
+        return new int[] {(int) Math.ceil(box.minX - 0.5), (int) Math.ceil(box.minZ - 0.5), (int) Math.ceil(box.maxX - 0.5) - 1, (int) Math.ceil(box.maxZ - 0.5) - 1};
+    }
+    /** Why no furnace of the house that this player builds goes here, once a few of them stand: behind the first line, see {@link KilnAisle#kept}, or far from the others. */
+    StationRefusal.Cause misplaced(carpet.patches.EntityPlayerMPFake p, BlockPos pos) {
+        for (var e : yards.entrySet()) if (e.getKey() != null && e.getKey().builds(p.getUUID())) return e.getKey().misplaced(p, pos, edge(e.getValue()));
+        return null;
+    }
+    /** One more furnace or table here, set down from there, shuts somebody in who works at those of the house that this player builds, see {@link KilnAisle#closes}. Null: ask again in the next tick. */
+    Boolean pens(carpet.patches.EntityPlayerMPFake p, BlockPos pos, BlockPos feet, boolean furnace) {
+        for (var e : yards.entrySet()) if (e.getKey() != null && e.getKey().builds(p.getUUID())) return e.getKey().pens(p, pos, feet, edge(e.getValue()), furnace);
+        return false;
+    }
+    /** The places along the row of furnaces at the house that this player builds, or null without a row. */
+    java.util.Set<SchematicRoute.Cell> kilnRow(java.util.UUID player) {
+        return yards.keySet().stream().filter(job -> job != null && job.builds(player)).map(ConstructionJob::kilnRow).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+    }
+    /** The open side of the house that this player builds, or null while nobody has seen one. */
+    BlockPos openSide(java.util.UUID player) {
+        return yards.keySet().stream().filter(job -> job != null && job.builds(player)).map(ConstructionJob::openSide).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+    }
+    /** The outermost cells of the path round the house this player builds. Whoever stands there has open ground beside them. */
+    boolean lane(BlockPos pos, java.util.UUID player) { return ownPath(pos, player) && beside(pos, false); }
+    /** Right outside a yard, with its path in front. */
+    boolean rim(BlockPos pos) { return !inYard(pos) && beside(pos, true); }
+    private boolean beside(BlockPos pos, boolean yard) {
+        for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) if (inYard(pos.relative(side)) == yard) return true;
+        return false;
     }
     /** Bare ground of the path round a house where this player does not work: not its ground plan, and no step or column of its crew. */
     boolean foreignPath(BlockPos pos, java.util.UUID player) {

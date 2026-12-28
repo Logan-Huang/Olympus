@@ -557,12 +557,13 @@ final class CombatProbe {
         }
         if (stage == Stage.ARM) {
             var pack = p.getInventory();
-            check(ticks < 600, "The free worker never readied a sword at dusk");
-            if (pack.countItem(Items.WOODEN_SWORD) != 1 || pack.countItem(Items.CRAFTING_TABLE) != 1
-                    || !since().contains("status=succeeded detail=making a wooden sword")) return false;
-            check(pack.countItem(Items.OAK_LOG) == 1 && pack.countItem(Items.STICK) == 3,
-                    "The night craft consumed the reserve");
-            LOG.info("SWARM_DEFENSE duskSword=wooden spareLogs=1 spareSticks=3 table=recovered ticks={}", ticks - 96);
+            // A wooden axe wins as many close fights as a wooden sword and also cuts timber, so either will do.
+            // The same three logs pay for the pickaxe as well, and the workbench has to come back into the pack.
+            check(ticks < 600, "The free worker was not armed and equipped at dusk");
+            int axes = pack.countItem(Items.WOODEN_AXE), swords = pack.countItem(Items.WOODEN_SWORD);
+            if (axes + swords == 0 || pack.countItem(Items.WOODEN_PICKAXE) != 1 || pack.countItem(Items.CRAFTING_TABLE) != 1
+                    || !since().contains("status=succeeded detail=making a wooden pickaxe")) return false;
+            LOG.info("SWARM_DEFENSE duskWeapon={} pickaxe=wooden table=recovered ticks={}", axes > 0 ? "axe" : "sword", ticks - 96);
             command.accept("stop");
             command.accept("mode Atlas manual");
             stage = Stage.FIST;

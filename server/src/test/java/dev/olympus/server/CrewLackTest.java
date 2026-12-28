@@ -52,4 +52,12 @@ class CrewLackTest {
         for (int now = 0; now < 400; now++) crew.without("glass", now, () -> { reads[0]++; return false; });
         assertEquals(400 / CrewLack.AGAIN, reads[0]);
     }
+
+    @Test void theWallOpensOverACellThatNobodyReachesAndNotOverAndOver() {
+        assertFalse(CrewLack.reopens(CrewLack.MISSES - 1, 0, 5_000), "one more way round may do");
+        assertTrue(CrewLack.reopens(CrewLack.MISSES, 0, 5_000));
+        int until = 5_000 + CrewLack.REOPEN;
+        assertFalse(CrewLack.reopens(9, until, until - 1), "the piece has this long to go in");
+        assertTrue(CrewLack.reopens(9, until, until), "and no house stands still for good because it did not");
+    }
 }

@@ -340,7 +340,12 @@ final class SchematicSupply {
         if (run.affordable() < 1) return null;
         batches = SchematicMaterials.batches(recipe, run, due);
         if (recipe.table() && Workshop.visible(p, Blocks.CRAFTING_TABLE) == null) {
-            var shared = Workshop.shared(tasks.claims(), p, false);
+            // A furnace is made where the others stand. A table further off is for somebody without wood.
+            // The way goes on to the others from there: at a house of the 26th two came from the pit and took the table nearest to them, 44 blocks in all where 28 would do.
+            boolean wood = SiteKiln.benches(have);
+            var shared = from != null && recipe.output().equals("furnace")
+                    ? Workshop.shared(tasks.claims(), p, false, at -> !wood || SiteKiln.handy(tasks.claims().loads, SiteKiln.cell(from), SiteKiln.cell(p.blockPosition()), SiteKiln.cell(at)),
+                            at -> tasks.claims().loads.by(SiteKiln.cell(from), SiteKiln.cell(p.blockPosition()), SiteKiln.cell(at))) : Workshop.shared(tasks.claims(), p, false);
             if (shared != null) return shared;
             // Waiting for one's turn at the crew's table is shorter than a walk to a tree for another one.
             if (have.getOrDefault("crafting_table", 0) == 0 && !CraftPlan.tableWood(have) && Workshop.taken(tasks.claims(), p)) return null;
@@ -384,7 +389,7 @@ final class SchematicSupply {
      * Dig one visible dirt or grass block from the ground beside the worker, well outside the site. Grass drops dirt.
      * Pillars and temporary faces use it, and the crew can gather it for the plan. A trip for a whole load names the ground
      * that would not come out, stays near the site and does its own walking. Earth comes from one layer only. For that the
-     * worker looks at 81 columns at most, with up to eight rays each, once for every block.
+     * worker looks at 81 columns at most, with up to nine rays each, once for every block. Grass on it is struck off first.
      */
     static Skill dig(Tasks tasks, EntityPlayerMPFake p, BlockPos from, BlockPos to, java.util.function.Predicate<BlockPos> refused) {
         if (!MenuActions.hasRoom(p, new net.minecraft.world.item.ItemStack(Items.DIRT))) return null;
@@ -392,6 +397,7 @@ final class SchematicSupply {
         var level = p.level();
         var eye = p.getEyePosition();
         var choices = new ArrayList<BlockPos>();
+        var hidden = new java.util.HashSet<BlockPos>();
         var ground = ground(p);
         BlockPos snow = null;
         for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) for (int dy : new int[]{-1, 0}) {
@@ -404,7 +410,7 @@ final class SchematicSupply {
             if (seesSnow(p, at.above()) && Protection.permits(p, at.above()) && !tasks.claims().building(at.above()) && !tasks.claims().inYard(at)
                     && p.isWithinBlockInteractionRange(at.above(), 0)
                     && (snow == null || at.above().distSqr(feet) < snow.distSqr(feet))) snow = at.above();
-            if (!seesTop(p, at)) continue;
+            if (!seesGround(p, at)) continue;
             var state = level.getBlockState(at);
             if (!EarthLoad.soil(state) || trodden(p, at)
                     || p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(at.above()))) continue;
@@ -417,16 +423,20 @@ final class SchematicSupply {
             if (!ShallowCut.leavesAWayOut(new SchematicRoute.Cell(at.getX(), at.getY(), at.getZ()), cell -> {
                 var pos = new BlockPos(cell.x(), cell.y(), cell.z());
                 return level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
-            }, cell -> seesTop(p, new BlockPos(cell.x(), cell.y(), cell.z())))) continue;
+            }, cell -> seesGround(p, new BlockPos(cell.x(), cell.y(), cell.z())))) continue;
             // Off a bump or along the edge of a layer, never deeper into a hole.
-            if (LevelDig.allowed(cell(at), ground)) choices.add(at);
+            if (!LevelDig.allowed(cell(at), ground)) continue;
+            var tuft = BareEarth.tuft(p, at);
+            if (tuft != null && !BareEarth.wild(p, tasks.claims(), tuft)) continue;
+            if (tuft != null) hidden.add(at);
+            choices.add(at);
         }
-        choices.sort(java.util.Comparator.comparingInt((BlockPos at) -> -LevelDig.score(cell(at), ground))
+        choices.sort(java.util.Comparator.comparingInt((BlockPos at) -> -LevelDig.score(cell(at), ground)).thenComparing(hidden::contains)
                 .thenComparingDouble(at -> eye.distanceToSqr(top(at))));
         for (var at : choices) {
             if (!tasks.claims().salvage.safePath(p, top(at))) continue;
             var cut = new Excavate(tasks.claims(), at, level.getBlockState(at), top(at));
-            if (tasks.claims().acquire(p, at, cut)) return new CaveLid(tasks.claims(), new FieldCut(tasks.claims(), cut, p, Items.DIRT), at);
+            if (tasks.claims().acquire(p, at, cut)) return new CaveLid(tasks.claims(), new BareEarth(tasks.claims(), at, new FieldCut(tasks.claims(), cut, p, Items.DIRT)), at);
         }
         // In winter the ground lies under snow. Nobody knows what is there before it is swept.
         if (snow != null) return new SchematicBreak(tasks.claims(), snow).snowOnly();
@@ -442,7 +452,7 @@ final class SchematicSupply {
         return (x, z) -> seen.computeIfAbsent((long) x << 32 | z & 0xffffffffL, key -> {
             for (int dy = 1; dy >= -2; dy--) {
                 var at = new BlockPos(x, p.getBlockY() + dy, z);
-                if (seesTop(p, at)) return at.getY();
+                if (seesGround(p, at)) return at.getY();
                 if (seesSnow(p, at)) return at.getY() - 1;
             }
             return LevelDig.UNKNOWN;
@@ -454,7 +464,7 @@ final class SchematicSupply {
         for (var side : Direction.Plane.HORIZONTAL) {
             // A path is a little lower than a full block.
             var next = at.relative(side);
-            if (Sight.hits(Sight.ray(p, net.minecraft.world.phys.Vec3.atBottomCenterOf(next).add(0, 0.9, 0)), next)
+            if (Sight.hits(Sight.throughGrass(p, net.minecraft.world.phys.Vec3.atBottomCenterOf(next).add(0, 0.9, 0), Sight.VIEW, net.minecraft.world.level.ClipContext.Fluid.NONE), next)
                     && p.level().getBlockState(next).is(Blocks.DIRT_PATH)) return true;
         }
         return p.level().players().stream().anyMatch(other -> other != p && other.blockPosition().distManhattan(at.above()) <= 1);
@@ -481,7 +491,7 @@ final class SchematicSupply {
                     || !level.getBlockState(spot).getFluidState().isEmpty() || !Protection.permits(p, spot)
                     // A layer of snow is footing, too, and hides what carries it.
                     || !seesSnow(p, spot) && (!level.getBlockState(below).isFaceSturdy(level, below, Direction.UP)
-                    || !seesTop(p, below))) continue;
+                    || !seesGround(p, below))) continue;
             return new Walk(spot, 0.6).surfaceTrip(feet);
         }
         return null;
@@ -493,6 +503,11 @@ final class SchematicSupply {
     }
 
     static boolean seesTop(EntityPlayerMPFake p, BlockPos pos) { return Sight.hits(Sight.ray(p, top(pos)), pos); }
+
+    /** The same through grass, for choosing a place. Whoever digs there strikes the grass off first, see {@link BareEarth}. */
+    private static boolean seesGround(EntityPlayerMPFake p, BlockPos pos) {
+        return Sight.hits(Sight.throughGrass(p, top(pos), Sight.VIEW, net.minecraft.world.level.ClipContext.Fluid.NONE), pos);
+    }
 
     private static boolean seesSnow(EntityPlayerMPFake p, BlockPos pos) {
         return p.level().getBlockState(pos).is(Blocks.SNOW)
@@ -552,10 +567,12 @@ final class SchematicSupply {
         return null;
     }
 
-    /** A free, visible cell beside the worker but outside the site for a portable crafting table. Null says why in the log. */
+    /** A free, visible cell beside the worker but outside the site for a portable crafting table, off the outermost path if there is one. Null says why in the log. */
     static BlockPos bench(EntityPlayerMPFake p, Claims claims, BlockPos from, BlockPos to) {
         var feet = p.blockPosition();
         var refused = new StationRefusal();
+        BlockPos other = null;
+        boolean yard = claims.inYard(feet);
         for (int dy : new int[]{0, 1, -1}) for (var d : Direction.Plane.HORIZONTAL) {
             for (int reach = 1; reach <= 2; reach++) {
                 var spot = feet.relative(d, reach).above(dy);
@@ -580,11 +597,16 @@ final class SchematicSupply {
                         : !Protection.permits(p, spot) ? StationRefusal.Cause.PROTECTED
                         : Place.occupied(p, spot) ? StationRefusal.Cause.OCCUPIED
                         : snow || Place.support(p, spot, true) != null ? null : StationRefusal.Cause.FOOTING;
-                if (cause == null) return spot;
-                refused.count(cause);
+                if (cause != null) {
+                    refused.count(cause);
+                    continue;
+                }
+                // The outermost path is for those at the furnaces, and the ground beside it for the next furnace. At r7-n47a a table stood in front of one.
+                if (yard ? claims.inYard(spot) && !claims.lane(spot, p.getUUID()) : !claims.loads.shuts(SiteKiln.cell(spot))) return spot;
+                if (other == null) other = spot;
             }
         }
-        Workshop.benchless(claims, p, refused);
-        return null;
+        if (other == null) Workshop.benchless(claims, p, refused);
+        return other;
     }
 }

@@ -20,7 +20,8 @@ import java.util.function.Consumer;
 
 /**
  * What goes wrong at a furnace that nobody watches: two workers who want the same one, a load smaller than planned, a
- * worker called away or walled off half way, a full pack, another player's hand in the slots and a restart.
+ * worker called away or walled off half way, a full pack, another player's hand in the slots, a restart, and a furnace
+ * that was last used from the far side of a wall, three times from different places.
  * After every tick all sand and glass must be in a pack or in the furnace, and every smelted piece must have had its heat.
  */
 public final class KilnEdgeProbe implements SiteLab {
@@ -34,7 +35,12 @@ public final class KilnEdgeProbe implements SiteLab {
     private EntityPlayerMPFake a, b;
     private Skill first, second;
     private Skill.Outcome one, two;
-    private int ticks, stage, since, sand, filled;
+    private int ticks, stage, since, sand, filled, round;
+    /** Where somebody sets out for the furnace in the wall, seen from it, and the ticks that such a visit may take. */
+    private static final List<BlockPos> STARTS = List.of(new BlockPos(13, 0, 4), new BlockPos(9, 0, -7), new BlockPos(16, 0, 0));
+    private static final int FAR_SIDE = 200;
+    /** What went wrong at that furnace. All three rounds are played to the end. */
+    private final List<String> wrong = new ArrayList<>();
 
     @Override public int limit() { return 12_000; }
 
@@ -213,14 +219,19 @@ public final class KilnEdgeProbe implements SiteLab {
                 next();
             }
             case 13 -> {
-                // It had no fuel, only what was left of the last fire. The next visitor takes the glass and the raw sand back.
-                if (loads.ripe(home, "glass", SiteKiln.cell(OVEN), now) == null) return false;
+                // It had no fuel, only what was left of the last fire. The next visitor takes the glass and the raw sand back, or puts coal under it.
+                if (loads.ripe(home, "glass", SiteKiln.cell(OVEN), now) == null && loads.dark(home, "coal"::equals, SiteKiln.cell(OVEN), now) == null) return false;
                 start(null, step(b, 82, 0, 0).skill());
                 next();
             }
             case 14 -> {
                 if (two == Skill.Outcome.RUNNING) return false;
-                check(two == Skill.Outcome.SUCCESS && oven().isEmpty() && count(b, "sand") > 0, "Sand back: " + second.detail());
+                check(two == Skill.Outcome.SUCCESS, "Sand back: " + second.detail());
+                if (!oven().isEmpty()) {
+                    check(loads.cold(home, "glass") == 0, "Still without wood: " + loads.cold(home, "glass"));
+                    if (loads.ripe(home, "glass", SiteKiln.cell(OVEN), now) != null) start(null, step(b, 82, 0, 0).skill());
+                    return false;
+                }
                 pass("lost-access");
                 start(step(a, 8, 0, 0).skill(), null);
                 next();
@@ -264,6 +275,54 @@ public final class KilnEdgeProbe implements SiteLab {
                 check(two == Skill.Outcome.FAILED && !oven().getItem(2).isEmpty(), "Touched another player's furnace: " + second.detail());
                 check(loads.free(home, SiteKiln.cell(OVEN), now) == null && loads.smelting(home, "glass", now) == 0, "Still counted");
                 pass("foreign-hand");
+                // A furnace in a wall sixty blocks long, and whoever used it last stood behind it. At two lodges of the 25th it was a row of
+                // furnaces at the water, and people two blocks from one walked on round it until their time was up.
+                // What still lies in the old one would fall out and end in a pack.
+                for (int i = 0; i < 3; i++) oven().setItem(i, ItemStack.EMPTY);
+                for (int z = -30; z <= 30; z++) for (int y = 0; y < 4; y++) a.level().setBlockAndUpdate(OVEN.offset(0, y, z), Blocks.STONE_BRICKS.defaultBlockState());
+                put(b, OVEN.offset(20, 0, -20));
+                behind(now);
+                next();
+            }
+            case 20 -> {
+                if (since < 20) return false;
+                start(step(a, 8, 0, 0).skill(), null);
+                check(first instanceof KilnVisit, "Nobody goes to the furnace in the wall");
+                next();
+            }
+            case 21 -> {
+                if (one == Skill.Outcome.RUNNING) return false;
+                LOG.info("LAB_PROGRESS far side round={} {} after {} at {}: {}", round, one, since, a.blockPosition().toShortString(), first.detail());
+                if (one != Skill.Outcome.SUCCESS || since > FAR_SIDE) wrong.add("round " + round + " " + one + " after " + since);
+                if (++round < STARTS.size()) {
+                    behind(now);
+                    stage = 20;
+                    since = 0;
+                    return false;
+                }
+                check(wrong.isEmpty(), "A furnace within reach that was last used from behind: " + String.join(", ", wrong));
+                pass("far-side");
+                twoFurnaces(now);
+                next();
+            }
+            case 22 -> {
+                // One is through with its stones and one burns sand. The next sand goes into the first one and not on top of the other.
+                var step = third(8);
+                check(step.skill() instanceof KilnVisit, "Nobody takes the sand to a furnace: " + step);
+                start(step.skill(), null);
+                next();
+            }
+            case 23 -> {
+                if (one == Skill.Outcome.RUNNING) return false;
+                check(one == Skill.Outcome.SUCCESS, "The third load: " + first.detail());
+                int inside = beside().getItem(0).getCount();
+                check(inside <= SmeltPlan.LEAST, "Sixteen on top of each other beside a furnace that was done: " + inside);
+                if (count(a, "sand") > 0) {
+                    stage = 22;
+                    return false;
+                }
+                check(is(oven().getItem(0), "sand") && count(a, "stone") == 8, "Sand " + oven().getItem(0) + " and " + count(a, "stone") + " stones");
+                pass("room-first");
                 return true;
             }
             default -> throw new AssertionError("No stage " + stage);
@@ -283,6 +342,30 @@ public final class KilnEdgeProbe implements SiteLab {
                 raw -> raw.equals("sand") ? others : 0, id -> false, new SiteKiln.Row(SmeltPlan.KILNS, SmeltPlan.KILNS));
     }
 
+    /** For somebody at a site that has its two furnaces and waits for glass. */
+    private SiteKiln.Step third(int burning) {
+        return SiteKiln.step(tasks, null, a, SITE, "glass", 60, 0, burning, 9, raw -> 0, id -> false, new SiteKiln.Row(2, 2));
+    }
+
+    private FurnaceBlockEntity beside() { return (FurnaceBlockEntity) a.level().getBlockEntity(OVEN.offset(0, 0, 1)); }
+
+    /** Eight stones are done in the furnace in the wall, and eight pieces of sand burn in one beside it. */
+    private void twoFurnaces(int now) {
+        round = 0;
+        behind(now);
+        put(a, OVEN.offset(2, 0, 0));
+        a.level().setBlockAndUpdate(OVEN.offset(0, 0, 1), Blocks.FURNACE.defaultBlockState());
+        tasks.claims().kilns.placed(a, OVEN.offset(0, 0, 1));
+        var stand = SiteKiln.cell(OVEN.offset(1, 0, 0));
+        oven().setItem(2, stack("stone", 8));
+        loads.closed(loads.learn(SiteKiln.cell(OVEN), SiteKiln.cell(SITE), stand, false, now), "stone", 8, 0, stand, now);
+        beside().setItem(0, stack("sand", 8));
+        sand += 8;
+        beside().setItem(1, stack("coal", 1));
+        loads.closed(loads.learn(SiteKiln.cell(OVEN.offset(0, 0, 1)), SiteKiln.cell(SITE), stand, false, now), "glass", 0, 8, stand, now);
+        loads.hurry(SiteKiln.cell(SITE), java.util.Map.of("glass", 8), java.util.Map.of("glass", 8), java.util.Set.of());
+    }
+
     private SiteKiln.Step craft(String item) {
         return SiteKiln.step(tasks, null, b, SITE, item, 4, 0, 0, 9, raw -> 0, id -> false, new SiteKiln.Row(SmeltPlan.KILNS, SmeltPlan.KILNS));
     }
@@ -292,6 +375,22 @@ public final class KilnEdgeProbe implements SiteLab {
         second = theirs;
         one = mine == null ? null : Skill.Outcome.RUNNING;
         two = theirs == null ? null : Skill.Outcome.RUNNING;
+    }
+
+    /** An empty furnace in the wall that somebody last used from behind, and one with a load for it in front. */
+    private void behind(int now) {
+        if (a.level().getBlockState(OVEN).is(Blocks.FURNACE)) for (int i = 0; i < 3; i++) oven().setItem(i, ItemStack.EMPTY);
+        a.level().setBlockAndUpdate(OVEN, Blocks.AIR.defaultBlockState());
+        a.level().setBlockAndUpdate(OVEN, Blocks.FURNACE.defaultBlockState());
+        tasks.claims().kilns.placed(a, OVEN);
+        // Whoever found another player's hand in the old one, or missed it, leaves it alone for a while. This is a new one.
+        if (loads.at(SiteKiln.cell(OVEN)) instanceof KilnLoads.Kiln old) loads.forget(old);
+        loads.learn(SiteKiln.cell(OVEN), SiteKiln.cell(SITE), SiteKiln.cell(OVEN.offset(-1, 0, 0)), false, now);
+        for (var p : List.of(a, b)) p.getInventory().clearContent();
+        give(a, "sand", 8);
+        give(a, "coal", 2);
+        sand = 8;
+        put(a, OVEN.offset(STARTS.get(round)));
     }
 
     /** The other worker can have the furnace. */
@@ -309,6 +408,7 @@ public final class KilnEdgeProbe implements SiteLab {
         int n = 0;
         for (var p : List.of(a, b)) n += count(p, "sand") + count(p, "glass");
         for (int i = 0; i < 3; i++) if (is(oven().getItem(i), "sand") || is(oven().getItem(i), "glass")) n += oven().getItem(i).getCount();
+        if (stage > 21) for (int i = 0; i < 3; i += 2) n += beside().getItem(i).getCount();
         for (var p : List.of(a, b)) if (is(p.containerMenu.getCarried(), "sand")) n += p.containerMenu.getCarried().getCount();
         check(n == sand, "Sand and glass " + sand + " became " + n + " in stage " + stage);
     }

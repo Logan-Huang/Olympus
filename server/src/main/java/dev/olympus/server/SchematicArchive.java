@@ -47,6 +47,19 @@ final class SchematicArchive implements AutoCloseable {
             if (bits.length() > targets) throw new IllegalArgumentException("Receipt exceeds its plan");
             return bits;
         }
+        /**
+         * The house stands: finished, or given up or stopped with every block laid. Then only temporary blocks are left, which stay
+         * on the receipt until somebody goes on. Its chests, its doors and its rooms are there for everybody all the same.
+         */
+        boolean stands() { return complete || !running && done().cardinality() == targets; }
+        /** What is left of a house that stands and is not complete, or null. */
+        String leftover() {
+            if (complete || !stands()) return null;
+            if (temporary.isEmpty()) return "Every block is laid.";
+            var at = temporary.getFirst();
+            return "Every block is laid. " + temporary.size() + (temporary.size() == 1 ? " temporary block is left at " : " temporary blocks are left, the first at ")
+                    + at.get(0) + ", " + at.get(1) + ", " + at.get(2) + ".";
+        }
         boolean overlaps(int ox, int oy, int oz, int w, int h, int l) {
             return x < ox + w && ox < x + width && z < oz + l && oz < z + length && y < oy + h && oy < y + height;
         }
@@ -63,6 +76,8 @@ final class SchematicArchive implements AutoCloseable {
 
     private final LiveSnapshotWriter<Snapshot> writer;
     private Snapshot snapshot = new Snapshot(1, List.of(), null);
+    /** The houses that stand, and the receipts this was worked out from. */
+    private List<Site> standing, counted;
 
     SchematicArchive(Path file) {
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -115,11 +130,21 @@ final class SchematicArchive implements AutoCloseable {
         return null;
     }
 
-    List<Site> finished() { return snapshot.sites.stream().filter(Site::complete).toList(); }
+    /** Worked out once for each change of the receipts. Every block that somebody wants to dig asks for this, and a receipt is a long text to decode. */
+    List<Site> finished() {
+        if (counted != snapshot.sites) {
+            standing = snapshot.sites.stream().filter(Site::stands).toList();
+            counted = snapshot.sites;
+        }
+        return standing;
+    }
+
+    /** Homes of the crew's own drawing that stand. */
+    int homes() { return (int) finished().stream().filter(s -> AstraHouse.authored(s.name())).count(); }
 
     /** Within so many blocks of the outer wall of a house that stands, whatever the height. */
     boolean finishedBeside(int x, int z, int margin) {
-        for (var site : snapshot.sites) if (site.complete() && x >= site.x() - margin && x < site.x() + site.width() + margin
+        for (var site : finished()) if (x >= site.x() - margin && x < site.x() + site.width() + margin
                 && z >= site.z() - margin && z < site.z() + site.length() + margin) return true;
         return false;
     }
@@ -140,7 +165,7 @@ final class SchematicArchive implements AutoCloseable {
 
     /** Inside a house built from a drawing. Bounded by {@link #MAX_SITES}. */
     boolean covers(int x, int y, int z, boolean finished) {
-        for (var site : snapshot.sites) if ((site.complete() || !finished) && site.overlaps(x, y, z, 1, 1, 1)) return true;
+        for (var site : finished ? finished() : snapshot.sites) if (site.overlaps(x, y, z, 1, 1, 1)) return true;
         return false;
     }
 

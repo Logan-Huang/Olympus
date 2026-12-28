@@ -13,7 +13,9 @@ import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.config.PrepareSpawnTask;
 import net.minecraft.server.players.NameAndId;
 
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -558,8 +560,8 @@ final class AgentManager {
                     var step = tasks.job(agent);
                     // The ground of a damaged building has a helper of its own.
                     if (planningEnabled && SchematicBuild.betweenJobs(step, player) && !repairs.working(agent)
-                            && Craters.available(player.level()) && tasks.assigned(agent, step) && canPatch(agent)) {
-                        var repair = Craters.offer(agent, player, tasks);
+                            && Craters.urgent(player.level()) && tasks.assigned(agent, step) && canPatch(agent)) {
+                        var repair = Craters.offerUrgent(agent, player, tasks);
                         if (repair != null) SchematicBuild.patchGround(step, repair);
                     }
                     boolean free = !tasks.busy(agent) && !conversations.pending(agent);
@@ -580,6 +582,11 @@ final class AgentManager {
                     (runtime.totalMemory() - runtime.freeMemory()) / (double) runtime.maxMemory());
         }
         if (!planningEnabled && server.getTickCount() >= planningResumes) planningEnabled = true;
+        if (!stopped && planningEnabled) callCrew(server.getTickCount());
+        if (server.getTickCount() % 20 == 0) for (var site : commissions) if (site instanceof SchematicBuild build) {
+            String news = build.news();
+            if (news != null) tellOwner(news);
+        }
         if (!stopped && server.getTickCount() % performance.active().decisionInterval() == 0) {
             try {
                 if (planningEnabled && !building() && server.getTickCount() % 20 == 0) {
@@ -594,18 +601,22 @@ final class AgentManager {
                         && !online(a).isInLiquid() && !online(a).isOnFire() && Survival.allowed(a,online(a))).toList(),this::online);
                 plan();
             } catch (RuntimeException failure) {
-                // Pause new decisions on unexpected errors, longer each time. Ongoing skills still tick normally.
-                planningEnabled = false;
-                int pause = Math.min(6000, 200 << Math.min(5, planningErrors++));
-                planningResumes = server.getTickCount() + pause;
-                Olympus.LOG.error("event=planning_suspended ticks={}", pause, failure);
-                live.event(null, "Automatic decisions paused for " + pause / 20 + " seconds after an error", "failed");
+                suspendPlanning(failure);
             }
         }
         live.tick(stopped, tasks.activeCount(), tasks.storage(), controller, agent -> active.containsKey(agent) ? active.get(agent).player() : null,
                 this::state, reflexes::combat, a -> !stopped && !paused.contains(a) && reflexes.state(a).isEmpty()
                         && tasks.surveyingTimber(a, independentForage.get(a)),
                 this::projectView, this::siteViews);
+    }
+
+    /** Pause new decisions on unexpected errors, longer each time. Ongoing skills still tick normally. */
+    private void suspendPlanning(RuntimeException failure) {
+        planningEnabled = false;
+        int pause = Math.min(6000, 200 << Math.min(5, planningErrors++));
+        planningResumes = server.getTickCount() + pause;
+        Olympus.LOG.error("event=planning_suspended ticks={}", pause, failure);
+        live.event(null, "Automatic decisions paused for " + pause / 20 + " seconds after an error", "failed");
     }
 
     private LiveSnapshot.Project projectView() {
@@ -987,10 +998,8 @@ final class AgentManager {
     /** Residents a site still has room for after this round. They do not set out on a trip of their own before the next one. */
     private final Set<Agent> wanted = new HashSet<>();
 
-    /** Own plans that nobody drops for a house: meals and deliveries for others, the way out of a hole or a tree, a night's sleep. */
-    private static final Set<String> KEPT = Set.of("mealrun", "foodtrip", "share", "sleep", "descent", "exit", "hole_exit", "crater", "earth", "watch");
     /** Blocks from the site within which a resident is called off its own plans. */
-    private static final int CALL = 96;
+    private static final int CALL = MinerCall.NEAR;
 
     /**
      * Busy with a plan of its own, near a house a player waits for. An order, a trip down a mine and a tree half cut go on.
@@ -998,11 +1007,124 @@ final class AgentManager {
      */
     private boolean ownPlans(Agent a, List<ConstructionJob> sites) {
         var job = tasks.job(a);
-        if (job == null || !tasks.current(a, autonomous.get(a)) || KEPT.contains(job.skillName()) || tasks.felling(a) || !tasks.assigned(a, job)) return false;
+        if (job == null || !tasks.current(a, autonomous.get(a)) || SiteCall.kept(job) || tasks.felling(a) || !tasks.assigned(a, job)) return false;
         // Food comes first. Hunting and harvesting go on until there is something to eat.
         if (online(a).getFoodData().getFoodLevel() < 12) return false;
         var at = online(a).blockPosition();
-        return sites.stream().anyMatch(site -> site.awaited && site.rally() != null && site.rally().distSqr(at) <= CALL * CALL);
+        return sites.stream().anyMatch(site -> site.awaited && site.rally() != null && site.rally().distSqr(at) <= Math.pow(reach(a, site), 2));
+    }
+
+    /** Whoever was called up from a mine may come out farther off, and still comes. */
+    private int reach(Agent a, ConstructionJob site) {
+        var called = site == callsFor ? calls.get(a) : null;
+        return called == null ? CALL : called.reach();
+    }
+
+    private final SiteCall call = new SiteCall();
+
+    /** A house that a player has just asked for calls everybody it has room for, one a tick, see {@link SiteCall}. */
+    private void callCrew(int tick) {
+        SchematicBuild awaited = null;
+        for (var site : commissions) if (site.active() && site.awaited && site instanceof SchematicBuild build) awaited = build;
+        try {
+            boolean came = false;
+            if (call.due(awaited, tick)) {
+                came = helpOnSite();
+                call.called(came, tick);
+            }
+            // Everybody up here goes first.
+            if (awaited != null && !came && tick % MinerCall.EVERY == 0) callMiners(awaited, tick);
+            if (awaited != null && awaited == callsFor) comeUp(awaited);
+        } catch (RuntimeException failure) {
+            suspendPlanning(failure);
+        }
+    }
+
+    /**
+     * Those down a mine come up for a house that a player waits for, by the way they know. An order of a player, a meal, a fight and a diamond that
+     * somebody has begun with go first. One pass over the residents.
+     */
+    private void callMiners(SchematicBuild site, int tick) {
+        if (callsFor != site) {
+            callsFor = site;
+            calls.clear();
+            up.clear();
+        }
+        next.clear();
+        var down = new ArrayList<MinerCall.Miner<Agent>>();
+        var goods = new HashMap<String, Integer>();
+        int coming = 0;
+        for (var agent : roster.members()) {
+            if (!active.containsKey(agent)) continue;
+            var p = online(agent);
+            int way = p == null ? -1 : initiative.wayUp(agent, p, site.rally(), reach(agent, site));
+            if (way < 0) continue;
+            if (initiative.comingUp(agent) || tasks.current(agent, up.get(agent))) {
+                coming++;
+                SchematicSupply.held(p).forEach((item, count) -> goods.merge(item, count, Integer::sum));
+            } else if (callable(agent, p)
+                    // Whoever the site has just sent away for want of work, or could not get there, may dig on for a while.
+                    && site.approaches.ready(agent, tick) && site.idled.ready(agent, tick)
+                    && calls.computeIfAbsent(agent, a -> new MinerCall.Calls()).ready(p.getBlockY(), tick)) down.add(new MinerCall.Miner<>(agent, way));
+        }
+        site.expects(goods, tick);
+        if (down.isEmpty()) return;
+        var need = site.need();
+        int open = site.due().values().stream().mapToInt(Integer::intValue).sum();
+        var whom = MinerCall.whom(need.room(), coming, need.hands(), open, down);
+        if (!whom.isEmpty() && minersFor != site) {
+            minersFor = site;
+            tellOwner(MinerCall.news(whom.size()));
+        }
+        next.addAll(whom);
+        round = "hands=" + need.hands() + " coming=" + coming + " open=" + open;
+    }
+
+    private boolean callable(Agent agent, EntityPlayerMPFake p) {
+        return active.containsKey(agent) && initiative.independent(agent) && !paused.contains(agent) && !projectMember(agent) && !conversations.pending(agent)
+                && reflexes.state(agent).isEmpty() && p.isAlive() && p.onGround() && p.level() == server.overworld() && Farm.ready(p) && leaves(agent, p);
+    }
+
+    /** The next ones of those who are called. Whoever has begun something else meanwhile is asked again in the next round. */
+    private void comeUp(SchematicBuild site) {
+        for (int i = 0; i < MinerCall.AT_ONCE && !next.isEmpty(); i++) {
+            var agent = next.removeFirst();
+            var p = online(agent);
+            if (p == null || !callable(agent, p)) continue;
+            if (tasks.busy(agent)) tasks.cancel(agent, p);
+            int before = calls.get(agent).called(p.getBlockY());
+            var home = initiative.comeUp(agent, p, tasks, site.rally(), before);
+            if (home == null) continue;
+            Olympus.LOG.info("event=miner_called agent={} at={} way={} {} before={}", agent.alias(), p.blockPosition().toShortString(),
+                    initiative.wayUp(agent, p, site.rally(), MinerCall.FAR), round, before);
+            UUID id = UUID.randomUUID();
+            autonomous.put(agent, id);
+            up.put(agent, id);
+            tasks.start(agent, p, id, home, result -> {
+                autonomous.remove(agent, id);
+                initiative.outcome(result, server.getTickCount());
+            });
+        }
+    }
+
+    /** The house for which whoever ordered it has heard that miners are coming. */
+    private SchematicBuild minersFor;
+    /** The calls of each of them, and the task on which they come. For one house at a time. */
+    private final Map<Agent, MinerCall.Calls> calls = new HashMap<>();
+    private final Map<Agent, UUID> up = new HashMap<>();
+    /** Those of the last round who have not been called yet, and what it reckoned with. For the log. */
+    private final ArrayDeque<Agent> next = new ArrayDeque<>();
+    private String round = "";
+    private SchematicBuild callsFor;
+
+    /** The house has asked the mines for hands, and a player still waits for it. */
+    private boolean waitsForMiners() { return callsFor != null && callsFor.awaited && callsFor.active() && callsFor.rally() != null; }
+
+    /** A miner of its own accord, and between two blocks. */
+    private boolean leaves(Agent agent, EntityPlayerMPFake p) {
+        var job = tasks.job(agent);
+        return job == null || tasks.current(agent, autonomous.get(agent)) && tasks.assigned(agent, job) && !SiteCall.kept(job)
+                && !(job instanceof Prospect dig && dig.gem()) && job.yieldForRetreat(p);
     }
 
     /** Public work is interruptible only at the same safe checkpoints as a crew shift. */
@@ -1023,13 +1145,18 @@ final class AgentManager {
                     || !initiative.independent(helper)
                     || tasks.busy(helper) && !tasks.surveyingTimber(helper, independentForage.get(helper)) && !ownPlans(helper, sites)) continue;
             var p = online(helper);
+            boolean permitted = Protection.permits(p, p.blockPosition());
             if (p.level() == server.overworld() && Farm.ready(p) && p.onGround()
-                    && Protection.permits(p, p.blockPosition())) free.put(helper, p);
+                    && sites.stream().anyMatch(site -> SiteCall.reaches(permitted, site))) {
+                free.put(helper, p);
+                if (waitsForMiners() && initiative.first(helper, p, callsFor.rally(), requestsFood(helper)) == MinerCall.First.JOIN) initiative.upHere(helper, p);
+            }
         }
         // The drawings say whom they can use. Everybody else keeps to personal work.
         var drawings = sites.stream().filter(SchematicBuild.class::isInstance).map(SchematicBuild.class::cast).toList();
         var able = new LinkedHashMap<>(free);
-        able.keySet().removeIf(initiative::onExpedition);
+        // Whoever is down a mine comes up first, see {@link #callMiners}, and joins at its entrance.
+        able.entrySet().removeIf(e -> initiative.onExpedition(e.getKey()) || drawings.stream().anyMatch(site -> site.awaited && MinerWay.below(e.getValue(), site.rally())));
         var offers = CrewBalance.round(drawings, able, tick);
         var order = new java.util.LinkedHashSet<>(offers.keySet());
         order.addAll(free.keySet());
@@ -1047,7 +1174,8 @@ final class AgentManager {
             for (int i = 0; i < sites.size() && work == null; i++) {
                 var site = drawings.size() == sites.size() && !expedition ? i < offered.size() ? offered.get(i) : null
                         : sites.get((nextVolunteer + i) % sites.size());
-                if (site == null || !expedition && site instanceof SchematicBuild && !offered.contains(site)) continue;
+                if (site == null || !expedition && site instanceof SchematicBuild && !offered.contains(site)
+                        || !SiteCall.reaches(Protection.permits(p, p.blockPosition()), site)) continue;
                 if (expedition && site instanceof SchematicBuild build && !tasks.busy(helper) && build.needsSlate()) {
                     Skill delivery = initiative.deliverStone(helper, p, tasks);
                     if (delivery != null) {
@@ -1407,8 +1535,7 @@ final class AgentManager {
         // first chest is temporarily inaccessible. Never supersede an explicit plan or an unfinished site.
         boolean established = project == null && journal.latest() != null && journal.latest().state().equals("built")
                 || (autoProject || houseSurvey) && project != null && project.built();
-        int drawnHomes = schematics == null ? 0 : (int) schematics.sites().stream()
-                .filter(s -> s.complete() && AstraHouse.authored(s.name())).count();
+        int drawnHomes = schematics == null ? 0 : schematics.homes();
         boolean checkGrowth = (established || AstraHouse.ENABLED && drawnHomes > 0)
                 && !building() && !onBase() && drawing == null && residents >= 3 && tick >= nextDistrict
                 && !ownerExpansion && districtAttempts < 3 && settlement.pending() == 0
@@ -1505,11 +1632,19 @@ final class AgentManager {
             var player = online(agent);
             if (initiative.mode(agent).equals("civilization")) initiative.nextDecision(agent, tick);
             else initiative.delay(agent, tick);
-            Skill skill = initiative.mode(agent).equals("civilization")
-                    ? maintenance.inspect(agent, player, settlement.completed(), tasks, tick) : null;
-            if (skill == null && initiative.mode(agent).equals("civilization") && !requestsFood(agent))
+            Skill skill = null;
+            boolean house = waitsForMiners() && initiative.mode(agent).equals("civilization") && Farm.ready(player) && player.onGround() && player.level() == server.overworld();
+            if (house && initiative.first(agent, player, callsFor.rally(), requestsFood(agent)) == MinerCall.First.CLIMB) {
+                skill = initiative.climbs(agent, player, tasks);
+                // Up. The house takes them in the next tick.
+                if (skill == null) continue;
+            }
+            if (skill == null && initiative.mode(agent).equals("civilization")) skill = maintenance.inspect(agent, player, settlement.completed(), tasks, tick);
+            // Old furnaces are for somebody who is up here and whom no house has called.
+            if (skill == null && initiative.mode(agent).equals("civilization") && !requestsFood(agent) && !initiative.comingUp(agent) && !(house && calls.containsKey(agent) && calls.get(agent).came()))
                 skill = tasks.claims().kilns.collect(tasks, player);
-            if (skill == null && initiative.mode(agent).equals("civilization")) skill = PitLoad.idle(tasks, player);
+            // Somebody on the way up out of a mine goes on with that.
+            if (skill == null && initiative.mode(agent).equals("civilization") && !initiative.onExpedition(agent)) skill = PitLoad.idle(tasks, player);
             if (skill == null && initiative.mode(agent).equals("civilization")) skill = tasks.claims().leftSteps.idle(player, tasks.claims());
             if (skill == null && initiative.mode(agent).equals("civilization")) skill = Workshop.tidy(tasks, player);
             if (skill == null && shareArmor(agent, player, tick)) return;
@@ -1545,13 +1680,15 @@ final class AgentManager {
                         // Wood for somebody's own tools is no shift of the crew's.
                         var other = kit != null ? kit
                                 : check ? SupplyWork.alternative(agent, player, tasks, initiative, supplyRoster, needs) : null;
-                        if (other == null) {
+                        // Half a crew of twenty-five stood about here with nothing else to do.
+                        var stock = other == null ? tasks.stockpile.next(player, tasks) : null;
+                        if (other == null && stock == null) {
                             initiative.supplyGoal(agent, "Check settlement supplies", "Timber crew dispatched");
                             continue;
                         }
-                        duty = other.duty();
-                        skill = other.work();
-                        initiative.supplyGoal(agent, other.goal(), skill.detail());
+                        duty = other == null ? null : other.duty();
+                        skill = other == null ? stock : other.work();
+                        initiative.supplyGoal(agent, other == null ? Stockpile.goal().objective() : other.goal(), skill.detail());
                     }
                 }
                 String kind = skill.skillName();
@@ -1598,8 +1735,7 @@ final class AgentManager {
         var stand = levelGround(near, 11, ordered ? 12 : 24, List.of(), null);
         if (stand == null) throw new IllegalStateException("Waiting for mapped, buildable ground for Astra");
         int homes = journal.settlement().completed().size();
-        if (schematics != null) for (var s : schematics.sites())
-            if (s.complete() && AstraHouse.authored(s.name())) homes++;
+        if (schematics != null) homes += schematics.homes();
         cancelDrawing();
         drawing = new AstraHouse(controller, crew, crew.stream().map(this::ready).toList(), live, stand.below(),
                 homes, expansion, ordered, portal, drawingProblem);
@@ -1658,9 +1794,15 @@ final class AgentManager {
                     cancelDrawing();
                     return;
                 }
-                if (request.search == null) request.search = search(request.place, plan.width(), plan.length());
+                if (request.search == null) request.search = search(request.place, plan);
                 if (request.search != null && !request.search.within(SEARCH_NANOS)) return;
                 request.site = site(request.place, plan.width(), plan.length(), request.center, request.search);
+                if (request.site == null) {
+                    request.finish("failed", "No ground for it near the asked place");
+                    tellOwner(HousePlace.NOWHERE);
+                    cancelDrawing();
+                    return;
+                }
             }
             var center = request.site == null ? request.center : request.site;
             var workers = request.crew.stream().filter(a -> active.containsKey(a) && !paused.contains(a)
@@ -2019,7 +2161,7 @@ final class AgentManager {
         Skill travel = null;
         if (p.level().dimension() == net.minecraft.world.level.Level.NETHER) travel = new NetherReturn(tasks).escape();
         else if (p.level().dimension() == net.minecraft.world.level.Level.END) travel = new EndExit();
-        else if (goal != null && p.blockPosition().distSqr(goal) > 32 * 32) {
+        else if (goal != null && p.blockPosition().distSqr(goal) > 32 * 32 && !(site instanceof SchematicBuild build && build.startsAtHome(p))) {
             if (site instanceof SchematicBuild) travel = LoadedReturn.forSite(tasks, p, goal, 8);
             if (travel == null) travel = new Walk(goal, 8).timberReturn(p.blockPosition(), tasks.claims());
         }
@@ -2532,7 +2674,7 @@ final class AgentManager {
             if (plan == null) throw new IllegalStateException(String.valueOf(library.status()));
             // The order comes back only while the search goes on. Whatever goes wrong in it is told to the owner below.
             if (!order.resume()) {
-                if (search == null) search = search(order.place(), plan.width(), plan.length());
+                if (search == null) search = search(order.place(), plan);
                 if (search != null && !search.within(SEARCH_NANOS)) {
                     siteOrder = order;
                     siteSearch = search;
@@ -2543,9 +2685,10 @@ final class AgentManager {
                     || !order.receipt().equals(schematicArchive().resume(plan.fingerprint,
                             order.receipt().x(), order.receipt().y(), order.receipt().z()))))
                 throw new IllegalStateException("The saved site or design changed. Restore the original schematic to continue.");
-            // In front of the owner on the levelest ground the crew has mapped nearby, the bottom layer replacing
+            // In front of the owner where the crew has least to dig, to fill and to fell, the bottom layer replacing
             // the surface. With too little of the ground mapped, flush with the owner's ground. A house that is begun stays.
             var center = order.resume() ? middle(order.receipt()) : site(order.place(), plan.width(), plan.length(), null, search);
+            if (center == null) throw new IllegalStateException(HousePlace.NOWHERE);
             makeWay();
             var crew = orderCrew(center, SITE_CREW);
             String status = schematicBuild(crew, center, true);
@@ -2568,6 +2711,7 @@ final class AgentManager {
      *
      * @param mapped level ground nearby in case too little of the surroundings is mapped, or null
      * @param search has looked at every plot, or null for the very spot
+     * @return null when nothing can stand in front of the owner, as the map shows it, and there is no better ground
      */
     private BlockPos site(HousePlace place, int w, int l, BlockPos mapped, StudioSite.Search search) {
         var stand = place.stand();
@@ -2581,24 +2725,28 @@ final class AgentManager {
         } else {
             var best = search.place();
             origin = best == null ? null : best.origin();
-            ground = best == null ? null : best.ground();
+            ground = best == null ? null : (search.wide() ? "wide" : "near") + " dig=" + best.dig() + " fill=" + best.fill() + " rock=" + best.rock() + " crowns=" + best.crowns()
+                    + " ticks=" + best.ticks();
         }
         Olympus.LOG.info("event=studio_site stand={} size={}x{} origin={} ground={} {}", stand.toShortString(), w, l, origin,
                 origin == null ? "unmapped" : ground, search == null ? "" : search.cost());
-        return origin != null ? HousePlace.middle(origin, w, l) : mapped != null && !place.here() ? mapped : ahead.below();
+        if (origin != null) return HousePlace.middle(origin, w, l);
+        if (place.here()) return ahead.below();
+        return mapped != null ? mapped : spot(place, w, l).trouble() == null ? ahead.below() : null;
     }
 
     /** The plot search for the site order that waits, and what it may take of one tick. */
     private StudioSite.Search siteSearch;
     private static final long SEARCH_NANOS = 2_000_000;
 
-    /** Looks for the best plot for a house of this size, or null when the owner has named the very spot. */
-    private StudioSite.Search search(HousePlace place, int w, int l) {
+    /** Looks for the best plot for this house, or null when the owner has named the very spot. */
+    private StudioSite.Search search(HousePlace place, SchematicPlan plan) {
         if (place.here()) return null;
+        int w = plan.width(), l = plan.length();
         var stand = place.stand();
         var ahead = place.ahead(w, l);
         return new StudioSite.Search(live.districtChart(), stand.getX(), stand.getY(), stand.getZ(), ahead.getX(), ahead.getZ(), w, l,
-                builtUp(), allowed(stand.getY()));
+                StudioSite.stones(plan.bill, SITE_CREW), builtUp(), allowed(stand.getY()));
     }
 
     /** Doorways that will lie behind a bank nobody digs through, as the map shows it, or an empty text. */

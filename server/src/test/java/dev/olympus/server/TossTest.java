@@ -96,4 +96,28 @@ class TossTest {
         assertTrue((aim.near() + aim.far()) / 2 < neighbour - Toss.REACH, aim.toString());
         assertTrue(caught(aim.pitch(), range, EYE) > 0.9);
     }
+
+    @Test void somebodyWhoWalksPastGetsTheItemBeforeItIsAnybodysElse() {
+        // Eight blocks away at a walk they are here after 30 ticks, at the same pace the other way never.
+        assertTrue(Toss.comesBy(8, 1, -0.216, 0));
+        assertFalse(Toss.comesBy(8, 1, 0.216, 0));
+        // Two blocks beside the spot nobody reaches it.
+        assertFalse(Toss.comesBy(8, 2, -0.216, 0));
+        // From twenty blocks away not even a runner gets here in time.
+        assertFalse(Toss.comesBy(20, 0, -0.28, 0));
+        // Across the corner both ways have to be open at the same time.
+        assertTrue(Toss.comesBy(6, 6, -0.15, -0.15));
+        assertFalse(Toss.comesBy(6, 1, -0.15, -0.15));
+    }
+
+    @Test void somebodyWhoStandsCountsFromWhereTheyStand() {
+        assertTrue(Toss.comesBy(1.4, -1.4, 0, 0));
+        assertFalse(Toss.comesBy(1.6, 0, 0, 0));
+        assertFalse(Toss.comesBy(0, 1.6, 0, 0));
+    }
+
+    @Test void whoeverHasJustPassedIsInNobodysWay() {
+        assertTrue(Toss.comesBy(-1.4, 0, -0.216, 0));
+        assertFalse(Toss.comesBy(-1.6, 0, -0.216, 0));
+    }
 }

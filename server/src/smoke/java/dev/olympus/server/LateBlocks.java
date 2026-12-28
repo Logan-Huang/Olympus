@@ -13,14 +13,47 @@ import java.util.stream.Collectors;
  * What each of the last blocks of a house waited for, one line of the log for each block and one for the house. The last sixty
  * blocks of a lodge take 1,000 to 1,500 ticks, and one stood still for 900 at 190 open ones while two packs had nearly all
  * planks. Every twenty seconds it says what is open, of which kind, and who has the most of it. Looks only, once a second.
+ * For the whole house, by the hundred blocks: how long a block stood open from the moment somebody could have laid it, and in what
+ * state it was meanwhile. A block that stood open for more than fifteen seconds gets a line of its own.
  */
 final class LateBlocks {
-    static final int COUNT = 250, EVERY = 20, SAY = 400;
+    static final int COUNT = 250, EVERY = 20, SAY = 400, LONG = 300;
     private final Logger log;
     private final String name;
     private final Map<String, Map<String, Integer>> waits = new LinkedHashMap<>();
     private final Map<String, Integer> since = new LinkedHashMap<>(), all = new TreeMap<>();
     private boolean over;
+    /** Since when each block could go in, what happened to it since, and the same added up for this hundred of blocks. */
+    private final Map<String, Integer> ready = new LinkedHashMap<>();
+    private final Map<String, Map<String, Integer>> states = new LinkedHashMap<>();
+    private Map<String, Integer> sum = new TreeMap<>();
+    private final java.util.ArrayList<Integer> times = new java.util.ArrayList<>();
+    private int band;
+
+    private void bands(SchematicBuild build, int now) {
+        var open = build.waits(build.total());
+        for (var cell : new HashSet<>(ready.keySet())) if (!open.containsKey(cell)) {
+            int from = ready.remove(cell);
+            times.add(now - from);
+            var stood = states.remove(cell);
+            stood.forEach((why, ticks) -> sum.merge(why, ticks, Integer::sum));
+            if (now - from >= LONG) log.info("LATE_CELL house={} cell={} from={} open={} {}", name, cell, from, now - from, text(stood));
+        }
+        open.forEach((cell, why) -> {
+            if (!ready.containsKey(cell) && !why.startsWith("open") && !why.startsWith("busy") && !why.startsWith("taken")) return;
+            ready.putIfAbsent(cell, now);
+            states.computeIfAbsent(cell, key -> new TreeMap<>()).merge(why, EVERY, Integer::sum);
+        });
+        if (build.verified() / 100 == band && build.verified() < build.total()) return;
+        times.sort(null);
+        if (!times.isEmpty()) log.info("LATE_BAND house={} blocks={} cells={} mean={} median={} worst={} {}", name, band * 100, times.size(),
+                times.stream().mapToInt(t -> t).sum() / times.size(), times.get(times.size() / 2), times.getLast(),
+                sum.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue(Comparator.reverseOrder())).limit(14)
+                        .map(e -> e.getKey() + ":" + e.getValue() / times.size()).toList());
+        band = build.verified() / 100;
+        times.clear();
+        sum = new TreeMap<>();
+    }
 
     LateBlocks(Logger log, String name) {
         this.log = log;
@@ -29,6 +62,7 @@ final class LateBlocks {
 
     void look(SchematicBuild build, int now) {
         int left = build.total() - build.verified();
+        if (!over && build.verified() > 0 && (left == 0 || now % EVERY == 0)) bands(build, now);
         if (over || left > 0 && now % EVERY != 0 || build.verified() == 0 || left > COUNT) return;
         var open = build.waits(COUNT);
         for (var cell : new HashSet<>(waits.keySet())) if (!open.containsKey(cell))

@@ -214,6 +214,13 @@ class SchematicRouteTest {
         assertTrue(steps.size() >= 4, "route " + steps);
         for (int i = 1; i < steps.size(); i++)
             assertTrue(steps.get(i - 1).y() - steps.get(i).y() <= SchematicRoute.SAFE_DROP, "no deep drop " + steps);
+        // A way round of some twenty blocks as well: along the wall to its stair and back again.
+        var wall = new Yard();
+        for (int x = 0; x <= 9; x++) for (int y = 0; y < 4; y++) wall.block(x, y, 0);
+        for (int x = 10; x <= 12; x++) for (int y = 0; y < 13 - x; y++) wall.block(x, y, 0);
+        var round = SchematicRoute.find(wall, new Cell(0, 4, 0), new Cell(0, 0, 3), new Cell(-4, -1, -4), new Cell(16, 8, 6), 2500);
+        assertTrue(round.size() > 20, "route " + round);
+        assertTrue(SchematicRoute.safeDescent(round), "no deep drop " + round);
         // Four blocks is the deepest fall. Five is too far.
         var four = new Yard();
         for (int y = 0; y < 4; y++) four.block(0, y, 0);

@@ -25,6 +25,12 @@ final class TreeBook implements AutoCloseable {
 
     static long pause(int misses) { return PAUSES[Math.clamp(misses, 0, PAUSES.length - 1)]; }
 
+    /**
+     * Whether somebody who needs wood now finishes this tree on the way. After a visit that cut nothing it is left to those who have time for it. For the last
+     * log of an oak a builder of the 25th walked 500 ticks and did not get there, tried again 200 ticks later, and then a mate went.
+     */
+    static boolean onTheWay(int misses) { return misses == 0; }
+
     /** Logs of the same wood the worker needs in the pack to raise themselves until the lowest log is in reach. */
     static int lifts(int foot, int lowest) { return Math.max(0, lowest - foot - 6); }
 

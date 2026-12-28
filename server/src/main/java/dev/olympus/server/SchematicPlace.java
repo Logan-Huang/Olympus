@@ -47,8 +47,10 @@ final class SchematicPlace {
         return Vec3.atBottomCenterOf(stance).add(0, lift(level, stance) + EYE, 0);
     }
 
-    /** A planned click from a feet cell. support is the clicked block, face its clicked side. */
-    record Aim(BlockPos stance, BlockPos support, Direction face, Vec3 point, boolean sneak) {}
+    /** A planned click from a feet cell. support is the clicked block, face its clicked side, foot the {@link CornerStep corner} it takes, or null. */
+    record Aim(BlockPos stance, BlockPos support, Direction face, Vec3 point, boolean sneak, Vec3 foot) {
+        Aim(BlockPos stance, BlockPos support, Direction face, Vec3 point, boolean sneak) { this(stance, support, face, point, sneak, null); }
+    }
 
     /** Whether a predicted or actual state is on the way to the target. Only placement properties count. */
     static SchematicRules.Progress progress(BlockState want, BlockState have) {
@@ -125,7 +127,20 @@ final class SchematicPlace {
      * At most six faces with nine points each, and never more rays than the budget.
      */
     static Aim plan(EntityPlayerMPFake p, BlockPos stance, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
-        return plan(p, stance, p.onGround() && stance.equals(p.blockPosition()), target, want, stack, budget);
+        var aim = plan(p, stance, p.onGround() && stance.equals(p.blockPosition()), target, want, stack, budget);
+        return aim != null || miss != ClickStats.Miss.STATE && miss != ClickStats.Miss.EDGE ? aim : corner(p, stance, target, want, stack, budget);
+    }
+
+    /** The same from the corner of that footing, for a block that turns with the builder. Only where the body has room there. */
+    private static Aim corner(EntityPlayerMPFake p, BlockPos stance, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
+        var off = CornerStep.off(stance, target, ClickSpots.look(want));
+        if (off == null) return null;
+        var foot = Vec3.atBottomCenterOf(stance).add(off.x, lift(p.level(), stance), off.z);
+        if (!p.level().noCollision(p, p.getDimensions(net.minecraft.world.entity.Pose.STANDING).makeBoundingBox(foot).deflate(1e-4))) return null;
+        var before = miss;
+        var found = find(p, stance, foot.add(0, EYE, 0), false, target, want, stack, budget);
+        miss = found == null ? before : ClickStats.Miss.NONE;
+        return found == null ? null : new Aim(found.stance(), found.support(), found.face(), found.point(), found.sneak(), foot);
     }
 
     /** The same from where the eyes are in this very tick, in the middle of a step or a jump. Good for a click right now. */
@@ -133,14 +148,27 @@ final class SchematicPlace {
         return plan(p, p.blockPosition(), true, target, want, stack, budget);
     }
 
-    private static Aim plan(EntityPlayerMPFake p, BlockPos stance, boolean here, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
+    /** The same from where the eyes come at the top of a jump on that footing, see {@link JumpLay}. It says that the jump is worth it. The click is worked out up there. */
+    static Aim aloft(EntityPlayerMPFake p, BlockPos stance, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
         int had = Math.max(0, budget[0]);
         miss = ClickStats.Miss.NONE;
-        var aim = find(p, stance, here, target, want, stack, budget);
+        var aim = find(p, stance, eye(p.level(), stance).add(0, JumpLay.TOP, 0), false, target, want, stack, budget);
         if (aim != null) miss = ClickStats.Miss.NONE;
         stats.search(miss, had - Math.max(0, budget[0]));
         return aim;
     }
+
+    private static Aim plan(EntityPlayerMPFake p, BlockPos stance, boolean here, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
+        int had = Math.max(0, budget[0]);
+        miss = ClickStats.Miss.NONE;
+        var aim = find(p, stance, here ? p.getEyePosition() : eye(p.level(), stance), here, target, want, stack, budget);
+        if (aim != null) miss = ClickStats.Miss.NONE;
+        stats.search(miss, had - Math.max(0, budget[0]));
+        return aim;
+    }
+
+    /** Whether the face of this click only shows from a jump. */
+    static boolean leaps(net.minecraft.world.level.BlockGetter level, Aim aim) { return aim.face() == Direction.UP && aim.point().y > eye(level, aim.stance()).y; }
 
     /** Keep what came closest. */
     private static void miss(ClickStats.Miss reason) { if (reason.ordinal() > miss.ordinal()) miss = reason; }
@@ -150,7 +178,7 @@ final class SchematicPlace {
      * taken the support away, while the builder was busy or on the way.
      */
     static boolean holds(EntityPlayerMPFake p, Aim aim) {
-        var hit = ray(p, eye(p.level(), aim.stance()), aim.point());
+        var hit = ray(p, aim.foot() == null ? eye(p.level(), aim.stance()).add(0, leaps(p.level(), aim) ? JumpLay.TOP : 0, 0) : aim.foot().add(0, EYE, 0), aim.point());
         if (hit != null && hit.getBlockPos().equals(aim.support()) && hit.getDirection() == aim.face()) return true;
         miss = ClickStats.Miss.STALE;
         stats.stale();
@@ -168,8 +196,7 @@ final class SchematicPlace {
     }
 
     /** @param here the eyes are at this footing now. Otherwise they are where they will be there. */
-    private static Aim find(EntityPlayerMPFake p, BlockPos stance, boolean here, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
-        var eye = here ? p.getEyePosition() : eye(p.level(), stance);
+    private static Aim find(EntityPlayerMPFake p, BlockPos stance, Vec3 eye, boolean here, BlockPos target, BlockState want, ItemStack stack, int[] budget) {
         if (eye.distanceTo(Vec3.atCenterOf(target)) > REACH + 0.9) { miss(ClickStats.Miss.FAR); return null; }
         var level = p.level();
         // The server would refuse both of these clicks. No ray is worth looking for one.

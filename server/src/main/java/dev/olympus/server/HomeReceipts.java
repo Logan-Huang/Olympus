@@ -39,7 +39,7 @@ final class HomeReceipts implements AutoCloseable {
         // At most as many as the archive holds, 64.
         for (var site : sites) {
             var key = HomeStores.key(site);
-            if (!site.complete() || homes.surveyed(key) || retry.getOrDefault(key, 0) > now) continue;
+            if (!due(site, homes::surveyed) || retry.getOrDefault(key, 0) > now) continue;
             retry.put(key, now + RETRY);
             try {
                 library.recipes(SchematicRecipes.capture(server));
@@ -50,6 +50,11 @@ final class HomeReceipts implements AutoCloseable {
                 Olympus.LOG.info("event=storage_survey_deferred name={} reason={}", site.name(), unavailable.getMessage());
             }
         }
+    }
+
+    /** Whether the boxes of this house are still to be looked for. */
+    static boolean due(SchematicArchive.Site site, java.util.function.Predicate<String> surveyed) {
+        return site.stands() && !surveyed.test(HomeStores.key(site));
     }
 
     @Override public void close() { library.close(); }

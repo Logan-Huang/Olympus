@@ -73,14 +73,17 @@ final class MaterialAccess {
 
     final Facts facts;
     final Routes routes;
+    /** The same for a house that somebody has ordered: what nobody has seen yet is looked for. */
+    final Routes ordered;
     private final Skills skills;
     private final Map<String, Way> ways;
     private final Map<String, Entry> items;
 
-    private MaterialAccess(Facts facts, Skills skills, Routes routes, Map<String, Way> ways) {
+    private MaterialAccess(Facts facts, Skills skills, Routes routes, Routes ordered, Map<String, Way> ways) {
         this.facts = facts;
         this.skills = skills;
         this.routes = routes;
+        this.ordered = ordered;
         this.ways = ways;
         var paid = SchematicMaterials.payable(facts.stock(), routes);
         var items = new LinkedHashMap<String, Entry>();
@@ -98,19 +101,19 @@ final class MaterialAccess {
 
     /** Judge everything anew. Some twenty milliseconds, so not on the server thread. */
     static MaterialAccess of(Facts facts, Skills skills) {
-        var routes = routes(facts, skills);
+        var routes = routes(facts, skills, Set.of());
         var ways = new HashMap<String, Way>();
         for (var row : BlockFamilies.rows().values()) ways.computeIfAbsent(row.item(), item -> {
             boolean open = routes.open(item);
             return new Way(open, routes.price(item), open ? price(item, routes) : missing(item, routes, facts, skills));
         });
-        return new MaterialAccess(facts, skills, routes, ways);
+        return new MaterialAccess(facts, skills, routes, routes(facts, skills, MaterialGates.searched(facts.shut(), facts.known())), ways);
     }
 
     /** The same tools and places with other packs and chests. Cheap enough for every survey. */
     MaterialAccess stocked(Map<String, Integer> stock) {
         return stock.equals(facts.stock()) ? this
-                : new MaterialAccess(new Facts(facts.known(), stock, facts.tools(), facts.shut()), skills, routes, ways);
+                : new MaterialAccess(new Facts(facts.known(), stock, facts.tools(), facts.shut()), skills, routes, ordered, ways);
     }
 
     /** How many pieces the stock alone pays for, up to a thousand. */
@@ -126,15 +129,17 @@ final class MaterialAccess {
         return low;
     }
 
-    /** A tool that the crew can make opens its sources, and those may open the next tool. Wood, stone, iron, diamond: four rounds. */
-    private static Routes routes(Facts facts, Skills skills) {
+    /** A tool that the crew can make opens its sources, and those may open the next tool. Wood, stone, iron, diamond: four rounds.
+     * @param searched closed ones that somebody goes and looks for */
+    private static Routes routes(Facts facts, Skills skills, Set<String> searched) {
         var shut = new HashSet<>(facts.shut().keySet());
+        shut.removeAll(searched);
         var waiting = new HashMap<String, String>();
         skills.tools().forEach((source, tool) -> { if (!facts.tools().contains(tool)) waiting.put(source, tool); });
         for (int round = 0; ; round++) {
             var closed = new HashSet<>(shut);
             closed.addAll(waiting.keySet());
-            var routes = SchematicMaterials.routes(skills.recipes(), skills.sources(), closed, skills.kinds());
+            var routes = SchematicMaterials.routes(skills.recipes(), skills.sources(), closed, searched, skills.kinds());
             if (round == 8 || !waiting.values().removeIf(routes::open)) return routes;
         }
     }

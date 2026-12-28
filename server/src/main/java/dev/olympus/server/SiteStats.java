@@ -74,9 +74,24 @@ final class SiteStats {
         slowest = Math.max(slowest, nanos);
     }
 
+    /** Falls that hurt, and the health they cost. */
+    private int falls;
+    private double bruises;
+
+    /** One look at each builder and tick. @param before the health at the look before, @param fell whether the last hurt was a fall */
+    void fell(double before, double health, boolean fell) {
+        if (!fell || health >= before) return;
+        falls++;
+        bruises += before - health;
+    }
+
+    String falls() { return falls + "/" + Math.round(bruises); }
+
     int ticks() { return ticks; }
     int paid() { return paid; }
     int deferrals() { return deferred; }
+    /** Cells of ground cleared so far. */
+    int cleared() { return dug; }
     int scaffoldUp() { return raised; }
     int scaffoldDown() { return lowered; }
     int faces() { return faces; }

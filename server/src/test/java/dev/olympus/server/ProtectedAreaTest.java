@@ -40,4 +40,12 @@ class ProtectedAreaTest {
             assertThrows(IOException.class, () -> ProtectedArea.read(file));
         }
     }
+
+    @Test void theSamePlaceInAnotherWorldIsHeldButNotProtected() {
+        var area = new ProtectedArea("minecraft:overworld", 0, 60, 0, 9, 70, 9);
+        assertTrue(area.holds(9, 70, 0));
+        assertTrue(area.contains("minecraft:overworld", 9, 70, 0));
+        assertFalse(area.contains("minecraft:the_nether", 9, 70, 0));
+        assertFalse(area.holds(10, 70, 0));
+    }
 }

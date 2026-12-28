@@ -34,7 +34,33 @@ import java.util.stream.Collectors;
  * order of the twin scene from the bare ground, {@code keep} a larger house of three floors, {@code wing} its west end.
  * {@code parts} is the lodge with the exact bill at the site, as after the trips: every builder holds two or three kinds of it
  * and gets nothing more but earth, so it also counts who can lay what, and what is handed over.
+ * {@code top} is the end of that lodge: everything up to the lowest course of the roof stands, and the packs hold what lay in them at
+ * r6-p2-lodge1b and r3-p1-lodge1a of the 25th. Whoever has the bricks has no earth, every second one of the others has
+ * twelve, and round the plot there is rock and no soil. In five lodges the last cell was open for 1,060 to 2,640 ticks with its piece in somebody's pack.
+ * {@code end} is the same for a crew that has built what stands and knows the rooms inside. In {@code top} nobody has ever seen them, so
+ * nobody finds a way in, and at the lodges everybody does.
+ * {@code eave} is the last eighth of r7-n38b-lodge1b: exactly the 151 blocks that were open at tick 7,800, with the logs in few packs as there. The
+ * first log of the row along the south eave stayed open for 1,640 ticks, and 26 of the last 43 blocks hung on it.
+ * {@code beam} is one beam of twenty logs nine blocks over the ground, between two posts that stand, with logs and earth for everybody.
  * {@code -PlabTicks} is the budget of one case. A house that uses it up is counted by what stands.
+ * {@code late} is the west end of the lodge and {@code later} the whole of it for a crew that has everything but the stone bricks and the
+ * furnaces. Those come from tick 1,500 on, ten in 100 ticks, as they come out of a row of furnaces. At three lodges of the 25th the house
+ * stood at 150 to 200 blocks for 1,200 ticks with 260 boards and logs beside it, because the lowest course of the walls was not burnt yet.
+ * {@code latelatch} is {@code late}, but all bricks come at the moment when earth stands in the cell of a brick under a post, and for 300 ticks
+ * nobody has a log. At a lodge of the 26th the builder went to a furnace between the earth and the post. The post then waited for the
+ * brick below it, the brick for the post it had lent its cell to, and 14 of 1,240 blocks were missing for good.
+ * {@code latehill} is {@code later} with 1,080 cells of earth where the north side of the house goes. The crew has no shovels, digs the earth
+ * it climbs on, one in three has the logs and the others have the boards, and the bricks come from tick 3,000 on. At two lodges of the 26th
+ * the posts of the open side stood three blocks high from tick 2,400 to 4,600, with 80 to 130 logs in the packs beside them, until the
+ * last ground on the other side was gone. {@code LAB_LATE} says every 500 ticks what stands, how much earth is left and how far the logs have got.
+ * {@code lateditch} is the west end of the lodge as it stands but for the lowest four courses at two places: a post, and a plain wall with the
+ * floor behind it. The bricks come late. A bank of earth four blocks high runs round the house, and the ditch between them, one block wide, is closed
+ * at both ends. In {@code lateearth} the ditch is open to the west, the whole wall stands, and in two cells under it the earth of the hill is left.
+ * {@code latehill} ended there twice, with 1,235 and 1,236 of 1,240 blocks for good.
+ * {@code post} is the finished lodge without one of its corner posts, a different one for each of eight copies: the upper four logs, then the whole
+ * post. One builder in the yard has the logs and some earth. In s01-last1 the logs of such a post were with somebody up on the eave, and the
+ * house stayed at 1,233 of 1,240 with "no reachable click" for it. {@code postup} is that: the one with the logs is put on the eave across the
+ * house, and from tick 600 on somebody in the yard has logs and earth as well.
  */
 public final class CrewPaceProbe implements SiteLab {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
@@ -58,11 +84,17 @@ public final class CrewPaceProbe implements SiteLab {
         final ClimbLedger climbs = new ClimbLedger(TRACE);
         final LateBlocks late;
         SchematicBuild build;
+        /** How the crew gets to its work, and what brakes it. */
+        final WayCount ways = new WayCount(LOG);
         /** Every open cell and temporary block with what it waits for, as last written down. */
         final Map<String, String> traced = new HashMap<>();
         /** Temporary blocks that stood at the last look, and how often each was laid. */
         Set<String> stood = Set.of();
         final Map<String, Integer> laid = new TreeMap<>();
+        /** The crew knows what it has built. */
+        boolean toured;
+        /** When the first earth stood in the cell of a brick. */
+        int latched = -1;
         int age = -80, failures, reported, last, lastAt, still;
 
         Run(Order order, BlockPos origin, List<Agent> crew) {
@@ -146,31 +178,51 @@ public final class CrewPaceProbe implements SiteLab {
         if (run.age == -20) for (var agent : run.crew) {
             var p = SiteStage.player(server, agent);
             p.getInventory().clearContent();
-            for (var tool : List.of("iron_pickaxe", "iron_shovel", "iron_axe")) SiteStage.give(p, tool, 1);
+            for (var tool : hill(run) ? List.of("iron_axe") : List.of("iron_pickaxe", "iron_shovel", "iron_axe")) SiteStage.give(p, tool, 1);
             p.setHealth(p.getMaxHealth());
         }
+        if (run.age == -60) stands(level, run);
         if (run.age < 0) return true;
         var plan = plans.computeIfAbsent(run.order.house, this::analyze);
         if (run.order.house.equals("parts")) {
             if (run.age == 0) deal(server, run, plan);
             if (run.age % 10 == 0) for (var agent : run.crew) earth(SiteStage.player(server, agent));
         }
-        else if (run.age % 10 == 0) for (var agent : run.crew) stock(SiteStage.player(server, agent), plan);
+        else if (roofless(run) || run.order.house.equals("beam")) {
+            if (run.age == (knows(run) ? looks(run) : 0)) packs(server, run, plan);
+        }
+        else if (run.age % 10 == 0) for (var agent : run.crew) stock(SiteStage.player(server, agent), plan, run, run.crew.indexOf(agent));
+        if (run.order.house.equals("postup")) {
+            if (run.age == looks(run)) SiteStage.put(SiteStage.player(server, run.crew.getFirst()), run.origin.offset(post(run)[0] > 12 ? 2 : 23, 8, 0));
+            if (run.age == 600) {
+                var p = SiteStage.player(server, run.crew.get(1));
+                SiteStage.give(p, "spruce_log", 8);
+                SiteStage.give(p, "dirt", 12);
+            }
+        }
+        if (run.order.house.equals("latelatch")) latch(server, run, plan);
+        else if (late(run)) bricks(server, run, plan);
         if (run.age == 0) {
             run.build = new SchematicBuild(plan, run.origin, run.crew, tasks, archive, recipes, null);
+            // Somebody waits for the house, as at the lodges.
+            run.build.awaited = late(run);
+            run.ways.plot(run.build, plan);
             tasks.claims().reserveYard(run.build, run.build.area());
-            for (var agent : run.crew) start(server, run, agent);
+            for (var agent : run.crew) if (agent == run.crew.getFirst() || !knows(run)) start(server, run, agent);
             return true;
         }
+        if (run.age == looks(run) && knows(run)) for (var agent : run.crew) if (agent != run.crew.getFirst()) start(server, run, agent);
         for (var agent : run.crew) {
             var p = SiteStage.player(server, agent);
             SiteStage.check(p != null && p.isAlive(), "Lost " + agent.alias());
             p.getFoodData().setFoodLevel(20);
+            run.ways.look(agent.alias(), p, "building " + run.order.name, run.age);
             if (run.again.getOrDefault(agent, -1) == run.age) {
                 run.build.transfer(agent, agent);
                 start(server, run, agent);
             }
         }
+        if (!run.toured && knows(run)) run.toured = tour(run);
         run.climbs.tick(run.build);
         run.late.look(run.build, run.age);
         for (var action : run.build.actions()) run.doing.merge(action.replaceAll("^[^\\[]*", "").replaceAll("-?\\d+, -?\\d+, -?\\d+", "*"), 1, Integer::sum);
@@ -183,6 +235,7 @@ public final class CrewPaceProbe implements SiteLab {
         // The last blocks take as long as the first thousand. Say every time what is left and what everybody does about it.
         if (done * 100L >= 97L * total && run.age % 100 == 0) LOG.info("LAB_TAIL case={} copy={} age={} left={} open={} scaffold={} crew={}", run.order.name, run.order.copy, run.age,
                 total - done, run.build.open(12), run.build.stats().scaffoldUp() - run.build.stats().scaffoldDown(), run.build.actions());
+        if (done < total && done * 100L >= 97L * total && run.age % 2000 == 0) map(server.overworld(), run);
         if (run.age % 5 == 0) {
             var now = new HashSet<String>();
             for (var line : run.build.standing(600)) {
@@ -215,6 +268,7 @@ public final class CrewPaceProbe implements SiteLab {
                 .sorted(Map.Entry.<String, Integer>comparingByValue().reversed()).limit(16).map(e -> e.getKey() + "=" + e.getValue()).toList());
         LOG.info("LAB_RESULT climbs case={} copy={} {}", run.order.name, run.order.copy, run.climbs.line(s));
         LOG.info("LAB_RESULT plans case={} copy={} {}", run.order.name, run.order.copy, run.climbs.plans());
+        run.ways.report(run.order.name + "-" + run.order.copy);
         for (var line : run.climbs.lines) LOG.info("TRACE {} {}", run.order.name, line);
         if (!built) LOG.info("LAB_RESULT last case={} copy={} status=\"{}\" actions={}", run.order.name, run.order.copy, run.build.status(), run.build.actions());
         results.computeIfAbsent(run.order.name, k -> new ArrayList<>()).add(new double[]{pace, run.age, pace / run.order.crew});
@@ -262,21 +316,194 @@ public final class CrewPaceProbe implements SiteLab {
             SiteStage.give(SiteStage.player(server, run.crew.get(next++ % run.crew.size())), due.getKey(), Math.min(32, left));
     }
 
+    /** Blocks round the plot without soil. */
+    private static final int ROCK = 20;
+
+    /** Ticks in which one builder counts what stands at the end of a lodge. Before that the crew takes the whole house for open and saws wood for all of it. */
+    private static final int LOOKS = 12;
+
+    /** With as many boards in the packs as at that lodge the logs would still all be sawn after so short a look. */
+    private static int looks(Run run) { return run.order.house.equals("eave") || post(run) != null ? 60 : LOOKS; }
+
+    private static boolean roofless(Run run) { return run.order.house.equals("top") || knows(run); }
+
+    /** The crew has built what stands. */
+    private static boolean knows(Run run) { return run.order.house.equals("end") || run.order.house.equals("eave") || post(run) != null; }
+
+    /** The corner posts of {@code post}: x, z and the lowest open log. The end of the wall plate on top is open as well. */
+    private static final int[][] POSTS = {{23, 1, 4}, {2, 1, 4}, {23, 12, 4}, {2, 12, 4}, {23, 1, 1}, {2, 1, 1}, {23, 12, 1}, {2, 12, 1}};
+    private static int[] post(Run run) { return run.order.house.startsWith("post") ? POSTS[(run.order.copy - 1) % POSTS.length] : null; }
+
+    /** Rows along x that were open at the lodge: height, z, first and last x. The doors are open too. */
+    private static final int[][] OPEN = {{4, 1, 23, 23}, {5, 1, 23, 23}, {6, 1, 23, 23}, {4, 5, 2, 2}, {5, 5, 2, 2}, {6, 5, 2, 2},
+            {5, 2, 5, 5}, {6, 2, 3, 5}, {6, 2, 19, 22}, {6, 3, 2, 2}, {6, 4, 2, 2}, {6, 12, 4, 5}, {6, 12, 8, 10},
+            {7, 0, 0, 0}, {7, 1, 2, 2}, {7, 1, 23, 23}, {7, 3, 2, 2}, {7, 4, 2, 2}, {7, 5, 2, 2}, {7, 12, 2, 10}, {7, 13, 0, 11},
+            {8, 3, 2, 2}, {8, 4, 2, 2}, {8, 5, 2, 2}, {8, 11, 6, 15}, {8, 12, 0, 10}, {9, 2, 0, 2}, {9, 3, 2, 2}, {9, 4, 2, 2}, {9, 5, 2, 2}, {9, 10, 6, 15}, {9, 11, 4, 15},
+            {10, 3, 0, 2}, {10, 4, 2, 2}, {10, 5, 2, 2}, {10, 9, 5, 16}, {10, 10, 6, 15}, {11, 4, 1, 2}, {11, 5, 1, 2}, {11, 6, 1, 1}, {11, 7, 1, 1}, {11, 8, 1, 2}, {11, 9, 1, 1}, {11, 9, 5, 16}};
+
+    /** How the pieces lay in the packs there. What is over goes into one more. */
+    private static final Map<String, List<Integer>> HELD = Map.of("_log", List.of(21, 15, 6, 3, 1, 1, 1), "_planks", List.of(60, 3, 1, 1, 1), "stone_bricks", List.of(4, 4, 3), "glass", List.of(5, 3, 3, 2));
+
+    /** What stands under the roof when the crew comes. At the end of a lodge the doors are still open cells, and nobody of a crew goes through a closed one. */
+    private static boolean stands(Run run, int x, int y, int z, String id) {
+        var post = post(run);
+        if (post != null) return x != post[0] || z != post[1] || y < post[2] || y > 7;
+        if (knows(run) && id.contains("_door")) return false;
+        return run.order.house.equals("eave") ? Arrays.stream(OPEN).noneMatch(row -> row[0] == y && row[1] == z && x >= row[2] && x <= row[3]) : y <= 8;
+    }
+
+    /** Whoever has laid the walls has seen the rooms between them, and the ground around. Everything under the roof counts as looked at. */
+    private static boolean tour(Run run) {
+        SchematicSight sight = ClickAudit.get(run.build, "sight");
+        if (sight == null) return false;
+        for (var at : BlockPos.betweenClosed(run.origin.offset(-3, -1, -3), run.origin.offset(28, run.order.house.equals("eave") || post(run) != null ? 13 : 9, 16))) sight.learn(at);
+        return true;
+    }
+
+    /** What stands before the crew comes: the lodge under its roof on bare rock, or the posts of the beam. */
+    private static void stands(ServerLevel level, Run run) {
+        if (hill(run)) SiteStage.stand(level, run.origin, earthworks());
+        if (run.order.house.equals("lateditch") || run.order.house.equals("lateearth")) SiteStage.stand(level, run.origin, ditch(run.order.house.equals("lateearth")));
+        boolean top = roofless(run);
+        if (!top && !run.order.house.equals("beam")) return;
+        var plan = house(run.order.house);
+        var up = new LinkedHashMap<BlockPos, String>();
+        if (top) for (int x = -ROCK; x < 26 + ROCK; x++) for (int z = -ROCK; z < 14 + ROCK; z++) for (int y = -3; y < 0; y++) up.put(new BlockPos(x, y, z), "minecraft:stone");
+        plan.forEach((at, id) -> { if (top ? stands(run, at.getX(), at.getY(), at.getZ(), id) : id.endsWith("stone_bricks")) up.put(at, id); });
+        SiteStage.stand(level, run.origin, up);
+    }
+
+    /** The bill of what is still to be laid. Boards and logs in a few big packs, bricks by fours, and earth for a climb with every second builder. */
+    private static void packs(MinecraftServer server, Run run, SchematicPlan plan) {
+        boolean top = roofless(run);
+        var bill = new TreeMap<String, Integer>();
+        for (var t : plan.targets) if (top ? !stands(run, t.x(), t.y(), t.z(), t.item()) : !t.item().equals("stone_bricks")) bill.merge(t.item(), t.units(), Integer::sum);
+        int next = 0;
+        if (run.order.house.equals("eave")) for (var due : bill.entrySet()) {
+            int left = due.getValue();
+            for (int load : HELD.entrySet().stream().filter(e -> due.getKey().endsWith(e.getKey())).findFirst().map(Map.Entry::getValue).orElse(List.of())) {
+                if (left <= 0) break;
+                SiteStage.give(SiteStage.player(server, run.crew.get(next++ % run.crew.size())), due.getKey(), Math.min(load, left));
+                left -= load;
+            }
+            if (left > 0) SiteStage.give(SiteStage.player(server, run.crew.get(next++ % run.crew.size())), due.getKey(), left);
+        }
+        else for (var due : bill.entrySet()) {
+            int load = !top ? Math.ceilDiv(due.getValue(), run.crew.size()) : due.getKey().equals("stone_bricks") ? 4 : due.getKey().endsWith("_log") ? 16 : 32;
+            for (int left = due.getValue(); left > 0; left -= load)
+                SiteStage.give(SiteStage.player(server, run.crew.get(next++ % run.crew.size())), due.getKey(), Math.min(load, left));
+        }
+        // One log more than the bill. A board lost under somebody's feet cost a log, and then the round measured luck and not time.
+        if (knows(run)) run.crew.stream().map(a -> SiteStage.player(server, a)).filter(p -> SchematicSupply.held(p).containsKey("spruce_log"))
+                .findFirst().ifPresent(p -> SiteStage.give(p, "spruce_log", 1));
+        for (int i = 0; i < run.crew.size(); i++) {
+            var p = SiteStage.player(server, run.crew.get(i));
+            if (!top || i % 2 == 0 && !SchematicSupply.held(p).containsKey("stone_bricks")) SiteStage.give(p, "dirt", top ? 12 : 16);
+        }
+        LOG.info("LAB_PACE packs case={} bill={} {}", run.order.name, bill, run.crew.stream().map(a -> a.alias() + SchematicSupply.held(SiteStage.player(server, a))).toList());
+    }
+
     private static void earth(EntityPlayerMPFake p) {
         int have = SchematicSupply.held(p).getOrDefault("dirt", 0);
         if (have < 24) SiteStage.give(p, "dirt", 64 - have);
     }
 
     /** A full pack of every material of the plan, and earth to climb on. Stands in for a chest at the elbow. */
-    private static void stock(EntityPlayerMPFake p, SchematicPlan plan) {
+    private static void stock(EntityPlayerMPFake p, SchematicPlan plan, Run run, int who) {
         var bill = new TreeMap<String, Integer>();
-        for (var t : plan.targets) bill.merge(t.item(), t.units(), Integer::sum);
-        bill.put("dirt", 64);
+        boolean late = late(run), noLogs = run.latched >= 0 && run.age < run.latched + NO_LOGS || hill(run) && who % 3 != 0;
+        for (var t : plan.targets) if ((!late || !burnt(t.item())) && !(noLogs && t.item().endsWith("_log")) && !(hill(run) && who % 3 == 0 && t.item().endsWith("_planks")))
+            bill.merge(t.item(), t.units(), Integer::sum);
+        if (!hill(run)) bill.put("dirt", 64);
         var held = SchematicSupply.held(p);
         bill.forEach((id, due) -> {
             int want = Math.min(64, due), have = held.getOrDefault(id, 0);
             if (have < Math.min(want, 24)) SiteStage.give(p, id, want - have);
         });
+    }
+
+    private static boolean hill(Run run) { return run.order.house.equals("latehill"); }
+
+    /** Earth four blocks high over the north side of the plan and the yard before it. */
+    private static Map<BlockPos, String> earthworks() {
+        var out = new LinkedHashMap<BlockPos, String>();
+        for (int x = -2; x < 28; x++) for (int z = -2; z <= 6; z++) for (int y = 0; y < 4; y++) out.put(new BlockPos(x, y, z), "minecraft:dirt");
+        return out;
+    }
+
+    /** The ground floor and the yard from above, for a house that does not get finished: a digit is how many cells of the first four stand from below,
+     * a letter a block in the lowest one that is neither earth nor of the plan. */
+    private static void map(ServerLevel level, Run run) {
+        var plan = house(run.order.house);
+        for (int z = -4; z < 18; z++) {
+            var row = new StringBuilder();
+            for (int x = -4; x < 30; x++) {
+                int up = 0;
+                while (up < 4 && !level.getBlockState(run.origin.offset(x, up, z)).isAir()) up++;
+                var low = level.getBlockState(run.origin.offset(x, 0, z));
+                row.append(up == 0 ? "." : low.is(net.minecraft.world.level.block.Blocks.DIRT) || plan.containsKey(new BlockPos(x, 0, z)) ? String.valueOf(up)
+                        : net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(low.getBlock()).getPath().substring(0, 1));
+            }
+            LOG.info("LAB_MAP case={} copy={} age={} z={} {}", run.order.name, run.order.copy, run.age, z, row);
+        }
+    }
+
+    /** What stands beside the bank, and the bank. */
+    private static Map<BlockPos, String> ditch(boolean earth) {
+        var out = house("lateditch");
+        if (earth) for (int x : new int[]{4, 9}) out.put(new BlockPos(x, 0, 1), "minecraft:dirt");
+        else for (int x : new int[]{7, 9}) for (int y = 0; y < 4; y++) out.remove(new BlockPos(x, y, 1));
+        // Nobody digs beyond the plan, so the bank runs round it on three sides. Only the open east end leads in, over the floor.
+        for (int x = earth ? 0 : -2; x < 15; x++) for (int z = -2; z < 16; z++) for (int y = 0; y < 4; y++)
+            if (x < 0 || z < 0 || z > 13 || x > 11 && (z < 1 || z > 12)) out.put(new BlockPos(x, y, z), "minecraft:dirt");
+        return out;
+    }
+
+    /** When the first bricks come, how many at a time, and how long that takes. */
+    private static final int BRICKS = 1_500, HILL_BRICKS = 3_000, BATCH = 10, EACH = 100;
+
+    /** Ticks without a log in any pack. */
+    private static final int NO_LOGS = 300;
+
+    /** The logs go and the bricks come as soon as the first earth stands in a cell of the lowest course that a brick belongs in. */
+    private static void latch(MinecraftServer server, Run run, SchematicPlan plan) {
+        if (run.build == null || run.latched >= 0) return;
+        var bricks = plan.targets.stream().filter(t -> t.y() == 0 && t.item().equals("stone_bricks")).map(t -> t.x() + ",0," + t.z() + "=").toList();
+        var lent = run.build.standing(600).stream().filter(line -> line.contains("=face") && bricks.stream().anyMatch(line::startsWith)).toList();
+        if (lent.isEmpty()) return;
+        run.latched = run.age;
+        int due = plan.targets.stream().filter(t -> t.item().equals("stone_bricks")).mapToInt(SchematicPlan.Target::units).sum();
+        for (var agent : run.crew) {
+            var p = SiteStage.player(server, agent);
+            for (int slot = 0; slot < p.getInventory().getContainerSize(); slot++)
+                if (p.getInventory().getItem(slot).is(net.minecraft.tags.ItemTags.LOGS)) p.getInventory().setItem(slot, net.minecraft.world.item.ItemStack.EMPTY);
+            SiteStage.give(p, "stone_bricks", Math.ceilDiv(due + BATCH, run.crew.size()));
+            if (agent == run.crew.getFirst() && plan.targets.stream().anyMatch(t -> t.item().equals("furnace"))) SiteStage.give(p, "furnace", 2);
+        }
+        LOG.info("LAB_LATCH case={} copy={} age={} lent={}", run.order.name, run.order.copy, run.age, lent);
+    }
+
+    private static boolean late(Run run) { return run.order.house.startsWith("late"); }
+    private static boolean burnt(String item) { return item.equals("stone_bricks") || item.equals("furnace"); }
+
+    /** Ten bricks in the pack of one builder after the other, until the bill is there with one batch to spare, and the furnaces with the
+     * first ones. Every 500 ticks a line says how much of the house stands with and without them. */
+    private static void bricks(MinecraftServer server, Run run, SchematicPlan plan) {
+        int due = plan.targets.stream().filter(t -> t.item().equals("stone_bricks")).mapToInt(SchematicPlan.Target::units).sum();
+        int first = hill(run) ? HILL_BRICKS : BRICKS, turn = (run.age - first) / EACH;
+        if (run.age >= first && run.age % EACH == 0 && turn * BATCH < due + BATCH) {
+            var p = SiteStage.player(server, run.crew.get(turn % run.crew.size()));
+            SiteStage.give(p, "stone_bricks", BATCH);
+            if (turn == 0 && plan.targets.stream().anyMatch(t -> t.item().equals("furnace"))) SiteStage.give(p, "furnace", 2);
+        }
+        if (run.age > 0 && run.age % 500 == 0) {
+            var level = server.overworld();
+            long laid = plan.targets.stream().filter(t -> t.item().equals("stone_bricks") && level.getBlockState(run.origin.offset(t.x(), t.y(), t.z())).is(net.minecraft.world.level.block.Blocks.STONE_BRICKS)).count();
+            long logs = plan.targets.stream().filter(t -> t.item().endsWith("_log") && level.getBlockState(run.origin.offset(t.x(), t.y(), t.z())).is(net.minecraft.tags.BlockTags.LOGS)).count();
+            long earth = !hill(run) ? 0 : earthworks().keySet().stream().filter(at -> level.getBlockState(run.origin.offset(at)).is(net.minecraft.world.level.block.Blocks.DIRT)).count();
+            LOG.info("LAB_LATE case={} copy={} age={} done={}/{} bricks={}/{} others={}/{} logs={} earth={} temporary={}", run.order.name, run.order.copy, run.age, run.build.verified(), run.build.total(),
+                    laid, due, run.build.verified() - laid, run.build.total() - due, logs, earth, run.build.standing(600).size());
+        }
     }
 
     private void start(MinecraftServer server, Run run, Agent agent) {
@@ -294,14 +521,16 @@ public final class CrewPaceProbe implements SiteLab {
     static Map<BlockPos, String> house(String name) {
         var b = new LinkedHashMap<BlockPos, String>();
         switch (name) {
-            case "lodge", "parts" -> TwinPlans.lodge().blocks().forEach((at, id) -> b.put(at, id));
+            case "lodge", "parts", "top", "end", "eave", "post", "postup", "later", "latehill" -> TwinPlans.lodge().blocks().forEach((at, id) -> b.put(at, id));
             // Without the workshop. The lower cells of a door follow their upper ones.
-            case "wing" -> TwinPlans.lodge().blocks().forEach((at, id) -> { if (at.getX() <= 11 && !id.contains("chest")) b.put(at, id); });
+            case "wing", "late", "latelatch", "lateditch", "lateearth" -> TwinPlans.lodge().blocks().forEach((at, id) -> { if (at.getX() <= 11 && !id.contains("chest")) b.put(at, id); });
             case "hut" -> { for (int x = 0; x < 9; x++) for (int z = 0; z < 9; z++) for (int y = 0; y <= 4; y++) {
                 boolean wall = x == 0 || z == 0 || x == 8 || z == 8;
                 if (y == 0 || y == 4 || wall && !(x == 4 && z == 0 && y <= 2)) b.put(new BlockPos(x, y, z), "minecraft:oak_planks");
             } }
             case "keep" -> keep(b);
+            case "beam" -> { for (int y = 0; y <= 9; y++) for (int x : new int[]{0, 21}) b.put(new BlockPos(x, y, 0), "minecraft:stone_bricks");
+                for (int x = 1; x <= 20; x++) b.put(new BlockPos(x, 9, 0), "minecraft:spruce_log[axis=x]"); }
             default -> throw new IllegalArgumentException("No such house " + name);
         }
         return b;

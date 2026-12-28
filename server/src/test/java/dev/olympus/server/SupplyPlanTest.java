@@ -38,6 +38,143 @@ class SupplyPlanTest {
 
     private static Stock here(Map<String, Integer> stock) { return new Stock(stock, stock, Map.of(), Map.of(), Map.of(), 0, OUT, 0); }
 
+    /** The panes of a lodge of the 25th came to nothing for want of sand. What lies in the fire and in the packs counts, and not a grain less is enough. */
+    /** At a lodge the wall stopped waiting between two looks, and the builder left the crew with an error on the way to no furnace. */
+    @Test void aVisitToTheFurnacesIsForSomething() {
+        assertNull(SupplyPlan.Load.visit(null));
+        assertEquals(new SupplyPlan.Load(SupplyPlan.Work.SMELT, "stone", 0), SupplyPlan.Load.visit("stone"));
+    }
+
+    private static final List<Recipe> JOINER = java.util.stream.Stream.concat(BOOK.stream(), java.util.stream.Stream.of(
+            new Recipe("sticks", Kind.CRAFT, "stick", 4, 1, 2, List.of(PLANK, PLANK)),
+            new Recipe("fence", Kind.CRAFT, "spruce_fence", 3, 3, 2, List.of(PLANK, List.of("stick"), PLANK, PLANK, List.of("stick"), PLANK)),
+            new Recipe("brick_stairs", Kind.CRAFT, "stone_brick_stairs", 4, 3, 3, List.of(List.of("stone_bricks"), NONE, NONE, List.of("stone_bricks"), List.of("stone_bricks"), NONE,
+                    List.of("stone_bricks"), List.of("stone_bricks"), List.of("stone_bricks"))),
+            new Recipe("door", Kind.CRAFT, "spruce_door", 3, 2, 3, List.of(PLANK, PLANK, PLANK, PLANK, PLANK, PLANK)))).toList();
+
+    /** @param open what could be laid now */
+    private static SupplyPlan joiner(Map<String, Integer> open, Map<String, Integer> soon, Map<String, Integer> stock) {
+        return new SupplyPlan(open, soon, soon, here(stock), 25, ways(JOINER), null);
+    }
+
+    @Test void theBoardsForTheLastDoorsComeOutOfTheOtherPacks() {
+        var open = Map.of("spruce_door", 3, "spruce_planks", 28);
+        assertEquals(new SupplyPlan.Parts("spruce_planks", 6, 3), joiner(open, open, Map.of("spruce_planks", 51)).parts("spruce_door", 3, Map.of(), false));
+        assertEquals(new SupplyPlan.Parts("spruce_planks", 4, 3), joiner(open, open, Map.of("spruce_planks", 51)).parts("spruce_door", 3, Map.of("spruce_planks", 2), false));
+        assertEquals(new SupplyPlan.Parts("spruce_log", 2, 3), joiner(open, open, Map.of("spruce_planks", 0, "spruce_log", 12)).parts("spruce_door", 3, Map.of(), false));
+        assertNull(joiner(open, open, Map.of("spruce_planks", 33)).parts("spruce_door", 3, Map.of(), false), "a cell that is open now takes one of them");
+        assertEquals(new SupplyPlan.Parts("", 0, 3), joiner(open, open, Map.of("spruce_planks", 51)).parts("spruce_door", 3, Map.of("spruce_planks", 6), false), "its own pack pays");
+        assertNull(joiner(open, open, Map.of("spruce_planks", 33)).parts("spruce_door", 3, Map.of("spruce_planks", 6), false), "and the wall needs what is in it");
+        assertNull(joiner(open, open, Map.of()).parts("spruce_door", 3, Map.of(), false));
+    }
+
+    /** Boards for the last doors are in the pack of a mate and in the store at home: the mate comes first. */
+    @Test void nobodyGoesHomeForBoardsThatAMateHas() {
+        var open = Map.of("spruce_door", 3, "spruce_planks", 28);
+        var home = Map.of("spruce_planks", 64);
+        var mate = joiner(open, open, Map.of("spruce_planks", 51));
+        assertEquals(new SupplyPlan.Parts("spruce_planks", 6, 3), mate.parts("spruce_door", 3, Map.of(), false), "asks for six of them");
+        assertFalse(mate.parts(home).containsKey("spruce_planks"), "and no visit is due");
+        var few = joiner(open, open, Map.of("spruce_planks", 20));
+        assertNull(few.parts("spruce_door", 3, Map.of(), false), "the open cells take all that the mate has");
+        assertEquals(14, few.parts(home).get("spruce_planks"), "then one brings the rest of the 34 from home");
+    }
+
+    @Test void aPieceForLaterLeavesTheNextCoursesTheirBoards() {
+        var soon = Map.of("spruce_door", 3, "spruce_planks", 60);
+        assertEquals(List.of("spruce_door"), joiner(Map.of(), soon, Map.of("spruce_planks", 51)).benched());
+        assertNull(joiner(Map.of("spruce_planks", 10), soon, Map.of("spruce_planks", 51)).parts("spruce_door", 3, Map.of(), true));
+        assertEquals(new SupplyPlan.Parts("spruce_planks", 6, 3), joiner(Map.of("spruce_planks", 10), soon, Map.of("spruce_planks", 66)).parts("spruce_door", 3, Map.of(), true));
+        assertEquals(0, joiner(Map.of(), soon, Map.of("spruce_door", 3)).missing("spruce_door"));
+    }
+
+    @Test void logsAreSawnBeforeTheBenchTakesThem() {
+        var doors = Map.of("spruce_door", 3);
+        var plan = joiner(doors, doors, Map.of("spruce_log", 5));
+        assertEquals(new SupplyPlan.Load(SupplyPlan.Work.CRAFT, "spruce_planks", 8), plan.step("spruce_door", 3, Map.of("spruce_log", 2)));
+        assertEquals(new SupplyPlan.Load(SupplyPlan.Work.CRAFT, "spruce_door", 3), plan.step("spruce_door", 3, Map.of("spruce_planks", 8)));
+        assertNull(plan.step("spruce_door", 3, Map.of("spruce_log", 1)), "it does not pay for one turn");
+        // Fewer came than it had asked for.
+        assertEquals(new SupplyPlan.Load(SupplyPlan.Work.CRAFT, "spruce_stairs", 4), plan.step("spruce_stairs", 16, Map.of("spruce_planks", 9)));
+        assertEquals("stick", plan.step("spruce_fence", 3, Map.of("spruce_planks", 6)).item());
+        assertNull(plan.step("stone_brick_stairs", 4, Map.of("cobblestone", 40)), "out of the fire");
+    }
+
+    @Test void everyPieceFromTheBenchAndNothingFromTheFire() {
+        var stairs = Map.of("spruce_stairs", 17);
+        assertEquals(new SupplyPlan.Parts("spruce_planks", 30, 17), joiner(stairs, stairs, Map.of("spruce_planks", 40)).parts("spruce_stairs", 17, Map.of(), false));
+        assertEquals(new SupplyPlan.Parts("spruce_planks", 12, 8), joiner(stairs, stairs, Map.of("spruce_planks", 20)).parts("spruce_stairs", 17, Map.of(), false), "half of them");
+        assertEquals(new SupplyPlan.Parts("spruce_planks", 6, 4), joiner(stairs, stairs, Map.of("spruce_planks", 10)).parts("spruce_stairs", 17, Map.of(), false), "one turn at the bench");
+        var fence = Map.of("spruce_fence", 3);
+        assertEquals(new SupplyPlan.Parts("spruce_planks", 6, 3), joiner(fence, fence, Map.of("spruce_planks", 9)).parts("spruce_fence", 3, Map.of(), false), "with the boards for the sticks");
+        var bricks = Map.of("stone_bricks", 4, "stone_brick_stairs", 4);
+        assertNull(joiner(bricks, bricks, Map.of("stone", 40, "stone_bricks", 40)).parts("stone_bricks", 4, Map.of(), false), "that takes no bench");
+        assertNull(joiner(bricks, bricks, Map.of("stone_bricks", 40)).parts("stone_brick_stairs", 4, Map.of(), false), "out of the fire");
+    }
+
+    /** The second seed at tick 10,400: 34 panes open, everything else laid, and everybody at the site with nothing to do. */
+    private static Load atAStand(int out, int counted, int places, int idle, Map<String, Integer> held) {
+        var stock = new Stock(held, held, Map.of(), Map.of("sand", 16 * counted), Map.of(), 0, Map.of("sand", out), 0, 0,
+                Map.of("sand", new SupplyPlan.Sent(counted, 16 * counted)), Map.of(), 0, List.of(), places > 0 ? Map.of("sand", places) : Map.of(), idle);
+        var open = Map.of("glass", 34);
+        return new SupplyPlan(open, open, open, stock, 25, ways(BOOK), null).next(held, load -> true);
+    }
+
+    @Test void whenTheWallStandsStillEverybodyGoesForWhatItWaitsFor() {
+        assertEquals(new Load(Work.GATHER, "sand", 16, true), atAStand(4, 4, 3, 15, Map.of()));
+        assertEquals("sand", atAStand(12, 12, 1, 12, Map.of()).item(), "however many are out");
+        assertNull(atAStand(4, 4, 0, 15, Map.of()), "nobody knows another place");
+        assertNull(atAStand(4, 4, 3, 7, Map.of()), "a few between two blocks are no standstill");
+        assertNull(atAStand(4, 4, 3, 15, Map.of("glass", 2)), "whoever has a pane stays");
+    }
+
+    @Test void whoeverIsLostKeepsNobodyFromAKnownPlace() {
+        assertNotNull(atAStand(6, 1, 2, 0, Map.of()), "one of six still counts, and three are due");
+        assertNull(atAStand(6, 1, 0, 0, Map.of()), "as before without a place");
+    }
+
+    /** At the order: the bill is known, and the sand lies in many small places. */
+    @Test void aFewSetOutForPoorBedsBeforeAnythingElse() {
+        int left = 0;
+        for (int out = 0; out < 8; out++) {
+            var stock = new Stock(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0, Map.of("sand", out), 0, 0, Map.of("sand", new SupplyPlan.Sent(out, 16 * out)), Map.of("sand", 2), 0,
+                    List.of("sand"), Map.of("sand", 8 - out), 0);
+            var bill = Map.of("glass", 74, "spruce_planks", 300);
+            if (new SupplyPlan(Map.of(), bill, bill, stock, 25, ways(BOOK), null).next(Map.of(), load -> true).item().equals("sand")) left++;
+        }
+        assertEquals(5, left, "a fifth of the crew");
+    }
+
+    @Test void sandIsOwedUntilEveryPaneIsCovered() {
+        var panes = Map.of("glass", 84);
+        assertTrue(plan(panes, Map.of(), 5).owed("sand"));
+        assertTrue(plan(panes, Map.of("sand", 40, "glass", 43), 5).owed("sand"));
+        assertFalse(plan(panes, Map.of("sand", 40, "glass", 44), 5).owed("sand"));
+        assertFalse(plan(panes, Map.of(), 5).owed("sandstone"));
+    }
+
+    /** Trips for sandstone brought 280 sand home. The plan sent the next ones for all of it again, and the sand went into the fire for panes. */
+    @Test void fourSandInThePacksAreASandstone() {
+        var sand = List.of("sand");
+        var book = java.util.stream.Stream.concat(BOOK.stream(), java.util.stream.Stream.of(
+                new Recipe("sandstone", Kind.CRAFT, "sandstone", 1, 2, 2, List.of(sand, sand, sand, sand)),
+                new Recipe("smooth_sandstone", Kind.SMELT, "smooth_sandstone", 1, 0, 0, List.of(List.of("sandstone"))))).toList();
+        var walls = Map.of("smooth_sandstone", 40, "glass", 10);
+        var none = plan(walls, walls, Map.of(), 5, book);
+        assertEquals(Map.of("sandstone", 40, "sand", 10), without(none.gather(), "cobblestone"));
+        var some = plan(walls, walls, Map.of("sand", 110), 5, book);
+        assertEquals(Map.of("sandstone", 15), without(some.gather(), "cobblestone"), "ten are the panes, and twenty-five stones come out of the rest");
+        assertEquals(new Load(SupplyPlan.Work.CRAFT, "sandstone", 25), some.next(Map.of("sand", 110), load -> load.item().equals("sandstone")));
+        assertEquals(new Load(SupplyPlan.Work.SMELT, "smooth_sandstone", 25), plan(walls, walls, Map.of("sandstone", 25), 5, book).next(Map.of("sandstone", 25), load -> load.item().endsWith("sandstone")));
+        assertEquals(Map.of("sandstone", 40), without(plan(Map.of("smooth_sandstone", 40), Map.of("smooth_sandstone", 40), Map.of("sand", 3), 5, book).gather(), "cobblestone"), "three are none");
+    }
+
+    private static Map<String, Integer> without(Map<String, Integer> all, String item) {
+        var rest = new java.util.HashMap<>(all);
+        rest.remove(item);
+        return rest;
+    }
+
     /** The crew sets out one after the other with empty packs, and nobody is back yet. */
     private static List<Load> setOut(Map<String, Integer> now, Map<String, Integer> all, int crew) { return setOut(now, all, crew, BOOK, true); }
 
@@ -134,13 +271,27 @@ class SupplyPlanTest {
                 .own(Map.of("cobblestone", 36)));
     }
 
+    /** Seven packs with ten stones each, none of them enough for a furnace and its load. */
+    @Test void theStonesOfTheOthersAreTheFirstLoadOfAFurnace() {
+        var bill = Map.of("stone_bricks", 88);
+        var many = new Stock(Map.of("cobblestone", 70), Map.of("cobblestone", 70), Map.of(), Map.of(), Map.of(), 0, OUT, 9);
+        assertEquals(1, new SupplyPlan(bill, bill, bill, many, 10, ways(BOOK), null).own(Map.of("cobblestone", 10, "oak_planks", 9)));
+        // Alone at the site with ten, and with seven there is no furnace to be made at all.
+        var alone = new Stock(Map.of("cobblestone", 10), Map.of("cobblestone", 10), Map.of(), Map.of(), Map.of(), 0, OUT, 9);
+        assertEquals(0, new SupplyPlan(bill, bill, bill, alone, 10, ways(BOOK), null).own(Map.of("cobblestone", 10, "oak_planks", 9)));
+        assertEquals(0, new SupplyPlan(bill, bill, bill, many, 10, ways(BOOK), null).own(Map.of("cobblestone", 7, "oak_planks", 9)));
+    }
+
     @Test void allLoadsOfStoneTogetherAreWhatTheHouseLacks() {
         assertEquals(64, SupplyPlan.share(202, 3));
         assertEquals(51, SupplyPlan.share(202, 4));
-        assertEquals(32, SupplyPlan.share(100, 6), "a stair for each is worth no less");
-        assertEquals(20, SupplyPlan.share(20, 2));
+        assertEquals(48, SupplyPlan.share(100, 6), "a stair for each is worth no less");
+        assertEquals(52, SupplyPlan.share(52, 5), "and the last one takes the rest");
+        assertEquals(20, SupplyPlan.share(20, 2), "somebody goes for the last twenty");
         assertEquals(47, SupplyPlan.share(47, 2), "a rest of fifteen comes along");
-        assertEquals(32, SupplyPlan.share(48, 2));
+        assertEquals(48, SupplyPlan.share(48, 2));
+        assertEquals(63, SupplyPlan.share(63, 2));
+        assertEquals(48, SupplyPlan.share(64, 2));
         assertEquals(79, SupplyPlan.share(79, 1));
         assertEquals(64, SupplyPlan.share(80, 1));
     }
@@ -153,6 +304,16 @@ class SupplyPlanTest {
         assertEquals(100, out.stream().mapToInt(Load::count).sum(), out.toString());
         assertTrue(out.size() >= 2 && out.size() <= 3, out.toString());
         assertTrue(out.stream().allMatch(l -> l.count() >= 32 && !l.quick()), out.toString());
+    }
+
+    @Test void nobodyDigsMoreThanTheHouseLacks() {
+        // A crew of 25 with pickaxes for all of them. Loads of half a stack are for a lodge, and a small house gets no hole for each head.
+        for (int bill : new int[]{12, 20, 40, 47, 56, 90, 130, 202, 342}) {
+            var all = Map.of("cobblestone", bill, "spruce_log", 60);
+            var out = setOut(Map.of("spruce_log", 4), all, 25).stream().filter(l -> l.item().equals("cobblestone")).toList();
+            assertEquals(bill, out.stream().mapToInt(Load::count).sum(), bill + " " + out);
+            assertTrue(out.size() <= Math.ceilDiv(bill, 48), bill + " " + out);
+        }
     }
 
     @Test void theFireTakesNoBoardsThatTheWallWaitsFor() {
@@ -169,12 +330,61 @@ class SupplyPlanTest {
     @Test void whoBringsNoStoneIsReplacedAndNobodyDigsWithoutAPlace() {
         var all = Map.of("cobblestone", 60);
         var lost = new Stock(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0, Map.of("cobblestone", 2), 0, 0, Map.of(), Map.of());
-        assertEquals(new Load(Work.GATHER, "cobblestone", 32), new SupplyPlan(all, all, all, lost, 4, ways(BOOK), null).next(Map.of(), l -> true));
+        assertEquals(new Load(Work.GATHER, "cobblestone", 60), new SupplyPlan(all, all, all, lost, 4, ways(BOOK), null).next(Map.of(), l -> true));
         var sent = Map.of("cobblestone", new SupplyPlan.Sent(1, 60));
         var there = new Stock(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0, Map.of("cobblestone", 1), 0, 0, sent, Map.of());
         assertNull(new SupplyPlan(all, all, all, there, 4, ways(BOOK), null).next(Map.of(), l -> true));
         var full = new Stock(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0, Map.of("cobblestone", 1), 0, 0, Map.of("cobblestone", new SupplyPlan.Sent(1, 10)), Map.of("cobblestone", 1));
         assertNull(new SupplyPlan(all, all, all, full, 4, ways(BOOK), null).next(Map.of(), l -> true));
+    }
+
+    @Test void nobodyGoesPastThePlanForTheStonesOfOneCell() {
+        var bricks = Map.of("stone_bricks", 60);
+        assertFalse(new SupplyPlan(bricks, bricks, bricks, here(Map.of("cobblestone", 20)), 10, ways(BOOK), null).quarried(0), "forty are missing");
+        var there = new SupplyPlan(bricks, bricks, bricks, here(Map.of("cobblestone", 30, "stone", 30)), 10, ways(BOOK), null);
+        assertTrue(there.quarried(0), "in the packs and in the fire");
+        assertFalse(there.quarried(SupplyPlan.PATIENCE + 1), "and nobody burns them");
+        var sent = Map.of("cobblestone", new SupplyPlan.Sent(2, 64));
+        var out = new Stock(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0, Map.of("cobblestone", 2), 0, 0, sent, Map.of());
+        assertTrue(new SupplyPlan(bricks, bricks, bricks, out, 10, ways(BOOK), null).quarried(5000), "two are on the way with them");
+    }
+
+    /** Somebody set out for one cell while all but seven stones were on the way, and brought 64. */
+    @Test void whoeverGoesForOneCellBringsWhatThePlanStillTakes() {
+        var bricks = Map.of("stone_bricks", 100);
+        var most = Map.of("cobblestone", 8);
+        var sent = Map.of("cobblestone", new SupplyPlan.Sent(2, 93));
+        var out = new Stock(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0, most, 0, 0, sent, Map.of());
+        assertEquals(7, new SupplyPlan(bricks, bricks, bricks, out, 25, ways(BOOK), null).fetch(56));
+        var all = Map.of("cobblestone", new SupplyPlan.Sent(3, 102));
+        var paid = new SupplyPlan(bricks, bricks, bricks, new Stock(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0, most, 0, 0, all, Map.of()), 25, ways(BOOK), null);
+        assertEquals(SupplyPlan.HANDFUL, paid.fetch(1), "nothing is due, and the cell takes one");
+        assertEquals(24, paid.fetch(24));
+        assertEquals(64, paid.fetch(300));
+    }
+
+    /** One of two diggers fell into a cave with thirty stones in the pack. Once the crew leaves that one out, somebody goes for the rest. */
+    @Test void aLostDiggerDoesNotHoldUpTheHouse() {
+        var bricks = Map.of("stone_bricks", 100);
+        assertTrue(new SupplyPlan(bricks, bricks, bricks, dug(30, new SupplyPlan.Sent(2, 70)), 10, ways(BOOK), null).quarried(0), "while both count");
+        var alone = new SupplyPlan(bricks, bricks, bricks, dug(0, new SupplyPlan.Sent(1, 50)), 10, ways(BOOK), null);
+        assertFalse(alone.quarried(0));
+        assertEquals("cobblestone", alone.next(Map.of(), load -> ToolWood.rock(load.item())).item());
+    }
+
+    private static Stock dug(int packs, SupplyPlan.Sent sent) {
+        return new Stock(Map.of(), Map.of("cobblestone", packs), Map.of(), Map.of(), Map.of(), 0, Map.of("cobblestone", sent.heads()), 0, 0, Map.of("cobblestone", sent), Map.of());
+    }
+
+    @Test void scoutsForSandCountUntilTheyAreHome() {
+        var panes = Map.of("glass", 96);
+        for (int out = 0; out < 4; out++) {
+            // Nobody has brought any for so long that the crew counts on none of them.
+            var stock = new Stock(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0, Map.of("sand", out), 0, 0, Map.of(), Map.of("sand", 2));
+            var load = new SupplyPlan(panes, panes, panes, stock, 24, ways(BOOK), null).next(Map.of(), l -> true);
+            if (out < 2) assertEquals(new Load(Work.GATHER, "sand", 48), load, "half of it for each of two");
+            else assertNull(load);
+        }
     }
 
     @Test void aStoneThatIsJustBeingLaidSendsNobody() {
@@ -186,11 +396,103 @@ class SupplyPlanTest {
         assertEquals(1, new SupplyPlan(eight, eight, eight, here(Map.of()), 10, ways(BOOK), null).rockHeads());
     }
 
+    /** Eight of 25 went at four lodges, and the bricks held up the walls. */
+    @Test void moreGoForStonesThatStillHaveToBurn() {
+        int bricks = heads(Map.of("stone_bricks", 400, "spruce_planks", 2400)), plain = heads(Map.of("cobblestone", 400, "spruce_planks", 2400));
+        assertTrue(bricks > plain && bricks <= 10, bricks + " and " + plain);
+        assertEquals(1, heads(Map.of("stone_bricks", 20, "spruce_planks", 1200)), "a few come along as before");
+    }
+
+    private static int heads(Map<String, Integer> bill) { return new SupplyPlan(bill, bill, bill, here(Map.of()), 25, ways(BOOK), null).rockHeads(); }
+
+    /** Every kind that the site can smelt, and not stones and panes alone. The crew would dig for smooth sandstone and burn it once more. */
+    @Test void nobodyFetchesOrBurnsWhatIsInTheFireAlready() {
+        for (var product : FieldMaterials.furnace()) if (SmeltPlan.loads(product)) {
+            String raw = SmeltPlan.product(product).raw().getFirst();
+            var book = List.of(new Recipe(product, Kind.SMELT, product, 1, 0, 0, List.of(List.of(raw))));
+            var routes = SchematicMaterials.routes(book, java.util.Set.of(raw), SchematicPlan.SKILLS);
+            var loads = new KilnLoads();
+            var site = new SchematicRoute.Cell(0, 64, 0);
+            var bill = Map.of(product, 16);
+            var none = new SupplyPlan(bill, bill, bill, here(loads.holding(site)), 5, routes, null);
+            assertEquals(16, none.smelting(product), product);
+            assertNotNull(none.next(Map.of(), l -> true), product);
+            loads.closed(loads.learn(new SchematicRoute.Cell(3, 64, 0), site, site, false, 0), product, 0, 16, site, 0);
+            var burns = new SupplyPlan(bill, bill, bill, here(loads.holding(site)), 5, routes, null);
+            assertEquals(0, burns.smelting(product), product);
+            assertNull(burns.next(Map.of(), l -> true), product);
+            assertEquals(Map.of(product, 16), burns.hurry(loads.holding(site)), product + " is still in the fire");
+        }
+    }
+
     @Test void theWallTellsWhatItWaitsForOutOfTheFire() {
         var open = Map.of("stone_bricks", 64);
-        assertEquals(java.util.Set.of("stone"), new SupplyPlan(open, LODGE, LODGE, here(Map.of("stone", 22)), 25, ways(BOOK), null).hurry(Map.of("stone", 22)));
-        assertEquals(java.util.Set.of(), new SupplyPlan(open, LODGE, LODGE, here(Map.of("stone", 86)), 25, ways(BOOK), null).hurry(Map.of("stone", 22)), "enough in the packs");
-        assertEquals(java.util.Set.of(), new SupplyPlan(Map.of("spruce_planks", 4), LODGE, LODGE, here(Map.of()), 25, ways(BOOK), null).hurry(Map.of()));
+        assertEquals(Map.of("stone", 64), new SupplyPlan(open, LODGE, LODGE, here(Map.of("stone", 22)), 25, ways(BOOK), null).hurry(Map.of("stone", 22)));
+        assertEquals(Map.of(), new SupplyPlan(open, LODGE, LODGE, here(Map.of("stone", 86)), 25, ways(BOOK), null).hurry(Map.of("stone", 22)), "enough in the packs");
+        assertEquals(Map.of(), new SupplyPlan(Map.of("spruce_planks", 4), LODGE, LODGE, here(Map.of()), 25, ways(BOOK), null).hurry(Map.of()));
+    }
+
+    /** The end of a lodge of the 25th: 22 bricks open, 24 smelted stones one or two to a pack, ninety stones and eleven empty furnaces. */
+    @Test void stonesThatLieThereAnywayAreBurntOnTop() {
+        var open = Map.of("stone_bricks", 22);
+        var packs = Map.of("stone", 24, "cobblestone", 90, "spruce_planks", 100);
+        var plan = new SupplyPlan(open, open, open, here(packs), 25, ways(BOOK), null);
+        assertEquals(SupplyPlan.SPARE, plan.smelting("stone"));
+        assertEquals(java.util.Set.of("stone"), plan.hurry(Map.of()).keySet(), "the wall waits as long as they are not burnt");
+        assertEquals(new Load(Work.SMELT, "stone", SupplyPlan.SPARE), plan.next(Map.of("cobblestone", 40, "spruce_planks", 30), load -> true));
+        assertEquals(Map.of(), plan.gather());
+        // Once they are, nobody burns any more. And for the last three blocks a handful is enough.
+        assertEquals(0, plan(open, Map.of("stone", 56, "cobblestone", 58, "spruce_planks", 100), 25).smelting("stone"));
+        assertEquals(8, plan(Map.of("stone_bricks", 3), Map.of("cobblestone", 58, "spruce_planks", 100), 25).spare());
+        assertEquals(0, plan(Map.of("spruce_planks", 3), Map.of("cobblestone", 58, "spruce_planks", 100), 25).spare(), "no bricks left");
+    }
+
+    /** A lodge of the 26th beside a full storehouse: all the bricks were there, some of them still in the chest, and 46 stones went through the fire. */
+    @Test void nobodyBurnsStonesForBricksThatLieThere() {
+        var bill = Map.of("stone_bricks", 60);
+        var packs = Map.of("stone_bricks", 46, "cobblestone", 80, "spruce_planks", 200);
+        var stored = new SupplyPlan(bill, bill, bill, new Stock(packs, packs, Map.of(), Map.of("stone_bricks", 14), Map.of("stone_bricks", 14), 0, OUT, 4), 25, ways(BOOK), null);
+        assertEquals(0, stored.spare());
+        assertEquals(0, stored.smelting("stone"));
+        assertEquals(Map.of(), stored.hurry(Map.of()), "the wall waits for the chest and not for the fire");
+        assertNull(stored.fire(Map.of("cobblestone", 32, "spruce_planks", 20), load -> true));
+        // Five are missing: two times four stones, and twice as many on top as for any five.
+        var few = Map.of("stone_bricks", 55, "cobblestone", 80, "spruce_planks", 200);
+        assertEquals(16, plan(bill, few, 25).spare());
+        assertEquals(24, plan(bill, few, 25).smelting("stone"));
+    }
+
+    /** Two lodges of the 26th: the plan counted on the odd stones, the upper floor still took logs, and the last ones went into the fire 1,800 ticks late. */
+    @Test void forStonesThatMakeNoBrickOthersBurnWhateverTheWoodIsFor() {
+        var all = Map.of("stone_bricks", 24, "spruce_planks", 100);
+        var packs = Map.of("stone", 26, "cobblestone", 60, "spruce_planks", 12);
+        assertEquals(0, new SupplyPlan(all, all, all, here(packs), 25, ways(BOOK), null).smelting("stone"));
+        var plan = odd(all, packs, 14);
+        assertEquals(16, plan.spare());
+        assertEquals(14, plan.smelting("stone"), "two of them lie there");
+        assertEquals(java.util.Set.of("stone"), plan.hurry(Map.of("stone", 0)).keySet());
+        assertEquals(new Load(Work.SMELT, "stone", 8), plan.next(Map.of("cobblestone", 8, "spruce_planks", 8), load -> load.work() == Work.SMELT));
+        // No more than the bricks take, and none that somebody would have to dig.
+        assertEquals(4, odd(Map.of("stone_bricks", 3), Map.of("cobblestone", 60), 20).spare());
+        assertEquals(0, odd(all, Map.of("stone", 26), 14).spare());
+        assertEquals(12, odd(all, Map.of("stone", 12, "cobblestone", 24), 14).spare(), "twelve are for the wall anyway");
+        assertEquals(Map.of("spruce_log", 25), odd(all, Map.of("stone", 26, "cobblestone", 5), 14).gather(), "only the wood for the boards");
+    }
+
+    private static SupplyPlan odd(Map<String, Integer> bill, Map<String, Integer> packs, int odd) {
+        return new SupplyPlan(bill, bill, bill, new Stock(packs, packs, Map.of(), Map.of(), Map.of(), 0, OUT, 0, 0, Map.of(), Map.of(), odd), 25, ways(BOOK), null);
+    }
+
+    @Test void nobodyDigsOrFellsATreeForTheStonesOnTop() {
+        var all = Map.of("stone_bricks", 100, "spruce_planks", 60);
+        assertEquals(40, plan(all, Map.of("cobblestone", 60, "spruce_planks", 200), 25).gather().get("cobblestone"));
+        assertEquals(0, plan(all, Map.of("cobblestone", 60, "spruce_planks", 200), 25).spare());
+        assertEquals(12, plan(all, Map.of("cobblestone", 114, "spruce_planks", 200), 25).spare());
+        assertEquals(0, plan(all, Map.of("cobblestone", 164, "spruce_planks", 60), 25).spare(), "the wall takes all the boards");
+        assertEquals(8, plan(all, Map.of("cobblestone", 164, "spruce_planks", 66), 25).spare());
+        // Eight stones that become a furnace burn no more.
+        var stock = Map.of("cobblestone", 114, "spruce_planks", 200);
+        assertEquals(4, new SupplyPlan(Map.of(), all, all, new Stock(stock, stock, Map.of(), Map.of(), Map.of(), 0, OUT, 1), 25, ways(BOOK), null).spare());
     }
 
     @Test void theLastTwelveStonesAreSharedOut() {
@@ -284,6 +586,33 @@ class SupplyPlanTest {
         assertFalse(calls("cobblestone", Map.of(), Map.of()));
     }
 
+    private static boolean dry(String item, int boards, int back) {
+        var stock = new Stock(Map.of("spruce_planks", boards, "stone_bricks", 9), Map.of("spruce_planks", boards, "spruce_log", 90), Map.of("spruce_log", back), Map.of("spruce_log", 60), Map.of(), 0, OUT, 0);
+        return new SupplyPlan(Map.of("spruce_planks", 100, "stone_bricks", 40), LODGE, LODGE, stock, 25, ways(BOOK), null).dry(item);
+    }
+
+    @Test void freeCellsCallForTheirWoodAlthoughThereAreBricksToLay() {
+        assertTrue(dry("spruce_log", 0, 0));
+        assertTrue(dry("spruce_log", 20, 12));
+        assertFalse(dry("spruce_log", 20, 24), "two are on the way home already");
+        assertFalse(dry("spruce_log", 90, 0), "less than a tree is lacking");
+        assertFalse(dry("cobblestone", 0, 0), "only for wood");
+    }
+
+    private static boolean thin(int logs, int back, int away) {
+        var here = Map.of("spruce_log", logs, "spruce_planks", 60);
+        var stock = new Stock(here, here, Map.of("spruce_log", back), Map.of("spruce_log", 60), Map.of(), 0, OUT, 0);
+        return new SupplyPlan(Map.of("spruce_log", 13), Map.of("spruce_log", 60, "spruce_planks", 40), LODGE, stock, 25, ways(BOOK), null).thin("spruce_log", away);
+    }
+
+    @Test void theCallGoesOutBeforeTheLastLogIsLaid() {
+        assertFalse(thin(50, 0, 40), "they last for longer than that way");
+        assertTrue(thin(20, 0, 40));
+        assertFalse(thin(20, 26, 40), "one is on the way already, and the others go on cutting");
+        assertFalse(thin(20, 0, 20), "from here it is still early enough");
+        assertTrue(thin(20, 0, 90));
+    }
+
     @Test void nobodyIsCalledBackWhileThereIsSomethingToLay() {
         assertFalse(calls("spruce_log", Map.of("spruce_planks", 5), Map.of()));
         assertFalse(calls("spruce_log", Map.of("spruce_log", 2), Map.of()));
@@ -319,8 +648,8 @@ class SupplyPlanTest {
         for (var load : setOut(Map.of(), LODGE, 10)) ten.merge(load.item(), load.count(), Integer::sum);
         assertEquals(3, ten.size(), "stone, logs and sand at the same time: " + ten);
         assertTrue(ten.get("cobblestone") > ten.get("sand"), ten.toString());
-        // Four hundred stones, and fourteen whole trees for eighty-three logs.
-        assertTrue(ten.get("spruce_log") <= 84 && ten.get("cobblestone") <= 400, ten.toString());
+        // Four hundred stones, and two trees each for eighty-three logs and one tree on top.
+        assertTrue(ten.get("spruce_log") <= 96 && ten.get("cobblestone") <= 400, ten.toString());
     }
 
     @Test void nobodyIsSentForWhatIsAlreadyOnTheWay() {
@@ -373,6 +702,8 @@ class SupplyPlanTest {
         assertEquals(Work.GATHER, plan(LODGE, few, 10).next(few, l -> true).work());
         // Unless those are all that is due.
         assertEquals(new Load(Work.CRAFT, "stone_bricks", 4), plan(Map.of("stone_bricks", 4), few, 10).next(few, l -> true));
+        // Twelve are missing, and somebody stood 900 ticks with six stones in the pack.
+        assertEquals(new Load(Work.CRAFT, "stone_bricks", 4), plan(Map.of("stone_bricks", 12), Map.of("stone", 6), 10).next(Map.of("stone", 6), l -> true));
     }
 
     @Test void theNextCoursesComeBeforeTheRoof() {
@@ -420,8 +751,8 @@ class SupplyPlanTest {
         // The Astra cottage of the 24th: five trips of five hundred ticks each for five to fourteen stones.
         var now = Map.of("cobblestone", 9);
         var all = Map.of("cobblestone", 150, "spruce_log", 40);
-        // Four of the six belong at the rock, and the four loads are all that the house takes.
-        assertEquals(new Load(Work.GATHER, "cobblestone", 38), new SupplyPlan(now, all, all, here(Map.of()), 6, ways(BOOK), null).next(Map.of(), l -> true));
+        // Four of the six belong at the rock, and three loads are all that the house takes.
+        assertEquals(new Load(Work.GATHER, "cobblestone", 48), new SupplyPlan(now, all, all, here(Map.of()), 6, ways(BOOK), null).next(Map.of(), l -> true));
         // One brings the last few.
         var last = Map.of("cobblestone", 20);
         assertEquals(20, new SupplyPlan(now, last, last, here(Map.of()), 6, ways(BOOK), null).next(Map.of(), l -> true).count());
@@ -450,6 +781,38 @@ class SupplyPlanTest {
         }
     }
 
+    /** What one is sent for while so many logs are on the way already. */
+    private static Load trees(Map<String, Integer> house, Map<String, Integer> packs, int coming) {
+        var stock = new Stock(packs, packs, Map.of(), Map.of("spruce_log", coming), Map.of(), 0, Map.of("spruce_log", coming / 12), 0);
+        return new SupplyPlan(Map.of(), house, house, stock, 25, ways(BOOK), null).next(Map.of(), l -> true);
+    }
+
+    @Test void theFirstToLeaveComeBackSoonAndTheOthersBringMore() {
+        var house = Map.of("spruce_planks", 500, "spruce_log", 250);
+        // 235 boards at the site last for a third of the time that four trees take.
+        assertTrue(trees(house, Map.of("spruce_planks", 155, "spruce_log", 20), 0).count() < 24);
+        assertEquals(24, trees(house, Map.of("spruce_planks", 155, "spruce_log", 20), 132).count());
+        // Eleven are out for all that this one takes.
+        assertNull(trees(Map.of("spruce_log", 220), Map.of("spruce_log", 56), 132));
+    }
+
+    @Test void aCellThatOthersAreOutForClosesNoErrand() {
+        var logs = new Load(Work.GATHER, "spruce_log", 12);
+        assertFalse(SupplyPlan.shut(logs, 140, 140, 101), "only a word about one cell");
+        assertTrue(SupplyPlan.shut(logs, 500, 140, 101), "nothing found there meanwhile");
+        assertFalse(SupplyPlan.shut(logs, 100, 0, 101));
+        assertTrue(SupplyPlan.shut(new Load(Work.CRAFT, "spruce_log", 12), 140, 140, 101));
+    }
+
+    @Test void aPackIsWorthWhatTheHouseTakesOfIt() {
+        // The next course is all stone, and the boards are for the one above it.
+        var house = Map.of("spruce_planks", 40, "spruce_log", 6, "stone_bricks", 90);
+        var plan = new SupplyPlan(Map.of("stone_bricks", 9), Map.of("stone_bricks", 58), house, here(Map.of()), 10, ways(BOOK), null);
+        assertEquals(40, plan.ahead(Map.of("spruce_planks", 57)));
+        assertEquals(9, plan.ahead(Map.of("spruce_planks", 3, "spruce_log", 12, "cobblestone", 30)));
+        assertEquals(0, plan.ahead(Map.of("cobblestone", 30)));
+    }
+
     @Test void whoFindsNoTreeLeavesItToAnotherKind() {
         var next = new SupplyPlan(TAIL, TAIL, TAIL, here(Map.of()), 6, ways(VanillaBook.RECIPES), null).next(Map.of(), l -> !l.item().equals("spruce_log"));
         assertNotNull(next);
@@ -462,11 +825,101 @@ class SupplyPlanTest {
         var out = Map.of("cobblestone", 12, "sand", 6);
         var load = new SupplyPlan(Map.of(), due, due, new Stock(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0, out, 0), 25, ways(BOOK), null).next(Map.of(), l -> true);
         assertEquals(new Load(Work.GATHER, "spruce_log", 30), load);
-        // Whole trees, two of them at least, and three quarters of a stack at the most.
+        // Whole trees, two of them at least while the site has no wood, and three quarters of a stack at the most.
         assertEquals(12, new SupplyPlan(Map.of(), due, due, here(Map.of()), 25, ways(BOOK), null).next(Map.of(), l -> true).count());
+        var rest = Map.of("spruce_log", 40);
+        assertEquals(10, new SupplyPlan(Map.of(), rest, rest, here(Map.of()), 25, ways(BOOK), null).next(Map.of(), l -> true).count());
         assertEquals(48, new SupplyPlan(Map.of(), due, due, here(Map.of()), 2, ways(BOOK), null).next(Map.of(), l -> true).count());
+        // What each fells later is known to whoever weighs an axe.
+        assertEquals(8, new SupplyPlan(Map.of(), due, due, here(Map.of()), 25, ways(BOOK), "spruce_log").again());
+        assertEquals(24, new SupplyPlan(Map.of(), due, due, here(Map.of()), 2, ways(BOOK), "spruce_log").again());
         var few = Map.of("spruce_log", 5);
         assertEquals(5, new SupplyPlan(Map.of(), few, few, here(Map.of()), 25, ways(BOOK), null).next(Map.of(), l -> true).count());
+    }
+
+    /** What the next one brings who leaves for a house of so many blocks that still lacks so many logs, with so many of them at the site and so many people out. */
+    private static int wood(int due, int blocks, int logs, int out) {
+        var all = Map.of("spruce_log", due + logs, "stone_bricks", blocks);
+        var have = Map.of("spruce_log", logs, "stone_bricks", blocks);
+        var stock = new Stock(have, have, Map.of(), Map.of(), Map.of(), 0, out == 0 ? OUT : Map.of("spruce_log", out), 0);
+        return new SupplyPlan(Map.of(), all, all, stock, 25, ways(BOOK), "spruce_log").next(Map.of(), load -> load.item().equals("spruce_log")).count();
+    }
+
+    @Test void inALargeHouseNobodyLeavesForTwoTreesWhileMoreIsDue() {
+        assertEquals(24, wood(60, 600, 200, 0), "at a lodge of the 25th this was two trips of 1,900 ticks each");
+        // Short of wood: the first three bring two trees, since they are called with those anyway.
+        assertEquals(12, wood(190, 600, 50, 2));
+        assertEquals(24, wood(190, 600, 50, 3));
+    }
+
+    /** The loads of those who leave one after the other for the last logs, while so many are out already and still bring so many. */
+    private static List<Integer> last(int due, int out, int coming) {
+        var all = Map.of("spruce_log", due);
+        var loads = new java.util.ArrayList<Integer>();
+        for (int k = 0; k < 9; k++) {
+            var way = coming == 0 ? Map.<String, Integer>of() : Map.of("spruce_log", coming);
+            var stock = new Stock(Map.of(), Map.of(), Map.of(), way, Map.of(), 0, out == 0 ? OUT : Map.of("spruce_log", out), 0);
+            var load = new SupplyPlan(Map.of(), all, all, stock, 25, ways(BOOK), "spruce_log").next(Map.of(), l -> l.item().equals("spruce_log"));
+            if (load == null) break;
+            loads.add(load.count());
+            coming += load.count();
+            out++;
+        }
+        return loads;
+    }
+
+    @Test void theLastWoodComesInSmallLoadsAtOnce() {
+        assertEquals(List.of(8, 8), last(16, 0, 0), "two were sent for all sixteen, and each took a large tree");
+        assertEquals(List.of(12, 12, 12), last(36, 0, 0), "nobody brings all of it alone");
+        assertEquals(List.of(5), last(5, 0, 0));
+        assertEquals(List.of(10, 10), last(24, 3, 4), "three come home with full packs, which are no reason to wait");
+        assertEquals(List.of(), last(24, 2, 24));
+    }
+
+    /** Logs that nobody has or brings for a house of so many blocks that takes a hundred more than there are at the site. */
+    private static int missing(int blocks, int crew, int coming) {
+        var all = Map.of("spruce_log", 300, "birch_log", 4, "stone_bricks", blocks);
+        var have = Map.of("spruce_log", 200, "birch_log", 3, "stone_bricks", blocks);
+        var stock = new Stock(have, have, Map.of(), Map.of("spruce_log", coming), Map.of(), 0, OUT, 0);
+        return new SupplyPlan(Map.of(), Map.of("stone_bricks", 9), all, stock, crew, ways(BOOK), null).gather().getOrDefault("spruce_log", 0);
+    }
+
+    @Test void aLargeHouseGetsALoadOfWoodOnTopWhileItIsStillLow() {
+        assertEquals(124, missing(400, 25, 0));
+        assertEquals(24, missing(400, 25, 100), "somebody goes for it with the others");
+        assertEquals(0, missing(400, 25, 130));
+        assertEquals(100, missing(100, 25, 0), "the last third of the house lays what there is");
+        assertEquals(106, missing(400, 9, 0), "one tree for a small crew");
+        assertEquals(100, missing(400, 5, 0));
+    }
+
+    /** Whether somebody leaves for 63 logs with three out for 24 each, of whom so many still count. */
+    private static boolean leaves(int counting) {
+        var all = Map.of("spruce_log", 63, "stone_bricks", 300);
+        var here = Map.of("stone_bricks", 300, "spruce_planks", 760);
+        var stock = new Stock(here, here, Map.of(), Map.of("spruce_log", counting * 20), Map.of(), 0, Map.of("spruce_log", 3), 0, 0, Map.of("spruce_log", new SupplyPlan.Sent(counting, counting * 20)), Map.of());
+        var load = new SupplyPlan(Map.of(), Map.of(), all, stock, 25, ways(BOOK), null).next(Map.of(), l -> true);
+        return load != null && load.work() == Work.GATHER && load.item().equals("spruce_log");
+    }
+
+    @Test void somebodyLeavesForTheLoadOfWhoeverIsLost() {
+        assertFalse(leaves(3));
+        assertTrue(leaves(2), "the lodge of the 26th: one of the three found no tree for 2,000 ticks");
+    }
+
+    @Test void whoIsLostInTheWoodsCountsForOneOfTheLastLoads() {
+        // Nobody knows what the two still bring.
+        assertEquals(List.of(), last(24, 2, 0));
+        assertEquals(12, last(36, 2, 0).getFirst());
+    }
+
+    @Test void oneTreeIsEnoughOnlyForASiteWithoutWood() {
+        var bill = Map.of("spruce_planks", 200);
+        assertTrue(plan(bill, Map.of("stone_bricks", 60, "spruce_planks", 23), 25).bare());
+        assertFalse(plan(bill, Map.of("spruce_log", 5, "birch_planks", 4), 25).bare());
+        var logs = Map.of("spruce_log", 12);
+        assertFalse(new SupplyPlan(Map.of(), bill, bill, new Stock(Map.of(), logs, logs, Map.of(), Map.of(), 0, OUT, 0), 25, ways(BOOK), null).bare(), "somebody was called home with some");
+        assertTrue(new SupplyPlan(Map.of(), bill, bill, new Stock(Map.of(), logs, Map.of(), logs, Map.of(), 0, OUT, 0), 25, ways(BOOK), null).bare(), "nobody knows when those come");
     }
 
     @Test void oneLoaderForEachCoalOfPieces() {
@@ -536,10 +989,10 @@ class SupplyPlanTest {
 
     @Test void woodForTheFireIsWhatTheNextCoursesLeave() {
         var courses = Map.of("spruce_planks", 40, "stone_bricks", 24);
-        assertEquals(120, plan(courses, LODGE, Map.of("spruce_planks", 100, "spruce_log", 15, "birch_log", 0), 25, BOOK).firewood());
+        assertEquals(120, plan(courses, LODGE, Map.of("spruce_planks", 100, "spruce_log", 15, "birch_log", 0), 25, BOOK).firewood(false));
         // Wood of any kind burns, and stones do not.
-        assertEquals(24, plan(courses, LODGE, Map.of("birch_log", 16, "cobblestone", 64), 25, BOOK).firewood());
-        assertTrue(plan(LODGE, Map.of("spruce_planks", 200), 25).firewood() < SupplyPlan.PLENTY, "the house itself takes all of it");
+        assertEquals(24, plan(courses, LODGE, Map.of("birch_log", 16, "cobblestone", 64), 25, BOOK).firewood(false));
+        assertTrue(plan(LODGE, Map.of("spruce_planks", 200), 25).firewood(false) < SupplyPlan.PLENTY, "the house itself takes all of it");
     }
 
     @Test void twoStonesAreTheRestOfABrickThatTheHouseStillNeeds() {
@@ -549,6 +1002,11 @@ class SupplyPlanTest {
         assertNull(plan.rest(Map.of("stone", 4)), "that one makes it alone");
         assertNull(plan.rest(Map.of("spruce_planks", 2)));
         assertNull(plan(Map.of("spruce_planks", 1), Map.of("stone", 2), 7).rest(Map.of("stone", 2)), "the house takes no more bricks");
+        // Raw ones go into the fire by fours.
+        var raw = plan(Map.of("stone_bricks", 4), Map.of("cobblestone", 4), 7);
+        assertEquals(Map.entry("cobblestone", 4), raw.rest(Map.of("cobblestone", 1)));
+        assertNull(raw.rest(Map.of("cobblestone", 4)));
+        assertNull(plan.rest(Map.of("cobblestone", 1)), "nothing has to burn any more");
     }
 
     /** Logs in a pillar are out of the pack for a while. */
@@ -564,5 +1022,36 @@ class SupplyPlanTest {
         assertTrue(alone.lends(Map.of("spruce_log", 2, "spruce_planks", -1), pack, "spruce_log"), "two logs cut for a climb of seven");
         var early = plan(LODGE, Map.of("spruce_log", 40), 4);
         assertFalse(early.lends(Map.of("spruce_log", 5), Map.of("spruce_log", 40), null), "the house still takes every log");
+    }
+
+    /** Cobblestone in a column is out of the pack for a while, and the furnaces wait for it. */
+    @Test void theHouseLacksStoneUntilThereIsEnoughForAllItsBricks() {
+        var bricks = Map.of("stone_bricks", 8, "spruce_planks", 4);
+        assertTrue(plan(bricks, Map.of("cobblestone", 7, "spruce_planks", 60), 4).lacksInAll("cobblestone"));
+        assertFalse(plan(bricks, Map.of("cobblestone", 8, "spruce_planks", 60), 4).lacksInAll("cobblestone"));
+        assertFalse(plan(bricks, Map.of("stone_bricks", 8, "spruce_planks", 60), 4).lacksInAll("cobblestone"));
+        assertFalse(plan(Map.of("spruce_planks", 4), Map.of(), 4).lacksInAll("cobblestone"));
+    }
+
+    /** At a lodge of the 25th eleven of fifteen furnaces burnt panes for later while sixty-five cells waited for bricks. */
+    @Test void panesForLaterGiveWayToTheStonesThatTheWallWaitsFor() {
+        var open = Map.of("stone_bricks", 60, "glass", 8);
+        var all = Map.of("stone_bricks", 200, "glass", 90);
+        assertTrue(new SupplyPlan(open, all, all, here(Map.of("cobblestone", 50, "sand", 40, "glass", 8)), 25, ways(BOOK), null).yields("glass", 3, 0), "eight panes are there or burn");
+        assertFalse(new SupplyPlan(open, all, all, here(Map.of("cobblestone", 50, "sand", 40, "glass", 8, "spruce_planks", 60)), 25, ways(BOOK), null).yields("glass", 13, 0), "furnaces and boards for both");
+        assertTrue(new SupplyPlan(open, all, all, here(Map.of("cobblestone", 50, "sand", 40, "glass", 8, "spruce_planks", 30)), 25, ways(BOOK), null).yields("glass", 13, 0), "fifty stones take thirty-four boards");
+        assertFalse(new SupplyPlan(open, all, all, here(Map.of("cobblestone", 50, "sand", 40)), 25, ways(BOOK), null).yields("glass", 3, 0), "the wall waits for panes, too");
+        assertFalse(new SupplyPlan(open, all, all, here(Map.of("sand", 40, "glass", 8)), 25, ways(BOOK), null).yields("glass", 3, 0), "no stones at the site");
+        assertTrue(new SupplyPlan(open, all, all, here(Map.of("sand", 40, "glass", 8, "spruce_planks", 9)), 25, ways(BOOK), null).yields("glass", 3, 24), "they lie in the furnaces and wait for wood");
+        assertFalse(new SupplyPlan(open, all, all, here(Map.of("sand", 40, "glass", 8, "spruce_planks", 60)), 25, ways(BOOK), null).yields("glass", 3, 24), "wood for both");
+        assertFalse(new SupplyPlan(open, all, all, here(Map.of("cobblestone", 50, "sand", 40, "glass", 8)), 25, ways(BOOK), null).yields("stone", 3, 0));
+    }
+
+    /** Whoever has stones for the fire does not walk to the trees past boards that nobody can lay yet. */
+    @Test void theFireTakesTheBoardsForLaterCoursesWhenTheWallWaitsForIt() {
+        var plan = new SupplyPlan(Map.of("spruce_planks", 10, "stone_bricks", 60), Map.of("spruce_planks", 200, "stone_bricks", 100), Map.of("spruce_planks", 400, "stone_bricks", 200),
+                here(Map.of("spruce_planks", 110)), 25, ways(BOOK), null);
+        assertEquals(98, plan.firewood(true), "ten boards are three logs");
+        assertTrue(plan.firewood(false) < 0);
     }
 }

@@ -55,7 +55,7 @@ final class CrewStockScene {
         scene = death ? "courier" : name;
         bricks = scene.equals("rock") || scene.equals("ledge") || scene.equals("flat");
         chests = scene.equals("spare") || scene.equals("yard");
-        due = chests ? 2 : scene.equals("roof") || scene.equals("perch") ? 1 : 12;
+        due = chests ? 2 : scene.equals("roof") || scene.equals("perch") || scene.equals("huddle") ? 1 : 12;
         crew = CREW.stream().limit(scene.equals("roof") ? 3 : 4).map(who -> new Agent(who, who)).toList();
     }
 
@@ -84,7 +84,7 @@ final class CrewStockScene {
             var laid = new BitSet();
             for (int t = 0; t < plan.targets.size(); t++) {
                 var target = plan.targets.get(t);
-                if (scene.equals("perch") ? target.y() != 2 || target.x() != 1 || target.z() != 2 : scene.equals("roof") ? target.y() != 5 || target.x() != 4 || target.z() != 5 : chests ? !target.item().equals("chest") : target.y() != 5 || target.z() >= 2 && target.z() <= 4) laid.set(t);
+                if (scene.equals("perch") ? target.y() != 2 || target.x() != 1 || target.z() != 2 : scene.equals("roof") || scene.equals("huddle") ? target.y() != 5 || target.x() != 4 || target.z() != 5 : chests ? !target.item().equals("chest") : target.y() != 5 || target.z() >= 2 && target.z() <= 4) laid.set(t);
             }
             var receipt = new SchematicArchive.Site(plan.fingerprint, plan.name, CORNER.getX(), CORNER.getY(), CORNER.getZ(),
                     plan.width(), plan.height(), plan.length(), plan.targets.size(), SchematicArchive.encode(laid), List.of(), false, true);
@@ -125,6 +125,8 @@ final class CrewStockScene {
                 // Two on each side, as a crew stands that has just laid the other 130: both sides of the yard are seen.
                 p.snapTo(Vec3.atBottomCenterOf(CORNER.offset(2 * i, 0, i % 2 == 0 ? -5 : 11)));
                 if ((scene.equals("roof") || scene.equals("perch")) && i == 0) p.snapTo(Vec3.atBottomCenterOf(CORNER.offset(3, 6, 3)));
+                // The first a little off the middle of its cell, and two diagonally beside it. That close they would pick up what is thrown to it.
+                if (scene.equals("huddle")) p.snapTo(Vec3.atBottomCenterOf(CORNER.offset(new int[]{4, 4, 6, 2}[i], 0, new int[]{10, 15, 12, 12}[i])).add(0, 0, i == 0 ? 0.3 : 0));
                 p.connection.resetPosition();
                 p.getFoodData().setFoodLevel(20);
                 p.setHealth(p.getMaxHealth());
@@ -171,7 +173,7 @@ final class CrewStockScene {
 
     /** Nothing appears and nothing is lost: what is gone from the packs stands in the roof. */
     private void account(MinecraftServer server) {
-        if (scene.equals("courier") || bricks || scene.equals("grove") || chests || scene.equals("roof") || scene.equals("perch")) return;
+        if (scene.equals("courier") || bricks || scene.equals("grove") || chests || scene.equals("roof") || scene.equals("perch") || scene.equals("huddle")) return;
         int stone = 0, sand = 0;
         for (int i = 0; i < crew.size(); i++) {
             var held = SchematicSupply.held(player(server, i));
@@ -206,6 +208,10 @@ final class CrewStockScene {
             }
             case "roof" -> {
                 for (int i = 1; i < 3; i++) give(server, i, "dirt", 32);
+            }
+            case "huddle" -> {
+                give(server, 0, "sandstone", 1);
+                give(server, 1, "dirt", 32);
             }
             case "perch" -> {
                 give(server, 0, "sandstone", 1);

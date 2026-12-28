@@ -24,6 +24,7 @@ final class SiteIdle {
         /** No neighbour gives a click yet. */ BARE,
         /** It was put off for a while. */ RESTS,
         /** The cell under it is open. */ BELOW,
+        /** Nobody has seen it, and ground lies over it. */ UNSEEN,
         /** Something else that has to stand before it is open. */ NEEDS,
         /** Too many courses over the lowest open one. */ HIGH,
         /** A door that waits for the rooms, a way out that it would close, or a hole before it. */ LATER
@@ -43,6 +44,19 @@ final class SiteIdle {
     private int looks, queued, empty;
 
     void searched(End end) { ends[end.ordinal()]++; }
+
+    private int spared;
+
+    /** Nothing in the pack goes in anywhere, so there was no search. */
+    void spared() { spared++; }
+
+    /** Searches in which the best places were all poor, and those of them that had another one. */
+    private int poor, behind;
+
+    void past(boolean another) {
+        poor++;
+        if (another) behind++;
+    }
 
     /** The kinds of open cells of this look, and what bars them. */
     private final Map<String, EnumSet<Bar>> kinds = new HashMap<>();
@@ -81,8 +95,8 @@ final class SiteIdle {
         if (queued > 0) who.add("turn:" + share(queued));
         if (empty > 0) who.add("nothing:" + share(empty));
         who.addAll(shares(hands));
-        String line = "looks=" + looks + " hands=" + who + " cells=" + shares(cells) + " searches=" + searches;
-        looks = queued = empty = 0;
+        String line = "looks=" + looks + " hands=" + who + " cells=" + shares(cells) + " searches=" + searches + (spared > 0 ? " spared=" + spared : "") + (poor > 0 ? " behind_poor=" + behind + "/" + poor : "");
+        looks = queued = empty = poor = behind = spared = 0;
         Arrays.fill(cells, 0);
         Arrays.fill(hands, 0);
         Arrays.fill(ends, 0);

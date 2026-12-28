@@ -281,6 +281,7 @@ export const SnapshotSchema = z.object({
     kind:z.string().max(24).nullish(), phase:z.int().min(1).max(7).nullish(),
     sections:z.array(section).max(256).nullish().catch(undefined),
     materials:z.array(z.object({item:key,needed:z.int().nonnegative(),stock:z.int().nonnegative()})).max(1024).nullish().catch(undefined),
+    note:text.nullish(),
   }).refine(row=>row.completed<=row.total && (!row.preview || (
     row.preview.name===row.name && row.preview.status===row.status && !row.preview.status.startsWith('preview')
     && row.preview.x===row.x && row.preview.y===row.y && row.preview.z===row.z

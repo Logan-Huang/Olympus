@@ -200,6 +200,7 @@ public final class Olympus implements DedicatedServerModInitializer {
             });
         });
         ServerLifecycleEvents.SERVER_STARTED.register(server -> manager = new AgentManager(server, roster));
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> ReadAhead.start());
         net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DEATH.register((entity, cause) -> {
             if (manager != null && entity instanceof ServerPlayer player && !(player instanceof EntityPlayerMPFake))
                 manager.protectDrops(player);

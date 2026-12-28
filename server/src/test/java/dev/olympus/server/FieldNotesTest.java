@@ -32,6 +32,32 @@ final class FieldNotesTest {
     private static final FieldNotes.Point B = new FieldNotes.Point(12, 29, -65);
     private static final FieldNotes.Point C = new FieldNotes.Point(12, 29, -4);
 
+    @Test void keepsTheStonesInTheStair(@TempDir Path root) throws Exception {
+        var file = root.resolve("field.json");
+        var id = new Agent("Hades", "Hades").id();
+        var stones = List.of(new LaidStone(12, 30, -66, "cobblestone"), new LaidStone(12, 31, -65, "dirt"));
+        var trip = new FieldNotes(1, List.of(A, B), List.of(), 0, true, 0, null, 0, List.of());
+        new LiveSnapshotWriter<Map<UUID, FieldNotes>>(file).finish(Map.of(id, trip.withStones(stones)));
+        assertEquals(stones, FieldNotes.read(file).get(id).laid());
+        Files.writeString(file, Files.readString(file).replace("12 31 -65 dirt", "12 31 dirt"));
+        assertEquals(stones.subList(0, 1), FieldNotes.read(file).get(id).laid(), "the other one stays shut");
+    }
+
+    @Test void aStoneThatNobodyCanReadIsUnknown() {
+        var bad = java.util.Arrays.asList("12 30 -66 cobblestone", null, "", "12 30 cobblestone", "12 400 -66 dirt", "99999999 30 -66 dirt", "12 30 -66 Dirt!", "1 2 3 dirt 4");
+        var notes = new FieldNotes(1, List.of(A), List.of(), 0, true, 0, null, 0, List.of(), false, bad);
+        assertEquals(List.of(new LaidStone(12, 30, -66, "cobblestone")), notes.laid());
+        assertEquals(List.of(), new FieldNotes(1, List.of(A), List.of(), 0, true, 0, null, 0, List.of(), false, null).laid(), "notes from before");
+    }
+
+    @Test void theOldestStonesGoFirst() {
+        var many = java.util.stream.IntStream.range(0, LaidStone.MOST + 5).mapToObj(i -> new LaidStone(i, 30, 0, "cobblestone")).toList();
+        var kept = new FieldNotes(1, List.of(A), List.of(), 0, true, 0, null, 0, List.of()).withStones(many).laid();
+        assertEquals(LaidStone.MOST, kept.size());
+        assertEquals(many.getLast(), kept.getLast());
+        assertEquals(many.get(5), kept.getFirst());
+    }
+
     @Test void interruptedAscentSplitsOnlyAUniqueStraightStair() {
         var from = new FieldNotes.Point(-380, -36, -405);
         assertEquals(new FieldNotes.Point(-380, -35, -404), from.middleStair(new FieldNotes.Point(-380, -34, -403)));

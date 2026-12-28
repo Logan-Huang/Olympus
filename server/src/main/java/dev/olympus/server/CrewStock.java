@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.function.ToDoubleFunction;
 
 /**
  * How much of one material a crew can really use, and who brings the rest. Counted from the packs each time it is asked.
@@ -37,6 +38,8 @@ final class CrewStock {
     static final int WAYS = 3;
     /** Ticks for which the same two do not try the same hand-over again, after one that failed and after a look for a way. */
     static final int CLOSED = 1200, NO_WAY = 400;
+    /** The same for a holder who is still outside the plot: it is at the site by then, and the ground there is known. */
+    static final int COMING = 40;
     /** Earth a builder keeps for its own next column. */
     static final int COLUMN = 8;
 
@@ -59,6 +62,15 @@ final class CrewStock {
      */
     record Hand<T>(T who, boolean able, double away, int quiet, boolean out, int held, int idle, Promise promise, int promised, int since) {
         private boolean here() { return able && !out && away <= YARD && quiet <= QUIET; }
+
+        /** The same one, asked for so many. */
+        Hand<T> with(int pieces) { return new Hand<>(who, able, away, quiet, out, pieces, idle, promise, promised, since); }
+
+        /** Has some here. Somebody out on a trip is not asked, whatever is in the pack. */
+        boolean near() { return able && !out && away <= YARD && held > 0; }
+
+        /** Close by, with a free moment soon and with something that it does not get laid. */
+        private boolean gives(double reach) { return able && !out && quiet <= 20 && away <= reach && held > 0 && idle > HOLD; }
 
         /** What it will lay itself or is about to finish making. */
         int atHand() {
@@ -88,12 +100,18 @@ final class CrewStock {
     }
 
     /**
+     * Ticks for which nobody makes a piece again that a mate has, when that takes wood the house is short of. One who is out for something else brings
+     * it whenever that is done: twelve stairs went along to the trees, and eighteen cells waited for them for 2,300 ticks.
+     */
+    static int patience(boolean afar) { return afar ? HOLD : SOON; }
+
+    /**
      * Whether the wall can count on this piece in somebody's pack. A scout for sand had 40 logs along, 142 blocks from a lodge
      * whose roof waited for 20. They covered the bill, so nobody else was sent for any.
      *
      * @param awayFor what its owner is out for, away from the site and not on the way back yet, or null
      */
-    static boolean counts(String item, String awayFor) { return awayFor == null || awayFor.equals(item); }
+    static boolean counts(String item, String awayFor) { return awayFor == null || awayFor.equals(item) || FieldMaterials.substitute(awayFor).equals(item); }
 
     /** What lies in packs on the site, whether anybody gets on with it or not. */
     static <T> int stock(List<Hand<T>> others) {
@@ -135,30 +153,74 @@ final class CrewStock {
      */
     static <T> Hand<T> donor(List<Hand<T>> others, int need, double reach) { return donor(others, need, reach, hand -> true); }
 
+    /** What all those together would give who could be asked for it. */
+    static <T> int spare(List<Hand<T>> others, double reach) {
+        int all = 0;
+        for (var hand : others) if (hand.gives(reach)) all += hand.held;
+        return all;
+    }
+
     /** The best one who also gets there. Asks for the way of no more than {@link #WAYS} of them. */
-    static <T> Hand<T> donor(List<Hand<T>> others, int need, double reach, Predicate<Hand<T>> arrives) {
+    static <T> Hand<T> donor(List<Hand<T>> others, int need, double reach, Predicate<Hand<T>> arrives) { return donor(others, need, reach, Hand::away, arrives); }
+
+    /** @param way blocks from each of them to the one who asks. How far they are from the plot says nothing about that: on the roof it is none. */
+    static <T> Hand<T> donor(List<Hand<T>> others, int need, double reach, ToDoubleFunction<Hand<T>> way, Predicate<Hand<T>> arrives) {
         var left = new ArrayList<>(others);
         for (int i = 0; i < WAYS; i++) {
-            var best = best(left, need, reach);
+            var best = best(left, need, reach, way);
             if (best == null || arrives.test(best)) return best;
             left.remove(best);
         }
         return null;
     }
 
-    private static <T> Hand<T> best(List<Hand<T>> others, int need, double reach) {
+    private static <T> Hand<T> best(List<Hand<T>> others, int need, double reach, ToDoubleFunction<Hand<T>> way) {
         Hand<T> best = null;
         double score = Double.NEGATIVE_INFINITY;
         for (var hand : others) {
-            if (!hand.able || hand.out || hand.quiet > 20 || hand.away > reach || hand.held <= 0 || hand.idle <= HOLD) continue;
-            double s = 4 * Math.min(hand.held, need) - hand.away;
+            if (!hand.gives(reach)) continue;
+            double s = 4 * Math.min(hand.held, need) - way.applyAsDouble(hand);
             if (s > score) { score = s; best = hand; }
         }
         return best;
     }
 
+    /**
+     * How long the same two do not try again when no way is known between them. At a lodge somebody came home over a slope with 45 logs for the last
+     * 23 cells, and four without work asked at that moment. For the next 400 ticks none of them did, and by then the logs counted as being laid.
+     * @param outside blocks between the holder and the plot, @param home ticks since it came back with something. Whoever stays out there is asked less often.
+     */
+    static int closed(double outside, int home) { return outside > 0 && home <= HOLD ? COMING : NO_WAY; }
+
+    /**
+     * How many pieces one of several without work asks for. The first one asked for all that was missing, 22 logs in five places, and three went on standing about.
+     * @param missing pieces that nobody lays yet, @param row blocks that go up one after the other from its own cell on
+     * @param others more builders without work and without such a piece
+     */
+    static int part(int missing, int row, int others) {
+        return others <= 0 ? missing : Math.min(missing, Math.max(Math.max(RowHold.LEAST, row), Math.ceilDiv(missing, others + 2)));
+    }
+
     /** Neither of two packs pays for one turn of a recipe that takes so many of a kind, and both together do. */
     static boolean joins(int mine, int theirs, int whole) { return mine > 0 && mine < whole && theirs > 0 && theirs < whole && mine + theirs >= whole; }
+
+    /**
+     * Of three rests no two may make a whole one. Then the largest takes them all, one after the other. At the end of a scene of the 25th the
+     * last four stones lay in three packs, and the house was never finished.
+     * @param all that lies in such packs, with this one
+     * @param first of two with the same number this one takes
+     */
+    static boolean joins(int mine, int theirs, int whole, int all, boolean first) {
+        return joins(mine, theirs, whole) || mine > 0 && mine < whole && theirs > 0 && all >= whole && (mine > theirs || mine == theirs && first);
+    }
+
+    /**
+     * Whether somebody waits for a mate who has the rest of one turn at the bench. For what comes out of a fire only among the last blocks: at four lodges of
+     * the 26th 76 of them asked for one to three burnt stones, 69 stones came, and that was 640 ticks of waiting for each brick. Others are burnt on top
+     * for the odd ones now, see {@link SupplyPlan#spare}.
+     * @param burnt it comes out of a furnace, @param few hardly anything else is left to do
+     */
+    static boolean waitsForRest(boolean burnt, boolean few) { return !burnt || few; }
 
     /** Things a resident carries for itself. No other crew asks for them. */
     static boolean personal(String item) {

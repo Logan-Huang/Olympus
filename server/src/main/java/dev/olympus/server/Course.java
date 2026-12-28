@@ -46,15 +46,25 @@ final class Course {
     private static final float AHEAD = 12;
 
     private final Deque<Step> path;
+    private final boolean climbs;
     private Flight flight;
 
     Course() { this(new ArrayDeque<>()); }
 
     /** Follows somebody else's way and takes off it what lies behind the body. */
-    Course(Deque<Step> path) { this.path = path; }
+    Course(Deque<Step> path) { this(path, false); }
 
-    /** A jump or a fall under way: the direction, where it should come down, and how far beyond that it may. */
-    private record Flight(double ux, double uz, double x, double y, double z, double room, boolean run) {}
+    /** @param climbs whether each jump up is thought through to where it comes down and to the step after it, see {@link Climb} */
+    Course(Deque<Step> path, boolean climbs) {
+        this.path = path;
+        this.climbs = climbs;
+    }
+
+    /** A jump or a fall under way: the direction, where it should come down, and how far beyond that it may. For a jump that was thought through its
+     * steps as well, as seen from there. */
+    private record Flight(double ux, double uz, double x, double y, double z, double room, boolean run, Climb.Steps climb) {
+        Flight(double ux, double uz, double x, double y, double z, double room, boolean run) { this(ux, uz, x, y, z, room, run, null); }
+    }
 
     /** The steps down that lie ahead in one line, from before the first edge until the body stands on the last of them. */
     private Slope slope;
@@ -115,7 +125,7 @@ final class Course {
     }
 
     /** Whether the body can still stop on known ground after this push. */
-    private static boolean rests(Body b, Function<Cell, Surface> view, Gait.Push push, boolean run) {
+    static boolean rests(Body b, Function<Cell, Surface> view, Gait.Push push, boolean run) {
         double accel = run && b.sprinting ? Gait.RUN : Gait.WALK;
         double mx = b.vx + push.x() * accel, mz = b.vz + push.z() * accel, move = Math.hypot(mx, mz);
         if (move < 0.03) return true;
@@ -208,14 +218,16 @@ final class Course {
         return centre(b, view);
     }
 
-    /** From a corner of the cell underfoot the way may be shut while it is open from the middle: first there, then. */
+    /** From a corner of the cell underfoot the way may be shut while it is open from the middle: first there, then. From there the look
+     * goes as much farther as the body goes back. Otherwise what shuts the way is just out of view, and the body goes to and fro. */
     private boolean centre(Body b, Function<Cell, Surface> view) {
         var here = new Cell((int) Math.floor(b.x), (int) Math.floor(b.z));
         var first = path.peekFirst();
         var floor = view.apply(here);
-        if (first == null || !Lane.level(floor, b.y) || Math.hypot(here.x() + 0.5 - b.x, here.z() + 0.5 - b.z) < 0.1) return false;
+        double back = Math.hypot(here.x() + 0.5 - b.x, here.z() + 0.5 - b.z);
+        if (first == null || !Lane.level(floor, b.y) || back < 0.1) return false;
         var middle = new Body(here.x() + 0.5, b.y, here.z() + 0.5, 0, 0, b.up, b.yaw, true, b.sprinting);
-        if (!(level(b, first) ? straight(middle, view, first, 0, LOOK) : stepped(middle, view, first))) return false;
+        if (!(level(b, first) ? straight(middle, view, first, 0, LOOK + back) : stepped(middle, view, first))) return false;
         path.addFirst(new Step(here, floor.y()));
         return true;
     }
@@ -235,6 +247,8 @@ final class Course {
         if (!level(b, first) && (first.y() > b.y || Math.abs(first.y() - next.y()) > 0.01)) return false;
         double dx = dx(b, next), dz = dz(b, next), gap = Math.hypot(dx, dz);
         if (gap > REACH || gap < 1e-6) return false;
+        // But not to one under a floor, the own one most of all: off a wall and then back through the door in it.
+        if (!level(b, next) && Math.abs(view.apply(next.cell()).y() - next.y()) > 0.1) return false;
         boolean open = level(b, next) ? straight(b, view, next, MARGIN, REACH)
                 : Lane.along(view, b.x, b.z, dx / gap, dz / gap, gap, HALF, b.y, next.y()).clear() >= gap;
         if (open) path.removeFirst();
@@ -287,7 +301,7 @@ final class Course {
         double room = Math.max(0, lane.clear() - gap - STOPPING);
         if (stop) room = Math.min(room, 0.2);
         if (Math.abs(rise) <= 0.6) return level(b, view, step, dx, rise, dz, stop, run, lane.clear());
-        return rise > 0 ? up(b, view, step, new Flight(ux, uz, step.cell().x() + 0.5, step.y(), step.cell().z() + 0.5, room, run), lane, forward, sideways)
+        return rise > 0 ? up(b, view, step, stop, new Flight(ux, uz, step.cell().x() + 0.5, step.y(), step.cell().z() + 0.5, room, run), lane, forward, sideways)
                 : down(b, step, new Flight(ux, uz, step.cell().x() + 0.5, step.y(), step.cell().z() + 0.5, room, run), lane, gap, forward, sideways);
     }
 
@@ -299,7 +313,7 @@ final class Course {
         }, dx, dy, dz, stop, run, clear);
     }
 
-    private Order up(Body b, Function<Cell, Surface> view, Step step, Flight to, Lane.Reach lane, double forward, double sideways) {
+    private Order up(Body b, Function<Cell, Surface> view, Step step, boolean stop, Flight to, Lane.Reach lane, double forward, double sideways) {
         double dx = to.x - b.x, dy = to.y - b.y, dz = to.z - b.z, edge = lane.touch();
         var approach = level(b, view, step, dx, dy, dz, false, to.run && edge > 0.3, lane.clear());
         boolean straight = Math.abs(sideways) < Gait.SKEW;
@@ -310,6 +324,19 @@ final class Course {
         if (!headroom) return edge < 0.05 ? null : approach;
         if (!straight) return approach;
         double away = Heading.difference((float) Math.toDegrees(Math.atan2(-to.ux, to.uz)), b.yaw);
+        // On the last step of a way the body has to stop. Everywhere else it goes on.
+        if (climbs && !stop) {
+            if (edge > Climb.FAR) return approach;
+            double gap = Math.hypot(dx, dz);
+            var ahead = climb(b, view, step, to, lane, gap, from, dy);
+            var move = Climb.start(forward, Math.abs(away) <= AHEAD ? 0 : 1 + (int) ((Math.abs(away) - AHEAD) / 28), ahead);
+            if (move.worth() > Double.NEGATIVE_INFINITY) {
+                if (!move.jump()) return approach;
+                flight = new Flight(to.ux, to.uz, to.x, to.y, to.z, to.room, move.run(), ahead.from(gap));
+                // A run needs the key at the takeoff.
+                return new Order(move.run() || move.push() > 0 ? new Gait.Push(to.ux, to.uz) : Gait.Push.NONE, move.run(), true, dx, dy, dz, lane.clear());
+            }
+        }
         if (to.run && b.sprinting && Math.abs(away) <= AHEAD) {
             var leap = Stride.leap(forward, true, dy);
             boolean wide = leap.landing() <= lane.clear() - STOPPING;
@@ -324,6 +351,39 @@ final class Course {
         if (edge > 0.35 && leap.landing() < edge + LANDED) return approach;
         flight = to;
         return new Order(new Gait.Push(to.ux, to.uz), false, true, dx, dy, dz, lane.clear());
+    }
+
+    /** How far along this line the middle of the body may come down on the level of the step, a quarter of a block before it ends. Looks at three blocks of it. */
+    private static double top(Body b, Function<Cell, Surface> view, Step step, Flight to, double gap) {
+        double at = gap;
+        while (at < gap + 3 && Lane.level(view.apply(new Cell((int) Math.floor(b.x + to.ux * (at + 0.25)), (int) Math.floor(b.z + to.uz * (at + 0.25)))), step.y())) at += 0.125;
+        return at;
+    }
+
+    /** The step ahead, and the one after it when it lies in the same line. Looks at the next four cells of the way. */
+    private Climb.Steps climb(Body b, Function<Cell, Surface> view, Step step, Flight to, Lane.Reach lane, double gap, double edge, double rise) {
+        int count = 0;
+        for (var next : path) {
+            if (next == step || Math.abs(next.y() - step.y()) <= 0.1) {
+                if (++count > 4) break;
+                continue;
+            }
+            double more = next.y() - step.y(), length = gap + 2.8;
+            if (more < 0.6 || more > 1.25) break;
+            double at = Sweep.entry(b.x, b.z, to.ux * length, to.uz * length, HALF, next.cell()) * length;
+            if (Math.abs(at - lane.clear()) > 0.01) break;
+            return new Climb.Steps(edge, rise, at, more, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, 1, to.run);
+        }
+        // Where the way turns on top.
+        int seen = 0;
+        double bend = 1;
+        for (var next : path) {
+            if (next == step) continue;
+            double ax = next.cell().x() - step.cell().x(), az = next.cell().z() - step.cell().z(), size = Math.hypot(ax, az);
+            if (size > 0) bend = Math.max(0, (ax * to.ux + az * to.uz) / size);
+            if (++seen >= 3) break;
+        }
+        return new Climb.Steps(edge, rise, Double.POSITIVE_INFINITY, 0, Math.min(gap + to.room, top(b, view, step, to, gap)), bend > 0.95 ? Double.POSITIVE_INFINITY : gap, bend, to.run);
     }
 
     /** Several steps down in one line are taken without a stop on each. Null when that is not possible, or not yet. */
@@ -387,6 +447,7 @@ final class Course {
         double along = dx * to.ux + dz * to.uz, across = dz * to.ux - dx * to.uz;
         double forward = b.vx * to.ux + b.vz * to.uz, sideways = b.vz * to.ux - b.vx * to.uz;
         var push = Gait.down(along, across, forward, sideways, 0, b.up, b.y - to.y, to.room);
+        if (to.climb != null) push = new Gait.Push(Climb.air(forward, b.up, b.y - to.y + to.climb.rise(), b.sprinting, to.climb.from(-along), (int) push.x()), push.z());
         // The eyes stay ahead. The landing itself soon lies under the feet or behind.
         return new Order(turned(push, to), to.run, false, to.ux * Math.max(along, 2), to.y - b.y, to.uz * Math.max(along, 2), 0);
     }

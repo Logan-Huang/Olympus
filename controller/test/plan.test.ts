@@ -351,6 +351,8 @@ test('Astra authors the blocks for both surveyed houses and standalone Studio wi
     const request=data as {model:string;input:Record<string,unknown>;instructions:string};
     assert.equal(request.model,model);
     assert.match(request.instructions,/from scratch/);
+    // Only a surveyed plot names a wood that could stand against the wish.
+    if(request.input['surroundings']) assert.match(request.instructions,/A wood that the brief asks for goes first/);
     if(index===1) assert.deepEqual(request.input,{...house,brief:preview.instruction});
     else if(index===7) assert.equal(request.input['lastProblem'],'The crew cannot supply 12 glass_pane');
     else if([0,2,5].includes(index)) assert.deepEqual(request.input,house);

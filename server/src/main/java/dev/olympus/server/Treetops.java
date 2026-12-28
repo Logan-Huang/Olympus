@@ -143,7 +143,7 @@ final class Treetops {
     /** Whoever needs this wood anyway finishes a tree close by before starting a new one. */
     Tree adopt(EntityPlayerMPFake p, Claims claims, Skill task, String species, BlockPos from, int range) {
         if (!fit(p)) return null;
-        var tree = choose(p, claims, from, range, species, found -> climb(p, found) == 0);
+        var tree = choose(p, claims, from, range, species, found -> TreeBook.onTheWay(found.tries) && climb(p, found) == 0);
         if (tree != null) take(p, tree, task);
         return tree;
     }
@@ -487,6 +487,9 @@ final class Treetops {
 
         /** Close enough to cut from the lift, once it is raised to the height of this log. */
         boolean spans(BlockPos log) { return spans(pole, log); }
+
+        /** The same from a pole in the trunk. All others hang on a limb that takes a pole of its own. */
+        boolean near(BlockPos log) { return spans(root, log); }
 
         private static boolean spans(BlockPos pole, BlockPos log) {
             double dx = Math.max(0, Math.abs(pole.getX() - log.getX()) - .46);

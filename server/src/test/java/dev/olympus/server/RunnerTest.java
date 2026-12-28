@@ -25,6 +25,8 @@ class RunnerTest {
         final Set<Cell> flush = new HashSet<>();
         /** Leaves of open doors. */
         final Map<Cell, NavigationRoute.Leaf> leaves = new HashMap<>();
+        /** Houses of the crew, see {@link Roofs}. */
+        final List<Roofs.House> houses = new java.util.ArrayList<>();
         int looks;
 
         Land fill(int x1, int z1, int x2, int z2, double y) {
@@ -63,6 +65,22 @@ class RunnerTest {
             return true;
         }
 
+        /** A side of the column that is turned to the eyes shows at this height. */
+        boolean faced(double x, double y, double z, Cell cell, double height) {
+            double px = Math.clamp(x, cell.x() + 0.01, cell.x() + 0.99), pz = Math.clamp(z, cell.z() + 0.01, cell.z() + 0.99);
+            return px != x && shows(x, y, z, cell, height, px, cell.z() + 0.5) || pz != z && shows(x, y, z, cell, height, cell.x() + 0.5, pz);
+        }
+
+        private boolean shows(double x, double y, double z, Cell cell, double height, double tx, double tz) {
+            int steps = (int) Math.ceil(Math.hypot(tx - x, tz - z) * 32);
+            for (int i = 1; i < steps; i++) {
+                double t = i / (double) steps;
+                var over = new Cell((int) Math.floor(x + (tx - x) * t), (int) Math.floor(z + (tz - z) * t));
+                if (!over.equals(cell) && at(over) > y + (height + 0.01 - y) * t) return false;
+            }
+            return true;
+        }
+
         Surface look(double x, double y, double z, Cell cell, double from, boolean deep) {
             looks++;
             double top = at(cell), rise = top - from;
@@ -85,6 +103,7 @@ class RunnerTest {
         int ticks, idle, ran, jumps, hop, hang, slow;
         List<Walker> others = List.of();
         final Glances glances = new Glances();
+        final Roofs.Round round = new Roofs.Round();
         /** Everybody who shares the planning of a tick. Null for somebody alone. */
         Thinking crew;
 
@@ -144,8 +163,9 @@ class RunnerTest {
                 @Override public void press() { pressing = true; }
                 final Map<Cell, Surface> known = new HashMap<>();
                 /** As in {@link Navigator}: what was seen a moment ago counts, people are looked for each time. */
+                private boolean roof(Cell cell) { return round.closed().stream().anyMatch(house -> house.over(cell.x() + 0.5, land.at(cell), cell.z() + 0.5)); }
                 @Override public Surface at(Cell cell) {
-                    if (taken(cell)) return Surface.UNKNOWN;
+                    if (taken(cell) || roof(cell)) return Surface.UNKNOWN;
                     var seen = glances.recall(cell, cell.distance(x, z), y, ticks);
                     if (seen != null) return seen;
                     return known.computeIfAbsent(cell, c -> {
@@ -162,11 +182,13 @@ class RunnerTest {
                 @Override public LandRoute.Look across(Cell cell, double from) {
                     if (taken(cell)) return LandRoute.Look.taken(new Surface(land.at(cell), true));
                     var floor = land.look(x, y, z, cell, from, true);
+                    if (floor.usable() && roof(cell)) return LandRoute.Look.BARRIER;
                     if (floor == Surface.DANGER) return LandRoute.Look.HAZARD;
                     if (floor.usable()) return LandRoute.Look.floor(floor);
                     // As in {@link NavigationTerrain#awash}.
                     if (land.flush.contains(cell) && land.visible(x, y + 1.62, z, cell, 0)) return land.wet(x, y + 1.62, z, cell, from - 0.14) ? LandRoute.Look.HAZARD : LandRoute.Look.BELOW;
-                    return land.at(cell) - from > 1 && land.visible(x, y + 1.62, z, cell, from + 1) || land.at(cell) - from < -3.1 && land.visible(x, y + 1.62, z, cell, from - 3.4) ? LandRoute.Look.BARRIER
+                    return land.at(cell) - from > 1 && (land.visible(x, y + 1.62, z, cell, from + 1) || cell.distance(x, z) <= NavigationTerrain.FACES && land.at(cell) - from >= 2
+                            && land.faced(x, y + 1.62, z, cell, from + 0.5) && land.faced(x, y + 1.62, z, cell, from + 1.5)) || land.at(cell) - from < -3.1 && land.visible(x, y + 1.62, z, cell, from - 3.4) ? LandRoute.Look.BARRIER
                             : land.at(cell) < from && land.visible(x, y + 1.62, z, cell, from) ? LandRoute.Look.BELOW : LandRoute.Look.UNSEEN;
                 }
             }, mayRun, false, true, budget, true, null);
@@ -241,7 +263,15 @@ class RunnerTest {
         var runner = new Runner(gx + 0.5, gy, gz + 0.5, radius, wide);
         double lowest = walker.y, top = walker.y;
         while (Math.hypot(gx + 0.5 - walker.x, gz + 0.5 - walker.z) > radius || !walker.ground || Math.abs(walker.y - gy) > 0.6) {
+            // What the navigator does about houses, see Navigator#pace.
+            if (walker.ground && walker.round.look(walker.ticks, () -> land.houses, walker.x, walker.y, walker.z, gx + 0.5, gy, gz + 0.5))
+                runner = new Runner(gx + 0.5, gy, gz + 0.5, radius, wide);
             var state = walker.step(runner, gx + 0.5, gy, gz + 0.5, true, 3);
+            if (walker.ground && walker.round.opens(walker.ticks, state == Runner.State.NO_WAY, runner.land(walker.x, walker.z))) {
+                System.out.printf("OPEN %s after %d%n", name, walker.ticks);
+                runner = new Runner(gx + 0.5, gy, gz + 0.5, radius, wide);
+                continue;
+            }
             if (TRACE) System.out.printf("%s t=%d at=%.2f,%.2f,%.2f v=%.3f,%.3f yaw=%.0f %s%s way=%d%s%n", name, walker.ticks, walker.x, walker.y, walker.z, walker.vx, walker.vz,
                     walker.yaw, walker.sprinting ? "run" : "walk", walker.ground ? "" : " air", runner.course().size(), runner.searching() ? " searching" : "");
             assertEquals(Runner.State.GOING, state, name + " at " + walker.x + " " + walker.y + " " + walker.z + " after " + walker.ticks);
@@ -289,6 +319,70 @@ class RunnerTest {
         throw new AssertionError("neither round the lake nor into it");
     }
 
+    /** A house of 26 by 14 with a gable roof beside a bank as high as its eaves. From the bank the ground slopes down only in the east. */
+    private static Land underABank(int slope) {
+        var land = new Land();
+        for (int z = 0; z < 14; z++) land.fill(0, z, 25, z, 8 + Math.min(z, 13 - z));
+        land.fill(-40, 14, 70, 60, 8);
+        for (int i = 0; i < 8; i++) land.fill(28 + i * slope, 14, 27 + (i + 1) * slope, 60, 8 - i);
+        land.fill(28 + 8 * slope, 14, 90, 60, 0);
+        return land;
+    }
+
+    /** The same house between two banks as high as its eaves, which end in the air on all sides. A bridge joins them unless its place is 0. */
+    private static Land betweenBanks(int west, int east, int deep, int bridge) {
+        var land = new Land();
+        for (int z = 0; z < 14; z++) land.fill(0, z, 25, z, 8 + Math.min(z, 13 - z));
+        land.fill(west, 14, east, 14 + deep, 8).fill(west, -1 - deep, east, -1, 8);
+        if (bridge != 0) land.fill(bridge, 0, bridge + 2, 13, 8);
+        land.houses.add(new Roofs.House(0, 0, 26, 14, 0));
+        return land;
+    }
+
+    @Test void getsBehindAHouseWithADoorInFront() {
+        // 26 by 14 on a floor one block high. The doorway is two wide, and there is none at the back. One look into the hall shows that.
+        for (int door : new int[]{12, 5, 19}) {
+            var house = new Land().fill(0, 0, 25, 13, 6).fill(1, 1, 24, 12, 1).fill(door, 0, door + 1, 0, 1);
+            for (int[] way : new int[][]{{20, -5, 3, 18}, {23, -5, 5, 20}, {20, -2, 8, 19}, {12, -4, 12, 18}, {2, -6, 20, 17}, {13, -10, 16, 22}}) {
+                int ticks = go("hall" + door, house, way[0], way[1], 0, way[2], way[3], 1.2, true, 900).ticks;
+                assertTrue(ticks < 400, "door at " + door + " from " + way[0] + "," + way[1] + " in " + ticks);
+            }
+        }
+    }
+
+    @Test void leavesAHouseThatIsOpenInFront() {
+        // Three walls and no fourth. At the end of a side wall the body stood for 100 ticks, half a block to and fro, and gave up.
+        for (int[] size : new int[][]{{26, 15}, {34, 20}, {12, 18}}) for (int from : new int[]{0, -6, 5}) for (int to : new int[]{0, 7, -7}) {
+            int west = -size[0] / 2, north = -size[1] / 2;
+            var house = new Land().fill(west - 1, north, west + size[0] - 2, north + size[1] - 1, 3).fill(west, north + 1, west + size[0] - 3, north + size[1] - 1, 0);
+            go("open" + size[0], house, from, 24, 180, to, -24, 2.5, true, 900);
+        }
+    }
+
+    @Test void goesOverTheRoofWhenNoWayLeadsRound() {
+        for (int[] way : new int[][]{{12, 18, 12, -4}, {22, 20, 5, -5}, {3, 25, 20, -10}}) {
+            var walker = go("betweenTheBanks", betweenBanks(-6, 32, 12, 0), way[0], way[1], 0, way[2], way[3], 2, true, 1500);
+            assertTrue(walker.jumps > 0, "the roof is the only way");
+            // With one at the end of the banks it is found, and the roof stays closed.
+            for (int bridge : new int[]{28, -5}) {
+                walker = go("overTheBridge" + bridge, betweenBanks(-6, 32, 12, bridge), way[0], way[1], 0, way[2], way[3], 2, true, 400);
+                assertEquals(0, walker.jumps, "nobody climbs the roof");
+            }
+        }
+    }
+
+    @Test void doesNotGoOverTheRoofOfTheHouse() {
+        for (int slope = 1; slope <= 2; slope++) {
+            var land = underABank(slope);
+            land.houses.add(new Roofs.House(0, 0, 26, 14, 0));
+            // Over the roof the first took more than 1,100 ticks and the second gave up on the eaves.
+            for (int[] way : new int[][]{{20, 20, 5, -5}, {24, 16, 2, -3}}) {
+                int ticks = go("besideTheHouse" + slope, land, way[0], way[1], 0, way[2], way[3], 2, true, 2000).ticks;
+                assertTrue(ticks < 500, "in " + ticks);
+            }
+        }
+    }
+
     @Test void swimsWhenNoWayLeadsRoundTheLake() {
         for (double x : new double[]{200.5, 170.5, 230.5}) {
             int tick = swimsAfter(lake(true), x);
@@ -296,6 +390,52 @@ class RunnerTest {
         }
         // Open at both ends it is quicker to run round, as far as the plan knows.
         for (double x : new double[]{200.5, 170.5}) assertEquals(0, swimsAfter(lake(false), x));
+    }
+
+    /** Ticks until the body is within the radius of the goal and on its height. */
+    private static int reaches(Land land, double x, double z, double gx, double gy, double gz, double radius) {
+        var walker = new Walker(land, x, z, 0);
+        var runner = new Runner(gx, gy, gz, radius, true);
+        while (Math.hypot(gx - walker.x, gz - walker.z) > radius || Math.abs(gy - walker.y) > NavigationRoute.verticalTolerance(radius) || !walker.ground) {
+            assertEquals(Runner.State.GOING, walker.step(runner, gx, gy, gz, true, 14), walker.x + " " + walker.y + " " + walker.z + " after " + walker.ticks);
+            assertTrue(walker.ticks < 400, "never there");
+        }
+        return walker.ticks;
+    }
+
+    @Test void doesNotGiveUpBecauseItsOwnBlockHidesACliff() {
+        // A wall ahead and a cliff at the back. From the far side of the cell nobody sees how deep it is there, and the way leads along it.
+        var hill = new Land().fill(0, -20, 20, 20, 8).fill(2, -3, 2, 3, 10);
+        for (double stand : new double[]{0.3, 0.5, 0.7, 0.9, 0.98}) for (int z = -2; z <= 2; z++)
+            assertTrue(reaches(hill, stand, z + 0.5, 10.5, 8, 0.5, 1.5) < 90, stand + " " + z);
+    }
+
+    @Test void doesNotStandForeverACentimetreShortOfTheGoal() {
+        // A block is a hand's breadth ahead, so there is no room for one press of a key on the straight line.
+        assertTrue(reaches(new Land().fill(1, -4, 1, 4, 1), 0.59, 0.5, 1.596, 0, 0.5, 1) < 60);
+    }
+
+    @Test void looksForTheStairsUnderAGoalThatIsHighAbove() {
+        // The top is right ahead, and so close that the line below it is open as far as it matters. The only stairs lie to the side.
+        for (int high = 4; high <= 6; high++) for (int side : new int[]{6, 16}) {
+            var ledge = new Land().fill(3, -20, 12, 30, high);
+            for (int step = 1; step < high; step++) ledge.fill(2, side + step, 2, side + step, step);
+            ledge.fill(2, side + high, 2, side + high + 2, high - 1);
+            assertTrue(reaches(ledge, 0.5, 0.5, 3.5, high, 0.5, 2.5) < 200);
+        }
+    }
+
+    @Test void leavesATongueOfLandInALake() {
+        for (int half : new int[]{4, 7, 10}) for (int length : new int[]{25, 40}) for (boolean wall : new boolean[]{false, true}) {
+            var lake = new Land().water(-half, 10, half, 10 + length);
+            for (int x = -1; x <= 1; x++) for (int z = 10; z < 28; z++) {
+                lake.danger.remove(new Cell(x, z));
+                lake.flush.remove(new Cell(x, z));
+            }
+            // With a wall on one side only the other side leads round.
+            if (wall) lake.fill(half + 1, -12, half + 1, 14 + length, 4);
+            go("tongue" + half + "," + length + "," + wall, lake, 0, -2, 0, 0, 16 + length, 2.5, true, 900);
+        }
     }
 
     @Test void runsStraightAcrossOpenGround() {
@@ -306,12 +446,43 @@ class RunnerTest {
         assertTrue(go("short", new Land(), 0, 0, 180, 4, 0, 0.28, true, 40).ticks <= 21);
     }
 
+    @Test void goesRoundAnUnfinishedHouseThatIsOpenOnThisSide() {
+        int ticks = 0;
+        for (int x : new int[]{0, -8, 8, -20}) {
+            var house = new Land().fill(-14, -7, 11, -7, 3).fill(-14, -7, -14, 7, 3).fill(11, -7, 11, 7, 3);
+            ticks += go("house" + x, house, x, 24, 0, 0, -24, 2.5, true, 900).ticks;
+        }
+        System.out.printf("HOUSES ticks=%d%n", ticks);
+    }
+
     @Test void goesRoundAWallWithoutFeelingItsWayAlong() {
         for (boolean wide : new boolean[]{true, false}) go("wall", new Land().fill(12, -7, 12, 7, 2), 0, 0, 0, 24, 0, 1, true, 150);
         go("slalom", new Land().fill(6, -6, 6, 2, 2).fill(12, -2, 12, 6, 2).fill(18, -6, 18, 2, 2), 0, 0, 0, 26, 0, 1, true, 200);
         go("pocket", new Land().fill(4, -4, 4, 4, 2).fill(-4, -4, 4, -4, 2).fill(-4, 4, 4, 4, 2), 0, 0, 0, 16, 0, 1, true, 250);
         go("corner", new Land().fill(3, -2, 5, 1, 2), 0, 0, 0, 8, 0, 0.28, true, 80);
         go("corner", new Land().fill(3, -2, 5, 1, 2), 0, 0, 0, 8, 0, 0.28, false, 80);
+    }
+
+    @Test void turnsToTheEndOfARavineThatItSees() {
+        // Eight wide, twelve deep. One end is in view, the other is not.
+        int ticks = 0, limit = 0;
+        for (int end : new int[]{6, 10, 16, 20}) for (int side : new int[]{-1, 1}) for (int z : new int[]{0, 5 * side}) {
+            var ravine = new Land().fill(16, side > 0 ? -90 : -end, 23, side > 0 ? end : 90, -12);
+            ticks += go("ravine" + end * side + "," + z, ravine, 35, 0, 0, 0, z, 2.5, true, 700).ticks;
+            limit += 2 * end + 40;
+        }
+        System.out.printf("RAVINES ticks=%d shortest=%d%n", ticks, (int) (limit / 0.28));
+    }
+
+    @Test void findsTheWayDownIntoASiteThatIsCutIntoAHill() {
+        // The hill rises one in three towards z -60, the site is 28 by 16 and level with its foot. It is open on that side only.
+        var hill = new Land();
+        for (int z = -60; z <= 14; z++) hill.fill(-60, z, 90, z, Math.min(9, (14 - z + 2) / 3));
+        hill.fill(0, 0, 27, 15, 0);
+        int ticks = 0;
+        for (int[] way : new int[][]{{24, -2, 25, 3}, {14, -3, 13, 4}, {3, -8, 5, 2}, {30, 3, 24, 5}})
+            ticks += go("site" + way[0] + "," + way[1], hill, way[0], way[1], 0, way[2], way[3], 2.5, true, 900).ticks;
+        System.out.printf("SITES ticks=%d%n", ticks);
     }
 
     @Test void runsUpAndDownSteps() {
@@ -325,6 +496,11 @@ class RunnerTest {
             go("steep", steep, 0, 0, 0, 14, 0, 0.28, wide, 200);
             go("steepdown", steep, 14, 0, 0, 0, 0, 0.28, wide, 200);
         }
+        // The hillside of the walking bench. One of its steps is two blocks high.
+        var terraces = new Land();
+        int[] heights = {1, 2, 3, 5, 6};
+        for (int k = 0; k < heights.length; k++) terraces.fill(3 * (k + 1), -2, 30, 2, heights[k]);
+        go("terraces", terraces, 28, 0, 0, -4, 0, 1, true, 145);
         var narrow = new Land();
         for (int k = 0; k < 5; k++) narrow.fill(k, 0, k, 0, 4 - k);
         narrow.fill(-1, 0, -1, 0, 4).fill(-1, -1, 5, -1, 6).fill(-1, 1, 5, 1, 6).fill(-2, 0, -2, 0, 6);
@@ -488,6 +664,19 @@ class RunnerTest {
     }
 
     private static final int CREWS = Integer.getInteger("runner.crews", 6);
+
+    /**
+     * Four on their way past the same empty house with a door in front. They meet in the door. Each time one of them stepped aside it forgot
+     * the walls it had seen, and went in again to look for a gap in them.
+     */
+    @Test void fourGetPastAHouseTogether() {
+        int[][] ways = {{20, -5, 3, 18}, {23, -5, 5, 20}, {20, -2, 8, 19}, {12, -4, 12, 18}};
+        // The last one was there after 438 and 494 ticks, now after 320 and 322.
+        for (int door : new int[]{12, 5}) {
+            var land = new Land().fill(0, 0, 25, 13, 6).fill(1, 1, 24, 12, 1).fill(door, 0, door + 1, 0, 1);
+            assertEquals(0, crew("HOUSE" + door, land, ways, 1.2, 0, 420));
+        }
+    }
 
     /** A crew of 25 through a door one block wide and along a fenced path behind it. */
     @Test void aCrewGoesThroughOneDoor() {
@@ -745,5 +934,40 @@ class RunnerTest {
         System.out.printf("LEDGE %s after %d jumps=%d%n", state, walker.ticks, walker.jumps);
         assertEquals(Runner.State.NO_WAY, state);
         assertTrue(walker.ticks < 160, "after " + walker.ticks);
+    }
+
+    /** A hollow two blocks deep that a crew has dug out, and a goal on the ground behind one end of it. */
+    private static Land hollow(int length, int width) { return new Land().fill(-60, -60, 60, 60, 2).fill(0, 0, length - 1, width - 1, 0); }
+
+    /** Somebody goes round once, has seen every wall and says so. Before, it ran from one end to the other for 2,400 ticks. */
+    @Test void saysThatItIsShutInAfterOneRound() {
+        for (int[] size : new int[][]{{23, 4, 150}, {16, 16, 150}, {9, 9, 40}, {40, 4, 600}}) for (int from : new int[]{1, size[0] / 2, size[0] - 2}) for (int turned = 0; turned < 360; turned += 90) {
+            double gx = size[0] + 3.5, gz = size[1] / 2 + 0.5;
+            var walker = new Walker(hollow(size[0], size[1]), from + 0.5, gz, turned);
+            var runner = new Runner(gx, 2, gz, 1, true);
+            var state = Runner.State.GOING;
+            while (state == Runner.State.GOING && walker.ticks < size[2]) state = walker.step(runner, gx, 2, gz, true, 3);
+            String where = size[0] + "x" + size[1] + " from " + from + " turned " + turned + " after " + walker.ticks;
+            assertEquals(Runner.State.NO_WAY, state, where);
+            assertTrue(runner.shutIn(), where);
+        }
+    }
+
+    /** One step in the far corner, away from the goal, is a way out, and then nobody is shut in. */
+    @Test void findsTheOneStepOutOfAHollow() {
+        for (int corner = 0; corner < 4; corner++) for (int from : new int[]{1, 11, 21}) {
+            int x = corner % 2 == 0 ? 0 : 22, z = corner < 2 ? 0 : 3;
+            go("hollow", hollow(23, 4).fill(x, z, x, z, 1), from, 2, 0, 26, 2, 1, true, 500);
+        }
+    }
+
+    /** Somebody who works on the only step is no wall. */
+    @Test void isNotShutInByAPerson() {
+        var land = hollow(23, 4).fill(22, 0, 22, 0, 1);
+        var walker = new Walker(land, 3.5, 2.5, -90);
+        walker.others = List.of(new Walker(land, 22.5, 0.5, 0));
+        var runner = new Runner(26.5, 2, 2.5, 1, true);
+        for (var state = Runner.State.GOING; state == Runner.State.GOING && walker.ticks < 600; ) state = walker.step(runner, 26.5, 2, 2.5, true, 3);
+        assertTrue(!runner.shutIn(), "after " + walker.ticks);
     }
 }

@@ -30,6 +30,35 @@ class WorkshopPauseTest {
         assertTrue(tries <= 27, "tries=" + tries);
     }
 
+    @Test void aBenchOutOfReachIsNoneForAWhile() {
+        var bot = new UUID(0, 1);
+        pause.missed(bot, 146, 63, 213, 100);
+        assertTrue(pause.beyond(bot, 146, 63, 213, 100 + WorkshopPause.BEYOND - 1));
+        assertFalse(pause.beyond(bot, 146, 63, 213, 100 + WorkshopPause.BEYOND));
+        assertFalse(pause.beyond(bot, 172, 65, 218, 101), "another one");
+        assertFalse(pause.beyond(new UUID(0, 2), 146, 63, 213, 101), "somebody else");
+        assertFalse(pause.beyond(bot, 146, 63, 213, 5), "a new server");
+    }
+
+    @Test void nobodyLooksAlongTheSameYardAllTheTime() {
+        var bot = new UUID(0, 1);
+        assertFalse(pause.rimless(bot, 100));
+        pause.bare(bot, 100);
+        assertTrue(pause.rimless(bot, 100 + WorkshopPause.BARE - 1));
+        assertFalse(pause.rimless(bot, 100 + WorkshopPause.BARE));
+        assertFalse(pause.rimless(new UUID(0, 2), 101));
+        assertFalse(pause.rimless(bot, 5), "a new server");
+    }
+
+    @Test void newGroundEndsThePause() {
+        pause.refused(oven, 100, 145, 181);
+        pause.at(oven, 150, 190);
+        assertTrue(pause.waiting(oven, 150));
+        pause.at(oven, 150, 197);
+        assertFalse(pause.waiting(oven, 150));
+        assertTrue(pause.travel(oven, 150));
+    }
+
     @Test void tripsWithoutAStationEndInAPause() {
         for (int i = 0; i < WorkshopPause.TRIPS; i++) assertTrue(pause.travel(oven, i));
         assertFalse(pause.travel(oven, 3));

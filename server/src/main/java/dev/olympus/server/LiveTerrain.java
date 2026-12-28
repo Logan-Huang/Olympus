@@ -63,14 +63,20 @@ final class LiveTerrain {
             int sequence = cursors[index];
             cursors[index] = (sequence + 1) % (3 * OFFSETS.size());
             var offset = OFFSETS.get(sequence % OFFSETS.size());
-            // Sweep level, lower and higher surfaces on successive passes.
-            double height = switch (sequence / OFFSETS.size()) {
-                case 0 -> -0.005;
-                case 1 -> -1.005;
-                default -> 0.995;
-            };
-            observe(overworld, player, offset, height);
+            observe(overworld, player, offset, height(sequence / OFFSETS.size()));
         }
+    }
+
+    /**
+     * Sweeps level, lower and higher surfaces on successive passes. Water stands a ninth of a block lower than the ground beside it, and
+     * a look that ended above it did not tell anybody on the bank of the pond in front of them.
+     */
+    static double height(int pass) {
+        return switch (pass) {
+            case 0 -> -0.15;
+            case 1 -> -1.15;
+            default -> 0.85;
+        };
     }
 
     private void observe(ServerLevel level, EntityPlayerMPFake player, Offset offset, double height) {

@@ -29,6 +29,16 @@ final class Groves {
         return !bare && spills < SPILLS && load > before && due - load >= SupplyPlan.TREE;
     }
 
+    /** Ticks that somebody still looks about who has reached a grove and found nothing free in it. */
+    static final int VAIN = 600;
+
+    /** The search has gone on for so long by now that no more than {@link #VAIN} are left of it. At two lodges of the 25th it went on for 1,200 and found
+     * nothing. A land without any tree in sight is another matter and gets the whole time. */
+    static int after(int vain, int patience) { return Math.max(vain, patience - VAIN); }
+
+    /** Whether a search was given up for the ticks that a way took which led nowhere. That says something about the way and nothing about the trees. */
+    static boolean astray(int vain, int lost, int patience) { return vain > patience && vain - lost <= patience; }
+
     /** Whether a tree so far from the felled grove belongs to another one that is worth the walk. */
     static boolean next(int dx, int dz) { return !same(dx, dz) && dx * dx + dz * dz <= NEXT * NEXT; }
 

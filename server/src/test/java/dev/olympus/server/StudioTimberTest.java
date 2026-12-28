@@ -119,4 +119,12 @@ final class StudioTimberTest {
             assertEquals(0, priced.reserve(cost, List.of(oak, spruce), false).logs());
         }
     }
+
+    /** Nobody climbs down for stairs while the others are out for the logs that they are made of. */
+    @org.junit.jupiter.api.Test void boardsAndWhatIsCutOutOfThemBeginWithALog() {
+        for (var item : List.of("oak_planks", "oak_stairs", "oak_slab", "oak_door", "oak_fence_gate")) assertEquals("oak_log", StudioTimber.source(item), item);
+        assertEquals("dark_oak_log", StudioTimber.source("dark_oak_stairs"));
+        assertEquals("crimson_stem", StudioTimber.source("crimson_planks"));
+        for (var item : List.of("stone_brick_stairs", "stone_bricks", "glass", "dirt", "oak_log", "furnace")) assertNull(StudioTimber.source(item), item);
+    }
 }

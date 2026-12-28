@@ -10,8 +10,10 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 import static net.minecraft.world.inventory.AbstractFurnaceMenu.FUEL_SLOT;
 import static net.minecraft.world.inventory.AbstractFurnaceMenu.INGREDIENT_SLOT;
@@ -101,14 +103,30 @@ final class FieldKilns {
         }
     }
 
+    /** When each of the crew looks round for a furnace again that nobody remembers. */
+    private final Map<UUID,Long> looked = new HashMap<>();
+    private static final int LOOK = 80;
+
+    /**
+     * Every 80 ticks at the most, whenever somebody asks. It hung on the tick and the number of the player before. The crew asks at every twentieth tick, and
+     * at those the sum was odd for half of them, so they never looked.
+     */
+    static boolean looks(Map<UUID,Long> looked, UUID who, long now) {
+        if (looked.getOrDefault(who, now) > now) return false;
+        looked.put(who, now + LOOK);
+        return true;
+    }
+
     Skill collect(Tasks tasks, EntityPlayerMPFake p) {
         if (p.level()!=p.level().getServer().overworld() || !p.onGround() || !Farm.ready(p)
                 || !MenuActions.hasRoom(p,new ItemStack(Items.FURNACE))
                 || Excavate.pick(p,Blocks.FURNACE.defaultBlockState())<0) return null;
         long now = p.level().getGameTime();
         var claims = tasks.claims();
+        // Those beside a house stay for the next one.
+        tasks.homes.recall(p.level());
         // Relearn a marked station after a restart only through a visible face.
-        if ((p.level().getServer().getTickCount()/10 + p.getId())%8==0) {
+        if (looks(looked, p.getUUID(), now)) {
             var pos = Workshop.visible(p, Blocks.FURNACE, at -> !observed.containsKey(at) && portable(p, at));
             if (pos != null) remember(p,pos);
         }
@@ -117,7 +135,7 @@ final class FieldKilns {
         for (var record:observed.entrySet()) {
             var at=record.getKey();
             double dist=p.blockPosition().distSqr(at);
-            if (record.getValue()>now || dist>=best || sought(at, now) || loads.keeps(SiteKiln.cell(at), p.level().getServer().getTickCount(), site -> open(tasks, site))
+            if (record.getValue()>now || dist>=best || sought(at, now) || loads.keeps(SiteKiln.cell(at), p.level().getServer().getTickCount(), site -> open(tasks, site) || tasks.homes.hearth(site) != null)
                     || claims.building(at) || claims.inYard(at)
                     || !Protection.permits(p,at) || !Sight.sees(p,at) || !portable(p,at)) continue;
             best=dist;
@@ -146,7 +164,8 @@ final class FieldKilns {
         }
         var job=new Pack(claims,nearest,null);
         if (!claims.acquire(p,nearest,job)) return null;
-        observed.put(nearest,now+200);
+        // One that a player cooks in is full each time. Somebody walked there and opened it every 200 ticks.
+        observed.put(nearest,later(nearest,now));
         underway.put(nearest,now+WAY);
         return job;
     }
@@ -165,9 +184,9 @@ final class FieldKilns {
 
     private boolean sought(BlockPos at, long now) { return underway.getOrDefault(at, 0L) > now; }
 
-    /** Pause before the crew of a site tries again, and how long a finished site waits for its last furnace: one coal. */
+    /** Pause before the crew of a site tries again, and how long after its last block a site waits for its furnaces. */
     private static final int SOON = 100;
-    static final int LAST = 1600;
+    static final int LAST = 200;
 
     /** The furnaces that this site set down and no other uses. One in the yard of another crew is theirs to walk round and
      * waits until they are done. At most {@link KilnArchive#LIMIT}. */
@@ -194,10 +213,11 @@ final class FieldKilns {
         return MenuActions.hasRoom(p, new ItemStack(Items.FURNACE)) && Excavate.pick(p, Blocks.FURNACE.defaultBlockState()) >= 0;
     }
 
-    /** The nearest furnace of a site that has nothing left to smelt, for a worker without a block to lay. Null while the
-     * others burn, or while somebody is at them. */
-    Skill strike(Tasks tasks, EntityPlayerMPFake p, ConstructionJob job, BlockPos site) {
-        var stand = due(tasks, p, job, site);
+    /** The nearest furnace of a site that has nothing left to smelt, for a worker without a block to lay. Null while somebody is at
+     * them, or while they burn. Once every block stands nobody waits for a fire, and what is in it comes out as it is.
+     * @param stands every block of the house does */
+    Skill strike(Tasks tasks, EntityPlayerMPFake p, ConstructionJob job, BlockPos site, boolean stands) {
+        var stand = due(tasks, p, job, site, stands);
         if (stand == null) return null;
         long now = p.level().getGameTime();
         retry.put(stand.at(), new Retry(now + SOON, 0));
@@ -205,7 +225,7 @@ final class FieldKilns {
     }
 
     /** The furnace that {@link #strike} would send this worker to. */
-    KilnArchive.Stand due(Tasks tasks, EntityPlayerMPFake p, ConstructionJob job, BlockPos site) {
+    KilnArchive.Stand due(Tasks tasks, EntityPlayerMPFake p, ConstructionJob job, BlockPos site, boolean stands) {
         if (!p.onGround() || !Farm.ready(p) || !able(p)) return null;
         long now = p.level().getGameTime();
         int tick = p.level().getServer().getTickCount();
@@ -215,9 +235,9 @@ final class FieldKilns {
             var at = stand.at();
             var cell = SiteKiln.cell(at);
             double dist = at.distSqr(p.blockPosition());
-            if (dist >= best || sought(at, now) || loads.visited(cell) || loads.cooking(cell, tick)
+            if (dist >= best || sought(at, now) || loads.visited(cell) || !stands && loads.cooking(cell, tick)
                     || retry.containsKey(at) && retry.get(at).until() > now
-                    || !Protection.permits(p, at) || loads.smelts(cell, burns(p, at))) continue;
+                    || !Protection.permits(p, at) || !(stands && loads.known(cell)) && loads.smelts(cell, burns(p, at))) continue;
             best = dist;
             next = stand;
         }
@@ -236,11 +256,21 @@ final class FieldKilns {
     }
 
     private Skill clear(Tasks tasks, KilnArchive.Stand stand, long now) {
-        if (retry.size() > KilnArchive.LIMIT) retry.clear();
-        int tries = retry.containsKey(stand.at()) ? retry.get(stand.at()).tries() : 0;
-        retry.put(stand.at(), new Retry(now + ((long) AGAIN << Math.min(tries, DOUBLED)), tries + 1));
+        later(stand.at(), now);
         return clear(tasks, stand, null, now);
     }
+
+    /** When somebody tries this furnace again, unless it is packed by then. */
+    private long later(BlockPos at, long now) {
+        if (retry.size() > KilnArchive.LIMIT) retry.clear();
+        int tries = retry.containsKey(at) ? retry.get(at).tries() : 0;
+        long until = now + pause(tries);
+        retry.put(at, new Retry(until, tries + 1));
+        return until;
+    }
+
+    /** Ticks until the next try after so many before. */
+    static long pause(int tries) { return (long) AGAIN << Math.min(tries, DOUBLED); }
 
     private static boolean open(Tasks tasks, SchematicRoute.Cell site) {
         return tasks.claims().inYard(SiteKiln.pos(site)) || tasks.homes.running(SiteKiln.pos(site));
@@ -259,7 +289,7 @@ final class FieldKilns {
             // Another site may have taken over the furnace since. One without a site is somebody's own, unless it holds a load of the crew.
             var site = loads.site(cell) != null ? loads.site(cell) : SiteKiln.cell(stand.site());
             if (dist >= best || sought(at, now) || site.equals(cell) && !loads.loaded(cell) || retry.containsKey(at) && retry.get(at).until() > now
-                    || open(tasks, site) || loads.visited(SiteKiln.cell(at)) || claims.building(at) || claims.inYard(at) || Protection.blocked(p.level(), at)) continue;
+                    || open(tasks, site) || loads.known(cell) && tasks.homes.hearth(site) != null || loads.visited(SiteKiln.cell(at)) || claims.building(at) || claims.inYard(at) || Protection.blocked(p.level(), at)) continue;
             best = dist;
             next = stand;
         }

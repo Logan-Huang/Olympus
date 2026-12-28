@@ -146,6 +146,7 @@ public final class SiteDamage {
 
     /** From the chunk itself, after the change. Costs one map read away from buildings. */
     public static void changed(ServerLevel level, BlockPos pos, BlockState before, BlockState now) {
+        TowerSteps.changed(level, pos, now.getBlock());
         var m = of(level);
         if (m == null || !level.getServer().isSameThread()) return;
         change(m, new Change(pos, before, now, ChangeOrigin.now(), level.getGameTime()), true);

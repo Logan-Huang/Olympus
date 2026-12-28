@@ -10,10 +10,6 @@ class StudioSiteTest {
     // Owner's seed hillside: ground falls one block every two blocks south of z = 31.
     private static final DistrictLayout.Chart HILL = (x, z) -> z < 30 ? 94 : 94 - (z - 30) / 2;
 
-    private static StudioSite.Origin found(String ground, StudioSite.Place place) {
-        return place == null || !place.ground().equals(ground) ? null : place.origin();
-    }
-
     private static StudioSite.Origin pick(DistrictLayout.Chart chart, int standX, int standZ, int aheadX, int aheadZ, int w, int l,
                                           List<StudioSite.Area> buildings) {
         return pick(chart, standX, StudioSite.ANY, standZ, aheadX, aheadZ, w, l, buildings, (x, z) -> true);
@@ -21,31 +17,39 @@ class StudioSiteTest {
 
     private static StudioSite.Origin pick(DistrictLayout.Chart chart, int standX, int standY, int standZ, int aheadX, int aheadZ,
                                           int w, int l, List<StudioSite.Area> buildings, StudioSite.Allowed allowed) {
-        return found("level", StudioSite.near(chart, standX, standY, standZ, aheadX, aheadZ, w, l, buildings, allowed));
+        var place = StudioSite.near(chart, standX, standY, standZ, aheadX, aheadZ, w, l, 0, buildings, allowed);
+        return place == null ? null : place.origin();
     }
 
-    private static StudioSite.Origin further(DistrictLayout.Chart chart) {
-        return found("further", StudioSite.near(chart, 0, 70, -20, 0, 0, 26, 14, List.of(), (x, z) -> true));
+    /** For a house of 26 by 14 straight ahead at 0, 0, whose walls take so many stones. */
+    private static StudioSite.Place house(DistrictLayout.Chart chart, int stones) {
+        return StudioSite.near(chart, 0, 70, -20, 0, 0, 26, 14, stones, List.of(), (x, z) -> true);
     }
 
-    private static StudioSite.Origin slope(DistrictLayout.Chart chart) {
-        return found("slope", StudioSite.near(chart, 0, 70, -20, 0, 0, 26, 14, List.of(), (x, z) -> true));
-    }
-
-    @Test void levelGroundNearTheOwnerWinsOverTheSlopeInFront() {
+    @Test void levelGroundNearTheOwnerWinsOverASteepSlopeInFront() {
         // Standing at -10, 94, 27 facing south: the point ahead is 7 blocks south for a 9 x 9 design.
-        var origin = pick(HILL, -10, 27, -10, 34, 9, 9, List.of());
+        var origin = pick((x, z) -> z < 30 ? 94 : 94 - (z - 30), -10, 94, 27, -10, 34, 9, 9, List.of(), (x, z) -> true);
         assertNotNull(origin);
         assertEquals(93, origin.y());
-        assertTrue(origin.z() + 8 <= 31, "footprint should stay on the level bench: " + origin);
-        assertFalse(-10 >= origin.x() - 1 && -10 <= origin.x() + 9 && 27 >= origin.z() - 1 && 27 <= origin.z() + 9,
-                "the footprint covers the owner: " + origin);
+        assertTrue(origin.z() + 8 <= 32, "footprint should stay on the level bench, but for its last two rows: " + origin);
+        assertFalse(coversOwner(origin), "the footprint covers the owner: " + origin);
+    }
+
+    @Test void aGentleSlopeInFrontIsLessWorkThanTheWayToLevelGround() {
+        // 72 cells to dig and 18 to fill at the foot of the bench, against 81 cells nine blocks away.
+        var place = StudioSite.near(HILL, -10, 94, 27, -10, 34, 9, 9, 0, List.of(), (x, z) -> true);
+        assertEquals(new StudioSite.Place(new StudioSite.Origin(-14, 92, 29), 72, 18, 0, 0, 72 * 36 + 18 * 35 + 300), place);
+        assertFalse(coversOwner(place.origin()), "the footprint covers the owner: " + place);
+    }
+
+    private static boolean coversOwner(StudioSite.Origin origin) {
+        return -10 >= origin.x() - 1 && -10 <= origin.x() + 9 && 27 >= origin.z() - 1 && 27 <= origin.z() + 9;
     }
 
     @Test void aSearchInSmallStepsFindsTheSamePlot() {
         var reads = new int[1];
         DistrictLayout.Chart counted = (x, z) -> { reads[0]++; return HILL.feet(x, z); };
-        var search = new StudioSite.Search(counted, -10, 94, 27, -10, 34, 9, 9, List.of(), (x, z) -> true);
+        var search = new StudioSite.Search(counted, -10, 94, 27, -10, 34, 9, 9, 0, List.of(), (x, z) -> true);
         assertEquals(0, reads[0], "Nothing is read before the first turn");
         int turns = 1;
         while (!search.within(0)) {
@@ -54,43 +58,119 @@ class StudioSiteTest {
         }
         // 57 strips of the map, then 49 of plots.
         assertEquals(57 + 49, turns);
-        assertEquals(StudioSite.near(HILL, -10, 94, 27, -10, 34, 9, 9, List.of(), (x, z) -> true), search.place());
+        assertEquals(StudioSite.near(HILL, -10, 94, 27, -10, 34, 9, 9, 0, List.of(), (x, z) -> true), search.place());
     }
 
-    @Test void unmappedWetOrSteepGroundGivesNoSite() {
+    @Test void unmappedOrWetGroundGivesNoSite() {
         assertNull(pick((x, z) -> DistrictLayout.UNKNOWN, 0, 0, 0, -6, 7, 7, List.of()));
         assertNull(pick((x, z) -> DistrictLayout.WATER, 0, 0, 0, -6, 7, 7, List.of()));
-        // Six blocks of relief across any 7-wide footprint.
-        assertNull(pick((x, z) -> 64 + x, 0, 0, 0, -6, 7, 7, List.of()));
     }
 
-    @Test void aLargeHouseOnASlopeGoesWhereTheLeastEarthMoves() {
+    /** The order of seed 2: the owner stands at -32, 63, 20 on the bank and looks south over a lake. */
+    private static StudioSite.Search byTheLake(DistrictLayout.Chart chart) {
+        var search = new StudioSite.Search(chart, -32, 63, 20, -32, 36, 26, 14, 0, List.of(), (x, z) -> true);
+        int turns = 0;
+        while (!search.within(0)) assertTrue(++turns < 400, "one strip in a turn, and never without an end");
+        return search;
+    }
+
+    @Test void withALakeInFrontTheHouseGoesToTheLandBehindTheOwner() {
+        var search = byTheLake((x, z) -> z > -10 ? DistrictLayout.WATER : 68);
+        assertTrue(search.wide());
+        assertEquals(new StudioSite.Origin(-44, 67, -23), search.place().origin(), "straight behind, with the last row on the bank");
+        // Uneven at the bank and level six blocks further away. The sum has the way in it, here as in front of the owner.
+        assertEquals(new StudioSite.Origin(-44, 67, -29), byTheLake((x, z) -> z > -10 ? DistrictLayout.WATER : z > -16 ? 68 + (x & 7) : 68).place().origin());
+    }
+
+    @Test void inTheMiddleOfALakeThereIsNoPlace() {
+        assertNull(byTheLake((x, z) -> DistrictLayout.WATER).place());
+        assertNull(byTheLake((x, z) -> z > -45 ? DistrictLayout.WATER : 68).place(), "land further away than anybody would look for the house");
+    }
+
+    /** As on seed 1. There the wider look changes nothing. */
+    @Test void aPlotNearTheAskedPlaceIsTakenBeforeAnyFurtherAway() {
+        DistrictLayout.Chart shore = (x, z) -> x < -36 ? 64 + (x & 3) : z < 4 ? 64 : DistrictLayout.WATER;
+        var search = byTheLake(shore);
+        assertFalse(search.wide(), "level ground behind the owner is not looked at");
+        assertTrue(search.place().origin().x() + 25 < -36, "at " + search.place());
+    }
+
+    @Test void whereNobodyHasBeenTheHouseStaysInFront() {
+        var search = byTheLake((x, z) -> z > 4 ? DistrictLayout.UNKNOWN : 64);
+        assertNull(search.place());
+        assertFalse(search.wide(), "the settlement behind the owner is not what was asked for");
+    }
+
+    @Test void onLevelGroundItStandsStraightAhead() {
+        // The floor alone, 364 cells of it.
+        assertEquals(new StudioSite.Place(new StudioSite.Origin(-12, 69, -6), 364, 0, 0, 0, 364 * 36), house((x, z) -> 70, 0));
+    }
+
+    @Test void aHouseOnASlopeGoesWhereTheLeastEarthMoves() {
         // A bank of one in three, with a shelf ten blocks wide and four blocks to the side of the point ahead.
         DistrictLayout.Chart bank = (x, z) -> x >= 4 && x < 14 ? 70 : 70 + Math.floorDiv(x < 4 ? x - 4 : x - 13, 3);
-        assertNull(pick(bank, 0, 70, -20, 0, 0, 26, 14, List.of(), (x, z) -> true), "nowhere level");
-        var origin = slope(bank);
-        assertNotNull(origin);
-        assertEquals(69, origin.y());
-        assertTrue(origin.x() <= 4 && origin.x() + 26 >= 14, "the shelf lies under the house: " + origin);
-        assertNull(slope((x, z) -> DistrictLayout.UNKNOWN));
-        assertNull(slope((x, z) -> 70 + 2 * x), "that is a cliff");
+        var place = house(bank, 0);
+        assertEquals(69, place.origin().y());
+        assertTrue(place.origin().x() <= 4 && place.origin().x() + 26 >= 14, "the shelf lies under the house: " + place);
+        assertTrue(place.dig() < 364 && place.fill() > 0, "the hollow under it is filled up: " + place);
+        assertNull(house((x, z) -> DistrictLayout.UNKNOWN, 0));
+        assertNull(house((x, z) -> 70 + 2 * x, 0), "that is a cliff");
     }
 
     @Test void levelGroundALittleFurtherAwayBeatsAHill() {
         // Two in three until sixteen blocks east of the point ahead, then a plain.
         DistrictLayout.Chart hill = (x, z) -> x < 16 ? 70 + (16 - x) * 2 / 3 : 70;
-        assertNull(pick(hill, 0, 70, -20, 0, 0, 26, 14, List.of(), (x, z) -> true), "nowhere level near");
-        var origin = further(hill);
-        assertNotNull(origin);
+        var origin = house(hill, 0).origin();
         assertEquals(69, origin.y());
-        assertTrue(origin.x() + 12 <= 2 * StudioSite.REACH, "still near the owner: " + origin);
-        assertNull(further((x, z) -> 70 + x / 2));
+        assertTrue(origin.x() + 26 > 24 && origin.x() + 12 <= 2 * StudioSite.REACH, "still near the owner: " + origin);
+    }
+
+    @Test void aFewCellsAreNotWorthTheWay() {
+        // Five cells stick out at the edge. A block to the east the ground is level.
+        var place = house((x, z) -> x == -12 && z > 2 ? 71 : 70, 0);
+        assertEquals(new StudioSite.Place(new StudioSite.Origin(-12, 69, -6), 364 + 5, 0, 0, 0, (364 + 5) * 36), place);
+    }
+
+    @Test void aWoodIsWorthGoingRound() {
+        // Crowns over the half of the plot that lies to the west. Seven in ten columns have to be on the map at least.
+        DistrictLayout.Chart wood = (x, z) -> x < -5 ? DistrictLayout.UNKNOWN : 70;
+        var place = house(wood, 0);
+        assertEquals(new StudioSite.Origin(-5, 69, -6), place.origin());
+        assertEquals(0, place.crowns());
+        // Two trees at the edge are not, against the way there.
+        var trees = house((x, z) -> x == -12 && z >= -6 && z < 2 ? DistrictLayout.UNKNOWN : x < -12 ? 74 : x > 13 ? 60 : 70, 0);
+        assertEquals(8, trees.crowns());
+        assertEquals(364, trees.dig(), "The floor under a crown is dug as well");
+    }
+
+    @Test void rockIsGoodGroundForAHouseThatNeedsStone() {
+        // Bare rock from fourteen blocks to the east, earth of the same height everywhere else.
+        var ground = new DistrictLayout.Chart() {
+            @Override public int feet(int x, int z) { return 70; }
+            @Override public boolean rock(int x, int z) { return x >= 2; }
+        };
+        assertEquals(new StudioSite.Origin(-12, 69, -6), house(rockless(ground), 330).origin());
+        var place = house(ground, 330);
+        assertTrue(place.origin().x() > -12 && place.rock() > 168, "Stone saves a trip for it: " + place);
+        assertTrue(place.rock() <= 330 + 14, "No further than for what the house takes: " + place);
+        // A house of wood would only have the harder digging.
+        assertEquals(new StudioSite.Origin(-12, 69, -6), house(ground, 0).origin(), "It has nothing to go there for");
+    }
+
+    private static DistrictLayout.Chart rockless(DistrictLayout.Chart chart) { return chart::feet; }
+
+    @Test void stonesAreForTheWallsAndTheFurnaces() {
+        assertEquals(0, StudioSite.stones(java.util.Map.of("oak_planks", 200, "dirt", 60), 5));
+        assertEquals(40, StudioSite.stones(java.util.Map.of("cobblestone", 40), 5));
+        // Sixty-four pieces for the bricks and eight furnaces of eight stones, which the glass needs as well.
+        assertEquals(64 + 64, StudioSite.stones(java.util.Map.of("stone_bricks", 64), 5));
+        assertEquals(64, StudioSite.stones(java.util.Map.of("glass", 20), 5));
     }
 
     @Test void hereIsTheVerySpotAndOnlyItsHeightFollowsTheGround() {
         // A bank right ahead, level ground everywhere else. "Near" goes there, "here" does not.
         DistrictLayout.Chart bank = (x, z) -> z >= -7 && z <= 7 && Math.abs(x) < 20 ? 70 + (z + 7) : 70;
-        var near = StudioSite.near(bank, 0, 70, -20, 0, 0, 26, 14, List.of(), (x, z) -> true);
+        var near = house(bank, 0);
         assertNotEquals(-6, near.origin().z(), "better ground close by");
         assertEquals(new StudioSite.Spot(new StudioSite.Origin(-12, 77, -6), null),
                 StudioSite.here(bank, 70, 0, 0, 26, 14, List.of(), (x, z) -> true));

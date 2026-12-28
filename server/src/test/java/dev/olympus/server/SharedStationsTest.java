@@ -22,6 +22,17 @@ class SharedStationsTest {
         assertEquals(List.of(oven(3, 65, 0), oven(10, 64, 0)), near(0));
     }
 
+    /** The table of the lodge on the bank in the north, ten blocks away, and the one in front of the house. */
+    @Test void oneOnTheLevelIsNearerThanOneOnABank() {
+        stations.learn(oven(2, 68, -10));
+        stations.learn(oven(-7, 64, 9));
+        assertEquals(List.of(oven(-7, 64, 9), oven(2, 68, -10)), near(0));
+        stations.learn(oven(0, 65, 11));
+        assertEquals(oven(0, 65, 11), near(0).getFirst(), "a step is no climb");
+        stations.learn(oven(0, 67, 3));
+        assertEquals(oven(0, 65, 11), near(0).getFirst(), "11 against 3 and a climb of two");
+    }
+
     @Test void staysWithinAShortWalk() {
         stations.learn(oven(SharedStations.RANGE, 64, 0));
         stations.learn(oven(SharedStations.RANGE, 64, 1));

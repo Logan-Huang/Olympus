@@ -59,4 +59,14 @@ final class Heads {
     static boolean counts(int brought, int out, int there, int way) {
         return brought > 0 || (there >= 0 ? there <= VAIN : out <= (way < 0 ? DRY : 2 * STEP * way));
     }
+
+    /**
+     * Whether the bill takes for covered what somebody who is out still has to bring. Not when nothing has come into the pack for a while, except on the
+     * way to a place that somebody has seen, and for the first look round there. At two lodges of the 25th 23 of 95 loads of logs took longer than that
+     * to their first log. Others were sent for the same logs, and a hundred were left over.
+     * @param idle ticks since anything came into the pack, or since it set out
+     */
+    static boolean promises(int brought, int idle, int out, int there, int way) {
+        return idle <= SupplyPlan.PATIENCE || brought == 0 && way >= 0 && counts(brought, out, there, way);
+    }
 }

@@ -117,6 +117,11 @@ final class Commons {
                 donations.size() * 4 + " boards delivered by the crew", ""), work);
     }
 
+    /** Whether a chest there is one of the two before the starter base. */
+    static boolean holds(ProjectJournal.Entry home, BlockPos pos) {
+        return home.name().equals("Starter base") && pos.getY() == home.y() && pos.getZ() == home.z() - 2 && Math.abs(pos.getX() - home.x() - 1) == 2;
+    }
+
     static Skill withdraw(ProjectJournal.Entry home, EntityPlayerMPFake p, Tasks tasks,
                           Set<BlockPos> tried, StockRun.Need need) {
         var yard = new BlockPos(home.x() + 1, home.y(), home.z() - 2);

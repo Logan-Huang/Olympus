@@ -65,7 +65,9 @@ final class CraterFill implements Skill {
     private final Set<BlockPos> surveyed = new HashSet<>();
     /** Looked at from the footing the worker has now. */
     private final Set<BlockPos> glanced = new HashSet<>();
-    private int progress, moved;
+    private int progress, moved, nearest = Integer.MAX_VALUE;
+    /** For the next one who would try, see {@link Craters.Crater#free}. */
+    private String stopped = "";
     /** The dark under a cave's roof that the blast has torn open. The ground is closed over it. */
     private final Set<BlockPos> caves = new HashSet<>();
     private final boolean crew;
@@ -116,11 +118,17 @@ final class CraterFill implements Skill {
         detail = "checking the " + hole();
     }
 
+    /** A few cells that no creeper took and no builder waits for. */
+    private boolean small() { return !crew && crater.chore() && recorded.size() <= HoleChore.SMALL; }
+
     private String hole() {
         return (crater.kind == CraterPlan.Kind.BLAST ? "crater at " : "hole at ") + crater.center.toShortString();
     }
 
     @Override public String skillName() { return "crater"; }
+
+    /** The door of a house stands open for this job. */
+    boolean doorOpen() { return door != null; }
 
     private void start(EntityPlayerMPFake p) {
         level = p.level();
@@ -158,11 +166,14 @@ final class CraterFill implements Skill {
             if (grown != crater.grown) sync();
         }
         if (++ticks > deadline) return placed > 0 ? succeed(p) : fail("crater fill deadline");
-        int now = placed + recorded.size() + visits;
-        if (now != progress || supplying) {
+        int now = placed + recorded.size() + visits, away = (int) horizontal(p);
+        boolean nearer = !crew && crater.chore() && away < nearest;
+        if (nearer) nearest = away;
+        if (now != progress || supplying || nearer) {
             progress = now;
             moved = ticks;
-        } else if (ticks - moved > STILL) return placed > 0 ? succeed(p) : fail("no footing at the " + hole());
+        } else if (ticks - moved > (small() || !crew && crater.chore() && away > 8 ? HoleChore.STILL : STILL))
+            return placed > 0 ? succeed(p) : fail("no footing at the " + hole(), "footing");
         if (!Farm.ready(p) || p.getHealth() <= 8) return fail("unsafe or busy");
         if (child != null) {
             var result = child.tick(p);
@@ -200,7 +211,7 @@ final class CraterFill implements Skill {
             return;
         }
         if (stage == Stage.APPROACH && result == Outcome.FAILED && ++approaches > 2 && horizontal(p) > 10) {
-            fail("cannot reach the crater");
+            fail("cannot reach the crater", "footing");
         } else if (supplying) {
             supplying = false;
             stage = Stage.APPROACH;
@@ -343,7 +354,10 @@ final class CraterFill implements Skill {
     private static CraterPlan.Cell cell(BlockPos pos) { return new CraterPlan.Cell(pos.getX(), pos.getY(), pos.getZ()); }
     private static BlockPos pos(CraterPlan.Cell cell) { return new BlockPos(cell.x(), cell.y(), cell.z()); }
 
-    private Map<String, Integer> spendable(EntityPlayerMPFake p) {
+    private Map<String, Integer> spendable(EntityPlayerMPFake p) { return spendable(p, brought); }
+
+    /** What somebody can lay here, less a few blocks for tools and climbs. Without a list of what they came with, all of it is their own. */
+    static Map<String, Integer> spendable(EntityPlayerMPFake p, Map<String, Integer> brought) {
         var placeable = CraterMaterials.placeable();
         var counts = new HashMap<String, Integer>();
         for (int i = 0; i < 36; i++) {
@@ -352,7 +366,7 @@ final class CraterFill implements Skill {
             var id = MenuActions.read(stack).id();
             if (placeable.contains(id)) counts.merge(id, stack.getCount(), Integer::sum);
         }
-        counts.replaceAll((id, count) -> CraterMaterials.spendable(id, count, brought.getOrDefault(id, 0)));
+        counts.replaceAll((id, count) -> CraterMaterials.spendable(id, count, brought == null ? count : brought.getOrDefault(id, 0)));
         return counts;
     }
 
@@ -713,7 +727,7 @@ final class CraterFill implements Skill {
                 return Outcome.RUNNING;
             }
         }
-        if (best == null || tries > 6) {
+        if (best == null || tries > (small() ? HoleChore.FOOTINGS : 6)) {
             pockets.add(target);
             focus = null;
             Olympus.LOG.info("event=crater_unreachable agent={} cell={} reason=no_stance tries={} feet={}", agent.alias(),
@@ -851,7 +865,7 @@ final class CraterFill implements Skill {
                 return Outcome.RUNNING;
             }
         }
-        if (borrowTrips < 3) {
+        if (borrowTrips < 3 && !small()) {
             var home = Craters.home(level, crater.center);
             borrowTrips++;
             deadline += 3000 + 160 * need;
@@ -866,7 +880,7 @@ final class CraterFill implements Skill {
             return Outcome.RUNNING;
         }
         // Nothing more to spend. Report what was done and leave the rest.
-        return placed > 0 ? finish(p) : fail("no fill material for the crater");
+        return placed > 0 ? finish(p) : fail("no fill material for the crater", "fill");
     }
 
     // ----- Completion -----
@@ -1059,6 +1073,11 @@ final class CraterFill implements Skill {
         Olympus.LOG.info("event=crater_report agent={} text={}", agent.alias(), text);
     }
 
+    private Outcome fail(String reason, String why) {
+        stopped = why;
+        return fail(reason);
+    }
+
     private Outcome fail(String reason) {
         detail = reason;
         failed = true;
@@ -1090,6 +1109,6 @@ final class CraterFill implements Skill {
         if (child != null) child.stop(p);
         child = null;
         tasks.claims().release(this);
-        if (level != null) Craters.release(level, crater, worker, failed || wanting);
+        if (level != null) Craters.release(level, crater, worker, failed || wanting ? stopped : null);
     }
 }

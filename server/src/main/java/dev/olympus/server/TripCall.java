@@ -25,4 +25,13 @@ enum TripCall {
         if (!complete || !material || !safe.getAsBoolean()) return GO_ON;
         return away > CrewStock.YARD ? LEAVE : HELP;
     }
+
+    /**
+     * Nobody needs this temporary block any more. A cottage was signed off 1,471 ticks after its last block, because somebody went round
+     * on the finished roof for the earth to such a face, and the block that was to be clicked on it had been laid long ago.
+     * @param stands the block for which it was meant is in
+     * @param fetching still out for the earth
+     * @param few only the last blocks are left. Before that the next one to climb needs the earth in any case
+     */
+    static boolean spent(boolean stands, boolean fetching, boolean few) { return stands && (!fetching || few); }
 }

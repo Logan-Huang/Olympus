@@ -37,10 +37,24 @@ final class NearbyWork {
     static boolean crowded(int there, int crew) { return there * 3 >= crew * 2; }
 
     /**
+     * Whether somebody still gets on with a block that it has found no place for so many times since anything changed there. After that it neither
+     * counts as the one who lays it nor takes it from a mate. The one with the last three panes of a lodge went for the same window from the same
+     * spot for 5,000 ticks, took it from five mates, and nobody made new ones.
+     */
+    static boolean getsOn(int misses) { return misses < PATIENCE; }
+
+    /**
      * Whether a builder with the piece in the pack and nothing else to lay takes a block over from the one who has claimed it.
      * @param fetching that one is out for something, @param holds has the piece itself, @param counts gets it to the wall, as far as the crew knows
      */
     static boolean takes(boolean fetching, boolean holds, boolean counts) { return holds ? !counts : fetching; }
+
+    /**
+     * Whether a claim is only words: no piece in the pack, and nobody on the way with one. It goes to anybody who has one, and it closes no cell beside it.
+     * At a lodge of the 26th two of the last three stairs were claimed like that, one of them for 450 ticks, and two mates had seven. In six lodges 89 such claims
+     * lasted for more than 200 ticks each, and most of them were none of the last blocks.
+     */
+    static boolean hollow(boolean holds, boolean brought) { return !holds && !brought; }
 
     /**
      * Whether a builder leaves a block to a free teammate who has it in the pack: always without one of its own, otherwise
@@ -59,6 +73,12 @@ final class NearbyWork {
 
     /** Ticks somebody may stand where a block belongs before the site asks a resident from outside the crew to go. */
     static final int ROOM = 200;
+
+    /**
+     * Whether such a resident is asked now. At the end of a lodge of the 26th one without work stood in the frame of the last door. It was asked after 211 ticks,
+     * and the house was finished 370 ticks after the door had come. Among the last blocks everybody waits for that one, so it is asked at once.
+     */
+    static boolean asks(int waited, boolean few) { return few || waited > ROOM; }
 
     /** Ticks an occupied cell rests, for everybody: the body is in the way of each of them. Short while it may just be passing. */
     static int room(int waited) { return waited <= ROOM ? 60 : ROOM; }

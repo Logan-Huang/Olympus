@@ -32,9 +32,20 @@ class AshoreTest {
         assertEquals(1, Ashore.nearest(FEW, withOneOnTheBank));
     }
 
+    @Test void fromATreeTopTheMatesBelowAreCloserThanOneOnTheHillside() {
+        assertEquals(1, Ashore.nearest(FEW, List.of(new Mate(9, 0, 35), new Mate(9, -5, 13))));
+        assertEquals(-1, Ashore.nearest(FEW, List.of(new Mate(9, -9, 13))), "at the bottom of a cliff");
+    }
+
     @Test void aMateOnTheSameStoneOrOnTheRoofIsNoGoal() {
         var mates = List.of(new Mate(2, 0, 1), new Mate(9, 8, 4));
         assertTrue(Ashore.cutOff(2, FEW, mates));
         assertEquals(-1, Ashore.nearest(FEW, mates));
+    }
+
+    /** bot16 on a stone at 148,62,222, the mate on the sand at 149,63,221. */
+    @Test void aMateRightBesideTheStoneIsStillAWalk() {
+        assertTrue(Ashore.near(Math.sqrt(2)) < Math.sqrt(2));
+        assertEquals(2.5, Ashore.near(12));
     }
 }

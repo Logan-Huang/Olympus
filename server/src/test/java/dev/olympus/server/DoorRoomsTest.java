@@ -56,12 +56,42 @@ class DoorRoomsTest {
         assertEquals(IN, way(YARD, HALL.offset(0, 2, 0)), "A block that hangs in the room");
     }
 
+    /** At a house of the 26th somebody was pushed into the frame of the shut door, counted as neither inside nor outside and stayed there for 1,500 ticks. */
+    @Test
+    void whoStandsInTheFrameGoesOutThroughThatDoor() {
+        assertEquals(way(new Cell(3, 1, 2), YARD), way(FRONT.foot(), YARD));
+        assertNull(way(FRONT.foot(), HALL), "The room is on its side of the leaf");
+        assertNull(way(FRONT.foot(), YARD, Set.of(FRONT.foot()), Set.of()), "Nobody opens an open door");
+        assertEquals(FRONT.foot(), way(INNER.foot(), YARD, Set.of(INNER.foot()), Set.of()).door());
+    }
+
     @Test
     void whoIsInsideGoesOutTheSameWay() {
         assertEquals(new Way(FRONT.foot(), IN.to(), IN.from()), way(HALL, null));
         assertEquals(new Way(FRONT.foot(), IN.to(), IN.from()), way(HALL, YARD));
         assertNull(way(YARD, null));
         assertNull(way(PORCH, null));
+    }
+
+    @Test
+    void aPillarUnderTheEavesIsOutAndOneInTheHallIsNot() {
+        assertTrue(rooms.outdoors(PORCH));
+        assertTrue(rooms.outdoors(PORCH.offset(0, 3, 0)), "the top of a pillar right under the eave");
+        assertTrue(rooms.outdoors(YARD));
+        assertFalse(rooms.outdoors(HALL));
+        assertFalse(rooms.outdoors(HALL.offset(0, 2, 0)));
+        assertFalse(rooms.outdoors(CHAMBER.offset(0, 1, 0)));
+        assertTrue(rooms.outdoors(new Cell(4, 5, 3)), "nor does a door shut in what stands on the roof");
+        assertTrue(rooms.outdoors(PORCH), "and the same a second time");
+    }
+
+    @Test
+    void whoIsOnAPillarInTheHouseCanLeaveAfterTheDoorsAreIn() {
+        assertTrue(rooms.leadsOut(HALL));
+        assertTrue(rooms.leadsOut(HALL.offset(0, 2, 0)), "Two blocks of a pillar are under these feet");
+        assertTrue(rooms.leadsOut(CHAMBER), "By way of the hall");
+        assertFalse(rooms.leadsOut(HALL.offset(0, 4, 0)), "The roof is no room");
+        assertFalse(new DoorRooms(ground(), List.of(FRONT), DoorRoomsTest::within).leadsOut(CHAMBER), "An iron door is not among the doors");
     }
 
     @Test

@@ -48,8 +48,21 @@ abstract class ConstructionJob {
     boolean builds(java.util.UUID player) { return digs(player); }
     /** A block the crew put there for a while, such as a step or a column of earth. It is not the ground. */
     boolean laid(BlockPos pos) { return false; }
+    /** Somebody has taken such a block out from under the own feet. */
+    void takenOut(BlockPos pos) {}
     /** Somebody stepped on a block of their own beside this site to get out of a hole. True when the crew takes it down again. */
     boolean stepped(BlockPos pos) { return false; }
+    /** Level ground at the edge of the yard for the furnaces of the crew, by what it knows from here, or null.
+     * @param edge the outermost columns of the yard: least x and z, greatest x and z */
+    SchematicRoute.Cell kilnGround(EntityPlayerMPFake p, int[] edge) { return null; }
+    /** Cells where no furnace goes, and places where one more would shut somebody in, see {@link KilnAisle}. */
+    StationRefusal.Cause misplaced(EntityPlayerMPFake p, BlockPos pos, int[] edge) { return null; }
+    /** Null when it is somebody else's turn to look in this tick. */
+    Boolean pens(EntityPlayerMPFake p, BlockPos pos, BlockPos feet, int[] edge, boolean furnace) { return false; }
+    /** Where somebody can stand in front of the furnaces of one row, see {@link KilnGround#row}, or null as long as there is none. */
+    java.util.Set<SchematicRoute.Cell> kilnRow() { return null; }
+    /** A place beside the house at the height of its floor that somebody of the crew has seen, or null. */
+    BlockPos openSide() { return null; }
     void releaseExtra(Agent agent) { throw new IllegalStateException("Cannot release a core builder"); }
     abstract void transfer(Agent from, Agent to);
     abstract BlockPos rally();

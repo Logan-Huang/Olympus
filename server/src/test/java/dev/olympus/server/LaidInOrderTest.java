@@ -30,7 +30,7 @@ class LaidInOrderTest {
     private static final BlockPos ORIGIN = new BlockPos(0, 64, 0);
 
     @Test void everyBlockOfAnExampleHasAClickWhenItsTurnComes() throws IOException {
-        for (var name : List.of("cottage", "teahouse", "lodge", "keep", "lighthouse", "villa", "baths", "aurelia")) {
+        for (var name : List.of("mossmere", "cottage", "teahouse", "lodge", "keep", "lighthouse", "villa", "baths", "aurelia")) {
             SchematicPlan plan;
             try (var in = LaidInOrderTest.class.getResourceAsStream("/studio/" + name + ".schem")) {
                 plan = SchematicPlan.analyze(name, SchematicFile.read(in, "schem"), List.of(), Map.of());
@@ -48,6 +48,8 @@ class LaidInOrderTest {
         for (int t : at.values()) {
             var lower = at.get(plan.targets.get(t).cell() - plan.width() * plan.length());
             if (lower == null || plan.rank[lower] < plan.rank[t]) continue;
+            // The last log of a row does not hang on the board over it. See CornerLogTest.
+            if (plan.onlyEnds(lower)) continue;
             assertFalse(plan.waitsFor(t, lower));
             count++;
         }

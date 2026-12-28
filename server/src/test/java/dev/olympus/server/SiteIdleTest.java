@@ -36,4 +36,18 @@ class SiteIdleTest {
         assertEquals("looks=2 hands=[nothing:0.5, open:0.5] cells=[open:0.5] searches=[]", idle.line());
         assertEquals("", idle.line());
     }
+
+    @Test
+    void tellsHowOftenThereWasAnotherPlaceBehindThePoorOnes() {
+        idle.look();
+        idle.searched(End.FOUND);
+        idle.past(true);
+        idle.searched(End.POOR);
+        idle.past(false);
+        idle.past(false);
+        idle.spared();
+        assertEquals("looks=1 hands=[] cells=[] searches=[poor:1, found:1] spared=1 behind_poor=1/3", idle.line());
+        idle.look();
+        assertEquals("looks=1 hands=[] cells=[] searches=[]", idle.line());
+    }
 }

@@ -142,6 +142,11 @@ final class Pillar implements Skill {
         if (!p.level().getBlockState(from).is(block) || p.getInventory().countItem(block.asItem()) != before - 1)
             return fail(p, "placement unconfirmed at " + from.toShortString());
         placed++;
+        TrailWalk.shuts(p, from, "pillar");
+        TrailWalk.changed(p.level(), from);
+        TrailWalk.stone(p, from);
+        // A missing board of a house or a step in a shaft is there to stay.
+        if (claims == null) TowerSteps.laid(p.level(), from, block);
         if (claims != null && board != null) {
             FinishReceipt.record(p, from, "floor");
             Olympus.LOG.info("event=home_floor_recovery agent={} item={} pos={}", p.getScoreboardName(), board, from.toShortString());

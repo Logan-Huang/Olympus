@@ -17,13 +17,20 @@ final class EmergencyExit {
     private BlockPos gravelExit;
     private int crossing;
     private final MineFlood flood = new MineFlood();
+    private final Breath breath = new Breath();
     private BlockPos current;
     private BlockPos previous;
     private int previousTick;
     private int dryTick;
     private Vec3 shore;
-    private int swimming;
+    private SwimBearing bearing = new SwimBearing();
     private int extended = -1;
+    private Shoreward shoreward;
+    private Footpaths.Stand ashore;
+    private Alongshore along = new Alongshore();
+    /** Ticks of swimming about without a bank to climb, and after how many of them somebody cuts a step into a high one. */
+    private int swum;
+    private static final int LONG = 200;
     private int landingTicks;
     private int lavaUntil;
     // A visible climbable bank within a dozen blocks, found a few cells per tick while swimming.
@@ -32,14 +39,23 @@ final class EmergencyExit {
     private int bankTicks, bankGain;
     private double bankBest;
 
+    /** Each tick, so that a swimmer knows where the air was. */
+    void breathe(EntityPlayerMPFake player) { breath.observe(player); }
+    /** Whether a leak may be seen to before the next breath. */
+    boolean spares(EntityPlayerMPFake player) { return breath.spares(player); }
+
     void remember(EntityPlayerMPFake player, int now) {
         // A swimmer briefly leaves the liquid at the crest of each stroke.
         if (!player.onGround()) return;
         lavaUntil = 0;
         flood.reset(player);
         shore = null;
-        swimming = 0;
+        bearing = new SwimBearing();
         extended = -1;
+        shoreward = null;
+        ashore = null;
+        along = new Alongshore();
+        swum = 0;
         landingTicks = 0;
         exits = null;
         bank = null;
@@ -74,6 +90,7 @@ final class EmergencyExit {
 
     void release(EntityPlayerMPFake player) {
         flood.reset(player);
+        breath.release(player);
         if (trappedHead != null) trappedHead.stop(player);
         trappedHead = null;
         if (gravelExit != null) Survival.inputs(player).stopMovement();
@@ -154,7 +171,8 @@ final class EmergencyExit {
         return false;
     }
 
-    void escape(EntityPlayerMPFake player, boolean liquid, Claims mineClaims) {
+    /** @param mineClaims null for whoever does not cut in a flooded mine */
+    void escape(EntityPlayerMPFake player, boolean liquid, Claims claims, Claims mineClaims) {
         var inputs = Survival.inputs(player).stopMovement();
         // Hold jump in liquid. A single press cannot swim upward on successive ticks.
         if (liquid) {
@@ -166,7 +184,10 @@ final class EmergencyExit {
         else if (flood.escape(player, mineClaims)) return;
         if (player.isInLava()) lavaUntil = player.tickCount + 14;
         if ((liquid && !player.isInWater() || !liquid && lavaUntil > player.tickCount) && fleeLava(player)) return;
-        if (player.isUnderWater()) return;
+        if (player.isUnderWater()) {
+            breath.seek(player, claims);
+            return;
+        }
         var terrain = new NavigationTerrain(player);
         if (shore != null) {
             if (shore.subtract(player.position()).horizontalDistance() < 0.3) {
@@ -180,11 +201,12 @@ final class EmergencyExit {
             }
         }
         if (shore == null) {
+            int water = liquid ? WaterCrossing.waterTop(player) : Integer.MIN_VALUE;
             for (var direction : Direction.Plane.HORIZONTAL) {
                 var pos = player.blockPosition().relative(direction);
                 var surface = terrain.at(new Cell(pos.getX(), pos.getZ()));
                 if (!surface.usable() || surface.y() - player.getY() > (liquid ? 1 : 0.5)
-                        || player.getY() - surface.y() > 1) continue;
+                        || player.getY() - surface.y() > 1 || !WaterCrossing.climbs(surface.y(), water)) continue;
                 var candidate = new Vec3(pos.getX() + 0.5, surface.y(), pos.getZ() + 0.5);
                 if (shore == null || candidate.distanceToSqr(player.position()) < shore.distanceToSqr(player.position())) {
                     shore = candidate;
@@ -192,7 +214,7 @@ final class EmergencyExit {
             }
         }
         if (shore != null) Navigator.steer(player, shore.subtract(player.position()), true);
-        else if (player.isInWater() && !player.isInLava() && !player.isOnFire() && !toBank(player)) swim(player, terrain);
+        else if (player.isInWater() && !player.isInLava() && !player.isOnFire() && !toBank(player)) swim(player, terrain, claims);
     }
 
     /** A shove can carry the player past a dry bank before the feet touch
@@ -283,8 +305,10 @@ final class EmergencyExit {
         }
         int water = WaterCrossing.waterTop(p);
         if (water == Integer.MIN_VALUE) return false;
-        if (exits == null || exits.water() != water) exits = new WaterCrossing.Exits(p, water, p.getDeltaMovement());
+        if (exits == null || exits.water() != water || exits.passed(p)) exits = new WaterCrossing.Exits(p, water, p.getDeltaMovement(), exits);
         bank = exits.search(p);
+        // The low ground behind a high bank is in view from the top of a stroke. Nobody gets there from here.
+        if (bank != null && WaterCrossing.walled(p, bank)) bank = null;
         if (bank == null) return false;
         bankTicks = bankGain = 0;
         bankBest = Double.POSITIVE_INFINITY;
@@ -294,20 +318,55 @@ final class EmergencyExit {
     }
 
     /** Hold a bearing over open water. Change direction sooner at a blocked or unseen edge. */
-    private void swim(EntityPlayerMPFake p, NavigationTerrain terrain) {
-        int choice = swimming / 120;
+    private void swim(EntityPlayerMPFake p, NavigationTerrain terrain, Claims claims) {
+        swum++;
+        int choice = bearing.choice();
         var delta = Vec3.directionFromRotation(0, choice * 45f).horizontal();
-        if (choice % 8 == 0 && current != null && current.distSqr(p.blockPosition()) <= 36)
+        // The crew knows a shore. Without one the bearings have to find it.
+        int water = WaterCrossing.waterTop(p);
+        if (shoreward == null) shoreward = new Shoreward((x, z, not) -> TrailWalk.shore(p, x, z, water + 1, not));
+        var known = water == Integer.MIN_VALUE ? null : shoreward.toward(p.getX(), p.getZ());
+        if (known != null && !known.equals(ashore)) {
+            if (ashore != null) along.other();
+            ashore = known;
+        }
+        if (known != null) delta = new Vec3(known.x() + 0.5 - p.getX(), 0, known.z() + 0.5 - p.getZ()).normalize();
+        else if (choice % 8 == 0 && current != null && current.distSqr(p.blockPosition()) <= 36)
             delta = Vec3.atBottomCenterOf(current).subtract(p.position()).horizontal().normalize();
-        // A narrow flooded tunnel can carry a swimmer back and forth past its only exit.
-        // Favor a visible dry bank along the current bearing before trying the next one.
-        swimming += 8;
-        if (delta.lengthSqr() < 0.9) return;
+        if (!ahead(p, terrain, delta)) {
+            if (swum >= LONG && WaterCrossing.step(p, claims) != null) HoleWatch.banked(p);
+            if (known == null) bearing.blocked();
+            // The bank in between is too high. There may be a low place farther on.
+            delta = known == null ? null : along.turn(delta, to -> ahead(p, terrain, to));
+            if (delta == null) return;
+        }
+        if (known != null) Survival.inputs(p).setSprinting(p.getFoodData().getFoodLevel() > 6);
+        else {
+            bearing.clear(p.getX(), p.getZ());
+            // A narrow flooded tunnel can carry a swimmer back and forth past its only exit.
+            // Favor a visible dry bank along the current bearing before trying the next one.
+            if (extended != choice && bearing.leg() >= 88 && bearing.leg() % 8 == 0) {
+                for (int reach = 2; reach <= 6; reach++) {
+                    var bank = BlockPos.containing(p.position().add(delta.scale(reach)));
+                    var floor = terrain.at(new Cell(bank.getX(), bank.getZ()));
+                    if (!floor.usable() || Math.abs(floor.y() - p.getY()) > 1) continue;
+                    extended = choice;
+                    bearing.again();
+                    break;
+                }
+            }
+        }
+        Navigator.steer(p, delta, true);
+    }
+
+    /** Water that a swimmer sees and can swim in, one step in this direction. */
+    private static boolean ahead(EntityPlayerMPFake p, NavigationTerrain terrain, Vec3 delta) {
+        if (delta.lengthSqr() < 0.9) return false;
         var near = p.position().add(delta.scale(1.1));
         var cell = BlockPos.containing(near);
         var level = p.level();
         if (!NavigationTerrain.loaded(level, p.blockPosition(), cell) || !level.getWorldBorder().isWithinBounds(cell)
-                || Protection.blocked(level, cell) || !terrain.clear(near.x, near.y + 1.6, near.z)) return;
+                || Protection.blocked(level, cell) || !terrain.clear(near.x, near.y + 1.6, near.z)) return false;
         // Test the usual surface first, then shallow flows. A single high ray
         // misses running water at the edge of a flooded tunnel.
         for (int y = cell.getY(); y >= cell.getY() - 1; y--) for (double height : new double[]{0.84, 0.04}) {
@@ -319,20 +378,9 @@ final class EmergencyExit {
                     || Protection.blocked(level, hit.getBlockPos())
                     || !level.getBlockState(hit.getBlockPos()).is(net.minecraft.world.level.block.Blocks.WATER)
                     || level.getFluidState(hit.getBlockPos()).isFalling()
-                    || !level.getBlockState(hit.getBlockPos()).getCollisionShape(level, hit.getBlockPos()).isEmpty()) return;
-            swimming -= 7;
-            if (extended != choice && swimming % 120 >= 88 && swimming % 8 == 0) {
-                for (int reach = 2; reach <= 6; reach++) {
-                    var bank = BlockPos.containing(p.position().add(delta.scale(reach)));
-                    var floor = terrain.at(new Cell(bank.getX(), bank.getZ()));
-                    if (!floor.usable() || Math.abs(floor.y() - p.getY()) > 1) continue;
-                    extended = choice;
-                    swimming = choice * 120 + 1;
-                    break;
-                }
-            }
-            Navigator.steer(p, delta, true);
-            return;
+                    || !level.getBlockState(hit.getBlockPos()).getCollisionShape(level, hit.getBlockPos()).isEmpty()) return false;
+            return true;
         }
+        return false;
     }
 }

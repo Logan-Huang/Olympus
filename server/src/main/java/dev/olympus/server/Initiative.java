@@ -206,6 +206,7 @@ final class Initiative implements AutoCloseable {
         var saved = fieldNotes.get(a.id());
         if (saved != null) {
             trail.restore(saved, here);
+            TrailWalk.restore(server, saved.laid());
             turns.put(a, saved.turns());
             if (village.gardenFor(a).site() == null)
                 village.gardenFor(a).restore(saved.plots(), saved.rainFed());
@@ -216,6 +217,7 @@ final class Initiative implements AutoCloseable {
     private void rememberTrip(Agent a, MineTrail trail) {
         var notes = trail.snapshot(turns.getOrDefault(a, 0), village.gardenFor(a).sown());
         if (village.gardenFor(a).rainFed()) notes = notes.withRainBed();
+        notes = notes.withStones(trail.stones(server));
         if (!notes.equals(fieldNotes.put(a.id(), notes))) fieldWriter.publish(Map.copyOf(fieldNotes));
     }
 
@@ -244,6 +246,56 @@ final class Initiative implements AutoCloseable {
     }
     BlockPos nearestCave(net.minecraft.server.level.ServerPlayer observer) { return landmarks.nearestCave(observer); }
     boolean provisioned() { return commons.provisioned(); }
+
+    /** Steps up to the entrance of the mine and from there to the site, or -1 for everybody who is up here, has an order or comes out farther off than {@code reach}. */
+    int wayUp(Agent agent, EntityPlayerMPFake p, BlockPos site, int reach) {
+        if (requests.containsKey(agent)) return -1;
+        var trail = trails.get(agent);
+        if (trail != null && trail.active()) {
+            var entrance = trail.entrance();
+            if (MinerWay.leads(p, trail, site) || !MinerWay.below(p, site)) return MinerCall.way(trail.length(), far(entrance, site), reach);
+            if (entrance.getY() >= site.getY() - MinerCall.DEEP) return MinerCall.cave(trail.length(), site.getY() - entrance.getY(), far(entrance, site), reach);
+        }
+        return MinerWay.below(p, site) ? MinerCall.lost(site.getY() - p.getBlockY(), far(p.blockPosition(), site), reach) : -1;
+    }
+    private static int far(BlockPos at, BlockPos site) { return (int) Math.hypot(at.getX() - site.getX(), at.getZ() - site.getZ()); }
+    boolean comingUp(Agent agent) { return onExpedition(agent) && trails.get(agent).returning(); }
+
+    /**
+     * The way that this miner has come, as with a full pack. Once begun it goes on decision after decision until the entrance. If that lies in a cave, another
+     * one, see {@link MinerWay}.
+     * @param before calls without headway before this one
+     */
+    Skill comeUp(Agent agent, EntityPlayerMPFake player, Tasks tasks, BlockPos site, int before) {
+        var trail = trails.computeIfAbsent(agent, a -> restore(a, player.blockPosition()));
+        var climb = MinerWay.next(player, tasks, trail, site, before);
+        if (climb != null) {
+            goals.put(agent, new Civilization.Goal("Come up to the house", List.of("Find a way out of the mine", "Join the builders"), 0, "Y " + player.getBlockY(), ""));
+            return climb;
+        }
+        var trip = trail.retrace(tasks, player, false, true);
+        if (trip == null) return null;
+        goals.put(agent, trip.goal());
+        return trip.action();
+    }
+
+    /** What this one does first while a house at this site waits. @param hungry has asked the crew for a meal */
+    MinerCall.First first(Agent agent, EntityPlayerMPFake p, BlockPos site, boolean hungry) {
+        if (!comingUp(agent) || requests.containsKey(agent)) return MinerCall.First.OWN;
+        boolean fit = !hungry && Excavate.pick(p, net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()) >= 0;
+        return MinerCall.first(true, fit, MinerWay.below(p, site), failures.getOrDefault(agent, 0));
+    }
+
+    /** The next leg of the way up, or null when it is over. */
+    Skill climbs(Agent agent, EntityPlayerMPFake player, Tasks tasks) {
+        var trip = trails.get(agent).retrace(tasks, player, false, true);
+        if (trip == null) return null;
+        goals.put(agent, trip.goal());
+        return trip.action();
+    }
+
+    /** Up at the house, whatever the last treads of the stair are like. From here the walk to the site does the rest. */
+    void upHere(Agent agent, EntityPlayerMPFake p) { trails.get(agent).leave(p); }
 
     /** End an autonomous dig at a decision boundary. Keep the real trail
      * until the miner has walked back to its entrance with the load. */
@@ -274,6 +326,7 @@ final class Initiative implements AutoCloseable {
     /** Below this level, and after this many treads, plain rock is not carried home any more. */
     private static final int DEEP = 0, LONG_STAIR = 24;
     private final Map<Agent, HaulRounds> hauls = new HashMap<>();
+    private final Map<Agent, DeadStair> deadStairs = new HashMap<>();
 
     /** Back along the tunnel somebody has just dug. */
     private static net.minecraft.core.Direction behind(EntityPlayerMPFake p, MineTrail trail) {
@@ -383,6 +436,7 @@ final class Initiative implements AutoCloseable {
         boolean failed = result.status().equals("failed");
         int attempts = failed ? failures.merge(result.agent(), 1, Integer::sum) : 0;
         if (!failed) failures.remove(result.agent());
+        else if (DeadStair.says(result.detail())) deadStairs.computeIfAbsent(result.agent(), ignored -> new DeadStair()).failed(tick);
         if (mode(result.agent()).equals("civilization")) {
             if (failed) {
                 obstacles.put(result.agent(), result.detail());
@@ -395,6 +449,12 @@ final class Initiative implements AutoCloseable {
             // for a different assignment, with a bounded backoff for instant failures.
             next.put(result.agent(), tick + (failed ? Math.min(40, 5 * attempts) : 1));
         } else next.put(result.agent(), tick + (failed ? 400 * attempts : 100));
+    }
+
+    /** Whether a search for the stairs has just ended here without a way out. */
+    private boolean deadStair(Agent agent, EntityPlayerMPFake player) {
+        var stair = deadStairs.get(agent);
+        return stair != null && stair.near(player.getBlockX(), player.getBlockY(), player.getBlockZ(), server.getTickCount());
     }
 
     /** Keep a stranded surface worker ahead of chores, timber gifts and scouting.
@@ -443,7 +503,15 @@ final class Initiative implements AutoCloseable {
         // after two retraces, follow the currently visible ascent instead.
         // If both the saved stair and that local search failed, do not
         // immediately walk back down to the same broken waypoint.
+        var broken = trail != null && trail.active() ? trail.last() : null;
         if (trail != null && trail.blockedReturn(attempts, obstacles.getOrDefault(agent, ""))) {
+            if (player.getBlockY() < HomeStores.SURFACE && MinerWay.around(player, trail, broken)) {
+                var other = trail.retrace(tasks, player, false, true);
+                if (other != null) {
+                    goals.put(agent, other.goal());
+                    return other.action();
+                }
+            }
             var rescue = CaveAscent.rescue(player, tasks, turns.merge(agent, 1, Integer::sum), true);
             if (rescue != null) {
                 goals.put(agent, new Civilization.Goal("Reconnect the mine exit",
@@ -472,6 +540,7 @@ final class Initiative implements AutoCloseable {
         // A natural alcove can be a dead end. Even a visible queue must not
         // preempt the route watchdog indefinitely when the leader cannot move.
         if (attempts >= 2 && attempts % 3 == 2) return null;
+        if (deadStair(agent, player)) return null;
         BlockPos at = tasks.claims().meetingPoint();
         if (at == null) at = player.blockPosition();
         if (!settlement.completed().isEmpty()) {
@@ -485,7 +554,7 @@ final class Initiative implements AutoCloseable {
         if (!settlement.completed().isEmpty() && Civilization.miner(agent)
                 && (player.getInventory().getFreeSlot() < 0 || Prospect.packHeavy(player)))
             return new LoadedReturn(tasks, at).fromTunnel(trail.tunnelSide());
-        return LoadedReturn.passage(tasks, at, settlement.completed().isEmpty()).fromTunnel(trail.tunnelSide());
+        return LoadedReturn.passage(tasks, at, settlement.completed().isEmpty()).fromTunnel(trail.tunnelSide()).orUp();
     }
 
     /** One low-cost decision per idle opportunity. Goals are inventory thresholds, never endless gathering. */
@@ -606,13 +675,13 @@ final class Initiative implements AutoCloseable {
                 double horizontalSquared = player.blockPosition().atY(at.getY()).distSqr(at);
                 boolean timber = !Civilization.miner(agent) && (logs >= 5 || boards >= 16);
                 if (LoadedReturn.Evidence.inStairRange(rise, horizontalSquared, returnRange)
-                        && CaveAscent.rockAbove(player) && (timber || retries < 2 || retries % 3 == 0)
+                        && CaveAscent.rockAbove(player) && !deadStair(agent, player) && (timber || retries < 2 || retries % 3 == 0)
                         && (!Civilization.miner(agent) || !pick || retries > 0 || LoadedReturn.hasClimberBelow(player))) {
                     goals.put(agent, new Civilization.Goal("Return to the surface",
                             List.of("Climb the existing stairs", "Rejoin the settlement"), 0,
                             "Looking for higher ground on the way home", ""));
                     obstacles.remove(agent);
-                    return LoadedReturn.stairs(tasks, at);
+                    return LoadedReturn.stairs(tasks, at).orUp();
                 }
             }
             if (!trail.active() && retries >= 2 && (retries == 2 || retries % 5 == 0)) {
@@ -860,7 +929,7 @@ final class Initiative implements AutoCloseable {
                             List.of("Walk back with supplies", "Check the next household job"), 0,
                             "Meeting point " + point.toShortString(), ""));
                     obstacles.remove(agent);
-                    if (localExit) return LoadedReturn.passage(tasks, point, true).fromTunnel(trail.tunnelSide());
+                    if (localExit) return LoadedReturn.passage(tasks, point, true).fromTunnel(trail.tunnelSide()).orUp();
                     return loadedMiner ? new LoadedReturn(tasks, point).fromTunnel(trail.tunnelSide())
                             : ForestReturn.homeward(tasks, player, point, 8);
                 }
@@ -966,6 +1035,12 @@ final class Initiative implements AutoCloseable {
                 return kit.action();
             }
             if (gearShift) {
+                var stock = trail.active() || retries > 0 ? null : tasks.stockpile.next(player, tasks);
+                if (stock != null) {
+                    goals.put(agent, Stockpile.goal());
+                    obstacles.remove(agent);
+                    return stock;
+                }
                 var expedition = Civilization.diamonds(agent, player, tasks, retries, bearing, trail, landmarks);
                 if (expedition.action() != null) {
                     goals.put(agent, expedition.goal());
@@ -1045,6 +1120,10 @@ final class Initiative implements AutoCloseable {
                     }
                     if (shift != null) decision = shift;
                 }
+            }
+            if (decision.action() == null && !Civilization.miner(agent) && !trail.active() && retries == 0 && !requests.containsKey(agent)) {
+                var stock = tasks.stockpile.next(player, tasks);
+                if (stock != null) decision = new Civilization.Decision(Stockpile.goal(), stock);
             }
             // Progression: a free crew member with its timber stocked and nothing else to do keeps playing like
             // a person (stone tools, iron, then diamonds on its own staircase) instead of idling or scouting.

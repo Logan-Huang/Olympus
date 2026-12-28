@@ -41,7 +41,10 @@ final class LoadTools {
         int left = 0;
         for (var tool : p.getInventory().getNonEquipmentItems())
             if (FieldTools.usable(tool) && FieldTools.id(tool).endsWith("_" + kind)) left += FieldKit.usesLeft(tool);
-        String recipe = due(kind, left, uses, SchematicSupply.held(p));
+        var held = SchematicSupply.held(p);
+        // What is left of an axe of wood does not count when one of stone pays on this load alone.
+        if (kind.equals("axe") && FieldTools.level(p, kind) == 1 && ToolWood.stoneAxe(uses, held, Workshop.visible(p, net.minecraft.world.level.block.Blocks.CRAFTING_TABLE) != null)) left = 0;
+        String recipe = due(kind, left, uses, held);
         return recipe == null ? null : recipe.equals("sticks") ? tasks.craft(recipe, 1) : Workshop.craft(tasks, p, p.getDirection(), recipe, 1);
     }
 }

@@ -4,6 +4,7 @@ import carpet.patches.EntityPlayerMPFake;
 import dev.olympus.server.SchematicRoute.Cell;
 import dev.olympus.server.StorageLedger.Entry;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
@@ -28,10 +29,20 @@ import java.util.function.Supplier;
 final class HomeStores {
     /** Farthest building a loaded resident walks to, and the ground around a house its walk may use. */
     static final int RANGE = 128, MARGIN = 7;
+    /** Blocks from a building site to a house beside which its bricks and panes have burnt. */
+    static final int LENT = 96;
     /** Ticks before a resident tries a box again it could not get to, and before anybody tries a house without a way in. */
     private static final int MISS = 1800, AJAR = 400, SHUT = 6000, CROWDED = 24_000;
     private static final int HOUSES = 24, WANTED = 512;
     static final int SURFACE = 48;
+    /** Blocks up or down to a house that a site fetches from. */
+    private static final int RISE = 48;
+
+    /** A site at this place sends people to that chest, see {@link #lots}. */
+    static boolean fetched(BlockPos site, StorageLedger.Chest chest) {
+        return chest.crew() && chest.dimension().equals("minecraft:overworld") && chest.y() >= SURFACE && Math.abs(chest.y() - site.getY()) <= RISE
+                && MaterialDesk.near(site, new BlockPos(chest.x(), chest.y(), chest.z()), RANGE);
+    }
     private static final int SMALL = 32, CLOSE = 32;
 
     record Building(String name, BlockPos min, BlockPos max) {
@@ -67,6 +78,8 @@ final class HomeStores {
     private final java.util.Set<BlockPos> agreed = new java.util.HashSet<>();
     private List<Building> standing;
     private int counted;
+    /** Set once the crew has read its list of old furnaces. */
+    boolean recalled;
     private long madeAt;
 
     HomeStores(StorageLedger ledger, Claims claims, Settlement settlement) {
@@ -84,6 +97,25 @@ final class HomeStores {
         return sites.get().stream().anyMatch(s -> s.running() && s.x() == origin.getX() && s.y() == origin.getY() && s.z() == origin.getZ());
     }
 
+    /** The house beside which the furnaces of this place burn for the next one, see {@link Hearth}, or null. */
+    Building hearth(Cell place) { return buildings().stream().filter(house -> Hearth.of(house).equals(place)).findFirst().orElse(null); }
+
+    /** The furnaces beside houses that stood there before the server started, out of the crew's own list. Once, and at most {@link KilnArchive#LIMIT} of them. */
+    void recall(ServerLevel level) {
+        if (recalled) return;
+        recalled = true;
+        for (var stand : KilnArchive.of(level).stands()) {
+            var home = SiteKiln.cell(stand.site());
+            if (hearth(home) != null) claims.loads.recall(SiteKiln.cell(stand.at()), home, SiteKiln.cell(stand.stance()), level.getServer().getTickCount());
+        }
+    }
+
+    /** What is in the furnaces beside the houses round a building site goes to that site, see {@link KilnLoads#lend}. */
+    void lend(ServerLevel level, BlockPos at, Cell site, Map<String, Integer> need, int now) {
+        recall(level);
+        for (var house : buildings()) if (house.distance(at) <= LENT) claims.loads.lend(Hearth.of(house), site, need, now);
+    }
+
     boolean runningNear(BlockPos pos, int range) {
         return sites.get().stream().anyMatch(s -> s.running() && pos.distSqr(new BlockPos(s.x(), pos.getY(), s.z())) <= (double) range * range);
     }
@@ -91,7 +123,7 @@ final class HomeStores {
     // ---- Buildings ----
 
     /** The list is read for every box, so it is made anew only four times a second, or when a site was added. */
-    private List<Building> buildings() {
+    List<Building> buildings() {
         long now = System.nanoTime();
         int count = sites.get().size();
         if (standing == null || count != counted || now - madeAt > 250_000_000L) {
@@ -105,9 +137,7 @@ final class HomeStores {
     /** The finished buildings of the crew. At most as many as the archives hold: 64 drawings, 512 halls, a settlement. */
     private List<Building> finished() {
         var all = new ArrayList<Building>();
-        for (var site : sites.get()) if (site.complete()) all.add(new Building(StudioDesigns.title(site.name()),
-                new BlockPos(site.x(), site.y(), site.z()),
-                new BlockPos(site.x() + site.width() - 1, site.y() + site.height() - 1, site.z() + site.length() - 1)));
+        all.addAll(drawn(sites.get()));
         if (claims.halls() != null) for (var hall : claims.halls().finished()) {
             int top = hall.y();
             while (hall.covers(hall.x(), top + 1, hall.z())) top++;
@@ -117,6 +147,13 @@ final class HomeStores {
         }
         for (var home : settlement.completed()) all.add(of(home));
         return all;
+    }
+
+    /** The houses from drawings that stand. A temporary block left on the roof takes nothing from the chests inside. */
+    static List<Building> drawn(List<SchematicArchive.Site> sites) {
+        return sites.stream().filter(SchematicArchive.Site::stands).map(site -> new Building(StudioDesigns.title(site.name()),
+                new BlockPos(site.x(), site.y(), site.z()),
+                new BlockPos(site.x() + site.width() - 1, site.y() + site.height() - 1, site.z() + site.length() - 1))).toList();
     }
 
     private static Building of(ProjectJournal.Entry home) {
@@ -279,6 +316,9 @@ final class HomeStores {
                 && Math.abs(house.min().getY() - p.getBlockY()) <= 48 && !yard(house);
     }
 
+    /** Whether this place belongs to a site. Its crew goes in and out as the work asks. */
+    boolean site(BlockPos pos) { return claims.inYard(pos); }
+
     /** Still a building site, or one again. */
     private boolean yard(Building house) {
         return claims.inYard(new BlockPos((house.min().getX() + house.max().getX()) / 2, house.min().getY() + 1,
@@ -349,7 +389,7 @@ final class HomeStores {
                 .min(Comparator.comparingDouble(pos -> pos.distSqr(p.blockPosition()))).orElse(null);
     }
 
-    private static boolean ready(EntityPlayerMPFake p) {
+    static boolean ready(EntityPlayerMPFake p) {
         return p.onGround() && Farm.ready(p) && p.level() == p.level().getServer().overworld() && p.getBlockY() >= SURFACE;
     }
 
@@ -402,14 +442,25 @@ final class HomeStores {
 
     record Pick(BlockPos box, HomeChest.Gift gift) {}
 
-    /** The nearest box in this house with something of what is due, one that nobody stands at before one in use. */
-    Pick pick(EntityPlayerMPFake p, Building house, Map<String, Integer> due) {
+    /**
+     * The nearest box in this house with something of what is due, one that nobody stands at before one in use.
+     * @param barred the box that this one could not click last, or null, see {@link #order}
+     */
+    Pick pick(EntityPlayerMPFake p, Building house, Map<String, Integer> due, BlockPos barred) {
         int now = p.level().getServer().getTickCount();
         return ledger.entries().stream().filter(e -> !e.credited().isEmpty() && ours(p, e, house, now)).flatMap(e -> due.entrySet().stream()
                         .filter(d -> d.getValue() > 0 && e.credited().getOrDefault(d.getKey(), 0) > 0 && TransferPlan.crewCargo(d.getKey()))
                         .map(d -> new Pick(e.pos(), new HomeChest.Gift(d.getKey(), Math.min(64, Math.min(d.getValue(), e.credited().get(d.getKey())))))))
-                .min(Comparator.comparing((Pick pick) -> claims.inUse(p, pick.box())).thenComparing(pick -> pick.box().distSqr(p.blockPosition())).thenComparing(pick -> -pick.gift().count())
-                        .thenComparing(pick -> pick.gift().item())).orElse(null);
+                .min(order(p.blockPosition(), box -> claims.inUse(p, box), barred)).orElse(null);
+    }
+
+    /**
+     * Which box comes first. One that could not be clicked comes with those in use: at s09-deal5 and s09-deal6 somebody waited for the same box right in the line to it. The one
+     * whose turn it was tried it four times and left without the logs in the other boxes.
+     */
+    static Comparator<Pick> order(BlockPos at, java.util.function.Predicate<BlockPos> used, BlockPos barred) {
+        return Comparator.comparing((Pick pick) -> used.test(pick.box()) || pick.box().equals(barred)).thenComparing(pick -> pick.box().distSqr(at)).thenComparing(pick -> -pick.gift().count())
+                .thenComparing(pick -> pick.gift().item());
     }
 
     /** Blocks for a site that lie in one house. @param way from the site to its walls */
@@ -421,7 +472,7 @@ final class HomeStores {
         if (at.getY() + 1 < SURFACE || due.isEmpty()) return lots;
         for (var house : buildings()) {
             double way = house.distance(at);
-            if (shut.getOrDefault(house, 0) > now || way > RANGE || Math.abs(house.min().getY() - at.getY()) > 48 || yard(house)) continue;
+            if (shut.getOrDefault(house, 0) > now || way > RANGE || Math.abs(house.min().getY() - at.getY()) > RISE || yard(house)) continue;
             var goods = new HashMap<String, Integer>();
             for (var entry : ledger.entries()) {
                 if (!entry.crew() || !entry.at().dimension().equals("minecraft:overworld") || !house.covers(entry.pos()) || room(entry)) continue;
@@ -433,6 +484,68 @@ final class HomeStores {
         return lots;
     }
 
+    /**
+     * Whether a house of the crew on somebody's way to a site has a load for it, in its boxes or in the furnaces beside it. Asks the books and nothing of the site, which
+     * may not have begun. One pass over the boxes for each house, and one over the furnaces.
+     * @param uses what the site can use, see {@link HouseStock#uses}
+     */
+    boolean onWay(EntityPlayerMPFake p, Building site, Map<String, Integer> uses) {
+        if (!ready(p) || !SchematicBuild.roomy(p)) return false;
+        recall(p.level());
+        var here = p.blockPosition();
+        double way = site.distance(here);
+        for (var lot : lots(site.min(), uses, p.level().getServer().getTickCount())) if (lot.house().distance(here) <= way && HouseStock.stocked(lot.goods())) return true;
+        for (var house : buildings()) if (house.distance(site.min()) <= LENT && HearthRun.passes(SiteKiln.cell(here), Hearth.of(house), SiteKiln.cell(site.min()))
+                && (claims.loads.unseen(Hearth.of(house), SiteKiln.cell(here), p.level().getServer().getTickCount()) != null
+                || claims.loads.holding(Hearth.of(house)).values().stream().mapToInt(Integer::intValue).sum() >= HouseStock.FEW)) return true;
+        return false;
+    }
+
+    /**
+     * What the houses of the settlement close to here hold of these, as the books say, for {@link Furnishings#withdraw}. One pass over the boxes for each.
+     */
+    Map<String, Integer> rooms(BlockPos at, Map<String, Integer> due) {
+        var all = new HashMap<String, Integer>();
+        for (var home : settlement.completed()) {
+            if (at.distSqr(new BlockPos(home.x(), home.y(), home.z())) > RoomTrip.FAR * RoomTrip.FAR) continue;
+            var goods = new HashMap<String, Integer>();
+            for (var entry : ledger.entries()) {
+                var pos = entry.pos();
+                if (!entry.crew() || !entry.home().isEmpty() || !entry.at().dimension().equals("minecraft:overworld") || claims.inYard(pos)
+                        || !home.covers(pos.getX(), pos.getY(), pos.getZ()) && !Commons.holds(home, pos)) continue;
+                entry.credited().forEach((item, count) -> { if (due.containsKey(item)) goods.merge(item, count, Integer::sum); });
+            }
+            goods.replaceAll((item, count) -> Math.min(count, due.get(item)));
+            HouseStock.visits(goods, RoomTrip.VISITS).forEach((item, count) -> all.merge(item, count, Integer::sum));
+        }
+        all.replaceAll((item, count) -> Math.min(count, due.get(item)));
+        return all;
+    }
+
+    /** A house that a loaded resident can walk to from here, the free slots in its boxes, and what of the crew's own lies in them. */
+    record Shelves(Building house, int free, Map<String, Integer> goods) {}
+
+    /** The nearest one first. The rooms of the settlement have their own shelves and do not count. */
+    List<Shelves> shelves(EntityPlayerMPFake p) {
+        int now = p.level().getServer().getTickCount();
+        var all = new ArrayList<Shelves>();
+        for (var house : buildings()) {
+            if (!usable(p, house, now)) continue;
+            int free = 0;
+            var goods = new HashMap<String, Integer>();
+            for (var entry : ledger.entries()) {
+                if (!ours(p, entry, house, now)) continue;
+                var space = ledger.space(entry);
+                // Nobody has looked since the restart. What is known to lie in there takes at least so many slots.
+                free += space != null ? space.empty() : Math.max(0, BoxSlots.SIZE - entry.items().values().stream().mapToInt(count -> Math.ceilDiv(count, 64)).sum());
+                entry.credited().forEach((item, count) -> goods.merge(item, count, Integer::sum));
+            }
+            all.add(new Shelves(house, free, goods));
+        }
+        all.sort(Comparator.comparingDouble(shelves -> shelves.house().distance(p.blockPosition())));
+        return all;
+    }
+
     /** A visit for several stacks: to the house with most of what is due, a near one before one far away. */
     HouseTrip fetch(Agent agent, EntityPlayerMPFake p, Tasks tasks, Map<String, Integer> due, List<Lot> lots) {
         if (!ready(p) || due.isEmpty()) return null;
@@ -440,7 +553,7 @@ final class HomeStores {
         Building best = null;
         double most = 0;
         for (var lot : lots) {
-            if (!usable(p, lot.house(), now) || pick(p, lot.house(), due) == null) continue;
+            if (!usable(p, lot.house(), now) || pick(p, lot.house(), due, null) == null) continue;
             int pieces = due.entrySet().stream().mapToInt(e -> Math.min(e.getValue(), lot.goods().getOrDefault(e.getKey(), 0))).sum();
             double worth = pieces - lot.house().distance(p.blockPosition());
             if (best == null || worth > most) {
@@ -448,7 +561,12 @@ final class HomeStores {
                 most = worth;
             }
         }
-        return best == null ? null : HouseTrip.fetch(tasks, agent, best, due);
+        if (best == null) return null;
+        // What lies in another house is not promised to anybody by this visit.
+        var house = best;
+        var part = new HashMap<String, Integer>();
+        for (var lot : lots) if (lot.house().equals(house)) lot.goods().forEach((item, count) -> { if (due.containsKey(item)) part.put(item, Math.min(count, due.get(item))); });
+        return HouseTrip.fetch(tasks, agent, house, part);
     }
 
     /** A look into boxes that a building receipt names, for somebody with nothing better to do. */

@@ -36,6 +36,15 @@ class HouseEdgeTest {
         assertArrayEquals(new int[]{5, 6, 7, 8, 9}, left(wrong, Direction.WEST));
     }
 
+    @Test void theGapForTheLastLogUnderTheEavesHasNoWayOut() {
+        // The lodge around 3,7,12: logs on both sides, the plank of the eaves in front, and behind it only the next purlin before the head.
+        var solid = Set.of(FEET.west(), FEET.east(), FEET.south(), FEET.north().above());
+        assertTrue(HouseEdge.shut(FEET, at -> !solid.contains(at)));
+        // Without the purlin one gets back in under the roof, and without the plank out over the eaves.
+        assertFalse(HouseEdge.shut(FEET, at -> !solid.contains(at) || at.equals(FEET.north().above())));
+        assertFalse(HouseEdge.shut(FEET, at -> !solid.contains(at) || at.equals(FEET.south())));
+    }
+
     @Test void aWalkOutEndsOutsideFromEveryCellAndForEveryTry() {
         var origin = new BlockPos(100, -51, 40);
         int width = 26, length = 14;

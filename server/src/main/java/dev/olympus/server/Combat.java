@@ -454,6 +454,7 @@ final class Combat {
         claims = tasks.claims();
         observe(p, now);
         noteShield(p);
+        noteBump(p, now);
         if (crossCut(p, tasks.claims())) return true;
         boolean ok = switch (plan) {
             case ARM -> arm(p, now, tasks);
@@ -1076,18 +1077,11 @@ final class Combat {
                 || !EntityReach.permitted(p, mob)
                 || !p.level().getWorldBorder().isWithinBounds(mob.getBoundingBox())
                 || !NavigationTerrain.loaded(p.level(), p.blockPosition(), mob.blockPosition())) return false;
-        // A skeleton horse trap has a hostile rider and a protected
-        // mount. Only permit a direct, non-sweeping hit on that rider.
-        if (mob.isPassenger() && !mountedArcher(mob)
-                && !(mob.getVehicle() instanceof LivingEntity ride && Hostiles.expendable(ride))) return false;
+        // A hostile in the saddle counts for itself. What it rides only decides how it is hit, see strike. Whatever sits in
+        // a boat or a cart has been put there, and beside a player in the same saddle there is no clean blow.
+        if (mob.isPassenger() && (Riders.mount(mob) == null || Riders.shared(mob))) return false;
         for (var rider : mob.getPassengers()) if (!(rider instanceof LivingEntity living && Hostiles.expendable(living))) return false;
         return true;
-    }
-
-    private static boolean mountedArcher(Mob mob) {
-        return mob.getType() == EntityTypes.SKELETON && RangedCover.archer(mob)
-                && mob.getVehicle() instanceof Mob horse && horse.getType() == EntityTypes.SKELETON_HORSE
-                && !horse.hasCustomName() && !horse.isLeashed() && !horse.isPassenger() && horse.getPassengers().size() == 1;
     }
 
     private boolean valid(EntityPlayerMPFake p, Mob mob) {
@@ -1479,7 +1473,6 @@ final class Combat {
 
     private boolean melee(EntityPlayerMPFake p, int now) {
         int slot = plan == Plan.BARE ? lastResort(p) : meleeSlot(p, target);
-        if (slot < 0 && mountedArcher(target)) slot = lastResort(p);
         if (slot < 0 && plan == Plan.FIGHT && meleeSlot(p, null) >= 0) {
             // Every owned weapon would sweep a teammate or bystander. Circle for a clear angle.
             detail = "waiting for a clear swing at a " + name(target);
@@ -1506,13 +1499,14 @@ final class Combat {
         double edge = distance - target.getBbWidth() / 2;
         // CombatPlan works in narrow-mob units: centre distance for a 0.6-wide body.
         double gap = edge + 0.3;
-        double dy = target.getY() - p.getY();
+        double dy = Riders.ground(target).y - p.getY();
         boolean archer = RangedCover.archer(target);
         // A stopped approach may be just outside the ordinary swing margin.
         // Use the full interaction distance, still requiring first contact
         // through EntityReach and the server's own attack-range check.
         boolean inStrike = (edge <= STRIKE_EDGE || archer && archerRetry > 0 && p.isWithinEntityInteractionRange(target, 0))
                 && p.isWithinAttackRange(held, target.getBoundingBox(), 0);
+        if (Riders.spear(target) != null && tilt(p, now, charge == 0, inStrike)) return true;
         boolean airborne = !p.onGround();
         if (jumped && !airborne && now - jumpedAt > 2) jumped = false;
         boolean falling = airborne && p.getDeltaMovement().y < 0 && p.fallDistance > 0;
@@ -1676,6 +1670,7 @@ final class Combat {
         }
         // Every blow at another turns the worker round again, and a fuse leaves no time for that.
         if (blast != null && ground.open(p, now, blast.position())) return clear(p, now, blast);
+        if (blast == null && tilt(p, now, charge == 0, victim != null)) return true;
         if (victim != null && victim != target) swap(p, victim, now);
         boolean falling = !p.onGround() && p.getDeltaMovement().y < 0 && p.fallDistance > 0;
         detail = plan == Plan.LEAVE ? "holding off a " + name(front) : "fighting a " + name(target) + (hits > 0 ? " (" + hits + " hits)" : "");
@@ -1683,7 +1678,7 @@ final class Combat {
             lower(p);
             int before = hits;
             strike(p, now, victim.getBoundingBox().getCenter(), falling);
-            if (hits > before) return true;
+            if (hits > before || lungedAt == now) return true;
         }
         if (blast != null) return clear(p, now, blast);
         double[] toll = null;
@@ -1735,6 +1730,51 @@ final class Combat {
         if (step.run()) Navigator.face(p, p.getEyePosition().add(Footwork.x(step.heading()) * 4, 0, Footwork.z(step.heading()) * 4), 60f);
         else Navigator.face(p, center, 60f);
         if (step.stand() || !ground.walk(p, step.heading(), step.run())) ground.stand(p);
+        return true;
+    }
+
+    /** When something last landed on the shield or on the body, and when that was a spear. */
+    private int bumpedAt = -100, stabbedAt = -100, stopped;
+
+    private void noteBump(EntityPlayerMPFake p, int now) {
+        int blocked = p.getStats().getValue(Stats.CUSTOM, Stats.DAMAGE_BLOCKED_BY_SHIELD);
+        if (blocked > stopped || p.hurtTime > 0 && p.hurtTime >= p.hurtDuration - 1) bumpedAt = now;
+        stopped = blocked;
+    }
+
+    /** One tick before a lowered spear, see {@link Tilt}. False when there is something better to do. */
+    private boolean tilt(EntityPlayerMPFake p, int now, boolean ready, boolean inReach) {
+        Mob bearer = null;
+        int due = Tilt.NEVER;
+        for (int i = -1; i < brawlers.size(); i++) {
+            var mob = i < 0 ? target : brawlers.get(i);
+            if (i >= 0 && mob == target || !mob.isAlive() || mob.isRemoved() || !Riders.lowered(mob)) continue;
+            // Walking back before it must not make it look harmless. Running at it brings it here sooner.
+            int left = Tilt.due(horizontal(p, mob) - Hostiles.reach(mob), Math.max(Riders.approach(p, mob), Riders.closing(p, mob)));
+            if (left >= due) continue;
+            due = left;
+            bearer = mob;
+        }
+        if (bearer == null) return false;
+        // An arrow from behind it does not spend the spear.
+        if (bumpedAt == now && horizontal(p, bearer) <= Hostiles.reach(bearer) + 1) stabbedAt = now;
+        var answer = Tilt.answer(shieldReady(p), ready, inReach, Riders.approach(p, bearer) > Footwork.WALK, due, now - stabbedAt);
+        if (answer == Tilt.Answer.FIGHT) return false;
+        if (routed) stopApproach(p);
+        detail = "meeting the spear of a " + name(bearer);
+        if (answer == Tilt.Answer.GUARD) {
+            ground.stand(p);
+            return guard(p, bearer.getEyePosition());
+        }
+        lower(p);
+        Navigator.face(p, bearer.getBoundingBox().getCenter(), 60f);
+        if (answer == Tilt.Answer.AWAIT) {
+            ground.stand(p);
+            return true;
+        }
+        var step = Footwork.choose(List.of(Tilt.point(bearer.getX() - p.getX(), bearer.getZ() - p.getZ())), ground.room(p, now), ground.brink(), 8,
+                0, 0, ground.heading(), false);
+        if (step.stand() || !ground.walk(p, step.heading(), false)) ground.stand(p);
         return true;
     }
 
@@ -1801,7 +1841,7 @@ final class Combat {
             return true;
         }
         double gap = horizontal(p, target) - target.getBbWidth() / 2 + 0.3;
-        return approach(p, gap, target.getY() - p.getY(), true, false);
+        return approach(p, gap, Riders.ground(target).y - p.getY(), true, false);
     }
 
     private int waitedAt;
@@ -2086,7 +2126,9 @@ final class Combat {
         if (routed) stopApproach(p);
         // A ledge can cover the skeleton's torso while the head is exposed.
         // Try that sight line on the next tick with the same first-hit test.
-        boolean eyes = (RangedCover.archer(target) || RangedCover.pillager(target)) && (blockedAims & 1) != 0;
+        // The back of a horse covers a rider up to the waist.
+        boolean spared = Riders.spared(target);
+        boolean eyes = spared || (RangedCover.archer(target) || RangedCover.pillager(target)) && (blockedAims & 1) != 0;
         if (!Navigator.face(p, eyes ? target.getEyePosition() : center, 60f) || target.hurtTime > 0) {
             if (p.onGround()) Survival.inputs(p).setForward(0).setStrafing(0);
             return;
@@ -2097,8 +2139,12 @@ final class Combat {
             return;
         }
         blockedAims = 0;
-        // A sprinting hit throws an archer back out of reach and into shooting distance.
-        if (shooter(target) && p.isSprinting()) Survival.inputs(p).setSprinting(false);
+        if (spared && sweeps(p)) {
+            lunge(p, now);
+            return;
+        }
+        // A sprinting hit throws an archer back out of reach and into shooting distance. A rider stays in the saddle.
+        if (shooter(target) && !spared && p.isSprinting()) Survival.inputs(p).setSprinting(false);
         boolean sprint = p.isSprinting();
         boolean crit = falling && !sprint;
         // Measured for the log only. The worker goes by what a blow with this weapon usually does.
@@ -2118,6 +2164,29 @@ final class Combat {
         Olympus.LOG.info("event=defense agent={} outcome=HIT engine=combat target={}", alias, name);
         Olympus.LOG.info("event=combat_hit agent={} target={} damage={} crit={} sprint={} health={} remaining={}",
                 alias, name, round(damage), crit, sprint, p.getHealth(), target.isAlive() ? round(target.getHealth()) : 0);
+    }
+
+    /** Would this swing sweep, and so reach the mount too? Vanilla sweeps with a charged sword from a stand, never at a sprint, in a jump or short of the full charge. */
+    private static boolean sweeps(EntityPlayerMPFake p) {
+        return p.getMainHandItem().is(ItemTags.SWORDS) && p.onGround() && !p.isSprinting() && p.getAttackStrengthScale(0.5f) > 0.9f;
+    }
+
+    private int lungedAt = -100;
+
+    /**
+     * One step at a sprint before the blow, or a hop where there is no room or no breath for that. Somebody who walks back
+     * before a spear hops too and keeps walking.
+     */
+    private void lunge(EntityPlayerMPFake p, int now) {
+        lungedAt = now;
+        if (Riders.lowered(target) && !shieldReady(p)) {
+            Survival.inputs(p).start(ActionType.JUMP, Action.once());
+            return;
+        }
+        var toward = target.position().subtract(p.position()).horizontal();
+        if (p.getFoodData().getFoodLevel() > 6 && toward.lengthSqr() > 1e-6 && MeleeDefense.footing(p, toward.normalize()))
+            Survival.inputs(p).setStrafing(0).setForward(1).setSprinting(true);
+        else Survival.inputs(p).stopMovement().start(ActionType.JUMP, Action.once());
     }
 
     private boolean approach(EntityPlayerMPFake p, double gap, double dy, boolean charged, boolean blocking) {
@@ -2151,9 +2220,10 @@ final class Combat {
         routed = true;
         // Aim for a safe adjacent stance. The archer itself occupies the target
         // square, and the last step on a slope may be one block above or below.
-        var result = !archer ? navigator.tick(p, target.position(), 1.6)
-                : p.getFoodData().getFoodLevel() <= 0 ? navigator.recover(p, target.position(), 1.6)
-                : navigator.charge(p, target.position(), 1.6);
+        var goal = Riders.ground(target);
+        var result = !archer ? navigator.tick(p, goal, 1.6)
+                : p.getFoodData().getFoodLevel() <= 0 ? navigator.recover(p, goal, 1.6)
+                : navigator.charge(p, goal, 1.6);
         if (result == Navigator.Result.WALKING || result == Navigator.Result.ARRIVED) {
             if (!navigator.searching()) archerRetry = 0;
             return true;
@@ -2444,7 +2514,8 @@ final class Combat {
     // ---- Bow and crossbow ----
 
     private Mode choose(EntityPlayerMPFake p, int now) {
-        if (mountedArcher(target)) return Mode.MELEE;
+        // An arrow for the rider is as likely to end in the mount.
+        if (Riders.spared(target)) return Mode.MELEE;
         int slot = launcherSlot(p);
         if (slot < 0 || now < rangedBlockedUntil) return Mode.MELEE;
         var launcher = p.getInventory().getItem(slot).is(Items.CROSSBOW) ? Mode.CROSSBOW : Mode.BOW;
@@ -2620,7 +2691,11 @@ final class Combat {
     private static CombatPlan.Weapon bestMelee(EntityPlayerMPFake p, Mob mob, double left) {
         var kit = weapons(p);
         if (kit.isEmpty()) return null;
-        int slot = CombatPlan.bestWeapon(kit, left, p.getInventory().getSelectedSlot(), mob != null && sweepVeto(p, mob));
+        int current = p.getInventory().getSelectedSlot();
+        // An axe never sweeps. With a sword the blow at a rider costs a step toward it, see strike, and that is a step into its spear.
+        boolean rider = mob != null && Riders.spared(mob);
+        int slot = CombatPlan.bestWeapon(kit, left, current, rider || mob != null && sweepVeto(p, mob));
+        if (slot < 0 && rider) slot = CombatPlan.bestWeapon(kit, left, current, false);
         for (var weapon : kit) if (weapon.slot() == slot) return weapon;
         return null;
     }
@@ -2632,7 +2707,8 @@ final class Combat {
 
     /** Vanilla sweeps the target's box inflated by (1, 0.25, 1). Anyone there but another hostile is a veto. */
     private static boolean sweepVeto(EntityPlayerMPFake p, Mob mob) {
-        if (mountedArcher(mob)) return true;
+        // A sword will do for a rider: strike never sweeps at one, so neither its mount nor anybody beside it is hit.
+        if (Riders.spared(mob)) return false;
         var near = new ArrayList<LivingEntity>(1);
         p.level().getEntities(LIVING, mob.getBoundingBox().inflate(1, 0.25, 1),
                 other -> other != p && other != mob && other.isAlive() && !other.isSpectator() && !Hostiles.expendable(other)

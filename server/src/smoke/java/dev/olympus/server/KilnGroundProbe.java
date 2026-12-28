@@ -19,11 +19,13 @@ import java.util.function.Consumer;
  * A furnace in the pack, sand and coal, and nowhere to set it down: the worker stands at the end of a jetty of one block with
  * shallow water on both sides. Four furnaces of the site burn on dry ground thirty blocks away. At a lodge of the 25th somebody in such
  * a place was refused five times on the same spot and walked for logs in between, 1,600 ticks each time. The errand that the
- * builder sends is asked for up to six times, as at a site. {@code -PlabReport=true} prints the numbers without judging them.
+ * builder sends is asked for up to six times, as at a site. With {@code -PlabCase=shore} dry ground begins three steps behind the worker, and
+ * the furnace goes there. {@code -PlabReport=true} prints the numbers without judging them.
  */
 public final class KilnGroundProbe implements SiteLab {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final boolean REPORT = Boolean.getBoolean("olympus.test.labReport");
+    private static final boolean SHORE = System.getProperty("olympus.test.labCase", "jetty").equals("shore");
     private static final BlockPos SITE = new BlockPos(120, -51, 70), END = new BlockPos(100, -51, 40);
     private static final int TIME = 1200, LOAD = 8, ERRANDS = 6, ROW = 4;
 
@@ -47,7 +49,7 @@ public final class KilnGroundProbe implements SiteLab {
         int now = server.getTickCount();
         if (ticks == 60) {
             // The jetty leads south to dry land. Whoever looks along it has water at both hands and at all corners.
-            for (int x = -6; x <= 6; x++) for (int z = -8; z <= 6; z++) if (x != 0 || z < 0) block(p, END.offset(x, -1, z), Blocks.WATER);
+            for (int x = -6; x <= 6; x++) for (int z = -8; z <= (SHORE ? 2 : 6); z++) if (x != 0 || z < 0) block(p, END.offset(x, -1, z), Blocks.WATER);
             put(p, END);
             p.setYRot(0);
             p.setYHeadRot(0);
@@ -82,7 +84,8 @@ public final class KilnGroundProbe implements SiteLab {
         work = null;
         pause = 40;
         if (!burns && errands < ERRANDS && since < TIME) return false;
-        LOG.info("LAB_RESULT case=ground burns={} ticks={} errands={} at={}", burns, since, errands, p.blockPosition().subtract(END).toShortString());
+        LOG.info("LAB_RESULT case={} burns={} ticks={} errands={} at={}", SHORE ? "shore" : "ground", burns, since, errands, p.blockPosition().subtract(END).toShortString());
+        if (!REPORT && SHORE) check(p.blockPosition().distManhattan(END) <= 8, "Walked off to the furnaces of the others at " + p.blockPosition().subtract(END).toShortString());
         if (!REPORT) check(burns && errands == 1, "No fire from the first errand: burns=" + burns + " errands=" + errands);
         return true;
     }

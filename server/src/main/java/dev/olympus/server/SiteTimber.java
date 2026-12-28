@@ -52,6 +52,7 @@ final class SiteTimber extends JobSteps {
 
     /** Nothing is felled yet. The sapling may stay in the pack or in the ground as it is. */
     boolean growing() { return stage<3; }
+    String log() { return wood + "_log"; }
 
     @Override Skill next(EntityPlayerMPFake p) {
         if (!Farm.ready(p) || p.getFoodData().getFoodLevel()<7) return fail("need a break");

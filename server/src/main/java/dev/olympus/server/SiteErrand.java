@@ -18,6 +18,8 @@ final class SiteErrand implements Skill {
     private static final int MISSES = 3, STEPS = 16;
     /** After so many attempts {@link Stonecutting} leaves the work to the bench. */
     private static final int BENCH = 6;
+    /** So many tries, and {@link SiteKiln#step} puts less than eight pieces into a furnace, too. */
+    private static final int FEWER = 3;
 
     /** What the site still needs at the moment of the question. */
     interface Needs {
@@ -33,8 +35,16 @@ final class SiteErrand implements Skill {
         void report(EntityPlayerMPFake p, Skill step, Outcome outcome);
         /** Nobody of the crew gets a stone out yet, and this pack pays for the pickaxe. */
         default boolean pick(EntityPlayerMPFake p) { return false; }
+        /** Whether that pickaxe is due at the rock now. Otherwise the trip goes on for the rest of its load. */
+        default boolean rock(EntityPlayerMPFake p) { return true; }
         /** This pack pays for an axe, and so many logs pay for the time. The pickaxe comes first. */
         default boolean axe(EntityPlayerMPFake p, int logs) { return false; }
+        /** A scout is on its way out: the trip for something that it has come past, or null. Tells it to turn round when others have seen all of it. */
+        default MaterialTrip meets(EntityPlayerMPFake p, MaterialTrip scout) { return null; }
+        /** Enough of it lies in a store of the crew that somebody who is out for so many begins there. */
+        default boolean stored(String item, int missing) { return true; }
+        /** A round beside the site for earth, until so much of it is in the pack. Null when the last one has just found none. */
+        default Skill earth(EntityPlayerMPFake p, int held) { return null; }
     }
 
     /** Steps for a pickaxe on the way: boards, sticks, a bench and the head, with one try more for each of the last two. */
@@ -49,17 +59,25 @@ final class SiteErrand implements Skill {
 
     private final Tasks tasks;
     private final Agent agent;
-    private final Load load;
+    private Load load;
     private final List<SchematicMaterials.Recipe> recipes;
     private final BlockPos site, to;
     private final Needs needs;
     private Skill child;
+    /** Where the last step began. */
+    private net.minecraft.world.phys.Vec3 from;
     private int steps, misses, start = -1, begun = -1, before, gained, benches;
+    /** Finished pieces of the load in the pack at the start. */
+    private int solid;
     private boolean worked, made;
+    /** Steps in a row that changed nothing in the pack. */
+    private int idle;
+    /** The furnaces of this load are made, and now they are set down. */
+    private boolean sets;
     /** The axe came to nothing. The logs come down without one. */
     private boolean clumsy;
-    /** Called back, and back from a long way with most of it. */
-    private boolean called, home;
+    /** Called back, and back from a long way with whatever there was. */
+    private boolean called, hurried, home;
     private String detail;
     /** Why there was no next step, and how the last one ended. For the log only. */
     private String ended = "stopped", last = "";
@@ -76,10 +94,48 @@ final class SiteErrand implements Skill {
         detail = "setting out for " + label();
     }
 
+    /** Out for all that nobody has seen, with this trip. What it comes past is its load from then on. */
+    private boolean scouts;
+
+    SiteErrand scouting(MaterialTrip trip) {
+        scouts = true;
+        child = trip;
+        return this;
+    }
+
+    boolean scouts() { return scouts; }
+
+    /** Now and then on the way out. The load changes with the trip, so that the bill counts on the right thing. */
+    private boolean meets(EntityPlayerMPFake p, int now) {
+        if (!scouts || (now + p.getId()) % 20 != 0 || !(child instanceof MaterialTrip trip) || trip.homebound() || !trip.between(p)) return false;
+        var next = needs.meets(p, trip);
+        if (next == null) return false;
+        trip.stop(p);
+        scouts = false;
+        load = new Load(Work.GATHER, next.item(), next.due());
+        begins(p);
+        gained = now;
+        child = next;
+        needs.begun(p, child);
+        before = contents(p);
+        return true;
+    }
+
     Load load() { return load; }
     /** Away from the site, where nobody can ask it for anything. */
     boolean out() { return load.work() == Work.GATHER || child instanceof MaterialTrip || child instanceof SlateTrip; }
     boolean doing(Skill step) { return child == step; }
+    /** On the way to a box of the crew, or at it. */
+    boolean atStore() { return child instanceof StockRun; }
+    /** On the way to the furnaces with a load for them, and with more than the one that it stands at takes. Not for good, since some go to the trees first. */
+    boolean brings(EntityPlayerMPFake p, int now) {
+        return load.work() == Work.SMELT && load.count() > 0 && ticks(now) <= KeptLoad.MOST
+                && SiteKiln.raw(SchematicSupply.held(p)) - (child instanceof KilnVisit visit && !visit.empties() ? SmeltPlan.LEAST : 0) >= SupplyPlan.PIECES;
+    }
+    /** The furnace that it is at or on the way to, or null. */
+    KilnVisit visit() { return child instanceof KilnVisit visit ? visit : null; }
+    /** On the way to a furnace only for what is done in it, or taking that out. */
+    boolean empties() { return child instanceof KilnVisit visit && visit.empties(); }
     /** At the bench for a pickaxe, by order or on the way with the first logs. */
     boolean makesPick() { return waiting != null && !axe || load.item().equals(ToolWood.PICK); }
     /** It has made one, by order or on the way. */
@@ -90,21 +146,31 @@ final class SiteErrand implements Skill {
     int gained() { return gained; }
     /** Pieces that are still to come. Those in the pack are counted there. */
     int open(EntityPlayerMPFake p) {
-        return due(called ? 0 : start < 0 ? load.count() : Math.max(0, load.count() - brought(p)),
+        return due(called || sets ? 0 : start < 0 ? load.count() : Math.max(0, load.count() - brought(p)),
                 child instanceof KilnVisit visit ? visit.pieces(load.item()) : 0);
     }
     /** Whoever is on the way to a furnace brings what is in it, also when sent only to empty it. The furnace leaves those to
      * the visitor, see {@link KilnLoads#smelting}, and a mate burnt the same eight panes once more. */
     static int due(int asked, int inFurnace) { return Math.max(asked, inFurnace); }
     int brought(EntityPlayerMPFake p) { return start < 0 ? 0 : Math.max(0, stock(p) - start); }
-    /** Whether the crew still counts on it, see {@link Heads#counts}. The way to the rock is never longer than to the last pit. */
+    /** Whether the crew still counts on it, see {@link Heads#counts}, and for stones {@link StoneTrip.Promise}. */
     boolean counts(EntityPlayerMPFake p, int now) {
-        return child instanceof MaterialTrip trip ? trip.counts(p) : Heads.counts(brought(p), ticks(now), -1, child instanceof StoneTrip ? 2 * StonePit.FAR : -1);
+        return child instanceof MaterialTrip trip ? trip.counts(p) : child instanceof StoneTrip trip ? trip.promises() : Heads.counts(brought(p), ticks(now), -1, -1);
     }
+    /** Pieces that are still to come and that the bill counts on. A load that comes no nearer covers nothing. */
+    int promised(EntityPlayerMPFake p, int now) {
+        int idle = now - gained;
+        if (child instanceof StoneTrip trip && !trip.promises()) return 0;
+        return idle <= SupplyPlan.PATIENCE || child instanceof MaterialTrip trip && brought(p) == 0 && trip.promises(p, idle) ? open(p) : 0;
+    }
+    /** Sent for something, and nobody knows yet which place it goes to. */
+    boolean leaving() { return !scouts && !called && load.work() == Work.GATHER && (child == null || child instanceof MaterialTrip trip && trip.leaving()); }
     /** It has some, or knows where there is some. */
     boolean finds(EntityPlayerMPFake p) { return brought(p) > 0 || child instanceof MaterialTrip trip && trip.finds(p); }
     /** On the way home, whatever is still missing. */
     boolean called() { return called; }
+    /** Called and really on the way. Whoever is up in a tree fells it first, and that took 2,000 ticks at a large oak. */
+    boolean turned() { return called && (!(child instanceof MaterialTrip trip) || trip.homebound()); }
     /** The same, or a trip that has what it went for. */
     boolean homebound() { return called || child instanceof MaterialTrip trip && trip.homebound(); }
     int ticks(int now) { return begun < 0 ? 0 : now - begun; }
@@ -117,6 +183,17 @@ final class SiteErrand implements Skill {
         if (waiting != null) waiting.recall();
     }
 
+    /** The wall has no log and this pack has some, or nobody needs any more. The rest of the tree it is in is for later. */
+    void hurry() {
+        recall();
+        hurried = true;
+        if (child instanceof MaterialTrip trip) trip.hurry();
+    }
+    /** Still at the trees, whether it has been called or not. */
+    boolean lingers() { return child instanceof MaterialTrip trip && !trip.homebound(); }
+    /** Told to leave the tree it is in. */
+    boolean hurried() { return hurried; }
+
     /**
      * The next step to a pickaxe or an axe out of this pack, right where the worker stands. Null when it has one or when the pack does not
      * pay for it. The bench goes back into the pack with the last step: nobody comes by here to clear it away.
@@ -124,9 +201,12 @@ final class SiteErrand implements Skill {
     private Skill tool(EntityPlayerMPFake p) {
         if (++tooling > TOOL || FieldTools.level(p, axe ? "axe" : "pickaxe") >= 1) return null;
         var held = SchematicSupply.held(p);
+        // One that has been used is not among what a pack can pay with.
+        if (FieldTools.best(p, "shovel") >= 0) held.put(ToolWood.SHOVEL, 1);
         boolean bench = Workshop.visible(p, Blocks.CRAFTING_TABLE) != null;
         var step = axe ? ToolWood.axe(held, bench) : ToolWood.step(held, bench);
         return step == null || CraftPlan.prepare(step.recipe(), step.times(), 3, MenuActions.inventory(p)).isEmpty() ? null
+                : step.recipe().equals(ToolWood.PICK) && ToolWood.shovel(held) ? Workshop.craft(tasks, p, p.getDirection(), ToolWood.PICK, ToolWood.SHOVEL)
                 : Workshop.craft(tasks, p, p.getDirection(), step.recipe(), step.times());
     }
 
@@ -165,14 +245,36 @@ final class SiteErrand implements Skill {
     private boolean felling() { return load.work() == Work.GATHER && "axe".equals(LoadTools.kind(load.item())); }
 
     private String label() { return ItemNames.label(load.item(), Math.max(1, load.count())); }
-    private int stock(EntityPlayerMPFake p) { return SchematicSupply.held(p).getOrDefault(load.item(), 0); }
+    /** Of the load in the pack. A trip for sandstone brings sand as well, and four of it are one. */
+    private int stock(EntityPlayerMPFake p) {
+        var held = SchematicSupply.held(p);
+        int loose = load.work() == Work.GATHER ? FieldMaterials.pressed(held.getOrDefault(FieldMaterials.substitute(load.item()), 0)) : 0;
+        return held.getOrDefault(load.item(), 0) + loose;
+    }
+
+    /**
+     * Whoever comes home with sand for sandstone makes the stones at once, out of the pack and wherever that is, since the fire takes no sand for them. At a
+     * house of the 26th twelve trips brought 280 sand for seventy stones. Nobody made one, and 78 of the sand became panes.
+     */
+    private Skill press(EntityPlayerMPFake p) {
+        if (start < 0 || load.work() != Work.GATHER || FieldMaterials.substitute(load.item()).isEmpty()) return null;
+        int blocks = SchematicSupply.held(p).getOrDefault(load.item(), 0);
+        int pieces = Math.min(load.count() - (blocks - solid), stock(p) - blocks);
+        return pieces < 1 ? null : SchematicSupply.onSite(tasks, p, load.item(), pieces);
+    }
+
+    private void begins(EntityPlayerMPFake p) {
+        start = stock(p);
+        solid = SchematicSupply.held(p).getOrDefault(load.item(), 0);
+    }
 
     /** The next step, or null when the load is complete or nothing more can be done about it. */
     private Skill next(EntityPlayerMPFake p) {
+        if (press(p) instanceof Skill press) return press;
         int have = stock(p), missing = load.count() - (have - start);
-        ended = called ? "called" : steps >= STEPS ? "steps" : misses >= MISSES ? "misses" : load.count() > 0 && missing <= 0 ? "done"
-                : home && enough(missing) ? "home" : "no step";
-        if (called || steps++ >= STEPS || misses >= MISSES) return null;
+        ended = scouts ? "scouted" : called ? "called" : steps >= most(load) ? "steps" : misses >= MISSES ? "misses" : load.count() > 0 && missing <= 0 ? "done"
+                : home ? "home" : "no step";
+        if (scouts || called || steps++ >= most(load) || misses >= MISSES) return null;
         if (load.work() == Work.GATHER && missing > 0 && !home && benches < 2) {
             var tool = LoadTools.renew(tasks, p, load.item(), missing);
             if (tool != null) {
@@ -196,9 +298,12 @@ final class SiteErrand implements Skill {
             return ok;
         }
         return switch (load.work()) {
-            case GATHER -> missing <= 0 || home && enough(missing) ? null
-                    : allowed(p, SchematicSupply.next(tasks, agent, p, load.item(), have + missing, 2 * misses, recipes, site, to), missing);
+            case GATHER -> missing <= 0 || home ? null
+                    // Block by block an errand was over after one or two. At a house of the 26th 79 of them brought 34 pieces for a path of coarse dirt.
+                    : load.item().equals("dirt") ? needs.earth(p, have + missing)
+                    : allowed(p, SchematicSupply.next(tasks, agent, p, load.item(), have + missing, needs.stored(load.item(), missing) ? 2 * misses : Math.max(BENCH, 2 * misses), recipes, site, to), missing);
             case CRAFT -> {
+                if (sets |= missing <= 0 && load.item().equals("furnace")) yield allowed(p, down(p), 0);
                 // Logs pay for a pickaxe by way of boards, sticks and a bench.
                 boolean tool = load.item().equals(ToolWood.PICK) && ToolWood.logs(SchematicSupply.held(p), Workshop.visible(p, Blocks.CRAFTING_TABLE) != null) == 0;
                 if (missing <= 0 || !tool && !SchematicRecipes.payable(load.item(), SchematicSupply.held(p), recipes)) {
@@ -207,6 +312,7 @@ final class SiteErrand implements Skill {
                 }
                 var pick = tool ? allowed(p, tool(p), 0) : null;
                 if (pick != null) yield pick;
+                if (load.item().equals("furnace") && allowed(p, SiteKiln.toBench(tasks, p, site, steps - 1), 0) instanceof Skill way) yield way;
                 var step = allowed(p, SchematicSupply.next(tasks, agent, p, load.item(), missing, steps - 1, recipes, site, to), 0);
                 if (step != null || SchematicRecipes.crafts(load.item()).isEmpty()
                         || Stonecutting.lacks(p, load.item(), missing, SchematicSupply.held(p)) != null) yield step;
@@ -218,8 +324,8 @@ final class SiteErrand implements Skill {
         };
     }
 
-    /** Back from a long way with half of it. Of wood a few logs do: more of it did not stand there, and the wall can use them. */
-    private boolean enough(int missing) { return felling() || 2 * missing <= load.count(); }
+    /** Most of a load, for stones out of the pit. */
+    static boolean most(int missing, int count) { return 2 * missing <= count; }
 
     private Skill allowed(EntityPlayerMPFake p, Skill step, int count) {
         var ok = needs.approve(p, step, count);
@@ -227,35 +333,82 @@ final class SiteErrand implements Skill {
         return ok;
     }
 
-    /** One furnace after the other as long as there is something to put in and a furnace to take it. */
+    /**
+     * Whoever has made furnaces for a fire that the wall waits for sets them down before anything else, and lights what is in the pack. In a
+     * scene of the 25th four people had one by tick 1,266, and three of them carried it to the pit or stood beside the wall with it until 2,400.
+     */
+    private Skill down(EntityPlayerMPFake p) {
+        String product = SiteKiln.hurried(tasks, site, SchematicSupply.held(p));
+        if (product == null) return null;
+        var step = SiteKiln.step(tasks, agent, p, site, product, needs.smelting(product), 0, 0, tries(worked, steps, idle), id -> 0, needs::needs, needs.kilns());
+        return step == null || step == SiteKiln.Step.LATER || step.skill() instanceof Gather || step.skill() instanceof MaterialTrip ? null : step.skill();
+    }
+
+    /**
+     * Tries in a row for the next step at the furnaces. Whatever goes in or comes out begins them anew. They were all the steps of the errand before, and
+     * after eight of those nobody set a furnace down any more. At two lodges of the 26th three people ended their errand like that with 28 to 30 stones in
+     * the pack. The next ones of these went into a fire 225 to 700 ticks later, and 14 furnaces stood there of the 22 that the house was worth.
+     */
+    static int tries(boolean worked, int steps, int idle) { return worked ? Math.max(FEWER, idle) : steps - 1; }
+
+    /** Four loads of eight take sixteen steps when boards and a furnace are made for each of them, and whoever empties some on the way takes more. */
+    static int most(Load load) { return load.work() == Work.SMELT && load.count() > 0 ? 2 * STEPS : STEPS; }
+
+    /** Furnaces that this errand has been to. */
+    private final java.util.Set<SchematicRoute.Cell> seen = new java.util.HashSet<>();
+
+    /**
+     * One furnace after the other as long as there is something to put in and a furnace to take it. Whoever came to empty one empties the row, bricks and
+     * panes alike, and whoever came to fill one does so after that, all on one way past the row. Each furnace once, and no more than {@link #most} of them.
+     */
     private Skill smelt(EntityPlayerMPFake p) {
+        boolean fills = load.count() > 0 && SmeltPlan.product(load.item()) instanceof SmeltPlan.Product product && SiteKiln.raw(SchematicSupply.held(p), product) >= SupplyPlan.PIECES;
+        var next = fills ? null : along(p);
+        if (next == null) next = feed(p);
+        if (next == null) next = along(p);
+        if (next instanceof KilnVisit visit) seen.add(visit.cell());
+        return next;
+    }
+
+    private Skill along(EntityPlayerMPFake p) { return SiteKiln.sweep(tasks, p, site, seen, worked ? SiteKiln.cell(p.blockPosition()) : null, needs::needs); }
+
+    private Skill feed(EntityPlayerMPFake p) {
         var product = SmeltPlan.product(load.item());
         if (product == null) return null;
         // Asked anew for every furnace, since others fill some, too.
         var step = SiteKiln.step(tasks, agent, p, site, load.item(), load.count() == 0 ? 0 : needs.smelting(load.item()), 0, 0,
-                steps - 1, id -> 0, needs::needs, needs.kilns());
+                tries(worked, steps, idle), id -> 0, needs::needs, needs.kilns());
         if (step == null || step == SiteKiln.Step.LATER) return null;
         if (step.skill() != null) return step.skill();
         // The errand ends with the last pieces in the pack. A furnace it makes out of some of them.
-        return step.gather().equals("furnace") ? SchematicSupply.next(tasks, agent, p, "furnace", step.count(), steps - 1, recipes, site, to) : null;
+        if (!step.gather().equals("furnace")) return null;
+        var way = SiteKiln.toBench(tasks, p, site, tries(worked, steps, idle));
+        return way != null ? way : SchematicSupply.next(tasks, agent, p, "furnace", step.count(), steps - 1, recipes, site, to);
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
         if (start < 0) {
-            start = stock(p);
+            begins(p);
             begun = gained = p.level().getServer().getTickCount();
+            if (child != null) {
+                needs.begun(p, child);
+                before = contents(p);
+            }
         }
+        if (meets(p, p.level().getServer().getTickCount())) return Outcome.RUNNING;
         if (child == null) {
             if (!p.onGround() && !p.isInLiquid()) return Outcome.RUNNING;
             child = next(p);
             if (child == null) {
                 int got = brought(p);
                 detail = label() + ", " + got + " brought";
+                if (load.work() == Work.SMELT) SiteKiln.passes(tasks, p, agent.alias(), site);
                 // Nothing brought and nothing done about it either is no success at the bench or the furnace.
                 return got == 0 && !called && (load.work() == Work.GATHER || !worked) ? Outcome.FAILED : Outcome.SUCCESS;
             }
             needs.begun(p, child);
             before = contents(p);
+            from = p.position();
         }
         if (toolFirst(p, p.level().getServer().getTickCount())) return Outcome.RUNNING;
         var result = child.tick(p);
@@ -277,21 +430,28 @@ final class SiteErrand implements Skill {
             child = waiting;
             waiting = null;
             note(p);
-            if (done && !axe) recall();
+            if (done && !axe && needs.rock(p)) recall();
             return Outcome.RUNNING;
         }
         boolean far = child instanceof MaterialTrip || child instanceof SlateTrip || child instanceof Procure dig && dig.spent();
-        boolean dug = child instanceof Procure;
+        // Whoever came no nearer to a furnace and has not left the place gets to none of the others either. One tried four of them for 1,110 ticks.
+        boolean rooted = result == Outcome.FAILED && child instanceof KilnVisit visit && visit.stalls() && from != null && FireWay.rooted(from.distanceTo(p.position()));
+        boolean dug = child instanceof Procure, stones = child instanceof StoneTrip, earth = child instanceof EarthLoad;
         clumsy |= axe && result == Outcome.FAILED;
         child = null;
         worked |= result == Outcome.SUCCESS;
         made |= load.item().equals(ToolWood.PICK) && FieldTools.level(p, "pickaxe") >= 1;
-        home = far && !dug && result == Outcome.SUCCESS;
+        // Most of a load goes to the fire first. At a lodge of the 26th 63 stones of 64 went back down into the pit for 700 ticks.
+        // From a long way everybody comes home for good, whatever there was. At a house of the 26th one came back with nine of 105 sandstones, went out again
+        // with them in the pack, came back with eleven and with one more, and none of them had been in a fire 11,000 ticks later.
+        home = result == Outcome.SUCCESS && (far && !dug || earth || stones && most(load.count() - brought(p), load.count()));
         boolean more = contents(p) != before;
+        idle = more ? 0 : idle + 1;
         if (more) note(p);
         // Nobody walks a thousand blocks for nothing twice, whatever else came along on the way.
         if (result == Outcome.FAILED && (far || !more)) misses = far ? MISSES : misses + 1;
         else if (far && dug) misses = MISSES;
+        if (rooted) misses = MISSES;
         return Outcome.RUNNING;
     }
 

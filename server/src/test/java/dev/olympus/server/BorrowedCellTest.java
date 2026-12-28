@@ -13,6 +13,13 @@ import net.minecraft.core.Direction;
 import org.junit.jupiter.api.Test;
 
 class BorrowedCellTest {
+    /** The log 2,7,1 of the lodge of the 26th with its face 1,7,1: missed at ticks 8,962 and 9,695, and the face went after the second time. */
+    @Test void theFaceThatShutsItsOwnLogGoesAfterTheFirstMiss() {
+        assertTrue(BorrowedCell.lifts(1, true));
+        assertFalse(BorrowedCell.lifts(1, false), "with another side open somebody just stood badly");
+        assertFalse(BorrowedCell.lifts(0, true), "nobody has been there yet");
+    }
+
     /** The purlin of the lodge begins with 2,7,1 at place 776 of the order. It had a face on its other side already when
      * somebody wanted its cell for the log after it, at place 777. */
     @Test void theFirstLogOfARowKeepsItsCell() {
@@ -30,6 +37,41 @@ class BorrowedCellTest {
         assertFalse(BorrowedCell.may(683, 685, true, 0, false));
         assertFalse(BorrowedCell.may(687, 685, true, 0, false));
         assertTrue(BorrowedCell.may(683, 685, false, 0, false));
+    }
+
+    /**
+     * A log on a cell whose brick is not burnt yet, with a temporary block in that cell for its face. At a lodge the bricks came between the two.
+     * Then each waited for the other for 7,900 ticks, with 25 builders beside it.
+     */
+    @Test void theLogAndTheBrickUnderItNeverWaitForEachOther() {
+        var lack = new CrewLack();
+        boolean[] bricks = {false}, logs = {true};
+        int now = 0;
+        for (; now <= CrewLack.AFTER; now += CrewLack.AGAIN) lack.without("stone_bricks", now, () -> bricks[0]);
+        assertTrue(CrewLack.passes(lack.without("stone_bricks", now, () -> bricks[0]), false, false), "the log begins on earth");
+        // The earth stands, and the bricks come before the log.
+        bricks[0] = true;
+        now += CrewLack.AGAIN;
+        boolean late = lack.without("stone_bricks", now, () -> bricks[0]);
+        assertFalse(CrewLack.passes(late, false, false), "without the earth the brick goes first again");
+        assertTrue(CrewLack.passes(true, false, false), "with it the log does");
+        assertFalse(BorrowedCell.back(true, false, late, lack.without("spruce_log", now, () -> logs[0])));
+        // Whoever has the logs goes away. After a while the brick gets its cell back.
+        logs[0] = false;
+        now += CrewLack.AGAIN;
+        assertFalse(BorrowedCell.back(true, false, false, lack.without("spruce_log", now, () -> logs[0])), "not at once");
+        for (int end = now + CrewLack.AFTER; now <= end; now += CrewLack.AGAIN) lack.without("spruce_log", now, () -> logs[0]);
+        assertTrue(BorrowedCell.back(true, false, lack.without("stone_bricks", now, () -> bricks[0]), lack.without("spruce_log", now, () -> logs[0])));
+    }
+
+    /** With the block in the cell somebody can always go on, unless both pieces are missing. */
+    @Test void aTemporaryBlockInAPlannedCellServesOrGoes() {
+        for (int i = 0; i < 16; i++) {
+            boolean over = (i & 1) != 0, shut = (i & 2) != 0, ownLate = (i & 4) != 0, lentLate = (i & 8) != 0;
+            boolean serves = !lentLate && (!over || !shut);
+            assertTrue(serves || BorrowedCell.back(over, shut, ownLate, lentLate) || ownLate && lentLate, "Case " + i);
+            assertFalse(serves && BorrowedCell.back(over, shut, ownLate, lentLate), "Case " + i + ", out again too early");
+        }
     }
 
     private static final int W = 5, H = 6, L = 5, ALONG_X = SchematicOrder.side(1, 0, 0) | SchematicOrder.side(-1, 0, 0),

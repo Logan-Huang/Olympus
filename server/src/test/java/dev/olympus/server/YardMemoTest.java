@@ -60,6 +60,32 @@ class YardMemoTest {
         assertFalse(memo.ask(YardMemo.ROOM, 1, 61, 1, (x, y, z) -> true));
     }
 
+    @Test void severalQuestionsOfOneMomentReadACellOnceAndTheNextOnesReadItAnew() {
+        var cell = new Cell(0, 64, 0);
+        for (int moment = 1; moment < 4; moment++) {
+            var now = memo.anew().over(ground);
+            for (int i = 0; i < 3; i++) now.stand(cell);
+            assertEquals(moment, reads);
+        }
+    }
+
+    /** Both look in the same tick. The shared picture ends with the look of the first one, so the block that is laid between them counts for the second. */
+    @Test void aBlockLaidBetweenTwoLooksOfOneTickIsInTheWayOfTheSecond() {
+        var laid = new java.util.HashSet<Cell>();
+        var site = new Ground() {
+            @Override public double stand(Cell feet) { return feet.y() == 64 && !laid.contains(feet) ? 64 : Double.NaN; }
+            @Override public boolean clear(Cell cell) { return cell.y() >= 64 && !laid.contains(cell); }
+        };
+        Cell from = new Cell(0, 64, 0), to = new Cell(4, 64, 0), min = new Cell(-1, 63, 0), max = new Cell(5, 68, 0);
+        // A passage one block wide.
+        assertEquals(5, SchematicRoute.find(memo.anew().over(site), from, to, min, max, 100).size());
+        laid.add(new Cell(2, 64, 0));
+        laid.add(new Cell(2, 65, 0));
+        assertEquals(java.util.List.of(), SchematicRoute.find(memo.anew().over(site), from, to, min, max, 100));
+        laid.clear();
+        assertEquals(5, SchematicRoute.find(memo.anew().over(site), from, to, min, max, 100).size());
+    }
+
     @Test void outsideTheYardNothingIsKept() {
         var yard = memo.at(100).over(ground);
         yard.clear(new Cell(7, 64, 0));

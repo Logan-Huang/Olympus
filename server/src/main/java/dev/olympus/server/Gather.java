@@ -35,7 +35,15 @@ final class Gather implements Skill {
     private boolean lowering;
     private boolean extending;
     private boolean reachedOverLip;
+    /** The last log that was cut to make room for a step. */
+    private BlockPos cleared;
     private int borrowed;
+    /** The house lays the logs of this pack at once, and the rest of the tree is for later, see {@link SmallOrder#hurries}. */
+    private boolean hurried, leaving;
+    private final LargeTrees largeTrees = new LargeTrees();
+
+    /** From the next log on. The way down, the logs of the pole and what lies in view below still belong to it. */
+    void hurry() { hurried = true; }
 
     Gather resume(Treetops.Tree unfinished) {
         tree = unfinished;
@@ -69,6 +77,7 @@ final class Gather implements Skill {
     private BlockPos tunnelColumn;
     private final java.util.ArrayDeque<BlockPos> branchFalls = new java.util.ArrayDeque<>();
     private Navigator navigator = new Navigator();
+    private final TrunkWalk trunkWalk = new TrunkWalk();
     /** The walk that climbs under branches, once the ordinary one found no way to this trunk. */
     private Navigator climb;
     /** Whether the walk to a hidden trunk still comes closer. A trunk 20 blocks off takes longer than one time limit for all allows. */
@@ -128,7 +137,7 @@ final class Gather implements Skill {
     }
 
     /** An independent scout can turn back during the walk to a vantage point.
-     * Never abandon a chosen trunk, a paid drop, a stump or a partial delivery. */
+     * Never abandon a chosen trunk, a paid drop, a stump or a partial delivery. Only {@link #hurry} leaves a tree, on record. */
     boolean canRegroup() {
         return collected == 0 && bench == null && canReceiveWood();
     }
@@ -145,9 +154,15 @@ final class Gather implements Skill {
      * No tree here is free, and nothing is begun. From here on it only walks about for another view. Whoever has just come takes a
      * second look from a few steps on, since a crown can hang down to the ground in front of its own trunk.
      */
-    boolean strays() { return stage == Stage.SCOUT && canReceiveWood() && views >= (collected > 0 ? 1 : 2); }
+    boolean strays() { return stage == Stage.SCOUT && canReceiveWood() && views >= (collected > 0 || passes ? 1 : 2); }
     private boolean ranging;
     private boolean supply;
+    /** Logs that were in the pack for the same errand before this grove. */
+    private int carried;
+    /** Whether another grove is known that is worth the walk, asked when only a large tree stands here for a small order. */
+    private java.util.function.BooleanSupplier others;
+    /** It leaves the large tree to somebody who needs more. */
+    private boolean passes;
     /** The trees of the last look round still stand, all but the one just felled. */
     private boolean known;
     /** Logs in hand at the last look round. Without a new one in between, the next look starts afresh. */
@@ -189,6 +204,12 @@ final class Gather implements Skill {
         return this;
     }
 
+    /** @param others whether the crew knows of other trees not far from here */
+    Gather unless(java.util.function.BooleanSupplier others) {
+        this.others = others;
+        return this;
+    }
+
     /** The same trip goes on after a short stop, with everything it has seen and given up on. */
     Gather goOn(EntityPlayerMPFake player, int total) {
         cut = new TimberCut(total, cut.finishColumn());
@@ -216,6 +237,34 @@ final class Gather implements Skill {
             case PICKUP -> TripTimes.Phase.PICKUP;
             case SCAN, SCOUT, LOOK_ROUND -> TripTimes.Phase.LOOK;
             default -> TripTimes.Phase.CUT;
+        };
+    }
+    /** The times of the trip that this is part of, or null. Only for the log. */
+    private TripTimes times;
+    Gather carrying(int logs) {
+        carried = logs;
+        return this;
+    }
+
+    /** Leaves every tree within so many blocks of a finished house alone. */
+    Gather keepOff(int margin) {
+        this.margin = margin;
+        return this;
+    }
+    private int margin;
+
+    Gather timed(TripTimes times) {
+        this.times = times;
+        return this;
+    }
+    private TripTimes.Part part() {
+        if (tunnel != null && tunnel.active() || stage == Stage.UNMASK) return TripTimes.Part.LEAVES;
+        return switch (stage) {
+            case BREAK -> lowering ? TripTimes.Part.DOWN : TripTimes.Part.SWING;
+            case LIFT -> TripTimes.Part.CLIMB;
+            case STEP_DOWN, RECLAIM -> TripTimes.Part.DOWN;
+            case REPLANT -> TripTimes.Part.PLANT;
+            default -> lowering ? TripTimes.Part.DOWN : TripTimes.Part.STEP;
         };
     }
     boolean lostPickup() { return outstanding > 0 && stage == Stage.PICKUP; }
@@ -248,6 +297,10 @@ final class Gather implements Skill {
     @Override
     public Outcome tick(EntityPlayerMPFake player) {
         if (bench != null && !bench.owns(player, target)) return fail("portable table ownership lost");
+        if (times != null && phase() == TripTimes.Phase.CUT) {
+            times.cut(part());
+            if (MaterialTrip.idle(player)) times.stood(part());
+        }
         // Swim enforces its own timeout. A channel must not spend the entire approach budget.
         boolean crossing = scout.crossing() != null || (lead != null || step instanceof Walk) && Swim.deliberate(player);
         if (++ticks > patience() || !crossing && stageTicks++ > (stage == Stage.REJOIN || lead != null ? 1000 : 400))
@@ -404,6 +457,8 @@ final class Gather implements Skill {
         if (tree != null) {
             tree.look(p, claims, survey, 192);
             tree.seen.keySet().removeIf(pos -> tree.vanished(p, pos));
+            leaving = hurried && (leaving || rests(p));
+            if (leaving && !tree.seen.isEmpty()) return raised(p) || temporary != null ? descend(p) : leaveRest(p);
             BlockPos chosen = null;
             do {
                 if (chosen != null) skipped.add(chosen);
@@ -470,6 +525,23 @@ final class Gather implements Skill {
         }
         if (beginPlanting(p)) return Outcome.RUNNING;
         return returning || cut.satisfied(collected) ? Outcome.SUCCESS : rescan(p);
+    }
+
+    /** Whether the rest of this tree is more than the call may wait for. One pass over the logs on record. A log beside the worker is cut before it leaves. */
+    private boolean rests(EntityPlayerMPFake p) {
+        return SmallOrder.leaves(tree.seen.size(), tree.seen.keySet().stream().anyMatch(log -> !tree.near(log)
+                && Vec3.atCenterOf(log).distanceToSqr(p.getEyePosition()) > 4.3 * 4.3));
+    }
+
+    /** The page keeps the logs that show from here, and the stump stays as the first step up for whoever comes back. */
+    private Outcome leaveRest(EntityPlayerMPFake p) {
+        if (stump != null) tree.base = stump;
+        stump = null;
+        Olympus.LOG.info("event=tree_later agent={} root={} cut={} remaining={} base={} collected={}", p.getScoreboardName(),
+                tree.root.toShortString(), tree.cut.size(), tree.seen.size(), tree.base != null, collected);
+        claims.treetops.remember(p, tree);
+        tree = null;
+        return Outcome.SUCCESS;
     }
 
     /**
@@ -544,10 +616,12 @@ final class Gather implements Skill {
         return false;
     }
 
-    /** The logs of a tree that was cut from below lie one step up, under the same low crown. */
+    /** The logs of a tree that was cut from below lie one step up, under the same low crown. Up there its next leaf can still hang between. */
     private boolean upToDrops(EntityPlayerMPFake p, Navigator.Result result) {
         if (result == Navigator.Result.WALKING || result == Navigator.Result.ARRIVED) return false;
-        return underBranches(p) || !targeted && !lowering && column != null && column.getY() > p.getY() + .5 && crownOverStep(p);
+        if (underBranches(p)) return true;
+        if (targeted || lowering || column == null) return false;
+        return column.getY() > p.getY() + .5 ? crownOverStep(p) : column.closerThan(p.blockPosition(), 3) && tunnel(p, column);
     }
 
     /** One small allowance of cut foliage for each log or stance. */
@@ -615,7 +689,12 @@ final class Gather implements Skill {
             survey.lookAgain();
         }
         if (ranging && (supply || collected == 0)) {
-            if (!survey.covered() && !survey.horizon(player)) return Outcome.RUNNING;
+            // Whoever has walked to a grove has it in front. The look round took 62 ticks at each of 47 loads, and the tree was seen in the first twenty.
+            if (supply) survey.facing(player);
+            if (!survey.covered() && !survey.horizon(player)) {
+                if (supply && survey.front()) stand(player, true);
+                return Outcome.RUNNING;
+            }
         } else if (!survey.timberSweep(player)) return Outcome.RUNNING;
         if (stand(player)) return Outcome.RUNNING;
         if (localOrigin != null) {
@@ -631,9 +710,15 @@ final class Gather implements Skill {
      * Take the nearest tree that the last look round has shown and that still shows from here. One that somebody has just given up
      * comes last. In a crew, whoever failed at it leaves it alone for a while, and everyone does once two have: they look for another.
      */
-    private boolean stand(EntityPlayerMPFake player) {
+    private boolean stand(EntityPlayerMPFake player) { return stand(player, false); }
+
+    /** @param front only a part of the look round is done, and nobody settles for a second choice yet */
+    private boolean stand(EntityPlayerMPFake player, boolean front) {
         var unsure = new java.util.LinkedHashSet<BlockPos>();
         var givenUp = new java.util.LinkedHashSet<BlockPos>();
+        var large = new java.util.LinkedHashSet<BlockPos>();
+        boolean laden = supply && SmallOrder.laden(carried + collected);
+        boolean picky = laden || supply && SmallOrder.picky(cut.minimum(), collected, FieldTools.level(player, "axe") >= 1);
         int now = player.level().getServer().getTickCount();
         for (var seen : survey.trees(player, claims)) {
             if (localOrigin != null && (seen.distSqr(localOrigin) > 16 * 16 || !Sight.spots(player, seen))) continue;
@@ -650,20 +735,30 @@ final class Gather implements Skill {
             // A fork with a clear gap under it also looks like a trunk of its own.
             // Follow the visible wood down to the log the whole tree stands on.
             var foot = Treetops.Tree.foot(player, claims, survey, pos);
+            boolean limbs = supply && largeTrees.large(foot.pos(), survey.large(foot.pos()));
             if (supply && claims.vision.givenUp.closed(foot.pos(), now, player.getUUID())) continue;
             // Another limb can hide the trunk behind this one. First take a tree whose foot is in view.
             if (claims.vision.givenUp.times(foot.pos(), now) > 0) givenUp.add(foot.pos());
+            else if (picky && limbs) large.add(foot.pos());
             else if (!foot.sure()) unsure.add(foot.pos());
             else if (begin(player, foot.pos())) return true;
         }
+        if (front) return false;
         for (var pos : unsure) if (begin(player, pos)) return true;
+        if (!large.isEmpty()) {
+            boolean home = laden || SmallOrder.enough(carried + cut.minimum(), carried + collected);
+            passes = !home && collected == 0 && others != null && others.getAsBoolean();
+            Olympus.LOG.info("event=large_tree agent={} at={} due={} have={} home={} passes={}", player.getScoreboardName(), large.getFirst().toShortString(), cut.minimum(), collected, home, passes);
+            if (home || passes) return false;
+        }
+        for (var pos : large) if (begin(player, pos)) return true;
         for (var pos : givenUp) if (begin(player, pos)) return true;
         return false;
     }
 
     /** Commit to the tree standing on this log, unless it is taken, protected or joined to a building. */
     private boolean begin(EntityPlayerMPFake player, BlockPos pos) {
-        if (skipped.contains(pos) || scout.rejected(pos) || claims.building(pos) || claims.inYard(pos)
+        if (skipped.contains(pos) || scout.rejected(pos) || claims.building(pos) || claims.inYard(pos) || margin > 0 && claims.besideHouse(pos, margin)
                 || survey.post(player, pos) || !claims.tree(player, pos, this)) return false;
         target = pos;
         column = pos.immutable();
@@ -689,11 +784,15 @@ final class Gather implements Skill {
         return survey.tall(foot) && Sight.spots(p, top) && p.level().getBlockState(top).is(p.level().getBlockState(foot).getBlock());
     }
 
-    /** The next log of this tree that comes down without waiting for the last ones, or null. Looks at no more logs than the tree has on record. */
+    /**
+     * The next log of this tree that comes down without waiting for the last ones, or null. Looks at no more logs than the tree has on record.
+     * By hand only at a tree that comes down whole from the ground. A swing then takes sixty ticks, and the last log is in the pack long before it ends.
+     */
     private BlockPos along(EntityPlayerMPFake p) {
-        if (targeted || lowering || tree == null || !tree.steps.isEmpty() || !cut.finishColumn() || !p.onGround() || outstanding >= TimberRun.LOOSE
-                || !p.getMainHandItem().is(ItemTags.AXES) || !MenuActions.hasRoom(p, new ItemStack(drop, outstanding + 1))) return null;
+        if (targeted || lowering || leaving || tree == null || !tree.steps.isEmpty() || !cut.finishColumn() || !p.onGround() || outstanding >= TimberRun.LOOSE
+                || !MenuActions.hasRoom(p, new ItemStack(drop, outstanding + 1))) return null;
         var floor = stump == null ? tree.root : stump.above();
+        if (!p.getMainHandItem().is(ItemTags.AXES) && !(low(tree.seen.keySet(), floor) && low(tree.cut, floor))) return null;
         var places = new java.util.ArrayList<BlockPos>();
         var logs = new java.util.ArrayList<TimberRun.Log>();
         for (var entry : tree.seen.entrySet()) {
@@ -708,6 +807,18 @@ final class Gather implements Skill {
         int gap = tree.moved() || !tree.cut.contains(floor) ? 0 : tree.cut.contains(floor.above()) ? 2 : 1;
         int next = TimberRun.next(logs, gap);
         return next < 0 || !claims.tree(p, places.get(next), this) ? null : places.get(next);
+    }
+
+    /** Whether the arm reaches another log of this tree without a further step up. Looks at no more logs than the tree has on record. */
+    private boolean fromThisStep(EntityPlayerMPFake p) {
+        for (var log : tree.seen.keySet()) if (!skipped.contains(log) && log.getY() < p.getBlockY() + TimberRun.HIGH
+                && Vec3.atCenterOf(log).distanceToSqr(p.getEyePosition()) <= TimberRun.SWING * TimberRun.SWING) return true;
+        return false;
+    }
+
+    private boolean low(java.util.Collection<BlockPos> logs, BlockPos floor) {
+        for (var pos : logs) if (!TimberRun.low(pos.getY() - floor.getY(), tree.trunk(pos))) return false;
+        return true;
     }
 
     private boolean beginPlanting(EntityPlayerMPFake p) {
@@ -925,12 +1036,21 @@ final class Gather implements Skill {
         }
         striding = false;
         navigator.stop(player);
-        // Wait for the previous walk's momentum to settle before swinging beside a slope.
-        if (!player.onGround() || !targeted && player.getDeltaMovement().horizontalDistance() > 0.035) return Outcome.RUNNING;
+        // Wait for the previous walk's momentum to settle before swinging beside a slope, and before a step is set under the feet.
+        if (!player.onGround() || !targeted && player.getDeltaMovement().horizontalDistance() > 0.035
+                && (high || overreach || !besideTrunk() || !TrunkWalk.slidesOut(player))) return Outcome.RUNNING;
         if ((high || overreach) && tree != null && !lowering && temporary == null
                 && tree.steps.size() < 28 && tree.trunk(player.blockPosition())
                 && (stump == null || player.blockPosition().equals(stump.above()))
                 && player.getInventory().countItem(drop) > 0) {
+            // The call came on the way up to this log. No further step for it, and first what has fallen.
+            if (hurried && rests(player)) {
+                if (outstanding == 0) return nextCrown(player);
+                leaving = true;
+                target = lastBroken;
+                transition(Stage.PICKUP);
+                return Outcome.RUNNING;
+            }
             var feet = player.blockPosition().immutable();
             opener(player, feet);
             // Grass and moss carpets fill the very cell the first step needs.
@@ -942,6 +1062,8 @@ final class Gather implements Skill {
                     || stump != null && !player.level().getBlockState(feet.below()).is(tree.wood))
                 return retry(player, "no safe trunk lift");
             if (headroom(player)) return Outcome.RUNNING;
+            var over = overHead(player);
+            if (over != null) return pursue(over);
             // Reuse a paid log. The first jump leases the opening, never a
             // new cell beyond this one tree. Descend only by undoing our steps.
             claims.vacateTrunk(player, feet, this);
@@ -997,6 +1119,23 @@ final class Gather implements Skill {
             return tunnel.clear(p, leaf);
         }
         return false;
+    }
+
+    /**
+     * A log of the trunk that leaves no room to jump onto the next step, or null. From the ground it may have been struck off as out of reach, and
+     * then each limb that the step was for went the same way. From here it is right overhead. Each one is asked for once.
+     */
+    private BlockPos overHead(EntityPlayerMPFake p) {
+        for (int rise = 2; rise <= 3; rise++) {
+            var log = p.blockPosition().above(rise);
+            var state = tree.seen.get(log);
+            if (state == null || log.equals(cleared) || p.level().getBlockState(log) != state || !Protection.permits(p, log) || claims.inYard(log)
+                    || claims.building(log) || !Treetops.Tree.visible(p, log) || !claims.tree(p, log, this)) continue;
+            cleared = log;
+            skipped.remove(log);
+            return log;
+        }
+        return null;
     }
 
     /** How far the crosshair travels to the wood itself, not to the middle of the log. */
@@ -1084,7 +1223,11 @@ final class Gather implements Skill {
         return benchWait > 80 ? fail("workbench still occupied") : Outcome.RUNNING;
     }
 
+    /** On the ground at a tree that is being cut from there. */
+    private boolean besideTrunk() { return !targeted && !lowering && (tree == null || tree.steps.isEmpty()); }
+
     private Outcome mine(EntityPlayerMPFake player) {
+        trunkWalk.rest(player);
         if (!player.onGround() && !targeted && ++interruptions <= 4) {
             action(player, Action.ABORT_DESTROY_BLOCK);
             side = null;
@@ -1130,7 +1273,13 @@ final class Gather implements Skill {
         if (!Float.isFinite(rate) || rate <= 0) return fail("unbreakable");
         progress += rate;
         swing(player);
-        if (progress < 1) return Outcome.RUNNING;
+        if (progress < 1) {
+            // Only at the height of feet and eyes. The view of a higher log can close on the way in.
+            int rise = target.getY() - player.getBlockY();
+            if (besideTrunk() && column != null && target.getX() == column.getX() && target.getZ() == column.getZ() && rise >= 0 && rise <= 1)
+                trunkWalk.tick(player, target);
+            return Outcome.RUNNING;
+        }
         if (outstanding == 0) before = player.getInventory().countItem(drop);
         action(player, Action.STOP_DESTROY_BLOCK);
         side = null;
@@ -1148,6 +1297,7 @@ final class Gather implements Skill {
                 tree.stance = player.blockPosition().immutable();
             }
         }
+        if (times != null) times.log(FieldTools.level(player, "axe"));
         lastBroken = target;
         rested = ticks + Seam.PAUSE;
         interruptions = 0;
@@ -1225,7 +1375,7 @@ final class Gather implements Skill {
             }
             // An upper log can hide the base from the original stance. Once the
             // opening is clear, check only the same column before walking away.
-            if (cut.finishColumn() && cut.continueUp(collected, 0, false) && column != null
+            if (!leaving && cut.finishColumn() && cut.continueUp(collected, 0, false) && column != null
                     && column.getY() >= player.getBlockY() && !survey.joinery(player, column.below())
                     && Protection.permits(player, column.below()) && Treetops.Tree.visible(player, column.below())
                     && (tree == null || !tree.cut.contains(column.below()))
@@ -1248,7 +1398,8 @@ final class Gather implements Skill {
         // ground level. Clear any higher wood before dismantling paid steps.
         if (tree != null && (!tree.steps.isEmpty() || lowering)) {
             navigator.stop(player);
-            if (!player.onGround() || stageTicks < 18 || !lowering && reachOverLip(player)) return Outcome.RUNNING;
+            if (!player.onGround() || TimberRun.waits(lowering, stageTicks) && !fromThisStep(player)
+                    || !lowering && reachOverLip(player)) return Outcome.RUNNING;
             if ((tree.seen.isEmpty() || lowering) && stageTicks < 240 && freeBranches(player, witnessed)) return Outcome.RUNNING;
             if (lowering) {
                 lowering = false;
@@ -1264,15 +1415,17 @@ final class Gather implements Skill {
             return pursue(more);
         }
         unseen = witnessed == null && stageTicks > 1 ? unseen + 1 : 0;
+        if (leaving && unseen > 40) return recover(player, "left for later");
         if (!targeted && !lowering && tree != null && stump == null && tree.steps.isEmpty() && tree.trunk(player.blockPosition())
                 && TimberRun.leave(before + outstanding - player.getInventory().countItem(drop), unseen)
                 && tree.cut.stream().allMatch(tree::trunk)) return recover(player, "left on the crown");
-        int pickupLimit = timber == null ? 120 : lookouts == null ? 175 : lookouts.deadline();
+        int pickupLimit = timber == null || leaving ? 120 : lookouts == null ? 175 : witnessed != null ? lookouts.deadline()
+                : TimberRun.search(lookouts.deadline(), before + outstanding - player.getInventory().countItem(drop));
         if (stageTicks > pickupLimit) return recover(player, "drop not recovered");
         // A dropped log takes time to fall and become collectible. Use that time
         // to fell the next exposed log without leaving this stance. Keep one
         // inventory baseline and the witnessed drops until the whole batch lands.
-        if (!targeted && !lowering && stageTicks == 1 && witnessed != null && stump == null && cut.finishColumn()
+        if (!targeted && !lowering && !leaving && stageTicks == 1 && witnessed != null && stump == null && cut.finishColumn()
                 && outstanding < 4 && cut.continueUp(collected, outstanding, false)
                 && player.onGround() && player.getMainHandItem().is(ItemTags.AXES)
                 && MenuActions.hasRoom(player, new ItemStack(drop, outstanding + 1))) {
@@ -1287,7 +1440,7 @@ final class Gather implements Skill {
                 return Outcome.RUNNING;
             }
         }
-        if (!targeted && !lowering && cut.finishColumn() && stump == null && column != null && outstanding < 6
+        if (!targeted && !lowering && !leaving && cut.finishColumn() && stump == null && column != null && outstanding < 6
                 && column.getY() > player.getBlockY() && stageTicks % 20 == 0
                 && cut.continueUp(collected, outstanding, false) && lowerLog(player)) return Outcome.RUNNING;
         if (witnessed != null && player.getBoundingBox().inflate(1, 0.5, 1).intersects(witnessed.getBoundingBox())
@@ -1304,7 +1457,7 @@ final class Gather implements Skill {
         }
         // A suspended trunk can hide its own drops. Continue up the same witnessed column.
         // Don't credit any outstanding logs until picked up.
-        if (!targeted && !lowering && (stageTicks == 15 || stageTicks == 68 && stump != null
+        if (!targeted && !lowering && !leaving && (stageTicks == 15 || stageTicks == 68 && stump != null
                 || stump == null && (stageTicks == 35 || stageTicks == 65))
                 && (tree == null || tree.steps.isEmpty()) && outstanding < (stump == null ? 4 : 7) && cut.continueUp(collected, outstanding, stump != null)) {
             var above = target.above();
@@ -1327,6 +1480,7 @@ final class Gather implements Skill {
         if (bench != null && !bench.escaping()) {
             var result = benchRoute.station(player,navigator,claims,target,Items.CRAFTING_TABLE,stageTicks);
             if (result == Navigator.Result.UNSAFE) return fail("unsafe table pickup");
+            if (benchRoute.taken()) return fail("somebody else has picked it up");
             if (result != Navigator.Result.WALKING) navigator.stop(player);
             return Outcome.RUNNING;
         }
@@ -1367,7 +1521,7 @@ final class Gather implements Skill {
                 if (!timber.openPocket(player, target)) lookouts = null;
                 return Outcome.RUNNING;
             }
-            if (timber != null && stageTicks > 40) {
+            if (timber != null && stageTicks > TimberRun.SEARCH) {
                 if (lookouts == null)
                     lookouts = new TimberSweep(player, target, stump == null && tree != null && tree.steps.isEmpty() ? tree : null);
                 if (lookouts.tick(player, navigator)) return Outcome.RUNNING;
@@ -1427,7 +1581,8 @@ final class Gather implements Skill {
             if (timber != null) timber.halt(player);
             timber = null;
             outstanding = 0;
-            if (standing) return nextCrown(player);
+            // Nothing on record is not nothing left. A tree is only finished after the same look round as any other.
+            if (tree != null) return nextCrown(player);
             if (cut.satisfied(collected)) return Outcome.SUCCESS;
             return rescan(player);
         }
@@ -1572,6 +1727,15 @@ final class Gather implements Skill {
                 return landing == null ? fail("cannot descend from stump") : Outcome.RUNNING;
             }
             navigator.stop(player);
+        }
+        if (leaving && tree != null && temporary == null) {
+            tree.base = stump;
+            stump = null;
+            if (outstanding == 0) return nextCrown(player);
+            target = lastBroken;
+            navigator = new Navigator();
+            transition(Stage.PICKUP);
+            return Outcome.RUNNING;
         }
         target = stump;
         stump = null;

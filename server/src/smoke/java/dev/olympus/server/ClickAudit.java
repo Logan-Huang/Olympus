@@ -215,7 +215,7 @@ public final class ClickAudit implements SiteLab {
 
     private static final Map<String, AccessibleObject> MEMBERS = new HashMap<>();
 
-    @SuppressWarnings("unchecked") private static <T> T get(Object owner, String name) {
+    @SuppressWarnings("unchecked") static <T> T get(Object owner, String name) {
         try {
             var field = (Field) MEMBERS.computeIfAbsent(owner.getClass().getName() + "." + name, key -> {
                 for (Class<?> type = owner.getClass(); type != null; type = type.getSuperclass()) try {

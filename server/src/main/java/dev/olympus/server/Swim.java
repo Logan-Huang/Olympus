@@ -20,6 +20,8 @@ import java.util.UUID;
 final class Swim implements Skill {
     enum Mode { CROSS, DIVE, CHASE }
     private static final Map<UUID, Integer> deliberate = new HashMap<>();
+    /** Ticks more for a bank that has to be dug, five times slower than from firm ground, and tries. */
+    private static final int CUT = 500, TRIES = 3;
 
     private final Mode mode;
     private BlockPos target;
@@ -33,6 +35,10 @@ final class Swim implements Skill {
     private double bestDistance = Double.POSITIVE_INFINITY;
     private boolean entered, reached, surfacing, refilling, sprinted;
     private int dives, stepping;
+    /** For a bank that is one too high: whose ground it is, and the cut that makes a step of it. */
+    private Claims ground;
+    private Excavate cut;
+    private int cuts;
     private String detail;
 
     private Swim(Mode mode, BlockPos exit, BlockPos target, int timeout) {
@@ -50,6 +56,15 @@ final class Swim implements Skill {
     /** Cross visible water from the near bank to a chosen far bank. */
     static Swim cross(WaterCrossing.Crossing crossing) {
         return new Swim(Mode.CROSS, crossing.exit(), null, 200 + (int) (crossing.length() / SwimPlan.SURFACE_SPEED) * 2);
+    }
+
+    /** The same to a bank that may be one too high. The swimmer digs its top block away and climbs out there. */
+    static Swim cross(WaterCrossing.Crossing crossing, Claims ground) {
+        var swim = cross(crossing);
+        if (!crossing.high()) return swim;
+        swim.ground = ground;
+        swim.timeout += CUT;
+        return swim;
     }
 
     /** Dive to a visible block under water, touch it, surface and climb out at {@code exit}, or the nearest bank. */
@@ -70,6 +85,9 @@ final class Swim implements Skill {
         return stamp != null && player.level().getServer().getTickCount() - stamp <= 2 && !player.isInLava()
                 && player.getAirSupply() > SwimPlan.SAFE_FLOOR / 2;
     }
+
+    /** Somebody wades after something on purpose, with the head above the water. To be said again every tick. */
+    static void wading(EntityPlayerMPFake player) { deliberate.put(player.getUUID(), player.level().getServer().getTickCount()); }
 
     int lowestAir() { return lowestAir; }
     boolean reached() { return reached; }
@@ -195,6 +213,10 @@ final class Swim implements Skill {
         var goal = Vec3.atBottomCenterOf(exit);
         var delta = goal.subtract(player.position()).horizontal();
         double distance = delta.length();
+        if (ground != null) {
+            var opened = open(player);
+            if (opened != null) return opened;
+        }
         if (distance < bestDistance - 0.25) {
             bestDistance = distance;
             lastGain = ticks;
@@ -237,6 +259,38 @@ final class Swim implements Skill {
         return Outcome.RUNNING;
     }
 
+    /** Digs from the cell of water beside the bank, without pressing against it, which would lift the swimmer out of reach. Null while there is nothing to do here. */
+    private Outcome open(EntityPlayerMPFake player) {
+        var from = player.blockPosition();
+        if (cut == null && from.atY(exit.getY()).distManhattan(exit) != 1) return null;
+        var level = player.level();
+        if (cut == null) {
+            var state = level.getBlockState(exit);
+            if (state.getCollisionShape(level, exit).isEmpty()) {
+                ground = null;
+                return null;
+            }
+            if (cuts >= TRIES || !WaterCrossing.soft(player, ground, exit)) return fail("the bank at " + exit.toShortString() + " does not open");
+            var middle = Vec3.atBottomCenterOf(from).subtract(player.position()).horizontal();
+            if (from.getY() != exit.getY() - 1 || player.isUnderWater() || middle.length() > .3 || Math.abs(player.getDeltaMovement().y) > .06) {
+                still(player);
+                if (middle.length() > .15) Navigator.steer(player, middle, true);
+                return Outcome.RUNNING;
+            }
+            var face = Vec3.atBottomCenterOf(exit).add(0, .9, 0).add(Vec3.atLowerCornerOf(from.atY(0).subtract(exit.atY(0))).scale(.45));
+            cut = Excavate.bankStep(ground, from, exit, state, face);
+            cuts++;
+        }
+        still(player);
+        var result = cut.tick(player);
+        lastGain = ticks;
+        if (result == Outcome.RUNNING) return result;
+        Olympus.LOG.info("event=bank_step agent={} from={} at={} result={} ticks={} detail=\"{}\"", player.getScoreboardName(), from.toShortString(), exit.toShortString(), result, ticks, cut.detail());
+        cut.stop(player);
+        cut = null;
+        return Outcome.RUNNING;
+    }
+
     /** Sprint-swim along the view toward the dive target, sinking with sneak until the swimming pose takes over. */
     private Outcome descend(EntityPlayerMPFake player) {
         var center = Vec3.atCenterOf(target);
@@ -254,7 +308,13 @@ final class Swim implements Skill {
             }
             return Outcome.RUNNING;
         }
-        var delta = center.subtract(eye);
+        toward(player, center);
+        return Outcome.RUNNING;
+    }
+
+    /** One tick straight through the water to this point, up, down or level. */
+    static void toward(EntityPlayerMPFake player, Vec3 point) {
+        var delta = point.subtract(player.getEyePosition());
         float yaw = GlidePhysics.yaw(delta.x, delta.z);
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance())), -80, 80);
         var inputs = Survival.inputs(player);
@@ -267,7 +327,6 @@ final class Swim implements Skill {
             inputs.setSprinting(false).setSneaking(true);
         else inputs.setSneaking(false).setSprinting(fed);
         player.setYHeadRot(player.getYRot());
-        return Outcome.RUNNING;
     }
 
     /** Head for air: look up, sprint toward the last place the head was above water, hold jump. */
@@ -291,6 +350,12 @@ final class Swim implements Skill {
         sprinted = false;
     }
 
+    /** Keeps the feet half a block under the surface. With the key held down the whole time a swimmer bobs from one cell to the next. */
+    private void still(EntityPlayerMPFake player) {
+        tread(player);
+        if (player.getY() > exit.getY() - .65) Survival.inputs(player).start(ActionType.JUMP, null);
+    }
+
     /** Depth of a height below the water surface in the swimmer's column. */
     private static double depth(EntityPlayerMPFake player, double y) {
         int top = WaterCrossing.waterTop(player);
@@ -306,6 +371,8 @@ final class Swim implements Skill {
 
     @Override public void stop(EntityPlayerMPFake player) {
         deliberate.remove(player.getUUID());
+        if (cut != null) cut.stop(player);
+        cut = null;
         Survival.inputs(player).stopMovement().setSprinting(false).setSneaking(false).start(ActionType.JUMP, null);
     }
 }

@@ -69,16 +69,37 @@ public final class HomeEdgeProbe implements SiteLab {
             if (waited < 80) return false;
             ready = true;
             tasks = StockProbe.tasks();
-            steps = steps();
+            steps = all();
             TwinStage.put(p, new BlockPos(0, FEET, 0));
             return false;
         }
         if (settle-- > 0) return false;
         if (index >= steps.size()) {
-            LOG.info("LAB_RESULT case=home-edges passed={}", steps.size());
+            LOG.info("LAB_RESULT case=home-edges passed={} wrong={}", steps.size() - wrong.size(), wrong);
+            check(wrong.isEmpty(), wrong.toString());
             return true;
         }
         var step = steps.get(index);
+        try { return tick(step); }
+        catch (AssertionError failed) {
+            LOG.info("LAB_CASE {} FAILED {}", step.name, failed.getMessage());
+            wrong.add(step.name);
+            if (skill != null) skill.stop(p);
+            next();
+            return false;
+        }
+    }
+
+    private final List<String> wrong = new java.util.ArrayList<>();
+
+    private void next() {
+        skill = null;
+        ticks = 0;
+        settle = 10;
+        index++;
+    }
+
+    private boolean tick(Step step) {
         if (ticks == 0) {
             skill = step.act.get();
             outcome = null;
@@ -93,11 +114,19 @@ public final class HomeEdgeProbe implements SiteLab {
         try { step.after.run(); }
         catch (AssertionError wrong) { throw new AssertionError(step.name + ": " + wrong.getMessage() + " after " + detail, wrong); }
         LOG.info("LAB_CASE {} ok ticks={} {}", step.name, ticks, detail);
-        skill = null;
-        ticks = 0;
-        settle = 10;
-        index++;
+        next();
         return false;
+    }
+
+    /** Everything, or the cases about the doors alone. */
+    private List<Step> all() {
+        String only = System.getProperty("olympus.test.labCase", "");
+        // With a name that it did not know it played the house alone and passed.
+        if (only.equals("all")) only = "";
+        if (!only.isEmpty() && !only.equals("open")) throw new IllegalArgumentException("No case of the name " + only);
+        var all = new java.util.ArrayList<>(only.isEmpty() ? steps() : List.of(new Step("a house", () -> { old(HomeStoreProbe.archive(), HomeStoreProbe.house("Edge-lab"), HOUSE); return null; }, () -> {}, 10)));
+        if (only.isEmpty() || only.equals("open")) all.addAll(doorway());
+        return all;
     }
 
     private List<Step> steps() {
@@ -163,7 +192,11 @@ public final class HomeEdgeProbe implements SiteLab {
                         () -> check(tasks.homes.room(entry(added), "granite") == 0, "full"), 300),
                 new Step("a second one from outside", () -> { pack("granite", 3); TwinStage.give(p, "chest", 1); stand(HOUSE.offset(4, 0, -6)); return unload(); }, () -> {
                     check(held("granite") == 0 && held("chest") == 0, "all stored, " + held("granite") + " left");
-                    check(ledger.entries().stream().filter(e -> e.credited().containsKey("granite") && inside(HOUSE, e.pos())).count() == 2 && !open(), "two of them indoors");
+                    // The filling up in the step before was not the crew's, so nothing in the first one is to its credit any more.
+                    var both = ledger.entries().stream().filter(e -> e.items().containsKey("granite") && inside(HOUSE, e.pos())).toList();
+                    check(both.size() == 2 && both.stream().allMatch(e -> e.pos().equals(added) ? e.credited().isEmpty() && e.items().get("granite") == 6 * 64 && tasks.homes.room(e, "granite") == 0
+                            : e.credited().equals(Map.of("granite", 3 * 64)) && e.items().equals(e.credited())), "two of them indoors " + both);
+                    check(!open(), "the door is shut again");
                 }, 4000),
                 new Step("a house without a chest", () -> {
                     var bare = new java.util.LinkedHashMap<>(spec.blocks());
@@ -190,13 +223,67 @@ public final class HomeEdgeProbe implements SiteLab {
                     return new KilnVisit(tasks, kiln, KilnMenu.fill(tasks.claims().loads, kiln, "glass", "sand", 8, new SmeltPlan.Fuel("coal", 1)));
                 }, () -> check(tasks.claims().loads.loaded(SiteKiln.cell(stand().at())), "burning"), 400),
                 new Step("its site has ended", () -> { stand(new BlockPos(-8, FEET, 34)); return waiting(() -> tasks.claims().kilns.collect(tasks, p), 4000); },
-                        () -> check(KilnArchive.of(level).stands().isEmpty() && held("furnace") == 1 && held("glass") == 8, "glass and furnace came along"), 6000),
-                // The same from before the furnaces were on record: one raw stone burning, three done, and nobody knows of it.
+                        // Nobody waits for the fire of a site that has ended. What is still sand comes along as sand.
+                        () -> check(KilnArchive.of(level).stands().isEmpty() && held("furnace") == 1 && held("glass") + held("sand") == 8, "glass, sand and furnace came along"), 6000),
+                // The same from before the furnaces were on record: one raw stone burning, three done, and nobody knows of it. The raw one comes along as it is.
                 new Step("a forgotten furnace", () -> { oven(true); return waiting(() -> tasks.claims().kilns.collect(tasks, p), 5000); },
-                        () -> check(level.getBlockState(OVEN).isAir() && held("furnace") == 1 && held("stone") == 4 && held("coal") == 1, "stone, coal and furnace came along"), 7000),
-                // The last hand in this one was a player's.
+                        () -> check(level.getBlockState(OVEN).isAir() && held("furnace") == 1 && held("stone") >= 3 && held("stone") + held("cobblestone") == 4 && held("coal") == 1,
+                                "stone, coal and furnace came along, " + held("stone") + " " + held("cobblestone") + " " + held("coal")), 7000),
+                // The last hand in this one was a player's. The raw stone in it burns to a fourth one.
                 new Step("a furnace a player uses", () -> { oven(false); return idle(1500); },
-                        () -> check(box(OVEN).getItem(2).getCount() == 3 && held("stone") == 0 && KilnArchive.of(level).stands().isEmpty(), "nobody touches it"), 2000));
+                        () -> check(level.getBlockState(OVEN).is(Blocks.FURNACE) && box(OVEN).getItem(2).getCount() >= 3 && held("stone") == 0 && KilnArchive.of(level).stands().isEmpty(), "nobody touches it"), 2000));
+    }
+
+    /** Somebody has left the door open. For whoever neither is in the house nor goes there it is a wall. */
+    private List<Step> doorway() {
+        BlockPos front = HOUSE.offset(4, 0, -6), behind = HOUSE.offset(4, 0, 11), room = HOUSE.offset(4, 1, 4), aside = HOUSE.offset(2, 0, -4);
+        return List.of(
+                new Step("a walk past an open door", () -> { ajar(); stand(front); return passing(new Walk(behind, 0.6)); },
+                        () -> check(outcome == Skill.Outcome.SUCCESS && indoors == 0, "round the house, ticks inside " + indoors), 1500),
+                new Step("a step past an open door", () -> { ajar(); stand(aside); return passing(bare(HOUSE.offset(6, 0, 11))); },
+                        () -> check(indoors == 0, "not through the house, ticks inside " + indoors), 700),
+                new Step("a walk into an open house", () -> { ajar(); stand(front); return passing(new Walk(room, 0.6)); },
+                        () -> check(outcome == Skill.Outcome.SUCCESS && inside(HOUSE, p.blockPosition()), "in the room"), 1500),
+                new Step("a walk out of an open house", () -> { ajar(); stand(room); return passing(new Walk(behind, 0.6)); },
+                        () -> check(outcome == Skill.Outcome.SUCCESS && !inside(HOUSE, p.blockPosition()), "out and round the house"), 1500));
+    }
+
+    private int indoors;
+
+    private void ajar() {
+        for (int up = 1; up <= 2; up++) {
+            var half = HOUSE.offset(4, up, 0);
+            level.setBlock(half, level.getBlockState(half).setValue(net.minecraft.world.level.block.DoorBlock.OPEN, true), Block.UPDATE_CLIENTS);
+        }
+    }
+
+    /** Counts the ticks that the body spends in the house. */
+    private Skill passing(Skill walk) {
+        indoors = 0;
+        return new Skill() {
+            @Override public Outcome tick(EntityPlayerMPFake actor) {
+                if (inside(HOUSE, actor.blockPosition())) indoors++;
+                return walk.tick(actor);
+            }
+            @Override public String detail() { return walk.detail() + ", ticks inside " + indoors; }
+            @Override public void stop(EntityPlayerMPFake actor) { walk.stop(actor); }
+        };
+    }
+
+    /** The feet alone, as a builder uses them for the last blocks to a place of work. */
+    private Skill bare(BlockPos feet) {
+        return new Skill() {
+            private final Navigator route = new Navigator();
+            private Navigator.Result last;
+            private int age;
+            @Override public Outcome tick(EntityPlayerMPFake actor) {
+                last = route.leg(actor, net.minecraft.world.phys.Vec3.atBottomCenterOf(feet), true);
+                if (last == Navigator.Result.ARRIVED) return Outcome.SUCCESS;
+                return last == Navigator.Result.WALKING && ++age < 600 ? Outcome.RUNNING : Outcome.FAILED;
+            }
+            @Override public String detail() { return "step " + last; }
+            @Override public void stop(EntityPlayerMPFake actor) { route.stop(actor); }
+        };
     }
 
     private void oven(boolean ours) {
@@ -254,7 +341,7 @@ public final class HomeEdgeProbe implements SiteLab {
 
     private Skill unload() {
         var trip = tasks.homes.unload(agent, p, tasks, actor -> {
-            for (var id : List.of("andesite", "granite")) if (HomeStores.count(actor, id) > 0) return new HomeChest.Gift(id, Math.min(64, HomeStores.count(actor, id)));
+            for (var id : List.of("andesite", "granite", "diorite")) if (HomeStores.count(actor, id) > 0) return new HomeChest.Gift(id, Math.min(64, HomeStores.count(actor, id)));
             return null;
         });
         check(trip != null, "No building takes it");

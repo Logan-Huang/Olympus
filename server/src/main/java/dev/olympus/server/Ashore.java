@@ -11,8 +11,13 @@ final class Ashore {
 
     /** Ticks before the same builder tries again. */
     static final int AGAIN = 400;
-    /** So far up or down a mate still counts as on the same ground. */
-    private static final int RISE = 3;
+    /**
+     * So far up or down a mate still counts as on the same ground. Down it is more: from a tree top five blocks up a builder with the last
+     * boards of a lodge set off for a mate 35 blocks away on the hillside, while others stood close by below, and swam in circles for 2,261 ticks.
+     */
+    private static final int RISE = 3, FALL = 8;
+    /** Ticks without coming any nearer until somebody else is looked for. */
+    static final int PATIENCE = 200;
 
     /**
      * @param places where this mate gets to on foot, counted no further than it takes to know that these are enough
@@ -28,8 +33,14 @@ final class Ashore {
         int best = -1;
         for (int i = 0; i < mates.size(); i++) {
             var m = mates.get(i);
-            if (m.places > few && Math.abs(m.rise) <= RISE && (best < 0 || m.away < mates.get(best).away)) best = i;
+            if (m.places > few && m.rise <= RISE && m.rise >= -FALL && (best < 0 || m.away < mates.get(best).away)) best = i;
         }
         return best;
     }
+
+    /**
+     * So near to the mate somebody is ashore. The usual two and a half blocks are no way at all to one who stands on the bank right beside the stone: a builder was
+     * there before the first step, twice, and the house stood 1,110 ticks for the furnace they could not get to.
+     */
+    static double near(double away) { return away > 3.5 ? 2.5 : 1; }
 }

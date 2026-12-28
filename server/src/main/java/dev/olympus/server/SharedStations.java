@@ -16,6 +16,10 @@ import java.util.Map;
 final class SharedStations {
     /** Stations and refusals remembered, and how far a worker walks for one. */
     static final int LIMIT = 64, RANGE = 24, HEIGHT = 4;
+    /** Blocks of way for each block of height beyond the first. */
+    private static final int CLIMB = 6;
+    /** Ticks for the walk to one of them. A table costs one log, and twice the longest way straight there is enough. */
+    static final int PATIENCE = 200;
 
     record Station(String dimension, boolean furnace, int x, int y, int z) {}
     /** Nobody walks to a station again this long after somebody failed to get there, and twice as long after each further one. */
@@ -64,7 +68,8 @@ final class SharedStations {
     }
 
     /**
-     * What a worker could walk to from here, the nearest first. The ones in houses are only for somebody who looks for a
+     * What a worker could walk to from here, the nearest first. One on top of a bank is further than it looks: at a lodge of the 25th somebody with
+     * forty-two stones walked 890 ticks to a table ten blocks away, and another one stood on the level twelve blocks away. The ones in houses are only for somebody who looks for a
      * way in before going. At most {@link #LIMIT} comparisons.
      */
     List<Station> near(String dimension, boolean furnace, boolean houses, int x, int y, int z, int now) {
@@ -73,7 +78,7 @@ final class SharedStations {
             int dx = s.x - x, dz = s.z - z;
             if (s.furnace != furnace || !houses && indoor.contains(s) || !s.dimension.equals(dimension) || Math.abs(s.y - y) > HEIGHT
                     || dx * dx + dz * dz > RANGE * RANGE || resting(s, now)) continue;
-            distance.put(s, dx * dx + dz * dz);
+            distance.put(s, (int) (10 * Math.sqrt(dx * dx + dz * dz)) + 10 * CLIMB * Math.max(0, Math.abs(s.y - y) - 1));
         }
         return distance.keySet().stream().sorted(Comparator.<Station>comparingInt(distance::get)
                 .thenComparingInt(Station::x).thenComparingInt(Station::z).thenComparingInt(Station::y)).toList();

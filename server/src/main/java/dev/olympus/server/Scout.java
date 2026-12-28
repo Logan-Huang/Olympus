@@ -74,7 +74,7 @@ final class Scout {
     /** A visible trunk can be across a channel even when there is no dry vantage point nearby. */
     boolean crossToTimber(EntityPlayerMPFake player, Vec3 goal, boolean blocked) {
         if (crossings >= 3 || player.getAirSupply() < SwimPlan.MAX_AIR || player.getHealth() <= 6) return false;
-        var route = WaterCrossing.find(player, goal, blocked);
+        var route = WaterCrossing.find(player, goal, blocked, null);
         if (route == null) return false;
         var bank = Vec3.atBottomCenterOf(route.exit());
         if (!blocked && (visited.isEmpty() || bank.distanceToSqr(visited.getFirst()) > reach * reach)) return false;

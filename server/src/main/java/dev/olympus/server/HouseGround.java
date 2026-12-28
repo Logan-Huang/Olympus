@@ -67,6 +67,14 @@ record HouseGround(ServerLevel level, SchematicSight sight) implements Schematic
         return y;
     }
 
+    /** The panel of a door: across the way while it is shut, along it while it is open. An open gate leaves the whole way free. */
+    @Override public NavigationRoute.Leaf panel(Cell c) {
+        if (!door(c)) return null;
+        var shape = level.getBlockState(at(c)).getCollisionShape(level, at(c));
+        return shape.isEmpty() ? null : new NavigationRoute.Leaf(c.x() + shape.min(Direction.Axis.X), c.z() + shape.min(Direction.Axis.Z),
+                c.x() + shape.max(Direction.Axis.X), c.z() + shape.max(Direction.Axis.Z));
+    }
+
     /** Whether a resident at that height would see the box, as far as the cells between are known. */
     boolean shows(Vec3 eye, BlockPos box) {
         var way = Vec3.atCenterOf(box).subtract(eye);

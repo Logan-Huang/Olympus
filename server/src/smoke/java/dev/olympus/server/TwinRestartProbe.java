@@ -46,6 +46,8 @@ public final class TwinRestartProbe implements SiteLab {
     /** Ticks for the crew to join. After that the first start waits this long for its moment, then stops without it. */
     private static final int JOIN = 3_000, MOMENT = Integer.getInteger("olympus.test.twinMoment", SMALL ? 4_000 : 12_000);
     private static final int LAG = 200;
+    /** A builder writes temporary blocks down every 100 ticks. The scene looks every 10, and the disk takes a moment. */
+    private static final int WRITTEN = 120;
     private static final Path BEFORE = Path.of("twin-before.json"), PAUSE = Path.of("twin-pause.json"), OLD = Path.of("twin-receipts-old.json");
 
     /** What the first start hands to the second, apart from the snapshot of the ground. */
@@ -77,6 +79,13 @@ public final class TwinRestartProbe implements SiteLab {
     private final List<Agent> crew = Roster.SLOTS.subList(0, SMALL ? 6 : Roster.SLOTS.size()).stream().map(s -> new Agent(s, s)).toList();
     private final List<Site> sites = new ArrayList<>();
     private final LinkedHashSet<BlockPos> carried = new LinkedHashSet<>();
+    /** What was laid too shortly before the power cut for any receipt. Nobody can know whose it is, so it may stay. All others count. */
+    private final LinkedHashSet<BlockPos> knownOpen = new LinkedHashSet<>();
+    /** First start before a power cut: since when each temporary block stands, and the receipts that the second start will get. */
+    private final Map<BlockPos, Integer> laid = new LinkedHashMap<>();
+    private List<SchematicArchive.Site> old = List.of();
+    private int copied;
+    private record Receipts(List<SchematicArchive.Site> sites) {}
     private SiteAudit audit;
     private Pause pause;
     private boolean called, counted;
@@ -187,6 +196,7 @@ public final class TwinRestartProbe implements SiteLab {
 
     private boolean save(MinecraftServer server, ServerLevel level) {
         if (CRASH && ticks % LAG == 0) copy(server);
+        if (CRASH && ticks % 10 == 0) forgotten(level);
         boolean late = ticks >= MOMENT;
         if (ticks % 10 != 0 && !late) return false;
         boolean fire = burning(level) > 0;
@@ -194,8 +204,10 @@ public final class TwinRestartProbe implements SiteLab {
         boolean begun = sites.stream().noneMatch(s -> s.builds.isEmpty()) && sites.getFirst().finished < 0
                 && sites.getFirst().stood >= 8 + (SMALL ? 0 : TwinPlans.LODGE_STANDING);
         if (!(begun && fire) && !late) return false;
-        var steps = audit.temporary();
+        var steps = CRASH ? steps(level, audit.temporary()) : audit.temporary();
         if (steps.isEmpty() && !late) return false;
+        // The power goes when the old receipts name every step, or nothing would show whether the second start takes them away.
+        if (CRASH && !late && !steps(level, audit.forgotten(old)).isEmpty()) return false;
         String moment = "furnaces=" + burning(level) + " temporary=" + steps.size() + (late ? " late" : "");
         int snowed = snowfall(level);
         for (var problem : audit.receipts(server.getWorldPath(LevelResource.ROOT).resolve("olympus-schematics.json"), false))
@@ -230,9 +242,25 @@ public final class TwinRestartProbe implements SiteLab {
         return n;
     }
 
-    private static void copy(MinecraftServer server) {
+    /** A temporary block that stood long enough before the last copy and is on no receipt of it is a fault of the builder. */
+    private void forgotten(ServerLevel level) {
+        var standing = steps(level, audit.temporary());
+        laid.keySet().retainAll(standing);
+        for (var pos : standing) laid.putIfAbsent(pos, ticks);
+        for (var pos : steps(level, audit.forgotten(old))) TwinStage.check(laid.get(pos) > copied - WRITTEN,
+                "The temporary block at " + pos.toShortString() + " stands since tick " + laid.get(pos) + " and is on no receipt of tick " + copied);
+    }
+
+    /** Without furnaces and tables, see {@link SiteAudit#workshop}. One of those that is left at the end counts in any case. */
+    private static List<BlockPos> steps(ServerLevel level, List<BlockPos> temporary) {
+        return temporary.stream().filter(pos -> !SiteAudit.workshop(level.getBlockState(pos))).toList();
+    }
+
+    private void copy(MinecraftServer server) {
+        copied = ticks;
         try {
             Files.copy(server.getWorldPath(LevelResource.ROOT).resolve("olympus-schematics.json"), OLD, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            old = new Gson().fromJson(Files.readString(OLD), Receipts.class).sites();
         } catch (IOException missing) {
             LOG.info("TWIN no receipts to copy yet");
         }
@@ -269,6 +297,8 @@ public final class TwinRestartProbe implements SiteLab {
         var known = new java.util.HashSet<BlockPos>();
         for (var receipt : archive().sites()) for (var p : receipt.temporary()) known.add(new BlockPos(p.get(0), p.get(1), p.get(2)));
         carried.retainAll(audit.temporary());
+        if (CRASH) for (var step : carried) if (!known.contains(step)) knownOpen.add(step);
+        if (!knownOpen.isEmpty()) LOG.info("TWIN_KNOWN_OPEN case={} laid less than {} ticks before the last receipt, nobody can know whose: {}", CASE, WRITTEN, knownOpen);
         downtime = System.currentTimeMillis() - pause.wall();
         LOG.info("TWIN_REOPENED case={} downtimeMs={} worked={} {} stood={} carried={} onReceipt={} furnaces={}", CASE,
                 downtime, pause.ticks(), pause.moment(), sites.stream().map(s -> s.name() + " " + s.stood).toList(), carried.size(),
@@ -325,11 +355,13 @@ public final class TwinRestartProbe implements SiteLab {
         if (open > 0) bad.add(open + " blocks of the houses are anybody's to take");
         for (var site : sites) {
             if (site.finished < 0) bad.add(site.name() + " TIMED OUT at " + audit.standing(site.order) + "/" + site.order.targets());
-            if (!site.premature.isEmpty()) bad.add(site.name() + " was called finished with " + site.premature);
+            var early = site.premature.stream().filter(p -> p.at() == null || !knownOpen.contains(p.at())).toList();
+            if (!early.isEmpty()) bad.add(site.name() + " was called finished with " + early);
         }
         // Holes where somebody took earth or rock are no part of the order, and neither is what lies beyond the yards. Printed only.
         var wrong = problems.stream().filter(p -> p.flaw() != SiteAudit.Flaw.GROUND && p.flaw() != SiteAudit.Flaw.STRAY
-                && (SMALL || p.flaw() != SiteAudit.Flaw.LEDGER)).toList();
+                && (SMALL || p.flaw() != SiteAudit.Flaw.LEDGER) && (p.at() == null || !knownOpen.contains(p.at()))).toList();
+        if (!knownOpen.isEmpty()) LOG.info("TWIN_KNOWN_OPEN case={} still standing at the end: {}", CASE, knownOpen.stream().filter(standing::contains).toList());
         if (done && !wrong.isEmpty()) bad.add(wrong.toString());
         TwinStage.check(bad.isEmpty(), String.join("; ", bad));
         return true;

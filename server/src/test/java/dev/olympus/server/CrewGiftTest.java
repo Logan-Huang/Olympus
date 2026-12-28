@@ -31,6 +31,28 @@ class CrewGiftTest {
         assertTrue(approach.stalled(6, 302 + CrewGift.Approach.STALL));
     }
 
+    @Test void aPieceIsNotLostBecauseItsOwnerIsNeededAtTheWall() {
+        assertTrue(CrewGift.broke(true, true, false), "it set out and found no way");
+        assertFalse(CrewGift.broke(true, true, true), "the wall called it back, and it still has the only chest");
+        assertFalse(CrewGift.broke(true, false, false), "it never set out");
+        assertFalse(CrewGift.broke(false, true, false));
+    }
+
+    @Test void aDonorSaysNoBeforeItSetsOut() {
+        assertTrue(CrewGift.refuses(true, false), "it has the last pane and lays that first");
+        assertFalse(CrewGift.refuses(false, false));
+        // It finds no place for the pane. The boards in the same pack must not wait for that.
+        assertFalse(CrewGift.refuses(true, true));
+    }
+
+    @Test void whoeverWaitsStepsOutOfACrowdWhileTheDonorIsStillFarOff() {
+        assertTrue(CrewGift.stepsOut(10, 20, 0));
+        assertFalse(CrewGift.stepsOut(9, 20, 0), "somebody only walks past");
+        assertFalse(CrewGift.stepsOut(10, 8, 0), "the donor would find nobody in place");
+        assertTrue(CrewGift.stepsOut(10, 20, 1));
+        assertFalse(CrewGift.stepsOut(10, 20, 2), "twice will do");
+    }
+
     @Test void nobodyStandsForLongBeforeTheOtherOneStirs() {
         assertEquals(60, CrewGift.patience(false, false));
         // On its way down from the roof.
@@ -54,5 +76,25 @@ class CrewGiftTest {
         // Two who ask in turn would keep it walking to and fro.
         assertFalse(CrewGift.turns(5, 60, rested - 1));
         assertFalse(CrewGift.turns(5, -1, rested - 1));
+    }
+
+    @Test void whatADonorWasAtFitsOneFieldOfTheLog() {
+        assertEquals("walk to the 'yard'", CrewGift.plain("walk to the \"yard\""));
+        assertEquals("one two", CrewGift.plain("one\ntwo"));
+        assertEquals(90, CrewGift.plain("x".repeat(200)).length());
+    }
+
+    @Test void whatIsInTheAirBetweenTwoPacksIsStillThere() {
+        // Eight slabs, on their way, and picked up.
+        assertEquals(8, HandOver.flying(8, 0, 8));
+        assertEquals(0, HandOver.flying(8, 8, 0));
+        // Somebody else has got them. They are in that pack and count there.
+        assertEquals(0, HandOver.flying(8, 0, 0));
+        // Only five fitted into the pack, and another three of the same kind lay there before.
+        assertEquals(3, HandOver.flying(8, 5, 3));
+        assertEquals(8, HandOver.flying(8, 0, 11));
+        // Nobody saw where they went. The count of the other one tells.
+        assertEquals(8, HandOver.flying(8, 0, -1));
+        assertEquals(0, HandOver.flying(8, 12, -1));
     }
 }

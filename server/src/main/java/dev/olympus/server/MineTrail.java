@@ -3,7 +3,10 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Blocks;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -156,6 +159,9 @@ final class MineTrail {
                 plots.stream().map(MineTrail::point).toList());
     }
 
+    /** The stones of the crew that lie in this stair. */
+    List<LaidStone> stones(net.minecraft.server.MinecraftServer server) { return TrailWalk.stones(server, path); }
+
     void restore(FieldNotes notes, BlockPos here) {
         var resume = notes.pathFrom(point(here));
         if (resume.isEmpty()) return;
@@ -214,7 +220,16 @@ final class MineTrail {
         if (path.size() == 1) daylight = false;
     }
 
+    /** The way out that the crew knows from here, for somebody who has lost their own or whose own begins down in a cave. @param steps the first one first */
+    void guide(List<Footpaths.Stand> steps) {
+        reset();
+        for (int i = Math.min(steps.size(), FieldNotes.TRAIL_LIMIT) - 1; i >= 0; i--) path.add(new BlockPos(steps.get(i).x(), steps.get(i).y(), steps.get(i).z()));
+        daylight = false;
+    }
+
     boolean active() { return !path.isEmpty(); }
+    /** The tread to which the way home leads next. */
+    BlockPos last() { return path.getLast(); }
     void miningOre(boolean ore) { oreTrip = ore; }
     boolean miningOre() { return active() && oreTrip; }
     List<BlockPos> witnessedSteps() { return List.copyOf(path); }
@@ -233,6 +248,8 @@ final class MineTrail {
         }
     }
     int length() { return path.size(); }
+    /** Where this way comes out. */
+    BlockPos entrance() { return path.getFirst(); }
     boolean nearLimit() { return length() >= FieldNotes.TRAIL_LIMIT - 80; }
 
     /** The last observed step, never a guessed tunnel direction. */
@@ -366,10 +383,59 @@ final class MineTrail {
         hazards.clear();
         spans = 0;
         lastSpan = null;
-        returning = false;
+        returning = refused = false;
+        barred = null;
+    }
+
+    /** So far from the entrance a miner in the open walks over to it. */
+    static final int OVER = 24;
+    /** The entrance that cannot be reached over the ground from where this miner came out. */
+    private BlockPos barred;
+
+    /**
+     * Out in the open at the height of the entrance and close to it, while the known way leads a long way round. A ravine is open to the sky
+     * as well, so the height counts, and only who gets to the entrance on foot is home: from there the way to the site is known.
+     */
+    static boolean beside(BlockPos here, BlockPos entrance, int left) { return level(here, entrance) && left > 2 * far(here, entrance) + 8; }
+
+    /** At the height of the entrance and close to it. */
+    static boolean level(BlockPos here, BlockPos entrance) { return Math.abs(here.getY() - entrance.getY()) <= 4 && far(here, entrance) <= OVER; }
+
+    /**
+     * Out of the mine, and not in the shaft below its mouth, where the sky is just as bright: one miner three blocks under the entrance was taken for home,
+     * lost the known way and stood there for the rest of a house.
+     */
+    static boolean out(BlockPos here, BlockPos entrance) { return level(here, entrance) && here.getY() >= entrance.getY() - 1; }
+
+    private static double far(BlockPos here, BlockPos entrance) { return Math.hypot(here.getX() - entrance.getX(), here.getZ() - entrance.getZ()); }
+
+    /** The way home has just come to nothing at a tread. */
+    private boolean refused;
+
+    /**
+     * Out in the daylight at the height of the entrance is home, when the last treads cannot be reached. One miner tried the same tread two
+     * blocks below 22 times, for 3,000 ticks, with the grass under the feet.
+     */
+    private boolean outside(EntityPlayerMPFake p) {
+        if (!refused || !returning || path.isEmpty() || !p.onGround() || !out(p.blockPosition(), path.getFirst())
+                || p.level().getBrightness(LightLayer.SKY, p.blockPosition()) < 10) return false;
+        Olympus.LOG.info("event=mine_home agent={} at={} entrance={} steps={}", p.getScoreboardName(), p.blockPosition().toShortString(),
+                path.getFirst().toShortString(), path.size());
+        path.clear();
+        arrived();
+        return true;
+    }
+
+    /** Out of the mine by another way than this one. */
+    void leave(EntityPlayerMPFake p) {
+        Olympus.LOG.info("event=mine_left agent={} at={} entrance={} steps={}", p.getScoreboardName(), p.blockPosition().toShortString(), path.getFirst().toShortString(), path.size());
+        path.clear();
+        arrived();
     }
 
     private void arrived() {
+        refused = false;
+        barred = null;
         oreTrip = false;
         if (returning) hazards.clear();
         ravineLip = null;
@@ -391,7 +457,20 @@ final class MineTrail {
         return retrace(tasks, p, newGems(p.getInventory().countItem(Items.DIAMOND)), true);
     }
 
+    /**
+     * Up here already, by another way than this trail, which begins in a cave far below. One miner had cut a stair to the open and then walked all the way
+     * down to that entrance.
+     */
+    static boolean emerged(BlockPos here, BlockPos entrance, int sky) {
+        return sky >= 10 && here.getY() >= HomeStores.SURFACE && entrance.getY() <= here.getY() - MinerCall.HIGHER && entrance.getY() < HomeStores.SURFACE;
+    }
+
     Civilization.Decision retrace(Tasks tasks, EntityPlayerMPFake p, boolean diamond, boolean resupply) {
+        if (outside(p)) return null;
+        if (active() && emerged(p.blockPosition(), path.getFirst(), p.level().getBrightness(LightLayer.SKY, p.blockPosition()))) {
+            leave(p);
+            return null;
+        }
         reconnect(p.blockPosition());
         if (path.isEmpty()) return null;
         if (!returning && !diamond && !resupply) return null;
@@ -415,7 +494,7 @@ final class MineTrail {
                 List.of("Retrace the tunnel", "Reach the mine entrance"), path.size() > 2 ? 0 : 1,
                 "Y " + p.getBlockY() + " · " + path.size() + " waypoints left", "");
         var repair = repairLip(p, tasks, path.getLast());
-        return new Civilization.Decision(goal, repair != null ? repair : new Ascent(tasks, 12));
+        return new Civilization.Decision(goal, repair != null ? repair : new Ascent(tasks, LEG, true));
     }
 
     /** A broken landing can put the miner directly below the final jump to
@@ -448,23 +527,75 @@ final class MineTrail {
         return Excavate.rescue(claims, cap, rock, net.minecraft.world.phys.Vec3.atBottomCenterOf(cap).add(0, 0.02, 0), pick);
     }
 
+    /** After so many treads somebody hungry or hurt stops for the meal that the next decision may bring. */
+    private static final int LEG = 12;
+
+    /**
+     * Whether the way home goes on without a stop. It used to end after every twelve treads, and the miner stood on the stair for 20 to 28 ticks
+     * until the next round of decisions sent them on up the same stair, 7 to 12 times. An order and a stop end the way at any tread, as ever.
+     */
+    static boolean goesOn(int food, float health) { return food > 12 && health > 16; }
+
+    private final StairQueue queue = new StairQueue();
+
+    /** Ticks in one place on the way home until somebody else than the climb may help. */
+    static final int STILL = 600;
+    /** Kept from one climb to the next, or whoever fails again and again would never have stood still. */
+    private BlockPos stood;
+    private int still;
+    private boolean inside;
+
+    /** @param p on the way up, once a tick */
+    private void moves(EntityPlayerMPFake p) {
+        still = moved(stood, p.blockPosition()) ? 0 : still + 1;
+        if (still == 0) stood = p.blockPosition();
+        inside = p.getBlockY() < HomeStores.SURFACE || p.level().getBrightness(LightLayer.SKY, p.blockPosition()) < 10;
+    }
+
+    /** Farther than a step to and fro. */
+    static boolean moved(BlockPos stood, BlockPos here) { return stood == null || stood.distManhattan(here) > 2; }
+
     private final class Ascent extends JobSteps {
         private final Tasks tasks;
         private final int limit;
+        /** All the way to the entrance, not only a part of a branch. */
+        private final boolean home;
         private int steps;
         private int stride = 1;
-        private boolean singleStep;
+        /** Up to this tread each one is looked at by itself. */
+        private int single;
         private boolean bypass;
         private boolean lowered;
         private BlockPos repaired;
+        /** Ticks for the way back onto the stair from beside it. */
+        private static final int BESIDE = 160;
+        /** A tread that a single step does not reach, and the time spent on an ordinary walk to it. */
+        private BlockPos beside;
+        private int strayed;
+        /** No single step since the last run. */
+        private boolean ran;
         private BlockPos intermediate;
         private BlockPos walking;
         private boolean centering;
         private boolean recenter;
         private String obstruction;
-        Ascent(Tasks tasks, int limit) { this.tasks = tasks; this.limit = limit; }
+        private Walk over;
+        /** How often this tread has been tried again, because somebody got in the way or the body slid back by one. */
+        private int again;
+        private static final int AGAIN = 4;
+        Ascent(Tasks tasks, int limit) { this(tasks, limit, false); }
+        Ascent(Tasks tasks, int limit, boolean home) { this.tasks = tasks; this.limit = limit; this.home = home; }
+        /** Treads that may still be taken in this leg. */
+        private int left() { return home ? path.size() : Math.min(limit - steps, path.size()); }
         @Override String name() { return "returning from the mine · " + steps + " steps"; }
+        /**
+         * The walls of a stair are no hole. Six miners stood before a dam on their own stair, were taken for trapped after 20 to 50 ticks, and cut a shaft beside
+         * it for 1,000 to 1,500 ticks, up to 30 blocks off the trail. Near the surface, by daylight, a pit is one all the same, and so is a stair on which
+         * nobody has moved for half a minute.
+         */
+        @Override public boolean leavesHoles() { return inside && still < STILL; }
         @Override public Outcome tick(EntityPlayerMPFake p) {
+            moves(p);
             // Commit each crossed tread as it is reached. If a knockback or a
             // cave-in interrupts a sprint, the next stair is still accurate.
             if (walking != null && stride > 1 && p.onGround() && path.getLast().equals(p.blockPosition())) {
@@ -473,12 +604,58 @@ final class MineTrail {
                 steps++;
             }
             if (walking != null && p.onGround() && walking.getY() > p.getBlockY() + 1) {
+                // Pushed back by one tread, it goes on from there.
+                if (walking.getY() == p.getBlockY() + 2 && walking.atY(p.getBlockY()).distManhattan(p.blockPosition()) <= 2 && again++ < AGAIN) {
+                    drop(p);
+                    forgetStep();
+                    return Outcome.RUNNING;
+                }
                 // A fall during a walk invalidates its target. Stop before walking into
                 // the gap. The next decision replans from our actual footing.
-                fail("displaced from the stair");
-                return Outcome.FAILED;
+                return refuse(p, "displaced from the stair", walking);
             }
-            return super.tick(p);
+            var tread = walking;
+            if (tread != null && tread.equals(beside) && ++strayed > BESIDE) return refuse(p, "no way back onto the stair", tread);
+            var result = super.tick(p);
+            return result == Outcome.FAILED ? refuse(p, null, tread) : result;
+        }
+        private void forgetStep() {
+            walking = intermediate = null;
+            lowered = bypass = centering = false;
+            stride = 1;
+        }
+        /** Whoever fills the next tread, or one of the two corners of a turn whose tread is missing in the notes. */
+        private Player ahead(EntityPlayerMPFake p, BlockPos next) {
+            var here = p.blockPosition();
+            var mate = StairQueue.on(p, next);
+            if (mate != null || next.getY() != here.getY() + 2 || Math.abs(next.getX() - here.getX()) != 1 || Math.abs(next.getZ() - here.getZ()) != 1) return mate;
+            mate = StairQueue.on(p, new BlockPos(here.getX(), here.getY() + 1, next.getZ()));
+            return mate != null ? mate : StairQueue.on(p, new BlockPos(next.getX(), here.getY() + 1, here.getZ()));
+        }
+        private boolean waits(EntityPlayerMPFake p, Player mate, BlockPos next) {
+            return !StairQueue.first(p.position(), mate.position(), next) && queue.waits(mate.getUUID(), mate.blockPosition(), p.level().getServer().getTickCount());
+        }
+        /** Keys up behind somebody. Whoever comes after does the same, and the whole stair goes on when the first one does. */
+        private final class Behind implements Skill {
+            private final BlockPos next;
+            private final String who;
+            Behind(BlockPos next, Player mate) { this.next = next; who = mate.getScoreboardName(); }
+            @Override public Outcome tick(EntityPlayerMPFake p) {
+                var mate = ahead(p, next);
+                return mate != null && waits(p, mate, next) ? Outcome.RUNNING : Outcome.SUCCESS;
+            }
+            @Override public String detail() { return "behind " + who; }
+            @Override public void stop(EntityPlayerMPFake p) {}
+        }
+        /** The reason of a walk is one word. What the eyes meet at the tread says the rest. */
+        private Outcome refuse(EntityPlayerMPFake p, String reason, BlockPos tread) {
+            if (reason != null) fail(reason);
+            if (refused) return Outcome.FAILED;
+            refused = true;
+            if (tread != null) Olympus.LOG.info("event=tread_refused agent={} at={} own={} wet={} fire={} hp={} tread={} floor={} feet={} head={} over={} left={} ran={} why=\"{}\"", p.getScoreboardName(),
+                    p.blockPosition().toShortString(), p.getInBlockState().getBlock().getDescriptionId(), p.isInWater(), p.isOnFire(), p.getHealth(), tread.toShortString(),
+                    visible(p, tread.below()), visible(p, tread), visible(p, tread.above()), visible(p, p.blockPosition().above(2)), path.size(), ran, detail());
+            return Outcome.FAILED;
         }
         @Override Skill next(EntityPlayerMPFake p) {
             if (obstruction != null) return fail(obstruction);
@@ -487,13 +664,20 @@ final class MineTrail {
                 centering = true;
                 return new Walk(p.blockPosition(), 0.15, true);
             }
-            if (path.isEmpty() || steps >= limit) return null;
+            if (path.isEmpty() || steps >= limit && !(home && goesOn(p.getFoodData().getFoodLevel(), p.getHealth()))) return null;
+            if (returning && p.onGround() && !path.getFirst().equals(barred) && beside(p.blockPosition(), path.getFirst(), path.size())
+                    && p.level().getBrightness(LightLayer.SKY, p.blockPosition()) >= 10) {
+                Olympus.LOG.info("event=mine_left agent={} at={} entrance={} steps={}", p.getScoreboardName(), p.blockPosition().toShortString(),
+                        path.getFirst().toShortString(), path.size());
+                over = new Walk(path.getFirst(), 2);
+                return over;
+            }
             var last = path.get(path.size() - (bypass ? 2 : 1));
             if (last.distSqr(p.blockPosition()) > 9) return fail("lost the trail");
             // A lava stream spreading across a bend is not a clear route,
             // even if the first tread remains dry. Stop before walking right
             // up to it. Check only directly visible, recorded positions.
-            int lookahead = Math.min(3, Math.min(limit - steps, path.size()));
+            int lookahead = Math.min(3, left());
             for (int n = 1; n <= lookahead; n++) {
                 var tread = path.get(path.size() - n);
                 if (LavaWatch.visible(p, tread, 0) == null) continue;
@@ -517,6 +701,26 @@ final class MineTrail {
             // Do not fill an inferred corner or pop either waypoint yet.
             if (intermediate == null) intermediate = corner(p, last);
             if (intermediate != null) last = intermediate;
+            // A tread on which somebody stands is not gone. If they do not go on for a while, the way ends here as at any other obstacle.
+            var mate = ahead(p, last);
+            if (mate != null && !StairQueue.first(p.position(), mate.position(), last))
+                return waits(p, mate, last) ? new Behind(last, mate) : fail("stair to " + last.toShortString() + " is taken by " + mate.getScoreboardName());
+            // Somebody has filled this tread, and we stand on top of it.
+            if (!bypass && intermediate == null && path.size() > 1 && p.onGround() && p.blockPosition().equals(last.above())) {
+                path.removeLast();
+                last = path.getLast();
+            }
+            // The block under this tread is gone, and we stand in its place. Nobody can walk up from there.
+            // The same with the next tread, when the one between has gone altogether.
+            if (!bypass && intermediate == null && p.onGround() && (p.blockPosition().equals(last.below()) || twoUp(p.blockPosition(), last)) && !last.equals(repaired)
+                    && Pillar.material(p) >= 0) {
+                repaired = last;
+                return Pillar.shaft(p.blockPosition(), tasks.claims());
+            }
+            if (!bypass && falling(p, last)) return new Settle(last);
+            if (!bypass && dammed(p, last)) return fail("flooded turn");
+            var filled = bypass ? null : reopen(p, last);
+            if (filled != null) return filled;
             if (!bypass && !last.equals(repaired)) {
                 var fix = repair(p, last);
                 if (fix != null) {
@@ -531,11 +735,16 @@ final class MineTrail {
                     return fix;
                 }
             }
+            if (!bypass && intermediate == null && steps >= single && p.onGround() && StairRun.clear(p, path, p.blockPosition())) {
+                walking = null;
+                return new StairRun(path, p.blockPosition(), left());
+            }
             // One-block waypoints used to stop and face away from the route
             // every tread. On a straight, witnessed level tunnel keep moving.
-            stride = !bypass && intermediate == null && !singleStep ? corridor(p, last) : 1;
+            stride = !bypass && intermediate == null && steps >= single ? corridor(p, last) : 1;
             walking = stride > 1 ? path.get(path.size() - stride) : last;
-            return stride > 1 ? new Walk(walking, 0.5) : new Walk(last, 0.41, true);
+            if (stride > 1) return new Walk(walking, 0.5);
+            return last.equals(beside) ? new Walk(last, 0.41) : new Walk(last, 0.41, true);
         }
 
         private boolean lowerFloor(EntityPlayerMPFake p, BlockPos saved) {
@@ -550,7 +759,7 @@ final class MineTrail {
 
         private int corridor(EntityPlayerMPFake p, BlockPos first) {
             var here = p.blockPosition();
-            int count = Math.min(9, Math.min(limit - steps, path.size()));
+            int count = Math.min(9, left());
             if (count < 3 || here.getY() != first.getY() || here.distManhattan(first) != 1) return 1;
             var along = first.subtract(here);
             var terrain = new NavigationTerrain(p, false);
@@ -580,6 +789,84 @@ final class MineTrail {
             return null;
         }
 
+        /** Blocks that this climb takes out of the way, gravel by itself, and the last of them until the climb has looked what is behind it. */
+        private static final int STONES = 4, GRAVEL = 12, DAM = 8;
+        private int reopened, shovelled, undammed;
+        private BlockPos opened;
+
+        /**
+         * Somebody of the crew has laid a stone or earth where the way goes, to get up on it or to cross the stair. Two miners who found one on a tread cut
+         * stairs of their own for 3,000 ticks. It comes out again, from the tread, over it and over the head that has to jump, with the bare hand if there is
+         * no pick, and with a full pack it is left lying. A stone that was laid for anything else stays: most of those down here hold back water. Gravel and
+         * sand that have come down go too, but not from over the own head.
+         */
+        private Skill reopen(EntityPlayerMPFake p, BlockPos feet) {
+            var here = p.blockPosition();
+            var hole = opened;
+            opened = null;
+            if (hole != null && p.level().getBlockState(hole).isAir() && (LavaWatch.exposed(p, hole) != null || LavaWatch.water(p, hole) != null)) {
+                // It held something back after all. Shut again it is a dam, and nobody takes it out a second time.
+                reopened = STONES;
+                shovelled = GRAVEL;
+                for (var stone : List.of("cobblestone", "cobbled_deepslate"))
+                    if (p.getInventory().countItem(stone.equals("cobblestone") ? Items.COBBLESTONE : Items.COBBLED_DEEPSLATE) > 0) return tasks.place(stone, hole);
+            }
+            if (!p.onGround() || !next(here, feet)) return null;
+            for (var pos : room(here, feet)) {
+                var state = p.level().getBlockState(pos);
+                if (state.getCollisionShape(p.level(), pos).isEmpty()) continue;
+                if (tasks.claims().dams.has(pos)) {
+                    var dam = undammed < DAM ? OpenDam.at(p, tasks.claims(), pos) : null;
+                    if (dam != null) undammed++;
+                    return dam;
+                }
+                boolean gravel = Excavate.loose(state);
+                if (gravel ? shovelled >= GRAVEL || pos.getY() > here.getY() + 1 && pos.getX() == here.getX() && pos.getZ() == here.getZ() || p.getBlockY() >= HomeStores.SURFACE && !Walk.roofed(p)
+                        : reopened >= STONES || !TrailWalk.isStep(p, pos, state) || !Excavate.breachable(state) || Excavate.ore(state)) return null;
+                var aim = net.minecraft.world.phys.Vec3.atCenterOf(pos);
+                if (tasks.claims().building(pos) || tasks.claims().inYard(pos) || !Protection.permits(p, pos)
+                        || !Sight.hits(Sight.ray(p, aim, 4, net.minecraft.world.level.ClipContext.Fluid.ANY), pos)) return null;
+                if (gravel) shovelled++;
+                else reopened++;
+                opened = pos;
+                return Excavate.breach(tasks.claims(), pos, state, aim).waste();
+            }
+            return null;
+        }
+
+        private static boolean twoUp(BlockPos here, BlockPos tread) { return tread.getY() == here.getY() + 2 && tread.atY(here.getY()).distManhattan(here) == 1; }
+
+        private static boolean next(BlockPos here, BlockPos feet) { return feet.atY(here.getY()).distManhattan(here) == 1 && Math.abs(feet.getY() - here.getY()) <= 1; }
+
+        /** What has to be open to get there. */
+        private static List<BlockPos> room(BlockPos here, BlockPos feet) {
+            return feet.getY() > here.getY() ? List.of(feet, feet.above(), here.above(2)) : List.of(feet.above(), feet);
+        }
+
+        /** Somebody has looked behind this dam, and the water is still there. */
+        private boolean dammed(EntityPlayerMPFake p, BlockPos feet) {
+            var here = p.blockPosition();
+            if (!p.onGround() || !next(here, feet)) return false;
+            for (var pos : room(here, feet)) if (tasks.claims().dams.tight(pos) && !p.level().getBlockState(pos).getCollisionShape(p.level(), pos).isEmpty()) return true;
+            return false;
+        }
+
+        /** Gravel is on its way down over this tread. One look at the four cells over it. */
+        private static boolean falling(EntityPlayerMPFake p, BlockPos tread) {
+            return !p.level().getEntities(p, new net.minecraft.world.phys.AABB(tread).expandTowards(0, 3, 0),
+                    e -> e instanceof net.minecraft.world.entity.item.FallingBlockEntity && p.hasLineOfSight(e)).isEmpty();
+        }
+
+        /** Keys up until it lies. Two seconds at most, as nothing falls longer than that in a mine. */
+        private static final class Settle implements Skill {
+            private final BlockPos tread;
+            private int ticks;
+            Settle(BlockPos tread) { this.tread = tread; }
+            @Override public Outcome tick(EntityPlayerMPFake p) { return ++ticks < 40 && falling(p, tread) ? Outcome.RUNNING : Outcome.SUCCESS; }
+            @Override public String detail() { return "waiting for the gravel"; }
+            @Override public void stop(EntityPlayerMPFake p) {}
+        }
+
         // Only a recorded tread or the single step between us and the recorded landing.
         // Check the exposed gap, then pay for a normal supported click. Walk rechecks the landing.
         private Skill repair(EntityPlayerMPFake p, BlockPos feet) {
@@ -601,22 +888,50 @@ final class MineTrail {
                     || !p.level().getBlockState(target).isAir()
                     || terrain.at(new NavigationRoute.Cell(feet.getX(), feet.getZ())) == NavigationRoute.Surface.DANGER
                     || Place.support(p, target, false) == null) return null;
-            if (p.getInventory().countItem(Items.COBBLESTONE) > 0) return tasks.place("cobblestone", target);
-            if (p.getInventory().countItem(Items.COBBLED_DEEPSLATE) > 0) return tasks.place("cobbled_deepslate", target);
+            if (p.getInventory().countItem(Items.COBBLESTONE) > 0) return tasks.place("cobblestone", target).toStepOn();
+            if (p.getInventory().countItem(Items.COBBLED_DEEPSLATE) > 0) return tasks.place("cobbled_deepslate", target).toStepOn();
             return null;
         }
 
         @Override boolean reposition(EntityPlayerMPFake p, Walk failed) {
+            if (failed == over) {
+                // The known way it is, then.
+                barred = path.getFirst();
+                over = null;
+                return true;
+            }
             var target = walking;
             walking = null;
             lowered = false;
+            // A run ends wherever the body has got to on the tread, and a single step wants to begin in the middle.
+            if (ran && target != null && stride == 1 && p.onGround()) {
+                ran = false;
+                intermediate = null;
+                centering = false;
+                recenter = true;
+                return true;
+            }
+            // In plain view and free, but no single step gets there: two cells beside the stair, or a gap in the notes. An ordinary walk may, and looks for itself.
+            if (target != null && stride == 1 && !bypass && !target.equals(beside) && p.onGround() && failed.obstructed()
+                    && visible(p, target).equals("clear") && visible(p, target.above()).equals("clear")) {
+                beside = target;
+                strayed = 0;
+                intermediate = null;
+                centering = false;
+                return true;
+            }
+            if (target != null && stride == 1 && p.onGround() && ahead(p, target) != null && again++ < AGAIN) {
+                intermediate = null;
+                centering = false;
+                return true;
+            }
             if (stride > 1) {
                 // A changed corridor is no longer a run. Resume at a recorded
                 // footfall and inspect each tread individually from there.
                 int i = path.lastIndexOf(p.blockPosition());
                 if (i >= path.size() - stride) path.subList(i + 1, path.size()).clear();
                 stride = 1;
-                singleStep = true;
+                single = steps + LEG;
                 return p.onGround() && failed.obstructed();
             }
             // A station or fallen gravel might block a corner. Try a real route to the next
@@ -665,8 +980,39 @@ final class MineTrail {
             return net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(p.level().getBlockState(pos).getBlock()).getPath();
         }
 
+        /** The run came to nothing at a tread. For a while each one is looked at by itself, and a missing one is laid. */
+        @Override boolean recover(EntityPlayerMPFake p, Skill failed) {
+            if (!(failed instanceof StairRun run)) return false;
+            ran(run);
+            single = steps + LEG;
+            return true;
+        }
+
+        private void ran(StairRun run) {
+            steps += run.taken();
+            if (run.taken() > 0) {
+                refused = false;
+                again = 0;
+            }
+            if (path.isEmpty()) arrived();
+        }
+
         @Override void completed(EntityPlayerMPFake p, Skill child) {
-            if (child instanceof Place) return;
+            if (child instanceof StairRun run) {
+                ran = true;
+                ran(run);
+                // The next tread needs a closer look.
+                if (run.taken() == 0) single = steps + 1;
+                return;
+            }
+            // Stones laid and taken out, and waiting. The tread is still ahead.
+            if (!(child instanceof Walk)) return;
+            ran = false;
+            if (child == over) {
+                path.clear();
+                arrived();
+                return;
+            }
             if (centering && walking == null) {
                 intermediate = null;
                 return;
@@ -691,6 +1037,8 @@ final class MineTrail {
             if (bypass) path.removeLast();
             bypass = false;
             path.subList(path.size() - stride, path.size()).clear();
+            refused = false;
+            again = 0;
             if (path.isEmpty()) arrived();
             steps += stride;
             stride = 1;

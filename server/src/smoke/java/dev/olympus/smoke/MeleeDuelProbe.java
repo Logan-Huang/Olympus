@@ -348,6 +348,7 @@ final class MeleeDuelProbe {
         switch (kit) {
             case "hand" -> { }
             case "wood" -> p.getInventory().setItem(0, new ItemStack(Items.WOODEN_SWORD));
+            case "woodaxe" -> p.getInventory().setItem(0, new ItemStack(Items.WOODEN_AXE));
             case "axe" -> p.getInventory().setItem(0, new ItemStack(Items.STONE_AXE));
             case "stone" -> p.getInventory().setItem(0, new ItemStack(Items.STONE_SWORD));
             case "iron" -> {

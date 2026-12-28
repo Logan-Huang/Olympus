@@ -14,16 +14,24 @@ import java.util.UUID;
 
 /** A private record of the owner's Overworld trips and crops. No work orders or control state. */
 record FieldNotes(int version, List<Point> path, List<Exit> deadEnds, int initialGems, boolean returning,
-                  int spans, Point bridge, int turns, List<Point> plots, boolean rainFed) {
+                  int spans, Point bridge, int turns, List<Point> plots, boolean rainFed, List<String> stones) {
     static final int TRAIL_LIMIT = 1280;
     FieldNotes(int version, List<Point> path, List<Exit> deadEnds, int initialGems, boolean returning,
                int spans, Point bridge, int turns, List<Point> plots) {
-        this(version, path, deadEnds, initialGems, returning, spans, bridge, turns, plots, false);
+        this(version, path, deadEnds, initialGems, returning, spans, bridge, turns, plots, false, List.of());
     }
 
     FieldNotes withRainBed() {
-        return new FieldNotes(version, path, deadEnds, initialGems, returning, spans, bridge, turns, plots, true);
+        return new FieldNotes(version, path, deadEnds, initialGems, returning, spans, bridge, turns, plots, true, stones);
     }
+
+    FieldNotes withStones(List<LaidStone> laid) {
+        return new FieldNotes(version, path, deadEnds, initialGems, returning, spans, bridge, turns, plots, rainFed, laid.stream().map(LaidStone::toString).toList());
+    }
+
+    /** What the crew has laid in this stair to get up on it. */
+    List<LaidStone> laid() { return stones.stream().map(LaidStone::read).toList(); }
+
     record Point(int x, int y, int z) {
         Point {
             if (Math.abs((long) x) >= 30_000_000 || Math.abs((long) z) >= 30_000_000 || y < -64 || y > 320)
@@ -53,6 +61,9 @@ record FieldNotes(int version, List<Point> path, List<Exit> deadEnds, int initia
         path = List.copyOf(path);
         deadEnds = List.copyOf(deadEnds);
         plots = List.copyOf(plots);
+        // Older notes have none. A line that nobody can read is left out, and the block there then counts as one that nobody knows.
+        var known = stones == null ? List.<String>of() : stones.stream().filter(line -> LaidStone.read(line) != null).toList();
+        stones = List.copyOf(known.subList(Math.max(0, known.size() - LaidStone.MOST), known.size()));
         if (version != 1 || path.size() > TRAIL_LIMIT || deadEnds.size() > 128 || plots.size() > GardenLayout.HOE
                 || rainFed && plots.size() != GardenLayout.HOE
                 || initialGems < -1 || initialGems > 36 * 64 || spans < 0 || spans > 8

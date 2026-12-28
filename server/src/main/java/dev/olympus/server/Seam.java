@@ -41,7 +41,7 @@ final class Seam implements Skill {
     private List<BlockPos> open = new ArrayList<>();
     private Excavate cut, next;
     private ItemEntity after;
-    private int cuts, pause, sweep, spent, begun = -1, floor;
+    private int cuts, pause, sweep, spent, begun = -1, floor, lowest = Integer.MIN_VALUE;
     private boolean sweeping, crowded;
     private String detail;
 
@@ -53,6 +53,15 @@ final class Seam implements Skill {
         this.drops = drops;
         this.faces = faces;
         detail = first.detail();
+    }
+
+    /**
+     * Leaves what has fallen below this height. In a pit that is a cave under the room, with no way back up. At a lodge of the 25th two were
+     * down there, one of them with 53 stones that got to the fire 2,700 ticks later.
+     */
+    Seam above(int feet) {
+        lowest = feet;
+        return this;
     }
 
     int cuts() { return cuts; }
@@ -118,6 +127,8 @@ final class Seam implements Skill {
     /** Whatever of it lies in sight around here goes into the pack. The last piece needs a moment to come to rest. */
     private Outcome sweep(EntityPlayerMPFake p) {
         if (++sweep > ALL || !Farm.ready(p) || !room(p)) return Outcome.SUCCESS;
+        // It was still falling when it was chosen.
+        if (after != null && after.getY() <= lowest - 0.5) spent = ONE;
         if (after == null || !after.isAlive() || ++spent > ONE) {
             if (after != null && after.isAlive()) lost.add(after.getUUID());
             after = nearest(p);
@@ -144,7 +155,7 @@ final class Seam implements Skill {
         var lying = new ArrayList<ItemEntity>();
         int age = p.level().getServer().getTickCount() - begun + 1;
         p.level().getEntities(EntityTypeTest.forClass(ItemEntity.class), p.getBoundingBox().inflate(6, 3, 6),
-                d -> d.isAlive() && drops.contains(d.getItem().getItem()) && d.getAge() <= age && !lost.contains(d.getUUID())
+                d -> d.isAlive() && d.getY() > lowest - 0.5 && drops.contains(d.getItem().getItem()) && d.getAge() <= age && !lost.contains(d.getUUID())
                         && Recovery.visible(p, d) && Salvage.unclaimed(d) && !claims.salvage.protectedDrop(d) && claims.salvage.safe(p, d), lying, 32);
         return lying.stream().min(Comparator.comparingDouble(p::distanceToSqr)).orElse(null);
     }

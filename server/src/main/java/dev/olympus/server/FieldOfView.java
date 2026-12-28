@@ -23,6 +23,8 @@ final class FieldOfView {
     final VillageFinds villages = new VillageFinds();
     final PyramidFinds pyramids = new PyramidFinds();
     final TreasureFinds treasure = new TreasureFinds();
+    /** What the ground is like around the crew, out of the same rays. */
+    final LandMap land = new LandMap();
     private record Seen(BlockState state, int tick) {}
     private final Map<UUID, View> observers = new LinkedHashMap<>();
     private final Map<BlockPos, UUID> incoming = new java.util.HashMap<>();
@@ -145,6 +147,7 @@ final class FieldOfView {
                 checkedShore = true;
             }
             view.remember(pos,state,now);
+            if (hit.getDirection() == Direction.UP) land.seen(pos.getX(), pos.getY(), pos.getZ(), id(state));
             if (discoveries != null) discoveries.seen(id(state), () -> witness(p, pos));
             KnownSpawners.seen(p, pos, state);
         }
@@ -175,7 +178,12 @@ final class FieldOfView {
     }
 
     /** Answers refer to recent sightings, including reports from the rest of the crew. */
-    BlockPos locate(EntityPlayerMPFake p, String wanted, Claims claims) {
+    BlockPos locate(EntityPlayerMPFake p, String wanted, Claims claims) { return locate(p, wanted, claims, pos -> false); }
+
+    /** Rock that somebody can dig from the grass. What lies in the bank of a pond or down in a hole does not count, see {@link LandMap#sunken}. */
+    BlockPos rock(EntityPlayerMPFake p, Claims claims) { return locate(p, "stone", claims, pos -> land.sunken(pos.getX(), pos.getY(), pos.getZ(), p.getBlockY())); }
+
+    private BlockPos locate(EntityPlayerMPFake p, String wanted, Claims claims, java.util.function.Predicate<BlockPos> not) {
         if (p.level() != p.level().getServer().overworld()) return null;
         int now = p.level().getServer().getTickCount();
         BlockPos nearest = null;
@@ -189,7 +197,7 @@ final class FieldOfView {
                 if (budget-- == 0) break;
                 double d = pos.distSqr(p.blockPosition());
                 if (d >= best || now - view.cells.get(pos).tick() > MEMORY || !Protection.permits(p,pos)
-                        || name.endsWith("_log") && (claims.building(pos) || claims.inYard(pos))) continue;
+                        || name.endsWith("_log") && (claims.building(pos) || claims.inYard(pos)) || not.test(pos)) continue;
                 nearest = pos;
                 best = d;
             }

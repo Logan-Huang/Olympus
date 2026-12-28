@@ -15,6 +15,11 @@ class AstrayTest {
         assertFalse(astray.gone("Atlas", false, 200 + Astray.LONG));
     }
 
+    @Test void aLongTimeWithoutAStoneIsNoWayHome() {
+        assertFalse(Astray.stuck(Astray.LONG));
+        assertTrue(Astray.stuck(Astray.LONG + 1));
+    }
+
     @Test void whoeverComesFromFarOffHasTimeForTheWay() {
         assertFalse(astray.gone("Iris", false, 5000));
         assertFalse(astray.gone("Iris", false, 5000 + Astray.LONG));

@@ -64,6 +64,12 @@ test('paused sites remain resumable on the board without reserving workers or a 
   assert.deepEqual(districtBuilders(data,workers).map(a=>a.alias),['Hades']);
 });
 
+test('a stopped house with every block laid says on the board what is left of it',()=>{
+  const note='Every block is laid. 1 temporary block is left at 12, -40, 10.';
+  const data=snapshot({...frame,construction:[{...paused,completed:1497,note},{...paused,x:2}]});
+  assert.deepEqual(projectRows(data).map(row=>row.detail),[note,undefined]);
+});
+
 test('prefilled blocks count once and unfinished work never rounds to 100 percent',()=>{
   const receipt=verifiedWork({completed:97,total:200,prefilled:80});
   assert.deepEqual(receipt,{percent:48,remaining:103,summary:'97 verified · 80 already in place · 103 left'});

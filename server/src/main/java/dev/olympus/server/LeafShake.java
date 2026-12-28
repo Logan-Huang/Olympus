@@ -38,6 +38,8 @@ final class LeafShake implements Skill {
     private int misses;
     /** Leaves we could not open. Never swing at the same one twice. */
     private final java.util.Set<BlockPos> refused = new java.util.HashSet<>();
+    /** The cut ended for a reason that has nothing to do with the leaf: a fight, a meal, a hole, another order. */
+    static final String AWAY = "called away";
 
     LeafShake(Claims claims) {
         this(claims, LIMIT);
@@ -85,7 +87,7 @@ final class LeafShake implements Skill {
         if (behind == null || target != null || spent() || !p.onGround() || p.isInLiquid()
                 || p.containerMenu != p.inventoryMenu) return false;
         var cell = BlockPos.containing(p.getEyePosition());
-        if (refused.contains(cell) || claims.inYard(cell) || claims.building(cell) || Sight.tangled(p) == null
+        if (refuses(cell) || claims.inYard(cell) || claims.building(cell) || Sight.tangled(p) == null
                 || !claims.acquire(p, cell, this)) return false;
         start(cell, p.level().getBlockState(cell), p.getEyePosition());
         tangled = true;
@@ -97,7 +99,7 @@ final class LeafShake implements Skill {
     }
 
     private boolean open(EntityPlayerMPFake p, BlockPos leaf, Vec3 sightline) {
-        if (refused.contains(leaf) || !Protection.permits(p, leaf) || claims.inYard(leaf) || claims.building(leaf)
+        if (refuses(leaf) || !Protection.permits(p, leaf) || claims.inYard(leaf) || claims.building(leaf)
                 || !p.isWithinBlockInteractionRange(leaf, 0)) return false;
         // Judge only a block we can see: a face of it must be the first thing our ray hits.
         var point = face(p, leaf);
@@ -154,33 +156,37 @@ final class LeafShake implements Skill {
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (++ticks > 60 || !p.onGround() || p.isInLiquid() || !Protection.permits(p, target)
-                || claims.inYard(target) || claims.building(target) || !claims.acquire(p, target, this)) return finish(p, false);
-        if (p.level().getBlockState(target) != expected) return finish(p, false);
+        if (++ticks > 60) return finish(p, "too long");
+        if (!p.onGround() || p.isInLiquid()) return finish(p, "not standing");
+        if (!Protection.permits(p, target) || claims.inYard(target) || claims.building(target) || !claims.acquire(p, target, this))
+            return finish(p, "not free");
+        var now = p.level().getBlockState(target);
+        if (!same(expected, now)) return finish(p, now.is(expected.getBlock()) ? "changed state" : "another block");
+        expected = now;
         // Let a walk's momentum settle so the crosshair holds on the leaf.
         if (face == null && ticks < 20 && p.getDeltaMovement().horizontalDistance() > 0.03) {
             Survival.inputs(p).stopMovement();
             return Outcome.RUNNING;
         }
         var hit = tangled ? Sight.tangled(p) : Sight.aim(p, target, aim);
-        if (tangled && hit == null) return finish(p, false);
+        if (tangled && hit == null) return finish(p, "no clear sight");
         if (hit == null) {
             // A rounded view angle can graze a neighbour. Re-aim at another visible face.
             var other = face(p, target);
-            if (other == null || ++misses > 6) return finish(p, false);
+            if (other == null || ++misses > 6) return finish(p, "no clear sight");
             aim = other;
             return Outcome.RUNNING;
         }
         float rate = expected.getDestroyProgress(p, p.level(), target);
         // Hanging moss has no hardness at all, so its rate is infinite: gone at the first touch.
-        if (Float.isNaN(rate) || rate <= 0) return finish(p, false);
+        if (Float.isNaN(rate) || rate <= 0) return finish(p, "too hard");
         if (face == null) {
             face = hit.getDirection();
             send(p, Action.START_DESTROY_BLOCK);
             if (rate >= 1) {
                 p.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
                 face = null;
-                return finish(p, p.level().getBlockState(target).isAir());
+                return finish(p, p.level().getBlockState(target).isAir() ? null : "still there");
             }
         }
         p.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
@@ -188,29 +194,44 @@ final class LeafShake implements Skill {
         if (progress < 1) return Outcome.RUNNING;
         send(p, Action.STOP_DESTROY_BLOCK);
         face = null;
-        return finish(p, p.level().getBlockState(target).isAir());
+        return finish(p, p.level().getBlockState(target).isAir() ? null : "still there");
     }
 
-    private Outcome finish(EntityPlayerMPFake p, boolean opened) {
+    /** @param why what kept the leaf closed, null when it is open */
+    private Outcome finish(EntityPlayerMPFake p, String why) {
         if (face != null) send(p, Action.ABORT_DESTROY_BLOCK);
         face = null;
         if (target != null) {
-            Olympus.LOG.info("event=leaf_shake agent={} at={} opened={}", p.getScoreboardName(), target.toShortString(), opened);
-            if (!opened) refused.add(target);
+            Olympus.LOG.info("event=leaf_shake agent={} at={} opened={} why=\"{}\" ticks={}", p.getScoreboardName(), target.toShortString(), why == null, why == null ? "" : why, ticks);
+            over(target, why);
+            if (why == null) HoleWatch.opened(p);
             claims.release(this);
         }
         target = null;
-        return opened ? Outcome.SUCCESS : Outcome.FAILED;
+        return why == null ? Outcome.SUCCESS : Outcome.FAILED;
     }
 
+    /**
+     * Whoever is called away in the middle of a cut may go on with that leaf later. It has still used up one of the few that may be
+     * opened here, so this comes to an end too.
+     */
+    void over(BlockPos leaf, String why) { if (why != null && !why.equals(AWAY)) refused.add(leaf); }
+    boolean refuses(BlockPos leaf) { return refused.contains(leaf); }
+
     @Override public void stop(EntityPlayerMPFake p) {
-        if (target != null) finish(p, false);
+        if (target != null) finish(p, AWAY);
     }
 
     @Override public String detail() { return "opening natural leaves"; }
 
     private void send(EntityPlayerMPFake p, Action action) {
         p.connection.handlePlayerAction(new ServerboundPlayerActionPacket(action, target, face == null ? Direction.DOWN : face, 0));
+    }
+
+    /** A leaf counts its way to the next log anew as soon as a trunk falls. It is still the leaf in hand, and the cut goes on. */
+    static boolean same(BlockState began, BlockState now) {
+        return began == now || began.is(now.getBlock()) && began.hasProperty(BlockStateProperties.DISTANCE)
+                && began.setValue(BlockStateProperties.DISTANCE, 1) == now.setValue(BlockStateProperties.DISTANCE, 1);
     }
 
     static boolean natural(BlockState state) {

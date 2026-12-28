@@ -75,6 +75,12 @@ final class RoutePlan {
     /** Something that moves may have been in the way. */
     void reconsider() { if (wide != null) wide.reconsider(); }
 
+    /** Something that was seen stands farther on in the straight line. */
+    boolean barred(double bx, double by, double bz, double ahead, boolean tried) { return wide != null && wide.barred(bx, by, bz, ahead, tried); }
+
+    /** Seen to be shut, see {@link LandRoute#shut}. */
+    boolean shut(Footpaths.Stand from, Footpaths.Stand to) { return wide != null && wide.shut(from, to); }
+
     /** The walk may go lower than when it looked. */
     void deepen(double lowest) { if (wide != null) wide.deepen(lowest); }
 
@@ -131,7 +137,7 @@ final class RoutePlan {
     /** On foot, and down more than a block only where the goal is that low: nobody climbs back up there. */
     private LandRoute.Look dry(LandRoute.Look look, double from) {
         if (look.kind() == LandRoute.Kind.WATER) return LandRoute.Look.HAZARD;
-        if (look.kind() == LandRoute.Kind.FLOOR && from - look.floor().y() > 1.01 && !(y <= look.floor().y() + 0.5)) return LandRoute.Look.BARRIER;
+        if (look.kind() == LandRoute.Kind.FLOOR && from - look.floor().y() > 1.01 && !(y <= look.floor().y() + 0.5)) return LandRoute.Look.GAP;
         return look;
     }
 

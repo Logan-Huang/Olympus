@@ -62,6 +62,14 @@ class YardStrideTest {
         assertTrue(YardStride.takeoff(YardStride.COLUMN, YardStride.COLUMN, 0, 0));
     }
 
+    @Test void whoeverSlipsOffTheFootOfAColumnStepsBack() {
+        assertTrue(YardStride.stepsBack(0, 1, true, 0));
+        assertTrue(YardStride.stepsBack(-1, 0, true, YardStride.BACK - 1));
+        assertFalse(YardStride.stepsBack(-1, 0, true, YardStride.BACK), "it does not come back");
+        assertFalse(YardStride.stepsBack(1, 1, true, 0), "round a corner");
+        assertFalse(YardStride.stepsBack(0, 1, false, 0), "a block of the column stands there already");
+    }
+
     @Test void onlyAWallInBetweenNeedsAWayAround() {
         var wall = new HashSet<Cell>();
         for (int z = -2; z <= 5; z++) wall.add(new Cell(3, 64, z));

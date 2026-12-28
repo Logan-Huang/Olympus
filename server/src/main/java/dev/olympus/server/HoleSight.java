@@ -88,6 +88,10 @@ final class HoleSight implements HolePlan.Ground {
     @Override public int cut(At at) { return cut(pos(at)); }
     @Override public boolean gift(At at) { return gift(pos(at)); }
     @Override public boolean loose(At at) { return loose(pos(at)); }
+    @Override public int sink(At at) {
+        var pos = pos(at);
+        return TowerSteps.own(level, pos) ? measure(pos, true) : HolePlan.NEVER;
+    }
     @Override public boolean place(At at) { return place(pos(at)); }
     @Override public int dislike(At at) { return dislike(pos(at)); }
     @Override public boolean inside(At at) { return hole.contains(pos(at)) || dug.contains(pos(at)); }
@@ -162,17 +166,19 @@ final class HoleSight implements HolePlan.Ground {
     int cut(BlockPos pos) {
         var known = cuts.get(pos);
         if (known != null) return known;
-        int ticks = measure(pos);
+        int ticks = measure(pos, false);
         cuts.put(pos.immutable(), ticks);
         return ticks;
     }
 
-    private int measure(BlockPos pos) {
+    /** @param step it is taken out from above, by whoever stands on it */
+    private int measure(BlockPos pos, boolean step) {
         if (claims == null || refused.contains(pos) || !Protection.permits(p, pos)) return HolePlan.NEVER;
         var state = state(pos);
         if (state == null) return wetBelowMap(pos) || claims.building(pos) ? HolePlan.NEVER : usual() + risk(pos);
-        if (!sound(state) || !rules.mayCut(p, pos, state) || besideFluid(pos)) return HolePlan.NEVER;
-        return ticks(p, pos, state) + risk(pos);
+        if (!sound(state) || !(rules.mayCut(p, pos, state) || step && rules.mayTake(p, pos)) || besideFluid(pos)) return HolePlan.NEVER;
+        // There was water behind it. Rather through a wall that has always been dry.
+        return ticks(p, pos, state) + risk(pos) + (claims.dams.has(pos) ? 60 : 0);
     }
 
     /** Nobody of the crew has seen what lies behind it. With nothing to stop a leak, rather a longer way through known ground. */
@@ -181,14 +187,8 @@ final class HoleSight implements HolePlan.Ground {
         for (var side : Direction.values())
             if (side != Direction.DOWN && state(pos.relative(side)) == null && claims.sighted(pos.getX() + side.getStepX(), pos.getZ() + side.getStepZ()) == null)
                 // What comes from above comes on the own head.
-                return (plug() == null ? 60 : 10) * (side == Direction.UP ? 2 : 1);
+                return (plain(p, stack -> true) < 0 ? 60 : 10) * (side == Direction.UP ? 2 : 1);
         return 0;
-    }
-
-    /** What a leak could be stopped with. */
-    String plug() {
-        int slot = plain(p, stack -> true);
-        return slot < 0 ? null : net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(p.getInventory().getItem(slot).getItem()).getPath();
     }
 
     /** What the walls in view take. Earth out of view is taken to be the same and a little worse. */
@@ -240,7 +240,7 @@ final class HoleSight implements HolePlan.Ground {
             var next = pos.relative(side);
             var state = state(next);
             if (state == null || state.getFluidState().isEmpty()) continue;
-            if (!soaked || !state.is(Blocks.WATER) || state.getFluidState().isSource()) return true;
+            if (!soaked || !stream(state)) return true;
         }
         return false;
     }
@@ -256,21 +256,34 @@ final class HoleSight implements HolePlan.Ground {
 
     private boolean pool(int x, int z, int y) {
         var cell = claims.sighted(x, z);
-        return cell != null && (cell.block().equals("lava") || cell.block().equals("water")) && y <= cell.y() && y >= cell.y() - 4;
+        if (cell == null || !cell.block().equals("lava") && !cell.block().equals("water") || y > cell.y() || y < cell.y() - 4) return false;
+        // The map cannot tell a lake from the stream that somebody stands in. The own eyes can.
+        return !soaked || !stream(state(new BlockPos(x, cell.y(), z)));
     }
+
+    static boolean stream(BlockState state) { return state != null && state.is(Blocks.WATER) && !state.getFluidState().isSource(); }
 
     /** Whether water is in sight against this gap from a side or from above. Aims just through each face of the gap. */
     boolean leaks(BlockPos gap) {
+        boolean leaks = false;
         for (var side : Direction.values()) {
             if (side == Direction.DOWN) continue;
             var next = gap.relative(side);
             var face = Vec3.atCenterOf(gap).add(side.getUnitVec3().scale(0.55));
-            if (Sight.hits(Sight.ray(p, face, Sight.RANGE, ClipContext.Fluid.ANY), next) && level.getBlockState(next).is(Blocks.WATER)) return true;
+            var there = level.getBlockState(next);
+            // The stone goes back in before the next look. Water not kept in mind here was met again from the next cell, ten times in a row.
+            if (Sight.hits(Sight.ray(p, face, Sight.RANGE, ClipContext.Fluid.ANY), next) && comes(there)) {
+                remembered.put(next.immutable(), there);
+                leaks = true;
+            }
             var seen = state(next);
-            if (seen != null && seen.is(Blocks.WATER)) return true;
+            if (seen != null && comes(seen)) leaks = true;
         }
-        return false;
+        return leaks;
     }
+
+    /** More of the stream the feet are in anyway does no harm. */
+    private boolean comes(BlockState state) { return state.is(Blocks.WATER) && !(soaked && p.isInWater() && stream(state)); }
 
     int rays() { return rays; }
 

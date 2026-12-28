@@ -25,6 +25,15 @@ class SiteSidesTest {
         assertNull(sides.level(TOP, at -> at.z() == 9, at -> 0));
     }
 
+    /** 59 stones went round the whole house to the side with the level ground, 963 ticks for 48 blocks. */
+    @Test void whoComesDownASlopeComesInThere() {
+        var slope = new Cell(3, 69, -6);
+        var ways = java.util.Set.of(SOUTH, new Cell(3, 64, 12), slope, new Cell(3, 65, -2), new Cell(12, 64, 3));
+        assertEquals(slope, SiteSides.gate(ways, TOP, at -> at.z() < -5 || at.z() > 11 || at.x() > 11));
+        assertEquals(new Cell(3, 64, 12), SiteSides.gate(ways, new Cell(5, 64, 40), at -> at.z() < -5 || at.z() > 11 || at.x() > 11));
+        assertNull(SiteSides.gate(ways, TOP, at -> false), "a bank all round it");
+    }
+
     /** 25 builders came from one side, and each of them went to the same place. */
     @Test void aCrewSpreadsOverTheSides() {
         var there = new HashMap<Cell, Integer>();
@@ -50,5 +59,31 @@ class SiteSidesTest {
                 assertTrue(side.x() == -3 || side.x() == 9 || side.z() == -3 || side.z() == 9);
             }
         }
+    }
+
+    /** The usual place beside the plot for somebody from the north, and where they stand. */
+    private static final Cell NORTH = new Cell(3, 64, -3), BANK = new Cell(3, 65, -13);
+
+    private static Cell dry(DistrictLayout.Chart chart) { return SiteSides.dry(0, 0, 6, 6, NORTH, BANK, chart, at -> true); }
+
+    /** At a lake on seed 2 people walked to a place in the water, and could neither swim nor walk there. */
+    @Test void aPlaceInTheWaterGivesWayToTheNearestDryGround() {
+        assertEquals(new Cell(3, 63, 10), dry((x, z) -> z < 10 ? DistrictLayout.WATER : 63), "the far bank");
+        assertEquals(new Cell(9, 64, -3), dry((x, z) -> x < 9 ? DistrictLayout.WATER : 64), "the bank beside it");
+    }
+
+    @Test void drySitesKeepTheUsualPlace() {
+        assertSame(NORTH, dry((x, z) -> 64));
+        assertSame(NORTH, dry((x, z) -> 80), "a bank is the business of level ground");
+        assertSame(NORTH, dry((x, z) -> DistrictLayout.UNKNOWN), "nobody has been there");
+        assertSame(NORTH, dry((x, z) -> x == NORTH.x() && z == NORTH.z() ? 64 : DistrictLayout.WATER));
+        assertSame(NORTH, dry((x, z) -> x == NORTH.x() && z == NORTH.z() ? DistrictLayout.UNKNOWN : 64));
+    }
+
+    @Test void withoutDryGroundTheUsualPlaceStays() {
+        assertSame(NORTH, dry((x, z) -> DistrictLayout.WATER));
+        assertSame(NORTH, dry((x, z) -> x == 3 && z == 10 ? 64 : DistrictLayout.WATER), "a stone in the water");
+        assertSame(NORTH, dry((x, z) -> z < 10 ? DistrictLayout.WATER : 72), "a cliff");
+        assertSame(NORTH, SiteSides.dry(0, 0, 6, 6, NORTH, BANK, (x, z) -> z < 10 ? DistrictLayout.WATER : 63, at -> false), "somebody else's");
     }
 }

@@ -39,6 +39,28 @@ class SiteStepsTest {
         }
     }
 
+    /** Four places in a row before the glass, five blocks up, and a wall of so many steps on the left of them. */
+    private record Sill(int steps) implements SchematicRoute.Ground {
+        private boolean solid(Cell c) {
+            if (c.y() < 0 || c.z() > 0) return true;
+            if (c.z() < 0) return false;
+            return c.x() >= 0 && c.x() < 4 ? c.y() < 5 : c.x() < 0 && c.x() >= -steps && c.y() < 5 + c.x();
+        }
+        @Override public boolean clear(Cell c) { return !solid(c); }
+        @Override public double stand(Cell c) { return clear(c) && clear(c.offset(0, 1, 0)) && solid(c.offset(0, -1, 0)) && Math.abs(c.x()) < 8 && c.z() > -8 ? c.y() : Double.NaN; }
+    }
+
+    @Test
+    void aWalkRoundTheHouseIsLeftAloneWhereALedgeHasAWayDown() {
+        // Nothing leads down from the sill, and the fall in front is too deep for a step.
+        assertTrue(SiteSteps.ledge(new Sill(0), new Cell(1, 5, 0), 5, 1, 12));
+        // Steps at the side of it do, and so does the open door of a room.
+        assertFalse(SiteSteps.ledge(new Sill(4), new Cell(1, 5, 0), 5, 1, 12));
+        assertFalse(SiteSteps.ledge(new House(), new Cell(0, 1, 2), 1, 1, 12));
+        // With more places than a ledge has it is a roof, and the walk itself finds out.
+        assertFalse(SiteSteps.ledge(new Sill(0), new Cell(1, 5, 0), 5, 1, 3));
+    }
+
     @Test
     void anOpenDoorNeedsNoStep() {
         var house = new House();
@@ -54,8 +76,28 @@ class SiteStepsTest {
             @Override protected boolean gap(Cell c) { return c.x() == 2 && c.z() == 0 && c.y() <= 2; }
         };
         assertTrue(SiteSteps.around(two, door, front, back, c -> true, 600));
+        // The crew asks for the two cells on the level of the door, and the yard lies one lower.
+        assertTrue(SiteSteps.around(two, door, back, new Cell(0, 1, -1), c -> true, 600));
+        assertTrue(SiteSteps.around(two, door, new Cell(0, 1, -1), back, c -> true, 600));
+        assertFalse(SiteSteps.around(new House(), door, back, new Cell(0, 1, -1), c -> true, 600));
         assertFalse(SiteSteps.around(two, door, front, back, c -> c.x() < 2, 600));
         assertFalse(SiteSteps.around(two, door, front, back, c -> true, 3));
+    }
+
+    /** The second doorway is two steps away and the yard is wide. */
+    @Test
+    void theWalkRoundEndsAtTheOtherSideOfTheDoor() {
+        int[] asked = {0};
+        var two = new House() {
+            @Override protected boolean gap(Cell c) { return c.x() == 2 && c.z() == 0 && c.y() <= 2; }
+            @Override public double stand(Cell feet) { asked[0]++; return super.stand(feet); }
+        };
+        Cell front = new Cell(0, 0, -1), back = new Cell(0, 1, 1);
+        assertTrue(SiteSteps.around(two, new Cell(0, 1, 0), front, back, c -> true, 600));
+        int few = asked[0];
+        asked[0] = 0;
+        assertTrue(SiteSteps.area(two, front, Double.NaN, true, 600).contains(back));
+        assertTrue(few * 4 < asked[0], few + " of " + asked[0]);
     }
 
     @Test

@@ -26,6 +26,24 @@ final class BorrowedCell {
         return !helped && !shut && (owner > turn || misses >= MISSES);
     }
 
+    /**
+     * Whether a temporary block goes out of the cell again before the block that it was set for stands. At a lodge a face stood in the cell of a brick
+     * for the log above it. Then bricks came. The log waited for the brick and the brick for the log, for 7,900 ticks.
+     *
+     * @param over   the block that needs the face stands on this cell, and not beside it
+     * @param shut   nobody would get at the cell any more once that one stands
+     * @param ownLate, lentLate nobody at the site has had the piece for the cell, or the one that needs the face, for a while
+     */
+    static boolean back(boolean over, boolean shut, boolean ownLate, boolean lentLate) { return over && shut || lentLate && !ownLate; }
+
+    /**
+     * Whether a temporary block beside a cell goes that is still open. At the end of a lodge of the 26th the last log of an eave lay under the roof and between finished
+     * blocks, and its own temporary face shut the last side. The first builder with a log missed it, and the face only went 730 ticks later, when
+     * a second one had missed it as well. That nobody can click there is seen the first time.
+     * @param misses how often the crew found no click for the cell, @param sealed all its other sides are seen and closed
+     */
+    static boolean lifts(int misses, boolean sealed) { return misses >= 1 && sealed; }
+
     /** Whether a temporary block has no open side left once these two cells are full: the one of the block it serves, and
      * the one that somebody wants to fill now. Asks for four of its sides at least and six at most. */
     static boolean shut(BlockPos cell, BlockPos served, BlockPos now, Predicate<BlockPos> closed) {

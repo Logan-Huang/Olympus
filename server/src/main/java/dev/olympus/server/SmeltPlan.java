@@ -61,18 +61,34 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
 
     /** Pieces one worker puts into one furnace. Eight are one coal and worth the way there, sixteen are the most. */
     static final int LEAST = 8, MOST = 16;
+    /** Pieces that one slot takes. */
+    static final int STACK = 64;
     /** Furnaces one site keeps going at the same time, and the most of them for a long order. Each costs eight stones. */
     static final int KILNS = 8, ROW = 32;
-    /** Pieces for one furnace over the whole building: one full load of 3,200 ticks. Another furnace costs a worker some 200
-     * ticks at the rock and the bench, and every one of them saves the whole crew a wait. */
-    private static final int SHARE = 16;
+    /** Pieces for one furnace over the whole building. Another furnace costs a worker some 200 ticks at the rock and the bench. The 298 pieces
+     * of a lodge burn for 3,100 ticks in nineteen and for 2,400 in twenty-five, and its walls stood for bricks from 2,400 to 5,800. */
+    private static final int SHARE = 12;
     /** Stones for one furnace. */
     static final int ROCK = 8;
+    /** So many are worth a few stones each. */
+    private static final int ENOUGH = 20;
     /** Furnaces that one worker sets up at most, beside what it has to carry for the wall. */
     private static final int EACH = 3;
 
     /** A small house is done with eight. For thousands of bricks the furnaces and not the hands would set the pace. */
     static int kilns(int pieces, int crew) { return Math.clamp(Math.min(Math.ceilDiv(pieces, SHARE), EACH * crew + 2), KILNS, ROW); }
+
+    /**
+     * With the furnaces that come out of stones too many, while the wall waits for the fire. They cost no walk to the rock: at three lodges
+     * of the 25th some hundred stones were left over in the end, and people with fifteen to forty-seven of them found no furnace. No more
+     * than eight pieces each are left for.
+     * @param pieces that still have to burn, @param surplus stones in the packs at the site beyond those that burn for the house
+     * @param made furnaces that stand or are in a pack. The others of {@code kilns} are made of these stones first: at a lodge of the 25th somebody
+     *             went for twenty stones beside 152, since the same ones had paid for ten furnaces twice
+     */
+    static int spare(int kilns, int pieces, int surplus, int made) {
+        return Math.max(kilns, Math.min(ROW, Math.min(Math.ceilDiv(pieces, LEAST), kilns + Math.max(0, surplus - ROCK * Math.max(0, kilns - made)) / ROCK)));
+    }
 
     /**
      * How many furnaces are worth their eight stones. Each further one takes a share off the time in the fire, and the
@@ -112,8 +128,21 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
 
     private static final List<String> SANDS = List.of("sand", "red_sand"), COBBLE = List.of("cobblestone");
 
-    /** Null for anything that a site gets in another way. */
+    /** As many as the game has kinds of blocks and items, and some more. */
+    private static final int KINDS = 4_096;
+    private static final java.util.Map<String, Optional<Product>> PRODUCTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Null for anything that a site gets in another way. Worked out once for each item: one search for a place to stand asks some ten thousand times. */
     static Product product(String item) {
+        var known = PRODUCTS.get(item);
+        if (known == null) {
+            known = Optional.ofNullable(workedOut(item));
+            if (PRODUCTS.size() < KINDS) PRODUCTS.put(item, known);
+        }
+        return known.orElse(null);
+    }
+
+    private static Product workedOut(String item) {
         if (item.equals("glass")) return new Product("glass", SANDS, 1, 1, 1);
         if (item.equals("glass_pane")) return new Product("glass", SANDS, 6, 16, 6);
         // Eight at a time take one dye.
@@ -154,6 +183,12 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
     static boolean loads(String product) { return product.equals("glass") || product.equals("stone") || FieldMaterials.FIRED.containsKey(product); }
     /** Four of these go into the next craft, so that a load comes out as a whole. */
     static boolean whole(String product) { return product.equals("stone") || product.endsWith("brick"); }
+    /**
+     * How many pieces somebody makes in the hand out of what the fire has given: all that the pack pays for, as long as the house takes more of them than
+     * lie in the packs.
+     * @param runs crafts that the pack pays for, @param each pieces that come out of one, @param left that the house still takes, @param packs those that somebody has
+     */
+    static int byHand(int runs, int each, int left, int packs) { return Math.max(0, Math.min(runs, Math.ceilDiv(left - packs, each))) * each; }
     /** What a raw piece in a furnace of the site turns into, or null. */
     static String smelted(String raw) {
         if (SANDS.contains(raw)) return "glass";
@@ -187,10 +222,46 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
      * @param free furnaces that this pack can fill now, this one included, @param more one more comes out of the same pack
      */
     static int split(int batch, Product product, int have, int free, boolean more) {
-        int unit = whole(product.id()) ? Math.max(4, product.unit()) : product.unit(), load = Math.min(batch, have);
+        int unit = brick(product), load = Math.min(batch, have);
         if (free > 1 || more) load = Math.min(load, Math.clamp(have / Math.max(1, free), unit, Math.ceilDiv(LEAST, unit) * unit));
         return load < unit ? batch : load / unit * unit;
     }
+
+    /**
+     * The most that goes into one furnace when only a few pieces are left for the row. In a scene of the 25th the last eight stones of a house
+     * went into one of eleven furnaces, and the crew stood 1,600 ticks for them.
+     * @param open pieces that still have to burn, @param row furnaces that the site has
+     */
+    static int last(int open, Product product, int row) {
+        int unit = brick(product);
+        return Math.ceilDiv(Math.max(1, open), unit * Math.max(1, row)) * unit;
+    }
+
+    private static int brick(Product product) { return whole(product.id()) ? Math.max(4, product.unit()) : product.unit(); }
+
+    /**
+     * The load when more lies at the site than all its furnaces take in full coals: at least eight and up to sixteen into each. At a lodge of
+     * the 25th half of all loads were four stones, and between two of them the furnace stood empty while others had a hundred in their packs.
+     * Whoever comes by still takes the first ones out while the rest burns. No furnace gets more than its share of what is left: at another
+     * lodge the last stones lay in a few loads of sixteen for 3,400 ticks while ten furnaces stood empty.
+     * @param open pieces that still have to burn, @param row furnaces that the site has
+     */
+    static int full(int open, Product product, int have, int free, int row) {
+        int unit = brick(product), most = Math.clamp(Math.ceilDiv(open, Math.max(1, row)), LEAST, MOST);
+        int load = Math.min(Math.min(open, have), Math.clamp(have / Math.max(1, free), Math.ceilDiv(LEAST, unit) * unit, Math.ceilDiv(most, unit) * unit));
+        return load < unit ? Math.min(open, Math.max(have, 1)) : load / unit * unit;
+    }
+
+    /**
+     * Stones in one pack that pay for one more furnace: its own eight and a coal's worth. While the wall waits four are enough, which is one stack
+     * of bricks. Whoever came with twelve put them on top of others before, and calculated on the stones of five lodges of the 25th the first
+     * 112 bricks were out some 200 ticks later for it. From twenty on one more saved nothing there.
+     * @param standing furnaces that the site has
+     */
+    static int price(boolean hurried, int standing) { return ROCK + (hurried && standing < ENOUGH ? 4 : LEAST); }
+
+    /** Whether so many raw pieces at the site fill all of its free furnaces, and those that it still sets up. */
+    static boolean crowded(int lying, int free, int coming) { return lying > 0 && lying >= LEAST * (Math.max(0, free) + Math.max(0, coming)); }
 
     /** One kind of fuel, since the slot takes only one. */
     record Fuel(String id, int count) {}
@@ -224,6 +295,35 @@ record SmeltPlan(List<Integer> inputs, List<Integer> fuels) {
             if (fuel(pieces, held, needed).isPresent()) return pieces;
         return 0;
     }
+
+    /**
+     * Pieces that a furnace still gets through with what is in it. One board is a stone and a half, and lit one by one sixteen stones had wood
+     * for twenty-four. The books of the crew said that eight of them lay there in the cold.
+     * @param count in the slot, @param flame what is left of the one that burns, @param arrow how far the piece on top is, both from 0 to 1 and as the menu shows them
+     */
+    static int burns(String fuel, int count, float flame, float arrow) {
+        boolean coal = "coal".equals(fuel) || "charcoal".equals(fuel);
+        return (int) ((count + flame) * (coal ? COAL_TICKS : PLANK_TICKS) / COOK_TICKS + arrow + 0.01f);
+    }
+
+    /** Ticks until the last of so much fuel leaves the slot, which takes any other kind from then on. Same measures as above. */
+    static int slot(String fuel, int count, float flame) {
+        return count == 0 ? 0 : Math.round((count - 1 + flame) * ("coal".equals(fuel) || "charcoal".equals(fuel) ? COAL_TICKS : PLANK_TICKS)) + 1;
+    }
+
+    /**
+     * Raw pieces that go into a furnace without any wood, which somebody else brings: all that the pack has, up to {@code most} in the
+     * furnace. Stones go in by fours, whatever lies there half burnt, so that no odd one stays behind in the pack: at the end of a scene of the
+     * 25th the last four lay in three packs, and nobody could burn them. Nobody bends down four times for four of them either.
+     * @param have in the pack, @param open pieces that still have to burn, @param inside what lies in that furnace already
+     */
+    static int unlit(Product product, int have, int open, int inside, int most) {
+        int unit = brick(product), all = Math.min(Math.min(have, Math.ceilDiv(Math.max(0, open), unit) * unit), most - inside);
+        return Math.max(0, all < unit && all < have ? 0 : fours(product, all));
+    }
+
+    /** So many pieces of a load that none is left over at the bench. The few that make no whole one stay together. */
+    static int fours(Product product, int pieces) { return pieces < brick(product) ? pieces : pieces / brick(product) * brick(product); }
 
     static int boards(int pieces) { return Math.ceilDiv(pieces * COOK_TICKS, PLANK_TICKS); }
 

@@ -20,22 +20,25 @@ final class UseBlock {
     }
 
     // From right in front of a furnace below another one the look at its middle ends on the upper one.
-    // The lower half of the side that faces the player is in plain sight.
-    private static Vec3 furnaceFront(EntityPlayerMPFake player, BlockPos pos) {
+    // The lower half of the side that faces the player is in plain sight. In a row of them that is the front, also two or three columns on,
+    // where the other side stands against the next furnace. Everybody walked to each one there, for one brick or two at a time.
+    static Vec3 furnaceFront(Vec3 from, BlockPos pos, boolean other) {
         var middle = Vec3.atCenterOf(pos);
-        double dx = player.getX() - middle.x, dz = player.getZ() - middle.z;
-        return Math.abs(dx) >= Math.abs(dz) ? middle.add(Math.copySign(0.47, dx), -0.2, 0) : middle.add(0, -0.2, Math.copySign(0.47, dz));
+        double dx = from.x - middle.x, dz = from.z - middle.z;
+        return Math.abs(dx) >= Math.abs(dz) != other ? middle.add(Math.copySign(0.47, dx), -0.2, 0) : middle.add(0, -0.2, Math.copySign(0.47, dz));
     }
 
     /** Its top, or its front where another furnace stands on it. */
     static boolean seesFurnaceTop(EntityPlayerMPFake player, BlockPos pos) {
-        return Sight.hits(Sight.ray(player, furnaceTop(pos)), pos) || Sight.hits(Sight.ray(player, furnaceFront(player, pos)), pos);
+        return Sight.hits(Sight.ray(player, furnaceTop(pos)), pos) || Sight.hits(Sight.ray(player, furnaceFront(player.position(), pos, false)), pos)
+                || Sight.hits(Sight.ray(player, furnaceFront(player.position(), pos, true)), pos);
     }
 
     static BlockHitResult aim(EntityPlayerMPFake player, BlockPos pos, boolean furnace) {
         var hit = Sight.aim(player, pos, Vec3.atCenterOf(pos));
         if (hit == null && furnace) hit = Sight.aim(player, pos, furnaceTop(pos));
-        return hit == null && furnace ? Sight.aim(player, pos, furnaceFront(player, pos)) : hit;
+        if (hit == null && furnace) hit = Sight.aim(player, pos, furnaceFront(player.position(), pos, false));
+        return hit == null && furnace ? Sight.aim(player, pos, furnaceFront(player.position(), pos, true)) : hit;
     }
 
     static boolean open(EntityPlayerMPFake player, BlockPos pos, Block expected) {

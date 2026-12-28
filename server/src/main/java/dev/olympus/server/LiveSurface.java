@@ -62,17 +62,32 @@ final class LiveSurface {
     /** Use only existing surface tiles. Decode each tile at most once per requested plan. */
     DistrictLayout.Chart districtChart() {
         var decoded = new java.util.HashMap<Long, byte[]>();
-        return (x,z) -> {
-            long key = ChunkPos.pack(x >> 4, z >> 4);
-            var entry = tiles.get(key);
-            if (entry == null) return DistrictLayout.UNKNOWN;
-            var pixels = decoded.computeIfAbsent(key, k -> Base64.getDecoder().decode(entry.tile.pixels));
-            int i = ((z & 15) * 16 + (x & 15)) * 2;
-            int value = ((pixels[i] & 255) << 8) | (pixels[i + 1] & 255);
-            int height = value & 511, color = value >> 9;
-            if (height == 0 || color == GroveChart.LOGS || color == GroveChart.LEAVES) return DistrictLayout.UNKNOWN;
-            if (color == 4) return DistrictLayout.HAZARD;
-            return color == 12 ? DistrictLayout.WATER : height - 64;
+        return new DistrictLayout.Chart() {
+            @Override public int feet(int x, int z) {
+                int value = at(x, z), height = value & 511, color = value >> 9;
+                if (height == 0 || color == GroveChart.LOGS || color == GroveChart.LEAVES) return DistrictLayout.UNKNOWN;
+                if (color == 4) return DistrictLayout.HAZARD;
+                return color == 12 ? DistrictLayout.WATER : height - 64;
+            }
+
+            @Override public boolean rock(int x, int z) { return at(x, z) >> 9 == MapColor.STONE.id; }
+
+            /** The tile read last. The next column is nearly always on the same one. */
+            private long last;
+            private byte[] pixels;
+
+            /** Colour and height of a column, zero where nobody has been. */
+            private int at(int x, int z) {
+                long key = ChunkPos.pack(x >> 4, z >> 4);
+                if (pixels == null || key != last) {
+                    var entry = tiles.get(key);
+                    if (entry == null) return 0;
+                    pixels = decoded.computeIfAbsent(key, k -> Base64.getDecoder().decode(entry.tile.pixels));
+                    last = key;
+                }
+                int i = ((z & 15) * 16 + (x & 15)) * 2;
+                return ((pixels[i] & 255) << 8) | (pixels[i + 1] & 255);
+            }
         };
     }
 

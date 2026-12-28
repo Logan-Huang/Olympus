@@ -18,7 +18,7 @@ final class BridgeReach implements Skill {
         this.along = along;
         this.target = target;
         this.anchor = target.relative(along.getOpposite());
-        this.place = new Place(claims, boards, target);
+        this.place = new Place(claims, boards, target).toStepOn();
     }
 
     /** The footing is the last leaf of a tree crown. */

@@ -3,10 +3,13 @@ package dev.olympus.server;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+
+import java.util.List;
 
 /**
  * Lava the player can actually see near a cell. Lava glows, so a cell counts once an eye ray
@@ -25,12 +28,37 @@ final class LavaWatch {
         for (var side : Direction.values()) {
             var pos = opening.relative(side);
             if (pos.getY() < lowest) continue;
-            var point = Vec3.atCenterOf(opening).add(side.getUnitVec3().scale(0.55));
-            var hit = Sight.ray(p, point, Sight.RANGE, ClipContext.Fluid.ANY);
-            if (Sight.hits(hit, pos) && p.level().getBlockState(pos).is(Blocks.LAVA)) return pos;
+            if (shows(p, opening, side, Blocks.LAVA)) return pos;
             if (side.getAxis().isHorizontal() && pos.equals(seen(p, pos))) return pos;
         }
         return null;
+    }
+
+    /** Water that can be seen at one of the sides of this cell, or null. It comes in through a fresh opening as lava does, only faster. */
+    static BlockPos water(ServerPlayer p, BlockPos cell) {
+        for (var side : Direction.values()) {
+            if (shows(p, cell, side, Blocks.WATER)) return cell.relative(side);
+        }
+        return null;
+    }
+
+    /** Whether this fluid can be seen through one side of an opening. One ray, two for the side overhead. */
+    private static boolean shows(ServerPlayer p, BlockPos opening, Direction side, Block fluid) {
+        var pos = opening.relative(side);
+        for (var point : through(p.getEyePosition(), opening, side))
+            if (Sight.hits(Sight.ray(p, point, Sight.RANGE, ClipContext.Fluid.ANY), pos)) return p.level().getBlockState(pos).is(fluid);
+        return false;
+    }
+
+    /**
+     * Points just through one side of an opening. Whoever stands a little back on the tread has the edge of the roof before the middle of what is overhead,
+     * saw nothing and went on up into a lake. Its far part still shows from there.
+     */
+    static List<Vec3> through(Vec3 eye, BlockPos opening, Direction side) {
+        var middle = Vec3.atCenterOf(opening).add(side.getUnitVec3().scale(0.55));
+        var away = middle.subtract(eye).horizontal();
+        if (side != Direction.UP || away.lengthSqr() < 0.01) return List.of(middle);
+        return List.of(middle, middle.add(away.normalize().scale(0.4)));
     }
 
     /** The nearest visible lava within {@code radius} blocks (Chebyshev) of {@code center}, or null. */

@@ -44,6 +44,19 @@ final class Gait {
         return Push.of(dx / gap * pace - vx, dz / gap * pace - vz, accel);
     }
 
+    /** To a place on the building site where somebody works from: over level ground, and at rest there. */
+    static Push rest(double dx, double dz, double vx, double vz, boolean run) {
+        return near(dx, dz, vx, vz) ? Push.NONE : level(dx, dz, vx, vz, true, run);
+    }
+
+    /**
+     * Whether the body slides to within half of what one more press of a key would carry. To press again brings it no nearer,
+     * it only swings from side to side.
+     */
+    static boolean near(double dx, double dz, double vx, double vz) {
+        return Math.hypot(dx - vx * SLIDE, dz - vz * SLIDE) < WALK * SLIDE / 2 + 0.002;
+    }
+
     /**
      * Off an edge or through the air, down to a landing. In the direction of the landing and across to it.
      *

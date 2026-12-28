@@ -18,10 +18,9 @@ final class Protection {
     static List<ProtectedArea> areas() { return areas; }
 
     static boolean blocked(ServerLevel level, BlockPos pos) {
-        if (areas.isEmpty()) return false;
-        String dimension = level.dimension().identifier().toString();
+        // Asked for every cell of every way. The name of the world is put together anew each time, and hardly any cell is in one of the areas.
         for (var area : areas) {
-            if (area.contains(dimension, pos.getX(), pos.getY(), pos.getZ())) return true;
+            if (area.holds(pos.getX(), pos.getY(), pos.getZ()) && area.dimension().equals(level.dimension().identifier().toString())) return true;
         }
         return false;
     }

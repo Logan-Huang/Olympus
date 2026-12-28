@@ -4,8 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.function.BooleanSupplier;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assertions.*;
 
 class TripCallTest {
     @Test void whoeverIsFarOutIsNotWaitedFor() {
@@ -30,6 +29,21 @@ class TripCallTest {
         BooleanSupplier asked = () -> fail("asked");
         assertEquals(TripCall.GO_ON, TripCall.of(true, false, asked, 3));
         assertEquals(TripCall.GO_ON, TripCall.of(false, true, asked, 3));
+    }
+
+    @Test void aFaceForABlockThatStandsIsNotSetAnyMore() {
+        assertTrue(TripCall.spent(true, true, true), "still looking for the earth");
+        assertTrue(TripCall.spent(true, false, true), "back with it");
+        assertTrue(TripCall.spent(true, false, false));
+    }
+
+    @Test void aFaceForAnOpenBlockIsSet() {
+        assertFalse(TripCall.spent(false, true, true));
+        assertFalse(TripCall.spent(false, false, true));
+    }
+
+    @Test void whileTheHouseGrowsTheEarthIsBroughtInAnyCase() {
+        assertFalse(TripCall.spent(true, true, false), "the next one to climb needs it");
     }
 
     @Test void nothingIsBrokenOffInTheMiddleOfAStep() {

@@ -57,6 +57,8 @@ final class HolePlan {
         boolean gift(At pos);
         /** Comes down when nothing is under it. */
         boolean loose(At pos);
+        /** Ticks to take out a block from under the own feet, where somebody of the crew has stood on what is under it, laid it there and knows of no change since. */
+        default int sink(At pos) { return NEVER; }
         /** Whether a block may be put here. */
         default boolean place(At pos) { return true; }
         /** Added to the cost of getting out here, such as where the same hole was left before. */
@@ -169,26 +171,28 @@ final class HolePlan {
 
     /**
      * Some steps over open ground, for a body that gets nowhere although nothing holds it. To the furthest place within a
-     * few yards, rather on the side of the job. Empty when there is none worth the name.
+     * few yards, rather on the side of the job. Empty when there is none worth the name. Whoever stands in water wades to the nearest dry
+     * places first.
      */
     static List<Step> away(Ground ground, At start, double dx, double dz) {
         var came = new HashMap<At, At>();
         var queue = new ArrayDeque<At>();
         came.put(start, null);
         queue.add(start);
-        double length = Math.max(0.01, Math.hypot(dx, dz)), most = 3;
+        boolean wades = ground.kind(start) == Kind.WET;
+        double length = Math.max(0.01, Math.hypot(dx, dz)), most = wades ? 0 : 3;
         At best = null;
         while (!queue.isEmpty() && came.size() < STROLL) {
             var feet = queue.remove();
             double x = feet.x() - start.x(), z = feet.z() - start.z();
             double score = Math.min(7, Math.hypot(x, z)) + (x * dx + z * dz) / length * 0.3;
-            if (score > most) {
+            if (score > most && ground.kind(feet) != Kind.WET) {
                 most = score;
                 best = feet;
             }
             for (var side : Side.values()) {
                 var to = step(ground, feet, feet.relative(side));
-                if (to == null || to == UNSEEN || to == BRINK || came.containsKey(to) || ground.kind(to) == Kind.WET
+                if (to == null || to == UNSEEN || to == BRINK || came.containsKey(to) || !wades && ground.kind(to) == Kind.WET
                         || ground.dislike(to) >= REFUSED) continue;
                 came.put(to, feet);
                 queue.add(to);
@@ -267,6 +271,50 @@ final class HolePlan {
         return count;
     }
 
+    /**
+     * Whether it goes down on some side further than anybody steps, as far as can be seen. From the middle of a block nobody sees
+     * the ground right beside a tall pillar: its own edge hides it. Looks at five blocks a side at most.
+     */
+    static boolean steep(Ground ground, At feet) {
+        for (var side : Side.values()) {
+            var next = feet.relative(side);
+            boolean open = ground.kind(next) == Kind.OPEN && ground.kind(next.above()) == Kind.OPEN;
+            for (int down = 1; down <= FALL && open; down++) open = ground.kind(next.below(down)) == Kind.OPEN;
+            if (open) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether the air goes on round the feet, further than any hole is wide. In a hole the block somebody has laid under the own feet is a step on the way
+     * up, and often one out of water that comes in, however deep it goes down beside it. Looks at {@link #ROOM} columns and those beside them at most.
+     */
+    static boolean airy(Ground ground, At feet) {
+        var seen = new HashSet<At>();
+        var queue = new ArrayDeque<At>();
+        seen.add(feet);
+        queue.add(feet);
+        while (!queue.isEmpty()) {
+            var at = queue.remove();
+            for (var side : Side.values()) {
+                var next = at.relative(side);
+                if (ground.kind(next) != Kind.OPEN || ground.kind(next.above()) != Kind.OPEN || !seen.add(next)) continue;
+                if (seen.size() > ROOM) return true;
+                queue.add(next);
+            }
+        }
+        return false;
+    }
+
+    /** Water, or something as bad, beside the feet there or one below them. */
+    private static boolean wet(Ground ground, At feet) {
+        for (var side : Side.values()) for (int down = 0; down <= 1; down++) {
+            var kind = ground.kind(feet.relative(side).below(down));
+            if (kind == Kind.WET || kind == Kind.BAD) return true;
+        }
+        return false;
+    }
+
     /** Whether something is seen there to stand on, or to swim in. */
     static boolean floor(Ground ground, At feet) {
         var own = ground.kind(feet);
@@ -276,18 +324,48 @@ final class HolePlan {
 
     private static boolean raised(Ground ground, At feet) { return ground.kind(feet.below()) == Kind.TALL; }
 
-    /** The cheapest way from here to open ground outside the pocket. Without one in reach, the cheapest way up. Null for neither. */
+    /** Down from a tower it is taken apart, and no block is put back on the way. */
+    HolePlan sinking(boolean sinks) {
+        this.sinks = sinks;
+        return this;
+    }
+
+    private boolean sinks;
+
+    /**
+     * The cheapest way from here to open ground outside the pocket. Without one in reach the cheapest way up, along a wall that may
+     * have an end. With a deep fall beside it and free air all round, the way down through the own tower. Null for none of these.
+     */
     Plan find(At start, Pocket pocket) {
+        lower = null;
+        high = sinks || (pocket.brink() || steep(ground, start)) && ground.sink(start.below()) >= 0 && airy(ground, start);
         var plan = search(start, pocket);
         if (plan != null) return plan;
+        var down = lower;
         // Nothing to step on and no room for more, or something overhead that stays: down first, and through below it.
         delve = true;
         plan = search(start, pocket);
         delve = false;
-        return plan;
+        return plan != null ? plan : down;
     }
 
-    private boolean delve;
+    private boolean delve, high;
+    /** The lowest place that taking out the blocks under the feet leads to. */
+    private Plan lower;
+
+    /** The block under the feet is taken out to stand on the next one. A pit cut in the cell beside is a way through below something, and up again after it. */
+    static boolean sinks(Act act, At from, At to) { return act == Act.DROP && to.equals(from.below()); }
+    static boolean sinks(Step step) { return sinks(step.act(), step.from(), step.to()); }
+
+    /** Something beside a body there that may end in a step out. In the open air another block under the feet leads nowhere. */
+    private boolean walled(At feet) {
+        for (var side : Side.values()) {
+            var next = feet.relative(side);
+            if (ground.kind(next) != Kind.OPEN || ground.kind(next.above()) != Kind.OPEN) return true;
+        }
+        return false;
+    }
+
     private int states;
     int states() { return states; }
 
@@ -299,8 +377,8 @@ final class HolePlan {
         var first = new State(start, supply);
         better(best, first, 0);
         queue.add(new Reached(first, 0));
-        State climbed = null, goal = null;
-        int climbedCost = 0, goalCost = Integer.MAX_VALUE, taken = 0;
+        State climbed = null, goal = null, sunk = null;
+        int climbedCost = 0, sunkCost = 0, goalCost = Integer.MAX_VALUE, taken = 0;
         while (!queue.isEmpty() && taken++ < STATES) {
             var reached = queue.remove();
             states++;
@@ -317,9 +395,14 @@ final class HolePlan {
                 continue;
             }
             // Where the feet can walk to anyway is no gain.
-            if (feet.y() > start.y() && (climbed == null || feet.y() > climbed.feet().y()) && feet.y() - start.y() <= 3 && !pocket.cells().contains(feet)) {
+            if (!sinks && feet.y() > start.y() && (climbed == null || feet.y() > climbed.feet().y()) && feet.y() - start.y() <= 3 && !pocket.cells().contains(feet)
+                    && walled(feet)) {
                 climbed = state;
                 climbedCost = reached.cost();
+            }
+            if (high && feet.y() < start.y() && (sunk == null || feet.y() < sunk.feet().y()) && links.containsKey(state) && sinks(links.get(state).step())) {
+                sunk = state;
+                sunkCost = reached.cost();
             }
             if (Math.abs(feet.x() - start.x()) > RISE || Math.abs(feet.z() - start.z()) > RISE
                     || feet.y() - start.y() > RISE || start.y() - feet.y() > 3) continue;
@@ -330,11 +413,16 @@ final class HolePlan {
                 queue.add(new Reached(link.state(), cost));
             }
         }
-        if (goal == null && climbed == null) return null;
-        var end = goal != null ? goal : climbed;
+        if (goal != null) return plan(links, first, goal, goalCost, true);
+        if (climbed != null) return plan(links, first, climbed, climbedCost, false);
+        if (sunk != null) lower = plan(links, first, sunk, sunkCost, false);
+        return null;
+    }
+
+    private static Plan plan(Map<State, Link> links, State first, State end, int cost, boolean open) {
         var steps = new ArrayList<Step>();
         for (var at = end; links.containsKey(at) && !at.equals(first); at = links.get(at).before()) steps.addFirst(links.get(at).step());
-        return new Plan(List.copyOf(steps), goal != null ? goalCost : climbedCost, goal != null);
+        return new Plan(List.copyOf(steps), cost, open);
     }
 
     private static boolean better(Map<At, int[]> best, State state, int cost) {
@@ -432,6 +520,12 @@ final class HolePlan {
                 moves.add(new Move(new State(feet, stock + 1), GATHER + cut + (floor ? 12 : 0) + 2 * (stock - supply), new Step(Act.GATHER, feet, feet, List.of(pos))));
                 break;
             }
+        }
+        // The block under the own feet, only when somebody has stood on the one below it, and not down to the water.
+        var under = feet.below();
+        if (high) {
+            int cut = ground.sink(under);
+            if (cut >= 0 && !wet(ground, under)) moves.add(new Move(new State(under, stock), DROP + 2 + cut, new Step(Act.DROP, feet, under, List.of(under))));
         }
         if (stock > 0 && ground.place(feet) && ground.kind(feet) == Kind.OPEN) {
             var cuts = new Cuts();

@@ -43,6 +43,9 @@ final class YardMemo {
 
     YardMemo at(int tick) { now = tick; return this; }
 
+    /** Everything is read again, but only once until the next call of this. For one or more questions in the same moment, with a memo that never counts in ticks. */
+    YardMemo anew() { return at(now + AGE); }
+
     private int index(int x, int y, int z) {
         return x < x0 || y < y0 || z < z0 || x >= x0 + w || y >= y0 + h || z >= z0 + l ? -1 : ((y - y0) * l + z - z0) * w + x - x0;
     }

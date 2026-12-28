@@ -61,6 +61,8 @@ final class Craters {
         long lease;
         long retryAt;
         int failures;
+        /** What stopped the last one who tried. */
+        private String stopped;
         /** Grows with every cell that joins, so that a worker on the job notices. */
         int grown;
         /** Cells came in since the last look for neighbours. */
@@ -75,6 +77,20 @@ final class Craters {
             this.kind = kind;
             this.time = time;
         }
+
+        /** The next one may take it, with every cell that is still open. Soon, or after a while when it did not work. */
+        void free(long now, boolean failed) { free(now, failed ? "" : null); }
+
+        /** @param why what stopped the worker, or null when nothing did */
+        void free(long now, String why) {
+            worker = null;
+            lease = 0;
+            retryAt = now + (why == null ? 100 : HoleChore.rest(failures++, chore() && !why.isEmpty() && why.equals(stopped)));
+            stopped = why;
+        }
+
+        /** No creeper did this. It can wait for somebody with time and earth. */
+        boolean chore() { return kind != CraterPlan.Kind.BLAST; }
 
         int surface() {
             int top = Integer.MIN_VALUE;
@@ -303,6 +319,8 @@ final class Craters {
         var memory = MEMORY.get(level);
         if (memory == null || !memory.index.containsKey(pos) && !memory.marks.containsKey(pos) || level.getBlockState(pos).canBeReplaced()) return;
         if (memory.marks.remove(pos) != null) memory.dirty = true;
+        // What was seen of this column is out of date. The same hole was found again from it, and somebody came to look.
+        memory.watch.forget(pos);
         drop(memory, pos);
     }
 
@@ -538,11 +556,16 @@ final class Craters {
     }
 
     // Fast check between paid clicks. Expiry and persistence stay on the planning interval.
-    static boolean available(ServerLevel level) {
+    static boolean available(ServerLevel level) { return available(level, false); }
+
+    /** A crater of a creeper is worth a break for somebody at work on a house. Any other hole is not. */
+    static boolean urgent(ServerLevel level) { return available(level, true); }
+
+    private static boolean available(ServerLevel level, boolean urgent) {
         var memory = MEMORY.get(level);
         if (memory == null) return false;
         long now = level.getGameTime();
-        for (var c : memory.craters) if (!c.waits && c.retryAt <= now && c.lease <= now) return true;
+        for (var c : memory.craters) if (!c.waits && c.retryAt <= now && c.lease <= now && !(urgent && c.chore())) return true;
         return false;
     }
 
@@ -573,10 +596,15 @@ final class Craters {
 
     /** One crater for one idle, healthy and fed Civilization worker nearby. Never during a fight,
      * an emergency or a meal: those workers are busy or below the thresholds. */
-    static Skill offer(Agent agent, EntityPlayerMPFake p, Tasks tasks) { return offer(agent, p, tasks, null); }
+    static Skill offer(Agent agent, EntityPlayerMPFake p, Tasks tasks) { return offer(agent, p, tasks, null, false); }
+
+    /** For somebody at work on a house, see {@link #urgent}. */
+    static Skill offerUrgent(Agent agent, EntityPlayerMPFake p, Tasks tasks) { return offer(agent, p, tasks, null, true); }
 
     /** The same for the crew that repairs a building: ground that touches this box, also under the floor it works on. */
-    static Skill offer(Agent agent, EntityPlayerMPFake p, Tasks tasks, AABB area) {
+    static Skill offer(Agent agent, EntityPlayerMPFake p, Tasks tasks, AABB area) { return offer(agent, p, tasks, area, false); }
+
+    private static Skill offer(Agent agent, EntityPlayerMPFake p, Tasks tasks, AABB area, boolean urgent) {
         var level = p.level();
         var memory = MEMORY.get(level);
         if (memory == null || level != level.getServer().overworld()) return null;
@@ -587,6 +615,8 @@ final class Craters {
         var here = p.blockPosition();
         Crater chosen = null;
         double least = Double.POSITIVE_INFINITY;
+        boolean daylight = level.canSeeSky(here.above());
+        Map<String, Integer> pack = null;
         for (var crater : memory.craters) {
             if (crater.worker != null && !crater.worker.equals(p.getUUID()) && crater.lease > now) continue;
             if (now < crater.retryAt || theirs(crater, now) || Math.abs(crater.center.getY() - here.getY()) > 16
@@ -596,6 +626,13 @@ final class Craters {
             double cost = Math.sqrt(crater.center.distSqr(here)) + (memory.yard(crater.center) ? 0 : RANGE)
                     + (crater.kind == CraterPlan.Kind.DUG ? RANGE / 2.0 : 0);
             if (cost >= least) continue;
+            if (area == null && crater.chore()) {
+                if (urgent || HoleChore.below(here.getY(), daylight, crater.surface())) continue;
+                if (crater.cells.size() <= HoleChore.SMALL) {
+                    if (pack == null) pack = CraterFill.spendable(p, null);
+                    if (!HoleChore.enough(crater.cells, pack)) continue;
+                }
+            }
             chosen = crater;
             least = cost;
         }
@@ -612,14 +649,8 @@ final class Craters {
     }
 
     /** A blocked route or a material shortage can clear while a project is being built. */
-    static void release(ServerLevel level, Crater crater, UUID worker, boolean failed) {
-        if (!worker.equals(crater.worker)) return;
-        crater.worker = null;
-        crater.lease = 0;
-        long now = level.getGameTime();
-        if (failed) {
-            crater.retryAt = now + (600L << Math.min(crater.failures++, 5));
-        } else crater.retryAt = now + 100;
+    static void release(ServerLevel level, Crater crater, UUID worker, String why) {
+        if (worker.equals(crater.worker)) crater.free(level.getGameTime(), why);
     }
 
     /** Nothing more to do here: only cells nobody may or can fill remain. Nobody comes back for them soon. */

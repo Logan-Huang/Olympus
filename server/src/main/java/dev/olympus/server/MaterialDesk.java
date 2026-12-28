@@ -165,6 +165,36 @@ final class MaterialDesk implements AutoCloseable {
         return current.stocked(stock);
     }
 
+    /**
+     * What there is to draw a house at this place with: the boxes from which a site fetches its material, and what those have to spare who come when it calls.
+     * Everybody keeps some logs for tools, and of twenty-five people that alone is more than half a lodge.
+     */
+    static Map<String, Integer> gathered(BlockPos center, List<EntityPlayerMPFake> crew, List<StorageLedger.Chest> storage) {
+        var goods = new HashMap<String, Integer>();
+        for (var p : crew) if (near(center, p.blockPosition(), MinerCall.NEAR)) {
+            var pack = new HashMap<String, Integer>();
+            pack(p, pack);
+            Stockpile.spare(pack, goods);
+        }
+        for (var chest : storage) if (HomeStores.fetched(center, chest)) chest.available().forEach((item, count) -> add(goods, item, count));
+        return goods;
+    }
+
+    /** Blocks round a site within which the crew fells the trees for it. The next load of that wood is a walk of half a minute. */
+    static final int TREES = 64;
+
+    /** The wood to draw a house in at this place, see {@link Stockpile#drawn}. Everybody counts who comes when the site calls, not only the one who was asked. */
+    String wood(BlockPos center, List<StorageLedger.Chest> storage, GroveChart chart) {
+        var crew = server.overworld().players().stream().filter(EntityPlayerMPFake.class::isInstance).map(EntityPlayerMPFake.class::cast).toList();
+        var goods = gathered(center, crew, storage);
+        Map<String, Integer> trees = forage == null ? Map.of() : forage.woods.logs(center.getX(), center.getZ(), TREES, chart::leaves);
+        String wood = Stockpile.drawn(goods, trees);
+        Olympus.LOG.info("event=house_wood at={} wood={} ready={} trees={}", center.toShortString(), wood, goods, trees);
+        return wood;
+    }
+
+    static boolean near(BlockPos center, BlockPos at, int blocks) { return Math.hypot(center.getX() - at.getX(), center.getZ() - at.getZ()) <= blocks; }
+
     private static void pack(EntityPlayerMPFake p, Map<String, Integer> stock) {
         for (var stack : MenuActions.inventory(p)) if (stack.count() > 0 && !stack.id().contains(":")) add(stock, stack.id(), stack.count());
     }

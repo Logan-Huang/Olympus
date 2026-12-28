@@ -103,4 +103,29 @@ class NearbyWorkTest {
         // At the bench or at the wall just now, without the piece in the pack for a moment.
         assertFalse(NearbyWork.takes(false, false, true));
     }
+
+    @Test void aClaimWithoutAPieceCountsForNothing() {
+        assertTrue(NearbyWork.hollow(false, false));
+        assertFalse(NearbyWork.hollow(true, false));
+        // A mate is on the way with it.
+        assertFalse(NearbyWork.hollow(false, true));
+    }
+
+    @Test void whoeverFindsNoPlaceThreeTimesLeavesTheBlockToOthers() {
+        assertTrue(NearbyWork.getsOn(0));
+        assertTrue(NearbyWork.getsOn(NearbyWork.PATIENCE - 1), "from the next spot it may work");
+        assertFalse(NearbyWork.getsOn(NearbyWork.PATIENCE));
+        // Then the panes in its pack stop counting, and somebody makes new ones. As the one at work on it, it counted for good.
+        var spares = new SparePieces();
+        int now = 5000, idle = CrewStock.SOON + 1;
+        assertTrue(spares.counts("bot23 glass", NearbyWork.getsOn(2), idle, now));
+        assertFalse(spares.counts("bot23 glass", NearbyWork.getsOn(3), idle, now));
+        assertTrue(spares.counts("bot23 glass", NearbyWork.getsOn(3), CrewStock.SOON, now), "a mate may still get them from there");
+    }
+
+    @Test void whoeverStandsInTheLastCellIsAskedAtOnce() {
+        assertTrue(NearbyWork.asks(0, true));
+        assertFalse(NearbyWork.asks(NearbyWork.ROOM, false), "it may just be passing");
+        assertTrue(NearbyWork.asks(NearbyWork.ROOM + 1, false));
+    }
 }

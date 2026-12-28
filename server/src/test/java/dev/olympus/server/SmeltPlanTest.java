@@ -239,6 +239,92 @@ final class SmeltPlanTest {
         assertEquals(5, SmeltPlan.split(8, SmeltPlan.product("glass"), 10, 2, false));
     }
 
+    /** Five diggers of a scene come with 47 stones: three furnaces and 23 for them, and not two with 31 on top of each other. */
+    @Test void twelveStonesPayForAFurnaceWhileTheWallWaits() {
+        assertEquals(12, SmeltPlan.price(true, 19));
+        assertEquals(16, SmeltPlan.price(true, 20), "twenty are enough");
+        assertEquals(16, SmeltPlan.price(false, 0));
+        int more = SmeltPlan.price(false, 0) - SmeltPlan.price(true, 0);
+        assertEquals(1, SiteKiln.furnaces(12 + more, 8, 20, true));
+        assertEquals(1, SiteKiln.furnaces(24 + more, 8, 20, true), "sixteen are left for it, and not four for each of two");
+        assertEquals(2, SiteKiln.furnaces(28 + more, 8, 20, true));
+        assertEquals(3, SiteKiln.furnaces(47 + more, 8, 20, true));
+        var stone = SmeltPlan.product("stone");
+        assertEquals(4, SmeltPlan.split(8, stone, 23, 3, false));
+        assertEquals(8, SmeltPlan.split(8, stone, 19, 2, false));
+        assertEquals(8, SmeltPlan.split(8, stone, 11, 1, false));
+    }
+
+    /** Half of all loads at a lodge of the 25th were four stones, with a hundred more at the site. */
+    @Test void stonesWithoutWoodGoInByFours() {
+        var stone = SmeltPlan.product("stone");
+        assertEquals(8, SmeltPlan.unlit(stone, 11, 60, 0, 8));
+        assertEquals(4, SmeltPlan.unlit(stone, 7, 60, 0, 8));
+        assertEquals(3, SmeltPlan.unlit(stone, 3, 60, 0, 8), "a few are better there than down in the pit");
+        assertEquals(4, SmeltPlan.unlit(stone, 7, 60, 3, 16), "three of a load are left, and the fourth one is done");
+        assertEquals(4, SmeltPlan.unlit(stone, 11, 2, 0, 8), "no more bricks than still have to burn");
+        assertEquals(3, SmeltPlan.unlit(stone, 3, 1, 2, 8), "in one go, though the others have promised all but one");
+        assertEquals(0, SmeltPlan.unlit(stone, 11, 60, 14, 16), "nine would stay in the pack");
+        assertEquals(1, SmeltPlan.unlit(stone, 1, 60, 5, 8), "a rest goes to the others");
+        assertEquals(3, SmeltPlan.unlit(SmeltPlan.product("glass"), 11, 60, 5, 8), "every pane counts");
+        assertEquals(0, SmeltPlan.unlit(stone, 11, 0, 0, 8));
+        assertEquals(0, SmeltPlan.unlit(stone, 11, 60, 16, 16));
+        assertEquals(4, SmeltPlan.fours(stone, 7));
+        assertEquals(3, SmeltPlan.fours(stone, 3));
+        assertEquals(7, SmeltPlan.fours(SmeltPlan.product("glass"), 7));
+        assertEquals(4, SmeltPlan.burns("oak_planks", 3, 0, 0));
+        assertEquals(8, SmeltPlan.burns("coal", 1, 0, 0));
+        assertEquals(1, SmeltPlan.burns("oak_planks", 0, 1, 0), "just lit, and half of it is left for the next one");
+        assertEquals(3, SmeltPlan.burns("oak_planks", 1, 2 / 3f, 0.5f), "a second board on top wastes nothing");
+        assertEquals(0, SmeltPlan.burns("oak_planks", 0, 1 / 3f, 0), "the last flame gets no stone through");
+        assertEquals(0, SmeltPlan.burns(null, 0, 0, 0));
+        assertEquals(901, SmeltPlan.slot("oak_planks", 4, 0), "the fourth one begins to burn, and the slot is empty");
+        assertEquals(0, SmeltPlan.slot("oak_planks", 0, 0.5f));
+    }
+
+    /** Everybody had some thirty sand out of the plot in the pack, so nobody passed for one without stones, and three furnaces stayed in the packs. */
+    @Test void theSandOfThePlotIsNoStone() {
+        var held = java.util.Map.of("sand", 31, "red_sand", 2, "cobblestone", 3, "furnace", 1);
+        assertEquals(3, SiteKiln.raw(held, SmeltPlan.product("stone")));
+        assertEquals(33, SiteKiln.raw(held, SmeltPlan.product("glass")));
+        assertEquals(36, SiteKiln.raw(held));
+    }
+
+    @Test void theLastStonesGoIntoTheWholeRow() {
+        var stone = SmeltPlan.product("stone");
+        assertEquals(4, SmeltPlan.last(12, stone, 11));
+        assertEquals(4, SmeltPlan.last(1, stone, 11));
+        assertEquals(8, SmeltPlan.last(45, stone, 11));
+        assertEquals(20, SmeltPlan.last(184, stone, 11), "no limit while much is left");
+        assertEquals(12, SmeltPlan.last(12, stone, 1));
+        assertEquals(2, SmeltPlan.last(12, SmeltPlan.product("glass"), 6));
+    }
+
+    @Test void whereMuchLiesEveryFurnaceGetsAFullCoalAndMore() {
+        var stone = SmeltPlan.product("stone_bricks");
+        assertTrue(SmeltPlan.crowded(118, 4, 3));
+        assertFalse(SmeltPlan.crowded(54, 4, 3), "seven furnaces take fifty-six");
+        assertFalse(SmeltPlan.crowded(0, 0, 0));
+        assertEquals(8, SmeltPlan.full(100, stone, 11, 4, 6), "and not four into each of two");
+        assertEquals(12, SmeltPlan.full(100, stone, 54, 4, 6), "all of the pack at once");
+        assertEquals(16, SmeltPlan.full(100, stone, 54, 1, 6));
+        assertEquals(8, SmeltPlan.full(100, stone, 54, 1, 16), "its share of the last hundred");
+        assertEquals(8, SmeltPlan.full(10, stone, 54, 1, 6), "no more than the house takes, in whole bricks");
+        assertEquals(4, SmeltPlan.full(100, stone, 5, 1, 6));
+        assertEquals(2, SmeltPlan.full(2, SmeltPlan.product("glass"), 30, 3, 6));
+    }
+
+    @Test void stonesTooManyBecomeFurnacesWhileTheWallWaits() {
+        assertEquals(15, SmeltPlan.spare(15, 150, 0, 15));
+        assertEquals(15, SmeltPlan.spare(15, 150, -40, 15), "the wall needs them all");
+        assertEquals(19, SmeltPlan.spare(15, 150, 39, 15), "four for thirty-two");
+        assertEquals(19, SmeltPlan.spare(15, 150, 116, 15), "a hundred and fifty pieces fill no more");
+        assertEquals(32, SmeltPlan.spare(28, 2000, 400, 28));
+        assertEquals(8, SmeltPlan.spare(8, 20, 100, 8), "nor does the end of the house");
+        assertEquals(15, SmeltPlan.spare(15, 150, 39, 11), "four are not made yet, and they take thirty-two");
+        assertEquals(16, SmeltPlan.spare(15, 150, 40, 11));
+    }
+
     @Test void looseBricksAreCountedForEveryShape() {
         assertEquals(40, SmeltPlan.product("bricks").pieces(10));
         assertEquals("nether_brick", SmeltPlan.product("nether_bricks").id());
@@ -273,14 +359,33 @@ final class SmeltPlanTest {
     @Test void longOrdersGetMoreFurnacesAndSmallHousesKeepEight() {
         assertEquals(400 + 40, SmeltPlan.pieces(java.util.Map.of("stone_bricks", 400, "glass", 40, "spruce_planks", 900)));
         assertEquals(8, SmeltPlan.kilns(0, 10));
-        assertEquals(8, SmeltPlan.kilns(100, 10));
-        assertEquals(28, SmeltPlan.kilns(440, 10));
+        assertEquals(8, SmeltPlan.kilns(80, 10));
+        assertEquals(9, SmeltPlan.kilns(100, 10));
+        assertEquals(25, SmeltPlan.kilns(298, 25), "a lodge");
+        assertEquals(32, SmeltPlan.kilns(440, 10));
         assertEquals(32, SmeltPlan.kilns(20_000, 25));
         // Two people do not spend the day on furnaces.
         assertEquals(8, SmeltPlan.kilns(440, 2));
         assertEquals(14, SmeltPlan.kilns(440, 4));
         // A thousand pieces in full loads, one for each furnace.
         assertEquals(16, SmeltPlan.batch(SmeltPlan.product("stone"), 1000, 0, 0, 21));
+    }
+
+    @Test void whoeverHasBurntStonesMakesAllTheBricksThatTheHouseTakes() {
+        // Twenty-two stones beside a log, 111 bricks open and thirteen in the packs. They stayed stones for a thousand ticks.
+        assertEquals(20, SmeltPlan.byHand(22 / 4, 4, 111, 13));
+        assertEquals(4, SmeltPlan.byHand(1, 4, 111, 13), "four are a craft, whatever is open");
+        assertEquals(0, SmeltPlan.byHand(0, 4, 111, 13), "three are not");
+        assertEquals(4, SmeltPlan.byHand(5, 4, 15, 13), "two are missing, and four come out of one craft");
+        assertEquals(0, SmeltPlan.byHand(5, 4, 13, 13), "a mate has the last ones");
+        assertEquals(0, SmeltPlan.byHand(5, 4, 9, 13));
+        // Four of clay make one block.
+        assertEquals(2, SmeltPlan.byHand(8 / 4, 1, 30, 0));
+    }
+
+    @Test void onlyWhatIsMadeByFoursIsMadeInTheHand() {
+        for (var item : List.of("stone_bricks", "bricks", "nether_bricks")) assertTrue(SmeltPlan.whole(SmeltPlan.product(item).id()), item);
+        assertFalse(SmeltPlan.whole(SmeltPlan.product("glass_pane").id()));
     }
 
     @Test void theWoodForTheFireGoesAlongToTheRock() {
@@ -299,13 +404,22 @@ final class SmeltPlanTest {
     @Test void whoeverHandsAFurnaceOverHasItsOwnFireFirst() {
         // Sixty-seven stones, two trees and three furnaces: all of them are lit by the same hands.
         assertEquals(0, SiteKiln.spare(java.util.Map.of("cobblestone", 43, "oak_log", 8, "furnace", 3), "furnace"));
-        assertEquals(2, SiteKiln.spare(java.util.Map.of("cobblestone", 43, "oak_log", 1, "furnace", 2), "furnace"), "six pieces are no load");
-        assertEquals(1, SiteKiln.spare(java.util.Map.of("cobblestone", 43, "oak_log", 3, "furnace", 3), "furnace"));
+        assertEquals(0, SiteKiln.spare(java.util.Map.of("cobblestone", 43, "oak_log", 1, "furnace", 2), "furnace"), "mates light what this one has no wood for");
+        assertEquals(1, SiteKiln.spare(java.util.Map.of("cobblestone", 20, "oak_log", 3, "furnace", 3), "furnace"));
         assertEquals(1, SiteKiln.spare(java.util.Map.of("cobblestone", 8, "coal", 5, "furnace", 2), "furnace"));
-        assertEquals(1, SiteKiln.spare(java.util.Map.of("cobblestone", 43, "furnace", 1), "furnace"), "nothing here burns");
+        assertEquals(0, SiteKiln.spare(java.util.Map.of("cobblestone", 43, "furnace", 1), "furnace"));
+        assertEquals(1, SiteKiln.spare(java.util.Map.of("cobblestone", 6, "furnace", 1), "furnace"), "six stones are no load");
+        assertEquals(1, SiteKiln.spare(java.util.Map.of("oak_log", 5, "furnace", 1), "furnace"));
         assertEquals(0, SiteKiln.spare(java.util.Map.of("sand", 4, "furnace", 1), "furnace"));
         // Fuel is counted as before.
         assertEquals(3, SiteKiln.spare(java.util.Map.of("cobblestone", 16, "coal", 5), "coal"));
         assertEquals(8, SiteKiln.spare(java.util.Map.of("cobblestone", 16, "oak_planks", 19), "oak_planks"));
+    }
+
+    @Test void theAnswerForAnItemIsWorkedOutOnce() {
+        assertSame(SmeltPlan.product("stone_brick_stairs"), SmeltPlan.product("stone_brick_stairs"));
+        assertNotNull(SmeltPlan.product("stone_brick_stairs"));
+        assertNull(SmeltPlan.product("oak_planks"));
+        assertNull(SmeltPlan.product("oak_planks"));
     }
 }

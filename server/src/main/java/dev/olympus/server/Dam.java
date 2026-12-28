@@ -39,13 +39,15 @@ final class Dam {
     boolean tick(EntityPlayerMPFake p, Claims claims) {
         ticks++;
         Survival.inputs(p).stopMovement();
-        if (!p.onGround()) return true;
+        // Somebody who floats with the head under water needs air first.
+        if (!p.onGround()) return !p.isUnderWater();
         if (stone != null) {
+            boolean only = Dams.water(p, stone.target());
             var result = stone.tick(p);
             if (result == Skill.Outcome.RUNNING) return true;
             if (result == Skill.Outcome.SUCCESS) {
                 laid++;
-                if (p.level() == p.level().getServer().overworld()) claims.plug(stone.target());
+                if (p.level() == p.level().getServer().overworld()) claims.dams.laid(stone.target(), only, p.level().getServer().getTickCount());
                 Olympus.LOG.info("event=dam agent={} at={} {}", p.getScoreboardName(), p.blockPosition().toShortString(), stone.detail());
             }
             stone = null;

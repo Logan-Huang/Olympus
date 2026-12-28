@@ -44,6 +44,7 @@ final class WalkBack implements Skill {
         if (floor != null) {
             var result = floor.tick(p);
             if (result == Outcome.RUNNING) return result;
+            if (result == Outcome.SUCCESS) TrailWalk.stone(p, floor.target());
             floor = null;
             return Outcome.RUNNING;
         }

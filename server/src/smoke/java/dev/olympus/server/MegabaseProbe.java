@@ -369,6 +369,11 @@ public final class MegabaseProbe implements SiteLab {
      * for one box. The receipts say what a crew leaves behind that has built and filled it.
      */
     private void stock(MinecraftServer server, ServerLevel level, Map<String, Integer> goods) {
+        depot(server, level, goods, depth -> ORIGIN.offset(-18, 0, Math.max(0, spec.l() / 2 - depth / 2)));
+    }
+
+    /** @param corner the north-west corner of the floor, for a house 11 wide with its door in the east that is so deep */
+    static BlockPos depot(MinecraftServer server, ServerLevel level, Map<String, Integer> goods, java.util.function.IntFunction<BlockPos> corner) {
         var stacks = new ArrayList<ItemStack>();
         goods.forEach((id, count) -> {
             var item = BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(id));
@@ -389,7 +394,7 @@ public final class MegabaseProbe implements SiteLab {
         for (int row = 0; row < rows; row++) for (int x = 2; x <= 7 && spots.size() < boxes; x++) spots.add(new BlockPos(x, 1, 3 + 3 * row));
         for (var spot : spots) b.put(spot, "minecraft:barrel[facing=up,open=false]");
         var house = new SchematicProbe.Spec("Depot", 11, 5, depth, b);
-        var at = ORIGIN.offset(-18, 0, Math.max(0, spec.l() / 2 - depth / 2));
+        var at = corner.apply(depth);
         var order = TwinStage.order(server, house, at, b);
         TwinStage.raise(level, order);
         var all = new java.util.BitSet();
@@ -411,6 +416,7 @@ public final class MegabaseProbe implements SiteLab {
             var key = new StorageLedger.Location(level.dimension().identifier().toString(), pos.getX(), pos.getY(), pos.getZ());
             ledger.put(new StorageLedger.Entry(key, "barrel", mark.olympus$placement(), mark.olympus$revision(), System.currentTimeMillis(), true, held, held, Map.of(), "Depot"), mark);
         }
+        return at;
     }
 
     private static MegabaseDesk desk() {

@@ -48,6 +48,14 @@ final class GroveChartTest {
         assertTrue(new SurfaceArchive(dir).restore().isEmpty());
     }
 
+    @Test void theLeavesOfAChunkAreCountedUntilTheyAreGone() {
+        var chart = new GroveChart();
+        chart.update(3, -2, tile(70, 40, 2));
+        assertEquals(40, chart.leaves(3, -2));
+        chart.update(3, -2, tile(70, 0, 1));
+        assertEquals(0, chart.leaves(3, -2));
+    }
+
     @Test void askingForDirectionsDoesNotReserveAGroveOrRevealProtectedTrees() {
         var chart = new GroveChart();
         chart.update(-2, -2, tile(70, 10, 0));

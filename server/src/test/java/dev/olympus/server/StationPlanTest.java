@@ -1,8 +1,10 @@
 package dev.olympus.server;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -15,9 +17,11 @@ class StationPlanTest {
         final Map<Long, Integer> open = new HashMap<>();
         final Map<Integer, int[]> at = new HashMap<>();
         final Map<Integer, Integer> sides = new HashMap<>(), looks = new HashMap<>();
-        final Set<Long> solid = new HashSet<>(), taken = new HashSet<>(), shut = new HashSet<>();
+        final Set<Long> solid = new HashSet<>(), taken = new HashSet<>(), shut = new HashSet<>(), poor = new HashSet<>();
+        int asked, waited;
         StationPlan.Body from;
         int stock = 999, climb;
+        boolean jumps;
 
         static long key(int x, int y, int z) { return (x + 512L) << 40 | (y + 512L) << 20 | z + 512L; }
         int open(int x, int y, int z, int ignored) {
@@ -29,7 +33,7 @@ class StationPlanTest {
         void solid(int x, int y, int z, int ignored) { solid.add(key(x, y, z)); }
 
         @Override public int open(int x, int y, int z) { return open.getOrDefault(key(x, y, z), -1); }
-        @Override public boolean waits(int t) { var c = at.get(t); return open.containsKey(key(c[0], c[1] - 1, c[2])); }
+        @Override public boolean waits(int t) { waited++; var c = at.get(t); return open.containsKey(key(c[0], c[1] - 1, c[2])); }
         @Override public int sides(int t) { return sides.getOrDefault(t, StationPlan.ALL); }
         @Override public int look(int t) { return looks.getOrDefault(t, -1); }
         @Override public int item(int t) { return 0; }
@@ -43,6 +47,11 @@ class StationPlanTest {
         @Override public int climb(int x, int y, int z) { return climb; }
         @Override public boolean room(int x, int y, int z) { return !solid(x, y, z) && open(x, y, z) < 0; }
         @Override public boolean taken(int x, int z) { return taken.contains(key(x, 0, z)); }
+        @Override public boolean poor(int x, int y, int z) {
+            asked++;
+            return poor.contains(key(x, y, z));
+        }
+        @Override public boolean jumps(int x, int y, int z) { return jumps; }
 
         StationPlan.Station best(StationPlan.Body body, int climb) {
             int[] lo = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE}, hi = {Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
@@ -72,6 +81,45 @@ class StationPlanTest {
         assertTrue(up == 1 || up == 2, "height " + up);
         for (int y = 0; y < 4; y++) yard.solid(20, y, 0, 0);
         assertEquals(0, yard.best(ground(18, 3), 6).height());
+    }
+
+    @Test void theThirdCourseTakesAJump() {
+        var yard = new Yard();
+        for (int x = 0; x < 20; x++) for (int y = 0; y < 2; y++) yard.solid(x, y, 0, 0);
+        for (int x = 0; x < 20; x++) {
+            yard.open(x, 2, 0, 0);
+            // Nobody has a way up onto the wall.
+            yard.shut.add(Yard.key(x, 2, 0));
+        }
+        assertNull(yard.best(ground(9, 3), 0), "its top does not show from the ground");
+        assertTrue(yard.best(ground(9, 3), 6).height() > 0);
+        yard.jumps = true;
+        var s = yard.best(ground(9, 3), 0);
+        assertEquals(0, s.height());
+        assertTrue(s.cells().length >= 5, "only " + s.cells().length);
+        // For the last log of a post nobody builds a step, for a long row it may still pay.
+        var post = new Yard();
+        post.jumps = true;
+        for (int y = 0; y < 2; y++) post.solid(4, y, 0, 0);
+        post.open(4, 2, 0, 0);
+        post.shut.add(Yard.key(4, 2, 0));
+        assertEquals(0, post.best(ground(9, 3), 6).height());
+        // The fourth one still takes a step.
+        var high = new Yard();
+        high.jumps = true;
+        for (int y = 0; y < 3; y++) high.solid(4, y, 0, 0);
+        high.open(4, 3, 0, 0);
+        high.shut.add(Yard.key(4, 3, 0));
+        assertNull(high.best(ground(9, 3), 0));
+        assertTrue(high.best(ground(9, 3), 6).height() > 0);
+    }
+
+    @Test void whatShowsFromTheGroundGoesInBeforeAJump() {
+        var yard = new Yard();
+        yard.jumps = true;
+        yard.solid(0, 0, 0, 0);
+        int second = yard.open(0, 1, 0, 0), third = yard.open(0, 2, 0, 0);
+        assertArrayEquals(new int[]{second, third}, yard.best(ground(3, 3), 6).cells());
     }
 
     @Test void onePillarServesTheUpperCoursesInsteadOfOneForEachBlock() {
@@ -182,5 +230,84 @@ class StationPlanTest {
         double each = (clock.getCurrentThreadCpuTime() - began) / 20e6;
         assertTrue(each < 20, "took " + each + " ms");
         System.out.println("PAPER search ms " + each);
+    }
+
+    /** Whether a cell waits for the one below is a dear question on a real site. */
+    @Test void asksOnceForEachCellWhetherItWaits() {
+        var yard = new Yard();
+        for (int y = 0; y < 5; y++) for (int x = 0; x < 9; x++) yard.open(x, y, 0, 0);
+        assertNotNull(yard.best(ground(3, 2), 12));
+        assertEquals(45, yard.waited);
+    }
+
+    /** The eaves seven blocks up, with the plate behind the row and nothing in front. Nobody has earth for a pillar. */
+    @Test void laysTheStairsOfTheEavesFromTheRoof() {
+        var yard = new Yard();
+        for (int x = 0; x < 8; x++) {
+            yard.solid(x, 5, 0, 0);
+            if (x != 3 && x != 4) yard.solid(x, 5, 1, 0);
+        }
+        int left = yard.open(3, 5, 1, 0), right = yard.open(4, 5, 1, 0);
+        yard.looks.put(left, 2);
+        yard.looks.put(right, 2);
+        var best = yard.best(new StationPlan.Body(0, 6, 0, true), 0);
+        assertNotNull(best);
+        assertEquals(6, best.y());
+        assertTrue(has(best, best.x() < 4 ? left : right));
+        // A wall in front leaves no room to step back.
+        for (int x = 0; x < 8; x++) {
+            yard.solid(x, 6, 2, 0);
+            yard.shut.add(Yard.key(x, 7, 2));
+        }
+        best = yard.best(new StationPlan.Body(0, 6, 0, true), 0);
+        assertTrue(best == null || best.y() < 6);
+    }
+
+    /** The best places beside a long wall of two courses, and what was said about poor ones. */
+    private static List<StationPlan.Station> beside(Yard yard, int most, List<Boolean> past) {
+        yard.from = ground(3, 3);
+        yard.asked = 0;
+        return StationPlan.find(yard, yard.from, new int[]{0, 0, 0}, new int[]{19, 1, 0}, most, past::add);
+    }
+
+    private static Yard longWall() {
+        var yard = new Yard();
+        for (int y = 0; y < 2; y++) for (int x = 0; x < 20; x++) yard.open(x, y, 0, 0);
+        return yard;
+    }
+
+    private static List<Long> feet(List<StationPlan.Station> places) { return places.stream().map(s -> Yard.key(s.x(), s.y(), s.z())).toList(); }
+
+    @Test void theSeventhPlaceIsFoundWhenTheBestSixArePoor() {
+        var yard = longWall();
+        var past = new ArrayList<Boolean>();
+        var all = feet(beside(yard, 99, past));
+        assertTrue(all.size() >= 12, "only " + all.size());
+        assertEquals(all.subList(0, 6), feet(beside(yard, 6, past)));
+        assertEquals(6, yard.asked, "nothing is asked about a place that is not among them");
+        assertEquals(List.of(), past);
+        yard.poor.addAll(all.subList(0, 6));
+        assertEquals(all.subList(6, 12), feet(beside(yard, 6, past)));
+        assertEquals(12, yard.asked);
+        assertEquals(List.of(true), past);
+    }
+
+    @Test void aPoorPlaceAmongTheBestMakesRoomForTheNext() {
+        var yard = longWall();
+        var past = new ArrayList<Boolean>();
+        var all = feet(beside(yard, 99, past));
+        yard.poor.add(all.get(0));
+        yard.poor.add(all.get(3));
+        assertEquals(List.of(all.get(1), all.get(2), all.get(4), all.get(5), all.get(6), all.get(7)), feet(beside(yard, 6, past)));
+        assertEquals(List.of(), past, "a good one was among the best");
+    }
+
+    @Test void withNothingButPoorPlacesTheAnswerIsTheOldOne() {
+        var yard = longWall();
+        var past = new ArrayList<Boolean>();
+        var all = feet(beside(yard, 99, past));
+        yard.poor.addAll(all);
+        assertEquals(all.subList(0, 6), feet(beside(yard, 6, past)));
+        assertEquals(List.of(false), past);
     }
 }

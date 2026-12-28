@@ -20,18 +20,21 @@ import java.util.function.Consumer;
 /**
  * Walks over thin snow on level ground, as a builder starts them beside a site: {@code dirt} is the short walk to dig earth
  * and {@code site} the way back to the yard. The scene lays the snow and puts the resident on its mark, the shipped walk does
- * the rest. {@code powder} shuts the resident in and must stay refused. Nearly a block of snow, {@code deep}, takes a jump: the
- * scene only counts what happens there. {@code -PlabReport=true} only counts everywhere.
+ * the rest. {@code powder} shuts the resident in and must stay refused. Nearly a block of snow, {@code deep}, takes a jump that no
+ * walk makes. The watch for holes cuts a way out of it, and the walk goes on. Every walk has ground of its own: where the crew has
+ * walked out before the snow came, {@code trodden}, the watch lets a walk have its time first. There the resident walks once over
+ * the bare ground, and what is refused in the snow afterwards is begun again as an errand does. {@code -PlabReport=true} only
+ * counts everywhere.
  */
 public final class SnowWalkProbe implements SiteLab {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final boolean REPORT = Boolean.getBoolean("olympus.test.labReport");
-    private static final int FEET = -51, REPEATS = 3, LIMIT = 2_500;
+    private static final int FEET = -51, REPEATS = 3, LIMIT = 2_500, FRESH = 48, AGAIN = 600;
     private static final List<String> CREW = List.of("Atlas", "Hermes", "Athena", "Apollo");
 
     /** Snow layers at a distance from the mark. 9 stands for powder snow. */
     private interface Snow { int layers(int dx, int dz, Random random); }
-    private enum Way { OPEN, SHUT, EITHER }
+    private enum Way { OPEN, SHUT, TRODDEN }
     private record Case(String name, Way way, Snow snow) {}
 
     private static boolean ring(int dx, int dz) { return Math.max(Math.abs(dx), Math.abs(dz)) == 1; }
@@ -45,7 +48,8 @@ public final class SnowWalkProbe implements SiteLab {
             new Case("mixed", Way.OPEN, (x, z, r) -> r.nextDouble() < 0.2 ? 2 : 1),
             new Case("all2", Way.OPEN, (x, z, r) -> 2),
             new Case("drift", Way.OPEN, (x, z, r) -> 1 + r.nextInt(5)),
-            new Case("deep", Way.EITHER, (x, z, r) -> ring(x, z) ? 8 : 1),
+            new Case("deep", Way.OPEN, (x, z, r) -> ring(x, z) ? 8 : 1),
+            new Case("trodden", Way.TRODDEN, (x, z, r) -> ring(x, z) ? 8 : 1),
             new Case("powder", Way.SHUT, (x, z, r) -> ring(x, z) ? 9 : 1));
 
     private record Trip(Case scene, boolean site, int turn) {
@@ -56,8 +60,10 @@ public final class SnowWalkProbe implements SiteLab {
 
     private static final class Lane {
         final String alias;
-        final BlockPos mark;
+        BlockPos mark;
         Trip trip;
+        /** The walk over the ground before the snow comes. */
+        boolean bare;
         Walk walk;
         int settle, ticks;
         Lane(String alias, BlockPos mark) { this.alias = alias; this.mark = mark; }
@@ -107,6 +113,9 @@ public final class SnowWalkProbe implements SiteLab {
         if (lane.trip == null) {
             if (next == trips.size()) return;
             lane.trip = trips.get(next++);
+            lane.mark = lane.mark.offset(0, 0, FRESH);
+            lane.bare = lane.trip.scene.way == Way.TRODDEN;
+            lane.ticks = 0;
             stage(p.level(), lane, p);
             lane.settle = 10;
             return;
@@ -117,16 +126,30 @@ public final class SnowWalkProbe implements SiteLab {
             // The same two calls as SchematicSupply.away and the way back to the yard in SchematicBuild.
             lane.walk = lane.trip.site ? new Walk(goal, 4).timberReturn(p.blockPosition(), StockProbe.tasks().claims())
                     : new Walk(goal, 0.6).surfaceTrip(p.blockPosition());
-            lane.ticks = 0;
         }
         var outcome = lane.walk.tick(p);
         if (outcome == Skill.Outcome.RUNNING && ++lane.ticks < LIMIT) return;
         boolean arrived = outcome == Skill.Outcome.SUCCESS;
+        if (lane.bare) {
+            TwinStage.check(arrived, "The bare ground could not be walked: " + lane.walk.detail());
+            lane.bare = false;
+            lane.walk.stop(p);
+            lane.walk = null;
+            lane.ticks = 0;
+            stage(p.level(), lane, p);
+            lane.settle = 10;
+            return;
+        }
+        if (!arrived && lane.trip.scene.way == Way.TRODDEN && lane.ticks++ < AGAIN) {
+            lane.walk.stop(p);
+            lane.walk = null;
+            return;
+        }
         String end = arrived ? "arrived@" + lane.ticks : WalkTrouble.check(p, lane.walk) + "@" + lane.ticks;
         if (!arrived) refusals.merge(WalkTrouble.check(p, lane.walk), 1, Integer::sum);
         lane.walk.stop(p);
         ends.computeIfAbsent(lane.trip.name(), n -> new ArrayList<>()).add(end);
-        if (lane.trip.scene.way != Way.EITHER && arrived != (lane.trip.scene.way == Way.OPEN)) wrong.add(lane.trip.name() + "#" + lane.trip.turn + " " + end);
+        if (arrived == (lane.trip.scene.way == Way.SHUT)) wrong.add(lane.trip.name() + "#" + lane.trip.turn + " " + end);
         lane.trip = null;
         lane.walk = null;
         over++;
@@ -136,7 +159,7 @@ public final class SnowWalkProbe implements SiteLab {
     private static void stage(ServerLevel level, Lane lane, EntityPlayerMPFake p) {
         var random = new Random(lane.trip.turn * 31L + lane.trip.scene.name.hashCode());
         for (int x = -8; x <= 8; x++) for (int z = -6; z <= 28; z++) {
-            int layers = lane.trip.scene.snow.layers(x, z, random);
+            int layers = lane.bare ? 0 : lane.trip.scene.snow.layers(x, z, random);
             var at = lane.mark.offset(x, 0, z);
             level.setBlock(at.above(), Blocks.AIR.defaultBlockState(), 2);
             level.setBlock(at, state(layers), 2);

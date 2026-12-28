@@ -10,10 +10,11 @@ import java.util.Map;
 import java.util.function.Function;
 
 /** One visit to the storage of one finished building: there, in, one stack after the other, and out again. */
-final class HouseTrip extends JobSteps {
+final class HouseTrip extends JobSteps implements StoreTrip {
     /** Stacks in one visit, a full pack and a few split ones, and boxes looked into that a receipt names. */
-    private static final int STACKS = 44, SPARE = 4, LOOKS = 4, MISSES = 4, TURNS = 15, APPROACHES = 3, STEPS = 220;
-    /** Stacks that one takes along for a building site. */
+    static final int SPARE = 4;
+    private static final int STACKS = 44, LOOKS = 4, MISSES = 4, TURNS = 15, APPROACHES = 3, STEPS = 220;
+    /** Places of the pack that one fills for a building site, see {@link VisitLoad}. */
     static final int LOAD = 9;
     private enum Stage { GO, WORK, LEAVE, DONE }
 
@@ -26,8 +27,11 @@ final class HouseTrip extends JobSteps {
     /** What is still to be taken out, or null for any other visit. */
     private final Map<String, Integer> due;
     private final Map<String, Integer> moved = new HashMap<>();
+    private VisitLoad load;
     private Stage stage = Stage.GO;
     private BlockPos target, placing;
+    /** The box that could not be clicked, until another one was. */
+    private BlockPos barred;
     private Transfer transfer;
     private HomeChest.Gift sending;
     private AdoptBox look;
@@ -63,11 +67,16 @@ final class HouseTrip extends JobSteps {
     }
 
     /** Items the visit was for and found nothing more of, though there was room in the pack. */
-    java.util.Set<String> lacking() { return due == null || full ? java.util.Set.of() : java.util.Set.copyOf(due.keySet()); }
-    /** Pieces of this that the visit still has to bring. */
-    int due(String item) { return due == null ? 0 : due.getOrDefault(item, 0); }
+    @Override public java.util.Set<String> lacking() { return due == null || full ? java.util.Set.of() : java.util.Set.copyOf(due.keySet()); }
 
-    Map<String, Integer> moved() { return moved; }
+    @Override public boolean empty() { return stage != Stage.GO && misses == 0; }
+
+    @Override public Map<String, Integer> due() { return due == null ? Map.of() : java.util.Collections.unmodifiableMap(due); }
+
+    @Override public Map<String, Integer> moved() { return moved; }
+
+    /** Blocks that are left to the house on the way there, and none once it is reached. */
+    double way(BlockPos at) { return stage == Stage.GO && due != null ? house.distance(at) : 0; }
 
     @Override String name() { return (due != null ? "Fetching blocks from " : want != null ? "Fetching " + want.item().replace('_', ' ') + " from " : "Storing supplies in ") + house.name() + " ·"; }
 
@@ -95,6 +104,8 @@ final class HouseTrip extends JobSteps {
             stage = Stage.DONE;
             if (house.covers(p.blockPosition())) return HouseWalk.out(house, homes().sight(house), tasks.claims());
         }
+        // A mate was here before. The house is as open as ever: the crew once went to the trees because the last log in one box was gone.
+        if (stacks == 0 && due != null && misses == 0) return fail("nothing left of it");
         if (stacks == 0 && looks == 0) return gone(p, cargo != null ? "nothing stored" : "nothing fetched");
         return null;
     }
@@ -109,10 +120,15 @@ final class HouseTrip extends JobSteps {
         var here = p.blockPosition();
         int x = Math.clamp(here.getX(), house.min().getX() - 3, house.max().getX() + 3);
         int z = Math.clamp(here.getZ(), house.min().getZ() - 3, house.max().getZ() + 3);
-        var ground = tasks.seen(x, z);
+        return over(tasks, p, house, new BlockPos(x, 0, z), 2.5 + approaches);
+    }
+
+    /** To a place beside the house, on the ground as last seen there. */
+    static Skill over(Tasks tasks, EntityPlayerMPFake p, HomeStores.Building house, BlockPos beside, double near) {
+        var here = p.blockPosition();
+        var ground = tasks.seen(beside.getX(), beside.getZ());
         int y = ground != null && Math.abs(ground.y() + 1 - house.min().getY()) <= 6 ? ground.y() + 1 : house.min().getY() + 1;
-        var point = new BlockPos(x, y, z);
-        double near = 2.5 + approaches;
+        var point = beside.atY(y);
         return here.distSqr(point) > 32 * 32 ? ForestReturn.homeward(tasks, p, point, near) : new Walk(point, near).surveyTrip(here);
     }
 
@@ -120,9 +136,10 @@ final class HouseTrip extends JobSteps {
         if (misses >= MISSES || stacks >= STACKS) return null;
         if (want != null) return stacks > 0 ? null : from.equals(target) || target == null ? use(p, from, want) : null;
         if (due != null) {
-            long free = p.getInventory().getNonEquipmentItems().stream().filter(s -> s.isEmpty()).count();
-            full = stacks >= LOAD || free <= SPARE;
-            var pick = full ? null : homes().pick(p, house, due);
+            int free = (int) p.getInventory().getNonEquipmentItems().stream().filter(s -> s.isEmpty()).count();
+            if (load == null) load = new VisitLoad(free);
+            full = load.full(free);
+            var pick = full ? null : homes().pick(p, house, due, barred);
             if (pick == null) return null;
             // A teammate has the lid open. Everybody else in the house waits for a turn, though not all day.
             if (tasks.claims().inUse(p, pick.box()) && HouseWalk.within(p, pick.box()) && turns++ < TURNS) return new Turn(pick.box());
@@ -227,6 +244,8 @@ final class HouseTrip extends JobSteps {
         if (transfer != null && child instanceof AtBlock) {
             count(p);
             stacks++;
+            if (load != null) load.grabbed();
+            barred = null;
         } else if (placing != null && !(child instanceof HouseWalk)) {
             if (tasks.storage().laid(p, placing, house.name()))
                 Olympus.LOG.info("event=home_chest agent={} at={} home={}", p.getScoreboardName(), placing.toShortString(), house.name());
@@ -257,6 +276,13 @@ final class HouseTrip extends JobSteps {
         else if (transfer != null) {
             // The first look into a full box ends here. Its slots are known now, so the next choice is a better one.
             count(p);
+            if (transfer.verified() == 0) {
+                barred = target;
+                var eye = p.getEyePosition();
+                var between = p.level().players().stream().filter(other -> other != p && other.getBoundingBox().clip(eye, Vec3.atCenterOf(target)).isPresent()).map(other -> other.getScoreboardName()).toList();
+                Olympus.LOG.info("event=home_box_missed agent={} at={} chest={} item={} between={} detail=\"{}\"", p.getScoreboardName(), p.blockPosition().toShortString(), target.toShortString(),
+                        sending.item(), between, why);
+            }
             var entry = tasks.storage().remembered(p, target);
             if (entry == null || !tasks.storage().fresh(entry)) homes().missed(p, target);
             else if (cargo != null && homes().room(entry, sending.item()) == 0) misses--;

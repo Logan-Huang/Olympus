@@ -67,6 +67,8 @@ final class Runner {
     private double nearest = Double.POSITIVE_INFINITY, spotX = Double.NaN, spotZ;
     private int since, far;
     private double stoodX = Double.NaN, stoodZ;
+    /** Where the body last had to turn off the straight line. */
+    private double turnedX = Double.NaN, turnedZ;
     private int stood, pressing;
 
     Runner(double x, double y, double z, double radius, boolean wide) { this(x, y, z, radius, wide, false); }
@@ -89,6 +91,8 @@ final class Runner {
         if (!plan.wide() || aside || lead || plan.searching() || plan.busy() || course.isEmpty() && !plan.barren()) return 0;
         return course.length(x, z) + plan.beyond();
     }
+    /** All the ground the feet can get to has been seen, and none of it leads on. Somebody who stands in the way is no wall. */
+    boolean shutIn() { return plan.wide() && plan.barren() && !plan.crowded(); }
     /** On the direct line to the goal. */
     boolean straight() { return course.isEmpty(); }
 
@@ -99,19 +103,27 @@ final class Runner {
         this.z = z;
     }
 
+    /** Seen to be shut on this walk, see {@link LandRoute#shut}. */
+    boolean shut(Footpaths.Stand from, Footpaths.Stand to) { return plan.shut(from, to); }
+
     /** Steps out of the way of somebody who comes along the same line. */
     void aside(List<Step> steps) {
-        replan();
+        drop();
         steps.forEach(course::add);
         aside = true;
     }
 
     /** Forget the way but not the ground. */
-    void replan() {
+    private void drop() {
         course.clear();
         plan.drop();
-        plan.reconsider();
         aside = lead = false;
+    }
+
+    /** Something may have been in the way that has moved: what was not open is looked at again. */
+    void replan() {
+        drop();
+        plan.reconsider();
     }
 
     /** The walk may go down to this height from now on. Only what was too low before is looked at again. */
@@ -144,7 +156,7 @@ final class Runner {
             }
             return new Move(State.GOING, course.air(b));
         }
-        if (ticks - since > (!plan.wide() ? SHORT : plan.crowded() ? QUEUE : LONG)) return new Move(State.NO_WAY, null);
+        if (ticks - since > (!plan.wide() ? SHORT : plan.crowded() ? QUEUE : leaves() ? LONG + LONG / 2 : LONG)) return new Move(State.NO_WAY, null);
         if (!(Math.hypot(b.x() - stoodX, b.z() - stoodZ) <= STOOD)) {
             stoodX = b.x();
             stoodZ = b.z();
@@ -153,7 +165,7 @@ final class Runner {
         // Not in the small steps of somebody at work, nor to take the very place somebody has at the goal.
         if (ticks > pressing && (ticks - stood > WAIT || ticks - since > DANCE) && plan.wide() && (radius >= 1 || Math.hypot(x - b.x(), z - b.z()) > radius + PLACE) && ground.company()) {
             pressing = ticks + PRESS;
-            replan();
+            drop();
             plan.doubt();
         }
         if (ticks <= pressing) ground.press();
@@ -172,11 +184,18 @@ final class Runner {
             double length = Math.min(rest, look ? FAR : Course.LOOK);
             var lane = Lane.along(ground::at, b.x(), b.z(), dx / gap, dz / gap, length, 0.3, b.y());
             clear = lane.clear();
-            if (clear >= Math.min(need, length) && (look || !detour)) {
-                course.clear();
-                plan.drop();
-                detour = leaning = lead = false;
-                return new Move(State.GOING, Course.level(b, ground::at, dx, dy, dz, !through, run, clear < length ? clear : Double.POSITIVE_INFINITY));
+            // Under a goal that is much higher the open line ends at the foot of the wall. Somebody on stairs still comes nearer on it.
+            // The way out of a dead end begins where the line into it is open for a while. The wall or the water at its end is not forgotten there.
+            if (clear >= Math.min(need, length) && (look || !detour) && (level || gap - Math.min(need, length) >= Math.abs(dy) - 1)
+                    && !(look && length < need && plan.barred(b.x(), b.y(), b.z(), length, tried(b, dx / gap, dz / gap)))) {
+                var straight = Course.level(b, ground::at, dx, dy, dz, !through, run, clear < length ? clear : Double.POSITIVE_INFINITY);
+                // Too close to a block for one press of a key: the line is open and still nobody gets on along it.
+                if (!straight.push().equals(Gait.Push.NONE) || b.speed() > 0.01) {
+                    course.clear();
+                    plan.drop();
+                    detour = leaning = lead = false;
+                    return new Move(State.GOING, straight);
+                }
             }
             if (waiting && lane.danger() && clear < 1 && !patient) return new Move(State.HAZARD, null);
         }
@@ -189,6 +208,10 @@ final class Runner {
             return new Move(State.GOING, new Order(Course.brake(b), false, false, dx, dy, dz, 0));
         boolean fresh = !detour;
         detour = true;
+        if (fresh) {
+            turnedX = b.x();
+            turnedZ = b.z();
+        }
         if (waiting && !plan.searching() && !plan.ready()) {
             var here = new Cell((int) Math.floor(b.x()), (int) Math.floor(b.z()));
             var floor = ground.at(here);
@@ -206,6 +229,14 @@ final class Runner {
         }
         if (!waiting) extend();
         if (plan.ready() || plan.searching() && plan.advance(b.x(), b.z(), ground, budget)) {
+            if (waiting && plan.blind()) {
+                // From the far edge of its own block a body does not see the step down behind it. From the middle it does.
+                double cx = Math.floor(b.x()) + 0.5 - b.x(), cz = Math.floor(b.z()) + 0.5 - b.z();
+                if (Math.hypot(cx, cz) > 0.1) {
+                    plan.drop();
+                    return new Move(State.GOING, Course.level(b, ground::at, cx, 0, cz, true, false, Double.POSITIVE_INFINITY));
+                }
+            }
             if (plan.wide() && waiting && !plan.barren() && plan.length() > DETOUR * gap + SLACK) return new Move(State.NO_WAY, null);
             for (var step : plan.take()) course.add(step);
             if (waiting) course.join(b, ground::at);
@@ -265,6 +296,18 @@ final class Runner {
         }
         return new Move(State.GOING, order);
     }
+
+    /**
+     * This line leads past the place where the body turned off it before. In a long hollow the wall at its end is out of view again after a
+     * few steps back, and it would go to and fro in there.
+     */
+    private boolean tried(Body b, double ux, double uz) {
+        double px = turnedX - b.x(), pz = turnedZ - b.z();
+        return px * ux + pz * uz > 0 && Math.abs(px * uz - pz * ux) < PLACE;
+    }
+
+    /** A way was found that leads out of the place where the walk looked about for so long. It gets the time to be begun. */
+    private boolean leaves() { return !lead && !course.isEmpty() && course.last().cell().distance(spotX, spotZ) > 2 * SPOT; }
 
     /** Whether the walk has got anywhere since the last time it did. */
     private boolean gains(Body b) {

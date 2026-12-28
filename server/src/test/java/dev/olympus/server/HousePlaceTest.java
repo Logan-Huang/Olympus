@@ -31,4 +31,10 @@ class HousePlaceTest {
         assertEquals(" The house goes 28 blocks northwest of where you asked for it, around 67, 64, 173.",
                 PLACE.told(new BlockPos(67, 64, 173), 26, 14));
     }
+
+    @Test void behindTheOwnerItSaysHowFar() {
+        var middle = HousePlace.middle(new StudioSite.Origin(-44, 67, -23), 26, 14);
+        assertEquals(" The house goes 30 blocks north of where you asked for it, around -32, 67, -17.",
+                new HousePlace(new BlockPos(-32, 63, 20), Direction.SOUTH, false).told(middle, 26, 14));
+    }
 }

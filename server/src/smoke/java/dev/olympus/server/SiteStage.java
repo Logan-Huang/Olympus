@@ -23,6 +23,8 @@ final class SiteStage {
 
     /** Residents stand here on the deep flat ground of the SiteLab scenes. */
     static final int FLOOR = -51;
+    /** How far to the south the ground of this scene lies, see {@link LabRow}. */
+    static int shift;
 
     /** The drawing goes through a file, as an owner's does. */
     static SchematicPlan plan(MinecraftServer server, SchematicProbe.Spec spec) {
@@ -84,6 +86,34 @@ final class SiteStage {
             var stack = new ItemStack(item, Math.min(left, new ItemStack(item).getMaxStackSize()));
             left -= stack.getCount();
             check(p.getInventory().add(stack) && stack.isEmpty(), "Cannot carry " + id);
+        }
+    }
+
+    /**
+     * Nobody remembers the yards, groves, furnaces and places of a scene or a turn before. All of a server share that memory, and trees and furnaces that stood
+     * 400 to 2,500 blocks away in an older scene called people away from the next one.
+     */
+    static void forget(Tasks tasks) {
+        var claims = tasks.claims();
+        forget(claims, "yards", "groves", "chart");
+        forget(claims.loads, "kilns", "hurries", "permits", "stirred");
+        forget(claims.vision.forage, "seen", "missed", "spent", "bearings", "departures");
+    }
+
+    /** Empties the fields of these names, one level deeper where one is an object of its own. */
+    private static void forget(Object memory, String... names) {
+        try {
+            for (var name : names) {
+                var field = memory.getClass().getDeclaredField(name);
+                field.setAccessible(true);
+                var value = field.get(memory);
+                if (value instanceof Map<?, ?> map) map.clear();
+                else if (value instanceof java.util.Collection<?> list) list.clear();
+                else forget(value, java.util.Arrays.stream(value.getClass().getDeclaredFields()).filter(inner -> !java.lang.reflect.Modifier.isStatic(inner.getModifiers())
+                        && (Map.class.isAssignableFrom(inner.getType()) || java.util.Collection.class.isAssignableFrom(inner.getType()))).map(java.lang.reflect.Field::getName).toArray(String[]::new));
+            }
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
         }
     }
 

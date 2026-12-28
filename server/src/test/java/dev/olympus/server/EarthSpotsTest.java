@@ -25,6 +25,14 @@ class EarthSpotsTest {
         assertFalse(spots.isBare(new Cell(9, 70, 1), 101), "ground on another level is another place");
     }
 
+    @Test void aSideOfTheSiteIsBareAtWhateverHeightSomebodyStoodThere() {
+        spots.bare(new Cell(33, 68, 23), 100);
+        assertFalse(spots.isBare(new Cell(33, 63, 21), 101), "the height of the yard, inside the hill");
+        assertTrue(spots.isBareAt(33, 21, 101));
+        assertFalse(spots.isBareAt(33, 7, 101), "the next side");
+        assertFalse(spots.isBareAt(33, 21, 100 + EarthSpots.FORGET));
+    }
+
     @Test void aBarePlaceDoesNotSpoilTheGoodOneBesideIt() {
         spots.dug(new Cell(8, 64, 0), 0);
         spots.bare(new Cell(11, 64, 0), 100);

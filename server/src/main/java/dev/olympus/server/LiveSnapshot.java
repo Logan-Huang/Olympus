@@ -108,21 +108,21 @@ final class LiveSnapshot implements AutoCloseable {
     /** Active sites carry the same immutable view used for review. Archived sites stay compact. */
     record Site(String name, String status, List<String> workers, int completed, int total,
                 Integer x, Integer y, Integer z, int width, int depth, String fingerprint, Integer prefilled, Project preview,
-                String kind, Integer phase, List<Megabase.SectionView> sections, List<Megabase.Need> materials) {
+                String kind, Integer phase, List<Megabase.SectionView> sections, List<Megabase.Need> materials, String note) {
         Site(String name, String status, List<String> workers, int completed, int total, Integer x, Integer y, Integer z,
              int width, int depth, String fingerprint, Integer prefilled, Project preview) {
-            this(name, status, workers, completed, total, x, y, z, width, depth, fingerprint, prefilled, preview, null, null, null, null);
+            this(name, status, workers, completed, total, x, y, z, width, depth, fingerprint, prefilled, preview, null, null, null, null, null);
         }
         /** One row for a whole base. Its open sections do not appear a second time. */
         static Site of(Megabase.View v) {
             var b = v.base();
             return new Site(StudioDesigns.title(b.file()), v.status(), v.workers(), v.completed(), v.total(), b.x(), b.y(), b.z(),
-                    b.width(), b.length(), b.fingerprint(), null, null, "megabase", v.phase(), v.sections(), v.materials());
+                    b.width(), b.length(), b.fingerprint(), null, null, "megabase", v.phase(), v.sections(), v.materials(), null);
         }
         Site(SchematicArchive.Site saved) {
             this(StudioDesigns.title(saved.name()), saved.running() ? "waiting" : "stopped", List.of(),
                     saved.done().cardinality(), saved.targets(), saved.x(), saved.y(), saved.z(),
-                    saved.width(), saved.length(), saved.fingerprint(), null, null);
+                    saved.width(), saved.length(), saved.fingerprint(), null, null, null, null, null, null, saved.leftover());
         }
         Site(ConstructionJob assignment, Project view, List<String> crew) {
             this(view.name(), view.status(), List.copyOf(crew), view.completed(), view.total(),
@@ -178,6 +178,8 @@ final class LiveSnapshot implements AutoCloseable {
     final MaterialDesk access;
     /** What the crew of one site can build with, from its packs and the shared chests in walking distance. */
     MaterialAccess access(BlockPos center, List<EntityPlayerMPFake> crew) { return access.at(center, crew, storage); }
+    /** The wood to draw a house in at this place, or null for whatever grows there. */
+    String wood(BlockPos center) { return access.wood(center, storage, surface.groves); }
     DistrictLayout.Chart districtChart() { return surface.districtChart(); }
     private List<DistrictJobs.View> projects = List.of();
     private List<Site> sites = List.of();

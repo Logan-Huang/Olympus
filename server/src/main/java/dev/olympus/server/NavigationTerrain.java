@@ -28,6 +28,11 @@ import java.util.Map;
 final class NavigationTerrain {
     private static final double[] LEVELS = {0, 1, 0.5, -1.0 / 16, -0.5, -1};
     private static final double[] DESCENDING = {0, 1, 0.5, -1.0 / 16, -0.5, -1, -2, -3};
+    /**
+     * So far off the side of a wall is looked at where another piece hides its middle. From farther away the ends of a long shore would
+     * count as well, and who stands in a closed bay would go and look at them before they swim.
+     */
+    static final double FACES = 14;
     private final EntityPlayerMPFake player;
     private final ServerLevel level;
     private final Vec3 eye;
@@ -38,6 +43,13 @@ final class NavigationTerrain {
     private boolean surfaceOnly;
     private boolean roof;
     void roofTrip() { roof = true; }
+    private BlockPos bound;
+
+    /** Where this way leads, see {@link Doorways}. Without it every open door is a way, as for somebody who flees. */
+    NavigationTerrain bound(Vec3 goal) {
+        bound = BlockPos.containing(goal);
+        return this;
+    }
 
     // Only walking opts in. Building sites, sprint-jump lanes and emergency landings
     // still need ordinary traction. This view lasts for one movement decision.
@@ -217,6 +229,15 @@ final class NavigationTerrain {
         return floor.usable() && solidIce(level.getBlockState(BlockPos.containing(cell.x(), floor.y() - 0.01, cell.z())));
     }
 
+    /** On something that was built and not on the ground, over the house of a crew. */
+    boolean onHouse(List<Roofs.House> houses, Cell cell, double y) {
+        for (var house : houses) if (house.over(cell.x() + 0.5, y, cell.z() + 0.5)) {
+            var state = level.getBlockState(BlockPos.containing(cell.x(), y - 0.01, cell.z()));
+            return !Excavate.soil(state) && !Excavate.stairRock(state) && !state.is(BlockTags.SAND) && !state.is(Blocks.GRAVEL);
+        }
+        return false;
+    }
+
     boolean leaves(Cell cell) {
         var floor = at(cell);
         return floor.usable() && level.getBlockState(BlockPos.containing(cell.x(), floor.y() - 0.01, cell.z()))
@@ -261,7 +282,8 @@ final class NavigationTerrain {
             }
             return LandRoute.Look.HAZARD;
         }
-        if (obstructed(cell, from)) return LandRoute.Look.BARRIER;
+        var shut = obstructed(cell, from);
+        if (shut != null) return shut;
         // Level ground would show. Where the eyes meet nothing at all it goes down, where they meet the side of a step it goes up.
         return cast(x, from - 0.005, z).getType() == HitResult.Type.MISS ? LandRoute.Look.BELOW : LandRoute.Look.UNSEEN;
     }
@@ -275,23 +297,36 @@ final class NavigationTerrain {
         return column(hit, cell) && !level.getFluidState(hit.getBlockPos()).isEmpty();
     }
 
-    /** Whether what keeps this column from being walkable is itself in view, rather than something hiding the column. */
-    private boolean obstructed(Cell cell, double from) {
+    /** What keeps this column from being walkable, when it is itself in view and not something that hides the column. Null otherwise. */
+    private LandRoute.Look obstructed(Cell cell, double from) {
         double x = cell.x() + 0.5, z = cell.z() + 0.5;
         var low = cast(x, from + 0.5, z);
         var high = cast(x, from + 1.5, z);
         // A bank or trunk two blocks high shows its side at both heights. Nobody walks up that.
-        if (column(low, cell) && column(high, cell)) return true;
+        if (column(low, cell) && column(high, cell)) return LandRoute.Look.BARRIER;
+        // Along the front of a house one piece of the wall hides the middle of the next. The face of that one is in view all the same.
+        if (hidden(low, cell) && (low.getBlockPos().getX() == cell.x() || low.getBlockPos().getZ() == cell.z())
+                && cell.distance(eye.x, eye.z) <= FACES && faced(cell, from)) return LandRoute.Look.BARRIER;
         for (double offset : DESCENDING) {
             var floor = cast(x, from + offset - 0.005, z);
             if (!column(floor, cell) || floor.getDirection() != Direction.UP) continue;
             // Floor in view, and no room to stand on it: a branch, a fence or an animal in this very column.
             double y = floor.getLocation().y;
-            for (double body : new double[]{0.2, 1.1, 1.85}) if (hidden(cast(x, y + body, z), cell)) return false;
-            return true;
+            for (double body : new double[]{0.2, 1.1, 1.85}) if (hidden(cast(x, y + body, z), cell)) return null;
+            return LandRoute.Look.BARRIER;
         }
         // Looking right down into it, past the depth anyone would jump.
-        return !hidden(low, cell) && !hidden(high, cell) && !hidden(cast(x, from - 3.4, z), cell);
+        return !hidden(low, cell) && !hidden(high, cell) && !hidden(cast(x, from - 3.4, z), cell) ? LandRoute.Look.GAP : null;
+    }
+
+    /** Whether a side of this column that is turned to the eyes shows two blocks high. At most four looks. */
+    private boolean faced(Cell cell, double from) {
+        double x = Math.clamp(eye.x, cell.x() + 0.01, cell.x() + 0.99), z = Math.clamp(eye.z, cell.z() + 0.01, cell.z() + 0.99);
+        return x != eye.x && wall(x, cell.z() + 0.5, cell, from) || z != eye.z && wall(cell.x() + 0.5, z, cell, from);
+    }
+
+    private boolean wall(double x, double z, Cell cell, double from) {
+        return column(cast(x, from + 0.5, z), cell) && column(cast(x, from + 1.5, z), cell);
     }
 
     private static boolean hidden(BlockHitResult hit, Cell cell) {
@@ -608,6 +643,7 @@ final class NavigationTerrain {
                 || GardenStock.flower(state) || state.getBlock() instanceof net.minecraft.world.level.block.SaplingBlock || underfoot(state))
                 && !dangerous(state) && state.getCollisionShape(level, pos).isEmpty()
                 || state.is(BlockTags.WOODEN_DOORS) && state.getValue(net.minecraft.world.level.block.DoorBlock.OPEN)
+                    && (bound == null || !Doorways.barred(player, pos, bound))
                 || (state.is(BlockTags.SLABS) && pos.getY() + 0.5 <= y)
                 || drift(state) && driftTop(pos, state) <= y
                 || bedUnderfoot(pos,state) && y >= player.getY() || rung(pos, state);

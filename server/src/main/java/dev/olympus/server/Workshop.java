@@ -19,6 +19,8 @@ final class Workshop {
     /** Only keeps the log short. Nothing is decided by it. */
     private static final WorkshopPause REPORTED = new WorkshopPause();
     private static final Skill PROBE = new BuildRow.Settle();
+    /** Those that a job has set down for itself. Server thread only, like all of these. */
+    private static final PortableTables PORTABLE = new PortableTables();
     /** Tables that an interrupted job left standing, and since when. At most {@link SharedStations#LIMIT}. */
     private static final java.util.LinkedHashMap<SharedStations.Station, Integer> LEFT = new java.util.LinkedHashMap<>();
     /** The same tables on disk, so that a restart does not forget them. Null outside a session. */
@@ -29,6 +31,7 @@ final class Workshop {
     static void open(TableBook tables) {
         book = tables;
         LEFT.clear();
+        PORTABLE.clear();
         for (var table : tables.tables()) {
             LEFT.putLast(table, 0);
             STATIONS.learn(table);
@@ -40,6 +43,7 @@ final class Workshop {
         if (book != null) book.close();
         book = null;
         LEFT.clear();
+        PORTABLE.clear();
     }
 
     private static void keep() {
@@ -130,7 +134,7 @@ final class Workshop {
         var key = new WorkshopPause.Key(p.getUUID(), false);
         int now = p.level().getServer().getTickCount();
         if (PAUSE.waiting(key, now) || !PAUSE.again(key)) return null;
-        if (PAUSE.travel(key, now)) return new StationTrip(claims, "crafting_table", "no free cell beside the worker", key);
+        if (PAUSE.travel(key, now)) return new StationTrip(claims, "crafting_table", "no free cell beside the worker", key, false);
         PAUSE.refused(key, now, p.getBlockX(), p.getBlockZ());
         return null;
     }
@@ -160,7 +164,7 @@ final class Workshop {
         var at = p.blockPosition();
         return STATIONS.near(p.level().dimension().identifier().toString(), furnace, houses, at.getX(), at.getY(), at.getZ(),
                 p.level().getServer().getTickCount()).stream().map(s -> new BlockPos(s.x(), s.y(), s.z()))
-                .filter(pos -> Protection.permits(p, pos) && free(claims, p, pos, furnace));
+                .filter(pos -> Protection.permits(p, pos) && (furnace || !beyond(p, pos)) && free(claims, p, pos, furnace));
     }
 
     /** The crew has a table in the open near this worker, and somebody else is at it just now. */
@@ -172,8 +176,14 @@ final class Workshop {
     }
 
     /** A walk to one of them in the open, or null. */
-    static Skill shared(Claims claims, EntityPlayerMPFake p, boolean furnace) {
-        var pos = p.onGround() ? known(claims, p, furnace, false).findFirst().orElse(null) : null;
+    static Skill shared(Claims claims, EntityPlayerMPFake p, boolean furnace) { return shared(claims, p, furnace, at -> true); }
+
+    /** @param worth the ones that are worth the way */
+    static Skill shared(Claims claims, EntityPlayerMPFake p, boolean furnace, java.util.function.Predicate<BlockPos> worth) { return shared(claims, p, furnace, worth, at -> 0); }
+
+    /** @param way what a walk by way of each of them costs. Among equal ones the nearest is taken */
+    static Skill shared(Claims claims, EntityPlayerMPFake p, boolean furnace, java.util.function.Predicate<BlockPos> worth, java.util.function.ToDoubleFunction<BlockPos> way) {
+        var pos = p.onGround() ? known(claims, p, furnace, false).filter(worth).min(java.util.Comparator.comparingDouble(way)).orElse(null) : null;
         return pos == null ? null : new StationVisit(claims, station(p.level(), pos, furnace));
     }
 
@@ -183,12 +193,23 @@ final class Workshop {
      */
     static boolean waiting(Claims claims, EntityPlayerMPFake p, boolean furnace) {
         var key = new WorkshopPause.Key(p.getUUID(), furnace);
+        PAUSE.at(key, p.getBlockX(), p.getBlockZ());
         return PAUSE.waiting(key, p.level().getServer().getTickCount())
                 && (claims.inYard(p.blockPosition()) || PAUSE.here(key, p.getBlockX(), p.getBlockZ()));
     }
 
     static BlockPos visible(EntityPlayerMPFake p, Block type) {
-        return visible(p, type, pos -> true);
+        return visible(p, type, type == Blocks.CRAFTING_TABLE
+                ? pos -> !beyond(p, pos) && !PORTABLE.closed(table(p.level(), pos), p.getUUID()) : pos -> true);
+    }
+
+    /** This one has just looked for a way to that bench in vain. At a lodge of the 25th somebody with forty-six stones tried six times in a row. */
+    static void missed(EntityPlayerMPFake p, BlockPos bench) {
+        PAUSE.missed(p.getUUID(), bench.getX(), bench.getY(), bench.getZ(), p.level().getServer().getTickCount());
+    }
+
+    private static boolean beyond(EntityPlayerMPFake p, BlockPos bench) {
+        return PAUSE.beyond(p.getUUID(), bench.getX(), bench.getY(), bench.getZ(), p.level().getServer().getTickCount());
     }
 
     static BlockPos withinReach(EntityPlayerMPFake p, Block type, java.util.function.Predicate<BlockPos> eligible) {
@@ -248,6 +269,13 @@ final class Workshop {
     static Skill craft(Tasks tasks, EntityPlayerMPFake p, Direction forward, String recipe, int times, MineTrail trail) {
         if (!Craft.needsTable(recipe)) return new Craft(recipe, times);
         return new BenchJob(tasks, p.blockPosition().immutable(), forward, recipe, times, trail);
+    }
+
+    /** Two tools at one bench, so that nobody sets it up and packs it twice. The second one is left out when the pack does not pay for it. */
+    static Skill craft(Tasks tasks, EntityPlayerMPFake p, Direction forward, String recipe, String second) {
+        var job = new BenchJob(tasks, p.blockPosition().immutable(), forward, recipe, 1, null);
+        job.second = second;
+        return job;
     }
 
     static Skill rockPick(Tasks tasks, EntityPlayerMPFake p, Direction forward, MineTrail trail) {
@@ -341,7 +369,7 @@ final class Workshop {
         return job;
     }
 
-    private static BlockPos temporaryBench(Tasks tasks, EntityPlayerMPFake p, Direction forward) {
+    static BlockPos temporaryBench(Tasks tasks, EntityPlayerMPFake p, Direction forward) {
         // A one-wide stair has no level side alcove. The previous, lower
         // tread often has a visible top face. Only borrow a dry empty cell.
         for (var side : new Direction[]{forward.getClockWise(), forward.getCounterClockWise(), forward.getOpposite(), forward}) {
@@ -384,6 +412,8 @@ final class Workshop {
         private FrameKit.Batch exact;
         private boolean gift;
         private boolean rockPick;
+        /** One more tool while the bench stands there. */
+        private String second;
         private BlockPos fixedSpot;
         private boolean emergency;
         private int waitForToss;
@@ -491,6 +521,13 @@ final class Workshop {
                 returned = true;
                 return Walk.climbToSafety(fixedSpot);
             }
+            if (crafted && second != null) {
+                var more = second;
+                second = null;
+                var bench = placed != null ? placed : visible(actor, Blocks.CRAFTING_TABLE);
+                if (bench != null && CraftPlan.prepare(more, 1, 3, MenuActions.inventory(actor)).isPresent())
+                    return new Workbench(tasks.claims(), new Craft(more, 1), bench, this);
+            }
             if (crafted && placed == null && !returned && actor.blockPosition().distSqr(home) > 4) {
                 returned = true;
                 return new Walk(home, 1.25);
@@ -510,6 +547,7 @@ final class Workshop {
                             : rockPick ? Craft.rockPick() : new Craft(recipe, times), table, this);
             var step = installation(tasks, actor, forward, false, trail);
             candidate = step.placement();
+            if (step.looks()) preparations--;
             // Nobody walks off to set up a table for a craft that cannot be paid.
             if (candidate != null || step.action() instanceof StationTrip) {
                 var stock = MenuActions.inventory(actor);
@@ -521,7 +559,17 @@ final class Workshop {
 
         /** Its own table stays this job's until it is packed. Whoever was in the way there is gone a moment later. */
         @Override boolean recover(EntityPlayerMPFake actor, Skill failed) {
-            return failed instanceof Gather && left() != null && ++packs < PACKS && actor.level().getBlockState(placed).is(Blocks.CRAFTING_TABLE);
+            // The first tool is there. The second one is not worth a try more.
+            if (failed instanceof Workbench && crafted) return true;
+            if (!(failed instanceof Gather) || left() == null) return false;
+            if (actor.level().getBlockState(placed).is(Blocks.CRAFTING_TABLE)) return ++packs < PACKS;
+            // It is down, and somebody else has it or it rolled away. What it was for is made all the same. A miner's chest and a rescue go by their own rules.
+            if (!crafted || cacheTable != null || emergency) return false;
+            recovered = true;
+            PORTABLE.over(table(actor.level(), placed), actor.getUUID());
+            gone(table(actor.level(), placed));
+            Olympus.LOG.info("event=workbench_lost agent={} recipe={} at={} reason=\"{}\"", actor.getScoreboardName(), recipe, placed.toShortString(), failed.detail());
+            return true;
         }
 
         @Override void completed(EntityPlayerMPFake actor, Skill child) {
@@ -535,12 +583,14 @@ final class Workshop {
                 // It stands there and is this job's to take down, whoever claimed the cell.
                 owner = actor;
                 placed = candidate;
+                PORTABLE.placed(table(actor.level(), placed), actor.getUUID());
                 if (!tasks.claims().acquire(actor, candidate, this)) fail("new workbench claimed");
             } else if (child instanceof Workbench) {
                 crafted = true;
                 if (placed == null) tasks.claims().release(this);
             } else if (child instanceof Gather) {
                 recovered = true;
+                PORTABLE.over(table(actor.level(), placed), actor.getUUID());
                 gone(table(actor.level(), placed));
                 Olympus.LOG.info("event=workbench_packed agent={} recipe={}", actor.getScoreboardName(), recipe);
             }
@@ -549,19 +599,68 @@ final class Workshop {
         @Override public void stop(EntityPlayerMPFake actor) {
             super.stop(actor);
             tasks.claims().release(this);
+            if (placed != null) PORTABLE.over(table(actor.level(), placed), actor.getUUID());
             if (left() != null && actor.level().getBlockState(placed).is(Blocks.CRAFTING_TABLE)) Workshop.left(actor.level(), placed);
             owner = null;
         }
     }
 
-    record Installation(Skill action, BlockPos placement) {}
+    record Installation(Skill action, BlockPos placement) {
+        /** Not chosen yet. The same choice goes on in the next tick. */
+        boolean looks() { return this == LOOKS; }
+    }
+
+    /** Whether somebody loses the way out by it is asked for one place a tick, see {@link AisleTurns}. */
+    private static final class Turn {
+        private boolean waits;
+
+        boolean free(Claims claims, EntityPlayerMPFake p, BlockPos spot, boolean furnace) {
+            var pens = waits ? null : claims.pens(p, spot, p.blockPosition(), furnace);
+            waits = pens == null;
+            return Boolean.FALSE.equals(pens);
+        }
+    }
+
+    private static final Installation LOOKS = new Installation(new Skill() {
+        @Override public Outcome tick(EntityPlayerMPFake p) { return Outcome.SUCCESS; }
+        @Override public String detail() { return "looking for a place beside the furnaces"; }
+        @Override public void stop(EntityPlayerMPFake p) {}
+    }, null);
+
+    /** Chooses until it has something to do, as one step of whoever asked for it. */
+    private static final class Choice extends JobSteps {
+        private final java.util.function.Function<EntityPlayerMPFake, Installation> installs;
+        private boolean chosen;
+
+        Choice(java.util.function.Function<EntityPlayerMPFake, Installation> installs) { this.installs = installs; }
+
+        @Override String name() { return "furnace"; }
+        @Override public String skillName() { return "installing"; }
+        @Override Skill next(EntityPlayerMPFake p) {
+            if (chosen) return null;
+            var next = installs.apply(p);
+            chosen = !next.looks();
+            return next.action();
+        }
+    }
 
     static Installation fieldOven(Tasks tasks, EntityPlayerMPFake p) {
         return installation(tasks, p, p.getDirection(), true, null);
     }
 
+    /**
+     * The same for a furnace of the crew, along the edge of its yard: the path in front of it stays free, and everybody passes there. The
+     * first step is a walk to that edge. Where it has no dry ground in sight the furnace goes anywhere.
+     */
+    static Skill siteFurnace(Tasks tasks, EntityPlayerMPFake p) {
+        if (tasks.claims().lane(p.blockPosition(), p.getUUID()) || PAUSE.rimless(p.getUUID(), p.level().getServer().getTickCount()) || !p.level().canSeeSky(p.blockPosition()))
+            return furnace(tasks, p, p.getDirection(), null);
+        return new StationTrip(tasks.claims(), "furnace", "not at the yard", new WorkshopPause.Key(p.getUUID(), true), true);
+    }
+
     static Skill furnace(Tasks tasks, EntityPlayerMPFake p, Direction forward, MineTrail trail) {
-        return installation(tasks, p, forward, true, trail).action();
+        var first = installation(tasks, p, forward, true, trail);
+        return first.looks() ? new Choice(actor -> installation(tasks, actor, forward, true, trail)) : first.action();
     }
 
     // A furnace flush with the yard leaves a one-block pit when packed.
@@ -583,7 +682,63 @@ final class Workshop {
         if (tasks.claims().building(pos)) return StationRefusal.Cause.BUILDING;
         if (!Protection.permits(p, pos)) return StationRefusal.Cause.PROTECTED;
         if (p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(pos))) return StationRefusal.Cause.BODY;
+        // Somebody works there. At a lodge of the 25th the third furnace was refused at the same cell sixteen times in a row for that.
+        if (tasks.claims().inUse(p, pos)) return StationRefusal.Cause.OCCUPIED;
+        // One beside the other along the yard, and nobody has to get behind one of them.
+        if (furnace && tasks.claims().misplaced(p, pos) instanceof StationRefusal.Cause cause) return cause;
+        if (furnace && (tasks.claims().loads.shuts(SiteKiln.cell(pos)) || tasks.claims().lane(p.blockPosition(), p.getUUID()) && !tasks.claims().rim(pos)))
+            return StationRefusal.Cause.ROW;
         return furnace && underEave(p, pos) ? StationRefusal.Cause.EAVE : null;
+    }
+
+    /** Ticks without coming nearer to the middle of the own cell after which that is given up. */
+    private static final int LEANS = 100;
+
+    /**
+     * The ground under the middle of the body. Whoever stands on the edge of a table or a furnace hangs over the cell beside it. In a world with ten minutes of
+     * life somebody with two furnaces in the pack walked to the air over the path for 600 ticks. Two blocks right below the worker.
+     */
+    private static BlockPos under(EntityPlayerMPFake p) {
+        var at = p.blockPosition();
+        for (int i = 0; i < 2 && p.level().getBlockState(at.below()).getCollisionShape(p.level(), at.below()).isEmpty(); i++) at = at.below();
+        return at;
+    }
+
+    /** The next place along the row of the crew's furnaces that the arm gets to from here, or null. Fourteen cells at most, see {@link RowReach}. */
+    private static BlockPos inRow(Tasks tasks, EntityPlayerMPFake p, Turn turn) {
+        var claims = tasks.claims();
+        var here = p.blockPosition();
+        if (!claims.lane(here, p.getUUID())) return null;
+        for (var out : Direction.Plane.HORIZONTAL)
+            if (claims.rim(here.relative(out)) && along(tasks, p, out, front -> claims.lane(front, p.getUUID()), spot -> turn.free(claims, p, spot, true)) instanceof BlockPos spot) return spot;
+        return null;
+    }
+
+    /** The next place of a row that stands on this side of the worker. @param path where people may stand in front of it, @param free asked last of all */
+    static BlockPos along(Tasks tasks, EntityPlayerMPFake p, Direction out, java.util.function.Predicate<BlockPos> path, java.util.function.Predicate<BlockPos> free) {
+        var here = p.blockPosition();
+        var terrain = new NavigationTerrain(p);
+        var along = out.getClockWise();
+        var floors = new Integer[2][RowReach.SIDE];
+        for (int way = 0; way < 2; way++) for (int i = 0; i < RowReach.SIDE; i++) {
+            var front = here.relative(along, way == 0 ? i + 1 : -i - 1);
+            var floor = path.test(front) ? terrain.at(new NavigationRoute.Cell(front.getX(), front.getZ())) : null;
+            floors[way][i] = floor == null || !floor.usable() ? null : (int) Math.floor(floor.y());
+        }
+        int[] open = {RowReach.open(here.getY(), floors[0]), RowReach.open(here.getY(), floors[1])};
+        for (var next : RowReach.SPOTS) {
+            int side = Math.abs(next.along()), way = next.along() > 0 ? 0 : 1;
+            if (side > 0 && side > open[way]) continue;
+            var spot = here.relative(out).relative(along, next.along()).atY((side == 0 ? here.getY() : floors[way][side - 1]) + next.up());
+            if (closed(tasks, p, spot, true) == null && !Place.occupied(p, spot) && Place.bare(p, spot) && Place.support(p, spot, true) != null && free.test(spot)) return spot;
+        }
+        return null;
+    }
+
+    private static Place set(Tasks tasks, String item, BlockPos at, boolean furnace, MineTrail trail) {
+        var place = tasks.place(item, at);
+        if (furnace) place.portableKiln();
+        return trail == null ? place.leavesWay() : place;
     }
 
     private static Installation installation(Tasks tasks, EntityPlayerMPFake p, Direction forward, boolean furnace, MineTrail trail) {
@@ -593,9 +748,17 @@ final class Workshop {
         Excavate recess = null;
         BlockPos drift = null;
         var refused = new StationRefusal();
+        var turn = new Turn();
         var key = new WorkshopPause.Key(p.getUUID(), furnace);
+        // Under the open sky there is no tunnel and no way back that a furnace could block.
+        boolean open = trail == null && p.level().canSeeSky(p.blockPosition());
+        if (furnace && trail == null && inRow(tasks, p, turn) instanceof BlockPos spot) {
+            PAUSE.cleared(key);
+            return new Installation(tasks.place(item, spot).portableKiln().leavesWay(), spot);
+        }
+        if (turn.waits) return LOOKS;
         for (var side : new Direction[]{forward.getClockWise(), forward.getCounterClockWise(), forward, forward.getOpposite()}) {
-            if (furnace && side.getAxis() == forward.getAxis()) continue;
+            if (furnace && !open && side.getAxis() == forward.getAxis()) continue;
             var pos = p.blockPosition().relative(side);
             // A mine can turn. The nominal heading alone cannot identify the stairs we came down.
             // Protect the support, feet and head of every recorded step from a permanent kiln.
@@ -624,10 +787,16 @@ final class Workshop {
             var point = Vec3.atCenterOf(pos);
             var hit = Sight.ray(p, point);
             if (hit == null) continue;
-            if (!Place.occupied(p, pos) && (hit.getType() == HitResult.Type.MISS && p.level().getBlockState(pos).isAir()
+            // Short grass is no obstacle. At a lodge of the 26th five of the first ten places beside the path had some, and people went ten blocks on with the furnace.
+            if (!Place.occupied(p, pos) && ((hit.getType() == HitResult.Type.MISS || Sight.hits(hit, pos)) && Place.bare(p, pos)
                     && Place.support(p, pos, true) != null || Place.stationSnow(p, pos) != null)) {
+                if (trail == null && !turn.free(tasks.claims(), p, pos, furnace)) {
+                    if (turn.waits) return LOOKS;
+                    refused.count(StationRefusal.Cause.WAY);
+                    continue;
+                }
                 PAUSE.cleared(key);
-                return new Installation(furnace ? tasks.place(item, pos).portableKiln() : tasks.place(item, pos), pos);
+                return new Installation(set(tasks, item, pos, furnace, trail), pos);
             }
             refused.count(Place.occupied(p, pos) ? StationRefusal.Cause.OCCUPIED : StationRefusal.Cause.FOOTING);
             if (Sight.hits(Sight.ray(p, Vec3.atBottomCenterOf(pos).add(0, .06, 0)), pos)
@@ -660,7 +829,7 @@ final class Workshop {
                     }
                     if (furnace) {
                         // Keep kilns outside the tunnel and every recorded return step, even on a bend.
-                        if (spot.getX() == p.getBlockX() || spot.getZ() == p.getBlockZ()
+                        if (!open && (spot.getX() == p.getBlockX() || spot.getZ() == p.getBlockZ())
                                 || trail != null && (trail.tread(spot) || trail.tread(spot.above())
                                 || trail.tread(spot.below()) || trail.tread(spot.below(2)))) continue;
                     }
@@ -670,10 +839,15 @@ final class Workshop {
                         continue;
                     }
                     if (Place.occupied(p, spot)) refused.count(StationRefusal.Cause.OCCUPIED);
-                    else if (Place.support(p, spot, true) != null && p.level().getBlockState(spot).isAir()
+                    else if (Place.support(p, spot, true) != null && Place.bare(p, spot)
                             || Place.stationSnow(p, spot) != null) {
+                        if (trail == null && !turn.free(tasks.claims(), p, spot, furnace)) {
+                            if (turn.waits) return LOOKS;
+                            refused.count(StationRefusal.Cause.WAY);
+                            continue;
+                        }
                         PAUSE.cleared(key);
-                        return new Installation(furnace ? tasks.place(item, spot).portableKiln() : tasks.place(item, spot), spot);
+                        return new Installation(set(tasks, item, spot, furnace, trail), spot);
                     } else refused.count(StationRefusal.Cause.FOOTING);
                 }
             }
@@ -691,13 +865,16 @@ final class Workshop {
         }
         // On a building site the next free ground is a few steps away. A mine keeps its station beside its own stairs.
         int now = p.level().getServer().getTickCount();
+        PAUSE.at(key, p.getBlockX(), p.getBlockZ());
         boolean waited = trail == null && PAUSE.waiting(key, now);
         // A body off the middle of its cell reaches into the next one, and the server refuses a block there.
         boolean leaning = refused.of(StationRefusal.Cause.BODY) > 0
                 && Vec3.atBottomCenterOf(p.blockPosition()).subtract(p.position()).horizontalDistance() > 0.2;
-        if (trail == null && (leaning || refused.of(StationRefusal.Cause.YARD) > 0) && PAUSE.travel(key, now))
-            return new Installation(leaning ? new Walk(p.blockPosition(), 0.17)
-                    : new StationTrip(tasks.claims(), item, refused.text(), key), null);
+        // On a slope or a bank it is the same as in a yard. The first fire of a lodge waited 2,600 ticks for nine cells of a hillside.
+        // Under a tree or between bushes a table finds no place either. 77 of 490 tools on the way were lost to that, and each came home with bare hands.
+        if (trail == null && (leaning || open || !furnace || refused.of(StationRefusal.Cause.YARD) > 0) && PAUSE.travel(key, now))
+            return new Installation(leaning ? new Walk(under(p), 0.17).nearing(LEANS)
+                    : new StationTrip(tasks.claims(), item, refused.text(), key, furnace && tasks.claims().lane(p.blockPosition(), p.getUUID())), null);
         if (trail == null && !waited) PAUSE.refused(key, now, p.getBlockX(), p.getBlockZ());
         return new Installation(new JobSteps() {
             @Override String name() { return "installing " + item; }

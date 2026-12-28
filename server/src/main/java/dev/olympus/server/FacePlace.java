@@ -121,6 +121,8 @@ final class FacePlace implements Skill {
         }
         if (!level.getBlockState(target).is(block) || player.getInventory().countItem(block.asItem()) != before - 1)
             return fail("placement unconfirmed at " + target.toShortString());
+        TrailWalk.shuts(player, target, wet ? "dam" : "face");
+        TrailWalk.changed(level, target);
         detail = "placed " + net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block).getPath()
                 + " at " + target.toShortString();
         return Outcome.SUCCESS;

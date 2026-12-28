@@ -60,6 +60,9 @@ final class Prospect extends JobSteps {
         return java.util.List.copyOf(nearby);
     }
 
+    /** A diamond that this miner has begun with, or has not picked up yet. */
+    boolean gem() { return lastProduct == Items.DIAMOND; }
+
     private int value(EntityPlayerMPFake p, Item product, boolean returning) {
         if (product == Items.DIAMOND) return 7;
         if (returning || goal == Goal.LAVA) return 0;
@@ -110,6 +113,8 @@ final class Prospect extends JobSteps {
     private Direction attempted;
     private boolean deeperStair;
     private int caveSteps;
+    /** The last step went along a cave, and the body may still be on the move. */
+    private boolean striding;
     private int sampled;
     private BlockPos sampleOrigin;
     private BlockPos stairhead;
@@ -233,6 +238,16 @@ final class Prospect extends JobSteps {
             firstStone = stone(p);
             firstIron = inv.countItem(Items.RAW_IRON);
         }
+        if (striding) {
+            striding = false;
+            var on = onward(p);
+            if (on != null) return on;
+            // Whatever comes instead of the next step is aimed from a body at rest.
+            if (p.onGround() && !p.isInLiquid() && p.getDeltaMovement().horizontalDistance() >= 0.03) {
+                collecting = true;
+                return new Center();
+            }
+        }
         if (fleeing != null) return fail(threat + " beside the face at " + fleeing.toShortString());
         // Whoever has just filled a crater or left a house still stands there.
         if (cuts == 0 && strides == 0 && Craters.homeGround(p.level(), p.blockPosition())) return fail(HOME_GROUND);
@@ -339,26 +354,8 @@ final class Prospect extends JobSteps {
             var pos = here.offset(side);
             if (pos.getY() < DIAMOND_LEVEL - 1 || trail.tread(pos) || claims.inYard(pos) || claims.building(pos)
                     || !Protection.permits(p, pos)) continue;
-            var face = side.getY() >= 2 ? Vec3.atBottomCenterOf(pos).add(0, 0.006, 0)
-                    : side.getY() < 0 ? Vec3.atCenterOf(pos).add(0, 0.47, 0) : Vec3.atCenterOf(pos);
-            if (side.getY() == 1 && Math.abs(side.getX() * side.getZ()) == 1 && !seam.isEmpty()) {
-                var x = face.add(-0.48 * side.getX(), 0, 0);
-                face = Sight.hits(Sight.ray(p, x), pos) ? x : face.add(0, 0, -0.48 * side.getZ());
-            } else if (side.getY() == 1 && Math.abs(side.getX() * side.getZ()) >= 2) {
-                // Through a sample slit the near edge is visible. Around
-                // a corner opened by a vein the opposite edge can be visible.
-                var edge = new Vec3(Math.abs(side.getX()) == 1 ? 0.48 * side.getX() : 0, 0,
-                        Math.abs(side.getZ()) == 1 ? 0.48 * side.getZ() : 0);
-                face = !seam.isEmpty() && Sight.hits(Sight.ray(p, face.add(edge)), pos)
-                        ? face.add(edge) : face.subtract(edge);
-            }
-            if (!Sight.hits(Sight.ray(p, face), pos)) {
-                // The block over a foot-level vein often hides its centre
-                // while leaving its near face exposed.
-                if (side.getY() != 0) continue;
-                face = face.add(-0.48 * Integer.signum(side.getX()), 0, -0.48 * Integer.signum(side.getZ()));
-                if (!Sight.hits(Sight.ray(p, face), pos)) continue;
-            }
+            var face = seen(p, side, pos);
+            if (face == null) continue;
             var state = p.level().getBlockState(pos);
             if (depth < 0 && (state.is(Blocks.SCULK) || state.is(Blocks.SCULK_VEIN)
                     || state.is(Blocks.SCULK_SHRIEKER) || state.is(Blocks.SCULK_SENSOR))) {
@@ -413,9 +410,7 @@ final class Prospect extends JobSteps {
             var follow = exposeBorder(p, here);
             if (follow != null) { borderCuts++; return follow; }
         }
-        // Rubble is no reason to climb home without the obsidian. It only has to leave room for one more stack.
-        if (strides >= 8 || returning || goal != Goal.LAVA && packHeavy(p) || !iron && inv.countItem(Items.RAW_IRON) > firstIron
-                && inv.countItem(Items.RAW_IRON) >= 3) return null;
+        if (enough(p, iron, returning)) return null;
         attempted = null;
         Direction bank = null;
         if (goal != Goal.STONE && upgraded && !blind && !trail.nearBridge(here)) {
@@ -426,25 +421,12 @@ final class Prospect extends JobSteps {
             // A shared diamond stair can continue for another 74 levels
             // below the iron landing. Follow a visible vein a few steps,
             // then turn out of the stair instead of following it to bedrock.
-            if (depth > targetLevel && (depth < 48 || trail.reachesRavine() || underRock(p))
-                    && (route == null || !route.ore() && route.feet().getY() == depth)) {
-                bank = CaveRoute.bankStep(p, trail, claims, passage == null ? forward : passage);
-            }
+            bank = bank(p, route, targetLevel);
             if (bank != null) {
                 if (passage != bank) Olympus.LOG.info("event=cave_bank agent={} lip={} along={}",
                         p.getScoreboardName(), here.toShortString(), bank);
                 attempted = passage = forward = bank;
-            } else if (route != null && route.feet().getY() >= Math.min(targetLevel - (!iron && route.ore() ? 3 : 0), depth)
-                    && (route.ore() || route.feet().getY() < depth && depth > targetLevel
-                    || route.chamber() && caveSteps < 8 && !trail.nearLimit()
-                    || trail.length() < 90 && (iron || caveSteps < 4
-                    || caveSteps < 16 && claims.nearSettlement(here)))) {
-                attempted = passage = route.heading();
-                if (++caveSteps == 1 || route.ore())
-                    Olympus.LOG.info("event=cave_route agent={} target={} visibleOre={}", p.getScoreboardName(),
-                            route.feet().toShortString(), route.ore());
-                return new Walk(route.feet(), 0.32, true);
-            }
+            } else if (leads(route, here, iron, targetLevel)) return stride(p, route);
         }
         if (bank == null) passage = null;
         if (bank == null && (depth <= targetLevel + 1 && goal == Goal.DIAMOND && iron
@@ -580,7 +562,7 @@ final class Prospect extends JobSteps {
             if (repair == null) return fail("need cobblestone for a landing");
             if (!overWater && Place.support(p, step, false) != null && p.level().getBlockState(step).isAir()) {
                 repairedFrom = here;
-                return tasks.place(repair, step);
+                return tasks.place(repair, step).toStepOn();
             }
             // If there is no lower support, crouch to expose the side of our own tread.
             // The bridge skill verifies the anchor at every step and checks the target again at click time.
@@ -832,6 +814,91 @@ final class Prospect extends JobSteps {
         cuttingRoof = true;
         roofCuts++;
         return new Excavate(claims, pos, rock, face);
+    }
+
+    /**
+     * The next cell of the cave for somebody who is still walking, chosen after the same looks as from a stand. Null as soon as there may
+     * be anything else to do: the miner then comes to rest, and everything is looked at again from there. One look at the near rock and
+     * one at the four neighbours for each cell, as before.
+     */
+    private Walk onward(EntityPlayerMPFake p) {
+        var inv = p.getInventory();
+        var here = p.blockPosition();
+        if (blind || fleeing != null || source != null || breach != null || lastOre != null || lastProduct != null || !seam.isEmpty()
+                || !p.onGround() || p.isInLiquid() || p.getHealth() <= 6 || found.test(p) || visibleLava(p, here) != null) return null;
+        trail.record(p, here);
+        boolean iron = goal != Goal.IRON && FieldKit.advancedPick(p);
+        boolean torch = strides >= 8 && !marker && depth < 55 && inv.countItem(Items.TORCH) > 0;
+        if (torch || cuts >= 32 || enough(p, iron, inv.countItem(Items.DIAMOND) > firstDiamonds)
+                || !FieldKit.advancedPick(p) && inv.countItem(Items.STONE_PICKAXE) == 0
+                || Excavate.pick(p, Blocks.STONE.defaultBlockState()) < 0
+                || p.hasEffect(net.minecraft.world.effect.MobEffects.DARKNESS)
+                || iron && goal == Goal.DIAMOND && !FieldKit.reserve(p, trail).canWorkBranch()) return null;
+        var offset = p.position().subtract(Vec3.atBottomCenterOf(here));
+        if (Math.max(Math.abs(offset.x), Math.abs(offset.z)) > 0.19 || trail.nearBridge(here)) return null;
+        for (var side : VEIN) {
+            var pos = here.offset(side);
+            if (trail.tread(pos) || seen(p, side, pos) == null) continue;
+            var state = p.level().getBlockState(pos);
+            if (Excavate.ore(state) && value(p, ExposedOre.product(state), false) > 0 || state.is(Blocks.SCULK) || state.is(Blocks.SCULK_VEIN)
+                    || state.is(Blocks.SCULK_SHRIEKER) || state.is(Blocks.SCULK_SENSOR)) return null;
+        }
+        int targetLevel = goal == Goal.LAVA ? LavaMine.LEVEL : iron ? trail.branchLevel(here) : 16;
+        var route = CaveRoute.next(p, trail, claims, passage == null ? forward : passage, product -> value(p, product, false));
+        return leads(route, here, iron, targetLevel) && bank(p, route, targetLevel) == null ? stride(p, route) : null;
+    }
+
+    /** Rubble is no reason to climb home without the obsidian. It only has to leave room for one more stack. */
+    private boolean enough(EntityPlayerMPFake p, boolean iron, boolean returning) {
+        int raw = p.getInventory().countItem(Items.RAW_IRON);
+        return strides >= 8 || returning || goal != Goal.LAVA && packHeavy(p) || !iron && raw > firstIron && raw >= 3;
+    }
+
+    private Direction bank(EntityPlayerMPFake p, CaveRoute.Choice route, int targetLevel) {
+        return depth > targetLevel && (depth < 48 || trail.reachesRavine() || underRock(p))
+                && (route == null || !route.ore() && route.feet().getY() == depth)
+                ? CaveRoute.bankStep(p, trail, claims, passage == null ? forward : passage) : null;
+    }
+
+    private boolean leads(CaveRoute.Choice route, BlockPos here, boolean iron, int targetLevel) {
+        return route != null && route.feet().getY() >= Math.min(targetLevel - (!iron && route.ore() ? 3 : 0), depth)
+                && (route.ore() || route.feet().getY() < depth && depth > targetLevel
+                || route.chamber() && caveSteps < 8 && !trail.nearLimit()
+                || trail.length() < 90 && (iron || caveSteps < 4
+                || caveSteps < 16 && claims.nearSettlement(here)));
+    }
+
+    /** One cell on. The walk ends just before the middle while the body still moves, so that the next step can follow without a stop. */
+    private Walk stride(EntityPlayerMPFake p, CaveRoute.Choice route) {
+        attempted = passage = route.heading();
+        if (++caveSteps == 1 || route.ore())
+            Olympus.LOG.info("event=cave_route agent={} target={} visibleOre={}", p.getScoreboardName(),
+                    route.feet().toShortString(), route.ore());
+        striding = true;
+        return new Walk(route.feet(), 0.3, true).through();
+    }
+
+    /** The point through which a block near the stance is seen, or null while something hides it. */
+    private Vec3 seen(EntityPlayerMPFake p, BlockPos side, BlockPos pos) {
+        var face = side.getY() >= 2 ? Vec3.atBottomCenterOf(pos).add(0, 0.006, 0)
+                : side.getY() < 0 ? Vec3.atCenterOf(pos).add(0, 0.47, 0) : Vec3.atCenterOf(pos);
+        if (side.getY() == 1 && Math.abs(side.getX() * side.getZ()) == 1 && !seam.isEmpty()) {
+            var x = face.add(-0.48 * side.getX(), 0, 0);
+            face = Sight.hits(Sight.ray(p, x), pos) ? x : face.add(0, 0, -0.48 * side.getZ());
+        } else if (side.getY() == 1 && Math.abs(side.getX() * side.getZ()) >= 2) {
+            // Through a sample slit the near edge is visible. Around
+            // a corner opened by a vein the opposite edge can be visible.
+            var edge = new Vec3(Math.abs(side.getX()) == 1 ? 0.48 * side.getX() : 0, 0,
+                    Math.abs(side.getZ()) == 1 ? 0.48 * side.getZ() : 0);
+            face = !seam.isEmpty() && Sight.hits(Sight.ray(p, face.add(edge)), pos)
+                    ? face.add(edge) : face.subtract(edge);
+        }
+        if (Sight.hits(Sight.ray(p, face), pos)) return face;
+        // The block over a foot-level vein often hides its centre
+        // while leaving its near face exposed.
+        if (side.getY() != 0) return null;
+        face = face.add(-0.48 * Integer.signum(side.getX()), 0, -0.48 * Integer.signum(side.getZ()));
+        return Sight.hits(Sight.ray(p, face), pos) ? face : null;
     }
 
     /** Center the feet on the current visible tread, keeping movement entirely on that support.

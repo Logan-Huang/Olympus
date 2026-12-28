@@ -60,7 +60,7 @@ final class EdgeReturnProbe {
         if (!p.isAlive() || p.getHealth() < 20 || p.isInLava() || p.isOnFire() || ticks > 900)
             throw new AssertionError("Stuck tick=" + ticks + " at " + p.position() + " HP " + p.getHealth());
         if (p.isInWater()) {
-            exit.escape(p, true, tasks.claims());
+            exit.escape(p, true, tasks.claims(), tasks.claims());
             return false;
         }
         exit.remember(p, ticks);

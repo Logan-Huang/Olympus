@@ -20,6 +20,10 @@ final class BlueprintLibrary implements AutoCloseable {
     private final ExecutorService worker = Executors.newSingleThreadExecutor(Thread.ofVirtual()
             .name("Olympus preview").factory());
     private record Load(Selection plan, String error, CustomHouse custom, SchematicPlan schematic) {
+        /** Still on the thread that reads files. The server thread finds the draft ready when the owner orders the house. */
+        Load {
+            if (schematic != null) schematic.draft();
+        }
         Load(Selection plan, String error) { this(plan,error,null,null); }
         Load(Selection plan, String error, CustomHouse custom) { this(plan,error,custom,null); }
     }

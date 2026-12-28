@@ -30,11 +30,14 @@ import java.util.UUID;
  * 245 waits for the crew's own founding home. 246 says "build a house near me" with no Studio design saved.
  * 247 says it with one saved. The order starts where the shipped chat route does after its permission checks,
  * from a point the owner could stand on. Finding that point reads the heightmap, for the test's owner only.
- * With {@code houseBoot} the first server of a pair stops at half a house, and the second must finish that house.
+ * With {@code houseBoot} save and return the first server of a pair stops at half a house, and the second must finish that house.
+ * With order and ordered it stops at the order, and any number of second ones begin with the order from that same state ({@link OrderCut},
+ * which says what is not as in one piece: jobs begin afresh, and the crew has forgotten its paths, its finds of wood and stone and its dams).
  * The probe logs what every resident is doing at intervals, so a stall names its reason.
  * {@link PocketWatch} counts how long each resident stood in a pocket without a way out on foot.
  * {@link TreeAudit} counts the trees the crew left half cut. {@code houseAfter} keeps the world running that many
  * ticks after the house stands, as an owner does, so that trees the crew still finishes do not count as left behind.
+ * {@code houseStop} ends the run that many ticks after the order, for the question how fast a crew gets to work ({@link StartCount}).
  */
 public final class OrdinaryHouseProbe {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
@@ -46,6 +49,10 @@ public final class OrdinaryHouseProbe {
     private static final String DESIGN_NAME = System.getProperty("olympus.test.houseDesign", "small");
     /** The two houses of the live game, drawn at the moment of the order from what the crew has seen by then. */
     private static final boolean DRAWN = DESIGN_NAME.equals("lodge") || DESIGN_NAME.equals("cottage");
+    /** Another wood for those two than the first one that the survey offers, birch where most trees are oaks. Then the wood of the house is the rare one. */
+    private static final String WOOD = System.getProperty("olympus.test.houseWood", "");
+    /** Those two with glass where their stone bricks are. */
+    private static final boolean GLASS = Boolean.getBoolean("olympus.test.houseGlass");
 
     private final int budget = Integer.getInteger("olympus.test.houseTicks", 48_000);
     private final int crew = Math.clamp(Integer.getInteger("olympus.test.houseCrew", 10), 3, Roster.SLOTS.size());
@@ -59,8 +66,14 @@ public final class OrdinaryHouseProbe {
     private int departedSlot;
     private boolean replaced;
     private static final String BOOT = System.getProperty("olympus.test.houseBoot", "");
+    private static final boolean ORDERED = BOOT.equals("ordered");
+    private OrderCut cut;
+    /** The tick this boot began with, not zero after an {@link OrderCut}. */
+    private int first;
     private final int every = Integer.getInteger("olympus.test.houseLog", 600);
     private final int after = Integer.getInteger("olympus.test.houseAfter", 0);
+    private final int stopAt = Integer.getInteger("olympus.test.houseStop", 0);
+    private StartCount start;
     private final Map<String, Integer> deaths = new HashMap<>();
     private int finishedAt = -1;
     private TreeAudit audit;
@@ -72,13 +85,20 @@ public final class OrdinaryHouseProbe {
     private Object lastEvent;
     private String lastStatus = "";
     private int ticks, projects, siteTick = -1, firstBlock = -1;
+    /** Most blocks that stood so far, and since when. */
+    private int most, lastBlock = -1;
     private Object lastProject;
     private boolean ordered, interrupted;
+    /** The longest tick of a hundred after the order, when everybody asks at once. */
+    private long worst;
+    private int worstAt;
     private int orderedAt;
     private BlockPos stand;
     private long started;
     private OrderTimeline timeline;
+    private PillarWatch pillars;
     private final WayCount ways = new WayCount(LOG);
+    private final HomeSplit home = new HomeSplit(LOG);
 
     public static List<String> crew() {
         return Roster.SLOTS.subList(0, Math.clamp(Integer.getInteger("olympus.test.houseCrew", 10), 3, Roster.SLOTS.size()));
@@ -89,7 +109,13 @@ public final class OrdinaryHouseProbe {
     public boolean tick(MinecraftServer server, java.util.function.Consumer<String> command) {
         var list = server.getPlayerList();
         var world = server.overworld();
-        if (ticks == 0) {
+        if (ORDERED && ticks == 0) {
+            if (cut == null) cut = new OrderCut(server, LOG);
+            if (!cut.ready(server, crew(), OrdinaryHouseProbe.<Initiative>field(OrdinaryHouseProbe.<AgentManager>field(null, "manager"), "initiative"))) return false;
+            check(cut.tick() == askAt, "The order was saved at tick " + cut.tick() + " and is asked for at " + askAt);
+            begin(server, world);
+            first = ticks = askAt - 1;
+        } else if (ticks == 0) {
             if (list.getPlayerCount() < crew) return false;
             for (var slot : crew()) {
                 var p = list.getPlayer(new Agent(slot, slot).id());
@@ -108,6 +134,7 @@ public final class OrdinaryHouseProbe {
             benches(world, "after");
             return true;
         }
+        SchematicBuild called = ordered ? field(manager, "schematic") : null;
         for (var slot : crew()) {
             var p = list.getPlayer(new Agent(slot, slot).id());
             if (p == null) continue;
@@ -117,9 +144,17 @@ public final class OrdinaryHouseProbe {
             holes.tick(world, slot, p, ticks, tasks.state(new Agent(slot, slot)));
             benches.tick(world, slot, p, ticks, tasks.state(new Agent(slot, slot)));
             ways.look(slot, (carpet.patches.EntityPlayerMPFake) p, state(new Agent(slot, slot)), ticks);
+            if (ordered) home.look(slot, (carpet.patches.EntityPlayerMPFake) p, state(new Agent(slot, slot)), called == null ? null : called.rally(), ticks);
         }
         events();
+        if (idle != null) idle.tick(server, ticks, ordered);
+        if (BOOT.equals("order") && ticks == askAt) {
+            report(server);
+            OrderCut.save(LOG, crew(), stand, ticks);
+            return true;
+        }
         if (PHASE != 245 && !ordered && ticks >= askAt && (ticks - askAt) % 1200 == 0) order(server);
+        check(!ORDERED || ordered, "The order was refused after the restart");
         if (DRAWN && ordered && ticks <= orderedAt + 600 && (ticks - orderedAt) % 200 == 0) {
             LiveSnapshot live = field(manager, "live");
             var plan = DESIGN_NAME.equals("lodge") ? TwinPlans.lodge() : TwinPlans.cottage();
@@ -127,6 +162,19 @@ public final class OrdinaryHouseProbe {
         }
         BaseProject project = field(manager, "project");
         SchematicBuild schematic = field(manager, "schematic");
+        audit.house(schematic);
+        if (ordered && ticks > orderedAt && ticks <= orderedAt + 200) {
+            var times = server.getTickTimesNanos();
+            long spent = times[Math.floorMod(server.getTickCount() - 1, times.length)];
+            if (spent > worst) {
+                worst = spent;
+                worstAt = ticks - 1 - orderedAt;
+            }
+            if ((ticks - orderedAt) % 100 == 0) {
+                LOG.info("ORDINARY worst tick of a hundred at={} micros={}", worstAt, worst / 1_000);
+                worst = 0;
+            }
+        }
         if (ordered) {
             if (timeline == null) timeline = new OrderTimeline(LOG, ticks);
             // While a saved design is still being read there is no site. The crew's own first home is not the order.
@@ -134,9 +182,25 @@ public final class OrdinaryHouseProbe {
                     agent -> (carpet.patches.EntityPlayerMPFake) list.getPlayer(agent.id()), this::state, schematic,
                     PHASE == 247 && !SIMPLE ? null : project, world);
         }
+        if (ordered && stopAt > 0) {
+            if (start == null) start = new StartCount(LOG, orderedAt);
+            start.tick(ticks, crew().stream().map(slot -> new Agent(slot, slot)).toList(),
+                    agent -> (carpet.patches.EntityPlayerMPFake) list.getPlayer(agent.id()), schematic);
+            if (ticks - orderedAt >= stopAt) {
+                report(server);
+                timeline.report(schematic);
+                start.report();
+                return true;
+            }
+        }
         if (ordered && targets > 0 && schematic != null) {
             int placements = (int) field(schematic, "n");
             check(placements == targets, "The drawing of " + targets + " blocks has " + placements + " left on this seed");
+        }
+        if (schematic != null) ways.plot(schematic, WayCount.<SchematicPlan>get(schematic, "plan"));
+        if (schematic != null) {
+            if (pillars == null) pillars = new PillarWatch(LOG);
+            pillars.look(schematic, world, ticks);
         }
         if (schematic != null) late.computeIfAbsent(schematic, key -> new LateBlocks(LOG, "order-" + (late.size() + 1))).look(schematic, ticks);
         Object current = project != null ? project : schematic;
@@ -156,6 +220,10 @@ public final class OrdinaryHouseProbe {
         if (firstBlock < 0 && placed > 0) {
             firstBlock = ticks;
             LOG.info("ORDINARY first_block tick={} status={}", ticks, status);
+        }
+        if (placed > most) {
+            most = placed;
+            lastBlock = ticks;
         }
         if (interruptAt > 0 && !interrupted && project != null && project.active() && placed * 100 >= interruptAt * project.total()) {
             var build = project;
@@ -195,21 +263,30 @@ public final class OrdinaryHouseProbe {
             benches(world, "built");
             holes.report("built");
             ways.report("built", world);
+            home.report();
             if (timeline != null) timeline.report(schematic);
+            if (pillars != null) pillars.report();
             map(world);
             finishedAt = ticks;
+            if (idle != null) idle.stock("built", ticks);
             return after == 0;
         }
-        if (ticks < budget) return false;
+        // Nobody goes back to a blueprint that the whole crew has left, unless a player asks. One such run held its server for 10,000 ticks more.
+        boolean left = ordered && schematic != null && !schematic.active();
+        if (ticks < budget && !left) return false;
+        if (left) LOG.info("ORDINARY_UNSIGNED blocks={} last={} end={} afterOrder={}/{} unsigned: {}", most, lastBlock, ticks,
+                lastBlock - orderedAt, ticks - orderedAt, status);
         report(server);
         audit.report(server, "unfinished");
         benches(world, "unfinished");
         holes.report("unfinished");
         ways.report("unfinished", world);
+        home.report();
         if (timeline != null) timeline.report(schematic);
+        if (pillars != null) pillars.report();
         map(world);
-        throw new AssertionError("No finished house after " + ticks + " ticks. projects=" + projects + " site=" + siteTick
-                + " firstBlock=" + firstBlock + " status=" + status);
+        throw new AssertionError((left ? "The crew left the house unsigned after " : "No finished house after ") + ticks + " ticks. projects=" + projects
+                + " site=" + siteTick + " firstBlock=" + firstBlock + " lastBlock=" + lastBlock + " status=" + status);
     }
 
     private void benches(ServerLevel world, String when) {
@@ -228,12 +305,16 @@ public final class OrdinaryHouseProbe {
         tasks = field(manager, "tasks");
         initiative = field(manager, "initiative");
         server.tickRateManager().setTickRate(rate);
+        // An order in the morning without a day of waiting for it.
+        int clock = Integer.getInteger("olympus.test.houseClock", -1);
+        if (clock >= 0 && !ORDERED) server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), "time set " + clock);
         started = System.nanoTime();
         var spawn = world.getRespawnData().pos();
         audit = new TreeAudit(tasks, initiative, spawn, 16);
         // A given place, such as where the owner really stood, or else a little way out of the protected spawn.
         String place = System.getProperty("olympus.test.houseAt", "");
-        if (!place.isEmpty()) {
+        if (ORDERED) stand = cut.owner();
+        else if (!place.isEmpty()) {
             var at = place.split(",");
             int x = Integer.parseInt(at[0]), z = Integer.parseInt(at[1]);
             world.getChunk(x >> 4, z >> 4);
@@ -252,6 +333,15 @@ public final class OrdinaryHouseProbe {
             java.nio.file.Files.copy(design, folder.resolve(DESIGN));
         } catch (IOException error) {
             throw new AssertionError(error);
+        }
+        // A crew that has played for days owns things. Without these two properties nobody gets anything, and after a cut everybody has them.
+        if (CrewStart.KIT && !ORDERED) crew().forEach(slot -> CrewStart.kit((carpet.patches.EntityPlayerMPFake) server.getPlayerList().getPlayer(new Agent(slot, slot).id()), crew().indexOf(slot)));
+        if (CrewStart.STORE && !ORDERED) CrewStart.store(server, world, stand);
+        if (CrewStart.ROOMS && !ORDERED) CrewStart.rooms(world, stand);
+        if (CrewStart.IDLE) {
+            // The crew has a house that somebody ordered, so it does not begin one of its own.
+            set(manager, "ownerHouse", true);
+            idle = new IdleWatch(LOG, world, stand, crew().stream().map(slot -> new Agent(slot, slot)).toList(), initiative, tasks);
         }
         LOG.info("ORDINARY begin phase={} seed={} crew={} spawn={} owner={} budget={}", PHASE, world.getSeed(), crew,
                 spawn.toShortString(), stand == null ? "none" : stand.toShortString(), budget);
@@ -295,13 +385,16 @@ public final class OrdinaryHouseProbe {
         List<String> gatherable = field(survey, "gatherable");
         String wood = gatherable.stream().filter(block -> block.endsWith("_log"))
                 // The list may begin with the stripped log, and there are no stripped planks.
-                .map(block -> block.substring(block.startsWith("stripped_") ? 9 : 0, block.length() - 4)).findFirst().orElse(null);
-        LOG.info("ORDINARY survey tick={} wood={} gatherable={}", ticks, wood, gatherable);
+                .map(block -> block.substring(block.startsWith("stripped_") ? 9 : 0, block.length() - 4)).filter(kind -> WOOD.isEmpty() || WOOD.equals(kind))
+                // The architect is asked to draw in the wood of the crew. The first in the list is what this scene took before.
+                .min(java.util.Comparator.comparing(kind -> !kind.equals(survey.resources().timber()))).orElse(null);
+        LOG.info("ORDINARY survey tick={} wood={} timber={} gatherable={}", ticks, wood, survey.resources().timber(), gatherable);
         if (wood == null) return false;
         var drawn = DESIGN_NAME.equals("lodge") ? TwinPlans.lodge() : TwinPlans.cottage();
         var cells = new java.util.LinkedHashMap<BlockPos, String>();
         drawn.blocks().forEach((cell, state) -> cells.put(cell, state.replace("minecraft:spruce_", "minecraft:" + wood + "_")
                 .replace("minecraft:sandstone", "minecraft:cobblestone")));
+        if (GLASS) cells.replaceAll((cell, state) -> state.equals("minecraft:stone_bricks") ? "minecraft:glass" : state);
         try {
             var folder = FabricLoader.getInstance().getConfigDir().resolve("olympus-blueprints");
             java.nio.file.Files.createDirectories(folder);
@@ -309,6 +402,18 @@ public final class OrdinaryHouseProbe {
             SchematicProbe.write(folder.resolve(DESIGN), new SchematicProbe.Spec(drawn.name(), drawn.w(), drawn.h(), drawn.l(), cells));
             return true;
         } catch (IOException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    private IdleWatch idle;
+
+    private static void set(Object target, String name, Object value) {
+        try {
+            var field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(target, value);
+        } catch (ReflectiveOperationException error) {
             throw new AssertionError(error);
         }
     }
@@ -364,21 +469,24 @@ public final class OrdinaryHouseProbe {
         if (schematic == null) return;
         var box = schematic.area();
         var layers = new java.util.TreeMap<Integer, Integer>();
-        int all = 0, loose = 0;
+        int all = 0, loose = 0, stone = 0, sandstone = 0;
         for (var at : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ), BlockPos.containing(box.maxX - 1, box.maxY - 1, box.maxZ - 1))) {
             var state = world.getBlockState(at);
             if (GroundTime.of(state) == GroundTime.Stuff.SAND) loose++;
+            // Whether the plot pays for its own walls. Sandstone needs the pickaxe too and is of no use to most houses.
+            if (state.is(BlockTags.BASE_STONE_OVERWORLD)) stone++;
+            else if (state.is(net.minecraft.world.level.block.Blocks.SANDSTONE)) sandstone++;
             if (!(state.is(BlockTags.DIRT) || state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) || state.is(BlockTags.BASE_STONE_OVERWORLD)
                     || state.is(BlockTags.LOGS) || state.is(BlockTags.LEAVES))) continue;
             all++;
             layers.merge(at.getY() - (int) box.minY, 1, Integer::sum);
         }
-        LOG.info("ORDINARY ground tick={} left={} layers={} sand={}", ticks, all, layers, loose);
+        LOG.info("ORDINARY ground tick={} left={} layers={} sand={} stone={} sandstone={}", ticks, all, layers, loose, stone, sandstone);
     }
 
     private void report(MinecraftServer server) {
         LOG.info("ORDINARY progress tick={} day={} tps={} budget={} status={}", ticks, server.overworld().getOverworldClockTime(),
-                String.format(Locale.ROOT, "%.0f", ticks / Math.max(0.001, (System.nanoTime() - started) / 1e9)),
+                String.format(Locale.ROOT, "%.0f", (ticks - first) / Math.max(0.001, (System.nanoTime() - started) / 1e9)),
                 manager.performance.active().name(), manager.projectStatus());
         ground(server.overworld());
         for (var slot : crew()) {
@@ -417,7 +525,7 @@ public final class OrdinaryHouseProbe {
     }
 
     @SuppressWarnings("unchecked")
-    private static <T> T field(Object target, String name) {
+    static <T> T field(Object target, String name) {
         try {
             var type = target == null ? Olympus.class : target.getClass();
             var field = type.getDeclaredField(name);

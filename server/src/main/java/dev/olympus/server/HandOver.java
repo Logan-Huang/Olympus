@@ -39,6 +39,8 @@ final class HandOver implements Skill {
     private static final double SPARE = 0.1, NEARER = 0.2;
     /** Ticks until an item on the ground has to be picked up, and with the way to one that fell too far off. */
     private static final int PICKUP = 70, FETCH = 130;
+    /** Ticks until the count of the other one shows an item that is gone from the ground. After that somebody else has it. */
+    private static final int COUNTED = 5;
     private final ServerPlayer recipient;
     private final String id;
     private final int count;
@@ -53,9 +55,13 @@ final class HandOver implements Skill {
     private Vec3 place, stood;
     private final Set<BlockPos> tried=new HashSet<>();
     private int beside, aside, places, back, nextLook;
-    /** Stands at a place that was chosen. */
-    private boolean chosen;
+    /** Stands at a place that was chosen, and only somebody who walks past is in the way of the throw. */
+    private boolean chosen, passing;
     private ItemEntity dropped;
+    /** Where the item was seen last, and who stood there when it was gone. For the log. */
+    private Vec3 seenAt;
+    private String gone="";
+    private int goneAt;
     HandOver(ServerPlayer recipient, String id, int count) {
         this.recipient=recipient;
         this.id=id;
@@ -102,6 +108,27 @@ final class HandOver implements Skill {
         return gap.horizontalDistance()>Toss.REACH-0.1 || Math.abs(gap.y)>0.6 ? dropped.position() : null;
     }
 
+    /** What the log needs about a throw that went wrong: who got the item, how many reached the other one, and who stood close by. */
+    String notes(EntityPlayerMPFake p) {
+        var near=new StringBuilder();
+        for (var other:others(p)) near.append(near.isEmpty()?"":", ").append(String.format(java.util.Locale.ROOT,"%s %.1f/%.2f",other.getScoreboardName(),
+                other.position().subtract(recipient.position()).horizontalDistance(),other.getDeltaMovement().horizontalDistance()));
+        int got=item==null || sent==0 ? 0 : recipient.getStats().getValue(Stats.ITEM_PICKED_UP,item)-baseline;
+        return "thrown="+sent+" got="+got+" gone=\""+gone+"\" near=\""+near+"\"";
+    }
+
+    /** Looks once a tick where the item is, and once at the crew when it is not there any more. */
+    private void follow() {
+        if (dropped==null || !gone.isEmpty()) return;
+        if (!dropped.isRemoved()) { seenAt=dropped.position(); return; }
+        if (seenAt==null) return;
+        var by=new StringBuilder();
+        for (var other:recipient.level().players()) if (other.getBoundingBox().inflate(1.3,0.8,1.3).contains(seenAt)) by.append(other.getScoreboardName()).append(' ');
+        boolean merged=!recipient.level().getEntitiesOfClass(ItemEntity.class,net.minecraft.world.phys.AABB.ofSize(seenAt,2,1,2),e->e!=dropped && e.getItem().is(item)).isEmpty();
+        goneAt=elapsed;
+        gone=by+(merged?"beside another one ":"")+"after "+(elapsed-atThrow);
+    }
+
     private String whereabouts() {
         if (dropped==null || dropped.isRemoved()) return "the item is gone";
         var gap=dropped.position().subtract(recipient.position());
@@ -111,6 +138,45 @@ final class HandOver implements Skill {
     /** There is something between the two, and no way round it in sight from here. */
     boolean cutOff() { return cutOff; }
     boolean thrown() { return sent > 0; }
+
+    /** The last of it has left the pack. Whoever threw it is of no more use here. */
+    boolean letGo() { return sent == count && sent > picked; }
+
+    /** Pieces that have left the one pack and are in no other one. */
+    int flying() {
+        if (sent <= picked) return 0;
+        int gained = recipient.getStats().getValue(Stats.ITEM_PICKED_UP, item) - baseline;
+        return flying(sent - picked, gained, dropped == null ? -1 : dropped.isRemoved() ? 0 : dropped.getItem().getCount());
+    }
+
+    /** @param lies how many lie there, or -1 when nobody saw where they went. Never more than the other one still has to get, or some would count twice */
+    static int flying(int thrown, int gained, int lies) {
+        int left = Math.max(0, thrown - gained);
+        return lies < 0 ? left : Math.min(left, lies);
+    }
+
+    /**
+     * What becomes of the throw after {@link #letGo}, once a tick, for the one who gets it. The donor is at something else by then and stood there for
+     * 45 ticks before, because nobody can pick up an item any sooner. Reads no more of the donor.
+     */
+    Outcome watch() {
+        elapsed++;
+        if (!recipient.isAlive() || recipient.isRemoved()) return fail("recipient unavailable");
+        follow();
+        return landed();
+    }
+
+    /** Whether the count of the other one shows what was thrown. */
+    private Outcome landed() {
+        int gained = recipient.getStats().getValue(Stats.ITEM_PICKED_UP, item) - baseline;
+        if (gained == sent - picked) {
+            picked = sent;
+            return picked == count ? Outcome.SUCCESS : Outcome.RUNNING;
+        }
+        if (gained > sent - picked || elapsed - atThrow > (missed() == null ? PICKUP : FETCH) || !gone.isEmpty() && elapsed - goneAt > COUNTED)
+            return fail("pickup unconfirmed, " + whereabouts());
+        return Outcome.RUNNING;
+    }
     int confirmed() { return picked; }
     private Outcome fail(String why) { reason=why; return Outcome.FAILED; }
 
@@ -119,18 +185,15 @@ final class HandOver implements Skill {
                 || recipient.isSpectator() || recipient.isInvisibleTo(p) || !MenuActions.canUseMenu(p)
                 || p.containerMenu!=p.inventoryMenu) return fail("recipient or hand unavailable");
         if (sent>picked) {
-            int gained=recipient.getStats().getValue(Stats.ITEM_PICKED_UP,item)-baseline;
-            if (gained==sent-picked) {
-                picked=sent;
-                if(picked==count) return Outcome.SUCCESS;
-            } else if(gained>sent-picked || elapsed-atThrow>(missed()==null?PICKUP:FETCH)) return fail("pickup unconfirmed, "+whereabouts());
-            else if (dropped!=null && dropped.isRemoved() && p.getInventory().countItem(item)>=held) {
+            follow();
+            var step=landed();
+            if (step==Outcome.RUNNING && sent>picked && dropped!=null && dropped.isRemoved() && p.getInventory().countItem(item)>=held) {
                 // It fell back to our own feet. Once more, from somewhere else.
                 if (++back>1) return fail("it fell back twice");
                 sent=picked;
                 elsewhere(p);
             }
-            return Outcome.RUNNING;
+            return step;
         }
         if (place!=null) {
             // The other one has gone on, or this place is as good as reached.
@@ -170,8 +233,10 @@ final class HandOver implements Skill {
         beside++;
         var aim=aim(p,gap);
         if (aim==null) {
+            // They are gone in a moment. Any other place takes longer.
+            if (passing && beside<=PATIENCE) return Outcome.RUNNING;
             if (elsewhere(p)) return Outcome.RUNNING;
-            if (beside<=PATIENCE) return Outcome.RUNNING;
+            if (beside<=(passing ? 2*PATIENCE : PATIENCE)) return Outcome.RUNNING;
             if (brief) return fail(reason);
             // A player may do something else for a while. Then all of it once more.
             beside=places=0;
@@ -220,25 +285,35 @@ final class HandOver implements Skill {
         if (inv.countItem(item)!=before-n) return fail("throw rejected");
         sent+=n;
         atThrow=elapsed;
+        gone="";
+        seenAt=null;
         dropped=p.level().getEntitiesOfClass(ItemEntity.class,p.getBoundingBox().inflate(1),
                 e->e.tickCount==0 && e.getItem().is(item)).stream().findFirst().orElse(null);
         return Outcome.RUNNING;
     }
 
+    /** Whoever stands close by, and whoever is on the way and may get here before the item can be picked up. */
     private List<net.minecraft.world.entity.Entity> others(EntityPlayerMPFake p) {
-        return p.level().getEntities(p,recipient.getBoundingBox().inflate(4,2,4),
-                e->e!=recipient && e instanceof ServerPlayer && !e.isSpectator());
+        var near=recipient.getBoundingBox().inflate(4,2,4);
+        return p.level().getEntities(p,near.inflate(Toss.LIES*0.29,0,Toss.LIES*0.29),
+                e->e!=recipient && e instanceof ServerPlayer && !e.isSpectator() && (walks(e) || e.getBoundingBox().intersects(near)));
     }
 
-    /** Somebody else gets what lies here. */
+    /** Its own steps count and not its speed, which the ground has slowed down already when anybody else looks. */
+    private static boolean walks(net.minecraft.world.entity.Entity other) { return Math.hypot(other.getX()-other.xo,other.getZ()-other.zo)>0.03; }
+
+    /** Somebody else gets what lies here, from where it stands or on its way past. */
     private static boolean reached(List<net.minecraft.world.entity.Entity> others, Vec3 at) {
-        for (var other:others) if (other.getBoundingBox().inflate(Toss.REACH-0.2,0.6,Toss.REACH-0.2).contains(at)) return true;
+        for (var other:others) if (at.y>other.getY()-0.6 && at.y<other.getY()+other.getBbHeight()+0.6
+                && Toss.comesBy(other.getX()-at.x,other.getZ()-at.z,other.getX()-other.xo,other.getZ()-other.zo)) return true;
         return false;
     }
 
-    /** The throw from here, or null and what is missing. At most 66 looks at the floor and 80 along two flights. */
+    /** The throw from here, or null and what is missing. At most 66 looks at the floor, as many again when somebody walks past, and 80
+     * along two flights. */
     private Toss.Aim aim(EntityPlayerMPFake p, Vec3 gap) {
         double range=gap.horizontalDistance(), floor=recipient.getY(), eye=p.getEyeY()-floor;
+        passing=false;
         if (!recipient.onGround() || recipient.getDeltaMovement().horizontalDistance()>0.06) return no("the other one is moving");
         if (range<CLOSE) return no("too close to throw");
         if (!Protection.permits(p,p.blockPosition()) || !Protection.permits(p,recipient.blockPosition())) return no("the place is protected");
@@ -247,10 +322,19 @@ final class HandOver implements Skill {
                 && (armor.isEmpty() ? matches(drop.getItem()) : drop.getItem().is(armor.getItem()))).isEmpty()) return no("one already lies there");
         var way=new Vec3(gap.x/range,0,gap.z/range);
         var others=others(p);
-        var span=Toss.span(range,Toss.reach(way.x,way.z),at->!reached(others,spot(p,way,at,floor)) && lies(p,spot(p,way,at,floor)));
-        if (span==null) return no(others.isEmpty() ? "no floor to throw it on" : "somebody else would pick it up");
+        // Somebody who walks by at ten blocks counts here as well. Only with floor in their reach are they what is in the way.
+        var theirs=new boolean[1];
+        var span=Toss.span(range,Toss.reach(way.x,way.z),at->{
+            var spot=spot(p,way,at,floor);
+            boolean floored=lies(p,spot), reached=reached(others,spot);
+            theirs[0]|=floored && reached;
+            return floored && !reached;
+        });
+        var still=span!=null ? others : others.stream().filter(e->!walks(e)).toList();
+        passing=still.size()<others.size() && Toss.span(range,Toss.reach(way.x,way.z),at->!reached(still,spot(p,way,at,floor)) && lies(p,spot(p,way,at,floor)))!=null;
+        if (span==null) return no(theirs[0] ? "somebody else would pick it up" : "no floor to throw it on");
         var aim=Toss.aim(span,eye);
-        if (aim==null) return no(others.isEmpty() ? "too little floor to throw it on" : "somebody else would pick it up");
+        if (aim==null) return no(theirs[0] ? "somebody else would pick it up" : "too little floor to throw it on");
         for (boolean weak:new boolean[]{false,true}) {
             var flight=Toss.flight(aim.pitch(),eye,weak);
             for (var point:flight) if (point.along()<=range && !Sight.clearToss(p,spot(p,way,point.along(),floor+point.height())))

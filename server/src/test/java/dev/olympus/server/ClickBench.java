@@ -130,8 +130,11 @@ final class ClickBench {
     void shots(ItemStack stack, BlockPos target, Predicate<Shot> enough) { shots(stack, target, null, enough); }
 
     /** @param want aims at the rows for this state only, as the solver does, or everywhere when it is null */
-    void shots(ItemStack stack, BlockPos target, BlockState want, Predicate<Shot> enough) {
-        for (int y = 2; y >= -4; y--) for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++) {
+    void shots(ItemStack stack, BlockPos target, BlockState want, Predicate<Shot> enough) { shots(stack, target, want, 2, enough); }
+
+    /** @param wide how many blocks beside the cell somebody may stand */
+    void shots(ItemStack stack, BlockPos target, BlockState want, int wide, Predicate<Shot> enough) {
+        for (int y = 2; y >= -4; y--) for (int x = -wide; x <= wide; x++) for (int z = -wide; z <= wide; z++) {
             if (x == 0 && z == 0 && y <= 0 && y >= -1) continue;
             var feet = target.offset(x, y, z);
             var eye = Vec3.atBottomCenterOf(feet).add(0, 1.62, 0);
@@ -139,7 +142,7 @@ final class ClickBench {
             stand(Vec3.atBottomCenterOf(feet));
             // A second candle or slab goes onto the block that is there already.
             boolean self = !get(target).isAir();
-            for (var d : Direction.values()) {
+            for (var d : self || want == null || !ClickSpots.turned(want) ? List.of(Direction.values()) : ClickSpots.sides(want)) {
                 var support = self ? target : target.relative(d);
                 var face = self ? d : d.getOpposite();
                 if (get(support).isAir()) continue;

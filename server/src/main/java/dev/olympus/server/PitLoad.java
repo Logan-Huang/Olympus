@@ -3,6 +3,7 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
@@ -35,6 +36,8 @@ final class PitLoad implements Skill {
     private static final int AROUND = 9, LOOKS = 24;
     /** Faces of the room tried with a ray in one tick, places to stand before somebody gives up, walks that may fail. */
     private static final int FACES = 16, STANCES = 6, MISSES = 6;
+    /** Tries for one hole of the lid, and walks for each of them. */
+    private static final int TRIES = 3, STROLLS = 4;
     /** Ticks to find a pit, to get to one place, in the pit without a new opening or stone, and with a fair load without another stone. While it gets deeper no clock runs. */
     private static final int WAY = 1600, ONE_WAY = 500, IDLE = 700, DRY = 300, WAIT = 200;
     /** Other places to look at before the ground here is no good. */
@@ -44,12 +47,20 @@ final class PitLoad implements Skill {
     private static final int COAL = 16;
     /** Tries for a better pickaxe, and blocks of walls that somebody has put up beside an open pit before it is closed for them. */
     private static final int ARMS = 2, WALL = 4;
+    /** Holes to the water that one stops up in a pit before it is given up. */
+    private static final int PLUGS = 3;
     /** So close to the middle of a site somebody is back. */
     private static final int BACK = 20;
+    /** Ground so much higher or lower than the site is not beside it yet. */
+    private static final int LEVEL = 3;
     /** Looks at a bench that stands in the way, one a second, before this is no place to dig. */
     private static final int BENCHES = 20;
-    /** Granite and the like that one load may dig through to get at more stone. */
-    private static final int VEINS = 24;
+    /** So many blocks of granite and the like one after the other without a stone in between. That is five steps straight on, and behind them there is mostly more of it. */
+    private static final int VEINS = 10;
+    /** After so many of them the whole room is looked at once more. */
+    private static final int AGAIN = 4;
+    /** Tries at one block of the stair before the way leads round it. */
+    private static final int STUBBORN = 3;
 
     private final Claims claims;
     /** One for all walks of this errand, or each of them could lead three blocks deeper into a hole. */
@@ -65,11 +76,18 @@ final class PitLoad implements Skill {
     private boolean known;
     /** Whose ground the last pit would have been in. */
     private String owner;
+    /** On the walk back to the site. */
+    private boolean homing;
     /** Where sand or gravel lies on top. */
     private final Set<NavigationRoute.Cell> sandy = new HashSet<>();
     /** Where water or lava shows. */
     private final java.util.Set<NavigationRoute.Cell> ponds = new HashSet<>();
     private final Set<BlockPos> stood = new HashSet<>(), avoid = new HashSet<>(), burrowed = new HashSet<>();
+    /** How often a piece has not gone into each hole, from another place each time. After that it is left out, so that it does not keep the others open. */
+    private final Map<BlockPos, Integer> failed = new HashMap<>();
+    /** The hole that is closed now, and walks for it since the last try. */
+    private BlockPos closing;
+    private int strolls;
     private final List<BlockPos> taken = new ArrayList<>();
     /** Soil on the way that comes off now. It is part of the lid as soon as it is gone. */
     private final Set<BlockPos> turf = new HashSet<>();
@@ -77,19 +95,33 @@ final class PitLoad implements Skill {
     private StonePit pit;
     private BlockPos from, place, target;
     private Skill child;
-    private boolean loose, entered, covering, stuck, below, arming, mending, poor, called, cleared;
+    /** Ticks that somebody tries to step aside without coming any nearer to that spot. */
+    private static final int ASIDE = 30;
+    private boolean loose, entered, covering, stuck, below, arming, mending, poor, called, cleared, bare, through, bored, sealing, back;
     /** Ticks on the way to the pit, at the stair, at the stone, on the stair and at the lid. */
     private int way, shaft, stone, steps, shutting;
+    /** Sticks, benches and boards at the start. The pickaxe of stone comes out of them. For the log only. */
+    private String kit = "";
     /** The ticks at the stone once more: cutting, picking up, walking, at the bench and the light, waiting, and choosing the next block. */
     private final int[] room = new int[6];
-    private int limit, start = -1, ticks, looked, places, misses, hidden, settle, going, idle, dry, had, dug, unlit, unarmed, benches;
+    private int limit, start = -1, ticks, looked, places, misses, hidden, settle, going, idle, dry, had, dug, unlit, unarmed, benches, plugs, givenUp;
     private BlockPos seen, gap;
+    /** A cell just cut with water behind it. */
+    private BlockPos leak;
+    /** The water that shows in it. */
+    private List<BlockPos> springs = List.of();
+    /** The block of the stair that does not come out. */
+    private BlockPos stubborn;
     /** The choice of a place for the stair out of one look, a few of them in each tick. */
     private StonePit best;
     private double least;
     private int compared, firm, even, crowded, claimed, disturbed, unsafe, veins, blocked, under;
+    /** Cells of the room behind which it was open, and those of gravel and the like. For the log only. */
+    private int caves, soft;
     private List<BlockPos> walls, fields;
     private String detail = "on the way to the stone pit", why = "", missed = "";
+    /** When this one began to close the ground, and the blocks that lacked then. */
+    private int lidAt = -1, hole;
 
     /**
      * @param site middle of the site. No stair leads towards it
@@ -115,8 +147,45 @@ final class PitLoad implements Skill {
         return last;
     }
 
-    /** Whether this only closes a pit that nobody needs any more. */
-    boolean covering() { return covering; }
+    /**
+     * Up out of an open pit, for whoever stands in it without a load: the house has its last block, or water or a fight ended the errand down there. The
+     * last one closes it when nobody needs it any more. Null for whoever stands in none. At a lodge of the 26th somebody with 57 stones looked for a way
+     * to the site from the bottom of a pit, and the furnaces got them 1,169 ticks later.
+     */
+    static PitLoad out(EntityPlayerMPFake p, Claims claims, BlockPos site, BooleanSupplier more) {
+        var pit = claims.pits.holding(p.blockPosition());
+        if (pit == null) return null;
+        pit.enter(p.getUUID(), now(p));
+        var last = new PitLoad(claims, site, 1, more, null);
+        last.pit = pit;
+        last.entered = last.called = last.bare = true;
+        last.why = "only came up";
+        last.stage = Stage.UP;
+        return last;
+    }
+
+    /** Only the stair down to the rock, for somebody without a pickaxe. Earth comes off as fast by hand. The pit stays open for those who have one. */
+    static PitLoad stair(Claims claims, BlockPos site, BooleanSupplier more) {
+        var first = new PitLoad(claims, site, 1, more, null);
+        first.bare = true;
+        return first;
+    }
+
+    /** Ticks without any work at the site after which somebody closes a pit, and blocks from the house within which the crew walks all the time. */
+    private static final int SPARE = 60, WALKED = 8;
+
+    /**
+     * Whether somebody of the crew goes to close a pit now. At four lodges of the 26th five or six went in the middle of the house, for 150 to 450 ticks each
+     * without the way back, while there were blocks to lay. A hole where everybody walks does not wait.
+     * @param stands whether the house has all its blocks, @param idle ticks that this one has had nothing to do, @param away blocks from the house to the hole
+     */
+    static boolean spare(boolean stands, int idle, int away) { return stands || idle >= SPARE || away <= WALKED; }
+
+    /** Back to where this one has set out, for whoever has no building site. */
+    PitLoad back() {
+        back = true;
+        return this;
+    }
 
     /** What the ground is closed with. Stones are better than a hole. */
     static String lid(EntityPlayerMPFake p, StonePit pit) {
@@ -131,11 +200,21 @@ final class PitLoad implements Skill {
 
     private boolean free(EntityPlayerMPFake p, BlockPos pos) { return owner(p, claims, site, pos) == null; }
 
-    /** A hole that is still open around a site where nobody works any more, for whoever has time and the soil for it. */
+    /** Nobody works any more where a pit was dug for, and the stock is not about to go on there. While a house is being built nobody digs for the stock. */
+    static boolean over(Tasks tasks, BlockPos site, int now) {
+        return !tasks.claims().inYard(site) && !tasks.homes.running(site) && !tasks.stockpile.digs(site, now, tasks.homes.runningNear(site, HomeStores.RANGE));
+    }
+
+    /**
+     * A hole that is still open around a site where nobody works any more, for whoever has time and the soil for it. Not while a house is being built
+     * nearby: its crew closes what is left there. In an owner's run of the 26th somebody was called up out of a cave for a house, turned to a hole on
+     * the way and came 1,730 ticks later.
+     */
     static Skill idle(Tasks tasks, EntityPlayerMPFake p) {
-        if (p.level() != p.level().getServer().overworld() || !p.onGround() || !Farm.ready(p)) return null;
+        if (p.level() != p.level().getServer().overworld() || !p.onGround() || !Farm.ready(p) || tasks.homes.runningNear(p.blockPosition(), MinerCall.NEAR)
+                || CaveAscent.underBank(p)) return null;
         var claims = tasks.claims();
-        var pit = claims.pits.left(p.getUUID(), p.blockPosition(), site -> !claims.inYard(site) && !tasks.homes.running(site), now(p));
+        var pit = claims.pits.left(p.getUUID(), p.blockPosition(), site -> over(tasks, site, now(p)), now(p));
         if (pit == null || !Protection.permits(p, pit.mouth())) return null;
         // Whoever has nothing for the lid digs up some soil first, a block at a time and never close to the hole.
         return lid(p, pit) == null ? SchematicSupply.dig(tasks, p, pit.mouth(), pit.mouth(), null) : cover(p, claims, pit.mouth(), pit);
@@ -156,9 +235,11 @@ final class PitLoad implements Skill {
         if (start < 0) {
             start = stones(p);
             from = p.blockPosition().immutable();
+            var held = SchematicSupply.held(p);
+            kit = held.getOrDefault("stick", 0) + "/" + held.getOrDefault("crafting_table", 0) + "/" + FuelKeep.wood(held);
             // The crews build in the overworld only. The pits are known by their place there.
             boolean here = p.level() == p.level().getServer().overworld();
-            if (!here || !covering && FieldTools.level(p, "pickaxe") <= 0) {
+            if (!here || !covering && !bare && FieldTools.level(p, "pickaxe") <= 0) {
                 why = here ? "no pickaxe" : "not in the overworld";
                 stage = Stage.HOME;
             }
@@ -183,6 +264,7 @@ final class PitLoad implements Skill {
             // A stair gets on with every block. In the room only stones count, and not granite or earth.
             idle = now > had || !pit.ready() && deep > dug ? 0 : idle + 1;
             dry = now > had || child instanceof Seam || !pit.ready() ? 0 : dry + 1;
+            if (now > had) veins = 0;
             had = now;
             dug = deep;
         }
@@ -197,12 +279,28 @@ final class PitLoad implements Skill {
                 return Outcome.RUNNING;
             }
         }
+        if (leak != null && !sealing) {
+            if (child != null) child.stop(p);
+            taken.clear();
+            var with = filling(p);
+            child = with == null ? null : new Place(claims, with, leak);
+            sealing = child != null;
+            if (!sealing) {
+                water(leak);
+                leak = null;
+                return Outcome.RUNNING;
+            }
+            detail = "stopping up a hole to the water";
+            return Outcome.RUNNING;
+        }
         if (child != null) {
             var result = child.tick(p);
             // Nobody knows how high the ground is over there. Above or below it is there.
             boolean there = stage == Stage.GO && place != null && p.onGround() && (StonePit.flat(p.blockPosition(), place) <= 3 || arrived(p));
             boolean late = stage == Stage.GO && place == null && going > WAY;
+            there |= homing && p.onGround() && home(p.blockPosition(), site, pit);
             if (result == Outcome.RUNNING && !there && !late) return result;
+            homing = false;
             child.stop(p);
             finished(p, there ? Outcome.SUCCESS : result);
             child = null;
@@ -215,7 +313,7 @@ final class PitLoad implements Skill {
         if (!p.onGround()) return Outcome.RUNNING;
         if (gap != null && (stage == Stage.DIG || stage == Stage.UP)) {
             // The missing tread goes back in, out of the pack. Nobody cuts anything for it, and with an empty pack it stays as it is.
-            var with = stones(p) > 0 ? "cobblestone" : p.getInventory().countItem(Items.DIRT) > 0 ? "dirt" : null;
+            var with = filling(p);
             if (with != null && p.level().getBlockState(gap).isAir()) {
                 child = new Place(claims, with, gap);
                 mending = true;
@@ -224,7 +322,7 @@ final class PitLoad implements Skill {
             if (mending) return Outcome.RUNNING;
         }
         // Before anybody digs on or leaves, so that no dark room stays behind.
-        if (stage == Stage.DIG && pit.ready() && p.getBlockY() == pit.floor(pit.foot()) && Farm.ready(p)) {
+        if (stage == Stage.DIG && !bare && pit.ready() && p.getBlockY() == pit.floor(pit.foot()) && Farm.ready(p)) {
             if (unlit < STANCES) child = PitLight.next(p, claims, pit);
             if (child == null && unarmed < ARMS) {
                 child = pick.next(p, pit);
@@ -243,13 +341,15 @@ final class PitLoad implements Skill {
                 else if (dry > 2 * DRY || pit.face().isEmpty()) pit.close("hardly any stone");
                 up("no more stone close by");
             }
-            else if (called && stones(p) > start) up("the site waits for it");
+            else if (called && (bare || leaves(stones(p) - start, more))) up("the site waits for it");
+            else if (bare && stage == Stage.DIG && pit.ready()) rock();
             else if (p.getInventory().getFreeSlot() < 0) up("no room for more");
             // That is not the pit's fault. With the next pickaxe the same worker goes on here.
-            else if (FieldTools.level(p, "pickaxe") <= 0) up("the pickaxe is worn out");
+            else if (!bare && FieldTools.level(p, "pickaxe") <= 0) up("the pickaxe is worn out");
             else if (misses >= MISSES) {
                 // The next one may do better. This one does not try here again.
                 if (pit != null) pit.lost(p.getUUID(), now(p));
+                poor = true;
                 up(missed);
             }
             else if (pit != null && pit.closed() != null) {
@@ -267,21 +367,97 @@ final class PitLoad implements Skill {
         };
     }
 
-    /** Sand on the grass over the stair comes down when somebody digs under it. One look up from each step for each worker, four rays at most. */
+    /**
+     * Sand under the grass over the stair comes down when somebody digs below it, and on falling ground the stair comes out of the hill. One look up
+     * from each step for each worker. Only where the sky shows are the seven heights on both sides looked at as well, 72 rays at most.
+     */
     private void skylight(EntityPlayerMPFake p) {
         int step = pit.step(p.blockPosition());
         if (step == under || step <= StonePit.HEAD || !pit.onStair(p.blockPosition())) return;
         under = step;
         var turf = pit.turf(step);
-        if (step > pit.foot() && pit.foot() > 0 || pit.lid().contains(turf) || see(p, turf).seen() != Seen.OPEN) return;
-        pit.uncovered(turf);
+        if (step > pit.foot() && pit.foot() > 0 || pit.noted(step) || see(p, turf).seen() != Seen.OPEN) return;
+        // Where the ground rises there may be earth over it all the same. Nobody falls in there.
+        if (solid(see(p, turf.above()))) return;
+        var heights = pit.heights(step);
+        int rim = StonePit.rim(heights.stream().map(at -> solid(see(p, at.relative(pit.ahead().getClockWise())))).toList(),
+                heights.stream().map(at -> solid(see(p, at.relative(pit.ahead().getCounterClockWise())))).toList());
+        Olympus.LOG.info("event=stone_pit_skylight agent={} mouth={} step={} at={}", p.getScoreboardName(), pit.mouth().toShortString(), step, rim < 0 ? "none" : heights.get(rim).toShortString());
+        if (rim < 0) return;
+        pit.hole(heights.get(rim));
         keep(p);
     }
 
+    /** Ground of any kind. A tree beside the hole says nothing about how high it is. */
+    private static boolean solid(Look look) {
+        return look.seen() == Seen.BLOCK && !Excavate.brush(look.state()) && !look.state().is(BlockTags.LEAVES) && !look.state().is(BlockTags.LOGS);
+    }
+
+    /** What somebody has with them to put into a hole, or null. */
+    private static String filling(EntityPlayerMPFake p) { return stock(p) > 0 ? "cobblestone" : p.getInventory().countItem(Items.DIRT) > 0 ? "dirt" : null; }
+
+    /**
+     * Water shows behind a block that has just been cut, and it takes a moment to come through. A block goes back in, and nobody digs around there any
+     * more. At six lodges of the 25th five pits were given up for that, with 1,050 ticks in each. Not for lava. On the stair only in the roof, as under the
+     * bank of a pond: anywhere else it is in the way.
+     */
+    private boolean plug(EntityPlayerMPFake p, BlockPos at) {
+        if (leak != null || plugs >= PLUGS || stage != Stage.DIG || !(pit.ready() && pit.inRoom(at)) && !pit.roof(at) || filling(p) == null || !p.level().getBlockState(at).isAir()) return false;
+        var fluids = behind(p, at);
+        if (fluids.values().stream().anyMatch(fluid -> fluid.is(Blocks.LAVA))) return false;
+        springs = List.copyOf(fluids.keySet());
+        plugs++;
+        leak = at.immutable();
+        return true;
+    }
+
+    /** The block is in, or it did not hold. */
+    private void sealed(EntityPlayerMPFake p, boolean dry) {
+        var at = leak;
+        sealing = false;
+        leak = null;
+        settle = 1;
+        Olympus.LOG.info("event=stone_pit_sealed agent={} at={} dry={} detail=\"{}\"", p.getScoreboardName(), at.toShortString(), dry, child.detail());
+        if (!dry) {
+            water(at);
+            return;
+        }
+        claims.pits.water(at);
+        pit.filled(at);
+        if (pit.roof(at)) {
+            // Under the same water lies the highest cell of the next step.
+            pit.shut(at);
+            pit.shut(pit.tread(pit.step(at) + 1, 0).above(StonePit.HEAD - 1));
+            return;
+        }
+        // What touches the water stays in. With everything two blocks around the hole there was no way on at the entrance of a room.
+        for (var spring : springs) for (var way : Direction.values()) {
+            pit.shut(spring.relative(way));
+            avoid.add(spring.relative(way));
+        }
+        stood.clear();
+    }
+
+    /** Nobody of the crew digs into it a second time, from whatever side. */
+    private void water(BlockPos at) {
+        claims.pits.water(at);
+        bad("water or lava at " + at.toShortString());
+    }
+
+    /** Pits given up on this trip. */
+    int givenUp() { return givenUp; }
+
     /** Nobody digs here again, and the next pit keeps its distance. */
     private void bad(String why) {
+        givenUp++;
         pit.close(why);
         claims.pits.refuse(pit.mouth());
+    }
+
+    /** As far as a hand gets. */
+    private void rock() {
+        through = true;
+        up("down to the rock");
     }
 
     private void up(String why) {
@@ -294,6 +470,13 @@ final class PitLoad implements Skill {
      * @param dry ticks in the room without another stone, and not at work on one
      */
     static boolean poor(int dry, int got) { return dry > DRY && got >= SupplyPlan.HANDFUL || dry > 2 * DRY; }
+
+    /**
+     * Whether somebody who is called goes up with what there is. At the lodge one came home with two stones after 697 ticks, and the next
+     * fourteen would have taken 300. For fewer than a handful only when the site needs no more of them.
+     * @param more whether it does. Asked only when it matters
+     */
+    static boolean leaves(int got, BooleanSupplier more) { return got >= SupplyPlan.HANDFUL || got > 0 && !more.getAsBoolean(); }
 
     /** Through the room, by the cells that the crew itself has opened. A search for a way led out over the stair and the grass, 23 blocks for two. */
     private void inside(EntityPlayerMPFake p, BlockPos to) {
@@ -309,13 +492,18 @@ final class PitLoad implements Skill {
     }
 
     private void finished(EntityPlayerMPFake p, Outcome result) {
+        if (sealing) {
+            sealed(p, result == Outcome.SUCCESS);
+            return;
+        }
         if (child instanceof Walk || child instanceof StairWalk) {
             if (result != Outcome.FAILED) return;
             misses++;
             missed = "no way to " + target.toShortString() + ", " + child.detail();
+            if (stage == Stage.LID) spoil();
             // It may have come in long after somebody has cut there.
-            if (pit != null && stage != Stage.GO && wet(p, target)) bad("water or lava at " + target.toShortString());
-            if (stage == Stage.GO && place != null) refuse();
+            if (pit != null && stage != Stage.GO && wet(p, target)) water(target);
+            if (stage == Stage.GO && place != null) refuse(p);
             // One failure may be somebody in the way. After two this worker looks for ground of its own.
             if (stage == Stage.GO && pit != null && misses >= 2) {
                 pit.lost(p.getUUID(), now(p));
@@ -339,11 +527,12 @@ final class PitLoad implements Skill {
             if (result == Outcome.SUCCESS) {
                 pit.covered(target);
                 keep(p);
-                misses = 0;
+                misses = strolls = 0;
             } else {
                 misses++;
-                settle = 10;
-                missed = child.detail() + " at " + target.toShortString();
+                settle = 20;
+                missed = child.detail() + " at " + target.toShortString() + " from " + p.blockPosition().toShortString();
+                spoil();
             }
             return;
         }
@@ -355,6 +544,8 @@ final class PitLoad implements Skill {
         if (arming) {
             arming = false;
             pit.unbenched(p.getUUID());
+            // A better one may take what the last one did not.
+            if (result == Outcome.SUCCESS) avoid.clear();
             if (result == Outcome.FAILED) {
                 unarmed++;
                 Olympus.LOG.info("event=stone_pit_bench agent={} at={} reason=\"{}\"", p.getScoreboardName(), p.blockPosition().toShortString(), child.detail());
@@ -379,11 +570,16 @@ final class PitLoad implements Skill {
             misses++;
             missed = "could not cut " + target.toShortString() + ", " + child.detail();
             if (pit.ready()) avoid.add(target);
-            else settle = 20;
+            else {
+                settle = 20;
+                if (misses >= STUBBORN && !(child instanceof Excavate cut && cut.blockedByPack())) stubborn = target;
+            }
         } else misses = 0;
         loose = false;
         taken.clear();
-        stood.clear();
+        // Behind a block of granite there is mostly more of it. Whoever has looked from every place already goes on through it first.
+        if (!bored || veins % AGAIN == 0) stood.clear();
+        bored = false;
         burrowed.clear();
     }
 
@@ -393,9 +589,21 @@ final class PitLoad implements Skill {
         for (var pos : taken) if (!pit.isOpen(pos) && p.level().getBlockState(pos).isAir()) {
             pit.opened(pos);
             turfed(p, pos);
-            if (flooded(p, pos)) bad("water or lava at " + pos.toShortString());
+            caves(p, pos);
+            if (flooded(p, pos) && !plug(p, pos)) water(pos);
         }
         if (first && pit.dug()) keep(p);
+    }
+
+    /**
+     * Whether there is a cave under this place in the room. Nobody walks there. At a lodge of the 25th two fell three blocks into the water of one, and
+     * their 75 stones got to the fire up to 2,700 ticks later. One look.
+     */
+    private boolean caves(EntityPlayerMPFake p, BlockPos feet) {
+        if (!pit.inRoom(feet) || feet.getY() != pit.floor(pit.foot()) || see(p, feet.below()).seen() != Seen.OPEN) return false;
+        pit.hollow(feet);
+        Olympus.LOG.info("event=stone_pit_hollow agent={} at={}", p.getScoreboardName(), feet.toShortString());
+        return true;
     }
 
     /** Turf that this worker has cut belongs to the lid. */
@@ -408,17 +616,26 @@ final class PitLoad implements Skill {
     /** For the save of the world, at most 32 pits. */
     private void keep(EntityPlayerMPFake p) { PitArchive.of(p.level()).holes(claims.pits.holes()); }
 
+    /** A pit of somebody else with something to do in it for this one. */
+    private StonePit begun(EntityPlayerMPFake p) {
+        return claims.pits.near(p.getUUID(), p.blockPosition(), pos -> free(p, pos), bare, now(p));
+    }
+
     private Outcome go(EntityPlayerMPFake p) {
-        pit = claims.pits.near(p.getUUID(), p.blockPosition(), pos -> free(p, pos), now(p));
+        pit = begun(p);
         if (pit != null) {
             place = null;
+            claims.pits.unbook(p.getUUID());
             // The place in it is taken from now on.
             pit.enter(p.getUUID(), now(p));
             if (pit.mouth().closerThan(p.blockPosition(), 2.5) || pit.isOpen(p.blockPosition())) {
                 entered = true;
-                // Somebody may have built there since the first step.
-                if (claims.vision.made(pit.ground(StonePit.BESIDE), kind -> StonePits.house(kind) && !kind.equals("cobblestone")).size() >= WALL)
-                    bad("somebody has built beside " + pit.mouth().toShortString());
+                // Somebody may have built there since the first step. The pit never gets any wider than its ground, so what stands beside that is no matter.
+                var walls = claims.vision.made(pit.ground(StonePit.UNDER), kind -> StonePits.house(kind) && !kind.equals("cobblestone"));
+                if (walls.size() >= WALL) {
+                    Olympus.LOG.info("event=stone_pit_built agent={} mouth={} blocks={} first={}", p.getScoreboardName(), pit.mouth().toShortString(), walls.size(), walls.getFirst().toShortString());
+                    bad("somebody has built over " + pit.mouth().toShortString());
+                }
                 stage = Stage.DIG;
                 return Outcome.RUNNING;
             }
@@ -427,8 +644,8 @@ final class PitLoad implements Skill {
             return Outcome.RUNNING;
         }
         if (place == null && places <= PLACES) {
-            if (round == null) round = new PitGround(site, p.blockPosition());
-            if (!round.look(claims::sighted)) {
+            if (round == null) round = new PitGround(site, p.blockPosition(), claims.pits::doubt);
+            if (!round.look(claims.vision.land)) {
                 detail = "thinking where to dig";
                 return Outcome.RUNNING;
             }
@@ -439,8 +656,11 @@ final class PitLoad implements Skill {
                 detail = "on the way to the stone pit";
                 place = way.mouth();
                 limit = going + ONE_WAY;
+                claims.pits.book(p.getUUID(), new StonePit(place, way.ahead()), now(p));
+                Olympus.LOG.info("event=stone_pit_place agent={} at={} mouth={} cost={} doubt={} left={}", p.getScoreboardName(), p.blockPosition().toShortString(),
+                        place.toShortString(), Math.round(way.cost()), claims.pits.doubt(place), round.left());
                 if (seen == null) seen = p.blockPosition().immutable();
-            }
+            } else Olympus.LOG.info("event=stone_pit_unknown agent={} at={} patches={} refused={}", p.getScoreboardName(), p.blockPosition().toShortString(), claims.vision.land.size(), places);
         }
         if (seen == null && !free(p, p.blockPosition())) seen = p.blockPosition().immutable();
         if (seen == null) {
@@ -452,7 +672,8 @@ final class PitLoad implements Skill {
         }
         if (place == null) {
             detail = "on the way to the stone pit";
-            place = claims.pits.place(p.blockPosition(), pos -> free(p, pos));
+            // Once in a search, and only when the crew's map has no more ground for it. Asks about at most 208 places, and stops at the first free one in each direction.
+            place = claims.pits.place(p.blockPosition(), pos -> free(p, pos), pos -> Direction.Plane.HORIZONTAL.stream().anyMatch(ahead -> suits(p, new StonePit(pos, ahead))));
             limit = going + ONE_WAY;
         }
         if (place == null || places > PLACES) {
@@ -477,17 +698,18 @@ final class PitLoad implements Skill {
 
     /** On the way to the place as well: the first free ground is as good, somebody else has a pit open, or this is no way. */
     private boolean arrived(EntityPlayerMPFake p) {
-        if (going > limit || going % 10 == 0 && claims.pits.near(p.getUUID(), p.blockPosition(), pos -> free(p, pos), now(p)) != null) return true;
+        if (going > limit || going % 10 == 0 && begun(p) != null) return true;
         return !known && StonePit.flat(seen, p.blockPosition()) > AROUND && free(p, p.blockPosition());
     }
 
     /** Nobody else digs there, and the ground belongs to nobody. */
     private boolean suits(EntityPlayerMPFake p, StonePit fresh) {
-        return claims.pits.apart(fresh) && StonePit.outline(fresh.mouth(), fresh.ahead()).stream().allMatch(pos -> free(p, pos));
+        return claims.pits.apart(fresh, p.getUUID(), now(p)) && !claims.pits.isWet(fresh) && StonePit.outline(fresh.mouth(), fresh.ahead()).stream().allMatch(pos -> free(p, pos));
     }
 
-    private void refuse() {
+    private void refuse(EntityPlayerMPFake p) {
         if (place != null) claims.pits.refuse(place);
+        claims.pits.unbook(p.getUUID());
         place = null;
         places++;
         misses = 0;
@@ -497,7 +719,7 @@ final class PitLoad implements Skill {
     /** Level ground for the stair, seen from here: some blocks of soil or rock ahead, no bank to fall out of and no water. */
     private Outcome look(EntityPlayerMPFake p) {
         // Somebody else was faster.
-        if (claims.pits.near(p.getUUID(), p.blockPosition(), pos -> free(p, pos), now(p)) != null) {
+        if (begun(p) != null) {
             stage = Stage.GO;
             return Outcome.RUNNING;
         }
@@ -507,10 +729,13 @@ final class PitLoad implements Skill {
             var cell = new NavigationRoute.Cell(seen.getX() + looked % wide - AROUND, seen.getZ() + looked / wide - AROUND);
             var top = terrain.at(cell);
             ground.put(cell, top);
-            if (!top.usable()) {
-                var hit = Sight.ray(p, new Vec3(cell.x() + 0.5, seen.getY() - 0.6, cell.z() + 0.5), Sight.RANGE, ClipContext.Fluid.ANY);
-                if (hit != null && hit.getType() == HitResult.Type.BLOCK && !p.level().getFluidState(hit.getBlockPos()).isEmpty())
+            // Water lies up to three blocks lower than the bank. A look that meets nothing goes on one deeper.
+            for (int deep = 0; deep < 3 && !top.usable(); deep++) {
+                var hit = Sight.ray(p, new Vec3(cell.x() + 0.5, seen.getY() - deep - 0.6, cell.z() + 0.5), Sight.RANGE, ClipContext.Fluid.ANY);
+                if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
+                if (!p.level().getFluidState(hit.getBlockPos()).isEmpty())
                     ponds.add(new NavigationRoute.Cell(hit.getBlockPos().getX(), hit.getBlockPos().getZ()));
+                break;
             }
             if (top.usable() && Excavate.loose(p.level().getBlockState(new BlockPos(cell.x(), (int) Math.floor(top.y()) - 1, cell.z())))) sandy.add(cell);
         }
@@ -536,7 +761,7 @@ final class PitLoad implements Skill {
                 var fresh = new StonePit(mouth, ahead);
                 if (cost >= least || !level(p, fresh)) continue;
                 even++;
-                if (!claims.pits.apart(fresh)) {
+                if (!claims.pits.apart(fresh, p.getUUID(), now(p))) {
                     crowded++;
                     continue;
                 }
@@ -557,7 +782,7 @@ final class PitLoad implements Skill {
                 }
                 // Somebody at work there would have to go first.
                 if (Place.occupied(p, mouth.relative(ahead)) || Place.occupied(p, mouth.relative(ahead, 2))) continue;
-                if (slides(fresh) || floods(fresh) || !fresh.under(lowest(fresh))) {
+                if (slides(fresh) || floods(fresh) || claims.pits.isWet(fresh) || !fresh.under(lowest(fresh))) {
                     unsafe++;
                     continue;
                 }
@@ -568,7 +793,7 @@ final class PitLoad implements Skill {
             }
         }
         if (compared < 169) return Outcome.RUNNING;
-        if (best != null && !claims.pits.apart(best)) {
+        if (best != null && !claims.pits.apart(best, p.getUUID(), now(p))) {
             // Somebody has begun a pit there in the meantime.
             least = Double.MAX_VALUE;
             best = null;
@@ -581,10 +806,11 @@ final class PitLoad implements Skill {
                     p.blockPosition().toShortString(), firm, even, crowded, claimed, claimed > 0 ? owner : "nobody", disturbed, unsafe, ponds.size(), usable);
             // Ice all around. The next look will hardly be better, and after that one it is enough.
             if (usable < ICE) places += PLACES - 1;
-            refuse();
+            refuse(p);
             return Outcome.RUNNING;
         }
         claims.pits.add(best, site);
+        claims.pits.unbook(p.getUUID());
         best.enter(p.getUUID(), now(p));
         stage = Stage.GO;
         Olympus.LOG.info("event=stone_pit agent={} mouth={} ahead={}", p.getScoreboardName(), best.mouth().toShortString(), best.ahead());
@@ -608,16 +834,22 @@ final class PitLoad implements Skill {
     }
 
     /** Sand over the room comes down through all that is dug under it, and nobody down there sees the hole in the grass. Over the stair it is closed again. */
-    private boolean slides(StonePit pit) { return covers(pit, sandy, StonePit.ROOF + 1, 0); }
+    private boolean slides(StonePit pit) { return !sandy.isEmpty() && covers(pit, sandy::contains, StonePit.ROOF + 1, 0); }
 
-    /** Water beside the stair or over the room finds its way in. */
-    private boolean floods(StonePit pit) { return covers(pit, ponds, -1, 1); }
+    /**
+     * Water beside the stair or over the room finds its way in. Behind the edge of a bank it does not show from where the stair would begin, so what
+     * anybody of the crew has seen counts. Of 69 pits with water that close 21 were given up for it, and six of 273 others.
+     */
+    private boolean floods(StonePit pit) {
+        var land = claims.vision.land;
+        return covers(pit, cell -> ponds.contains(cell) || land.wet(cell.x(), cell.z()), -1, 1);
+    }
 
-    private static boolean covers(StonePit pit, java.util.Set<NavigationRoute.Cell> bad, int from, int beside) {
-        if (bad.isEmpty()) return false;
+    /** At most 200 columns. */
+    private static boolean covers(StonePit pit, java.util.function.Predicate<NavigationRoute.Cell> bad, int from, int beside) {
         for (int step = from; step <= 2 * AROUND; step++) for (int lane = StonePit.LEFT - beside; lane <= StonePit.RIGHT + beside; lane++) {
             var pos = pit.tread(step, lane);
-            if (bad.contains(new NavigationRoute.Cell(pos.getX(), pos.getZ()))) return true;
+            if (bad.test(new NavigationRoute.Cell(pos.getX(), pos.getZ()))) return true;
         }
         return false;
     }
@@ -683,15 +915,17 @@ final class PitLoad implements Skill {
         return false;
     }
 
-    /** A fresh opening that water or lava shows in. Six short rays. */
-    private static boolean flooded(EntityPlayerMPFake p, BlockPos opening) {
+    /** Water and lava that shows in a fresh opening. Six short rays. */
+    private static Map<BlockPos, BlockState> behind(EntityPlayerMPFake p, BlockPos opening) {
+        var fluids = new HashMap<BlockPos, BlockState>();
         for (var way : Direction.values()) {
             var beside = opening.relative(way);
             var hit = Sight.ray(p, Vec3.atCenterOf(opening).add(way.getUnitVec3().scale(0.55)), Sight.RANGE, ClipContext.Fluid.ANY);
-            if (Sight.hits(hit, beside) && !p.level().getFluidState(beside).isEmpty()) return true;
+            if (Sight.hits(hit, beside) && !p.level().getFluidState(beside).isEmpty()) fluids.put(beside, p.level().getBlockState(beside));
         }
-        return false;
+        return fluids;
     }
+    private static boolean flooded(EntityPlayerMPFake p, BlockPos opening) { return !behind(p, opening).isEmpty(); }
 
     /** @param side where the worker stands to it: the step before on the way down, and the one behind it for whoever has to get out */
     private Outcome stair(EntityPlayerMPFake p, int side) {
@@ -701,16 +935,24 @@ final class PitLoad implements Skill {
             return Outcome.RUNNING;
         }
         detail = side < 0 ? "digging down to the rock, step " + step : "clearing the stair, step " + step;
-        for (var pos : pit.cells(step)) {
+        var cells = pit.cells(step);
+        for (var pos : cells) {
             var look = see(p, pos);
+            // Tall grass on the step hides the air over it. It is one of the next.
+            if (look.seen() == Seen.HIDDEN && look.before() != null && cells.indexOf(look.before()) > cells.indexOf(pos)) continue;
             if (look.seen() == Seen.OPEN) {
                 // A look goes right through a pond.
                 if (soaked(p, pos)) {
-                    bad("water or lava at " + pos.toShortString());
+                    water(pos);
                     return Outcome.RUNNING;
                 }
                 pit.opened(pos);
                 turfed(p, pos);
+                continue;
+            }
+            // Under the ground three high is enough to walk down and to jump up. Rock is cut all the same, it is wanted, and its height is that of the ceiling.
+            if (side < 0 && look.seen() == Seen.BLOCK && pit.roof(pos) && Excavate.soil(look.state()) && !Excavate.loose(look.state())) {
+                pit.shut(pos);
                 continue;
             }
             // Nobody cuts the first step while standing on it or on its edge.
@@ -731,6 +973,24 @@ final class PitLoad implements Skill {
                     pit.foot(step);
                     keep(p);
                 }
+                if (bare && look.state().requiresCorrectToolForDrops()) {
+                    pit.hard(step);
+                    rock();
+                    return Outcome.RUNNING;
+                }
+                if (hard(p, look.state()) || pos.equals(stubborn)) {
+                    // The stone beside it is as good, or below it: copper goes away under a wooden pickaxe in 150 ticks and gives nothing, and another
+                    // stair takes 550. Iron and the like stay for somebody with a better one.
+                    Olympus.LOG.info("event=stone_pit_hard agent={} at={} block={} room={}", p.getScoreboardName(), pos.toShortString(), FieldOfView.id(look.state()), step - 1);
+                    if (side <= 0 && pit.shorten(step)) keep(p);
+                    else if (look.state().is(Blocks.COPPER_ORE) && !pos.equals(stubborn)) {
+                        target = pos;
+                        taken.add(pos);
+                        child = new Excavate(claims, pos, look.state(), look.point()).waste();
+                    }
+                    else bad(look.state().getBlock().getName().getString() + " in the way at " + pos.toShortString());
+                    return Outcome.RUNNING;
+                }
                 if (Excavate.over(p.getBoundingBox(), pos)) {
                     // Half over the next step already, as after a push. Nobody cuts away what is under their own feet.
                     walk(pit.tread(step + side, 0), 0.15);
@@ -748,13 +1008,22 @@ final class PitLoad implements Skill {
             // Somebody else has dug the first steps. No ordinary walk leads down there.
             if (side < 0 && p.getBlockY() > stance.getY() + 1) step(p, step - 1);
             else if (!centered(p, stance, 0.3)) walk(stance, 0.3);
+            // A leaf right over one's own head hides it. Eight times a stair in a wood ended there, before the first cut.
+            else if (pit.spare(pos)) {
+                pit.shut(pos);
+                return Outcome.RUNNING;
+            }
             // Snow or leaves on the next step are too thin to be seen as a block of their own.
             else if (look.before() != null && pit.isOpen(look.before()) && ++hidden <= 60) thin(p, look.before());
-            else if (++hidden > 60) bad("nothing to be seen of " + pos.toShortString());
+            else if (++hidden > 60) bad("nothing to be seen of " + pos.toShortString()
+                    + (look.before() == null ? "" : " behind " + FieldOfView.id(p.level().getBlockState(look.before())) + " at " + look.before().toShortString()));
             return Outcome.RUNNING;
         }
         return Outcome.RUNNING;
     }
+
+    /** No pickaxe in this pack gets anything out of it, as with iron and a wooden one. */
+    private static boolean hard(EntityPlayerMPFake p, BlockState state) { return Excavate.ore(state) && Excavate.pick(p, state) < 0; }
 
     /** A bench of the crew. Whoever set it up takes it away in a moment, and one that was left behind goes into the pack. */
     private boolean benched(EntityPlayerMPFake p) {
@@ -811,7 +1080,8 @@ final class PitLoad implements Skill {
         // The first stones make a better pickaxe, and the niche they leave beside the lane takes the bench for it.
         boolean arm = pick != null && unarmed < ARMS && pick.soon(p) && !pit.benched(p.getUUID(), now(p));
         int run = arm ? Math.clamp(PitPick.STONES - stones(p), 1, missing) : missing;
-        face.sort(Comparator.<BlockPos>comparingInt(pos -> arm && pit.niches().isEmpty() && Math.abs(pit.lane(pos)) == 1 && pos.getY() == p.getBlockY() + 1 ? 0 : 1)
+        boolean bay = arm && pick.niche(p, pit) == null;
+        face.sort(Comparator.<BlockPos>comparingInt(pos -> bay && Math.abs(pit.lane(pos)) == 1 && pos.getY() == p.getBlockY() + 1 ? 0 : 1)
                 .thenComparingDouble(pos -> eye.distanceToSqr(Vec3.atCenterOf(pos))));
         int tried = 0;
         for (var pos : face) {
@@ -820,12 +1090,12 @@ final class PitLoad implements Skill {
             if (pit.closed() != null) return Outcome.RUNNING;
             if (cut == null) continue;
             target = pos;
-            child = new Seam(claims, cut, run, Set.of(Items.COBBLESTONE, Items.COAL), this::cut);
+            child = new Seam(claims, cut, run, Set.of(Items.COBBLESTONE, Items.COAL), this::cut).above(pit.floor(pit.foot()));
             return Outcome.RUNNING;
         }
         // Whoever stands next to the most of it first. Two never dig from the same block.
         var here = p.blockPosition();
-        face.removeAll(avoid);
+        face.removeIf(pos -> avoid.contains(pos) || pit.high(pos) || !pit.shows(pos));
         var stances = face.isEmpty() || stood.size() >= STANCES ? List.<BlockPos>of() : pit.stances(here, at -> Place.occupied(p, at));
         var far = new HashMap<BlockPos, Double>();
         for (var at : stances) far.put(at, 2 * Math.sqrt(face.stream().mapToDouble(at::distSqr).min().orElse(0)) + StonePit.flat(at, here));
@@ -840,6 +1110,8 @@ final class PitLoad implements Skill {
                 settle = 10;
                 return Outcome.RUNNING;
             }
+            Olympus.LOG.info("event=stone_pit_spent agent={} mouth={} at={} stones={} face={} veins={} through={} caves={} soft={} avoid={} users={}", p.getScoreboardName(),
+                    pit.mouth().toShortString(), here.toShortString(), stones(p) - start, pit.face().size(), pit.veins().size(), veins, caves, soft, avoid.size(), pit.users());
             // Nobody else walks here for nothing.
             if (none && stones(p) == start) bad("no stone behind " + pit.tread(pit.foot(), 0).toShortString());
             else if (none || pit.users() <= 1) pit.close("dug out");
@@ -847,6 +1119,7 @@ final class PitLoad implements Skill {
             up("no more stone to get at");
             return Outcome.RUNNING;
         }
+        if (caves(p, stance)) return Outcome.RUNNING;
         stood.add(stance);
         inside(p, stance);
         return Outcome.RUNNING;
@@ -873,12 +1146,18 @@ final class PitLoad implements Skill {
     private boolean vein(EntityPlayerMPFake p) {
         var here = p.blockPosition();
         var way = pit.veins().stream().filter(pos -> !avoid.contains(pos))
-                .sorted(Comparator.<BlockPos>comparingInt(pos -> Math.abs(pit.lane(pos)) * 2 - pos.getY() + pit.step(pos)).thenComparingDouble(pos -> pos.distSqr(here))).toList();
+                .sorted(Comparator.comparingInt(pit::detour).thenComparingDouble(pos -> pos.distSqr(here))).toList();
         for (var pos : way) {
             var look = see(p, pos);
             if (look.seen() != Seen.BLOCK || p.getEyePosition().distanceTo(look.point()) > REACH || !free(p, pos)
                     || pos.getX() == here.getX() && pos.getZ() == here.getZ() || !Excavate.allowed(p, pos, look.state()) || Excavate.loose(look.state())) continue;
+            if (hard(p, look.state())) {
+                // The next block does as well.
+                avoid.add(pos);
+                continue;
+            }
             veins++;
+            bored = true;
             target = pos;
             taken.add(pos);
             pit.take(pos);
@@ -897,9 +1176,9 @@ final class PitLoad implements Skill {
 
     /** The cut of this cell if it is stone of the room that shows from here, or coal for the furnaces. */
     private Excavate cut(EntityPlayerMPFake p, BlockPos pos) {
-        if (!pit.inRoom(pos) || pit.isOpen(pos) || avoid.contains(pos)) return null;
+        if (!pit.inRoom(pos) || pit.isOpen(pos) || avoid.contains(pos) || pit.overhangs(pos)) return null;
         // The highest row comes last. Its stones would lie up there on the ones below, where nobody gets at them.
-        if (pos.getY() - pit.floor(pit.foot()) == 2 && !(pit.isOpen(pos.below()) && pit.isOpen(pos.below(2)))) return null;
+        if (pit.high(pos)) return null;
         // What lies on the block over one's own head comes down on it.
         if (pos.getX() == p.getBlockX() && pos.getZ() == p.getBlockZ()) return null;
         var look = see(p, pos);
@@ -911,6 +1190,7 @@ final class PitLoad implements Skill {
         if (look.seen() == Seen.OPEN) {
             // A cave. It stays shut as far as possible: nobody digs on beside it.
             for (var near : BlockPos.betweenClosed(pos.offset(-1, -1, -1), pos.offset(1, 1, 1))) if (!pit.taking(near)) pit.shut(near);
+            caves++;
             return null;
         }
         if (look.seen() == Seen.HIDDEN) return null;
@@ -923,7 +1203,10 @@ final class PitLoad implements Skill {
         boolean coal = (state.is(Blocks.COAL_ORE) || state.is(Blocks.DEEPSLATE_COAL_ORE)) && p.getInventory().countItem(Items.COAL) < COAL;
         if (!state.is(Blocks.STONE) && !coal) {
             if (Excavate.allowed(p, pos, state) && !Excavate.loose(state) && state.getFluidState().isEmpty()) pit.vein(pos);
-            else pit.shut(pos);
+            else {
+                pit.shut(pos);
+                soft++;
+            }
             return null;
         }
         if (p.getEyePosition().distanceTo(look.point()) > REACH || !free(p, pos)) return null;
@@ -934,7 +1217,8 @@ final class PitLoad implements Skill {
 
     /** Up the stair, first to its foot and then to the grass. */
     private Outcome leave(EntityPlayerMPFake p) {
-        if (pit != null && p.getBlockY() < pit.mouth().getY() && misses >= 4 * MISSES) {
+        boolean down = pit != null && pit.below(p.blockPosition(), entered);
+        if (down && misses >= 4 * MISSES) {
             // The place stays taken for a while, so that nobody shuts the ground over a head.
             Olympus.LOG.info("event=stone_pit_stuck agent={} mouth={} at={} reason=\"{}\"", p.getScoreboardName(), pit.mouth().toShortString(),
                     p.blockPosition().toShortString(), missed);
@@ -942,17 +1226,17 @@ final class PitLoad implements Skill {
             stuck = true;
             return Outcome.FAILED;
         }
-        if (pit == null || p.getBlockY() >= pit.mouth().getY()) {
+        if (!down) {
             stage = Stage.HOME;
             if (pit != null) {
-                if (entered && pit.spent(stones(p) <= start)) bad("two came home with nothing");
+                if (entered && !bare && pit.spent(stones(p) <= start)) bad("two came home with nothing");
                 boolean last = entered && pit.users() <= 1;
                 if (last && !more.getAsBoolean()) pit.close("nobody needs it any more");
                 if (last && pit.closed() != null) stage = Stage.LID;
                 pit.leave(p.getUUID());
                 misses = 0;
-                Olympus.LOG.info("event=stone_pit_load agent={} mouth={} stones={}/{} ticks={} way={} shaft={} stone={} cut={} gather={} walk={} bench={} wait={} look={} other={} stair={} room={} pick={} reason=\"{}\"", p.getScoreboardName(),
-                        pit.mouth().toShortString(), stones(p) - start, count, ticks, way, shaft, stone, room[0], room[1], room[2], room[3], room[4], room[5], veins, steps, pit.stances().size(), FieldTools.level(p, "pickaxe"), why);
+                Olympus.LOG.info("event=stone_pit_load agent={} mouth={} stones={}/{} ticks={} way={} shaft={} stone={} cut={} gather={} walk={} bench={} wait={} look={} other={} stair={} room={} pick={} kit={} reason=\"{}\"", p.getScoreboardName(),
+                        pit.mouth().toShortString(), stones(p) - start, count, ticks, way, shaft, stone, room[0], room[1], room[2], room[3], room[4], room[5], veins, steps, pit.stances().size(), FieldTools.level(p, "pickaxe"), kit, why);
             }
             return Outcome.RUNNING;
         }
@@ -1001,25 +1285,48 @@ final class PitLoad implements Skill {
         detail = "closing the stone pit";
         var open = pit.lid();
         var with = lid(p, pit);
-        if (open.isEmpty() || with == null || misses >= MISSES) {
-            stage = Stage.HOME;
-            return Outcome.RUNNING;
+        if (lidAt < 0) {
+            lidAt = ticks;
+            hole = open.size();
         }
-        if (pit.step(open.getFirst()) > StonePit.HEAD) {
-            // Over the lower steps from the side.
-            var bank = pit.bank(open.getFirst());
-            if (StonePit.flat(p.blockPosition(), bank) > 1.5 || p.getBlockY() < pit.mouth().getY() - 1) {
-                misses++;
-                target = bank;
-                child = new Walk(bank, 1).surfaceTrip(p.blockPosition()).overland(slope);
+        closing = open.stream().filter(pos -> failed.getOrDefault(pos, 0) < TRIES).findFirst().orElse(null);
+        if (closing == null || with == null || misses >= MISSES) {
+            // Out of the hole first. Nobody goes home from down there.
+            if (p.getBlockY() < pit.mouth().getY() - 1 && pit.onStair(p.blockPosition()) && strolls++ < 2 * STROLLS) {
+                step(p, 0);
                 return Outcome.RUNNING;
             }
-            return lay(p, open.getFirst(), with);
+            stage = Stage.HOME;
+            if (hole > open.size() || covering && !below && with != null) pit.visited(hole > open.size(), now(p));
+            Olympus.LOG.info("event=stone_pit_closed agent={} mouth={} blocks={} left={} ticks={} open={} why=\"{}\"", p.getScoreboardName(), pit.mouth().toShortString(),
+                    hole - open.size(), open.size(), ticks - lidAt, claims.pits.open(), open.isEmpty() ? "" : with == null ? "not enough soil" : missed);
+            return Outcome.RUNNING;
         }
-        // The fourth is out of reach from the grass. For that one goes down a step. The others close the hole from above.
-        int stance = pit.step(open.getFirst()) > 3 ? 1 : 0;
-        if (!centered(p, pit.tread(stance, 0), 0.42)) {
+        if (strolls >= STROLLS) {
             misses++;
+            missed = "never got to " + closing.toShortString();
+            spoil();
+        }
+        // The first three go in from the grass at the mouth, the next ones from a step further down. What is too high up from there, or over water,
+        // goes in from the grass beside it, first from one side and then from the other. So does what cannot be laid from the stair.
+        int stance = !claims.pits.isWet(pit) || pit.step(closing) <= StonePit.HEAD ? StonePit.stance(pit.step(closing), closing.getY() - pit.mouth().getY()) : -1;
+        int tried = failed.getOrDefault(closing, 0);
+        boolean stair = p.getBlockY() < pit.mouth().getY() - 1 && pit.onStair(p.blockPosition());
+        if (StonePit.fromBank(stance, tried)) {
+            var bank = pit.bank(closing, tried % 2 != 0);
+            if (stair || StonePit.flat(p.blockPosition(), bank) > 1.5 || p.getBlockY() < closing.getY()) {
+                strolls++;
+                if (stair) step(p, 0);
+                else {
+                    target = bank;
+                    child = new Walk(bank, 1).surfaceTrip(p.blockPosition()).overland(slope);
+                }
+                return Outcome.RUNNING;
+            }
+            return lay(p, closing, with);
+        }
+        if (!centered(p, pit.tread(stance, 0), 0.42)) {
+            strolls++;
             if (pit.mouth().closerThan(p.blockPosition(), 8)) step(p, stance);
             else {
                 target = pit.mouth();
@@ -1027,13 +1334,19 @@ final class PitLoad implements Skill {
             }
             return Outcome.RUNNING;
         }
-        return lay(p, open.getFirst(), with);
+        return lay(p, closing, with);
+    }
+
+    /** From here it does not go. */
+    private void spoil() {
+        if (closing != null) failed.merge(closing, 1, Integer::sum);
+        strolls = 0;
     }
 
     private Outcome lay(EntityPlayerMPFake p, BlockPos hole, String with) {
         target = hole;
         // Somebody was called off down there, or has fallen in. The crew knows where its people are.
-        below = p.level().players().stream().anyMatch(other -> other != p && other.isAlive() && other.getBlockY() < pit.mouth().getY() && pit.covers(other.blockPosition()));
+        below = p.level().players().stream().anyMatch(other -> other != p && other.isAlive() && pit.shuts(other.getUUID(), other.blockPosition()));
         if (below) {
             misses++;
             settle = 40;
@@ -1050,30 +1363,42 @@ final class PitLoad implements Skill {
         return Outcome.RUNNING;
     }
 
+    /**
+     * Near enough to the site to go on with the work. Not on its roof or up on a bank, from where somebody still has to find the way
+     * down, and not on the stair of a pit beside it.
+     */
+    static boolean home(BlockPos at, BlockPos site, StonePit pit) {
+        return StonePit.flat(at, site) <= BACK - 4 && Math.abs(at.getY() - site.getY()) < LEVEL && (pit == null || !pit.inside(at));
+    }
+
     private Outcome finish(EntityPlayerMPFake p) {
-        if (poor && !called && stones(p) <= start && places++ < PLACES && going <= WAY && FieldTools.level(p, "pickaxe") > 0 && Farm.ready(p)) {
+        if (poor && !called && stones(p) - start < SupplyPlan.HANDFUL && places++ < PLACES && going <= WAY && (bare || FieldTools.level(p, "pickaxe") > 0) && Farm.ready(p)) {
             // Bad ground is no reason to go home. The next stair begins from here.
             pit = null;
             place = null;
             poor = entered = false;
-            misses = idle = hidden = blocked = veins = 0;
+            misses = idle = hidden = blocked = veins = caves = soft = 0;
+            lidAt = -1;
+            stubborn = null;
             avoid.clear();
             turf.clear();
             stage = Stage.GO;
             return Outcome.RUNNING;
         }
-        // The site is home as well, and whoever set out behind the house does not go back there first.
-        if (!from.closerThan(p.blockPosition(), 12) && StonePit.flat(p.blockPosition(), site) > BACK && misses < 3 * MISSES) {
+        // A site sends whoever comes from the pit where the load belongs. With a walk of its own before that one looked for even ground near the site,
+        // 608 ticks for 36 blocks at a lodge of the 26th, and the furnaces were elsewhere.
+        if (back && !from.closerThan(p.blockPosition(), 12) && misses < 3 * MISSES) {
             detail = "back from the stone pit";
             misses += MISSES;
-            boolean nearer = StonePit.flat(p.blockPosition(), site) < StonePit.flat(p.blockPosition(), from);
-            child = new Walk(nearer ? site : from, nearer ? BACK - 4 : 4).surfaceTrip(p.blockPosition());
+            child = new Walk(from, 4).surfaceTrip(p.blockPosition());
+            homing = true;
             return Outcome.RUNNING;
         }
-        // The next one comes and goes right there.
-        if (!cleared && pit != null && pit.walked() && StonePit.flat(p.blockPosition(), pit.mouth()) <= 2.5) {
+        // The next one comes and goes right there. Whoever is called home with stones goes there at once and is out of the way as well, and nobody goes
+        // round a hill for it: at a lodge of the 25th the first thirty-nine stones came home 500 ticks later for a spot up in the air.
+        if (!cleared && !called && pit != null && pit.walked() && StonePit.flat(p.blockPosition(), pit.mouth()) <= 2.5) {
             cleared = true;
-            child = new Walk(pit.mouth().relative(pit.ahead().getOpposite(), 4), 1.5);
+            child = new Walk(pit.mouth().relative(pit.ahead().getOpposite(), 4), 1.5).nearing(ASIDE);
             return Outcome.RUNNING;
         }
         if (covering) {
@@ -1083,7 +1408,7 @@ final class PitLoad implements Skill {
         }
         int got = Math.max(0, stones(p) - start);
         detail = "stone pit " + got + "/" + count + " " + why + ", " + ticks + " ticks, " + shutting + " to close it and " + (ticks - way - shaft - stone - steps - shutting) + " to come back";
-        return got > 0 ? Outcome.SUCCESS : Outcome.FAILED;
+        return got > 0 || through ? Outcome.SUCCESS : Outcome.FAILED;
     }
 
     @Override public String detail() { return detail; }
@@ -1092,6 +1417,8 @@ final class PitLoad implements Skill {
     @Override public void stop(EntityPlayerMPFake p) {
         if (child != null) child.stop(p);
         child = null;
+        sealing = false;
         if (pit != null && !stuck) pit.leave(p.getUUID());
+        claims.pits.unbook(p.getUUID());
     }
 }

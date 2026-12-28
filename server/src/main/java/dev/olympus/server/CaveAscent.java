@@ -68,6 +68,18 @@ final class CaveAscent extends JobSteps {
     private boolean regaining;
     private Place patch;
     private final Set<BlockPos> lavaFaces = new HashSet<>();
+    /** Water that has been seen behind an opening. A way up is cut there only when no other side is left. */
+    private final Set<BlockPos> waterFaces = new HashSet<>();
+    /** Openings a stone went back into. Nobody opens the same one twice. */
+    private final Set<BlockPos> plugged = new HashSet<>();
+    /** Under water that lies over the stair it goes on level, with the roof left shut. So many treads until the roof is tried again, and so many in one climb. */
+    private static final int ALONG = 4, FAR = 48;
+    /** Treads still to go before the next try, and those gone in all. */
+    private int along, under;
+    private boolean lake;
+    /** So high there was water over the level way, too. From there on up only the way straight on is tried. */
+    private int boxed = Integer.MAX_VALUE;
+    private final OwnTreads own = new OwnTreads();
     private final Set<BlockPos> blockedSteps = new HashSet<>();
     private int openAt = Integer.MAX_VALUE;
 
@@ -515,6 +527,27 @@ final class CaveAscent extends JobSteps {
                 : new Excavate(tasks.claims(), pos, state, aim);
     }
 
+    /** Next to water that was seen before or can be seen now. At most 18 rays for the three blocks over a tread. */
+    private boolean besideWater(EntityPlayerMPFake p, BlockPos base) {
+        for (int y = 1; y <= 3; y++) {
+            var cell = base.above(y);
+            for (var side : Direction.values()) if (waterFaces.contains(cell.relative(side))) return true;
+            if (LavaWatch.water(p, cell) != null) return true;
+        }
+        return false;
+    }
+
+    /** The own opening again, with a carried stone. Null when it cannot be put there. */
+    private Skill shut(EntityPlayerMPFake p, BlockPos hole) {
+        // A solid rock patch will never be mistaken for fresh soil.
+        String material = Farm.slot(p, Items.COBBLED_DEEPSLATE) >= 0 ? "cobbled_deepslate"
+                : Farm.slot(p, Items.COBBLESTONE) >= 0 ? "cobblestone" : LedgeExit.material(p);
+        if (material == null || !escapeReady(p, tasks) || !permitted(p, hole)
+                || p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(hole))
+                || Place.occupied(p, hole) || Place.support(p, hole, false) == null) return null;
+        return patch = tasks.place(material, hole);
+    }
+
     private boolean besideLava(BlockPos cell) {
         if (lavaFaces.isEmpty()) return false;
         for (var side : Direction.values()) if (lavaFaces.contains(cell.relative(side))) return true;
@@ -574,7 +607,7 @@ final class CaveAscent extends JobSteps {
             opening = cut.target();
         } else if (child == patch) {
             patch = null;
-            heading = heading.getOpposite();
+            if (along == 0) heading = heading.getOpposite();
             Olympus.LOG.info("event=stair_sealed agent={} at={}", p.getScoreboardName(), p.blockPosition().toShortString());
         } else if (child instanceof NaturalExit route) {
             detour = route.destination();
@@ -598,15 +631,16 @@ final class CaveAscent extends JobSteps {
             var lava = LavaWatch.exposed(p, hole);
             if (lava != null) {
                 lavaFaces.add(lava.immutable());
-                // A solid rock patch will never be mistaken for fresh soil.
-                String material = Farm.slot(p, Items.COBBLED_DEEPSLATE) >= 0 ? "cobbled_deepslate"
-                        : Farm.slot(p, Items.COBBLESTONE) >= 0 ? "cobblestone" : LedgeExit.material(p);
-                if (material == null || !escapeReady(p, tasks) || !permitted(p, hole)
-                        || p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(hole))
-                        || Place.occupied(p, hole) || Place.support(p, hole, false) == null)
-                    return fail("lava exposed at " + hole.toShortString());
-                patch = tasks.place(material, hole);
-                return patch;
+                return shut(p, hole) != null ? patch : fail("lava exposed at " + hole.toShortString());
+            }
+            var water = LavaWatch.water(p, hole);
+            if (water != null) {
+                boolean fresh = waterFaces.add(water.immutable());
+                Olympus.LOG.info("event=stair_water agent={} at={} water={} known={}", p.getScoreboardName(), hole.toShortString(), water.toShortString(), !fresh);
+                // A miner who went on had 25 blocks of water over the head in the next second. So had one who opened a second block to water already known.
+                lake |= water.getY() > hole.getY();
+                if (lake) along = ALONG;
+                if (plugged.add(hole.immutable()) && shut(p, hole) != null) return patch;
             }
         }
         // Once we physically regain a higher point on our own route, hand
@@ -723,6 +757,7 @@ final class CaveAscent extends JobSteps {
         BlockPos side = null;
         BlockPos back = null;
         tried.add(here.immutable());
+        own.stands(here);
         // A dry shelf above a dead-end pocket gives us a way out without
         // cutting into the sculk. Once we have paid for the first step,
         // follow the visible lip instead of dropping back down.
@@ -748,7 +783,8 @@ final class CaveAscent extends JobSteps {
                     back = tread;
                 if (!exposed && backSteps > 0 && lifts == 0 && surface.y() > here.getY()) continue;
             }
-            if (surface.level(here.getY() + 1) && !blockedSteps.contains(base) && Protection.permits(p, base.above())
+            // Not up again to where water has just turned it back.
+            if (surface.level(here.getY() + 1) && !(here.getY() + 1 >= boxed && tried.contains(base.above())) && !blockedSteps.contains(base) && Protection.permits(p, base.above())
                     && terrain.clear(base.getX() + 0.5, base.getY() + 3.06, base.getZ() + 0.5)) {
                 // A cut below sand or gravel brings it down on whoever jumps in at once.
                 if (falling(p, base)) {
@@ -766,7 +802,7 @@ final class CaveAscent extends JobSteps {
         // The sky first appears up to three steps before the miner can walk out.
         // Stop at an open bank, or after clearing the lip, without tunnelling across a hillside.
         if (open && (bank || side != null || here.getY() - openAt >= 3)) return null;
-        if (!bank && !open && !underLeaves && !rockAbove(p, haul) && !(rescue && coveredExit(p))
+        if (!bank && !open && along == 0 && !underLeaves && !rockAbove(p, haul) && !(rescue && coveredExit(p))
                 && !(haul && here.equals(oreLanding) && underBank(p))
                 && (miner || targetY - here.getY() > 3)) return fail("lost sight of the cave ceiling");
         // Follow witnessed natural treads back to a rock wall and turn away
@@ -815,6 +851,12 @@ final class CaveAscent extends JobSteps {
             nextPickRise = steps + (craft == null ? 1 : 4);
             if (craft != null) return craft;
         }
+        var ways = here.getY() < boxed ? courses : new Direction[]{heading};
+        if (along > 0) {
+            var on = along(p, here, ways, current, terrain, pick);
+            if (on != null) return on;
+            along = 0;
+        }
         if (rescue && side == null && underTrunk(p)) {
             var bypass = bypassCap(p, here, courses, pick);
             if (bypass != null) return bypass;
@@ -859,16 +901,22 @@ final class CaveAscent extends JobSteps {
             return Workshop.craft(tasks, p, heading, stone ? "stone_pickaxe" : "wooden_pickaxe", 1);
         }
         // Leave the supporting block in place, clear only the exposed side ahead.
-        for (var dir : courses) {
+        for (boolean wet : new boolean[]{false, true}) for (var dir : ways) {
+            if (wet && lake) {
+                var down = lower(p, here);
+                if (down != null) return down;
+            }
             var base = here.relative(dir);
             if (blockedSteps.contains(base) || backSteps > 0 && tried.contains(base.above())) continue;
+            // Beside water only when every other side has been refused.
+            if (besideWater(p, base) != wet) continue;
             if (besideLava(base.above()) || besideLava(base.above(2)) || besideLava(base.above(3))) continue;
             var point = Vec3.atCenterOf(base).subtract(dir.getUnitVec3().scale(0.46));
             if (!permitted(p, base) || !Sight.hits(Sight.ray(p, point, Sight.RANGE, ClipContext.Fluid.ANY), base)
                     || !(natural(p.level().getBlockState(base)) || rescue && Excavate.ore(p.level().getBlockState(base)))) continue;
             for (int y = 1; y <= 3; y++) {
                 var pos = base.above(y);
-                if (!permitted(p, pos)) break;
+                if (!permitted(p, pos) || plugged.contains(pos)) break;
                 var face = y == 1 ? Vec3.atCenterOf(pos) : Vec3.atBottomCenterOf(pos).add(0, 0.06, 0);
                 var hit = Sight.ray(p, face, Sight.RANGE, ClipContext.Fluid.ANY);
                 if (hit == null) break;
@@ -901,39 +949,85 @@ final class CaveAscent extends JobSteps {
         return stranded(p, side, pick);
     }
 
+    /**
+     * One tread on the level, two blocks high. The bottom of a lake is flat for many blocks, and a stair that is tried at every side of every tread only
+     * opens and shuts it. Each cut is looked at for water and lava as on the stair, and a side that showed some is not taken. Null when no side is left.
+     */
+    private Skill along(EntityPlayerMPFake p, BlockPos here, Direction[] courses, NavigationRoute.Surface current, NavigationTerrain terrain, int pick) {
+        if (!rescue && !haul || under >= FAR) return null;
+        for (var dir : courses) {
+            var foot = here.relative(dir);
+            if (plugged.contains(foot) || plugged.contains(foot.above())) {
+                var back = dir == courses[0] ? lower(p, here) : null;
+                if (back != null) return back;
+                continue;
+            }
+            if (tried.contains(foot) || blockedSteps.contains(foot)) continue;
+            var surface = terrain.at(new NavigationRoute.Cell(foot.getX(), foot.getZ()));
+            if (surface.level(here.getY()) && surface.reachableFrom(current, surface.y()) && permitted(p, foot)) {
+                under++;
+                along--;
+                heading = dir;
+                landing = here.getY();
+                return step(foot);
+            }
+            var cut = alcove(p, here, dir, pick);
+            if (cut != null) return cut;
+        }
+        return here.getY() >= boxed ? lower(p, here) : null;
+    }
+
+    /** Back towards the last of the own treads that is lower, one a call. It has a block more over it, and from there it goes on. Null when there is none. */
+    private Skill lower(EntityPlayerMPFake p, BlockPos here) {
+        var back = under >= FAR ? null : own.back(here, Math.min(boxed, here.getY()));
+        if (back == null) return null;
+        boxed = Math.min(boxed, here.getY());
+        under++;
+        along = ALONG + 1;
+        landing = back.getY();
+        steps = Math.min(steps, landing - startY);
+        Olympus.LOG.info("event=stair_lower agent={} at={} back={}", p.getScoreboardName(), here.toShortString(), back.toShortString());
+        return step(back);
+    }
+
     // The cap may be another player's path or the tread above us. Open a
     // level alcove in visible rock instead. The next tick must see a dry,
     // walkable floor before stepping into the opening.
     private Skill bypassCap(EntityPlayerMPFake p, BlockPos here, Direction[] courses, int pick) {
         if (exitCuts >= 4 || sidesteps >= 6) return null;
         for (var dir : courses) {
-            var foot = here.relative(dir);
-            if (tried.contains(foot) || !permitted(p, foot) || !permitted(p, foot.above())) continue;
-            if (besideLava(foot) || besideLava(foot.above())) continue;
-            var low = Vec3.atCenterOf(foot).subtract(dir.getUnitVec3().scale(0.45)).add(0, 0.25, 0);
-            if (!Sight.hits(Sight.ray(p, low, Sight.RANGE, ClipContext.Fluid.ANY), foot)) continue;
-            var wall = p.level().getBlockState(foot);
-            if (!natural(wall)) continue;
-            var high = low.add(0, 0.85, 0);
-            var hit = Sight.ray(p, high, Sight.RANGE, ClipContext.Fluid.ANY);
-            if (hit == null) continue;
-            if (Sight.hits(hit, foot.above())) {
-                var upper = p.level().getBlockState(foot.above());
-                if (!natural(upper)) continue;
-                heading = dir;
-                var step = cut(p, foot.above(), upper, high, pick);
-                if (step instanceof Excavate) exitCuts++;
-                return step;
-            }
-            if (hit.getType() == HitResult.Type.MISS && p.level().getBlockState(foot.above()).isAir()) {
-                var room = roomForCut(p, wall);
-                if (room != null) return room;
-                heading = dir;
-                exitCuts++;
-                return Excavate.sideExit(tasks.claims(), here, foot, wall, low, pick);
-            }
+            if (tried.contains(here.relative(dir))) continue;
+            var step = alcove(p, here, dir, pick);
+            if (step == null) continue;
+            if (step instanceof Excavate) exitCuts++;
+            return step;
         }
         return null;
+    }
+
+    /** The next cut of a level opening two blocks high on this side, or null. */
+    private Skill alcove(EntityPlayerMPFake p, BlockPos here, Direction dir, int pick) {
+        var foot = here.relative(dir);
+        if (!permitted(p, foot) || !permitted(p, foot.above())) return null;
+        if (besideLava(foot) || besideLava(foot.above())) return null;
+        var low = Vec3.atCenterOf(foot).subtract(dir.getUnitVec3().scale(0.45)).add(0, 0.25, 0);
+        if (!Sight.hits(Sight.ray(p, low, Sight.RANGE, ClipContext.Fluid.ANY), foot)) return null;
+        var wall = p.level().getBlockState(foot);
+        if (!natural(wall)) return null;
+        var high = low.add(0, 0.85, 0);
+        var hit = Sight.ray(p, high, Sight.RANGE, ClipContext.Fluid.ANY);
+        if (hit == null) return null;
+        if (Sight.hits(hit, foot.above())) {
+            var upper = p.level().getBlockState(foot.above());
+            if (!natural(upper)) return null;
+            heading = dir;
+            return cut(p, foot.above(), upper, high, pick);
+        }
+        if (hit.getType() != HitResult.Type.MISS || !p.level().getBlockState(foot.above()).isAir()) return null;
+        var room = roomForCut(p, wall);
+        if (room != null) return room;
+        heading = dir;
+        return Excavate.sideExit(tasks.claims(), here, foot, wall, low, pick);
     }
 
     private boolean diggable(EntityPlayerMPFake p, BlockState state) {
@@ -1047,7 +1141,7 @@ final class CaveAscent extends JobSteps {
         centers = 0;
         checked = here.immutable();
         lifts++;
-        return tasks.place(material, here).escapeStep();
+        return tasks.place(material, here).toStepOn().escapeStep();
     }
 
     private int sideLimit() { return shelfSpans == 0 ? 6 : 16; }

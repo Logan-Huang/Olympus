@@ -10,6 +10,7 @@ import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -48,7 +49,7 @@ final class SiteExit extends JobSteps {
      */
     static SiteExit through(Claims claims, BlockPos door, BlockPos from, BlockPos to, UnaryOperator<BlockPos> footing) {
         return new SiteExit(claims, door, "going through the door", () -> new Walk(footing.apply(from), 1.6),
-                () -> new Stride(List.of(footing.apply(from))), () -> new Stride(List.of(door, footing.apply(to))));
+                () -> new Stride(List.of(footing.apply(from)), p -> p.blockPosition().equals(door)), () -> new Stride(List.of(door, footing.apply(to))));
     }
 
     /** Null unless this player stands on the ground floor behind the closed, recorded door of an unfinished house. */
@@ -91,6 +92,17 @@ final class SiteExit extends JobSteps {
         claims.release(this);
     }
 
+    private boolean inFrame(EntityPlayerMPFake p) { return p.blockPosition().equals(door); }
+
+    /**
+     * Whoever stands in the frame goes first. The one behind cannot click past them, and with its turn it kept the other one in there: 1,500 ticks at a house of the 26th.
+     */
+    private boolean givesWay(EntityPlayerMPFake p) {
+        if (inFrame(p) || !Place.occupied(p, door)) return false;
+        claims.release(this);
+        return true;
+    }
+
     private boolean fit(EntityPlayerMPFake p) {
         return p.isAlive() && p.onGround() && !p.isShiftKeyDown() && MenuActions.canUseMenu(p) && p.containerMenu == p.inventoryMenu
                 && Protection.permits(p, door) && Protection.permits(p, door.above());
@@ -99,14 +111,22 @@ final class SiteExit extends JobSteps {
     /** A few straight steps beside a door over footing that is known, one up or down included. */
     private static final class Stride implements Skill {
         private final List<BlockPos> cells;
+        private final Predicate<EntityPlayerMPFake> stays;
         private int index, ticks;
 
-        Stride(List<BlockPos> cells) { this.cells = cells; }
+        Stride(List<BlockPos> cells) { this(cells, p -> false); }
+
+        /** @param stays who need not take these steps any more */
+        Stride(List<BlockPos> cells, Predicate<EntityPlayerMPFake> stays) {
+            this.cells = cells;
+            this.stays = stays;
+        }
 
         @Override public Outcome tick(EntityPlayerMPFake p) {
             var feet = cells.get(index);
             // Something of the crew's own can stand right behind the door. Nobody runs against it.
             for (var cell : cells) if (!open(p, cell) || !open(p, cell.above())) return Outcome.FAILED;
+            if (stays.test(p)) return Outcome.SUCCESS;
             if (++ticks > 80 || !p.isAlive() || p.isPassenger() || p.isInLiquid() || !Protection.canWalk(p, feet) || !Protection.canWalk(p, feet.above())) return Outcome.FAILED;
             var gap = Vec3.atBottomCenterOf(feet).subtract(p.position());
             boolean last = index == cells.size() - 1;
@@ -135,7 +155,7 @@ final class SiteExit extends JobSteps {
         private int ticks;
 
         @Override public Outcome tick(EntityPlayerMPFake p) {
-            if (claims.acquire(p, door, SiteExit.this) && claims.acquire(p, door.above(), SiteExit.this)) return Outcome.SUCCESS;
+            if (!givesWay(p) && claims.acquire(p, door, SiteExit.this) && claims.acquire(p, door.above(), SiteExit.this)) return Outcome.SUCCESS;
             return ++ticks > WAIT ? Outcome.FAILED : Outcome.RUNNING;
         }
 
@@ -161,6 +181,7 @@ final class SiteExit extends JobSteps {
                 return Outcome.SUCCESS;
             }
             // Somebody else is in the doorway or using it. Wait a moment.
+            if (!close && givesWay(p)) return Outcome.RUNNING;
             if (!claims.acquire(p, door, SiteExit.this) || !claims.acquire(p, door.above(), SiteExit.this)
                     || close && Place.occupied(p, door)) return Outcome.RUNNING;
             if (!DoorCheck.toggle(p, door, close, null)) return Outcome.RUNNING;

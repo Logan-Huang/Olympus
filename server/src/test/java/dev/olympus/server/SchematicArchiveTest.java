@@ -74,6 +74,71 @@ class SchematicArchiveTest {
         }
     }
 
+    /** Such a house with a block of earth left on its roof, or with one cell of it open, or with its crew still there. */
+    private static SchematicArchive.Site left(int laid, boolean running) {
+        var done = new java.util.BitSet();
+        done.set(0, laid);
+        return new SchematicArchive.Site("0123456789abcdef", "hut.schem", 0, -60, 0, 5, 4, 5, 83, SchematicArchive.encode(done),
+                List.of(List.of(2, -56, 2)), false, running);
+    }
+
+    @Test
+    void aHouseWithOnlyATemporaryBlockLeftStands(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        assertTrue(left(83, false).stands());
+        assertFalse(left(82, false).stands(), "a block of the plan is missing");
+        assertFalse(left(83, true).stands(), "its crew is still at it");
+        assertEquals("Every block is laid. 1 temporary block is left at 2, -56, 2.", left(83, false).leftover());
+        org.junit.jupiter.api.Assertions.assertNull(left(82, false).leftover());
+        try (var archive = new SchematicArchive(dir.resolve("receipts.json"))) {
+            archive.record(left(82, false));
+            assertTrue(archive.finished().isEmpty());
+            assertFalse(archive.covers(2, -58, 2, true));
+            archive.record(left(83, false));
+            assertEquals(1, archive.finished().size());
+            assertTrue(archive.covers(2, -58, 2, true));
+            assertTrue(archive.finishedBeside(-3, 2, 9));
+            // Whoever is told to go on still finds the block on the receipt.
+            assertEquals(List.of(List.of(2, -56, 2)), archive.latestUnfinished().temporary());
+            // Every block that somebody wants to dig asks for it. Only a change of the receipts makes it look again.
+            var once = archive.finished();
+            org.junit.jupiter.api.Assertions.assertSame(once, archive.finished());
+            archive.selectHouse("0123456789abcdef");
+            org.junit.jupiter.api.Assertions.assertSame(once, archive.finished());
+            archive.record(left(83, true));
+            assertFalse(archive.covers(2, -58, 2, true), "somebody goes on with it");
+        }
+    }
+
+    @Test
+    void itsChestsAreAStoreOfTheCrew() {
+        var pos = new net.minecraft.core.BlockPos(2, -59, 2);
+        assertTrue(HomeStores.drawn(List.of(left(83, false))).getFirst().covers(pos));
+        assertTrue(HomeStores.drawn(List.of(left(82, false), left(83, true))).isEmpty());
+        assertTrue(HomeReceipts.due(left(83, false), key -> false));
+        assertFalse(HomeReceipts.due(left(83, false), key -> true));
+        assertFalse(HomeReceipts.due(left(82, false), key -> false));
+    }
+
+    @Test
+    void itCountsAsAHomeOfTheCrewsOwnDrawing(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        try (var archive = new SchematicArchive(dir.resolve("receipts.json"))) {
+            archive.record(left(83, false));
+            assertEquals(0, archive.homes(), "somebody else's design");
+            var own = left(83, false);
+            archive.record(new SchematicArchive.Site("fedcba9876543210",
+                    "Astra-0f8fad5b-d9cb-469f-a165-70867728950e.schem", 40, -60, 0, 5, 4, 5, 83, own.verified(), own.temporary(), false));
+            assertEquals(1, archive.homes());
+        }
+    }
+
+    @Test
+    void theAppSaysWhatIsLeft() {
+        var view = new LiveSnapshot.Site(left(83, false));
+        assertEquals("stopped", view.status());
+        assertEquals("Every block is laid. 1 temporary block is left at 2, -56, 2.", view.note());
+        org.junit.jupiter.api.Assertions.assertNull(new LiveSnapshot.Site(left(82, false)).note());
+    }
+
     @Test
     void sameDesignKeepsSeparateSiteReceipts(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
         var file = dir.resolve("receipts.json");

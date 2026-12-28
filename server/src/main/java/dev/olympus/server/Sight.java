@@ -2,6 +2,7 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.Entity;
@@ -37,6 +38,11 @@ final class Sight {
         return ray(player, to, range, fluids, ClipContext.Block.OUTLINE);
     }
 
+    /** What would stop a swimmer. Weed and reeds do not. */
+    static BlockHitResult solid(ServerPlayer player, Vec3 to, int range) {
+        return ray(player, to, range, ClipContext.Fluid.NONE, ClipContext.Block.COLLIDER);
+    }
+
     /** A thrown item passes through short grass. Solid shapes still block the low toss. */
     static boolean clearToss(ServerPlayer player, Vec3 to) {
         var hit = ray(player, to, 3, ClipContext.Fluid.NONE, ClipContext.Block.COLLIDER);
@@ -47,6 +53,11 @@ final class Sight {
      * visible through it. An actual click must always use the normal outline. */
     static BlockHitResult soil(ServerPlayer player, Vec3 to) {
         return ray(player, to, RANGE, ClipContext.Fluid.ANY, ClipContext.Block.COLLIDER);
+    }
+
+    /** What lies behind and under loose grass, for choosing a place. The click there aims at the grass itself, see {@link Place#support}. */
+    static BlockHitResult throughGrass(ServerPlayer player, Vec3 to, int range) {
+        return ray(player, to, range, ClipContext.Fluid.ANY, ClipContext.Block.OUTLINE, NavigationTerrain::cover);
     }
 
     /**
@@ -66,6 +77,16 @@ final class Sight {
         return ray(player, to, range, fluids, ClipContext.Block.OUTLINE, NavigationTerrain::cover);
     }
 
+    /** As a person looks: through grass and through a window. */
+    static BlockHitResult throughGlass(ServerPlayer player, Vec3 to, int range, ClipContext.Fluid fluids) {
+        return ray(player, to, range, fluids, ClipContext.Block.OUTLINE, state -> NavigationTerrain.cover(state) || glass(state));
+    }
+
+    static boolean glass(BlockState state) {
+        return state.getBlock() instanceof net.minecraft.world.level.block.TransparentBlock || state.is(Blocks.GLASS_PANE)
+                || state.getBlock() instanceof net.minecraft.world.level.block.StainedGlassPaneBlock;
+    }
+
     /** True when {@code pos} is the first non-leaf surface on the line of sight to its centre. */
     static boolean spots(ServerPlayer player, BlockPos pos) {
         return hits(throughLeaves(player, Vec3.atCenterOf(pos)), pos);
@@ -83,6 +104,8 @@ final class Sight {
         if (range < 1 || range > VIEW || eye.distanceToSqr(to) > Math.min(VIEW * VIEW + 0.01, (range + 1) * (range + 1))) return null;
         var from = BlockPos.containing(eye);
         var end = BlockPos.containing(to);
+        var look = sheer != null ? new Sheer(eye, to, shape, fluids, player, sheer) : new ClipContext(eye, to, shape, fluids, player);
+        if (range == VIEW && whole(level, from, end)) return EyeRay.clip(level, look);
         // At the rim of loaded terrain a shorter ray may still have an unobstructed hit.
         if (range == VIEW && eye.distanceToSqr(to) > 32 * 32 && !NavigationTerrain.loaded(level, from, end)) {
             var direction = to.subtract(eye).normalize();
@@ -101,7 +124,38 @@ final class Sight {
                 if (level.getChunkSource().getChunkNow(x, z) == null) return null;
             }
         }
-        return level.clip(sheer != null ? new Sheer(eye, to, shape, fluids, player, sheer) : new ClipContext(eye, to, shape, fluids, player));
+        return EyeRay.clip(level, look);
+    }
+
+    private static final int CHUNKS = VIEW / 16, AGE = 20;
+    private record Square(ServerLevel level, int x, int z, int at, boolean whole) {}
+    /** The answers of the last second, one for each chunk that somebody has looked from, and the latest of them. */
+    private static final Square[] SQUARES = new Square[32];
+    private static Square latest;
+    private static int next;
+
+    /**
+     * Whether all is loaded that a long look from here can cross, whichever way it goes. Up to 25 of them leave from the same place in a tick, and each asked for
+     * up to 49 chunks twice. Looks at a square of thirteen by thirteen chunks, once in {@link #AGE} ticks for each chunk that somebody stands in. Where a part is
+     * missing every look asks for its own, and where one was given up since then a look that comes to it ends without an answer, see {@link EyeRay}.
+     */
+    private static boolean whole(ServerLevel level, BlockPos from, BlockPos end) {
+        int x = from.getX() >> 4, z = from.getZ() >> 4, now = level.getServer().getTickCount();
+        if (Math.abs((end.getX() >> 4) - x) > CHUNKS || Math.abs((end.getZ() >> 4) - z) > CHUNKS) return false;
+        if (counts(latest, level, x, z, now)) return latest.whole;
+        for (var square : SQUARES) if (counts(square, level, x, z, now)) return (latest = square).whole;
+        boolean whole = true;
+        var chunks = level.getChunkSource();
+        for (int dx = -CHUNKS; dx <= CHUNKS && whole; dx++) for (int dz = -CHUNKS; dz <= CHUNKS && whole; dz++)
+            whole = chunks.hasChunk(x + dx, z + dz) && chunks.getChunkNow(x + dx, z + dz) != null;
+        SQUARES[next] = latest = new Square(level, x, z, now, whole);
+        next = (next + 1) % SQUARES.length;
+        return whole;
+    }
+
+    private static boolean counts(Square square, ServerLevel level, int x, int z, int now) {
+        // An age below zero belongs to a server that counts from the start again.
+        return square != null && square.level == level && square.x == x && square.z == z && now >= square.at && now - square.at < AGE;
     }
 
     /** A clip that treats blocks one can look through as empty space, the way they render. */

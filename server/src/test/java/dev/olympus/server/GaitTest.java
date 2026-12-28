@@ -47,6 +47,19 @@ class GaitTest {
         }
     }
 
+    @Test void comesToRestFromEveryDistance() {
+        for (int cm = 0; cm <= 400; cm++) for (int angle = 0; angle < 360; angle += 15) {
+            double far = cm / 100.0, tx = far * Math.cos(Math.toRadians(angle)), tz = far * Math.sin(Math.toRadians(angle));
+            var body = new Body(0, 100, 0);
+            int still = 0;
+            while (still < 2) {
+                body.move(Gait.rest(tx - body.x, tz - body.z, body.vx, body.vz, false), false);
+                still = Math.hypot(body.vx, body.vz) < 0.03 && Math.hypot(tx - body.x, tz - body.z) < 0.2 ? still + 1 : 0;
+                assertTrue(body.ticks < 40, far + " blocks at " + angle + " degrees: it swings at " + (tx - body.x) + " " + (tz - body.z));
+            }
+        }
+    }
+
     @Test void aCornerCostsNoStop() {
         // Along x to a corner at 3, then along z to 3. On a wall one block wide the middle of the body never leaves it.
         var body = new Body(0, 100, 0);

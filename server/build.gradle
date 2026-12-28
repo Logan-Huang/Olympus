@@ -40,7 +40,8 @@ configurations {
     apiBundle
     carpet
     compileOnly.extendsFrom launcher, carpet
-    // Many server classes name Carpet's player. A unit test that loads one of them needs it as well.
+    // Many server classes name Carpet's player. A unit test that names or loads one of them needs it as well.
+    testCompileOnly.extendsFrom launcher, carpet
     testRuntimeOnly.extendsFrom launcher, carpet
 }
 

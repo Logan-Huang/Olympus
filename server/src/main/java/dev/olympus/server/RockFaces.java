@@ -27,6 +27,8 @@ final class RockFaces implements Skill {
     private static final int MISSES = 12, PER_BLOCK = 160;
     /** Walks to rock that somebody on the crew has seen lately, and the longest of them. */
     private static final int REPORTS = 2, FAR = 64;
+    /** From here on a pit in the soil is no slower. */
+    static final int CLOSE = 24;
     /** Enough for eight stacks of stone, less what is on the way. */
     private static final int COAL = 16;
     private static final int[] STEPS = {0, 1, -1};
@@ -48,6 +50,14 @@ final class RockFaces implements Skill {
     /** Where it set out. The load goes back there, to the bench and to the job it is for. */
     private BlockPos home;
     private boolean homeward, called;
+    /** A better pickaxe out of the first stones, or null for the one they came with. */
+    private PitPick pick;
+    /** Steps towards it: boards, bench, sticks, the pickaxe, and one to pack a bench that was left. */
+    private static final int ARMS = 5;
+    private int arming;
+    /** At the bench for it. */
+    private boolean crafting;
+    private boolean struck;
     private String detail = "looking for rock";
     /** Why it turned back. */
     private String cause = "";
@@ -61,9 +71,18 @@ final class RockFaces implements Skill {
 
     /** Only as far as a pit in the soil is no quicker. */
     RockFaces near() {
-        far = 24;
+        far = CLOSE;
         return this;
     }
+
+    /** The wooden pickaxe takes 28 ticks for a stone, and one of stone 17. */
+    RockFaces armed(PitPick pick) {
+        this.pick = pick;
+        return this;
+    }
+
+    /** It has rock before it. The stones of a run lie on the ground until the end of it. */
+    boolean struck() { return struck || child instanceof Seam seam && seam.cuts() > 0; }
 
     /** Home with what there is. */
     void recall() {
@@ -97,7 +116,8 @@ final class RockFaces implements Skill {
 
     private Outcome finish(EntityPlayerMPFake p, String why) {
         stop(p);
-        if (!homeward && !home.closerThan(p.blockPosition(), 12)) {
+        // Near a building site the load goes where the site wants it, and without one the pit begins from here.
+        if (far == FAR && !homeward && !home.closerThan(p.blockPosition(), 12)) {
             homeward = true;
             cause = why + ", ";
             detail = "back from the rock, " + why;
@@ -119,12 +139,15 @@ final class RockFaces implements Skill {
             return finish(p, "back");
         }
         if (++ticks > 200 + PER_BLOCK * count) return finish(p, "timeout");
-        if (!Farm.ready(p)) return finish(p, "unsafe or busy");
+        // At the own bench the hands are not free for anything else, and that is no reason to go.
+        if (!Farm.ready(p) && !(crafting && p.containerMenu != p.inventoryMenu)) return finish(p, "unsafe or busy");
         if (child != null) {
             var result = child.tick(p);
             if (result == Outcome.RUNNING) return result;
             child.stop(p);
             boolean cut = child instanceof Seam;
+            crafting = false;
+            struck |= struck();
             child = null;
             if (cut) {
                 if (result == Outcome.FAILED) missed.add(face.pos());
@@ -142,6 +165,15 @@ final class RockFaces implements Skill {
         }
         if (settle-- > 0 || !p.onGround()) return Outcome.RUNNING;
         int got = p.getInventory().countItem(product) - start;
+        if (pick != null && arming < ARMS) {
+            child = pick.beside(p, !called && got < count);
+            if (child != null) {
+                arming++;
+                crafting = true;
+                detail = "making a stone pickaxe";
+                return Outcome.RUNNING;
+            }
+        }
         if (got >= count) return finish(p, "done");
         if (called && got > 0) return finish(p, "the site waits for it");
         if (missed.size() >= MISSES) return finish(p, "no way to more of it");
@@ -150,14 +182,12 @@ final class RockFaces implements Skill {
             if (scan == null) {
                 scan = new QuarryScan();
                 from = p.blockPosition().immutable();
+                // From here that would be a look at nothing but grass.
+                if (got == 0 && reports == 0 && report(p, QuarryScan.RADIUS)) return Outcome.RUNNING;
             }
             for (int i = 0; i < COLUMNS && face == null; i++) {
                 if (scan.exhausted()) {
-                    var seen = got == 0 && ++reports <= REPORTS ? claims.vision.locate(p, source == Blocks.DEEPSLATE ? "deepslate" : "stone", claims) : null;
-                    if (seen == null || claims.pits.owns(seen) || claims.inYard(seen) || !seen.closerThan(p.blockPosition(), far)) return finish(p, "no rock in sight");
-                    detail = "walking to rock seen at " + seen.toShortString();
-                    child = new Walk(seen.atY(p.getBlockY()), 3).surfaceTrip(p.blockPosition()).overland(slope);
-                    return Outcome.RUNNING;
+                    return got == 0 && reports < REPORTS && report(p, 0) ? Outcome.RUNNING : finish(p, "no rock in sight");
                 }
                 var offset = scan.next();
                 for (int dy : STEPS) {
@@ -168,9 +198,25 @@ final class RockFaces implements Skill {
             if (face == null) return Outcome.RUNNING;
         }
         detail = "rock " + got + "/" + count + " at " + face.pos().toShortString();
-        child = inReach(p, face) ? new Seam(claims, cut(face), count - got, Set.of(product, Items.COAL), this::cut)
+        child = inReach(p, face) ? new Seam(claims, cut(face), first(p, count - got), Set.of(product, Items.COAL), this::cut)
                 : new Walk(face.pos().atY(p.getBlockY()), 1.8).surfaceTrip(p.blockPosition());
         return Outcome.RUNNING;
+    }
+
+    /** On to rock that somebody has seen lately, further away than so many blocks. */
+    private boolean report(EntityPlayerMPFake p, int least) {
+        var seen = far == CLOSE ? claims.vision.rock(p, claims) : claims.vision.locate(p, source == Blocks.DEEPSLATE ? "deepslate" : "stone", claims);
+        if (seen == null || claims.pits.owns(seen) || claims.inYard(seen) || !seen.closerThan(p.blockPosition(), far) || seen.closerThan(p.blockPosition(), least)) return false;
+        reports++;
+        detail = "walking to rock seen at " + seen.toShortString();
+        child = new Walk(seen.atY(p.getBlockY()), 3).surfaceTrip(p.blockPosition()).overland(slope);
+        return true;
+    }
+
+    /** Only the stones for the better pickaxe, as long as it can be made. */
+    private int first(EntityPlayerMPFake p, int due) {
+        int have = p.getInventory().countItem(Items.COBBLESTONE);
+        return pick != null && arming < ARMS && have < PitPick.STONES && pick.soon(p) ? PitPick.STONES - have : due;
     }
 
     private Excavate cut(Face face) { return new Excavate(claims, face.pos(), face.state(), face.point()); }

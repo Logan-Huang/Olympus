@@ -43,6 +43,9 @@ final class ClimbLedger {
         int laidOnHouse;
         String first = "";
         float health = -1;
+        /** Where it last stood, and what it did there, for the line about lost health. */
+        String stood = "-", before = "-";
+        final java.util.ArrayDeque<String> trail = new java.util.ArrayDeque<>();
         int[] section = {};
         /** Planned for a stop on the present column, and those that gave no click when last tried. */
         final TreeSet<Integer> planned = new TreeSet<>();
@@ -76,10 +79,21 @@ final class ClimbLedger {
             EntityPlayerMPFake p = get(worker, "body");
             if (p == null || (boolean) get(worker, "ended")) continue;
             var hand = hands.computeIfAbsent(worker, w -> new Hand());
-            if (p.getHealth() < hand.health) hurt += hand.health - p.getHealth();
-            hand.health = p.getHealth();
             Object job = get(worker, "job");
             Skill child = get(worker, "child");
+            if (p.getHealth() < hand.health) {
+                hurt += hand.health - p.getHealth();
+                var source = p.getLastDamageSource();
+                Olympus.LOG.info("LAB_HURT agent={} lost={} by={} at={} from={} before=\"{}\" child={}", p.getScoreboardName(), hand.health - p.getHealth(),
+                        source == null ? "-" : source.getMsgId(), p.blockPosition().toShortString(), hand.stood, hand.before, child == null ? "-" : child.skillName());
+                if (source != null && source.getMsgId().equals("fall")) Olympus.LOG.info("LAB_FALL agent={} {}", p.getScoreboardName(), String.join(" | ", hand.trail));
+            }
+            hand.health = p.getHealth();
+            trail(hand, p, child, members);
+            if (p.onGround()) {
+                hand.stood = p.blockPosition().toShortString();
+                hand.before = (child == null ? "-" : child.skillName()) + ", " + get(worker, "reason");
+            }
             if (job != hand.job) {
                 hand.job = job;
                 hand.target = job == null ? -1 : TwinSitesProbe.<Integer>field(job.getClass(), job, "target");
@@ -104,6 +118,26 @@ final class ClimbLedger {
             Set<Integer> missed = get(worker, "missedHere");
             hand.missed = Set.copyOf(missed);
         }
+    }
+
+    /** The last ticks of every body, for the line about a fall: where it was, how fast, at what, and who was closest to it. */
+    private static void trail(Hand hand, EntityPlayerMPFake p, Skill child, List<Object> members) {
+        EntityPlayerMPFake near = null;
+        for (var other : members) {
+            EntityPlayerMPFake o = get(other, "body");
+            if (o != null && o != p && (near == null || o.distanceToSqr(p) < near.distanceToSqr(p))) near = o;
+        }
+        var v = p.getDeltaMovement();
+        String step = "";
+        if (child != null && child.getClass().getSimpleName().equals("Follow")) {
+            List<SchematicRoute.Step> steps = TwinSitesProbe.field(child.getClass(), child, "steps");
+            int index = TwinSitesProbe.<Integer>field(child.getClass(), child, "index");
+            step = " to " + (index < steps.size() ? steps.get(index).feet().toString().replaceAll("[^0-9,-]", "") : "end") + (TwinSitesProbe.field(child.getClass(), child, "course") == null ? "" : " run");
+        }
+        hand.trail.addLast(String.format(Locale.ROOT, "%.2f,%.2f,%.2f v=%.2f,%.2f%s%s %s%s%s", p.getX(), p.getY(), p.getZ(), v.x, v.z, p.onGround() ? "" : " air",
+                p.isSprinting() ? " sprint" : "", child == null ? "-" : child.skillName(), step, near == null || near.distanceToSqr(p) > 9 ? ""
+                        : String.format(Locale.ROOT, " mate=%s %.2f,%.2f,%.2f", near.getScoreboardName(), near.getX(), near.getY(), near.getZ())));
+        if (hand.trail.size() > 60) hand.trail.removeFirst();
     }
 
     private void begin(Hand hand, EntityPlayerMPFake p) {

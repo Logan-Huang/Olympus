@@ -302,7 +302,7 @@ final class Procure implements Skill {
             // A crew sends somebody here when its pits led to nothing. The errand is over, and others are not kept waiting for it.
             if (patience > 0 && wanted("cobblestone")) return refuse("no open rock in sight at two places");
             pitted = true;
-            return new PitLoad(tasks.claims(), p.blockPosition(), Math.max(count, 16), () -> false, new PitPick(tasks));
+            return new PitLoad(tasks.claims(), p.blockPosition(), Math.max(count, 16), () -> false, new PitPick(tasks)).back();
         }
         // No exposed ledge in reach: cut a walkable staircase into the rock instead.
         return prospect(p, dir, Procurement.Kind.QUARRY, Prospect.Goal.STONE, null);

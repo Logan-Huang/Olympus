@@ -18,7 +18,7 @@ import java.util.stream.Collectors;
  * and from what the crew has in its packs, its furnaces and on the way, each time somebody asks. Nothing is booked, so
  * nothing can go stale, and nobody has a fixed job: who asks gets the material that the crew has the smallest part of, so
  * that all of them come in at the same time.
- * Pure, unit tested. One plan goes through the bill at most eight times.
+ * Pure, unit tested. One plan goes through the bill at most nine times.
  */
 final class SupplyPlan {
     enum Work { GATHER, SMELT, CRAFT }
@@ -27,6 +27,9 @@ final class SupplyPlan {
      * @param quick a few pieces for blocks that can be laid at once. It comes straight back with them. */
     record Load(Work work, String item, int count, boolean quick) {
         Load(Work work, String item, int count) { this(work, item, count, false); }
+
+        /** A visit to the furnaces that brings no raw pieces along. Null without a product, when the wall has stopped waiting since somebody looked. */
+        static Load visit(String product) { return product == null ? null : new Load(Work.SMELT, product, 0); }
     }
 
     /**
@@ -37,9 +40,35 @@ final class SupplyPlan {
      * @param out how many are looking for an item, whether they get nearer to it or not
      * @param kilns furnaces that the site may set up beside those it has, @param empty how many of those it has stand empty
      * @param sent those of {@code out} on whom the crew still counts, @param most how many can be at an item at once, where that is limited
+     * @param odd burnt stones among those in the packs that make no brick, since nobody has four of them
+     * @param far what somebody has to set out for now, or the wall waits for it, see {@link Scouts#far}
+     * @param places for how many more somebody knows a place of an item, see {@link RawPlaces#seats}, @param idle how many stand at the site with nothing to do
+     * @param home what lies in the houses of the crew and what visitors bring from there. All of it is in {@code coming} as well
      */
     record Stock(Map<String, Integer> here, Map<String, Integer> packs, Map<String, Integer> back, Map<String, Integer> coming,
-                 Map<String, Integer> quick, int runners, Map<String, Integer> out, int kilns, int empty, Map<String, Sent> sent, Map<String, Integer> most) {
+                 Map<String, Integer> quick, int runners, Map<String, Integer> out, int kilns, int empty, Map<String, Sent> sent, Map<String, Integer> most, int odd, List<String> far,
+                 Map<String, Integer> places, int idle, AtHome home) {
+        Stock(Map<String, Integer> here, Map<String, Integer> packs, Map<String, Integer> back, Map<String, Integer> coming,
+              Map<String, Integer> quick, int runners, Map<String, Integer> out, int kilns, int empty, Map<String, Sent> sent, Map<String, Integer> most, int odd, List<String> far,
+              Map<String, Integer> places, int idle) {
+            this(here, packs, back, coming, quick, runners, out, kilns, empty, sent, most, odd, far, places, idle, AtHome.NONE);
+        }
+        Stock(Map<String, Integer> here, Map<String, Integer> packs, Map<String, Integer> back, Map<String, Integer> coming,
+              Map<String, Integer> quick, int runners, Map<String, Integer> out, int kilns, int empty, Map<String, Sent> sent, Map<String, Integer> most, int odd, List<String> far, AtHome home) {
+            this(here, packs, back, coming, quick, runners, out, kilns, empty, sent, most, odd, far, Map.of(), 0, home);
+        }
+        Stock(Map<String, Integer> here, Map<String, Integer> packs, Map<String, Integer> back, Map<String, Integer> coming,
+              Map<String, Integer> quick, int runners, Map<String, Integer> out, int kilns, int empty, Map<String, Sent> sent, Map<String, Integer> most, int odd, List<String> far) {
+            this(here, packs, back, coming, quick, runners, out, kilns, empty, sent, most, odd, far, Map.of(), 0, AtHome.NONE);
+        }
+        Stock(Map<String, Integer> here, Map<String, Integer> packs, Map<String, Integer> back, Map<String, Integer> coming,
+              Map<String, Integer> quick, int runners, Map<String, Integer> out, int kilns, int empty, Map<String, Sent> sent, Map<String, Integer> most, int odd) {
+            this(here, packs, back, coming, quick, runners, out, kilns, empty, sent, most, odd, List.of());
+        }
+        Stock(Map<String, Integer> here, Map<String, Integer> packs, Map<String, Integer> back, Map<String, Integer> coming,
+              Map<String, Integer> quick, int runners, Map<String, Integer> out, int kilns, int empty, Map<String, Sent> sent, Map<String, Integer> most) {
+            this(here, packs, back, coming, quick, runners, out, kilns, empty, sent, most, 0);
+        }
         Stock(Map<String, Integer> here, Map<String, Integer> packs, Map<String, Integer> back, Map<String, Integer> coming,
               Map<String, Integer> quick, int runners, Map<String, Integer> out, int kilns) { this(here, packs, back, coming, quick, runners, out, kilns, 0, sent(out, coming), Map.of()); }
         private static Map<String, Sent> sent(Map<String, Integer> out, Map<String, Integer> coming) {
@@ -47,6 +76,7 @@ final class SupplyPlan {
         }
         private Sent at(String item) { return sent.getOrDefault(item, Sent.NONE); }
         private int most(String item) { return most.getOrDefault(item, Integer.MAX_VALUE); }
+        private int places(String item) { return places.getOrDefault(item, 0); }
     }
 
     /** How many are out for an item, and the pieces that they still bring beside those in their packs. */
@@ -70,17 +100,38 @@ final class SupplyPlan {
     private static final int TIMBER = 48, INGOTS = 16;
     /**
      * Out of a pit one brings between these. The way and the stair cost 1,500 to 2,500 ticks and a stone twelve to twenty-three: at the
-     * cottage of the 25th six walks for sixteen each took 18,000 ticks, and the wall waited for thirteen stones twice.
+     * cottage of the 25th six walks for sixteen each took 18,000 ticks, and the wall waited for thirteen stones twice. At eight lodges of the
+     * 25th and 26th nine walks brought 43 each. With 48 it is eight walks. With 64 for all the first stones come 200 ticks later.
      */
-    private static final int STAIR = 32, DUG = 64;
+    private static final int STAIR = 48, DUG = 64;
     private static final String STONE = "cobblestone";
+    /** What the wall lays while somebody is away for four trees: 2,500 ticks, and about three boards in ten ticks once the ground is clear. */
+    static final int LASTS = 750;
     /** Logs of one tree. The way to the grove and back takes as long as three trees, so nobody goes for a single one while more is due. */
     static final int TREE = 6;
+    /** Logs in a pack that are worth the way home by themselves. At a lodge of the 25th three of the first wave were called with eight for a few free
+     * cells. Each of them had 1,200 ticks behind it, and the crew fetched 24 a head otherwise. */
+    static final int HOME = 2 * TREE;
+    /** Ticks of the way home for one block as the crow flies, and those in which the wall takes one log. Measured at four lodges of the 25th. */
+    private static final int STEP = 10, LOG = 16;
     /** Ticks in the fire for one piece, with as many furnaces as an ordinary house has at work. */
-    private static final int HEAT = 200 / 8;
+    static final int HEAT = 200 / 8;
+
+    /**
+     * Stones burnt on top of what the bricks take, when they lie at the site anyway. At a lodge of the 25th the last forty blocks took
+     * 2,500 ticks: ten stones were spread over the packs, one or two in each and four to a brick, the plan counted on them, and eleven
+     * to seventeen furnaces stood empty beside ninety stones.
+     */
+    static final int SPARE = 32;
 
     private final Plan now, lacking, waits, soon, all, owed, next;
-    private final Map<String, Integer> bill, courses, whole;
+    /** The two before without what lies in the houses of the crew. Nobody goes to the trees for that. */
+    private final Plan away, awayNext;
+    /** What the fire works for now: the open cells, and the stones on top when there are bricks among those. */
+    private final Map<String, Integer> bill, courses, whole, heated;
+    private final int spare;
+    /** Boards in all packs and on the way, a log as four of them. */
+    private final int boards;
     private final Routes routes;
     private final String wood;
     /** The site wants furnaces for its own fire, and not only as blocks of the house. */
@@ -109,10 +160,9 @@ final class SupplyPlan {
         this.wood = wood;
         bill = now;
         courses = soon;
-        this.now = plan(now, sum(stock.here, stock.back));
-        lacking = plan(now, sum(stock.packs, stock.quick));
         waits = plan(now, stock.packs);
         var counted = sum(stock.packs, stock.coming);
+        boards = counted.entrySet().stream().mapToInt(e -> e.getValue() * ToolWood.worth(e.getKey())).sum();
         // The fire takes longest, so its furnaces are part of the bill: one for each coal of pieces that nobody has burnt yet.
         int kilns = Math.min(stock.kilns, Math.ceilDiv(burns(plan(all, counted)), SmeltPlan.LEAST));
         row = kilns > 0;
@@ -121,11 +171,68 @@ final class SupplyPlan {
             soon = sum(soon, Map.of("furnace", kilns));
         }
         whole = all;
+        var paid = plan(all, stock.packs);
+        spare = spare(bricks(all, counted), paid);
+        var extra = Map.of("stone", spare);
+        heated = spare > 0 && bricks(now, Map.of()) > 0 ? sum(now, extra) : now;
+        this.now = plan(heated, sum(stock.here, stock.back));
+        lacking = plan(heated, sum(stock.packs, stock.quick));
+        boolean same = soon.equals(all);
+        if (spare > 0) {
+            all = sum(all, extra);
+            soon = same ? all : sum(soon, extra);
+        }
+        // While the house is low it is owed a log more for each of the crew, a load at the most. At seven of fourteen lodges of the 25th and 26th the
+        // roof waited for its last logs, up to a thousand ticks. The trees near by are cut by then: at one of them three trips of 1,400 to 2,400
+        // ticks brought four, five and none.
+        String logs = paid.gather().entrySet().stream().filter(e -> timber(e.getKey())).max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(null);
+        if (logs != null && large() && crew >= TREE) {
+            all = sum(all, Map.of(logs, Math.min(4 * TREE, crew / TREE * TREE)));
+            if (same) soon = all;
+        }
         this.all = plan(all, counted);
-        this.soon = soon.equals(all) ? this.all : plan(soon, counted);
-        owed = plan(all, stock.packs);
-        next = soon.equals(all) ? owed : plan(soon, stock.packs);
+        this.soon = same ? this.all : plan(soon, counted);
+        owed = all == whole ? paid : plan(all, stock.packs);
+        next = same ? owed : plan(soon, stock.packs);
+        var home = stock.home;
+        var covered = home.none() ? stock.packs : sum(stock.packs, home.covers());
+        away = home.none() ? owed : plan(all, covered);
+        awayNext = home.none() ? next : same ? away : plan(soon, covered);
     }
+
+    /** Pieces of a raw material that no pack has, wherever they come from. */
+    int wants(String item) { return owed.gather().getOrDefault(item, 0); }
+
+    /** Those of them that lie in no house of the crew either. */
+    private int outside(String item) { return away.gather().getOrDefault(item, 0); }
+
+    /**
+     * Smelted stones that these blocks take, without the blocks that are made already. At four lodges of the 26th 216 bricks lay in the storehouse, and the walls took
+     * 211 at most. The crew burnt up to 46 stones on top all the same, with 30 ways to the furnaces and 27 rounds there at one of them.
+     */
+    private static int bricks(Map<String, Integer> bill, Map<String, Integer> made) {
+        return bill.entrySet().stream().filter(e -> SmeltPlan.product(e.getKey()) instanceof SmeltPlan.Product product && product.id().equals("stone"))
+                .mapToInt(e -> SmeltPlan.product(e.getKey()).pieces(e.getValue() - made.getOrDefault(e.getKey(), 0))).sum();
+    }
+
+    /**
+     * Stones to burn on top: out of those at the site that nothing of the house takes, with wood that nothing of it takes either. For the odd ones in the
+     * packs others burn whatever the wood is for, since the bill has those bricks on it and nobody can make them. At two lodges of the 26th the upper floor
+     * still took 25 logs, the last eight stones lay in a pack for 1,800 ticks, and the wall stood with 22 empty furnaces and 60 stones beside it.
+     * @param open smelted stones that the house still takes for blocks that nobody has, @param paid its bill out of the packs */
+    private int spare(int open, Plan paid) {
+        int rock = Math.min(stock.here.getOrDefault(STONE, 0), paid.left().getOrDefault(STONE, 0));
+        if (open == 0 || rock < PIECES) return 0;
+        int boards = paid.left().entrySet().stream().mapToInt(e -> e.getValue() * ToolWood.worth(e.getKey())).sum();
+        int pieces = Math.min(Math.min(SPARE, 2 * open), rock);
+        while (pieces >= PIECES && SmeltPlan.boards(pieces) > boards) pieces -= PIECES;
+        return Math.max(pieces, Math.min(Math.min(whole(stock.odd), open), rock)) / PIECES * PIECES;
+    }
+
+    private static int whole(int stones) { return Math.ceilDiv(stones, PIECES) * PIECES; }
+
+    /** Stones that the fire gets on top of what the bricks take, or 0. */
+    int spare() { return spare; }
 
     private Plan plan(Map<String, Integer> bill, Map<String, Integer> stock) {
         return SchematicMaterials.plan(bill, stock, routes, wood);
@@ -137,11 +244,52 @@ final class SupplyPlan {
         return both;
     }
 
+    /**
+     * Whether this one leaves an item alone for now. That others are out for logs closes one cell, and no errand: whether they bring enough for the house
+     * the plan has counted already. At a lodge of the 25th everybody came by such cells again and again, and for a thousand ticks nobody left for 44 logs.
+     * @param shun until when the item is left alone, @param out the same, when it is only because others are out for it
+     */
+    static boolean shut(Load next, int shun, int out, int now) { return shun > now && !(next.work() == Work.GATHER && out == shun); }
+
     /** Whether the house still takes more of this raw material than the crew has in its packs. */
     boolean owed(String raw) { return owed.gather().containsKey(raw); }
 
     /** Pieces that only a pickaxe gets out of the ground and that nobody has in the pack yet. */
     int rock() { return owed.gather().entrySet().stream().filter(e -> ToolWood.rock(e.getKey())).mapToInt(Map.Entry::getValue).sum(); }
+
+    /**
+     * What is still made or gathered for the house, beside what is in the packs, when these lie ready in a house of the crew. Of what is gathered the whole
+     * need counts, since a log is a block of the house and four boards of it. And what the plan takes of these beyond the packs: with 200 burned stones in the
+     * store for 202 bricks only the four that were missing there counted, and nobody brought the others. One plan.
+     */
+    Map<String, Integer> parts(Map<String, Integer> ready) {
+        var made = new HashMap<>(ready);
+        made.keySet().removeAll(owed.gather().keySet());
+        var plan = plan(whole, sum(stock.packs, made));
+        var parts = HouseStock.parts(plan);
+        for (var item : made.keySet()) {
+            int used = plan.fromStock().getOrDefault(item, 0);
+            for (var step : plan.steps()) used += step.batches() * java.util.Collections.frequency(step.inputs(), item);
+            used -= stock.packs.getOrDefault(item, 0);
+            if (used > parts.getOrDefault(item, 0)) parts.put(item, used);
+        }
+        return parts;
+    }
+
+    /** What the packs lack for these blocks, and what that is made from. @param coming what somebody brings beside them. One plan. */
+    java.util.Set<String> lacks(Map<String, Integer> next, Map<String, Integer> coming) {
+        var made = plan(next, sum(stock.packs, coming));
+        var lacks = new java.util.HashSet<>(made.gather().keySet());
+        // What nobody can make or gather, too.
+        lacks.addAll(made.missing().keySet());
+        lacks.addAll(made.shut().keySet());
+        // A board helps as well as the log for it. Boards out of logs that somebody has are no reason to go.
+        for (boolean more = true; more; ) {
+            more = false;
+            for (var step : made.steps()) if (step.inputs().stream().anyMatch(lacks::contains)) more |= lacks.add(step.recipe().output());
+        }
+        return lacks;
+    }
 
     /** Raw material nobody has or brings yet. */
     Map<String, Integer> gather() { return all.gather(); }
@@ -154,6 +302,22 @@ final class SupplyPlan {
         if (bill.keySet().stream().anyMatch(item -> pays(item, stock.here))) return false;
         var missing = plan(bill, sum(stock.here, stock.back));
         return missing.gather().containsKey(raw) && !fire(missing).contains(raw);
+    }
+
+    /**
+     * Whether the free cells lack a tree or more of this wood, whatever else there is to lay. Two lodges of the 25th had a hundred free cells for boards
+     * and none at the site for a thousand ticks, with 150 logs in the packs of those who filled them up. Whoever is on the way home counts. One plan.
+     */
+    boolean dry(String raw) { return timber(raw) && plan(bill, sum(stock.here, stock.back)).gather().getOrDefault(raw, 0) >= TREE; }
+
+    /**
+     * Whether this wood lies at the site for less time than somebody needs from so far away, while the next courses take a tree more than there is. At a
+     * lodge of the 25th 60 logs were laid in 600 ticks, and those who had 90 in their packs were called when the site had none.
+     * @param away blocks to the site. One plan
+     */
+    boolean thin(String raw, int away) {
+        var near = sum(stock.here, stock.back);
+        return timber(raw) && near.getOrDefault(raw, 0) * LOG < away * STEP && plan(courses, near).gather().getOrDefault(raw, 0) >= TREE;
     }
 
     /**
@@ -171,10 +335,21 @@ final class SupplyPlan {
         return "open=" + bill.size() + " short=" + open + " raw=" + raw + " coming=" + way;
     }
 
-    /** What has to come out of the fire for the blocks that could be laid now. One plan.
+    /** What has to come out of the fire for the blocks that could be laid now. For bricks that somebody brings from a store the wall waits as well, but not for the fire. One plan.
      * @param fire pieces in the furnaces, as for {@link #shortage} */
-    Set<String> hurry(Map<String, Integer> fire) {
-        return plan(bill, without(fire)).steps().stream().filter(step -> step.recipe().kind() == Kind.SMELT).map(step -> step.recipe().output()).collect(Collectors.toSet());
+    Map<String, Integer> hurry(Map<String, Integer> fire) {
+        var open = fired(plan(heated, without(fire)));
+        var due = rest();
+        open.keySet().removeIf(product -> !due.containsKey(product) && fire.getOrDefault(product, 0) <= 0);
+        return open;
+    }
+
+    /** What the whole house still puts into the fire, beside what lies in there. */
+    Map<String, Integer> rest() { return fired(all); }
+
+    private static Map<String, Integer> fired(Plan part) {
+        return part.steps().stream().filter(step -> step.recipe().kind() == Kind.SMELT)
+                .collect(Collectors.toMap(step -> step.recipe().output(), step -> step.batches() * step.recipe().count(), Integer::sum));
     }
 
     private Map<String, Integer> without(Map<String, Integer> fire) {
@@ -194,9 +369,17 @@ final class SupplyPlan {
         taken.forEach((kind, count) -> rest.merge(kind, -count, Integer::sum));
         rest.values().removeIf(count -> count <= 0);
         if (item != null && pays(item, held) && !pays(item, rest)) return false;
-        if (fetched == null) fetched = plan(whole, stock.here).gather();
-        return plan(whole, without(taken)).gather().equals(fetched);
+        return plan(whole, without(taken)).gather().equals(fetched());
     }
+
+    /** What still has to be fetched for the whole house. One plan, the first time. */
+    private Map<String, Integer> fetched() {
+        if (fetched == null) fetched = plan(whole, stock.here).gather();
+        return fetched;
+    }
+
+    /** Whether the crew has not enough of this raw material yet for all of the house, whether it has to burn first or not. */
+    boolean lacksInAll(String raw) { return fetched().getOrDefault(raw, 0) > 0; }
 
     /** Pieces of this raw material that the blocks which could be laid now still lack, whether it has to burn first or not. What comes back already counts. */
     int lacks(String raw) { return plan(bill, sum(stock.here, stock.back)).gather().getOrDefault(raw, 0); }
@@ -218,6 +401,11 @@ final class SupplyPlan {
     /** How many blocks could be laid at once out of this pack, as it is. */
     int layable(Map<String, Integer> held) {
         return bill.entrySet().stream().mapToInt(e -> Math.min(e.getValue(), held.getOrDefault(e.getKey(), 0))).sum();
+    }
+
+    /** How many blocks of the house this pack pays for, whether their turn has come or not. A way to the trees outlasts the next courses. */
+    int ahead(Map<String, Integer> held) {
+        return whole.entrySet().stream().mapToInt(e -> Math.min(e.getValue(), held.getOrDefault(e.getKey(), 0))).sum();
     }
 
     /** Which of the open blocks this pack has pieces for. */
@@ -242,15 +430,35 @@ final class SupplyPlan {
     /** Whether so many can go into the fire while the wall still has enough of them for what is open now. */
     boolean spares(String item, int count) { return stock.here.getOrDefault(item, 0) - count >= bill.getOrDefault(item, 0); }
 
-    /** Boards in the packs at the site beyond what the next courses take, a log as four of them. One plan. */
-    int firewood() {
+    /** Boards in the packs at the site beyond what the next courses take, a log as four of them. One plan.
+     * @param urgent the wall waits for the fire. Then only what can be laid at once keeps its boards */
+    int firewood(boolean urgent) {
         int here = stock.here.entrySet().stream().mapToInt(e -> e.getValue() * ToolWood.worth(e.getKey())).sum();
-        return here - plan(courses, Map.of()).gather().entrySet().stream().filter(e -> timber(e.getKey())).mapToInt(e -> 4 * e.getValue()).sum();
+        return here - plan(urgent ? bill : courses, Map.of()).gather().entrySet().stream().filter(e -> timber(e.getKey())).mapToInt(e -> 4 * e.getValue()).sum();
+    }
+
+    /**
+     * Whether this fire gives way to another one: the blocks of it that could be laid now are at hand or burn already, and for others that
+     * wait raw material lies at the site for all the free furnaces, or takes all the wood there is. At a lodge of the 25th eleven of fifteen
+     * furnaces burnt panes for later while sixty-five cells waited for bricks. At the next one eight loads of panes took the last fifty
+     * boards, and 126 stones lay beside empty furnaces. Goes through the steps of one plan.
+     * @param free furnaces that take a load now, @param cold pieces that lie in the others and still wait for wood
+     */
+    boolean yields(String product, int free, int cold) {
+        int lying = 0;
+        for (var step : now.steps()) {
+            if (step.recipe().kind() != Kind.SMELT) continue;
+            if (step.recipe().output().equals(product)) return false;
+            lying += Math.min(step.batches(), step.inputs().stream().mapToInt(raw -> stock.here.getOrDefault(raw, 0)).sum());
+        }
+        int wood = stock.here.entrySet().stream().mapToInt(e -> e.getValue() * ToolWood.worth(e.getKey())).sum();
+        return lying >= PIECES && free * SmeltPlan.LEAST <= lying || lying + cold >= PIECES && wood <= SmeltPlan.boards(lying + cold);
     }
 
     /**
      * What this pack holds too little of for one turn at the bench, out of a recipe of this one material that the house still needs, and
-     * how many the turn takes. Null when there is none. Goes through the steps of the plan once.
+     * how many the turn takes. The same for raw stones, which go into the fire by fours. Null when there is none. Goes through the steps of
+     * the plan twice.
      */
     Map.Entry<String, Integer> rest(Map<String, Integer> held) {
         for (var step : all.steps()) {
@@ -258,6 +466,179 @@ final class SupplyPlan {
             var slots = step.recipe().slots().stream().filter(slot -> !slot.isEmpty()).toList();
             for (String item : slots.getFirst()) if (held.getOrDefault(item, 0) > 0 && held.get(item) < slots.size() && slots.stream().allMatch(slot -> slot.contains(item)))
                 return Map.entry(item, slots.size());
+        }
+        for (var step : all.steps()) if (step.recipe().kind() == Kind.SMELT && SmeltPlan.whole(step.recipe().output()))
+            for (String raw : step.inputs()) if (held.getOrDefault(raw, 0) > 0 && held.get(raw) < PIECES) return Map.entry(raw, PIECES);
+        return null;
+    }
+
+    /** What to ask a mate for, or nothing when the own pack pays for one turn at the bench, and how many pieces are to be made. */
+    record Parts(String item, int count, int pieces) {}
+
+    /** Pieces that the house still takes, that nobody has yet and that are made at a bench, and what is mixed for others on the way, in the order of the plan. */
+    List<String> benched() {
+        return all.steps().stream().filter(step -> !step.recipe().output().equals("furnace")
+                        && (step.recipe().table() && whole.containsKey(step.recipe().output()) || mixes(step)))
+                .map(step -> step.recipe().output()).distinct().toList();
+    }
+
+    /** Two or more things go into it that come from different trips, as earth and gravel, a dye and wool or a torch and iron. */
+    private boolean mixes(SchematicMaterials.Step step) {
+        return step.recipe().kind() == Kind.CRAFT && step.inputs().stream().filter(input -> !input.isEmpty()).distinct().count() > 1 && mixed(step.recipe().output());
+    }
+
+    /** By the item, see {@link #mixed}. */
+    private final Map<String, Boolean> mixed = new HashMap<>();
+
+    /** Whether it takes more than one kind of raw material. All wood is one, since a stick may come from any. One small plan for each item. */
+    boolean mixed(String item) {
+        return mixed.computeIfAbsent(item, key -> plan(Map.of(key, 1), Map.of()).gather().keySet().stream().map(raw -> timber(raw) ? "wood" : raw).distinct().count() > 1);
+    }
+
+    /** A cell for it is open now, or one for what is made of it. */
+    boolean open(String item) { return whole.containsKey(item) ? bill.getOrDefault(item, 0) > 0 : made(lacking, item) > 0; }
+
+    /** One of the next courses takes it. */
+    boolean soon(String item) { return courses.getOrDefault(item, 0) > 0; }
+
+    /** How many of these nobody has. */
+    int missing(String item) { return whole.containsKey(item) ? Math.max(0, whole.get(item) - stock.packs.getOrDefault(item, 0)) : made(all, item); }
+
+    private static int made(Plan part, String item) {
+        return part.steps().stream().filter(step -> step.recipe().output().equals(item)).mapToInt(step -> step.batches() * step.recipe().count()).sum();
+    }
+
+    /**
+     * What somebody without the material asks a mate at the site for, to make these pieces at the bench. All of them, or half, or one turn. Null when it has to
+     * burn first, when it takes two kinds out of other packs, or when a block that is open now would lack it. At a house of the 26th
+     * twenty-five people claimed the last three doors one after the other and let go of them, with fifty boards beside them. The doors came 900 ticks later.
+     * One plan for the house, and small ones for the pieces alone: eight, and three for each kind that may go into it.
+     * @param soon nobody can lay it yet, so the next courses come first
+     */
+    Parts parts(String item, int due, Map<String, Integer> held, boolean soon) {
+        var kinds = new java.util.LinkedHashSet<String>();
+        var steps = plan(Map.of(item, 1), Map.of()).steps();
+        if (mixed(item)) return goods(item, due, soon) instanceof Goods goods ? goods.lacks(held) : null;
+        // Furnaces have an order of their own, see StonePool.
+        if (due < 1 || item.equals("furnace") || steps.isEmpty() || !steps.getLast().recipe().table() || steps.stream().anyMatch(step -> step.recipe().kind() != Kind.CRAFT)) return null;
+        for (int i = steps.size() - 1; i >= 0; i--) for (var slot : steps.get(i).recipe().slots()) kinds.addAll(slot);
+        kinds.removeIf(kind -> stock.here.getOrDefault(kind, 0) <= held.getOrDefault(kind, 0));
+        var bare = new HashMap<>(held);
+        bare.remove(item);
+        var alone = plan(Map.of(item, 1), bare);
+        boolean pays = paid(alone);
+        if (kinds.isEmpty() && !pays) return null;
+        // What the other cells leave over has to pay for the pieces.
+        var rest = new HashMap<>(soon ? courses : bill);
+        rest.remove(item);
+        var over = new HashMap<>(plan(rest, stock.here).left());
+        over.remove(item);
+        for (int pieces : lots(due, steps.getLast().recipe().count())) {
+            if (!paid(plan(Map.of(item, pieces), over))) continue;
+            if (pays) return new Parts("", 0, pieces);
+            for (String kind : kinds) {
+                var pack = new HashMap<>(bare);
+                int mine = pack.getOrDefault(kind, 0);
+                pack.put(kind, stock.here.get(kind));
+                var made = plan(Map.of(item, pieces), pack);
+                int takes = pack.get(kind) - made.left().getOrDefault(kind, 0) - mine;
+                if (paid(made)) return new Parts(kind, takes, pieces);
+            }
+        }
+        return null;
+    }
+
+    /** What goes into so many pieces out of several raw goods, which come home in as many packs. */
+    record Goods(Map<String, Integer> kinds, int pieces) {
+        /** So much of that lies in one pack. */
+        int in(Map<String, Integer> held) { return kinds.entrySet().stream().mapToInt(e -> Math.min(e.getValue(), held.getOrDefault(e.getKey(), 0))).sum(); }
+
+        /** The kind that this pack lacks most of. With that its owner asks for the next one, so that all of them meet in one pack. */
+        Parts lacks(Map<String, Integer> held) {
+            var most = kinds.keySet().stream().sorted().max(Comparator.comparingInt(kind -> lacks(kind, held))).filter(kind -> lacks(kind, held) > 0);
+            return most.map(kind -> new Parts(kind, lacks(kind, held), pieces)).orElse(new Parts("", 0, pieces));
+        }
+
+        private int lacks(String kind, Map<String, Integer> held) { return kinds.get(kind) - held.getOrDefault(kind, 0); }
+    }
+
+    /**
+     * What has to meet in one pack for a piece out of several raw goods, or null when it takes one kind, or when the packs at the site do not pay for it. All
+     * pieces, or by halves as many as they pay for, since each gift takes two away from the wall. Ahead of the wall no less than half. What has to burn has burnt already.
+     * With each raw material in a pack of its own nobody made 48 kinds of our thirteen drawings: lanterns, mud bricks, coarse dirt, carpets, stained glass.
+     * At most nine plans.
+     */
+    Goods goods(String item, int due, boolean soon) {
+        var steps = plan(Map.of(item, 1), Map.of()).steps();
+        if (due < 1 || steps.isEmpty() || steps.getLast().recipe().kind() != Kind.CRAFT || !mixed(item)) return null;
+        // What is laid as it is or takes one kind keeps its share. Two pieces of this sort would only wait for each other.
+        var rest = new HashMap<>(soon ? courses : bill);
+        rest.keySet().removeIf(this::mixed);
+        var over = new HashMap<>(plan(rest, stock.here).left());
+        over.remove(item);
+        int turn = Math.min(due, steps.getLast().recipe().count());
+        for (int pieces = due; ; pieces = Math.max(turn, pieces / 2)) {
+            var made = plan(Map.of(item, pieces), over);
+            if (paid(made) && made.steps().stream().allMatch(step -> step.recipe().kind() == Kind.CRAFT)) {
+                var kinds = new HashMap<String, Integer>();
+                over.forEach((kind, count) -> { if (count > made.left().getOrDefault(kind, 0)) kinds.put(kind, count - made.left().getOrDefault(kind, 0)); });
+                return new Goods(kinds, pieces);
+            }
+            if (pieces == turn || soon && pieces < due) return null;
+        }
+    }
+
+    /** So many of these, up to what is due, this pack alone pays for at the bench. Whole turns, and nothing that has to burn first. At most six small plans. */
+    int pays(String item, int due, Map<String, Integer> held) {
+        var steps = plan(Map.of(item, 1), Map.of()).steps();
+        if (due < 1 || steps.isEmpty() || !steps.getLast().recipe().table() || steps.stream().anyMatch(step -> step.recipe().kind() != Kind.CRAFT)) return 0;
+        var bare = new HashMap<>(held);
+        bare.remove(item);
+        if (paid(plan(Map.of(item, due), bare))) return due;
+        int turn = steps.getLast().recipe().count(), least = 0, most = Math.min(16, Math.ceilDiv(due, turn) - 1);
+        while (least < most) {
+            int turns = (least + most + 1) / 2;
+            if (paid(plan(Map.of(item, turns * turn), bare))) least = turns;
+            else most = turns - 1;
+        }
+        return least * turn;
+    }
+
+    /** How many somebody takes on whose own pack is asked for no more: what it pays for, one turn at least. What takes no bench is counted by {@link #parts} already. */
+    int own(String item, int pieces, Map<String, Integer> held) {
+        var steps = plan(Map.of(item, 1), Map.of()).steps();
+        return !steps.isEmpty() && !steps.getLast().recipe().table() ? pieces : Math.max(1, pays(item, pieces, held));
+    }
+
+    /** Whether the packs at the site have enough for these besides what the wall takes first. One plan for the house and a small one. @param later no cell for it is free yet */
+    boolean spares(String item, int pieces, boolean later) {
+        var rest = new HashMap<>(later ? courses : bill);
+        rest.remove(item);
+        var over = new HashMap<>(plan(rest, stock.here).left());
+        over.remove(item);
+        return paid(plan(Map.of(item, pieces), over));
+    }
+
+    /** Nothing has to be fetched for it. */
+    private static boolean paid(Plan plan) { return plan.gather().isEmpty() && plan.missing().isEmpty() && plan.shut().isEmpty(); }
+
+    /** All of them, or half, or one turn at the bench. */
+    private static int[] lots(int due, int turn) { return due <= turn ? new int[]{due} : due <= 2 * turn ? new int[]{due, turn} : new int[]{due, due / 2, turn}; }
+
+    /**
+     * The next step toward these pieces out of this pack alone, or null: the boards out of the logs, then slabs, then the piece. At a house of the 26th somebody
+     * with logs for a barrel took its cell and let go of it ten times, because the bench takes no logs. Four small plans at the most.
+     */
+    Load step(String item, int due, Map<String, Integer> held) {
+        var bare = new HashMap<>(held);
+        bare.remove(item);
+        var whole = plan(Map.of(item, 1), Map.of()).steps();
+        if (due < 1 || whole.isEmpty()) return null;
+        for (int pieces : lots(due, whole.getLast().recipe().count())) {
+            var made = plan(Map.of(item, pieces), bare);
+            if (made.steps().isEmpty() || !paid(made)) continue;
+            var first = made.steps().getFirst();
+            return first.recipe().kind() == Kind.CRAFT ? new Load(Work.CRAFT, first.recipe().output(), first.batches() * first.recipe().count()) : null;
         }
         return null;
     }
@@ -275,13 +656,15 @@ final class SupplyPlan {
      */
     Load next(Map<String, Integer> held, Predicate<Load> open) {
         var load = make(now, held, open, false);
+        if (load == null) load = early(open);
         if (load == null && stock.runners < hands()) load = handful(open);
         if (load == null) load = make(soon, held, open, false);
         if (load == null) load = make(all, held, open, true);
         if (load == null) load = fetch(next, open);
         if (load == null) load = make(all, held, open, false);
         if (load == null) load = fetch(owed, open);
-        return load == null ? again(open) : load;
+        if (load == null) load = again(open);
+        return load == null ? everybody(held, open) : load;
     }
 
     /** What this pack can do for the fire: something burns, or a furnace is made for it. */
@@ -291,6 +674,21 @@ final class SupplyPlan {
 
     /** Whether this pack holds something for the fire that the house still needs. */
     boolean burns(Map<String, Integer> held) { return make(all, held, load -> load.work() == Work.SMELT, true) != null; }
+
+    /**
+     * One sets out in time for each kind that lies far away. The others follow when it is worth the most, see {@link Heads}. For a bed that is more than
+     * one load as many go as there are loads and known places, up to a fifth of the crew or two: at an order on the second seed the sand for 74 panes lay in a
+     * dozen places, the first one left after 2,700 ticks, and the house waited 5,000 for the last of it.
+     */
+    private Load early(Predicate<Load> open) {
+        for (String item : stock.far) {
+            int out = stock.out.getOrDefault(item, 0);
+            if (!all.gather().containsKey(item) || out > 0 && (!FieldMaterials.BANK.contains(item) || out >= Math.max(2, crew / 5) || stock.places(item) <= 0 || !room(item, 0))) continue;
+            var load = new Load(Work.GATHER, item, load(item));
+            if (open.test(load)) return load;
+        }
+        return null;
+    }
 
     /** Those who run for what is missing at the wall right now. */
     private int hands() { return Math.max(2, crew / 3); }
@@ -307,14 +705,14 @@ final class SupplyPlan {
         var missing = direct.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue(Comparator.reverseOrder())
                 .thenComparing(Map.Entry::getKey)).toList();
         for (var e : missing) {
-            int left = owed.gather().getOrDefault(e.getKey(), 0);
+            int left = outside(e.getKey());
             if (e.getKey().equals(STONE)) {
                 var stone = stone();
                 if (stone != null && open.test(stone)) return stone;
                 continue;
             }
             if (!room(e.getKey(), 0)) continue;
-            int count = Math.clamp(Math.max(Math.ceilDiv(e.getValue(), hands()), Math.ceilDiv(left, loads(e.getKey()))), FEW, HANDFUL);
+            int count = Math.clamp(Math.max(Math.ceilDiv(e.getValue(), hands()), Math.ceilDiv(left, loads(e.getKey(), worth(e.getKey())))), FEW, HANDFUL);
             // Most of a short trip is the way. As long as the house takes far more of it nobody walks for less than this.
             int worth = worth(e.getKey());
             if (all.gather().getOrDefault(e.getKey(), 0) >= 2 * worth) count = Math.max(count, worth);
@@ -324,22 +722,62 @@ final class SupplyPlan {
         return null;
     }
 
-    private static boolean timber(String item) { return item.endsWith("_log") || item.endsWith("_stem"); }
+    /** Whether somebody has to go to the trees for this house anyway. */
+    boolean timberDue() { return owed.gather().keySet().stream().anyMatch(SupplyPlan::timber); }
+
+    static boolean timber(String item) { return item.endsWith("_log") || item.endsWith("_stem"); }
     private static int trees(int logs) { return Math.ceilDiv(logs, TREE) * TREE; }
 
     /** Loads of an item that the house still takes, whoever is out for them. */
-    private int loads(String item) { return Math.max(1, Math.ceilDiv(owed.gather().getOrDefault(item, 0), Math.max(LEAST, worth(item)))); }
+    private int loads(String item, int each) { return Math.max(1, Math.ceilDiv(outside(item), Math.max(LEAST, each))); }
 
     /**
      * No more runners for one thing than it takes loads. Six logs for the last slabs are one trip, and whoever is free
      * takes the next thing on the bill. At the cottage of the 24th four looked for the same six logs and nobody dug a stone.
      */
-    private boolean room(String item, int more) { return stock.out.getOrDefault(item, 0) < loads(item) + more; }
+    private boolean room(String item, int more) {
+        // A visitor brings it.
+        if (away != owed && outside(item) == 0) return false;
+        int out = stock.out.getOrDefault(item, 0);
+        // Of the last wood somebody goes for all that nobody brings, however many are on their way home with the loads before.
+        if (more == 0 && ends(item)) {
+            var sent = stock.at(item);
+            return all.gather().containsKey(item) && out - (sent.pieces() > 0 ? sent.heads() : 0) < Math.ceilDiv(all.gather().get(item), HOME);
+        }
+        // For wood only those who still count, and for the rest as long as somebody knows a place for one more. At a lodge of the 26th three were due and
+        // three out, one of them lost, and nobody left for 1,200 ticks.
+        int heads = timber(item) || stock.places(item) > 0 ? stock.at(item).heads() : out;
+        // A scout for sand is one of the few until it is home again. Counted out after a while, as others are, it had seven behind it.
+        return heads < loads(item, whole(item)) + more && (!FieldMaterials.BANK.contains(item) || out < stock.most(item) || stock.places(item) > 0);
+    }
 
     /** Rock and sand come out fast once somebody stands there, and the second tree stands beside the first. */
     private static int worth(String item) {
         return item.equals("cobblestone") || item.equals("cobbled_deepslate") || FieldMaterials.source(item) ? HANDFUL : timber(item) ? 2 * TREE : FEW;
     }
+
+    /**
+     * What somebody brings who goes for a whole load. At two lodges of the 25th thirty walks for twelve logs each took 49,000 ticks, half of them the way
+     * out, the search and the way home. Four trees cost one way, as long as the house still takes two such loads. The first ones to leave bring two trees
+     * all the same: at another lodge eleven left for four each, and the site had no board for 1,500 ticks. When the site of a large house runs out of
+     * wood three are called home with two trees, so with three out all others fill up. At another one twelve left for two each.
+     */
+    private int whole(String item) {
+        return timber(item) && !ends(item) && (boards >= LASTS || large() && stock.at(item).heads() >= CALLED) ? 4 * TREE : worth(item);
+    }
+
+    /**
+     * Whether the house takes no more than this wood, with what those who are out still cut. The roof waits for the last piece of it, so it comes in
+     * small loads that are home at the same time. At twin lodges of the 26th one had it in time. At the other two were sent for sixteen each, came
+     * back after 2,700 and 3,300 ticks, and the last forty blocks took a thousand ticks longer.
+     */
+    private boolean ends(String item) { return timber(item) && outside(item) < LAST; }
+
+    /** Logs of the last wave, those out for wood who can be called home at the same time, and blocks for each of the crew that take longer than a
+     * trip for four trees, which is some 2,300 ticks. */
+    private static final int LAST = 8 * TREE, CALLED = 3, LONG = 20;
+
+    private boolean large() { return whole.values().stream().mapToInt(count -> count).sum() >= LONG * crew; }
 
     /**
      * Nothing else to do, and the wall waits for something that nobody has in the pack yet. Whoever is out for it may be
@@ -350,6 +788,22 @@ final class SupplyPlan {
         for (var e : waits.gather().entrySet()) {
             if (e.getKey().equals(STONE) || stock.coming.getOrDefault(e.getKey(), 0) >= 2 * e.getValue() || !room(e.getKey(), 1)) continue;
             var load = new Load(Work.GATHER, e.getKey(), Math.min(HANDFUL, Math.max(FEW, Math.min(e.getValue(), worth(e.getKey())))), true);
+            if (open.test(load)) return load;
+        }
+        return null;
+    }
+
+    /**
+     * A third of the crew stands there with nothing to do, and the wall waits for something that nobody has in the pack. Then everybody goes for it, each to
+     * another place, however many are out already. Whoever comes home with enough calls the others back. Only somebody who has nothing for an open cell. At
+     * two orders of the 26th the wall stood for 1,800 and for 5,000 ticks with fifteen beside it and one to three out for the last eight logs and 34 grains of sand.
+     */
+    private Load everybody(Map<String, Integer> held, Predicate<Load> open) {
+        if (stock.idle < hands() || layable(held) > 0) return null;
+        for (var e : waits.gather().entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue(Comparator.reverseOrder()).thenComparing(Map.Entry::getKey)).toList()) {
+            // What lies in a house of the crew only has to be carried over.
+            if (e.getKey().equals(STONE) || stock.places(e.getKey()) <= 0 || outside(e.getKey()) == 0) continue;
+            var load = new Load(Work.GATHER, e.getKey(), Math.clamp(e.getValue(), FEW, HANDFUL), true);
             if (open.test(load)) return load;
         }
         return null;
@@ -370,7 +824,10 @@ final class SupplyPlan {
             if (recipe.kind() == Kind.SMELT && stock.out.getOrDefault(recipe.output(), 0) >= Math.max(1, Math.ceilDiv(runs(recipe), SmeltPlan.LEAST))) continue;
             // Four stones are one craft of bricks, and with nothing in the fire they are worth it.
             boolean waited = recipe.kind() == Kind.SMELT && lacking.steps().stream().anyMatch(step -> step.recipe().equals(recipe));
-            if (runs < 1 || !kiln && count < Math.min(waited ? PIECES : LEAST, runs(recipe) * recipe.count())) continue;
+            // Bricks out of the fire take no bench. Somebody stood 900 ticks with six stones for the last twelve bricks, since four were no batch.
+            boolean quick = recipe.kind() == Kind.CRAFT && SmeltPlan.product(recipe.output()) != null && runs(recipe) * recipe.count() <= HANDFUL
+                    && recipe.slots().stream().filter(slot -> !slot.isEmpty()).count() <= 4;
+            if (runs < 1 || !kiln && !quick && count < Math.min(waited ? PIECES : LEAST, runs(recipe) * recipe.count())) continue;
             var load = new Load(recipe.kind() == Kind.SMELT ? Work.SMELT : Work.CRAFT, recipe.output(), count);
             if (open.test(load)) return load;
         }
@@ -380,14 +837,24 @@ final class SupplyPlan {
     /** Furnaces that this pack pays for and fills by itself. Whoever can make one does not wait for that of a mate. */
     int own(Map<String, Integer> held) {
         int sand = held.entrySet().stream().filter(e -> !e.getKey().equals(STONE)).mapToInt(e -> Math.min(e.getValue(), burnt(e.getKey()))).sum();
-        int made = row ? kilns(held, sand, stock.empty, lacking.steps().stream().anyMatch(step -> step.recipe().kind() == Kind.SMELT)) : 0;
+        boolean urgent = lacking.steps().stream().anyMatch(step -> step.recipe().kind() == Kind.SMELT);
+        // While the wall waits the stones of the others go into it, too. In a scene of the 25th 70 stones of the plot lay in seven packs, each of
+        // them too small for a furnace and its load, and all seven went down the pit with theirs.
+        int mates = urgent && burnt(STONE) > 0 ? Math.max(0, stock.here.getOrDefault(STONE, 0) - held.getOrDefault(STONE, 0)) : 0;
+        int empty = stock.empty + (mates == 0 ? 0 : stock.out.getOrDefault("furnace", 0) + Math.max(0, stock.here.getOrDefault("furnace", 0) - held.getOrDefault("furnace", 0)));
+        int made = row ? kilns(held, sand + mates, empty, urgent) : 0;
         // At a lodge of the 25th the first seventeen stones became two furnaces for sand, and the wall waited for bricks. Some of them have to burn.
-        if (burnt(STONE) > 0) made = Math.min(made, Math.max(stock.empty + held.getOrDefault("furnace", 0) == 0 ? 1 : 0, (held.getOrDefault(STONE, 0) - PIECES) / SmeltPlan.ROCK));
+        if (burnt(STONE) > 0) made = Math.min(made, Math.max(empty + held.getOrDefault("furnace", 0) == 0 ? 1 : 0, (held.getOrDefault(STONE, 0) + mates - PIECES) / SmeltPlan.ROCK));
         return made;
     }
 
-    /** Furnaces for which four stones each are enough. Nothing burns in the first of them otherwise, and one craft of bricks takes four. */
-    private static final int FIRST = 4, PIECES = 4;
+    /** Stones in the packs at the site. */
+    int stones() { return stock.here.getOrDefault(STONE, 0); }
+
+    /** Furnaces for which four stones each are enough. Nothing burns in the first of them otherwise. */
+    private static final int FIRST = 4;
+    /** One craft of bricks. */
+    static final int PIECES = 4;
 
     /** Pieces for so many furnaces. While the wall waits the first ones begin with one craft of bricks each. */
     private static int fills(int furnaces, boolean urgent) { return furnaces * (urgent && furnaces <= FIRST ? PIECES : SmeltPlan.LEAST); }
@@ -413,7 +880,7 @@ final class SupplyPlan {
     private Load fetch(Plan part, Predicate<Load> open) {
         for (String item : Heads.order(raws(part))) {
             var stone = item.equals(STONE) ? stone() : null;
-            if (item.equals(STONE) ? stone == null : !room(item, 0) || part != owed && covered(item, part.gather().get(item))) continue;
+            if (item.equals(STONE) ? stone == null : !room(item, 0) || part != owed && covered(item, awayNext.gather().getOrDefault(item, 0))) continue;
             var load = stone != null ? stone : new Load(Work.GATHER, item, load(item));
             if (open.test(load)) return load;
         }
@@ -430,16 +897,40 @@ final class SupplyPlan {
     }
 
     /** For the next courses it is enough when those who are out bring as much as these take. All others go for the rest of the house. */
-    private boolean covered(String item, int missing) { return stock.at(item).heads() * worth(item) >= missing; }
+    private boolean covered(String item, int missing) { return stock.at(item).heads() * whole(item) >= missing; }
 
     /**
      * The next load out of a pit, or null when those who are out bring enough. All loads together are what the house still lacks, so
-     * that the crew goes there once. A small rest comes along with the last one.
+     * that the crew goes there once. A small rest comes along with the last one. What lies in a house of the crew is dug already, and a stack of it is one walk.
      */
     private Load stone() {
         var sent = stock.at(STONE);
-        int due = owed.gather().getOrDefault(STONE, 0) - sent.pieces(), hands = Math.max(1, Math.min(rockHeads(), stock.most(STONE))) - sent.heads();
+        int due = outside(STONE) - sent.pieces(), hands = Math.max(1, Math.min(rockHeads(), stock.most(STONE))) - sent.heads();
         return due <= 0 || hands <= 0 ? null : new Load(Work.GATHER, STONE, share(due, hands));
+    }
+
+    /**
+     * Whether nobody goes for the stones of a single cell, because the packs, the furnaces and those who are out have all that the house takes, or
+     * there is no place for one more at the rock. At a lodge of the 25th six went for such a cell past the plan and brought 288 stones, and 236 were left
+     * over in the end. Somebody goes all the same when stones lie here and nobody does anything with them.
+     * @param idle ticks since anybody was at a furnace of the site
+     */
+    boolean quarried(int idle) { return stone() == null && (idle <= PATIENCE || stock.here.getOrDefault(STONE, 0) == 0); }
+
+    /**
+     * How many stones somebody brings who goes for a single cell: as many as the plan would send them for. A whole pack for seven stones is what was
+     * left over at the lodge. Where the plan sends nobody it is what the cell takes, and a handful at least for the walk.
+     */
+    int fetch(int due) {
+        var load = stone();
+        return load == null ? Math.clamp(due, HANDFUL, DUG) : load.count();
+    }
+
+    /** For the log: what the bill still takes of stone, what pays for it, and who is out for the rest. */
+    String stoneBill() {
+        var sent = stock.at(STONE);
+        return "due=" + owed.gather().getOrDefault(STONE, 0) + " outside=" + outside(STONE) + " burns=" + burnt(STONE) + " kilns=" + stock.kilns + " packs=" + stock.packs.getOrDefault(STONE, 0) + "/" + stock.packs.getOrDefault("stone", 0)
+                + "/" + stock.packs.getOrDefault("furnace", 0) + " coming=" + stock.coming.getOrDefault(STONE, 0) + " sent=" + sent.pieces() + "/" + sent.heads() + " heads=" + rockHeads() + "/" + stock.most(STONE);
     }
 
     /** What each of so many hands takes of this many stones. */
@@ -457,18 +948,23 @@ final class SupplyPlan {
         return fair;
     }
 
-    /** How many of the whole crew belong at the rock, by the work that is left in the house, and no more than there are loads worth a stair. */
+    /**
+     * How many of the whole crew belong at the rock, by the work that is left in the house, and no more than there are loads worth a stair. A quarter
+     * more while a stack or more has to burn: a stone that is here is half way to the wall. At four lodges of the 25th eight went, the stones came in
+     * from 1,800 to 4,900, and fifty cells stood free for bricks all that time.
+     */
     int rockHeads() {
         int fair = 0, most = 0;
         for (var raw : raws(owed)) if (ToolWood.rock(raw.item())) {
+            int missing = Math.min(raw.missing(), outside(raw.item()));
             // One stone may just be laid and not confirmed yet. Nobody makes a pickaxe out of the last logs for that.
-            if (raw.missing() < LEAST && raw.heads() == 0) continue;
+            if (missing < LEAST && raw.heads() == 0) continue;
             int load = raw.item().equals(STONE) ? STAIR : worth(raw.item());
             fair += fair().getOrDefault(raw.item(), 0);
-            most += Math.min(raw.most(), Math.ceilDiv(raw.missing(), load));
+            most += Math.min(raw.most(), Math.ceilDiv(missing, load));
         }
         // Somebody has to go for the last few, however little work that is beside all the rest.
-        return Math.min(Math.max(1, fair), most);
+        return Math.min(Math.max(1, burnt(STONE) >= DUG ? fair + Math.ceilDiv(fair, 4) : fair), most);
     }
 
     /**
@@ -476,10 +972,14 @@ final class SupplyPlan {
      * one kind, and no few left over for somebody else's trip.
      */
     private int load(String item) {
-        int due = owed.gather().getOrDefault(item, 0);
+        if (ends(item)) {
+            int rest = all.gather().getOrDefault(item, outside(item));
+            return Math.ceilDiv(rest, Math.ceilDiv(rest, HOME));
+        }
+        int due = outside(item);
         int most = most(item);
-        int share = Math.clamp(Math.ceilDiv(due, Math.max(1, fair().getOrDefault(item, 0))), Math.min(most, Math.max(LEAST, worth(item))), most);
-        if (timber(item)) share = Math.min(most, trees(Math.max(share, worth(item))));
+        int share = Math.clamp(Math.ceilDiv(due, Math.max(1, fair().getOrDefault(item, 0))), Math.min(most, Math.max(LEAST, whole(item))), most);
+        if (timber(item)) share = Math.min(most, trees(Math.max(share, whole(item))));
         return due - share < LEAST && due <= most ? due : Math.min(due, share);
     }
 
@@ -492,13 +992,28 @@ final class SupplyPlan {
     /** One tree, for so many logs of any use. Null when nobody knows where one stands. */
     Load tree(int logs) { return wood == null ? null : new Load(Work.GATHER, wood, trees(logs)); }
 
+    /** Logs that the house still takes and that nobody has or brings, and the kind of them. Null when it takes none. */
+    Load wood() {
+        int due = wood == null ? 0 : all.gather().getOrDefault(wood, 0);
+        return due <= 0 ? null : new Load(Work.GATHER, wood, due);
+    }
+
+    /** Logs that each of the crew still fells on another way, when nobody has or brings them yet. An axe is for those as well. */
+    int again() { return wood == null ? 0 : Math.min(4 * TREE, all.gather().getOrDefault(wood, 0) / Math.max(1, crew)); }
+
+    /**
+     * Whether the wood at the site, and of those who were called home, is worth less than one tree. At five lodges of the 25th 25 of the 48 who went to the trees for the
+     * first time after 1,000 ticks brought one tree each, since the lowest courses still waited for bricks. 82 logs and 110 boards lay at one of the sites.
+     */
+    boolean bare() { return sum(stock.here, stock.back).entrySet().stream().mapToInt(e -> e.getValue() * ToolWood.worth(e.getKey())).sum() < 4 * TREE; }
+
     /** The first load for a wall that has no course yet is one tree. Whoever fells three keeps everybody waiting for the first boards. */
     static Load first(Load load) { return load.work() == Work.GATHER && timber(load.item()) && load.count() > TREE ? new Load(load.work(), load.item(), TREE, load.quick()) : load; }
 
-    /** So many logs for something beside the house, along with two trees for it. Null when the house takes none. */
+    /** So many logs for something beside the house, along with a load for it. Null when the house takes none. */
     Load timber(int logs) {
         int due = wood == null ? 0 : all.gather().getOrDefault(wood, 0);
-        return due <= 0 ? null : new Load(Work.GATHER, wood, trees(logs + Math.min(due, worth(wood))));
+        return due <= 0 ? null : new Load(Work.GATHER, wood, trees(logs + Math.min(due, whole(wood))));
     }
 
     static int most(String item) {

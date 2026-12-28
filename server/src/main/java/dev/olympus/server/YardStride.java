@@ -57,6 +57,16 @@ final class YardStride {
         return Math.hypot(dx, dz) <= 0.2 && Math.hypot(dx - vx * JUMP, dz - vz * JUMP) <= 0.2;
     }
 
+    /** Ticks in all to get back over the foot of a column. */
+    static final int BACK = 30;
+
+    /**
+     * Whether somebody who has slipped off the foot of a column steps back onto it. In seven lodges 17 climbs ended within a few ticks because of that, at the first
+     * block, and the cell they were for was laid 160 to 1,600 ticks later.
+     * @param dx cells to the column, @param free it takes a body at this height, so no block of the column stands there yet, @param ticks spent on it so far
+     */
+    static boolean stepsBack(int dx, int dz, boolean free, int ticks) { return Math.abs(dx) + Math.abs(dz) == 1 && free && ticks < BACK; }
+
     /** Whether a body goes to this cell in one line or one step. Reads at most 60 cells, for walks of up to 16 blocks. */
     static boolean open(Ground ground, Cell to, double x, double y, double z) {
         return Math.hypot(to.x() + 0.5 - x, to.z() + 0.5 - z) <= 1.5 || level(ground, new Step(to, y, null), x, y, z);

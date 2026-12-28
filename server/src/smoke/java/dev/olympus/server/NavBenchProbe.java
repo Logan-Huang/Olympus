@@ -85,7 +85,7 @@ public final class NavBenchProbe {
             this.shortest = shortest;
             boolean rock = course.name.startsWith("rock");
             this.walk = new Walk(leg.goal, leg.radius);
-            if (rock || course.name.startsWith("rift")) walk.surfaceTrip(BlockPos.containing(leg.start));
+            if (rock || course.name.startsWith("rift") || course.name.startsWith("built")) walk.surfaceTrip(BlockPos.containing(leg.start));
             if (rock) walk.overland(new Downhill());
             this.errand = WILD > 0 && !rock ? new Errand(leg) : null;
         }
@@ -603,6 +603,7 @@ public final class NavBenchProbe {
         grounds(list);
         house(list);
         rift(list);
+        built(list);
 
         // Twenty-five at once, each with a way of their own across a field with trees and two sheds.
         int zField = next.getAsInt() + 40;
@@ -776,6 +777,28 @@ public final class NavBenchProbe {
         BlockPos[] from = {new BlockPos(x + 33, top, z + 20), new BlockPos(x + 25, top, z + 14), new BlockPos(x + 35, top, z + 7), new BlockPos(x + 24, top, z + 8), new BlockPos(x + 35, top, z + 7)},
                 to = {new BlockPos(x + 14, top, z + 22), new BlockPos(x + 14, top, z + 22), new BlockPos(x, top, z + 7), new BlockPos(x + 8, top, z + 10), new BlockPos(x, top, z + 7)};
         for (int i = 0; i < from.length; i++) list.add(new Course("rift" + i, 700, build, List.of(new Leg(0, Vec3.atBottomCenterOf(from[i]), to[i], 2.5))));
+    }
+
+    /** Known ways over ground that has changed since. First the open field, there and back. Then an unfinished house stands across that
+     * way with its open side to whoever comes, then a pit three deep lies across it, and at the end the field is as it was. */
+    private static void built(List<Course> list) {
+        int x = 120, z = -1320;
+        BlockPos south = new BlockPos(x, FEET, z + 24), north = new BlockPos(x, FEET, z - 24);
+        Consumer<ServerLevel> field = level -> {
+            fill(level, x - 30, FEET, z - 30, x + 30, FEET + 5, z + 30, Blocks.AIR.defaultBlockState());
+            fill(level, x - 30, FEET - 3, z - 30, x + 30, FEET - 1, z + 30, Blocks.DIRT.defaultBlockState());
+        };
+        Consumer<ServerLevel> house = field.andThen(level -> {
+            fill(level, x - 14, FEET, z - 7, x + 11, FEET + 2, z + 7, Blocks.OAK_PLANKS.defaultBlockState());
+            fill(level, x - 13, FEET, z - 6, x + 10, FEET + 2, z + 7, Blocks.AIR.defaultBlockState());
+        });
+        Consumer<ServerLevel> pit = field.andThen(level -> fill(level, x - 14, FEET - 3, z - 3, x + 11, FEET - 1, z + 3, Blocks.AIR.defaultBlockState()));
+        var there = List.of(new Leg(0, Vec3.atBottomCenterOf(south), north, 2.5));
+        list.add(new Course("built0", 500, field, there));
+        list.add(new Course("built1", 500, field, List.of(new Leg(0, Vec3.atBottomCenterOf(north), south, 2.5))));
+        list.add(new Course("built2", 900, house, there));
+        list.add(new Course("built3", 900, pit, there));
+        list.add(new Course("built4", 500, field, there));
     }
 
     private static List<Leg> along(BlockPos[] lanes, int length) {

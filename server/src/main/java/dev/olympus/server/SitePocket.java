@@ -149,6 +149,28 @@ final class SitePocket {
                 || lid(ground, before, block);
     }
 
+    /**
+     * Whether a full block in this cell takes the last way on foot from a body up on a house, and leaves a ledge of a few places with
+     * walls and deep falls round it. Nothing shuts it in, but it stays up there and in the way.
+     */
+    static boolean perches(Ground ground, Cell feet, double standing, Cell block, int most) {
+        if (Math.abs(block.x() - feet.x()) + Math.abs(block.z() - feet.z()) > most || block.y() < feet.y() - 3 || block.y() > feet.y() + 3) return false;
+        return ledge(ground, feet, standing, most).isEmpty() && !ledge(with(ground, block), feet, standing, most).isEmpty();
+    }
+
+    /** The nearest place with more room than such a ledge once this block is in, or null. Of the first few that the block leaves out of reach. */
+    static Cell off(Ground ground, Cell feet, double standing, Cell block, int most) {
+        var later = with(ground, block);
+        var left = ledge(later, feet, standing, most);
+        int looks = 0;
+        for (var at : flood(ground, feet, standing, ROOM, false).cells()) {
+            if (left.contains(at) || Double.isNaN(later.stand(at))) continue;
+            if (++looks > 6) return null;
+            if (ledge(later, at, at.y(), most).isEmpty()) return at;
+        }
+        return null;
+    }
+
     /** The last opening over a hole. While another one is left, the floor over the rest of it may go on. */
     private static boolean lid(Ground ground, Room hole, Cell block) {
         boolean over = false;

@@ -127,6 +127,12 @@ final class GroveChart {
         return 6;
     }
 
+    /** Columns of leaves in a chunk, none for one without a tree. */
+    int leaves(int chunkX, int chunkZ) {
+        var crown = crowns.get(key(chunkX, chunkZ));
+        return crown == null ? 0 : crown.leaves;
+    }
+
     boolean present(Crown c) {
         var now = crowns.get(key(c.x >> 4, c.z >> 4));
         return now != null && Math.abs(now.y - c.y) < 10 && now.leaves >= Math.min(12, (c.leaves + 1) / 2);

@@ -85,7 +85,7 @@ final class SchematicMaterials {
 
     /** @param shut raw materials that a crew skill could gather, but not before the crew gets the tool or access for them */
     record Plan(Map<String, Integer> fromStock, Map<String, Integer> gather, List<Step> steps,
-                Map<String, Integer> missing, Set<String> acquirable, long effortTicks, Map<String, Integer> shut) {}
+                Map<String, Integer> missing, Set<String> acquirable, long effortTicks, Map<String, Integer> shut, Map<String, Integer> left) {}
 
     /** Rough worker-tick costs for estimates only. A real site can be much slower. */
     static final Map<String, Integer> GATHER_TICKS = Map.of("log", 140, "cobblestone", 70, "sand", 40, "dirt", 40);
@@ -184,20 +184,23 @@ final class SchematicMaterials {
     /** A price from here on needs a source that is shut for now. A shut source costs so much that no recipe hides it. */
     static final double SHUT = 1e7;
     private static final double LOCKED = 1e13;
+    /** More than any recipe takes, and far below {@link #SHUT}. */
+    private static final double UNSEEN = 1e5;
 
     /** The recipe book as the crew can use it today: every recipe by its output, and the cheapest price of one piece of
      * everything from raw sources alone. Immutable and priced once, because the same book answers thousands of questions. */
     static final class Routes {
         private final List<Recipe> recipes;
-        private final Set<String> sources, shut;
+        private final Set<String> sources, shut, unseen;
         private final Set<Kind> executable;
         private final Map<String, List<Recipe>> byOutput = new HashMap<>();
         private final Map<String, Double> price = new HashMap<>();
 
-        private Routes(List<Recipe> recipes, Set<String> sources, Set<String> shut, Set<Kind> executable) {
+        private Routes(List<Recipe> recipes, Set<String> sources, Set<String> shut, Set<String> unseen, Set<Kind> executable) {
             this.recipes = recipes;
             this.sources = sources;
             this.shut = shut;
+            this.unseen = unseen;
             this.executable = executable;
             for (var r : recipes) if (executable.contains(r.kind())) byOutput.computeIfAbsent(r.output(), k -> new ArrayList<>()).add(r);
             settle();
@@ -225,7 +228,7 @@ final class SchematicMaterials {
             java.util.Arrays.fill(least, Double.POSITIVE_INFINITY);
             var fallen = new java.util.ArrayDeque<String>();
             for (var raw : sources) {
-                price.put(raw, gatherTicks(raw) + (shut.contains(raw) ? LOCKED : 0));
+                price.put(raw, gatherTicks(raw) + (shut.contains(raw) ? LOCKED : unseen.contains(raw) ? UNSEEN : 0));
                 fallen.add(raw);
             }
             // Vanilla settles after a few thousand steps. The bound only guards against a broken recipe book.
@@ -257,8 +260,8 @@ final class SchematicMaterials {
         boolean known(String item) { return price.containsKey(item); }
         List<Recipe> ways(String item) { return byOutput.getOrDefault(item, List.of()); }
 
-        private boolean same(List<Recipe> recipes, Set<String> sources, Set<String> shut, Set<Kind> executable) {
-            return this.sources.equals(sources) && this.shut.equals(shut) && this.executable.equals(executable)
+        private boolean same(List<Recipe> recipes, Set<String> sources, Set<String> shut, Set<String> unseen, Set<Kind> executable) {
+            return this.sources.equals(sources) && this.shut.equals(shut) && this.unseen.equals(unseen) && this.executable.equals(executable)
                     && (this.recipes == recipes || this.recipes.equals(recipes));
         }
 
@@ -294,8 +297,13 @@ final class SchematicMaterials {
     private static final java.util.concurrent.CopyOnWriteArrayList<Routes> PRICED = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     static Routes routes(List<Recipe> recipes, Set<String> sources, Set<String> shut, Set<Kind> executable) {
-        for (var known : PRICED) if (known.same(recipes, sources, shut, executable)) return known;
-        var fresh = new Routes(List.copyOf(recipes), Set.copyOf(sources), Set.copyOf(shut), Set.copyOf(executable));
+        return routes(recipes, sources, shut, Set.of(), executable);
+    }
+
+    /** @param unseen open sources that somebody has to look for first. Anything that also comes from another one is made of that */
+    static Routes routes(List<Recipe> recipes, Set<String> sources, Set<String> shut, Set<String> unseen, Set<Kind> executable) {
+        for (var known : PRICED) if (known.same(recipes, sources, shut, unseen, executable)) return known;
+        var fresh = new Routes(List.copyOf(recipes), Set.copyOf(sources), Set.copyOf(shut), Set.copyOf(unseen), Set.copyOf(executable));
         PRICED.add(fresh);
         while (PRICED.size() > 16) PRICED.removeFirst();
         return fresh;
@@ -392,6 +400,12 @@ final class SchematicMaterials {
                     .allMatch(slot -> slot.isEmpty() || slot.stream().anyMatch(o -> stock.getOrDefault(o, 0) > 0)));
         }
 
+        /** How many of these the loose material in the packs pays for, see {@link FieldMaterials#substitute}. A trip for one mostly brings the other. */
+        private int loose(String item, int amount) {
+            String raw = FieldMaterials.substitute(item);
+            return raw.isEmpty() || routes.ways(item).isEmpty() ? 0 : Math.min(amount, FieldMaterials.pressed(stock.getOrDefault(raw, 0)));
+        }
+
         void need(String item, int amount, int depth) {
             if (amount <= 0) return;
             int held = stock.getOrDefault(item, 0);
@@ -403,9 +417,13 @@ final class SchematicMaterials {
             }
             if (amount == 0) return;
             if (routes.source(item)) {
-                gather.merge(item, amount, Integer::sum);
-                effort += (long) amount * gatherTicks(item);
-                return;
+                int loose = loose(item, amount);
+                if (amount > loose) {
+                    gather.merge(item, amount - loose, Integer::sum);
+                    effort += (long) (amount - loose) * gatherTicks(item);
+                }
+                if (loose == 0) return;
+                amount = loose;
             }
             double price = cost(item);
             if (routes.shut(item) && price >= SHUT) {
@@ -453,7 +471,7 @@ final class SchematicMaterials {
         long effort = planner.effort;
         for (int count : bill.values()) effort += (long) count * PLACE_TICKS;
         return new Plan(Map.copyOf(planner.fromStock), Map.copyOf(planner.gather), List.copyOf(planner.steps),
-                Map.copyOf(planner.missing), Set.copyOf(acquirable), effort, Map.copyOf(planner.shut));
+                Map.copyOf(planner.missing), Set.copyOf(acquirable), effort, Map.copyOf(planner.shut), Map.copyOf(planner.stock));
     }
 
     /** Whether the crew can get an item today once it may also use up what it holds. */

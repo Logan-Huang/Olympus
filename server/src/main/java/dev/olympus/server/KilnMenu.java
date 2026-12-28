@@ -29,11 +29,16 @@ final class KilnMenu implements Skill {
     /** What goes in. Null when the worker only comes for the finished pieces. */
     private final String product, raw;
     private final int pieces;
-    private final SmeltPlan.Fuel fuel;
+    private SmeltPlan.Fuel fuel;
+    /** For the log: pieces that the crew believed to be done when the menu opened, and those that were. */
+    private int known, there;
     private FurnaceMenu menu;
     private List<Stack> expected;
-    private int put, fed;
+    private int put, fed, lit;
     private boolean packed;
+    /** Something of this load lies in the furnace already and stays. */
+    private boolean adds;
+    private boolean all, counted;
     private Outcome outcome = Outcome.RUNNING;
     private String detail;
 
@@ -53,7 +58,41 @@ final class KilnMenu implements Skill {
         return new KilnMenu(loads, kiln, product, raw, pieces, fuel);
     }
 
+    /** Raw pieces into an empty furnace or onto others, and what the pack has of wood for them. Without any, whoever has some lights them. */
+    static KilnMenu lay(KilnLoads loads, Kiln kiln, String product, String raw, int pieces, SmeltPlan.Fuel fuel) {
+        if (pieces < 1 || pieces > 64) throw new IllegalArgumentException("Bad furnace load");
+        var menu = new KilnMenu(loads, kiln, product, raw, pieces, fuel);
+        menu.adds = kiln.total() > 0;
+        return menu;
+    }
+
+    /** Wood under raw pieces that somebody has left without. */
+    static KilnMenu light(KilnLoads loads, Kiln kiln, SmeltPlan.Fuel fuel) {
+        if (kiln.cold() < 1 || fuel.count() < 1) throw new IllegalArgumentException("Nothing to light");
+        var menu = new KilnMenu(loads, kiln, kiln.product(), null, 0, fuel);
+        menu.adds = true;
+        menu.detail = "lighting a furnace with " + fuel.id();
+        return menu;
+    }
+
     static KilnMenu empty(KilnLoads loads, Kiln kiln) { return new KilnMenu(loads, kiln, null, null, 0, null); }
+
+    /** What is done, however little. Somebody at the row has counted the bricks already, see {@link KilnLoads#along}. */
+    static KilnMenu row(KilnLoads loads, Kiln kiln) {
+        var menu = empty(loads, kiln);
+        menu.counted = true;
+        return menu;
+    }
+
+    /** Everything, also what waits for wood or still burns. The house is done, or the furnace goes. */
+    static KilnMenu clear(KilnLoads loads, Kiln kiln) {
+        var menu = empty(loads, kiln);
+        menu.all = true;
+        return menu;
+    }
+
+    /** Only what is done comes out, and nothing goes in. */
+    boolean empties() { return product == null && !all; }
 
     @Override public String detail() { return detail; }
     /** The furnace is fine and the load waits in it. Only this worker has no room for it. */
@@ -82,13 +121,27 @@ final class KilnMenu implements Skill {
         boolean ours = !kiln.loaded() || FieldKilns.left(p.level(), at);
         if (!UseBlock.open(p, at, Blocks.FURNACE) || !(p.containerMenu instanceof FurnaceMenu opened)) return fail("cannot open the furnace");
         menu = opened;
+        known = kiln.ready(p.level().getServer().getTickCount());
+        there = result().getItem().getCount();
         expected = inventory(p);
+        // What still burns of an earlier load. The rest of what was in it is done.
+        lit = adds ? burns() : 0;
         // Somebody else had a hand in it. What is in there now may be theirs, so it stays and the crew looks elsewhere.
-        if (!ours || product != null && (input().hasItem() || fuel().hasItem() || result().hasItem())) {
+        if (!ours && !(kiln.unseen() && blank()) || product != null && (adds ? input().hasItem() && !product.equals(SmeltPlan.smelted(read(input().getItem()).id()))
+                : input().hasItem() || fuel().hasItem() || result().hasItem())) {
             Olympus.LOG.info("event=kiln_lost agent={} at={} product={} pieces={}", p.getScoreboardName(), at.toShortString(),
                     kiln.product(), kiln.total());
             loads.taken(kiln, p.level().getServer().getTickCount());
             return fail("somebody else uses the furnace");
+        }
+        if (raw == null && product != null && !input().hasItem()) {
+            close(p, product, result().getItem().getCount(), 0, 0);
+            detail = "nothing left to light";
+            return outcome = Outcome.SUCCESS;
+        }
+        if (adds && fuel != null && fuel().hasItem() && !fuel.id().equals(read(fuel().getItem()).id())) {
+            if (raw == null) return fail("another kind of wood burns in it");
+            fuel = null;
         }
         return outcome;
     }
@@ -98,19 +151,34 @@ final class KilnMenu implements Skill {
             int moved = put(p, raw, input(), pieces - put);
             put += moved;
             // From here on it is the crew's, whatever becomes of this worker.
-            if (moved > 0) note(p, product, 0, put);
+            if (moved > 0) note(p, product, result().getItem().getCount(), input().getItem().getCount(), lit);
             return moved > 0 ? outcome : fail("the furnace took no " + raw);
+        }
+        if (fuel == null) {
+            int inside = input().getItem().getCount();
+            close(p, product, result().getItem().getCount(), inside, lit);
+            Olympus.LOG.info("event=kiln_laid agent={} at={} product={} pieces={} inside={} tick={}", p.getScoreboardName(), at.toShortString(), product, pieces, inside, p.level().getServer().getTickCount());
+            detail = "left " + pieces + " " + product + " for somebody with wood";
+            return outcome = Outcome.SUCCESS;
         }
         if (fed < fuel.count()) {
             int moved = put(p, fuel.id(), fuel(), fuel.count() - fed);
             fed += moved;
             if (moved == 0) return fail("the furnace took no " + fuel.id());
-            note(p, product, 0, put);
+            // The first board burns from this tick on, and the piece over it with it.
+            note(p, product, result().getItem().getCount(), input().getItem().getCount(), burns());
             if (fed < fuel.count()) return outcome;
         }
-        close(p, product, 0, pieces);
-        Olympus.LOG.info("event=kiln_filled agent={} at={} product={} pieces={} fuel={}x{}", p.getScoreboardName(), at.toShortString(),
-                product, pieces, fuel.id(), fuel.count());
+        int inside = input().getItem().getCount(), lit = Math.min(inside, burns());
+        close(p, product, result().getItem().getCount(), inside, lit);
+        if (raw == null) {
+            Olympus.LOG.info("event=kiln_lit agent={} at={} product={} pieces={} fuel={}x{} inside={} tick={}", p.getScoreboardName(), at.toShortString(),
+                    product, lit, fuel.id(), fuel.count(), inside, p.level().getServer().getTickCount());
+            detail = "lit " + lit + " " + product;
+            return outcome = Outcome.SUCCESS;
+        }
+        Olympus.LOG.info("event=kiln_filled agent={} at={} product={} pieces={} fuel={}x{} inside={} tick={}", p.getScoreboardName(), at.toShortString(),
+                product, pieces, fuel.id(), fuel.count(), inside, p.level().getServer().getTickCount());
         detail = "left " + pieces + " " + product + " to burn";
         return outcome = Outcome.SUCCESS;
     }
@@ -126,7 +194,9 @@ final class KilnMenu implements Skill {
         }
         // Bricks take four stones. An odd one would be left over in the pack, so a load of stone comes out as a whole.
         boolean burning = menu.isLit() || fuel().hasItem();
-        boolean early = !rest.equals(Stack.EMPTY) && burning && SmeltPlan.whole(found) && !loads.early(kiln, found, done.count(), p.level().getServer().getTickCount());
+        // The last flame of a board gets no further stone through. Two people once opened such a furnace sixty times and took nothing out of it.
+        boolean through = burns() == 0;
+        boolean early = !all && !counted && !through && !rest.equals(Stack.EMPTY) && burning && SmeltPlan.whole(found) && !loads.early(kiln, found, done.count(), SchematicSupply.held(p).getOrDefault(found, 0), p.level().getServer().getTickCount());
         int taken = 0;
         if (!done.equals(Stack.EMPTY) && !early) {
             if (!hasRoom(p, result().getItem())) {
@@ -137,13 +207,15 @@ final class KilnMenu implements Skill {
             taken = done.count();
             done = Stack.EMPTY;
         }
+        // What waits for wood stays for whoever has some.
+        boolean waits = !all && through && kiln.cold() > 0;
         // The fire is out and nothing will light it again. Take the raw pieces back and start over.
-        if (!rest.equals(Stack.EMPTY) && !burning && take(p, input(), rest)) rest = Stack.EMPTY;
+        if (!rest.equals(Stack.EMPTY) && (all || !burning) && !waits && take(p, input(), rest)) rest = Stack.EMPTY;
         // A spare board would keep the next worker from filling the furnace.
         if (rest.equals(Stack.EMPTY) && fuel().hasItem()) take(p, fuel(), read(fuel().getItem()));
-        close(p, found, done.count(), rest.count());
-        Olympus.LOG.info("event=kiln_emptied agent={} at={} product={} pieces={} left={}", p.getScoreboardName(), at.toShortString(),
-                found, taken, done.count() + rest.count());
+        close(p, found, done.count(), rest.count(), burns());
+        Olympus.LOG.info("event=kiln_emptied agent={} at={} product={} pieces={} left={} tick={} known={} there={}", p.getScoreboardName(), at.toShortString(),
+                found, taken, done.count() + rest.count(), p.level().getServer().getTickCount(), known, there);
         detail = "took " + taken + " " + found;
         return outcome = Outcome.SUCCESS;
     }
@@ -170,6 +242,18 @@ final class KilnMenu implements Skill {
         return expected.equals(inventory(p)) ? moved : 0;
     }
 
+    /** Pieces that the fire in here still gets through, by the flame and the slot. */
+    private int burns() {
+        return SmeltPlan.burns(wood(), fuel().getItem().getCount(), flame(), menu.getBurnProgress());
+    }
+    private String wood() { return fuel().hasItem() ? read(fuel().getItem()).id() : kiln.wood(); }
+    private float flame() { return menu.isLit() ? menu.getLitProgress() : 0; }
+    /** Ticks that the piece on top is in the fire already. Without a flame the arrow runs back, and what it shows now is no longer true in a moment. */
+    private int arrow() { return menu.isLit() ? (int) (menu.getBurnProgress() * SmeltPlan.COOK_TICKS) : 0; }
+
+    /** One from before a restart may as well be empty. */
+    private boolean blank() { return !input().hasItem() && !fuel().hasItem() && !result().hasItem(); }
+
     private Slot input() { return menu.getSlot(INGREDIENT_SLOT); }
     private Slot fuel() { return menu.getSlot(FUEL_SLOT); }
     private Slot result() { return menu.getResultSlot(); }
@@ -180,13 +264,15 @@ final class KilnMenu implements Skill {
     }
 
     /** Write down what is in the furnace, and on the furnace itself that the last hand in it was the crew's. */
-    private void note(EntityPlayerMPFake p, String what, int finished, int cooking) {
-        loads.closed(kiln, what, finished, cooking, SiteKiln.cell(p.blockPosition()), p.level().getServer().getTickCount());
+    private void note(EntityPlayerMPFake p, String what, int finished, int cooking, int lit) {
+        int now = p.level().getServer().getTickCount();
+        loads.closed(kiln, what, finished, cooking, lit, arrow(), SiteKiln.cell(p.blockPosition()), now);
+        kiln.burns(wood(), now + SmeltPlan.slot(wood(), fuel().getItem().getCount(), flame()));
         FieldKilns.leave(p.level(), at, finished + cooking > 0);
     }
 
-    private void close(EntityPlayerMPFake p, String what, int finished, int cooking) {
-        note(p, what, finished, cooking);
+    private void close(EntityPlayerMPFake p, String what, int finished, int cooking, int lit) {
+        note(p, what, finished, cooking, lit);
         if (p.containerMenu == menu) p.closeContainer();
     }
 
@@ -199,9 +285,10 @@ final class KilnMenu implements Skill {
         if (outcome == Outcome.RUNNING) fail("interrupted at the furnace");
         if (menu == null || p.containerMenu != menu || p.isRemoved()) return;
         // Half a load without its fuel. Take it back. What cannot be taken back is written down as the crew's already.
-        if (put > 0 && accessible(p)) {
+        // Stones that lie there without wood are fine as they are.
+        if (put > 0 && !adds && fuel != null && accessible(p)) {
             for (var slot : List.of(input(), fuel(), result())) if (slot.hasItem()) take(p, slot, read(slot.getItem()));
-            close(p, product, result().getItem().getCount(), input().getItem().getCount());
+            close(p, product, result().getItem().getCount(), input().getItem().getCount(), input().getItem().getCount());
         } else p.closeContainer();
     }
 }

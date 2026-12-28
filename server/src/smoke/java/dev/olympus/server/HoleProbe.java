@@ -47,9 +47,13 @@ public final class HoleProbe {
     private static final int F = -49, SETTLE = 120, PER_BATCH = 15;
     private static final List<String> CREW = List.of("Atlas", "Athena", "Apollo", "Hephaestus", "Hades", "Demeter", "Artemis",
             "Ares", "Hermes", "Poseidon", "Iris", "Daedalus", "Persephone", "Orion", "Hestia");
+    /** The wet ones end differently each time. One go of each says little. */
+    private static final int TIMES = Integer.getInteger("olympus.test.holeTimes", 1);
     private static final Pattern ONLY = Pattern.compile(System.getProperty("olympus.test.holeCases", ""));
     private static final boolean STRICT = Boolean.getBoolean("olympus.test.holeStrict");
     private static final boolean TRACE = Boolean.getBoolean("olympus.test.holeTrace");
+    /** So many of a hundred have to be good where chance has the water. In every other shape all of them, or a shape is lost for two days and the run still passes. */
+    private static final Map<String, Integer> FLOOR = Map.of("seep", 60, "aquifer", 90, "fall", 50);
 
     private interface Shape { void build(Pit pit); }
 
@@ -248,6 +252,20 @@ public final class HoleProbe {
         });
     }
 
+    static {
+        // The end of a stair out of a mine below a beach: one block of stone cut, then sandstone, and four blocks of sand up to the open. The dune is
+        // the same without the sandstone.
+        for (boolean dune : new boolean[]{false, true}) SHAPES.put(dune ? "dune" : "beach", pit -> {
+            pit.fill(-14, -20, -6, 10, -6, 6, Blocks.STONE.defaultBlockState());
+            pit.fill(-14, -5, -6, 10, -5, 6, (dune ? Blocks.STONE : Blocks.SANDSTONE).defaultBlockState());
+            pit.fill(-14, -4, -6, 10, -1, 6, Blocks.SAND.defaultBlockState());
+            for (int step = 0; step <= 9; step++) pit.fill(-step, -8 - step, 0, -step, -6 - step, 0, Blocks.AIR.defaultBlockState());
+            pit.columns.add(column(pit.origin));
+            for (int step = 1; step <= 9; step++) pit.columns.add(column(pit.origin.offset(-step, 0, 0)));
+            pit.start = pit.origin.below(8);
+        });
+    }
+
     private record Case(String shape, String pack, String job, int limit) {
         String name() { return shape + "/" + pack + "/" + job; }
         boolean stays() { return job.equals("smelt") || job.equals("quarry") || job.equals("nighthole"); }
@@ -261,7 +279,7 @@ public final class HoleProbe {
 
     private static List<Case> cases() {
         var list = new ArrayList<Case>();
-        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin", "notch", "leaf", "aquifer", "seep", "fall", "basin").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
+        for (var shape : SHAPES.keySet()) if (!List.of("workface", "deadend", "hall", "twin", "notch", "leaf", "aquifer", "seep", "fall", "basin", "beach", "dune").contains(shape)) for (var pack : List.of("empty", "logs", "dirt", "cobble", "pick", "full"))
             list.add(new Case(shape, pack, "walk", 1200));
         for (var shape : List.of("1x1d2", "2x1d2", "2x1d3", "2x2d3")) for (var pack : List.of("empty", "dirt"))
             list.add(new Case(shape, pack, "gather", 1800));
@@ -280,10 +298,12 @@ public final class HoleProbe {
         for (var shape : List.of("1x1d2", "1x1d3", "2x1d2", "stone2", "cave")) for (var pack : List.of("empty", "dirt")) list.add(new Case(shape, pack, "share", 1800));
         for (var pack : List.of("empty", "dirt", "logs")) list.add(new Case("basin", pack, "walk", 2400));
         for (var pack : List.of("pick", "full")) list.add(new Case("fall", pack, "walk", 2400));
+        for (var shape : List.of("beach", "dune")) for (var job : List.of("fail", "walk", "home")) list.add(new Case(shape, "miner", job, 2400));
         list.add(new Case("stone2", "smelter", "smelt", 1500));
         list.add(new Case("workface", "pick", "quarry", 1500));
         list.add(new Case("2x1d1", "pick", "nighthole", 1500));
-        return list.stream().filter(c -> ONLY.matcher(c.name()).find()).sorted(java.util.Comparator.comparing(Case::stays)).toList();
+        var chosen = list.stream().filter(c -> ONLY.matcher(c.name()).find()).sorted(java.util.Comparator.comparing(Case::stays)).toList();
+        return java.util.Collections.nCopies(TIMES, chosen).stream().flatMap(List::stream).toList();
     }
 
     private static final class Run {
@@ -295,7 +315,7 @@ public final class HoleProbe {
         float lowest = 20;
         int broken, placed, wear;
         String detail = "";
-        boolean running, left, over, good;
+        boolean running, left, over, good, climbed;
         double aside;
 
         Run(Case test, Agent agent, Agent leader, EntityPlayerMPFake p, Pit pit) {
@@ -404,7 +424,7 @@ public final class HoleProbe {
             var pit = new Pit(level, origin);
             SHAPES.get(test.shape).build(pit);
             if (test.job.equals("gather")) tree(pit);
-            if (test.shape.equals("fall")) tasks.claims().plug(origin.below(6));
+            if (test.shape.equals("fall")) tasks.claims().dams.laid(origin.below(6), true, 0);
             var run = new Run(test, agent, test.pair() ? agent(slot + 1) : null, online(server, agent), pit);
             fresh.add(run);
             if (test.shared()) {
@@ -458,6 +478,11 @@ public final class HoleProbe {
             case "dirt" -> inventory.add(new ItemStack(Items.DIRT, 16));
             case "cobble" -> inventory.add(new ItemStack(Items.COBBLESTONE, 16));
             case "pick" -> inventory.add(new ItemStack(Items.STONE_PICKAXE));
+            case "miner" -> {
+                inventory.add(new ItemStack(Items.STONE_PICKAXE));
+                inventory.add(new ItemStack(Items.COBBLESTONE, 64));
+                inventory.add(new ItemStack(Items.DIRT, 16));
+            }
             case "sword" -> {
                 inventory.add(new ItemStack(Items.IRON_SWORD));
                 inventory.add(new ItemStack(Items.SHIELD));
@@ -610,6 +635,12 @@ public final class HoleProbe {
         try {
             var origin = run.pit.origin;
             Skill skill = switch (run.test.job) {
+                // The way up first, and to the house the moment it has ended.
+                case "home" -> {
+                    var climb = run.climbed ? null : CaveAscent.rescue(run.p, tasks, 1, true);
+                    run.climbed = true;
+                    yield climb != null ? climb : new Walk(origin.offset(14, 0, 0), 1);
+                }
                 case "walk", "fight", "share" -> new Walk(origin.offset(14, 0, 0), 1);
                 // Every job ends at once without a walk that leads anywhere, by day or at night.
                 case "fail", "nightfail" -> new Dud();
@@ -630,7 +661,7 @@ public final class HoleProbe {
                 if (!result.status().equals("succeeded") && !ended) {
                     run.failures++;
                     run.detail = result.detail();
-                    run.again = 40;
+                    run.again = run.test.job.equals("home") && run.failures == 1 ? 1 : 40;
                 } else if (run.doneAt < 0) run.doneAt = Math.max(1, clock - SETTLE - 10);
             });
         } catch (IllegalStateException refused) {
@@ -718,8 +749,14 @@ public final class HoleProbe {
         long n = Math.max(1, looks);
         log.info("HOLES_COST plans={} meanMicros={} maxMicros={} raysToLook={} raysToPlan={} states={}", looks, lookNanos / n / 1000, slowest / 1000,
                 pocketRays / n, planRays / n, planStates / n);
+        // Nobody of these dies on purpose. A run that passed once hid somebody who had drowned.
+        var dead = results.stream().filter(r -> r.lowest <= 0).map(r -> r.test.name()).toList();
+        check(dead.isEmpty(), "Died: " + dead);
         var bad = results.stream().filter(r -> !r.good).map(r -> r.test.name()).toList();
         if (STRICT) check(bad.isEmpty(), "Still stuck, hurt or driven off: " + bad);
+        var good = results.stream().collect(java.util.stream.Collectors.groupingBy(r -> r.test.shape, java.util.stream.Collectors.averagingInt(r -> r.good ? 100 : 0)));
+        good.keySet().removeIf(shape -> good.get(shape) >= FLOOR.getOrDefault(shape, 100));
+        check(good.isEmpty(), "Below the floor of the shape, in percent: " + good);
         return true;
     }
 

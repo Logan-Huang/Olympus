@@ -29,6 +29,9 @@ record SiteMaterials(int columns, int sand, int redSand, int rock, int trees, St
                 timber.entrySet().stream().max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(null));
     }
 
+    /** The same place for a crew that can bring enough of this wood. That one counts more than the leaves on the plot. */
+    SiteMaterials with(String wood) { return wood == null ? this : new SiteMaterials(columns, sand, redSand, rock, trees, wood); }
+
     String masonry() {
         int source = Math.max(sand, redSand);
         if (source < 6 || source * 2 < columns || trees * 10 >= columns) return null;

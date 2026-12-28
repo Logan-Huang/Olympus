@@ -150,7 +150,7 @@ public final class CraterProbe {
         var retry = remembered.getFirst();
         for (int i = 0; i < 4; i++) {
             retry.worker = atlas.getUUID();
-            Craters.release(level, retry, atlas.getUUID(), true);
+            Craters.release(level, retry, atlas.getUUID(), "");
             check(retry.retryAt > level.getGameTime() && Craters.remembered(level, retry),
                     "Transient failures lost the recorded terrain");
         }

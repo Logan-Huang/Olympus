@@ -100,6 +100,12 @@ class TreeBookTest {
         try (var book = new TreeBook(root)) { assertEquals(TreeBook.LIMIT, book.pages().size()); }
     }
 
+    @Test void aTripForWoodTakesNoTreeThatNobodyGotTo() {
+        assertTrue(TreeBook.onTheWay(0), "a tree that somebody was called away from");
+        assertFalse(TreeBook.onTheWay(1));
+        assertFalse(TreeBook.onTheWay(3));
+    }
+
     @Test void fruitlessVisitsGetRarer() {
         assertEquals(0, TreeBook.pause(0));
         for (int i = 1; i < 6; i++) assertTrue(TreeBook.pause(i) < TreeBook.pause(i + 1));

@@ -69,6 +69,17 @@ class SparePiecesTest {
         assertNull(next("Athena", 541));
     }
 
+    /** A lodge with two furnaces in its plan. One was on order for the wall, and the site wanted 25 for its bricks. */
+    @Test void aFurnaceForTheFireIsNoSparePiece() {
+        assertTrue(SparePieces.few(2), "the two of the plan are the last of their kind from the first day on");
+        spares.order("furnace", "Hades", 500);
+        assertFalse(spares.free("furnace", "Iris", 600));
+        for (int standing = 0; standing < 25; standing++) assertTrue(SparePieces.tool("furnace", standing, 25), "furnace " + (standing + 1));
+        assertFalse(SparePieces.tool("furnace", 25, 25), "all of them stand, and the next one is for the wall");
+        assertFalse(SparePieces.tool("oak_door", 0, 25));
+        assertFalse(SparePieces.tool("crafting_table", 0, 25), "nobody makes one of these by the bill of the house for the work");
+    }
+
     @Test void theNextOneGoesWhenTheFirstGetsNowhere() {
         spares.lose(LOFT);
         spares.order("oak_door", "Athena", 500);

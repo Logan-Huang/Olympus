@@ -222,7 +222,8 @@ final class SiteAudit {
 
     List<Problem> finished(Order order) { return finished(order, false); }
 
-    private static boolean workshop(BlockState state) { return state.is(Blocks.FURNACE) || state.is(Blocks.CRAFTING_TABLE); }
+    /** These have books of their own, see {@link KilnArchive} and {@link TableBook}. The receipt of a house need not name them. */
+    static boolean workshop(BlockState state) { return state.is(Blocks.FURNACE) || state.is(Blocks.CRAFTING_TABLE); }
 
     /** Ground from before play that is gone. */
     List<Problem> dug() { return ground().stream().filter(p -> p.flaw() == Flaw.GROUND).toList(); }

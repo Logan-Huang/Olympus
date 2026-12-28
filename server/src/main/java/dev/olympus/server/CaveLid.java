@@ -63,7 +63,7 @@ final class CaveLid implements Skill {
         var level = p.level();
         if (!level.getBlockState(gap).isAir()) return false;
         var under = Vec3.atBottomCenterOf(gap).add(0, -0.05, 0);
-        var hit = Sight.ray(p, under);
+        var hit = Sight.throughGrass(p, under, Sight.VIEW, net.minecraft.world.level.ClipContext.Fluid.NONE);
         return (hit == null || hit.getType() == HitResult.Type.MISS || hit.getLocation().distanceToSqr(under) < 0.0004)
                 && level.getBlockState(gap.below()).getCollisionShape(level, gap.below()).isEmpty();
     }

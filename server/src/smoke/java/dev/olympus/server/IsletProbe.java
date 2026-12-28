@@ -26,20 +26,22 @@ import java.util.function.Consumer;
  * foot. The other builder has empty hands and a grove within sight. How long until the row stands? At a lodge of the 25th somebody stood
  * like that beside the house with twenty-five logs from tick 10,800 to the end. Eleven mates were sent for them in vain, and as the logs
  * counted as being on the site nobody fetched any others.
+ *
+ * <p>{@code -PlabCase} takes a list. {@code trench} has a dry drop of six blocks in place of the water, which the holder cannot see the bottom of.
  * {@code -PlabReport=true} prints the numbers without judging them.
  */
 public final class IsletProbe implements SiteLab {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final boolean REPORT = Boolean.getBoolean("olympus.test.labReport");
     private static final List<String> CASES = List.of(System.getProperty("olympus.test.labCase", "islet").split(","));
-    private static final int SIDE = 6, LOGS = 25, BUDGET = 4000, SOON = 1800, MOAT = 3;
+    private static final int SIDE = 6, LOGS = 25, BUDGET = 4000, SOON = 1800, MOAT = 3, DROP = 6, KNOWN = 200;
 
     private final Agent holder = new Agent("Apollo", "Apollo"), mate = new Agent("Hermes", "Hermes");
     private final List<Agent> crew = List.of(holder, mate);
     private final List<String> late = new ArrayList<>();
     private SchematicBuild build;
     private Tasks tasks;
-    private int ticks, age, turn, settle;
+    private int ticks, age, turn, settle, shut, shutFrom;
 
     @Override public int limit() { return CASES.size() * (BUDGET + 200) + 3000; }
 
@@ -59,18 +61,20 @@ public final class IsletProbe implements SiteLab {
             build = new SchematicBuild(row(recipes), origin(), crew, tasks, new SchematicArchive(Path.of("islet-" + turn + ".json")), recipes, null);
             tasks.claims().reserveYard(build, build.area());
             for (var agent : crew) tasks.start(agent, player(server, agent), UUID.randomUUID(), build.member(agent), build::finished);
-            age = 0;
+            age = shut = shutFrom = 0;
             return false;
         }
         age++;
+        if (build.cutOff(holder) && shut++ == 0) shutFrom = age;
         for (var agent : crew) player(server, agent).getFoodData().setFoodLevel(20);
         if (age % 200 == 0) LOG.info("LAB_PROGRESS case={} age={} done={}/{} {}", CASES.get(turn), age, build.verified(), build.total(), crew.stream().map(tasks::state).toList());
         boolean stands = build.verified() == build.total();
         if (!stands && age < BUDGET) return false;
         var p = player(server, holder);
-        LOG.info("LAB_RESULT islet stands={} ticks={} done={}/{} holder={} logs={}", stands, age, build.verified(), build.total(), p.blockPosition().toShortString(),
-                SchematicSupply.held(p).getOrDefault("oak_log", 0));
-        if (!stands || age > SOON) late.add(stands ? age + " ticks" : "never");
+        LOG.info("LAB_RESULT {} stands={} ticks={} done={}/{} holder={} logs={} cutOff={} from={}", CASES.get(turn), stands, age, build.verified(), build.total(),
+                p.blockPosition().toShortString(), SchematicSupply.held(p).getOrDefault("oak_log", 0), shut, shutFrom);
+        if (!stands || age > SOON) late.add(CASES.get(turn) + (stands ? " " + age + " ticks" : " never"));
+        if (shut == 0 || shutFrom > KNOWN) late.add(CASES.get(turn) + " cut off for " + shut + " ticks from " + shutFrom);
         for (var agent : crew) tasks.cancel(agent, player(server, agent));
         tasks.claims().releaseYard(build);
         build = null;
@@ -87,8 +91,9 @@ public final class IsletProbe implements SiteLab {
         var level = server.overworld();
         crew.forEach(agent -> player(server, agent).getInventory().clearContent());
         var islet = origin().offset(-5, 0, 0);
-        for (int x = -MOAT; x <= MOAT; x++) for (int z = -MOAT; z <= MOAT; z++) if (x != 0 || z != 0) for (int y = 1; y <= 2; y++)
-            level.setBlockAndUpdate(islet.offset(x, -y, z), Blocks.WATER.defaultBlockState());
+        boolean dry = CASES.get(turn).equals("trench");
+        for (int x = -MOAT; x <= MOAT; x++) for (int z = -MOAT; z <= MOAT; z++) if (x != 0 || z != 0) for (int y = 1; y <= (dry ? DROP : 2); y++)
+            level.setBlockAndUpdate(islet.offset(x, -y, z), (dry ? Blocks.AIR : Blocks.WATER).defaultBlockState());
         for (int tree = 0; tree < 4; tree++) tree(level, origin().offset(SIDE + 8 + 5 * (tree % 2), 0, 5 * (tree / 2)));
         put(player(server, holder), islet);
         put(player(server, mate), origin().offset(SIDE + 2, 0, 1));

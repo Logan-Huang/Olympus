@@ -82,6 +82,8 @@ final class Navigator {
     private Deque<Step> path = new ArrayDeque<>();
     /** Finds the way and sets the pace on ordinary ground. Mines, roofs, lava banks and ice are walked step by step. */
     private Runner runner;
+    /** This one or the last, and the one before it. What they saw still counts for the walk. */
+    private Runner seen, before;
     private int slippery;
     private Vec3 previousGoal;
     private Vec3 checkpoint;
@@ -113,6 +115,8 @@ final class Navigator {
     private boolean passing;
     private boolean urgent;
     private Vec3 aim;
+    /** The houses of the crew that this way leads round. */
+    private final Roofs.Round round = new Roofs.Round();
     private static final double BRAKING_ROOM = 2.25;
 
     /** A walk may plan around a hazard seen ahead instead of abandoning the order, when its
@@ -129,6 +133,12 @@ final class Navigator {
 
     /** The way to the goal is known to its end. */
     boolean arrives() { return runner != null && runner.arrives(); }
+
+    /** Every way on from here has been seen to its end, see {@link Runner#shutIn}. */
+    boolean shutIn() { return runner != null && runner.shutIn(); }
+
+    /** This walk has seen that nobody gets from one place to the other any more, see {@link LandRoute#shut}. */
+    boolean shut(Footpaths.Stand from, Footpaths.Stand to) { return seen != null && seen.shut(from, to) || before != null && before.shut(from, to); }
 
     /** How long the way by land is that a long walk has planned, see {@link Runner#land}. */
     double land(EntityPlayerMPFake player) { return runner == null ? 0 : runner.land(player.getX(), player.getZ()); }
@@ -508,14 +518,15 @@ final class Navigator {
         if (country || footing) terrain.country();
         if (fields) terrain.overFields();
         if (footing) terrain.onTheMove();
+        if (!urgent) terrain.bound(player.position().add(delta));
         return terrain;
     }
 
     /** How near ice has to be to end a run, and for how long after the last sight of it the walk stays careful. */
     private static final double ICE_NEAR = 3.5;
     private static final int ICE_TICKS = 30, SNOW_TICKS = 10;
-    /** A body that stands and waits for a plan may think more in one tick than one that is on its way. */
-    private static final int STANDING = 3;
+    /** A body that stands and waits for a plan may think more in one tick than one that is on its way: a short way is found in three ticks at the most. */
+    private static final int STANDING = 3, WAITING = 10;
 
     private final Glances glances = new Glances();
     private static final Thinking THINKING = new Thinking();
@@ -542,6 +553,7 @@ final class Navigator {
                 if (!terrain.sawIce() && !terrain.met()) glances.keep(cell, seen, player.getY(), now);
             }
             if (!seen.usable()) return seen;
+            if (!round.closed().isEmpty() && terrain.onHouse(round.closed(), cell, seen.y())) return Surface.UNKNOWN;
             if (terrain.sawIce() && distance < ICE_NEAR && terrain.ice(cell)) ice = true;
             return seen.y() < minimumY ? Surface.UNKNOWN : seen;
         }
@@ -552,8 +564,10 @@ final class Navigator {
             if (look == LandRoute.Look.BELOW && terrain.awash(cell, from)) return LandRoute.Look.HAZARD;
             if (look.kind() != LandRoute.Kind.FLOOR) return look;
             double y = look.floor().y();
-            if (y < minimumY) return LandRoute.Look.low(look.floor());
-            return y < player.getY() - 0.4 && HoleWatch.trap(player, cell.x(), cell.z(), y) ? LandRoute.Look.BARRIER : look;
+            // Over land the limit may have followed the feet by the time the body is there, or it has not and this is the end.
+            if (y < minimumY) return overland && cell.distance(player.getX(), player.getZ()) > LandRoute.CLOSE ? LandRoute.Look.BELOW : LandRoute.Look.low(look.floor());
+            if (!round.closed().isEmpty() && terrain.onHouse(round.closed(), cell, y)) return LandRoute.Look.BARRIER;
+            return y < player.getY() - 0.4 && HoleWatch.trap(player, cell.x(), cell.z(), y) ? LandRoute.Look.GAP : look;
         }
 
         @Override public double eyes() { return player.getEyeY(); }
@@ -568,7 +582,13 @@ final class Navigator {
 
     /** One tick on ordinary ground. Null when it has turned out to be ice. */
     private Result pace(EntityPlayerMPFake player, NavigationTerrain terrain, Cell here, Vec3 goal, Vec3 delta, double radius, boolean run, Cell missed) {
-        if (runner == null) runner = new Runner(goal.x, goal.y, goal.z, radius, detour && !urgent && !terrain.leaves(here), overland);
+        if (!detour || urgent) round.leave();
+        // Down from the roof, or a new house: the way is planned afresh.
+        else if (round.look(elapsed, Roofs::houses, player.getX(), player.getY(), player.getZ(), goal.x, goal.y, goal.z)) runner = null;
+        if (runner == null) {
+            before = seen;
+            seen = runner = new Runner(goal.x, goal.y, goal.z, radius, detour && !urgent && !terrain.leaves(here), overland);
+        }
         runner.aim(goal.x, goal.y, goal.z);
         var next = runner.course().first();
         // The middle of the body may be past an edge while the heels still stand on it. A step down that is seen goes on from there.
@@ -597,7 +617,16 @@ final class Navigator {
         if (runner.searching() && Olympus.performance() != null) Olympus.performance().recordRoute(System.nanoTime() - begin);
         if (ground.ice) return null;
         if (move.state() == Runner.State.HAZARD) return overhanging(player, terrain, here);
-        if (move.state() == Runner.State.NO_WAY) return Result.UNREACHABLE;
+        boolean lost = move.state() == Runner.State.NO_WAY;
+        if (round.opens(elapsed, lost, land(player))) {
+            runner = null;
+            return Result.WALKING;
+        }
+        if (lost) {
+            // For a place on this level it is something in between and not the height.
+            if (player.onGround() && Math.abs(delta.y) <= 3) TrailWalk.stuck(player, player.position(), goal);
+            return Result.UNREACHABLE;
+        }
         var order = move.order();
         if (order == null) return Result.WALKING;
         return act(player, terrain, order, order.jump() ? runner.course().first().cell() : null, runner.straight() ? radius : 0);
@@ -661,8 +690,10 @@ final class Navigator {
 
     private int thinking(Course.Body body) {
         var tuning = Olympus.performance();
-        int budget = urgent || tuning == null ? NavigationRoute.EXPANSIONS_PER_TICK : tuning.active().expansions();
-        return body.ground() && body.speed() < 0.03 ? STANDING * budget : budget;
+        // On a busy server a walk that thinks one cell a tick only waits longer, for the plan costs the same in the end. What all walkers
+        // together may think in one tick is bounded in any case, see Thinking.
+        int budget = urgent || tuning == null ? NavigationRoute.EXPANSIONS_PER_TICK : Math.max(NavigationRoute.EXPANSIONS_PER_TICK, tuning.active().expansions());
+        return body.ground() && body.speed() < 0.03 ? Math.max(WAITING, STANDING * budget) : budget;
     }
 
     private static Course.Body body(EntityPlayerMPFake player) {

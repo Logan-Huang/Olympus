@@ -26,6 +26,9 @@ final class SiteStations {
     SiteStations(int targets) {
         owner = new int[targets];
         until = new int[targets];
+        feet = new int[targets];
+        feetUntil = new int[targets];
+        vacant = new int[targets];
         Arrays.fill(owner, -1);
     }
 
@@ -39,6 +42,11 @@ final class SiteStations {
     int found() { return found; }
     void found(int now) { found = now; }
 
+    private int claimants;
+
+    /** A number for one more builder. Nobody else gets it, also when this one has left. */
+    int claimant() { return claimants++; }
+
     /** These blocks are this builder's until then. */
     void keep(int who, int[] cells, int then) {
         for (int t : cells) { owner[t] = who; until[t] = then; }
@@ -50,6 +58,33 @@ final class SiteStations {
     }
 
     boolean others(int who, int target, int now) { return owner[target] >= 0 && owner[target] != who && until[target] > now; }
+
+    /** Nobody in particular. */
+    static final int NOBODY = -1;
+    /** So long a cell stays empty for the feet when nobody comes to stand there. */
+    static final int VACANT = 600;
+    private final int[] feet, feetUntil, vacant;
+
+    /**
+     * A row is laid from on top, and it begins on the last block that stands. The cell over that one is for the feet, but the roof wants a
+     * board there. Mates laid it while somebody was on the way: at the lodges and in the scenes seven of seventeen rows ended before their
+     * first block. For this builder until then, or for {@link #NOBODY} yet, up to {@link #VACANT} ticks in all.
+     */
+    void keepFeet(int who, int target, int now, int then) {
+        if (who == NOBODY) {
+            if (feetUntil[target] > now && feet[target] != NOBODY) return;
+            if (vacant[target] == 0) vacant[target] = now + VACANT;
+            then = Math.min(then, vacant[target]);
+        }
+        feet[target] = who;
+        feetUntil[target] = then;
+    }
+
+    /** Whether this cell stays empty for the feet of somebody else. */
+    boolean forFeet(int who, int target, int now) { return feetUntil[target] > now && feet[target] != who; }
+
+    /** Whether somebody is on the way to stand there. */
+    boolean comes(int who, int target, int now) { return forFeet(who, target, now) && feet[target] != NOBODY; }
 
     private static long region(int x, int z) { return (long) (x >> 3) << 32 | (z >> 3) & 0xffffffffL; }
 

@@ -17,6 +17,10 @@ final class SiteSides {
     static final int OUT = 3;
     /** Blocks further that a place is worth where one mate less is on the way to. */
     private static final int CROWD = 6;
+    /** Rings of columns, the first of them {@link #OUT} blocks outside, in which dry ground is looked for. */
+    private static final int RINGS = 3;
+    /** How far such ground may lie above or below the floor. */
+    private static final int STEEP = 4;
 
     private final int[] xs, zs;
     private final int floor;
@@ -61,6 +65,51 @@ final class SiteSides {
         }
         tried.add(best);
         return best;
+    }
+
+    /** The nearest of the places where one can come in, or null without any. */
+    static Cell gate(Set<Cell> places, Cell from, Predicate<Cell> outside) {
+        Cell best = null;
+        for (var at : places) if ((best == null || far(from, at) < far(from, best)) && outside.test(at)) best = at;
+        return best;
+    }
+
+    /**
+     * Where one goes whose usual place beside the plot lies in water, going by the crew's map: to the nearest dry ground beside the plot,
+     * on whatever side. The usual place stays where the map shows no water, and where nobody has seen dry ground. {@link #RINGS} rings
+     * round the plot are read, about 300 columns for a lodge.
+     *
+     * @param usual a place beside the plot, feet at the height of the floor
+     * @param open whether one may stand there
+     */
+    static Cell dry(int minX, int minZ, int maxX, int maxZ, Cell usual, Cell from, DistrictLayout.Chart chart, Predicate<Cell> open) {
+        if (chart.feet(usual.x(), usual.z()) != DistrictLayout.WATER) return usual;
+        Cell best = null;
+        double least = Double.MAX_VALUE;
+        for (int out = OUT; out < OUT + RINGS; out++)
+            for (int x = minX - out; x <= maxX + out; x++) for (int z = minZ - out; z <= maxZ + out; z++) {
+                if (x > minX - out && x < maxX + out && z > minZ - out && z < maxZ + out) {
+                    z = maxZ + out - 1;
+                    continue;
+                }
+                double cost = Math.hypot(x - from.x(), z - from.z()) + out;
+                if (cost >= least) continue;
+                int feet = chart.feet(x, z);
+                // Below any ground lie the marks for water, for lava and for a column nobody has seen.
+                if (feet <= DistrictLayout.UNKNOWN || Math.abs(feet - usual.y()) > STEEP || !broad(chart, x, z, feet)) continue;
+                var at = new Cell(x, feet, z);
+                if (!open.test(at)) continue;
+                best = at;
+                least = cost;
+            }
+        return best == null ? usual : best;
+    }
+
+    /** Not a single stone in the water: one can walk on from there to two sides. */
+    private static boolean broad(DistrictLayout.Chart chart, int x, int z, int feet) {
+        int on = 0;
+        for (int i = 0; i < 4; i++) if (Math.abs(chart.feet(x + (i - 1) % 2, z + (i - 2) % 2) - feet) <= 1) on++;
+        return on >= 2;
     }
 
     private Cell place(int i) { return new Cell(xs[i / 3], floor, zs[i % 3]); }

@@ -14,7 +14,21 @@ A step up is jumped at a run when the running jump comes down on the next level 
 
 ## When a walk gives up
 
-A walk that gets nowhere ends with "unreachable" instead of hopping on. A short one, without the wide search, may go 80 ticks without coming a quarter of a block nearer. The longest that 4,819 simulated errands took for that and still arrived is 78. A long one may stay within two and a half blocks for 100 ticks, or 400 while people stand in the way. A goal that moves does not reset this, because a gatherer's goal can rise with each hop.
+A walk that gets nowhere ends with "unreachable" instead of hopping on. A short one, without the wide search, may go 80 ticks without coming a quarter of a block nearer. The longest that 4,819 simulated errands took for that and still arrived is 78. A long one may stay within two and a half blocks for 100 ticks, for 150 when it has just found a way that leads out of there, or for 400 while people stand in the way. A goal that moves does not reset this, because a gatherer's goal can rise with each hop.
+
+## Dead ends, walls and houses
+
+The plan hopes for a gap wherever it has not seen the next cell. These rules keep it from hoping in vain:
+
+- **The end of a ravine or a wall that is in view.** Each block that it follows an edge in vain raises the price of the next hope, so the end it can see becomes the better way.
+- **A dead end longer than the look ahead.** Every eighth tick the runner tests the straight line and drops the plan if that is free. It now counts what it remembers there up to 32 blocks ahead. Otherwise it ran back into a tongue of land or an open house each time.
+- **A pit.** A drop of more than a block leads one way only. Where the plan sees less than eight blocks of the way on from the foot of it, that end counts as 16 blocks further off. Before, two dry cells at the bottom of a pit were an end like any other, and the nearest one. A hillside is none: where the ground is out of view because it falls on, and the goal lies lower still, nothing is added. The first form of the rule did not know that, and the bench went down its six terraces in 196 ticks instead of 118. On 120 random slopes in a trial without a server, with every third step two blocks high, that form took 61 percent longer. The repaired one takes as long as none.
+- **A long hollow that is shut in.** Whoever has been round it once and found no way out says so, and the watch for holes digs them out. The straight line is not run down again where it was given up before. Until then a resident ran from one end of a hollow of 23 blocks to the other, because the wall at the far end was out of view again each time. In the walking bench the 108 walks outside the two crowds take 10,788 ticks with it and 10,787 without. Both crowds together took 94 longer, one run a side, and the crowd at the door swings by nearly 400 from run to run by itself.
+- **The side of a wall.** Along the front of a house one piece of wall hides the middle of the next. Within 14 blocks the side of that piece is looked at too, with at most four more looks. Farther off the ends of a long shore would count as well.
+- **Houses of the crew.** A walk from ground to ground takes what stands three blocks or more over the floor of such a house for a wall (`Roofs`). It is a preference. When plans have led only back for five ticks on end, or none leads on, the same walk plans again with the roof open.
+- **The middle of the cell.** A cliff behind the own block, or the corner of a wall, is judged from the middle of the cell when the edge shows too little.
+- **Walls stay known** when a walk steps aside for somebody. Only its way is planned anew.
+- **Known paths** (`Footpaths`) can be older than a wall or a pit. The search skips a step when this walk has itself seen that it is shut. A drop one block wide does not count, because the crew jumps over it. When a second resident has seen the same, the step is forgotten until somebody walks there again. That takes at most five looks into the memory of the last two searches for each step, and none at the world.
 
 ## What it costs
 
@@ -52,6 +66,12 @@ Whoever finds no way while people stand close by waits a few ticks and tries aga
 
 - **Running over drifts.** Each cell is another step of an eighth of a block, so no lane is longer than a cell. Twenty blocks took up to 540 ticks, against 134 to 164 step by step.
 - **Resetting the count when the goal moves.** Gathering then hopped under a log for 270 ticks.
+- **Looking about on the way** at what the plan could not see, and turning round. It saved 1.5 percent for four at a house and lost 2 of 12 walks round a roof.
+- **Never turning round for a guess.** Walks between banks took 30 percent longer. Tried twice.
+- **Remembering closed places.** 3 of 12 walks round a roof got lost.
+- **Going over an edge because the plot lies lower.** The foot of a slope is out of view, and the plan rather follows the edge. Told the height of the plot, 500 simulated walks on the ground round the plot of seed 1 took 188 ticks instead of 217. On the server the first seven of a crew needed 2,495 together instead of 2,525, from the same saved state, and one of them was 70 slower.
+- **Staying with the end that one is heading for.** 192 ticks instead of 188 on the same walks, 20 shorter and 49 longer.
+- **Not counting places that a plan was made for and nobody came to.** That happens in 178 of some 63,000 plans. None of 1,360 walks got shorter.
 
 ## Along water
 
@@ -64,10 +84,10 @@ Nobody sees still water from a few steps away, since its surface lies a ninth be
 - Decided: all ordinary ways on land go through one runner, `RoutePlan`, `Course`, `Lane`, `Slope` and `Runner`. A crew that sets off together shares 72 planned cells and eight long looks in a tick. Residents who stand among others for twelve ticks go on through each other, with the ordinary push of the server.
 - Walking bench, strict, ba179c6a, one round: 139 of 139 legs that can be walked arrived, four into a ring of powder snow were refused as intended. No damage. 82 percent of the ticks on long legs at a run, way 1.14 times the shortest, 125 µs for a mean walking tick.
 - The course over hills is the weak one: 60 percent at a run, and the way 1.7 times the straight line. In snow 35 percent at a run.
-- Crowds, five rounds of ba179c6a or the commit before it, and the strict bench: everybody arrived. The last of 25 through a door after 192 to 246 ticks, mean 212. Before the shared planning it was 204.
+- Crowds, five rounds of ba179c6a or the commit before it, and the strict bench: everybody arrived. The last of 25 through a door after 192 to 246 ticks, mean 212. On a state of the same day before the shared planning it was 204.
 - Costliest tick for 25 walkers: 2 to 8 ms on a warm server. In the first round after a start up to 35 ms, on a busy machine. Probably cold code, not checked on a quiet machine.
 - A house, first count with `WayCount` (cottage, 3,000 ticks, one run, 5f3616a7): 44 percent of the ticks on the way at a run, 49 with the slow ticks of running jumps. 16 percent standing. Ways over eight blocks 1.25 times the shortest.
-- The same cottage with ten residents, same seed, one run each. In the early morning, before the runner (`mv2-ways0`, stopped after 6,000 ticks unfinished): of the ticks on the way 4 percent running, 68 walking, 28 standing, 0.078 blocks a tick towards the goal. On 93c9755c (`r2-t46a-cott`, finished after 4,378): 50, 37 and 13 percent, 0.151 blocks a tick. The shares count time and not distance. The log of the first run does not name its commit. By the reflog of the workspace 890fd30d stood there from 04:09 to 04:18, and the server started at 04:15. That commit already holds the first small changes for running. Changes that were not committed at that time cannot be ruled out.
+- The same cottage with ten residents, same seed, one run each. In the early morning, before the runner (`mv2-ways0`, stopped after 6,000 ticks unfinished): of the ticks on the way 4 percent running, 68 walking, 28 standing, 0.078 blocks a tick towards the goal. On 93c9755c (`r2-t46a-cott`, finished 3,773 ticks after the order): 50, 37 and 13 percent, 0.151 blocks a tick. The shares count time and not distance. The log of the first run does not name its commit. By the reflog of the workspace 890fd30d stood there from 04:09 to 04:18, and the server started at 04:15. That commit already holds the first small changes for running. Changes that were not committed at that time cannot be ruled out.
 
 ## Tried on 2,500 walks
 

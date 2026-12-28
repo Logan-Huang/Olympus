@@ -137,6 +137,6 @@ final class LedgeExit extends JobSteps {
         }
         if (raised >= 6 || block == null || !bank(p, tasks, here))
             return fail("no open step or safe support");
-        return tasks.place(block, here).raiseSpan();
+        return tasks.place(block, here).toStepOn().raiseSpan();
     }
 }

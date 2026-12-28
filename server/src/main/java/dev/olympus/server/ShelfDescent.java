@@ -17,8 +17,15 @@ final class ShelfDescent implements Skill {
     /** Health that has to be left after a step off a house. */
     private int least = StuckUp.LEFT;
     private int ticks;
+    /** The height that the feet stand at. On the lower half of a stair that is half a block over the cell. */
+    private final double feet;
+    /** It came to nothing, and not because there was no ground to be seen over the edge. */
+    private boolean refused;
 
-    private ShelfDescent(BlockPos from, Direction side, int drop) {
+    private ShelfDescent(BlockPos from, Direction side, int drop) { this(from, side, drop, from.getY()); }
+
+    private ShelfDescent(BlockPos from, Direction side, int drop, double feet) {
+        this.feet = feet;
         this.from = from;
         this.side = side;
         landing = from.relative(side).below(drop);
@@ -109,27 +116,59 @@ final class ShelfDescent implements Skill {
      * takes nearly full health to try.
      */
     static ShelfDescent offCrown(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int least, int most) {
-        return TreeDescent.crowned(p) ? over(p, tried, least, most, false, StuckUp.LEFT) : null;
+        return TreeDescent.crowned(p) ? over(p, tried, least, most, false, drop -> StuckUp.LEFT) : null;
     }
 
     /**
      * The same from the top of a wall or out of a window, into the house or out of it, onto whatever floor there is. For
      * whoever has looked for another way and found none: four to nine blocks, see {@link #bears}. So much health has to be {@code left}.
      */
-    static ShelfDescent offHouse(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int left) { return over(p, tried, 4, 9, true, left); }
+    static ShelfDescent offHouse(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int left) { return over(p, tried, 4, 9, true, drop -> left); }
 
-    private static ShelfDescent over(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int least, int most, boolean wall, int left) {
+    /** Blocks that a builder steps off a house at the most, and the health and food for that. It costs four of twenty, and the food heals those. */
+    static final int LEAP = 7, SOUND = 16, FED = 18, EATS = 12;
+
+    /**
+     * The deepest step for whoever has found no other way after ten seconds. An eave eight blocks over the yard was one block too high for good: in the lab
+     * somebody stood on one for 3,400 ticks with the last logs, without earth, and 22 mates waited below. Twelve health are left after that one, too.
+     */
+    static final int LAST_LEAP = 9;
+
+    /** @param coming a mate brings something over, which may be the earth for the way down */
+    static int deepest(int waited, boolean coming) { return waited >= StuckUp.PATIENCE && !coming ? LAST_LEAP : LEAP; }
+
+    /** What has to be left. Deeper than usual nobody goes below twelve, however long the wait. */
+    static int left(int drop, int waited) { return drop > LEAP ? StuckUp.LEFT : StuckUp.left(waited); }
+
+    /** The same for the crew while it builds. Two lodges of the 25th cost it twenty-seven and thirty health, with drops of nine blocks. */
+    static ShelfDescent offSite(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, boolean threat, int waited, boolean coming) {
+        return leaps(p.getHealth(), p.getFoodData().getFoodLevel(), threat, waited) ? over(p, tried, 4, deepest(waited, coming), true, drop -> left(drop, waited)) : null;
+    }
+
+    /**
+     * Whoever may not waits for earth or a step, but not for good: with 17 food nobody eats, and nobody heals either.
+     * @param threat a monster in sight, @param waited ticks for which it has looked for another way
+     */
+    static boolean leaps(double health, int food, boolean threat, int waited) {
+        return !threat && (health >= SOUND && food >= FED || waited >= StuckUp.PATIENCE && food >= EATS);
+    }
+
+    private static ShelfDescent over(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int least, int most, boolean wall, java.util.function.IntUnaryOperator left) {
         if (!wall && most > DEEP && p.getHealth() < 19) return null;
         if (!p.onGround() || !Farm.ready(p) || p.isCrouching() || p.isUsingItem() || p.hurtTime > 0) return null;
-        var start = p.blockPosition().immutable();
+        var start = wall ? stand(p) : p.blockPosition().immutable();
+        // With the middle of the body over the edge already there is one way left, and the look down from there is as good as it gets.
+        boolean over = !start.equals(p.blockPosition());
         var terrain = new NavigationTerrain(p, true).surfaceTrip();
         for (int drop = least; drop <= most; drop++) for (var side : Direction.Plane.HORIZONTAL) {
-            var step = new ShelfDescent(start, side, drop);
+            if (over && out(p, start, side) < .5) continue;
+            var step = new ShelfDescent(start, side, drop, wall ? p.getY() : start.getY());
             step.crown = true;
             step.wall = wall;
-            step.least = left;
+            step.least = left.applyAsInt(step.fall());
             if (tried.contains(step.landing) || !step.fits(p)) continue;
             if (terrain.landing(step.landing, side, step.height(), wall)) return step;
+            if (over) continue;
             // From the middle of the leaf its own edge can hide the ground. Look from the lip, then decide.
             var ledge = Vec3.atCenterOf(start.relative(side)).add(side.getUnitVec3().scale(.45));
             if (!terrain.clear(ledge.x, ledge.y - 2, ledge.z) || !terrain.clear(ledge.x, ledge.y - 1, ledge.z)
@@ -140,9 +179,27 @@ final class ShelfDescent implements Skill {
         return null;
     }
 
-    BlockPos landing() { return landing; }
+    /** Whether somebody on a house has only come down from the upper half of a stair to the lower one. */
+    static boolean steps(double down, boolean wall) { return wall && down > 0 && down < .6; }
 
-    private int height() { return wall ? from.getY() - landing.getY() + 2 : Math.max(6, from.getY() - landing.getY()); }
+    BlockPos landing() { return landing; }
+    BlockPos from() { return from; }
+
+    /** Whether it did not go for another reason than that nobody saw any ground from the edge. The next try from there would end the same way. */
+    boolean refused() { return refused; }
+
+    /** The cell on the block that carries this body. Somebody who was pushed or stopped short may stand with the middle over the edge of it. */
+    static BlockPos stand(EntityPlayerMPFake p) {
+        var cell = Foothold.under(p.level(), p.position());
+        return (cell == null ? p.blockPosition() : cell).immutable();
+    }
+
+    /** Blocks that somebody with the feet at this height falls to the landing, a half as a whole one. */
+    static int fall(double feet, int landing) { return (int) Math.ceil(feet - landing - .01); }
+
+    private int fall() { return fall(feet, landing.getY()); }
+
+    private int height() { return wall ? fall() + 2 : Math.max(6, fall()); }
 
     private static boolean atLip(EntityPlayerMPFake p, BlockPos start, Direction side) { return out(p, start, side) >= .20; }
 
@@ -153,7 +210,7 @@ final class ShelfDescent implements Skill {
 
     /** Past this drop the edge of the block hides the ground from anybody who stands further in than .38. */
     private static final int DEEP = 5;
-    private boolean deep() { return from.getY() - landing.getY() > DEEP; }
+    private boolean deep() { return fall() > DEEP; }
 
     private static boolean diggable(EntityPlayerMPFake p) {
         for (var dir : Direction.Plane.HORIZONTAL) {
@@ -184,30 +241,30 @@ final class ShelfDescent implements Skill {
     }
 
     private boolean fits(EntityPlayerMPFake p) {
-        int drop = from.getY() - landing.getY();
+        int drop = fall();
         return wall ? bears(p.getHealth(), p.getFoodData().getFoodLevel(), damage(p, drop), drop, least) : fit(p, drop);
     }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
-        if (++ticks > (deep() ? 90 : 40) || !p.isAlive() || p.isInLiquid() || p.isOnFire()) return Outcome.FAILED;
+        if (++ticks > (deep() ? 90 : 40) || !p.isAlive() || p.isInLiquid() || p.isOnFire()) return staysUp(p, "too slow, in the water or on fire");
         if (p.onGround() && falling) {
-            if (!landing.equals(p.blockPosition())) return Outcome.FAILED;
+            if (!landing.equals(p.blockPosition())) return staysUp(p, "came down beside it");
             Olympus.LOG.info("event=shelf_landing agent={} descent={} hp={}",
                     p.getScoreboardName(), from.getY() - landing.getY(), p.getHealth());
             return Outcome.SUCCESS;
         }
         var target = Vec3.atBottomCenterOf(landing);
         var delta = target.subtract(p.position());
-        if (!p.onGround()) falling = true;
+        // Looking over the edge from the upper half of a stair, the body drops onto the lower one first. That is no fall yet.
+        if (!p.onGround() && !steps(feet - p.getY(), wall)) falling = true;
         if (!falling) {
             Survival.inputs(p).stopMovement();
-            if (p.hurtTime > 0 || p.isCrouching() || p.isUsingItem() || p.getY() != from.getY()
-                    || from.getY() - landing.getY() <= 3
-                    && from.getY() - landing.getY() > p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
-                    || from.getY() - landing.getY() >= 4 && !fits(p)) return Outcome.FAILED;
+            if (p.hurtTime > 0 || p.isCrouching() || p.isUsingItem() || Math.abs(p.getY() - feet) > .01 && !steps(feet - p.getY(), wall)
+                    || fall() <= 3 && fall() > p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE)
+                    || fall() >= 4 && !fits(p)) return staysUp(p, "not fit for it");
             if (!Navigator.face(p, target, Heading.WALK_TURN)) return Outcome.RUNNING;
             if (peeking) {
-                if (!p.blockPosition().equals(from)) return Outcome.FAILED;
+                if (!p.blockPosition().equals(from) && !(steps(feet - p.getY(), wall) && p.blockPosition().equals(from.below()))) return staysUp(p, "pushed away");
                 if (!atLip(p, from, side)) {
                     Survival.inputs(p).setForward(.35F);
                     return Outcome.RUNNING;
@@ -220,9 +277,13 @@ final class ShelfDescent implements Skill {
                 if (p.getDeltaMovement().horizontalDistance() > .025) return Outcome.RUNNING;
                 peeking = false;
             }
-            if (!new NavigationTerrain(p, true).landing(landing, side, height(), wall)
-                    // Out of the window and into a shaft would be no gain. Seen from the lip, so only now.
-                    || wall && !HolePlan.wayOn(new HoleSight(p), HoleSight.at(landing))) return Outcome.FAILED;
+            if (!new NavigationTerrain(p, true).landing(landing, side, height(), wall)) {
+                staysUp(p, "no clear landing");
+                refused = false;
+                return Outcome.FAILED;
+            }
+            // Out of the window and into a shaft would be no gain. Seen from the lip, so only now.
+            if (wall && !HolePlan.wayOn(new HoleSight(p), HoleSight.at(landing))) return staysUp(p, "no way on from down there");
             if (!crown) cooldown.put(p, p.level().getServer().getTickCount() + 1200);
         }
         // Walk off, never jump. Release before momentum carries us past the landing.
@@ -236,6 +297,14 @@ final class ShelfDescent implements Skill {
         }
         Survival.inputs(p).setStrafing(0).setForward(forward > Math.max(.11, coast) ? 1 : 0);
         return Outcome.RUNNING;
+    }
+
+    /** Whoever tries again and again and stays up there leaves a trace of why. */
+    private Outcome staysUp(EntityPlayerMPFake p, String why) {
+        refused = true;
+        if (crown) Olympus.LOG.info("event=shelf_left agent={} at={} to={} hp={} ticks={} out={} reason=\"{}\"", p.getScoreboardName(), p.blockPosition().toShortString(),
+                landing.toShortString(), p.getHealth(), ticks, String.format(java.util.Locale.ROOT, "%.2f", out(p, from, side)), why);
+        return Outcome.FAILED;
     }
 
     @Override public void stop(EntityPlayerMPFake p) { Survival.inputs(p).stopMovement(); }

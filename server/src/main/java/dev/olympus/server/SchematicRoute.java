@@ -30,6 +30,8 @@ final class SchematicRoute {
         default Facing rung(Cell cell) { return null; }
         default boolean plannedRung(Cell cell) { return false; }
         default boolean floor(Cell feet) { return false; }
+        /** What takes up a side of this cell, as the panel of a door does, or null. */
+        default NavigationRoute.Leaf panel(Cell feet) { return null; }
     }
 
     record Facing(int x, int z) {}
@@ -39,6 +41,8 @@ final class SchematicRoute {
     private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     /** Drops up to this height cost no health. Deeper ones, up to four blocks, cost at most a heart and are a last resort. */
     static final double SAFE_DROP = 2.51, MAX_DROP = 4.01;
+    /** A drop deeper than this can cost health. As many blocks of a way round are better, and only without one it is taken. */
+    private static final double HURTS = 3.01, ROUND = 40;
 
     private SchematicRoute() {}
 
@@ -144,8 +148,9 @@ final class SchematicRoute {
                     if (!canStep(ground, node.feet, node.y, next, y) || level && y - node.y < -1.01) continue;
                     double rise = y - node.y;
                     // A drop past three blocks costs at most a heart of fall damage. Only a worker with no
-                    // other way down takes it, for example off a finished roof.
-                    double cost = node.cost + 1 + Math.abs(rise) * 0.5 + (rise < -SAFE_DROP ? 12 : 0);
+                    // other way down takes it, for example off a finished roof. Twelve blocks were too few for that:
+                    // in the lab half the ways with such a drop had another way down.
+                    double cost = node.cost + 1 + Math.abs(rise) * 0.5 + (rise < -HURTS ? ROUND : rise < -SAFE_DROP ? 12 : 0);
                     if (cost < best.getOrDefault(next, Double.MAX_VALUE)) {
                         best.put(next, cost);
                         came.put(next, node.feet);

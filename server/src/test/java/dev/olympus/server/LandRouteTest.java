@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LandRouteTest {
     /** Heights by column. A walker sees any column within range that is not hidden behind something two blocks higher. */
-    private static final class Land implements LandRoute.Eyes {
+    private static class Land implements LandRoute.Eyes {
         final IntBinaryOperator height;
         final java.util.function.BiPredicate<Integer, Integer> water;
         java.util.function.BiPredicate<Integer, Integer> lava = (x, z) -> false;
@@ -181,6 +181,41 @@ class LandRouteTest {
                 assertFalse(land.lava.test(cell.x() + dx, cell.z() + dz), "Beside the lava at " + cell);
         }
         assertTrue(route.reached());
+    }
+
+    @Test void aWallThatWasSeenShutsTheStepsThroughIt() {
+        // One block thick at x 5, and a step up at x -3.
+        var land = new Land((x, z) -> x == 5 && Math.abs(z) < 8 ? 3 : x <= -3 ? 1 : 0, (x, z) -> false);
+        var route = new LandRoute(20.5, 0.5, 2);
+        route.begin(new Cell(0, 0), new Surface(0, true));
+        while (!route.advance(land, 18)) assertTrue(land.looks < 5000);
+        assertTrue(route.shut(new Footpaths.Stand(4, 0, 0), new Footpaths.Stand(5, 0, 0)));
+        assertTrue(route.shut(new Footpaths.Stand(4, 0, 0), new Footpaths.Stand(6, 0, 0)), "and the jump over it");
+        assertFalse(route.shut(new Footpaths.Stand(2, 0, 0), new Footpaths.Stand(4, 0, 0)));
+        assertFalse(route.shut(new Footpaths.Stand(-2, 0, 0), new Footpaths.Stand(-3, 1, 0)));
+        assertFalse(route.shut(new Footpaths.Stand(4, 0, 40), new Footpaths.Stand(6, 0, 40)), "never seen");
+        assertFalse(route.shut(new Footpaths.Stand(4, 9, 0), new Footpaths.Stand(6, 9, 0)), "seen from another height");
+        route.reconsider();
+        assertFalse(route.shut(new Footpaths.Stand(4, 0, 0), new Footpaths.Stand(5, 0, 0)), "forgotten");
+    }
+
+    @Test void aDitchThatOneJumpsOverShutsNoStep() {
+        // One block wide at x 5, two wide at x 9.
+        var land = new Land((x, z) -> 0, (x, z) -> false) {
+            @Override public Look look(Cell cell, double from) {
+                looks++;
+                return cell.x() == 5 || cell.x() == 9 || cell.x() == 10 ? Look.GAP : Look.floor(new Surface(0, true, true));
+            }
+        };
+        for (int x : new int[]{0, 7}) {
+            var route = new LandRoute(20.5, 0.5, 2);
+            route.begin(new Cell(x, 0), new Surface(0, true));
+            while (!route.advance(land, 18)) assertTrue(land.looks < 5000);
+            if (x == 0) {
+                assertFalse(route.shut(new Footpaths.Stand(4, 0, 0), new Footpaths.Stand(6, 0, 0)), "jumped");
+                assertTrue(route.shut(new Footpaths.Stand(4, 0, 0), new Footpaths.Stand(5, 0, 0)), "down into it");
+            } else assertTrue(route.shut(new Footpaths.Stand(8, 0, 0), new Footpaths.Stand(11, 0, 0)), "too wide");
+        }
     }
 
     @Test void walledInMeansNoWayOn() {

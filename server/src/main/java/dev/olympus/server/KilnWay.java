@@ -31,7 +31,7 @@ final class KilnWay {
     private Deque<Cell> ways;
     private Skill out;
     private int until;
-    private boolean round, asked;
+    private boolean round, asked, turned;
 
     KilnWay(BlockPos at) { this.at = at; }
 
@@ -42,7 +42,17 @@ final class KilnWay {
             ways = KilnSides.around(SiteKiln.cell(at), stance, SiteKiln.cell(p.blockPosition()), side -> taken(p, SiteKiln.pos(side)));
             until = p.tickCount + patience(p);
         }
-        return !round && at.distSqr(p.blockPosition()) <= 16 && (Sight.sees(p, at) || UseBlock.seesFurnaceTop(p, at));
+        return !round && within(p);
+    }
+
+    /**
+     * Within reach on the way already. The spot where somebody last stood may lie behind the row or across the water, and at a lodge of the
+     * 25th people walked on round it until their time was up. Not for somebody who has tried from one side in vain.
+     */
+    boolean near(EntityPlayerMPFake p) { return ways != null && !turned && within(p); }
+
+    private boolean within(EntityPlayerMPFake p) {
+        return at.distSqr(p.blockPosition()) <= 16 && (Sight.sees(p, at) || UseBlock.seesFurnaceTop(p, at));
     }
 
     /** The next walk, or null when no side is left. */
@@ -67,7 +77,7 @@ final class KilnWay {
     boolean again(EntityPlayerMPFake p) { return !empty() && p.tickCount < until; }
 
     /** Round to the next side, even if this one is close enough. */
-    boolean round() { return round = true; }
+    boolean round() { return round = turned = true; }
 
     /** Round to the next side, with the time for a new way. */
     boolean afresh(EntityPlayerMPFake p) {

@@ -12,6 +12,9 @@ final class Astray {
     static final int LONG = 1200;
     private final Map<String, Integer> last = new HashMap<>();
 
+    /** Whether an errand to a place close by has brought nothing for longer than any way home from there. Pure. */
+    static boolean stuck(int still) { return still > LONG; }
+
     /** @param here on the site, or out for something the house needs. Whoever is new has as long to get here. */
     boolean gone(String alias, boolean here, int now) {
         if (here) last.put(alias, now);

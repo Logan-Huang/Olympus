@@ -5,6 +5,7 @@ import dev.olympus.server.HolePlan.At;
 import dev.olympus.server.HolePlan.Kind;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -17,7 +18,7 @@ class HolePlanTest {
     /** Flat ground with its surface at feet height 0. Everything is in view unless it is said not to be. */
     private static final class Land implements HolePlan.Ground {
         final Map<At, Kind> changed = new HashMap<>();
-        final Set<At> kept = new HashSet<>(), falling = new HashSet<>(), inside = new HashSet<>();
+        final Set<At> kept = new HashSet<>(), falling = new HashSet<>(), inside = new HashSet<>(), laid = new HashSet<>();
         int cut = 17;
         boolean gifts = true, places = true;
 
@@ -37,6 +38,7 @@ class HolePlanTest {
         @Override public boolean loose(At pos) { return falling.contains(pos); }
         @Override public boolean inside(At feet) { return inside.contains(feet); }
         @Override public boolean place(At pos) { return places; }
+        @Override public int sink(At pos) { return laid.contains(pos) && !kept.contains(pos) ? 17 : HolePlan.NEVER; }
 
         HolePlan.Plan plan(int x, int y, int z, int supply) {
             var start = new At(x, y, z);
@@ -50,6 +52,188 @@ class HolePlanTest {
 
     private static List<Act> acts(HolePlan.Plan plan) { return plan.steps().stream().map(HolePlan.Step::act).toList(); }
     private static int blocks(HolePlan.Plan plan) { return plan.steps().stream().mapToInt(step -> step.cuts().size()).sum(); }
+
+    private static Land tower(int high, boolean own) {
+        var land = new Land();
+        for (int y = 0; y < high; y++) {
+            land.set(Kind.FIRM, 0, y, 0);
+            if (own) land.laid.add(new At(0, y, 0));
+            else land.kept.add(new At(0, y, 0));
+        }
+        return land;
+    }
+
+    /** One was lifted 27 blocks that way. */
+    @Test void nobodyRaisesATowerInTheOpen() {
+        for (int high : new int[] {4, 5, 10, 27}) {
+            assertTrue(tower(high, false).hole(0, high, 0));
+            assertNull(tower(high, false).plan(0, high, 0, 6), "from " + high);
+        }
+    }
+
+    @Test void theOwnTowerIsTakenApartFromAbove() {
+        for (int high : new int[] {4, 5, 10, 27}) for (int supply : new int[] {0, 6}) {
+            var land = tower(high, true);
+            int y = high, dug = 0;
+            // Three blocks down to the ground anybody steps.
+            for (; y > 3; dug++) {
+                var step = land.plan(0, y, 0, supply).first();
+                assertTrue(HolePlan.sinks(step), "at " + y + " " + step);
+                assertEquals(new At(0, y - 1, 0), step.to());
+                y--;
+                land.set(Kind.OPEN, 0, y, 0).laid.remove(new At(0, y, 0));
+            }
+            assertEquals(high - 3, dug);
+            assertFalse(land.hole(0, y, 0));
+        }
+    }
+
+    /** Ground seen through something else says the same. One wrapper kept quiet about the own blocks, and everybody stayed up on the tower. */
+    @Test void whateverStandsBeforeTheGroundPassesEverythingOn() {
+        for (var type : List.of(DryGround.class, HoleExit.Shut.class, HoleExit.Behind.class)) for (var asked : HolePlan.Ground.class.getMethods())
+            assertDoesNotThrow(() -> type.getDeclaredMethod(asked.getName(), asked.getParameterTypes()), type.getSimpleName() + " says nothing of " + asked.getName());
+    }
+
+    /** The edge of the block under the feet hides what lies more than three blocks lower right beside it. */
+    @Test void theGroundBesideATallTowerIsHiddenAndItIsTakenApartAllTheSame() {
+        for (int y = 27; y > 3; y--) {
+            var land = tower(y, true);
+            for (var side : HolePlan.Side.values()) for (int down = y - 4; down >= -2; down--) {
+                var at = new At(0, down, 0).relative(side);
+                land.set(Kind.UNKNOWN, at.x(), at.y(), at.z());
+            }
+            assertFalse(HolePlan.pocket(land, new At(0, y, 0)).brink(), "at " + y);
+            var plan = land.plan(0, y, 0, 0);
+            assertNotNull(plan, "at " + y);
+            assertTrue(HolePlan.sinks(plan.first()), "at " + y);
+        }
+        // On one step in a hole whose bottom beside it is not in view nobody takes that step out again.
+        var hole = new Land().dig(4, new int[]{0, 0}, new int[]{1, 0});
+        hole.set(Kind.FIRM, 0, -4, 0).laid.add(new At(0, -4, 0));
+        hole.set(Kind.UNKNOWN, 1, -4, 0);
+        assertFalse(HolePlan.steep(hole, new At(0, -3, 0)));
+    }
+
+    /** A block that is not the crew's, or one whose floor is not known any more, stays, and with it whoever stands on it. */
+    @Test void nobodyDigsUnderTheOwnFeetWithoutKnowingTheFloor() {
+        var land = tower(10, true);
+        land.laid.remove(new At(0, 9, 0));
+        assertNull(land.plan(0, 10, 0, 0));
+        land = tower(10, true);
+        land.kept.add(new At(0, 9, 0));
+        assertNull(land.plan(0, 10, 0, 0));
+    }
+
+    @Test void inADeepShaftTheFloorIsStillRaised() {
+        for (int depth : new int[] {8, 12, 30}) {
+            var land = new Land().dig(depth, new int[] {0, 0});
+            land.cut = HolePlan.NEVER;
+            assertEquals(List.of(Act.PILLAR, Act.PILLAR, Act.PILLAR), acts(land.plan(0, -depth, 0, 6)), "depth " + depth);
+            // The own blocks below are no reason to go down again.
+            land.set(Kind.FIRM, 0, -depth, 0).laid.add(new At(0, -depth, 0));
+            assertEquals(Act.PILLAR, land.plan(0, 1 - depth, 0, 6).first().act());
+        }
+    }
+
+    /** On steps of the own in a hole, over water that has come in behind them, with an empty pack and nothing to cut. Down is the wrong way. */
+    @Test void inAHoleNobodyTakesTheStepOutFromUnderTheOwnFeet() {
+        for (int wide = 2; wide <= 5; wide++) for (int steps = 1; steps <= 5; steps++) for (var below : new Kind[] {Kind.OPEN, Kind.WET, Kind.BAD}) {
+            var land = new Land();
+            for (int x = 0; x < wide; x++) land.dig(8, new int[] {x, 0});
+            land.cut = HolePlan.NEVER;
+            land.gifts = false;
+            for (int y = -8; y < steps - 8; y++) land.set(Kind.FIRM, 0, y, 0).laid.add(new At(0, y, 0));
+            for (int x = 1; x < wide; x++) land.set(below, x, -8, 0);
+            var start = new At(0, steps - 8, 0);
+            assertFalse(HolePlan.airy(land, start));
+            var plan = land.plan(0, start.y(), 0, 0);
+            assertTrue(plan == null || plan.steps().stream().noneMatch(HolePlan::sinks), wide + " wide, " + steps + " steps over " + below);
+        }
+    }
+
+    /** Down from a tower that stands in the sea or beside a pool, and not into it. */
+    @Test void theWayDownFromATowerEndsAboveTheWater() {
+        for (var water : new Kind[] {Kind.WET, Kind.BAD}) {
+            var land = tower(12, true);
+            for (int x = -9; x <= 9; x++) for (int z = -9; z <= 9; z++) if (x != 0 || z != 0) for (int y = 0; y < 3; y++) land.set(water, x, y, z);
+            int y = 12;
+            for (; y > 0; y--) {
+                var plan = land.plan(0, y, 0, 0);
+                if (plan == null || !HolePlan.sinks(plan.first())) break;
+                land.set(Kind.OPEN, 0, y - 1, 0).laid.remove(new At(0, y - 1, 0));
+            }
+            assertTrue(y >= 4 && y <= 6, water + " " + y);
+        }
+    }
+
+    /** Once begun it goes on between walls as well, as in a yard that is narrow at the bottom. */
+    @Test void aTowerThatStandsBetweenWallsBelowIsTakenApartToTheEnd() {
+        var land = tower(12, true);
+        for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++) if (Math.max(Math.abs(x), Math.abs(z)) == 2) for (int y = 0; y < 6; y++) land.set(Kind.FIRM, x, y, z).kept.add(new At(x, y, z));
+        land.gifts = false;
+        assertTrue(HolePlan.airy(land, new At(0, 12, 0)));
+        assertFalse(HolePlan.airy(land, new At(0, 5, 0)));
+        for (int y = 12; y > 4; y--) {
+            var start = new At(0, y, 0);
+            var plan = new HolePlan(land, 0, 0, 0, 0).sinking(y < 12).find(start, HolePlan.pocket(land, start));
+            assertTrue(HolePlan.sinks(plan.first()), "at " + y);
+            land.set(Kind.OPEN, 0, y - 1, 0).laid.remove(new At(0, y - 1, 0));
+        }
+    }
+
+    /** In the middle of a wider one the tower would end beside the rim. So it stands at the wall. */
+    @Test void inAWideShaftTheTowerStandsAtTheWall() {
+        var cells = new ArrayList<int[]>();
+        for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) cells.add(new int[] {x, z});
+        var land = new Land().dig(12, cells.toArray(int[][]::new));
+        land.cut = HolePlan.NEVER;
+        var plan = land.plan(0, -12, 0, 6);
+        assertEquals(List.of(Act.WALK, Act.PILLAR, Act.PILLAR, Act.PILLAR), acts(plan));
+    }
+
+    /** On a ledge in a cave with walls on three sides, and with one behind only. The fourth is a deep fall. */
+    @Test void onALedgeInACaveTheFloorIsStillRaised() {
+        for (int walls = 1; walls <= 3; walls++) {
+            var land = new Land();
+            for (int x = -3; x <= 3; x++) for (int z = -3; z <= 3; z++) for (int y = -10; y < 0; y++) land.set(Kind.OPEN, x, y, z);
+            land.set(Kind.FIRM, 0, -1, 0).kept.add(new At(0, -1, 0));
+            int[][] sides = {{-1, 0}, {0, -1}, {0, 1}};
+            for (int i = 0; i < walls; i++) for (int y = -10; y < 12; y++) land.set(Kind.FIRM, sides[i][0], y, sides[i][1]);
+            land.cut = HolePlan.NEVER;
+            assertEquals(List.of(Act.PILLAR, Act.PILLAR, Act.PILLAR), acts(land.plan(0, 0, 0, 6)), walls + " walls");
+        }
+    }
+
+    /** Beside a wall without a top to step on nobody goes up again once on the way down. */
+    @Test void onTheWayDownNobodyRaisesTheTowerAgain() {
+        var land = tower(8, true);
+        for (int y = 0; y < 30; y++) land.set(Kind.FIRM, 1, y, 0).kept.add(new At(1, y, 0));
+        var start = new At(0, 8, 0);
+        var pocket = HolePlan.pocket(land, start);
+        assertEquals(Act.PILLAR, new HolePlan(land, 6, 0, 0, 0).find(start, pocket).first().act());
+        assertTrue(HolePlan.sinks(new HolePlan(land, 6, 0, 0, 0).sinking(true).find(start, pocket).first()));
+        // Without a block in the pack there is no way up, and the tower gives some back.
+        assertTrue(HolePlan.sinks(new HolePlan(land, 0, 0, 0, 0).find(start, pocket).first()));
+    }
+
+    /** In a gap of a gable under the finished ridge, ten blocks up. The three other sides are shut at the head, the fourth is a deep fall. */
+    @Test void oneBlockUnderTheFeetLeadsOutOfAGapUnderTheRidge() {
+        var land = new Land();
+        land.gifts = false;
+        for (int x = -8; x <= 0; x++) for (int z = -4; z <= 4; z++) land.set(Kind.FIRM, x, 11, z).kept.add(new At(x, 11, z));
+        land.set(Kind.OPEN, 0, 11, 0);
+        for (int y = 0; y < 10; y++) land.set(Kind.FIRM, 0, y, 0).kept.add(new At(0, y, 0));
+        land.set(Kind.FIRM, 0, 10, -1).kept.add(new At(0, 10, -1));
+        assertTrue(land.hole(0, 10, 0));
+        var plan = land.plan(0, 10, 0, 7);
+        assertTrue(plan != null && plan.open());
+        assertEquals(List.of(Act.PILLAR, Act.CLIMB), acts(plan).subList(0, 2));
+        assertEquals(0, blocks(plan));
+        // Without a block, or where nobody may lay one, there is no way, as for a resident in the yard of others.
+        assertFalse(land.plan(0, 10, 0, 0) != null && land.plan(0, 10, 0, 0).open());
+        land.places = false;
+        assertFalse(land.plan(0, 10, 0, 7) != null && land.plan(0, 10, 0, 7).open());
+    }
 
     @Test void onlyWallsTwoBlocksHighMakeAHole() {
         assertFalse(new Land().hole(0, 0, 0));
@@ -278,6 +462,26 @@ class HolePlanTest {
         assertEquals(List.of(), HolePlan.away(new Land().dig(2, TWO), new At(0, -2, 0), 1, 0));
     }
 
+    /** A spring at the head of a stair runs down over its steps and along the gallery. */
+    @Test
+    void whoeverStandsInAStreamWadesToWhereItIsDry() {
+        var stair = new Land();
+        for (int x = 0; x >= -14; x--) {
+            int floor = Math.max(-6, -4 + x);
+            for (int y = floor; y <= floor + 2; y++) stair.set(Kind.OPEN, x, y, 0);
+            if (x >= -8) stair.set(Kind.WET, x, floor, 0);
+        }
+        var steps = HolePlan.away(stair, new At(0, -4, 0), 1, 0);
+        assertFalse(steps.isEmpty());
+        assertEquals(Kind.OPEN, stair.kind(steps.getLast().to()));
+        for (var step : steps.subList(0, steps.size() - 1)) assertEquals(Kind.WET, stair.kind(step.to()), "the nearest dry place is the end");
+        // Dry feet stay dry, and nobody swims round in a lake without a shore.
+        assertTrue(HolePlan.away(stair, new At(-9, -6, 0), 1, 0).stream().allMatch(step -> stair.kind(step.to()) == Kind.OPEN));
+        var lake = new Land();
+        for (int x = -20; x <= 20; x++) for (int z = -20; z <= 20; z++) lake.set(Kind.WET, x, -1, z);
+        assertEquals(List.of(), HolePlan.away(lake, new At(0, -1, 0), 1, 0));
+    }
+
     @Test
     void withNothingToStepOnAPenIsLeftFromBelow() {
         var pen = new Land();
@@ -295,6 +499,27 @@ class HolePlanTest {
         plan = pen.plan(0, -1, 1, 0);
         assertTrue(plan.open());
         assertTrue(plan.steps().stream().noneMatch(step -> step.to().y() == 0 && step.to().x() == 0));
+    }
+
+    /** Whoever had dug down first once was taken for somebody on the way down from a tower, and never climbed anything again. */
+    @Test
+    void whoeverDigsDownFirstStillClimbsAfterIt() {
+        var pen = new Land();
+        pen.gifts = false;
+        for (int x = -1; x <= 1; x++) for (int z = -1; z <= 2; z++) if (x != 0 || z < 0 || z > 1) {
+            pen.changed.put(new At(x, 0, z), Kind.TALL);
+            pen.kept.add(new At(x, 0, z));
+        }
+        var dug = pen.plan(0, 0, 0, 0).steps().stream().filter(step -> step.act() == Act.DROP && step.cuts().contains(step.to())).findFirst().orElseThrow();
+        assertFalse(HolePlan.sinks(dug), dug.toString());
+        assertTrue(HolePlan.sinks(Act.DROP, new At(0, 3, 0), new At(0, 2, 0)));
+
+        var shaft = new Land().dig(30, TWO);
+        for (int y = -27; y < 0; y++) for (int z = 0; z < 2; z++) shaft.set(Kind.FIRM, 0, y, z);
+        var foot = new At(0, -30, 0);
+        var pocket = HolePlan.pocket(shaft, foot);
+        assertEquals(Act.CLIMB, new HolePlan(shaft, 0, 0, 0, 0).sinking(HolePlan.sinks(dug)).find(foot, pocket).first().act());
+        assertNull(new HolePlan(shaft, 0, 0, 0, 0).sinking(true).find(foot, pocket));
     }
 
     @Test
@@ -326,6 +551,34 @@ class HolePlanTest {
         assertFalse(stay.pacing(now));
     }
 
+    /** A hollow 23 blocks long, with the goal four blocks behind its end wall. Nobody paces there, they run. */
+    @Test void theWatchNoticesRunningFromEndToEndOfALongPit() {
+        var stay = new HoleWatch.Stay();
+        int now = 1000;
+        for (int i = 0; i < 400; i++, now++) {
+            int x = Math.abs(i / 4 % 44 - 22);
+            stay.feet(x, 0, now);
+            stay.wish(now);
+            stay.heads(26 + i % 2, 0, 26 - x);
+            assertFalse(stay.pacing(now));
+            if (i < 300) assertFalse(stay.astray(now));
+        }
+        assertTrue(stay.astray(now));
+        stay.sought();
+        assertFalse(stay.astray(now));
+        // Whoever gets there, or has a long way and gains on it, is not astray.
+        for (int i = 0; i < 1_000; i++, now++) {
+            stay.wish(now);
+            stay.heads(400, 0, 400 - i / 5.0);
+            assertFalse(stay.astray(now));
+        }
+        for (int trip = 0; trip < 20; trip++, stay.arrived()) for (int i = 0; i < 40; i++, now++) {
+            stay.wish(now);
+            stay.heads(400, 0, 12 - i / 4.0);
+            assertFalse(stay.astray(now));
+        }
+    }
+
     @Test void theWatchWaitsForVainWalkingOrAFailure() {
         var stay = new HoleWatch.Stay();
         for (int t = 0; t < 200; t++) {
@@ -350,6 +603,71 @@ class HolePlanTest {
         stay.failed(330);
         stay.job(false);
         assertTrue(stay.restless(330));
+    }
+
+    @Test void aLeafOpenedOnTheWayGivesTheNextWalkItsOwnTime() {
+        var stay = new HoleWatch.Stay();
+        int now = 1000;
+        // Push up to the leaves, open one, push on, open the next. That is work and no hole.
+        for (int leaf = 0; leaf < 5; leaf++) {
+            for (int i = 0; i < HoleWatch.Stay.VAIN - 1; i++) {
+                stay.feet(0, 0, ++now);
+                stay.wish(now);
+                assertFalse(stay.vain(now), "At leaf " + leaf);
+            }
+            stay.headway();
+        }
+        // The last one opens and it still gets nowhere, or there is none that can be opened: found as soon as anywhere else.
+        for (int i = 0; i < HoleWatch.Stay.VAIN; i++) {
+            assertFalse(stay.vain(now));
+            stay.feet(0, 0, ++now);
+            stay.wish(now);
+        }
+        assertTrue(stay.vain(now));
+    }
+
+    @Test void openingLeafAfterLeafWithoutGettingAnywhereIsStillNoticed() {
+        var stay = new HoleWatch.Stay();
+        int now = 1000, walked = 0;
+        while (!stay.pacing(now)) {
+            stay.feet(walked % 3, 0, ++now);
+            stay.wish(now);
+            if (++walked % 20 == 0) stay.headway();
+            assertFalse(stay.vain(now));
+            assertTrue(walked <= HoleWatch.Stay.PACING, "Nobody has noticed after " + walked);
+        }
+        assertTrue(walked == HoleWatch.Stay.PACING);
+    }
+
+    @Test void aKnownWayOutBuysTimeButNotForEver() {
+        var stay = new HoleWatch.Stay();
+        int now = 1000;
+        for (int i = 1; i < HoleWatch.Stay.FUTILE; i++) {
+            stay.feet(0, 0, ++now);
+            stay.job(true);
+            stay.wish(now);
+            assertTrue(stay.lets(now));
+        }
+        assertTrue(stay.vain(now), "Without a known way it would be a hole by now");
+        stay.feet(0, 0, ++now);
+        stay.wish(now);
+        assertFalse(stay.lets(now), "Known or not, nobody gets out here");
+        // Walks refused one after the other end it sooner.
+        stay = new HoleWatch.Stay();
+        for (int t = 0; t <= 240; t++) {
+            stay.feet(0, 0, t);
+            stay.job(true);
+            if (t % 60 == 0) stay.refused(t);
+        }
+        assertFalse(stay.lets(240));
+        // Between two jobs nobody has to leave a place that has a way out.
+        stay = new HoleWatch.Stay();
+        for (int t = 0; t < HoleWatch.Stay.UNSURE; t++) {
+            stay.feet(0, 0, t);
+            stay.job(false);
+        }
+        assertTrue(stay.lets(HoleWatch.Stay.UNSURE - 1));
+        assertFalse(stay.lets(HoleWatch.Stay.UNSURE));
     }
 
     @Test void walksRefusedAgainAndAgainFromTheSamePlaceCount() {

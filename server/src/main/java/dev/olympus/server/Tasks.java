@@ -24,10 +24,13 @@ final class Tasks {
         this.portals = portals;
         this.claims = new Claims(journal, live.groves());
         this.claims.map = live::seen;
+        this.claims.surface = live::districtChart;
+        Roofs.of(claims);
         this.holes = new HoleWatch(claims);
         this.storage = storage;
         this.settlement = journal.settlement();
         this.homes = new HomeStores(storage, claims, settlement);
+        Doorways.of(homes);
         this.live = live;
         this.controller = controller;
     }
@@ -39,6 +42,7 @@ final class Tasks {
     final MineStore mineStore = new MineStore();
     final HomeStores homes;
     final TidyStores tidy = new TidyStores();
+    final Stockpile stockpile = new Stockpile();
     final StairMemory stairs = new StairMemory();
     final IronStock ironStock = new IronStock();
     final Landmarks landmarks;
@@ -68,6 +72,12 @@ final class Tasks {
     SchematicMaterials.Routes routes(java.util.List<SchematicMaterials.Recipe> recipes) {
         var today = live.access.current();
         return today != null ? today.routes : SchematicMaterials.routes(recipes, SchematicPlan.SOURCES, SchematicPlan.SKILLS);
+    }
+
+    /** The same for a house that somebody has ordered: what nobody has seen yet is open as well, and dear, so that only what takes nothing else is planned with it. */
+    SchematicMaterials.Routes ordered(java.util.List<SchematicMaterials.Recipe> recipes) {
+        var today = live.access.current();
+        return today != null ? today.ordered : routes(recipes);
     }
 
     Skill gather(int count, BlockPos pos) {
@@ -422,8 +432,11 @@ final class Tasks {
     private boolean escape(Agent agent, EntityPlayerMPFake player, Job job) {
         var point = interrupted.get(agent);
         var work = point != null && point.detour != null ? point.detour : job == null ? null : job.skill();
-        if (Protection.blocked(player.level(), player.blockPosition())
-                || work != null && work.leavesHoles() && !holes.leaving(agent.id())) return false;
+        if (Protection.blocked(player.level(), player.blockPosition())) return false;
+        if (work != null && work.leavesHoles() && !holes.leaving(agent.id())) {
+            holes.own(player);
+            return false;
+        }
         var turn = holes.tick(player, job != null && (point != null || !job.skill().loitering()));
         switch (turn) {
             case NONE -> { return false; }
@@ -563,7 +576,7 @@ final class Tasks {
     }
 
     UUID yieldForRetreat(Agent agent, EntityPlayerMPFake player) {
-        holes.stop(player);
+        holes.interrupted(player);
         var job = currentJob(agent,player);
         if (job == null || job.dimension() != player.level().dimension()) return null;
         var paused = interrupted.get(agent);
@@ -619,7 +632,10 @@ final class Tasks {
             Survival.inputs(player).stopAll();
         }
         last.put(agent, status + " " + detail);
-        if (status.equals("failed")) holes.failed(player);
+        if (status.equals("failed")) {
+            holes.failed(player);
+            if ((job.skill() instanceof CaveAscent || job.skill() instanceof LoadedReturn) && MinerWay.capped(player)) holes.capped(player);
+        }
         live.event(agent, detail, status);
         if (controller != null) controller.experience(agent, job.id(), job.skill().skillName(), status, detail,
                 player.level().dimension().identifier().toString(), player.blockPosition(), java.util.List.of());

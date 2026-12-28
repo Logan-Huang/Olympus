@@ -31,8 +31,15 @@ final class CrewLack {
     /**
      * Whether a wall goes on above an open cell.
      *
-     * @param strict a door, a liquid or a foundation, which come before what stands on them
+     * @param strict a door, a liquid or a foundation that nobody gets at from the yard, which come before what stands on them
      * @param closed the cell would keep no side to click through, so that the block could never be laid later
      */
     static boolean passes(boolean without, boolean strict, boolean closed) { return without && !strict && !closed; }
+
+    /** Cells of the yard that are more than a ditch along one side of a house. Misses after which nobody gets at a cell that the wall has passed, and ticks
+     * until the block over it may come out once more. */
+    static final int YARD = 96, MISSES = 3, REOPEN = 1_200;
+
+    /** Whether the wall over a passed cell of the lowest course opens again. @param until when it did so last, it stays open until then */
+    static boolean reopens(int misses, int until, int now) { return misses >= MISSES && now >= until; }
 }

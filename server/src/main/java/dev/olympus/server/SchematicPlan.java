@@ -174,6 +174,15 @@ final class SchematicPlan {
         return rooms.toIntArray();
     }
 
+    private volatile SiteDraft draft;
+
+    /** Worked out once, by whoever asks first. Two at the same time get the same. */
+    SiteDraft draft() {
+        var known = draft;
+        if (known == null) draft = known = SiteDraft.of(this);
+        return known;
+    }
+
     Entry entry(Target t) { return entries[t.entry()]; }
     BlockState state(Target t) { return entries[t.entry()].state(); }
 
@@ -376,10 +385,28 @@ final class SchematicPlan {
 
     /**
      * Whether a block waits for the one below it. Not when the plan lays the lower one later: an upside-down stair or a beam
-     * under a ceiling hangs from the block above, and each of the two would wait for the other.
+     * under a ceiling hangs from the block above, and each of the two would wait for the other. The last log of a row under the
+     * edge of a roof is no such beam: it hangs on the log beside it, and once the board is on it hardly anybody gets at its end.
+     * At twelve of fourteen such corners of seven lodges of the 26th that board came first, up to 8,200 ticks before the log.
      */
     boolean waitsFor(int upper, int lower) {
-        return stage[lower] < SchematicOrder.CLOSING && rank[lower] < rank[upper] && Arrays.stream(deps[lower]).noneMatch(d -> d == upper);
+        return stage[lower] < SchematicOrder.CLOSING && (rank[lower] < rank[upper] || onlyEnds(lower)) && Arrays.stream(deps[lower]).noneMatch(d -> d == upper);
+    }
+
+    /** Whether a lying log keeps nothing but its ends in the finished house, apart from its upper side. Reads three cells. */
+    boolean onlyEnds(int t) {
+        var target = targets.get(t);
+        var want = state(target);
+        if (target.mode() != Mode.PLACE || !want.hasProperty(BlockStateProperties.AXIS) || want.getValue(BlockStateProperties.AXIS) == Direction.Axis.Y) return false;
+        for (var side : Direction.values()) {
+            if (side == Direction.UP || side.getAxis() == want.getValue(BlockStateProperties.AXIS)) continue;
+            int x = target.x() + side.getStepX(), y = target.y() + side.getStepY(), z = target.z() + side.getStepZ();
+            if (x < 0 || y < 0 || z < 0 || x >= width() || z >= length()) return false;
+            int entry = model.cells()[(y * length() + z) * width() + x];
+            var beside = entry < 0 ? null : entries[entry].state();
+            if (beside == null || !beside.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, side.getOpposite())) return false;
+        }
+        return true;
     }
 
     /** A slab clicked onto the open face of a like one joins it instead of going into the next cell. */
@@ -391,6 +418,13 @@ final class SchematicPlan {
             return beside.getBlock() != state.getBlock() || beside.getValue(SlabBlock.TYPE) == SlabType.DOUBLE
                     || beside.getValue(SlabBlock.TYPE) == (side == Direction.DOWN ? SlabType.TOP : SlabType.BOTTOM);
         }).toList();
+    }
+
+    /** Whether a body gets through this block of the finished house. A door opens, and a carpet lies on the floor. */
+    private static boolean walks(BlockState state) {
+        var shape = state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+        return state.getFluidState().isEmpty() && (state.getBlock() instanceof net.minecraft.world.level.block.DoorBlock
+                || state.getBlock() instanceof net.minecraft.world.level.block.FenceGateBlock || shape.isEmpty() || shape.max(Direction.Axis.Y) < 0.1);
     }
 
     /** A slab or stair with whole blocks on five sides or all six goes in together with them. Afterwards nobody can click there. */
@@ -512,6 +546,12 @@ final class SchematicPlan {
         }
         var temps = new ArrayList<SchematicOrder.Temp>();
         var held = new BitSet(primaries);
+        var room = new StripRoom(w, l, new StripRoom.View() {
+            @Override public boolean stands(int x, int z) { return walks(reader.getBlockState(new BlockPos(x, 1, z))) && walks(reader.getBlockState(new BlockPos(x, 2, z))); }
+            @Override public boolean waits(int x, int z) {
+                return !reader.getBlockState(new BlockPos(x, 1, z)).isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO) && walks(reader.getBlockState(new BlockPos(x, 2, z)));
+            }
+        });
         for (int t = 0; t < primaries; t++) {
             var target = targets.get(t);
             var e = entries[target.entry()];
@@ -550,12 +590,14 @@ final class SchematicPlan {
             var partner = partner(state, pos);
             // Placing bark and then stripping it needs a clear second click. A wall or piece of
             // furniture right beside the floor can close the last stance in a compact room.
+            // A block of a wall does not wait where the finished house keeps a place to stand there.
             if (target.y() == 1) {
+                boolean wall = state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
                 for (int x = Math.max(0, target.x() - 1); x <= Math.min(w - 1, target.x() + 1); x++)
                     for (int z = Math.max(0, target.z() - 1); z <= Math.min(l - 1, target.z() + 1); z++) {
                         int floor = targetAt[z * w + x];
-                        if (floor >= 0 && SchematicRules.unstripped(targets.get(floor).item()) != null
-                                && !deps.contains(floor)) deps.add(floor);
+                        if (floor >= 0 && SchematicRules.unstripped(targets.get(floor).item()) != null && !deps.contains(floor)
+                                && !(wall && (x != target.x() || z != target.z()) && room.open(x, z))) deps.add(floor);
                     }
             }
             // Vanilla can place a floating bed. In a furnished room that can seal the unfinished

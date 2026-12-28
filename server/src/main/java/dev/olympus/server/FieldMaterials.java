@@ -49,6 +49,8 @@ final class FieldMaterials {
             default -> "";
         };
     }
+    /** Blocks out of so many pieces of the loose material that stands for them. All of these take four. */
+    static int pressed(int loose) { return loose / 4; }
     /** One block or dye out of a furnace and what goes in. Stone, glass and charcoal take several inputs and stand apart. */
     static final Map<String, String> FIRED;
     static {

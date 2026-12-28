@@ -37,14 +37,25 @@ import java.util.function.Predicate;
  * its own crew. Only the start is staged: standing walls and full packs. One LAB_RESULT line for each run.
  * {@code drift} is the tail case of {@link TwinSitesProbe}: snow on ground and roof, empty packs but for the sandstone, and the
  * number of the run is the seed of the snow. In {@code edge} one worker starts outside the yard, resting on the edge of a drift.
- * {@code -PlabReport=true} never fails, to measure code that does not finish.
+ * {@code stands} and {@code tall} are finished houses whose order goes on after a restart: a flat roof whose middle shows only from
+ * inside, and one two floors up that shows from nowhere below. The packs hold no block of the house, so whoever takes an unseen
+ * part of it for a missing one goes off for it.
+ * {@code kit} is the mixed house of the resume test with its floor and first course laid: three builders have exactly the blocks
+ * that it still needs, each some of every kind, and no tree stands anywhere. The run is the seed of who has what. LAB_KIT names
+ * what was made on the way and how far anybody went, and both should be nothing. {@code half} is the same house with the first half
+ * of its double slab laid before the restart, so that only one piece of it is still due.
+ * {@code bare} is the cottage from nothing, and in {@code trunk} a tree has grown exactly where its first post belongs. No crew goes
+ * round a house there before it begins, as it does in {@code stands}.
+ * {@code mass} has {@code -PlabFloors=9} solid layers of boards on four courses of brick that stand already. Whoever lays the edge of such a layer first
+ * shuts in what is behind it. With {@code -PlabTrace=true} it draws every layer each 400 ticks.
+ * {@code -PlabReport=true} only fails when a house is not finished in time, to measure code that leaves something behind.
  */
 public final class ScaffoldProbe implements SiteLab {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final int GROUND = -51;
     private static final String CASES = System.getProperty("olympus.test.labCase", "window,corner,cottage");
     private static final boolean REPORT = Boolean.getBoolean("olympus.test.labReport"), TRACE = Boolean.getBoolean("olympus.test.labTrace");
-    private static final int RUNS = Integer.getInteger("olympus.test.labRuns", 1), HANDS = Integer.getInteger("olympus.test.labHands", 12);
+    private static final int RUNS = Integer.getInteger("olympus.test.labRuns", 1), FLOORS = Integer.getInteger("olympus.test.labFloors", 9), HANDS = Integer.getInteger("olympus.test.labHands", 12);
 
     /** @param standing whether a planned block stands already when the crew arrives */
     private record Scene(Map<BlockPos, String> plan, Predicate<BlockPos> standing, int crew, int budget, int spare) {}
@@ -52,7 +63,7 @@ public final class ScaffoldProbe implements SiteLab {
     private final ArrayDeque<Site> waiting = new ArrayDeque<>();
     private final List<Site> running = new ArrayList<>();
     private final ArrayDeque<Agent> free = new ArrayDeque<>();
-    private final List<String> failures = new ArrayList<>(), lines = new ArrayList<>();
+    private final List<String> failures = new ArrayList<>(), unasked = new ArrayList<>(), lines = new ArrayList<>();
     private List<SchematicMaterials.Recipe> recipes;
     private SchematicArchive archive;
     private Tasks tasks;
@@ -105,6 +116,8 @@ public final class ScaffoldProbe implements SiteLab {
         if (!running.isEmpty() || !waiting.isEmpty()) return false;
         lines.stream().sorted().forEach(LOG::info);
         LOG.info("LAB_DONE runs={} failures={}", lines.size(), failures);
+        check(lines.stream().noneMatch(line -> line.contains("built=false")), "A house was not finished in time: " + failures);
+        check(unasked.isEmpty(), "A crew went round a new plot first, or did not look at a house that stood: " + unasked);
         check(REPORT || failures.isEmpty(), "Scaffold scene: " + failures);
         return true;
     }
@@ -128,6 +141,8 @@ public final class ScaffoldProbe implements SiteLab {
         final Map<Agent, BlockPos> under = new HashMap<>();
         final Map<Agent, Integer> hurt = new HashMap<>();
         final Map<Agent, Climb> climbs = new HashMap<>();
+        final Map<String, Integer> made = new java.util.TreeMap<>();
+        int farthest;
         final Map<BlockPos, Integer> columns = new HashMap<>();
         int climbed, idle, fromAbove, emptyBlocks;
         BlockPos origin;
@@ -163,6 +178,8 @@ public final class ScaffoldProbe implements SiteLab {
                     : origin.subtract(TwinPlans.COTTAGE_AT).offset(-7 + i * 3 + random.nextInt(2), 0, 19 + random.nextInt(2)));
             for (var e : scene.plan.entrySet()) if (scene.standing.test(e.getKey()))
                 level.setBlock(origin.offset(e.getKey()), state(e.getValue()), 2);
+            if (name.equals("half")) for (var e : scene.plan.entrySet()) if (begun(e.getValue()))
+                level.setBlock(origin.offset(e.getKey()), state(e.getValue().replace("type=double", "type=bottom")), 2);
         }
 
         private boolean snowy() { return name.equals("drift") || name.equals("edge"); }
@@ -201,6 +218,10 @@ public final class ScaffoldProbe implements SiteLab {
             var bill = new LinkedHashMap<String, Integer>();
             for (var e : scene.plan.entrySet()) if (!scene.standing.test(e.getKey()))
                 bill.merge(e.getValue().replaceAll("^minecraft:|\\[.*", ""), 1, Integer::sum);
+            if (name.equals("kit") || name.equals("half")) {
+                exact();
+                return;
+            }
             for (var agent : crew) {
                 var p = player(agent);
                 p.getInventory().clearContent();
@@ -218,6 +239,31 @@ public final class ScaffoldProbe implements SiteLab {
                 p.getFoodData().setFoodLevel(20);
                 hurt.put(agent, p.getStats().getValue(Stats.CUSTOM, Stats.DAMAGE_TAKEN));
             }
+        }
+
+        private static boolean begun(String block) { return block.contains("_slab[type=double"); }
+
+        /** The open part of the bill to the piece, shared out by chance, and earth to climb on. */
+        private void exact() {
+            var random = new java.util.Random(run * 31L + 7);
+            for (var agent : crew) {
+                var p = player(agent);
+                p.getInventory().clearContent();
+                give(p, "bread", 24);
+                give(p, "dirt", scene.spare);
+                p.setHealth(p.getMaxHealth());
+                p.getFoodData().setFoodLevel(20);
+                hurt.put(agent, p.getStats().getValue(Stats.CUSTOM, Stats.DAMAGE_TAKEN));
+            }
+            for (var target : plan.targets) if (!scene.standing.test(new BlockPos(target.x(), target.y(), target.z())))
+                for (int i = name.equals("half") && begun(scene.plan.get(new BlockPos(target.x(), target.y(), target.z()))) ? 1 : 0; i < target.units(); i++) give(player(crew.get(random.nextInt(crew.size()))), target.item(), 1);
+            crafted(-1);
+        }
+
+        private void crafted(int sign) {
+            for (var id : List.of("oak_planks", "spruce_planks", "crafting_table", "stick", "oak_slab", "spruce_slab", "ladder", "oak_trapdoor", "oak_door", "chest", "oak_fence"))
+                for (var agent : crew) made.merge(id, sign * player(agent).getStats().getValue(Stats.ITEM_CRAFTED,
+                        BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(id))), Integer::sum);
         }
 
         private void begin() {
@@ -241,6 +287,7 @@ public final class ScaffoldProbe implements SiteLab {
             for (var agent : crew) {
                 var p = player(agent);
                 check(p != null && p.isAlive(), "Lost " + agent);
+                farthest = Math.max(farthest, (int) Math.sqrt(p.blockPosition().distSqr(origin)));
                 var before = under.get(agent);
                 if (before != null && level.getBlockState(before).isAir() && p.getBlockX() == before.getX() && p.getBlockZ() == before.getZ()
                         && !tasks.state(agent).contains("taking down the pillar at " + before.toShortString())) {
@@ -252,6 +299,7 @@ public final class ScaffoldProbe implements SiteLab {
                 under.put(agent, carried ? p.blockPosition().below() : null);
             }
             if (age % 10 != 0) return;
+            if (TRACE && age % 400 == 0 && name.equals("mass")) draw(level);
             for (var e : scene.plan.entrySet()) {
                 var pos = origin.offset(e.getKey());
                 if (level.getBlockState(pos).getBlock() == state(e.getValue()).getBlock()) built.add(pos);
@@ -267,6 +315,26 @@ public final class ScaffoldProbe implements SiteLab {
             if (TRACE && age % 200 == 0) LOG.info("LAB_STEP case={}#{} age={} {} temporary={} open={} crew={}", name, run, age, build.status(),
                     now.stream().map(p -> offset(p) + "=" + level.getBlockState(p).getBlock().getDescriptionId().replaceAll(".*\\.", "")).toList(),
                     build.open(8), build.actions() + " packs=" + crew.stream().map(a -> a.alias() + pack(player(a))).toList());
+        }
+
+        /** Each layer that has begun and is not done, a row for each z. Capitals are builders, by their first letter. */
+        private void draw(ServerLevel level) {
+            for (int y = 4; y < plan.height(); y++) {
+                var rows = new StringBuilder();
+                int stands = 0;
+                for (int z = -2; z < plan.length() + 2; z++) {
+                    rows.append(z == -2 ? "" : "/");
+                    for (int x = -2; x < plan.width() + 2; x++) {
+                        var pos = origin.offset(x, y, z);
+                        boolean solid = !level.getBlockState(pos).isAir(), inside = scene.plan.containsKey(new BlockPos(x, y, z));
+                        if (solid && inside) stands++;
+                        char mark = !solid ? inside ? '.' : ' ' : inside ? '#' : '+';
+                        for (var agent : crew) if (player(agent).blockPosition().equals(pos)) mark = agent.alias().charAt(0);
+                        rows.append(mark);
+                    }
+                }
+                if (stands > 0 && stands < plan.width() * plan.length()) LOG.info("LAB_MAP case={}#{} age={} y={} stands={} {}", name, run, age, y, stands, rows);
+            }
         }
 
         /** Reads only the pack of the worker and the list of temporary blocks, so it counts alike whatever the crew's rules are. */
@@ -344,11 +412,17 @@ public final class ScaffoldProbe implements SiteLab {
                     stats.faces(), left.size(), oldest, standingTicks / (double) age, stats.longestGap(), stats.deferrals(), pulled, mined, damage);
             lines.add(line);
             LOG.info("LAB_STATS case={} run={} {}", name, run, stats.line(origin));
+            if (name.equals("kit") || name.equals("half")) {
+                crafted(1);
+                made.values().removeIf(count -> count == 0);
+                lines.add("LAB_KIT case=" + name + " run=" + run + " made=" + made + " farthest=" + farthest);
+            }
             lines.add("LAB_LISTS case=" + name + " run=" + run + " unlisted=" + unlisted + " ticks=" + strayTicks);
             if (!built) LOG.info("LAB_OPEN case={} run={} {} temporary={} crew={} packs={}", name, run, build.open(24),
                     left.stream().map(p -> offset(p) + "=" + id(level.getBlockState(p).getBlock().asItem())).toList(), build.actions(),
                     crew.stream().map(a -> a.alias() + pack(player(a))).toList());
             if (!built || missing > 0 || !left.isEmpty() || pulled > 0 || mined > 0) failures.add(name + "#" + run);
+            if (build.surveyed() != plan.targets.stream().anyMatch(t -> scene.standing.test(new BlockPos(t.x(), t.y(), t.z())) && !t.item().endsWith("_log"))) unasked.add(name + "#" + run);
             build.pause();
             for (var agent : crew) tasks.cancel(agent, player(agent));
             for (var item : level.getEntitiesOfClass(ItemEntity.class, new AABB(origin).inflate(32))) item.discard();
@@ -369,6 +443,13 @@ public final class ScaffoldProbe implements SiteLab {
             case "beam" -> beam();
             case "drift" -> new Scene(cottage().plan, cottage().standing, 3, 6000, 0);
             case "edge" -> new Scene(cottage().plan, cottage().standing, 1, 6000, 0);
+            case "kit", "half" -> new Scene(SchematicProbe.mixed(false).blocks(), at -> at.getY() == 0
+                    || at.getY() == 1 && (at.getX() == 0 || at.getX() == 6 || at.getZ() == 1 || at.getZ() == 7) && !(at.getX() == 3 && at.getZ() == 1), 3, 6000, 64);
+            case "stands" -> new Scene(cottage().plan, at -> true, 1, 4000, 32);
+            case "bare" -> new Scene(cottage().plan, at -> false, 3, 8000, 32);
+            case "trunk" -> new Scene(cottage().plan, at -> at.getX() == 1 && at.getZ() == 1 && cottage().plan.get(at).startsWith("spruce_log"), 3, 8000, 32);
+            case "tall" -> new Scene(lodge().plan, at -> true, 2, 6000, 32);
+            case "mass" -> new Scene(mass(), at -> at.getY() < 4, 10, 8000, 32);
             default -> throw new IllegalArgumentException("No such case: " + name);
         };
         return new Scene(base.plan, base.standing, crew == 0 ? base.crew : crew, budget == 0 ? base.budget : budget,
@@ -436,6 +517,18 @@ public final class ScaffoldProbe implements SiteLab {
             }
         }
         return new Scene(b, at -> false, 4, 12_000, 48);
+    }
+
+    /** Walls with a doorway, and a solid block of boards on them. */
+    private static Map<BlockPos, String> mass() {
+        var b = new LinkedHashMap<BlockPos, String>();
+        int side = 13;
+        for (int y = 0; y < 4 + FLOORS; y++) for (int x = 0; x < side; x++) for (int z = 0; z < side; z++) {
+            boolean wall = x == 0 || x == side - 1 || z == 0 || z == side - 1;
+            if (y < 4 && (!wall || z == 0 && x == 6 && y <= 1)) continue;
+            put(b, x, y, z, y < 4 ? "stone_bricks" : "oak_planks");
+        }
+        return b;
     }
 
     /** The finished lodge but for three beams under its roof. They sit behind the frame, so only the room upstairs shows them. */

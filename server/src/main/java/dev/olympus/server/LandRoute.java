@@ -47,6 +47,20 @@ final class LandRoute {
     private static final int THOROUGH = 3;
     /** Half the width of a body, and a hair less so that one that just fits does. */
     private static final double BODY = 0.3 - 1e-4;
+    /**
+     * Whoever has gone along an edge or a wall for a while and found no gap hopes less for the next cell: for each block that
+     * much more. So the walk turns to an end that it sees, however long the edge is. Coming so much nearer starts it again.
+     */
+    private static final double VAIN = 2, NEARER = 2;
+    /**
+     * Down more than a block leads one way only, and what lies there may be a pit. Whoever does not see so many blocks of the way on from the foot of it rather
+     * goes to an end that is so much further. In a pit of two cells between a house and its plot eight of 240 people with a load ended before. Where the ground
+     * is out of view because it falls on, towards a goal that lies lower still, it is a hillside and no pit.
+     */
+    private static final int ONWARDS = 8;
+    private static final double PIT = 16;
+    /** So many blocks of the straight line are gone through for what is remembered on them. */
+    private static final double BARRED = 32;
     /** Rather a few blocks round somebody than wait for them, but not once round the house. */
     private static final double PEOPLE = 4;
 
@@ -58,6 +72,8 @@ final class LandRoute {
         /** Not seen either, but only because the ground ends before it: whatever is there lies lower. */
         static final Look BELOW = new Look(Kind.UNSEEN, new Surface(Double.NaN, true));
         static final Look BARRIER = new Look(Kind.BARRIER, Surface.UNKNOWN);
+        /** No wall but a drop. Nobody walks there, and somebody running may have jumped over it. */
+        static final Look GAP = new Look(Kind.BARRIER, new Surface(Double.NEGATIVE_INFINITY, true));
         static final Look HAZARD = new Look(Kind.HAZARD, Surface.UNKNOWN);
         /** Somebody stands on that floor. By the next plan they may be gone, so it is not remembered. */
         static Look taken(Surface floor) { return new Look(Kind.TAKEN, floor); }
@@ -91,6 +107,8 @@ final class LandRoute {
         final boolean water;
         final Node from;
         final double cost, remaining;
+        /** Blocks gone since the last jump down of more than one, {@link #ONWARDS} without any near. */
+        final int since;
 
         Node(Cell cell, Surface floor, boolean water, Node from, double cost, double remaining) {
             this.cell = cell;
@@ -99,6 +117,7 @@ final class LandRoute {
             this.from = from;
             this.cost = cost;
             this.remaining = remaining;
+            since = from == null ? ONWARDS : from.floor.y() - floor.y() > 1.01 ? 0 : Math.min(ONWARDS, from.since + 1);
         }
 
         double estimate() { return cost + remaining; }
@@ -124,6 +143,9 @@ final class LandRoute {
     private double score;
     private int expanded, samples;
     private boolean done, reached, blind;
+    /** The last plan ended where a gap was only hoped for, and the way gone on such hopes since the walk was at its nearest. */
+    private boolean hopes;
+    private double nearest = Double.POSITIVE_INFINITY, vain;
 
     LandRoute(double goalX, double goalZ, double radius) { this(goalX, goalZ, radius, Double.NaN, 0, 0); }
 
@@ -154,6 +176,12 @@ final class LandRoute {
         if (known.size() > REMEMBERED) known.clear();
         // Asked again from the same cell because it lay too far off to see around it: that is no second visit.
         if (!blind || !cell.equals(start.cell)) enter(cell);
+        double left = cell.distance(goalX, goalZ);
+        if (left < nearest - NEARER) {
+            nearest = left;
+            vain = 0;
+        } else if (hopes) vain += cell.distance(start.cell.x() + 0.5, start.cell.z() + 0.5);
+        hopes = false;
         unseen.clear();
         lower.clear();
         doubtful = doubt;
@@ -184,11 +212,12 @@ final class LandRoute {
             if (cheapest.getOrDefault(key(node), Double.POSITIVE_INFINITY) < node.cost) continue;
             if (node.remaining == 0 && !node.water) {
                 best = node;
+                hopes = false;
                 reached = done = true;
                 break;
             }
             var around = new Look[4];
-            boolean edge = false, hazard = false, short_ = false, passage = veiled == 0;
+            boolean edge = false, hazard = false, short_ = false, passage = veiled == 0, falls = false;
             for (int s = 0; s < 4; s++) {
                 around[s] = observe(eyes, side(node.cell, SIDES[s]), node.floor.y());
                 if (around[s] == null) {
@@ -199,6 +228,7 @@ final class LandRoute {
                 passage |= !passage && around[s].kind() == Kind.UNSEEN && !walled(node, SIDES[s])
                         && (goalY < node.floor.y() - 0.5 || !lower.contains(Key.of(side(node.cell, SIDES[s]), node.floor.y())));
                 hazard |= around[s].kind() == Kind.HAZARD;
+                falls |= goalY < node.floor.y() - 0.5 && lower.contains(Key.of(side(node.cell, SIDES[s]), node.floor.y()));
             }
             // Out of looks for this tick. The ones already taken are remembered.
             if (short_) {
@@ -213,10 +243,12 @@ final class LandRoute {
                     break;
                 }
                 double near = node.cell.distance(start.cell.x() + 0.5, start.cell.z() + 0.5);
-                double value = node.estimate() + 1 + (veiled == 0 ? 1 : ONWARD) * Math.max(0, STRIDE - near) + AGAIN * before(node.cell) + (passage ? 0 : veiled);
+                double value = node.estimate() + 1 + (veiled == 0 ? 1 : ONWARD) * Math.max(0, STRIDE - near) + AGAIN * before(node.cell) + (passage ? 0 : veiled + VAIN * vain)
+                        + (veiled == 0 || node.since >= ONWARDS || falls ? 0 : PIT);
                 if (value < score) {
                     score = value;
                     best = node;
+                    hopes = !passage;
                 }
             }
             if (!spread(node, around, eyes, hazard ? HAZARD : 0)) {
@@ -226,6 +258,43 @@ final class LandRoute {
             }
         }
         return done;
+    }
+
+    /**
+     * Whether a wall or a drop is remembered on the straight line to the goal, from so many blocks ahead on. Slopes it knows nothing of.
+     * Not while the plan only follows an edge and hopes for a gap: that is no better than the straight line, unless this line has been
+     * tried before.
+     */
+    boolean barred(double x, double y, double z, double ahead, boolean tried) {
+        if (hopes && !tried || known.isEmpty()) return false;
+        double dx = goalX - x, dz = goalZ - z, gap = Math.hypot(dx, dz), end = Math.min(gap - radius, ahead + BARRED);
+        for (double t = ahead; t < end; t += 0.5) {
+            var look = known.get(Key.of(new Cell((int) Math.floor(x + dx / gap * t), (int) Math.floor(z + dz / gap * t)), y));
+            if (look != null && (look.kind() == Kind.BARRIER || look.kind() == Kind.HAZARD)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * A wall or a drop is remembered on the step from one place to the other, for feet at the height of the first. A drop one block
+     * wide does not shut it, because a step of the crew may be a jump. Five looks into the memory at most for a step of the crew.
+     */
+    boolean shut(Footpaths.Stand from, Footpaths.Stand to) {
+        int dx = to.x() - from.x(), dz = to.z() - from.z(), steps = Math.max(Math.abs(dx), Math.abs(dz));
+        if (Math.abs(to.y() - from.y()) > 1) return false;
+        boolean gap = false;
+        for (int i = 1; i <= steps; i++) {
+            // Between two heights only the place itself says anything.
+            if (i < steps && to.y() != from.y()) continue;
+            var cell = new Cell(from.x() + Math.round((float) dx * i / steps), from.z() + Math.round((float) dz * i / steps));
+            var look = known.get(Key.of(cell, from.y()));
+            // Only the near rim of a wide gap is ever looked at.
+            if (gap && i < steps && look == null) return true;
+            boolean barrier = look != null && look.kind() == Kind.BARRIER;
+            if (barrier && (gap || i == steps || Double.isNaN(look.floor().y()))) return true;
+            gap = barrier;
+        }
+        return false;
     }
 
     /** The unseen cell on that side stands in line with a wall that is seen. Most likely the wall goes on. */
@@ -363,7 +432,7 @@ final class LandRoute {
                 if (look == Look.BELOW) lower.add(key);
                 return look;
             }
-            look = Look.BARRIER;
+            look = look == Look.BELOW ? Look.GAP : Look.BARRIER;
         }
         if (look.kind() == Kind.TAKEN) {
             if (before == null || before.kind() != Kind.FLOOR) known.remove(key);

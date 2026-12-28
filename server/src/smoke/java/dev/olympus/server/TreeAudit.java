@@ -10,6 +10,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -61,6 +62,8 @@ final class TreeAudit {
     private final Map<BlockPos, Integer> gone = new HashMap<>();
     private final Map<String, Integer> outside = new TreeMap<>();
     private final Map<BlockPos, Block> watched = new HashMap<>();
+    /** Logs that may as well hang on a neighbour. Filled by {@link #trees}. */
+    private final Set<BlockPos> either = new HashSet<>();
     private int ticks;
 
     TreeAudit(Tasks tasks, Initiative initiative, BlockPos centre, int radius) {
@@ -75,6 +78,11 @@ final class TreeAudit {
         });
         listening = this;
     }
+
+    private SchematicBuild house;
+
+    /** A trunk that stands where the drawing wants the same log is a post of the house, and nobody left it over. */
+    void house(SchematicBuild built) { if (built != null) house = built; }
 
     void tick(ServerLevel level) {
         if (++ticks % 100 == 1) scan(level);
@@ -164,8 +172,12 @@ final class TreeAudit {
         return false;
     }
 
-    /** Every tree of the first scan. A trunk of two by two is one tree, and each branch belongs to its nearest root. */
+    /**
+     * Every tree of the first scan. A trunk of two by two is one tree. The limb of a large oak belongs to the trunk it runs straight to,
+     * and every other branch to its nearest root.
+     */
     private List<Tree> trees() {
+        either.clear();
         var owner = new HashMap<BlockPos, Tree>();
         var queue = new ArrayDeque<BlockPos>();
         var all = new ArrayList<Tree>();
@@ -189,6 +201,7 @@ final class TreeAudit {
                     }
             }
         }
+        hang(all, owner, queue);
         spread(owner, queue);
         // A trunk over water or over a hollow has no ground below it, and a fallen log has no upright foot.
         for (var log : logs.keySet()) {
@@ -202,6 +215,25 @@ final class TreeAudit {
         }
         for (var entry : owner.entrySet()) entry.getValue().logs.add(entry.getKey());
         return all;
+    }
+
+    /** Trunks first, then the limbs that only one of them can hold. A log on straight limbs of two stays open and is noted. */
+    private void hang(List<Tree> all, Map<BlockPos, Tree> owner, ArrayDeque<BlockPos> queue) {
+        var oaks = new HashSet<BlockPos>();
+        for (var entry : logs.entrySet()) if (entry.getValue() == Blocks.OAK_LOG) oaks.add(entry.getKey());
+        var trunks = new HashMap<Tree, List<BlockPos>>();
+        for (var tree : all) if (tree.wood == Blocks.OAK_LOG && tree.roots.size() == 1) {
+            var trunk = LimbHolder.trunk(tree.roots.getFirst(), oaks);
+            trunks.put(tree, trunk);
+            for (var log : trunk) if (owner.putIfAbsent(log, tree) == null) queue.add(log);
+        }
+        var holders = new HashMap<BlockPos, Tree>();
+        for (var entry : trunks.entrySet()) for (var log : LimbHolder.limbs(entry.getValue(), oaks))
+            if (!owner.containsKey(log) && holders.putIfAbsent(log, entry.getKey()) != null) either.add(log);
+        for (var entry : holders.entrySet()) if (!either.contains(entry.getKey())) {
+            owner.put(entry.getKey(), entry.getValue());
+            queue.add(entry.getKey());
+        }
     }
 
     private void spread(Map<BlockPos, Tree> owner, ArrayDeque<BlockPos> queue) {
@@ -242,15 +274,16 @@ final class TreeAudit {
     }
 
     private static final class Count {
-        int touched, complete, active, half, floating, stump, logsLeft, hanging;
+        int touched, complete, active, half, floating, stump, logsLeft, hanging, either;
         void add(Count other) {
             touched += other.touched; complete += other.complete; active += other.active; half += other.half;
             floating += other.floating; stump += other.stump; logsLeft += other.logsLeft; hanging += other.hanging;
+            either += other.either;
         }
         @Override public String toString() {
-            return String.format(Locale.ROOT, "touched=%d complete=%d active=%d half=%d floating_crowns=%d stumps=%d logs_left=%d logs_hanging=%d half_share=%.3f",
+            return String.format(Locale.ROOT, "touched=%d complete=%d active=%d half=%d floating_crowns=%d stumps=%d logs_left=%d logs_hanging=%d half_share=%.3f either=%d",
                     touched, complete, active, half, floating, stump, logsLeft, hanging,
-                    touched == active ? 0 : half / (double) (touched - active));
+                    touched == active ? 0 : half / (double) (touched - active), either);
         }
     }
 
@@ -276,7 +309,7 @@ final class TreeAudit {
                 first = Math.min(first, at(log));
             }
             if (count == 0) continue;
-            var left = tree.logs.stream().filter(log -> !gone.containsKey(log) && !cuts.containsKey(log)).toList();
+            var left = tree.logs.stream().filter(log -> !gone.containsKey(log) && !cuts.containsKey(log) && (house == null || !house.finished(log))).toList();
             var one = new Count();
             one.touched = 1;
             var cut = cuts.get(last);
@@ -292,6 +325,7 @@ final class TreeAudit {
                 one.logsLeft = left.size();
                 var held = supported(level, left);
                 one.hanging = left.size() - held.size();
+                one.either = (int) left.stream().filter(either::contains).count();
                 if (one.hanging > 0) one.floating = 1;
                 if (!held.isEmpty()) one.stump = 1;
                 boolean known = tree.logs.stream().anyMatch(remembered::contains);
@@ -299,11 +333,11 @@ final class TreeAudit {
                 var root = tree.roots.isEmpty() ? tree.logs.stream().min(Comparator.comparingInt(BlockPos::getY)).orElseThrow() : tree.roots.getFirst();
                 boolean yard = left.stream().anyMatch(claims::inYard), built = left.stream().anyMatch(claims::building);
                 boolean guarded = anyone != null && left.stream().anyMatch(log -> !Protection.permits(anyone, log));
-                lines.add(String.format(Locale.ROOT, "species=%s root=%s cut=%d left=%d hanging=%d first=%d last=%d worker=%s from=%s known=%s yard=%s built=%s protected=%s job=\"%s\" goal=\"%s\" cutter=\"%s\" end=\"%s\" shape=%s",
+                lines.add(String.format(Locale.ROOT, "species=%s root=%s cut=%d left=%d hanging=%d first=%d last=%d worker=%s from=%s known=%s yard=%s built=%s protected=%s job=\"%s\" goal=\"%s\" cutter=\"%s\" end=\"%s\" shape=%s either=%d",
                         name(tree.wood), root.toShortString().replace(" ", ""), count, left.size(), one.hanging, first, at(last),
                         cut == null ? "-" : cut.worker(), cut == null ? "-" : cut.from().toShortString().replace(" ", ""), known, yard, built, guarded, job,
                         cut == null ? "-" : cut.goal(), detail(cut == null ? null : cut.cutter()), detail(cut == null ? null : cut.job()),
-                        shape(level, tree, root)));
+                        shape(level, tree, root), one.either));
             }
             total.add(one);
             species.computeIfAbsent(name(tree.wood), ignored -> new Count()).add(one);

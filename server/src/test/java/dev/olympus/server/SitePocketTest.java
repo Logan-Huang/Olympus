@@ -213,4 +213,51 @@ class SitePocketTest {
         plot.unseen.clear();
         assertEquals(null, SitePocket.room(plot, feet, 0, 600).edge());
     }
+
+    /** The east gable of a lodge at the end: one place open in it beside the vent, the north slope of the roof, and a deep fall to both sides. */
+    private static Plot gable() {
+        var plot = new Plot();
+        for (int z = -4; z <= 3; z++) for (int y = 0; y <= (z == 1 || z == 2 ? 7 : z == 0 ? 9 : 10); y++) plot.blocks.add(new Cell(0, y, z));
+        for (int x = -6; x <= 1; x++) for (int k = 2; k <= 5; k++) plot.blocks.add(new Cell(x, 12 - k, -k));
+        return plot;
+    }
+    private static final Cell GAP = new Cell(0, 10, 0);
+
+    private static boolean perches(Plot plot, Cell feet, Cell block) { return SitePocket.perches(plot, feet, feet.y(), block, 3); }
+
+    @Test
+    void theRidgeWaitsForWhoeverStandsInTheLastGapUnderIt() {
+        var plot = gable();
+        var over = new Cell(0, 11, -1);
+        assertFalse(closes(plot, GAP, over), "The deep fall on the open side counts as a way out there");
+        assertTrue(perches(plot, GAP, over), "But nobody gets down that way");
+        // Over the vent it may close, and beside the way up as well.
+        assertFalse(perches(plot, GAP, new Cell(0, 11, 1)));
+        assertFalse(perches(plot, GAP, new Cell(-1, 11, -1)));
+        // It is called out to a place on the slope, and once there nothing keeps the ridge open.
+        var out = SitePocket.off(plot, GAP, 10, over, 3);
+        assertTrue(out != null && out.z() <= -2, "Called out to " + out);
+        assertFalse(perches(plot, out, over));
+        // Already caught: the rest of the ridge goes on, and only its own place stays open.
+        plot.blocks.add(over);
+        assertFalse(perches(plot, GAP, new Cell(0, 11, 1)));
+    }
+
+    @Test
+    void whoeverWalksOnAWallHoldsUpNobody() {
+        // A long wall ten blocks high. The next course begins beside the body, and it can still step up onto it.
+        var plot = new Plot();
+        for (int x = -6; x <= 6; x++) for (int y = 0; y < 10; y++) plot.blocks.add(new Cell(x, y, 0));
+        assertFalse(perches(plot, GAP, new Cell(1, 10, 0)));
+        // Two high on one side, and the other side is still a way.
+        plot.blocks.add(new Cell(1, 10, 0));
+        assertFalse(perches(plot, GAP, new Cell(1, 11, 0)));
+        // On top of a lone post there never was one.
+        var post = new Plot();
+        for (int y = 0; y < 10; y++) post.blocks.add(new Cell(0, y, 0));
+        assertFalse(perches(post, GAP, new Cell(1, 10, 0)));
+        assertFalse(perches(post, GAP, new Cell(1, 11, 0)));
+        // On the ground a wall right beside somebody is no matter.
+        assertFalse(perches(new Plot(), new Cell(0, 0, 0), new Cell(1, 1, 0)));
+    }
 }

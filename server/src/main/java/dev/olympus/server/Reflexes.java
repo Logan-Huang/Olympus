@@ -167,6 +167,7 @@ final class Reflexes {
         boolean tick(Agent agent, EntityPlayerMPFake player, Tasks tasks, boolean combat, Initiative initiative, Settlement town) {
             boolean civic = initiative.mode(agent).equals("civilization");
             now++;
+            exit.breathe(player);
             if (player.isInWall() || player.isInPowderSnow && player.onGround()
                     && (player.getInBlockState().is(Blocks.POWDER_SNOW)
                     || player.level().getBlockState(BlockPos.containing(player.getEyePosition())).is(Blocks.POWDER_SNOW))) {
@@ -205,7 +206,7 @@ final class Reflexes {
             else if (now < lavaUntil && !player.onGround()) liquid = true;
             if (!liquid && !player.isOnFire() && exit.overLava(player, now)) {
                 takeOver(Response.SURFACE, agent, player, tasks);
-                exit.escape(player, false, null);
+                exit.escape(player, false, tasks.claims(), null);
                 return true;
             }
             // Burning in the Nether away from fire blocks and liquid: stepping aside cannot put it out, and the
@@ -218,25 +219,26 @@ final class Reflexes {
             }
             // For work under way. Someone who only stands in a flooded stair is MineFlood's: one paid seal, then a way out.
             // Where neither has found one, the water is all that shuts them in, and stones are left to stop it with.
-            if (dam.wanted(player, tasks.claims()) && (tasks.busy(agent) && !tasks.climbsOut(agent) || tasks.shutIn(player))
+            boolean gasps = Breath.first(player);
+            if (exit.spares(player) && dam.wanted(player, tasks.claims()) && (tasks.busy(agent) && !tasks.climbsOut(agent) || tasks.shutIn(player))
                     && !player.isOnFire()) {
                 takeOver(Response.SURFACE, agent, player, tasks);
                 if (dam.tick(player, tasks.claims())) return true;
             }
-            // Three seconds in the same puddle at the bottom of a hole: climb out of the hole. A flooded cut is MineFlood's first.
-            if (liquid && tasks.pinned(player, MineFlood.concerns(player, tasks.claims()) ? MineFlood.PATIENCE : 60)) return false;
+            // Any resident can take a mine shift. A login in a flooded
+            // stair restores the swimmer, but not the interrupted job.
+            // MineFlood still requires a sustained trap under natural
+            // rock and checks protected claims before sealing or cutting.
+            var flooded = tasks.job(agent);
+            boolean mining = civic || Civilization.miner(agent) || flooded instanceof CaveAscent
+                    || flooded instanceof LoadedReturn || flooded instanceof Prospect;
+            // Three seconds in the same puddle at the bottom of a hole: climb out of the hole. A flooded cut is MineFlood's first, where it does anything.
+            if (liquid && !gasps && tasks.pinned(player, mining && MineFlood.concerns(player, tasks.claims()) ? MineFlood.PATIENCE : 60)) return false;
             if ((liquid || player.isOnFire() || flame != null) && !burningGuarded) {
                 takeOver(liquid ? Response.SURFACE : Response.ESCAPE_FIRE, agent, player, tasks);
                 // Drink while steering out, only when the bottle prevents real harm.
                 potions.fire(player, now);
-                // Any resident can take a mine shift. A login in a flooded
-                // stair restores the swimmer, but not the interrupted job.
-                // MineFlood still requires a sustained trap under natural
-                // rock and checks protected claims before sealing or cutting.
-                var job = tasks.job(agent);
-                boolean mining = civic || Civilization.miner(agent) || job instanceof CaveAscent
-                        || job instanceof LoadedReturn || job instanceof Prospect;
-                exit.escape(player, liquid, mining ? tasks.claims() : null);
+                exit.escape(player, liquid, tasks.claims(), mining ? tasks.claims() : null);
                 return true;
             }
 

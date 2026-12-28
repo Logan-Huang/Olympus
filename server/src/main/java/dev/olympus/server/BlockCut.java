@@ -215,6 +215,7 @@ final class BlockCut implements Skill {
 
     private Outcome verify(EntityPlayerMPFake player) {
         if (!player.level().getBlockState(pos).isAir()) return fail("break rejected");
+        TrailWalk.changed(player.level(), pos);
         detail = "cut " + pos.toShortString();
         return Outcome.SUCCESS;
     }

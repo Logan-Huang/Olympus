@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -29,8 +30,9 @@ import java.util.stream.Collectors;
  * How long one resident takes to bring a load of logs home to a building site, and what it does meanwhile. Everybody works
  * alone in front of a wood of its own, thirty blocks from the mark. {@code -PlabCase} names the woods: {@code grove} is the
  * regular one of the building scenes, any other name is a tree of the game, scattered as it grows, with the distance between
- * the trees behind a colon ({@code spruce:6}), and behind another one how many stand there at most ({@code spruce:6:1}). {@code -PlabTool}, {@code -PlabLogs}, {@code -PlabRuns} loads for each and
- * {@code -PlabCrew} residents. Counts the trees that were left half cut.
+ * the trees behind a colon ({@code spruce:6}), and behind another one how many stand there at most ({@code spruce:6:1}, {@code fancy_oak:12:2}). {@code -PlabTool}, {@code -PlabLogs}, {@code -PlabRuns} loads for each and
+ * {@code -PlabCrew} residents. Counts the trees that were left half cut. {@code -PlabFrom} is the first wood: of {@code fancy_oak:14:2} the
+ * one with number 15 has a tree whose last fallen log stays in the crown, and four loads of four went on with two of its logs still up.
  *
  * <p>{@code -PlabErrand=true} sends them out the way a builder goes, with {@code -PlabTool=hand} for empty hands. Then
  * {@code -PlabLogs} takes several loads ({@code 6,10,16}), and each runs once without the rule for an axe on the way and once with it.
@@ -38,7 +40,7 @@ import java.util.stream.Collectors;
 public final class TimberPaceProbe implements SiteLab {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
     private static final int FEET = SiteStage.FLOOR, WIDE = 32, AWAY = 30, APART = 144, LIMIT = Integer.getInteger("olympus.test.labTicks", 8_000);
-    private static final int CREW = Integer.getInteger("olympus.test.labCrew", 4), RUNS = Integer.getInteger("olympus.test.labRuns", 2),
+    private static final int CREW = Integer.getInteger("olympus.test.labCrew", 4), RUNS = Integer.getInteger("olympus.test.labRuns", 2), FROM = Integer.getInteger("olympus.test.labFrom", 0),
             BREAD = 16;
     private static final List<Integer> LOGS = java.util.Arrays.stream(System.getProperty("olympus.test.labLogs", "48").split(",")).map(Integer::valueOf).toList();
     private static final boolean ERRAND = Boolean.getBoolean("olympus.test.labErrand");
@@ -47,6 +49,9 @@ public final class TimberPaceProbe implements SiteLab {
     private static final List<String> CASES = List.of(System.getProperty("olympus.test.labCase", "grove,spruce:6").split(","));
 
     private record Load(String wood, int run, int logs, boolean rule) {
+        /** The logs of that wood. An oak of the game gives those of oak, everything else here is spruce. */
+        String log() { return wood.contains("oak") ? "oak_log" : "spruce_log"; }
+        net.minecraft.world.item.Item item() { return wood.contains("oak") ? Items.OAK_LOG : Items.SPRUCE_LOG; }
         String name() { return ERRAND ? wood + "/" + logs + (rule ? "/axe" : "/plain") : wood; }
     }
 
@@ -66,6 +71,8 @@ public final class TimberPaceProbe implements SiteLab {
         final BlockPos mark;
         /** Every tree with its logs. */
         final List<List<BlockPos>> trees = new ArrayList<>();
+        /** The half cut trees that the crew knew of when this load began. */
+        Set<Treetops.Tree> book = Set.of();
         final Map<String, Integer> time = new TreeMap<>();
         Load load;
         Skill trip;
@@ -77,7 +84,7 @@ public final class TimberPaceProbe implements SiteLab {
 
     /** All loads of one kind of wood. */
     private static final class Tally {
-        int loads, logs, ticks, felling, cut, half, left;
+        int loads, logs, ticks, felling, cut, half, left, booked;
         final Map<String, Integer> time = new TreeMap<>();
         final List<String> each = new ArrayList<>();
     }
@@ -93,7 +100,7 @@ public final class TimberPaceProbe implements SiteLab {
     @Override public boolean tick(MinecraftServer server, Consumer<String> command) {
         if (!called) {
             called = true;
-            for (int run = 0; run < RUNS * CREW; run++) for (var wood : CASES) for (int logs : LOGS) for (boolean rule : ERRAND ? new boolean[] {false, true} : new boolean[] {false})
+            for (int run = FROM; run < FROM + RUNS * CREW; run++) for (var wood : CASES) for (int logs : LOGS) for (boolean rule : ERRAND ? new boolean[] {false, true} : new boolean[] {false})
                 loads.add(new Load(wood, run, logs, rule));
             for (int i = 0; i < CREW; i++) {
                 var agent = new Agent(Roster.SLOTS.get(i), Roster.SLOTS.get(i));
@@ -116,8 +123,8 @@ public final class TimberPaceProbe implements SiteLab {
         for (var lane : lanes) step(server, lane);
         if (over < loads.size()) return false;
         tallies.forEach((wood, t) -> {
-            LOG.info("LAB_RESULT scene=timber wood={} tool={} loads={} logs={} ticks={} perThousand={} felling={} perThousandThere={} cut={} half={} left={} each={}", wood, TOOL, t.loads,
-                    t.logs, t.ticks, t.logs * 1000 / Math.max(1, t.ticks), t.felling, t.logs * 1000 / Math.max(1, t.felling), t.cut, t.half, t.left, t.each);
+            LOG.info("LAB_RESULT scene=timber wood={} tool={} loads={} logs={} ticks={} perThousand={} felling={} perThousandThere={} cut={} half={} left={} booked={} each={}", wood, TOOL, t.loads,
+                    t.logs, t.ticks, t.logs * 1000 / Math.max(1, t.ticks), t.felling, t.logs * 1000 / Math.max(1, t.felling), t.cut, t.half, t.left, t.booked, t.each);
             t.time.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue().reversed()).limit(30)
                     .forEach(e -> LOG.info("LAB_TIME wood={} ticks={} {}", wood, e.getValue(), e.getKey()));
         });
@@ -138,10 +145,11 @@ public final class TimberPaceProbe implements SiteLab {
         if (lane.settle > 0 && --lane.settle > 0) return;
         if (lane.trip == null) {
             BlockPos site = lane.mark.offset(3, 0, -5), to = lane.mark.offset(12, 8, 5);
-            lane.trip = ERRAND ? new SiteErrand(tasks, lane.agent, new SupplyPlan.Load(SupplyPlan.Work.GATHER, "spruce_log", lane.load.logs), List.of(), site, to, new Alone(lane.load.rule))
-                    : new MaterialTrip(tasks.claims(), p, "spruce_log", lane.load.logs, site, to);
+            lane.trip = ERRAND ? new SiteErrand(tasks, lane.agent, new SupplyPlan.Load(SupplyPlan.Work.GATHER, lane.load.log(), lane.load.logs), List.of(), site, to, new Alone(lane.load.rule))
+                    : new MaterialTrip(tasks.claims(), p, lane.load.log(), lane.load.logs, site, to);
             lane.ticks = lane.felling = 0;
             lane.time.clear();
+            lane.book = book(tasks);
             lane.end = null;
             // As a job of the resident, the way an order runs. Ticked from here, the server took everybody for idle, and whoever stood
             // in the gap of a trunk was dug out of a hole in the middle of the work.
@@ -155,20 +163,35 @@ public final class TimberPaceProbe implements SiteLab {
         if (doing.contains("TIMBER")) lane.felling++;
         lane.time.merge(doing, 1, Integer::sum);
         if (TRACE && lane == lanes.getFirst()) LOG.info("LAB_TRACE t={} at={} pack={} {} {}", lane.ticks, p.position().subtract(net.minecraft.world.phys.Vec3.atLowerCornerOf(lane.mark)),
-                p.getInventory().countItem(Items.SPRUCE_LOG), doing, lane.trip.detail() + loose(lane.trip, p));
+                p.getInventory().countItem(lane.load.item()), doing, lane.trip.detail() + loose(lane.trip, p));
         if (outcome == Skill.Outcome.RUNNING && lane.ticks < LIMIT) return;
         if (lane.end == null) tasks.cancel(lane.agent, p);
-        int got = p.getInventory().countItem(Items.SPRUCE_LOG), cut = 0, half = 0, left = 0;
+        int got = p.getInventory().countItem(lane.load.item()), cut = 0, half = 0, left = 0, going = 0, booked = 0;
+        // The next wood grows on the same cells, so what earlier loads have left in the book says nothing about these trees.
+        var book = book(tasks);
+        book.removeAll(lane.book);
         for (var tree : lane.trees) {
             int standing = (int) tree.stream().filter(at -> p.level().getBlockState(at).is(BlockTags.LOGS)).count();
             if (standing == tree.size()) continue;
             cut++;
             if (standing == 0) continue;
-            half++;
-            left += standing;
+            // A neighbour whose own wood is bare comes here to fell. A tree in somebody's hands is not left, and one in the book gets its second visit.
+            boolean held = tree.stream().anyMatch(at -> tasks.claims().inUse(p, at)), known = book.stream()
+                    .anyMatch(entry -> tree.stream().anyMatch(at -> entry.cut.contains(at) || entry.seen.containsKey(at)));
+            if (held) going++;
+            else if (known) booked++;
+            else {
+                half++;
+                left += standing;
+            }
+            // Two large oaks can touch. The logs show whether this one was left half, or whether somebody only took the end of a limb that hung in the way.
+            var foot = tree.getFirst();
+            LOG.info("LAB_HALF wood={} run={} agent={} now={} foot={} shape=\"{}\" beside=\"{}\"", lane.load.name(), lane.load.run, lane.agent.alias(), held ? "going" : known ? "booked" : "left", foot.toShortString(),
+                    tree.stream().map(at -> (p.level().getBlockState(at).is(BlockTags.LOGS) ? "r" : "c") + at.subtract(foot).toShortString().replace(" ", "")).collect(Collectors.joining(" ")),
+                    lane.trees.stream().map(List::getFirst).filter(at -> at != foot && at.distSqr(foot) < 16 * 16).map(at -> at.subtract(foot).toShortString().replace(" ", "")).collect(Collectors.joining(" ")));
         }
-        LOG.info("LAB_LOAD wood={} run={} agent={} end={} logs={} ticks={} felling={} cut={} half={} left={} home={} saplings={} detail={}", lane.load.name(), lane.load.run, lane.agent.alias(), outcome, got,
-                lane.ticks, lane.felling, cut, half, left, Math.sqrt(p.blockPosition().distSqr(lane.mark)) < 6, p.getInventory().countItem(Items.SPRUCE_SAPLING), lane.trip.detail());
+        LOG.info("LAB_LOAD wood={} run={} agent={} end={} logs={} ticks={} felling={} cut={} half={} left={} going={} booked={} home={} saplings={} detail={}", lane.load.name(), lane.load.run, lane.agent.alias(), outcome, got,
+                lane.ticks, lane.felling, cut, half, left, going, booked, Math.sqrt(p.blockPosition().distSqr(lane.mark)) < 6, p.getInventory().countItem(Items.SPRUCE_SAPLING), lane.trip.detail());
         var tally = tallies.computeIfAbsent(lane.load.name(), w -> new Tally());
         tally.loads++;
         tally.logs += got;
@@ -176,6 +199,7 @@ public final class TimberPaceProbe implements SiteLab {
         tally.felling += lane.felling;
         tally.cut += cut;
         tally.half += half;
+        tally.booked += booked;
         tally.left += left;
         tally.each.add(got + "@" + lane.ticks);
         lane.time.forEach((what, n) -> tally.time.merge(what, n, Integer::sum));
@@ -208,11 +232,18 @@ public final class TimberPaceProbe implements SiteLab {
         if (trip instanceof SiteErrand) return "";
         if (!(peek(trip, "child") instanceof Gather gather) || !(peek(gather, "outstanding") instanceof Integer open) || open == 0) return "";
         var text = new StringBuilder(" loose=" + open);
-        for (var item : p.level().getEntitiesOfClass(ItemEntity.class, p.getBoundingBox().inflate(8, 9, 8), item -> item.getItem().is(Items.SPRUCE_LOG)))
+        for (var item : p.level().getEntitiesOfClass(ItemEntity.class, p.getBoundingBox().inflate(8, 9, 8), item -> item.getItem().is(net.minecraft.tags.ItemTags.LOGS)))
             text.append(String.format(" [%.1f %.1f %.1f %s on %s seen=%s]", item.getX() - p.getX(), item.getY() - p.getY(), item.getZ() - p.getZ(), item.onGround() ? "lies" : "falls",
                     net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(p.level().getBlockState(BlockPos.containing(item.getX(), item.getY() - 0.05, item.getZ())).getBlock()).getPath(),
                     p.hasLineOfSight(item)));
         return text.toString();
+    }
+
+    /** The trees that somebody means to come back to, each by itself: two entries at the same place are two trees. */
+    private static Set<Treetops.Tree> book(Tasks tasks) {
+        Set<Treetops.Tree> trees = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (var tree : (java.util.Collection<?>) peek(tasks.claims().treetops, "pending")) trees.add((Treetops.Tree) tree);
+        return trees;
     }
 
     private static Object peek(Object owner, String name) {

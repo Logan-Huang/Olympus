@@ -112,6 +112,9 @@ final class YardWatch {
         if (columns.size() > KEPT) columns.pollFirstEntry();
     }
 
+    /** Somebody has filled something there. The column counts again as soon as it is seen again. */
+    void forget(BlockPos pos) { if (columns.remove(key(pos)) != null) changed = true; }
+
     private static long key(BlockPos pos) { return (long) pos.getX() << 32 | pos.getZ() & 0xffffffffL; }
 
     private static Area area(int x, int y, int z, List<Area> buildings, int margin) {

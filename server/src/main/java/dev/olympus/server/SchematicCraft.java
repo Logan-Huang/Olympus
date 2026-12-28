@@ -147,7 +147,9 @@ final class SchematicCraft implements Skill {
                 }
                 if (p.getEyePosition().distanceTo(Vec3.atCenterOf(table)) > 4.3) {
                     var walk = route.tick(p, Vec3.atBottomCenterOf(table), 1.8);
-                    return walk == Navigator.Result.WALKING ? Outcome.RUNNING : fail(p, "cannot reach crafting table");
+                    if (walk == Navigator.Result.WALKING) return Outcome.RUNNING;
+                    Workshop.missed(p, table);
+                    return fail(p, "cannot reach crafting table");
                 }
                 route.stop(p);
                 if (!p.onGround() || around.tick(p, table)) return Outcome.RUNNING;
