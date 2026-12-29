@@ -94,6 +94,27 @@ class StockpileTest {
         assertNull(Stockpile.drawn(Map.of(), Map.of()));
     }
 
+    /** Seed 4 of the 26th of December: a plain of snow, no tree within 64 blocks, 50 logs of oak 290 blocks away and 420 of spruce around it. */
+    @Test void withoutATreeAtTheSiteTheNextWoodDecides() {
+        var asked = new java.util.ArrayList<Integer>();
+        java.util.function.IntFunction<Map<String, Integer>> plain = ring -> {
+            asked.add(ring);
+            return ring < 256 ? Map.of() : ring < 512 ? Map.of("spruce", 20) : Map.of("spruce", 420, "oak", 50);
+        };
+        assertEquals("spruce", Stockpile.drawn(Map.of("bread", 18), plain));
+        assertEquals(java.util.List.of(64, 128, 256, 512), asked);
+        asked.clear();
+        assertEquals("oak", Stockpile.drawn(Map.of("oak_log", 80), plain), "a load in the boxes, as before");
+        assertEquals(java.util.List.of(64), asked);
+        assertEquals("birch", Stockpile.drawn(Map.of(), ring -> ring < 128 ? Map.of("birch", 70) : Map.of("birch", 70, "oak", 900)), "nobody walks past the wood at the site");
+        assertEquals("oak", Stockpile.drawn(Map.of(), ring -> ring < 512 ? Map.of() : Map.of("oak", 30, "birch", 12)), "less than a load, and still more than of any other");
+        assertEquals("spruce", Stockpile.drawn(Map.of("oak_log", 13), ring -> ring < 256 ? Map.of() : ring < 512 ? Map.of("spruce", 17) : Map.of("oak", 30, "spruce", 25)),
+                "few of any, and those nearest count");
+        assertEquals("spruce", Stockpile.drawn(Map.of("bread", 62), ring -> ring < 256 ? Map.of() : Map.of("spruce", 5)), "less than a tree is still a sign of what grows there");
+        assertEquals("oak", Stockpile.drawn(Map.of(), ring -> ring < 256 ? Map.of("birch", 3) : Map.of("birch", 3, "oak", 30)), "a whole tree says more than a part of one");
+        assertNull(Stockpile.drawn(Map.of(), ring -> Map.of()));
+    }
+
     /** Two of twenty-five in the pit beside the four who go for wood. In a small crew nobody is left for it. */
     @Test void twoDigBesideTheOthers() {
         assertFalse(Stockpile.spare(25, 4, false));

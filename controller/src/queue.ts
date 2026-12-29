@@ -2,11 +2,13 @@ import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
 import type { Drawing } from './house-drawing.js';
 
+export const maxDesignMs = 15 * 60_000;
+
 export const QueueOptionsSchema = z.strictObject({
   concurrency: z.int().min(1).max(8).default(1),
   capacity: z.int().min(1).max(128).default(16),
   minIntervalMs: z.int().min(0).max(60_000).default(500),
-  timeoutMs: z.int().min(10).max(300_000).default(40_000),
+  timeoutMs: z.int().min(10).max(maxDesignMs).default(40_000),
   retries: z.int().min(0).max(4).default(2),
   backoffMs: z.int().min(1).max(30_000).default(500),
   failureLimit: z.int().min(1).max(20).default(3),
@@ -14,7 +16,7 @@ export const QueueOptionsSchema = z.strictObject({
 });
 export type QueueOptions = z.input<typeof QueueOptionsSchema>;
 
-export type FailureCode = 'capacity' | 'circuit_open' | 'deadline' | 'unavailable'
+export type FailureCode = 'capacity' | 'circuit_open' | 'deadline' | 'unavailable' | 'stream_lost' | 'provider_http'
   | 'invalid_response' | 'wrong_model' | 'budget' | 'closed' | 'preempted' | 'limit' | 'session' | 'refused';
 
 export class InferenceError extends Error {

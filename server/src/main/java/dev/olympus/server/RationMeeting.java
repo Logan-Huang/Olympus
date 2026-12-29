@@ -10,6 +10,24 @@ final class RationMeeting {
     private static final int DETOUR_DISTANCE = 38;
     private BlockPos shoulder;
     private boolean attempted;
+    private int catchUpUntil;
+
+    // Only one player moves for the last step. A failed close approach can
+    // leave the thrower below a ledge while the recipient waits just above.
+    boolean offerCatchUp(int tick) {
+        if (catchUpUntil != 0) return false;
+        catchUpUntil = tick + 80;
+        return true;
+    }
+
+    boolean catchingUp() { return catchUpUntil > 0; }
+
+    boolean waitForCatch(int tick, boolean levelAndClose) {
+        if (!catchingUp()) return false;
+        if (!levelAndClose && tick < catchUpUntil) return true;
+        catchUpUntil = -1;
+        return false;
+    }
 
     BlockPos detour(EntityPlayerMPFake walker, boolean close) {
         if (shoulder != null && (close || Vec3.atBottomCenterOf(shoulder)

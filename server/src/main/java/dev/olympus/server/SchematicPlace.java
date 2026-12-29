@@ -37,10 +37,10 @@ final class SchematicPlace {
     /** What the last search, or the last click that did not place, ran into. */
     static ClickStats.Miss miss = ClickStats.Miss.NONE;
 
-    /** Height of a slab, stair tread or carpet the feet stand on inside their own cell. */
+    /** Match the collision surface used by the stance check, including 15/16-high paths and farmland. */
     static double lift(net.minecraft.world.level.BlockGetter level, BlockPos feet) {
         var shape = level.getBlockState(feet).getCollisionShape(level, feet);
-        return shape.isEmpty() ? 0 : Math.min(0.55, shape.max(Direction.Axis.Y));
+        return shape.isEmpty() ? 0 : shape.max(Direction.Axis.Y);
     }
 
     static Vec3 eye(net.minecraft.world.level.BlockGetter level, BlockPos stance) {

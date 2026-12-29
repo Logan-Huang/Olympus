@@ -178,6 +178,12 @@ final class Scouts {
     /** Whether to tell whoever ordered the house. Two have come home from far out without any, when all of the near circle has been looked at, or there is nothing left to look at. */
     boolean lost(String item, int out) { return never != null && never.contains(item) && (empty >= EACH || out == 0 && !open() && !beyond()); }
 
+    /**
+     * They have been everywhere they go, and nobody knows a place for it. All that is left is a long way out with a pack for a stack of it, see {@link TimberSearch}. What
+     * somebody has seen is an ordinary load, however far off it is, and a second kind of trip for the same wood would bring most of it twice.
+     */
+    boolean spent(String item, int out) { return unseen.contains(item) && (lost(item, out) || out == 0 && !open() && !beyond()); }
+
     Way next() { return within() ? inner.removeFirst() : near.isEmpty() ? outwards(null) : near.removeFirst(); }
 
     /** Where a scout goes on that has come to the end of its way, or null for home. The nearest side close by first. */

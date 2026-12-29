@@ -67,7 +67,7 @@ export function useDesk(m:Monitor,{book,edit,base,editBase,scale}:Work) {
         if(!plan?.grid || (fit&&!withinFit(plan,fit))) throw Error('The schematic does not fit this plot.');
         const {width,depth,height,grid}=plan;
         edit(old=>append(old,{...settings,compact:{width,depth,height,grid},title:plan.name,
-          source:'GPT-6.3 Astra · xhigh',detail:grid.blocks.toLocaleString()+' blocks'}));
+          source:'GPT-6.3 Astra · xhigh',detail:grid.blocks.toLocaleString()+' blocks'},order.prompt));
         scale(studioSize(order.size));
         return 'Astra schematic ready for survival review.';
       }
@@ -75,7 +75,7 @@ export function useDesk(m:Monitor,{book,edit,base,editBase,scale}:Work) {
       if(fit&&!withinFit(planOf(review),fit)) throw Error('Astra drew into the steep or wet part of this plot. Generate it again or move the center.');
       const made={...settings,drawing,title:drawing.title??settings.title,source:(alias?alias+' · ':'')+'GPT-6.3 Astra · xhigh',
         detail:review.blocks.toLocaleString()+' blocks in '+drawing.strokes.length+' strokes'} as Edition;
-      edit(old=>append(old,made));
+      edit(old=>append(old,made,order.prompt));
       scale(studioSize(order.size));
       return 'Astra drawing ready for survival review.';
     }

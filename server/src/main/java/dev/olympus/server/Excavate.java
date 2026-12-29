@@ -11,6 +11,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
@@ -138,6 +139,8 @@ final class Excavate implements Skill {
     // A trapped swimmer can open a single dry tread from a stationary
     // surface cell. No submerged work, floor cuts, ore or bare-hand mining.
     private BlockPos wetOrigin;
+    /** Ticks after which a cut without the right tool is given up. */
+    static final int WASTE = 320;
 
     static Excavate wetStep(Claims claims, BlockPos from, BlockPos pos, BlockState state, Vec3 point) {
         int rise = pos.getY() - from.getY();
@@ -440,7 +443,7 @@ final class Excavate implements Skill {
     }
 
     static boolean allowed(BlockState state) {
-        return brush(state) || soil(state) || loose(state) || ore(state) || stairRock(state)
+        return brush(state) || state.is(Blocks.SNOW) || soil(state) || loose(state) || ore(state) || stairRock(state)
                 || state.is(Blocks.SANDSTONE) || state.is(Blocks.RED_SANDSTONE) || state.is(Blocks.CALCITE)
                 || state.is(Blocks.SMOOTH_BASALT) || state.is(Blocks.DRIPSTONE_BLOCK) || state.is(Blocks.CLAY);
     }
@@ -496,6 +499,11 @@ final class Excavate implements Skill {
     Excavate waste() { waste = true; return this; }
     Excavate tunnelCut() { tunnelling = true; return this; }
 
+    // Silk Touch lifts a clay block, but the seam collects clay balls.
+    static boolean yieldsClayBalls(ItemEnchantments enchantments) {
+        return enchantments.keySet().stream().noneMatch(key -> key.is(Enchantments.SILK_TOUCH));
+    }
+
     private boolean equip(EntityPlayerMPFake player) {
         if (kind == Kind.NETHER_HARVEST) {
             int slot = netherTool(player, seen);
@@ -514,7 +522,7 @@ final class Excavate implements Skill {
             return Craft.select(player, player.getInventory().getFreeSlot());
         }
         boolean snowCap = kind == Kind.HAUL && snowCap(seen)
-                || kind == Kind.UNBURY && seen.is(Blocks.POWDER_SNOW);
+                || kind == Kind.UNBURY && seen.is(Blocks.POWDER_SNOW) || seen.is(Blocks.SNOW);
         if (!snowCap && !soil(seen) && !brush(seen) && !loose(seen) && !seen.is(Blocks.CLAY)) {
             int slot = pick(player, seen);
             if (tunnelling && slot >= 0) {
@@ -535,9 +543,11 @@ final class Excavate implements Skill {
         }
         var inv = player.getInventory();
         // In a full pack or without a shovel, hand-clear the snow without earning snowballs.
-        if (!snowCap || MenuActions.hasRoom(player, new ItemStack(Items.SNOWBALL, 4))) {
+        // A layer of it is gone in half a second by hand, and nobody wants a snowball for each step.
+        if (!snowCap || !seen.is(Blocks.SNOW) && MenuActions.hasRoom(player, new ItemStack(Items.SNOWBALL, 4))) {
             boolean plain = kind == Kind.HAUL || emergencyStair && inv.getFreeSlot() < 0;
             for (int i = 0; i < 36; i++) if (inv.getItem(i).is(ItemTags.SHOVELS)
+                    && (kind != Kind.OUTCROP || !seen.is(Blocks.CLAY) || yieldsClayBalls(inv.getItem(i).getEnchantments()))
                     && (!plain || !inv.getItem(i).isEnchanted() && FieldTools.ordinary(inv.getItem(i))))
                 return Craft.select(player, i);
         }
@@ -548,7 +558,7 @@ final class Excavate implements Skill {
     }
 
     private boolean appropriate(EntityPlayerMPFake player) {
-        if (kind == Kind.HAUL && snowCap(seen) && !player.getMainHandItem().isDamageableItem()) return true;
+        if ((kind == Kind.HAUL && snowCap(seen) || seen.is(Blocks.SNOW)) && !player.getMainHandItem().isDamageableItem()) return true;
         return waste || (kind == Kind.ESCAPE ? player.getMainHandItem().isEmpty() : player.hasCorrectToolForDrops(seen));
     }
 
@@ -620,7 +630,7 @@ final class Excavate implements Skill {
                     && (pos.getY() == player.getBlockY() || pos.getY() == player.getBlockY() + 1)
                     && pos.atY(player.getBlockY()).distManhattan(player.blockPosition()) == 1;
         };
-        if (++ticks > (waste || kind == Kind.ESCAPE ? 320 : 160) || wetOrigin == null && !player.onGround() || !player.isAlive()
+        if (++ticks > (waste || kind == Kind.ESCAPE ? WASTE : 160) || wetOrigin == null && !player.onGround() || !player.isAlive()
                 || (emergencyStair ? !uphill(player) : kind != Kind.UNBURY
                     && (player.getHealth() <= 6 || player.getFoodData().getFoodLevel() == 0))
                 || !permitted

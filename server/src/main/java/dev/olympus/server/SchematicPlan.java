@@ -680,14 +680,14 @@ final class SchematicPlan {
         var inputs = new TreeMap<String, Integer>();
         for (var b : bill.entrySet()) {
             String bark = SchematicRules.unstripped(b.getKey());
-            inputs.merge(bark == null ? b.getKey() : bark, b.getValue(), Integer::sum);
+            inputs.merge(b.getKey().equals("grass_block") ? "dirt" : bark == null ? b.getKey() : bark, b.getValue(), Integer::sum);
         }
         var planned = SchematicMaterials.plan(inputs, Map.of(), recipes, SOURCES, SKILLS);
         var lines = new ArrayList<Line>();
         for (var b : bill.entrySet()) {
             String bark = SchematicRules.unstripped(b.getKey());
-            boolean mine = planned.acquirable().contains(bark == null ? b.getKey() : bark);
-            String source = !mine ? "supply" : bark != null ? "strip with axe" : SOURCES.contains(b.getKey()) ? "gather"
+            boolean mine = planned.acquirable().contains(b.getKey().equals("grass_block") ? "dirt" : bark == null ? b.getKey() : bark);
+            String source = !mine ? "supply" : b.getKey().equals("grass_block") ? "grow on dirt" : bark != null ? "strip with axe" : SOURCES.contains(b.getKey()) ? "gather"
                     : SMELTED.contains(b.getKey()) ? "smelt" : "craft";
             lines.add(new Line(b.getKey(), b.getValue(), mine ? "buildable" : "supplied", source));
         }
@@ -702,7 +702,7 @@ final class SchematicPlan {
         if (result.unsupported().cardinality() > 0)
             notes.add(result.unsupported().cardinality() + " blocks have no buildable support path");
         if (settled.changed() > 0) notes.add(settled.changed() + " cells of covered ground are built as dirt or netherrack, which they would turn into");
-        if (bill.containsKey("grass_block")) notes.add("Grass blocks need Silk Touch or an existing supply.");
+        if (bill.containsKey("grass_block")) notes.add("Grass grows on dirt from nearby grass. Only isolated spots need a grass block or Silk Touch.");
         if (bill.keySet().stream().anyMatch(id -> SchematicRules.unstripped(id) != null))
             notes.add("Workers can strip matching logs and wood in place with an axe.");
         if (hung != drawn) notes.add("Some doors swing the other way: the game hangs a door on the wall beside it");

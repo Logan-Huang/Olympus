@@ -21,6 +21,7 @@ final class KitchenGarden {
     private BlockPos unreachable;
     private int revisit;
     private int nextMealCheck;
+    private int nextHelper;
     private int failedReturns;
     private int nextSurvey;
     private int nextSeedTrip;
@@ -65,8 +66,23 @@ final class KitchenGarden {
 
     // The location alone is not proof of food. Limit speculative trips
     // across the whole crew, including right after planting or a visit.
-    boolean worthChecking(int tick) { return field != null && tick >= nextMealCheck; }
+    boolean available(int tick) { return field != null && tick >= nextHelper; }
+    boolean worthChecking(int tick) { return available(tick) && tick >= nextMealCheck; }
     void checking(int tick) { nextMealCheck = tick + 3600; }
+
+    // Do not send another helper to this aisle before the first takes
+    // the actual lease. A different field can be worked in the meantime.
+    void dispatch(int tick) {
+        nextHelper = tick + 200;
+        checking(tick);
+    }
+
+    RiversideGarden plant(EntityPlayerMPFake p, Tasks tasks, boolean terrace) {
+        return new RiversideGarden(tasks, completed -> {
+            field = completed;
+            checking(p.level().getServer().getTickCount());
+        }, terrace);
+    }
 
     void loaf() { baked++; }
 
@@ -80,7 +96,7 @@ final class KitchenGarden {
 
     Civilization.Decision plan(Agent agent, EntityPlayerMPFake p, Tasks tasks, int turns) {
         var inv = p.getInventory();
-        int wheat = inv.countItem(Items.WHEAT);
+        int wheat = Progression.count(p, Items.WHEAT);
         int seeds = RiversideGarden.seeds(p);
         int tick = p.level().getServer().getTickCount();
         if (tick >= nextPantry && wheat < 3) {
@@ -170,14 +186,12 @@ final class KitchenGarden {
             }
             boolean terrace = terraceFirst || inland && !triedTerrace && fieldMisses % 3 == 2;
             triedTerrace |= terrace;
-            return decision(2, new RiversideGarden(tasks, completed -> {
-                field = completed;
-                checking(p.level().getServer().getTickCount());
-            }, terrace), seeds, wheat);
+            return decision(2, plant(p, tasks, terrace), seeds, wheat);
         }
         // Saved locations guide travel. Require fresh evidence of the source and path.
         if (!field.accessible(p, tasks.claims())) return decision(3, null, seeds, wheat);
         var center = field.center();
+        if (!available(tick) || !tasks.claims().availableStation(p, center)) return decision(3, null, seeds, wheat);
         if (p.position().distanceToSqr(Vec3.atBottomCenterOf(center)) > 0.64) {
             if (tick >= revisit && p.blockPosition().distSqr(center) < 128 * 128) {
                 checking(tick);

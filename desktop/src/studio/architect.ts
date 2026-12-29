@@ -79,7 +79,7 @@ export function surroundings(surface:MapSurface|undefined, x:number,z:number, si
 // Only surface pixels from the chosen plot inform the local foundation.
 // Find the largest rectangle through the marked centre that avoids cliffs,
 // deep drops and water. Keep the original dimensions as the map envelope.
-export function terrainFit(surface:MapSurface|undefined, center:{x:string;z:string}|undefined, size:Size) {
+export function terrainFit(surface:MapSurface|undefined, center:{x:string;z:string}|undefined, size:Size,terrace=false) {
   if(!surface||!center||![center.x,center.z].every(v=>/^-?\d{1,8}$/.test(v.trim()))) return;
   const x=Number(center.x),z=Number(center.z);
   const grid=surroundings(surface,x,z,size);
@@ -90,12 +90,14 @@ export function terrainFit(surface:MapSurface|undefined, center:{x:string;z:stri
   const map=surfaceIndex({...surface,tiles:surface.tiles.filter(t=>
     t.x>=((x-cx)>>4)&&t.x<=((x-cx+width-1)>>4)&&t.z>=((z-cz)>>4)&&t.z<=((z-cz+depth-1)>>4))});
   const base=grid.near[1]-1;
+  // Surveyed drawings budget cut and fill again against their actual footprint.
+  const allowance=terrace?9:3;
   const bands=Array.from({length:depth},(_,j)=>{
     let left=0, right=width;
     for(let i=0;i<width;i++){
       const p=surfaceAt(map,{x:x+i-cx,z:z+j-cz});
       if(!p||p.block==='log'||p.block==='leaves') continue;
-      if(!['water','ice','lava'].includes(p.block)&&p.y<=base+3&&p.y>=base-3) continue;
+      if(!['water','ice','lava'].includes(p.block)&&Math.abs(p.y-base)<=allowance) continue;
       if(i<=cx) left=i+1;
       if(i>=cx) right=Math.min(right,i);
     }

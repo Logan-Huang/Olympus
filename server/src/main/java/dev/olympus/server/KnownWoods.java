@@ -1,6 +1,7 @@
 package dev.olympus.server;
 
 import java.util.BitSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TreeMap;
@@ -17,6 +18,11 @@ final class KnownWoods {
     /** Columns of leaves for each log: a small oak or birch has five logs under some twenty of them. */
     static final int COLUMNS = 4;
     private final LinkedHashMap<Long, Map<String, BitSet>> chunks = new LinkedHashMap<>();
+    /** The highest leaf that somebody has seen in each column, {@link #GROUND} above its height and zero for none. As many chunks. */
+    private final Map<Long, short[]> tops = new HashMap<>();
+    private static final int GROUND = 65;
+    /** Blocks of a crown over the highest leaf of a column that somebody has seen. From the ground nobody sees the last one. */
+    private static final int OVER = 6;
 
     private static long key(int x, int z) { return (long) x << 32 | z & 0xffffffffL; }
 
@@ -27,14 +33,24 @@ final class KnownWoods {
         return CraftPlan.woods().contains(tree) ? tree : null;
     }
 
-    void seen(String item, int x, int z) {
+    void seen(String item, int x, int y, int z) {
         String wood = wood(item);
         if (wood == null) return;
         long key = key(x >> 4, z >> 4);
         var here = chunks.get(key);
         chunks.putLast(key, here == null ? here = new TreeMap<>() : here);
-        here.computeIfAbsent(wood, tree -> new BitSet(256)).set((x & 15) | (z & 15) << 4);
-        if (chunks.size() > LIMIT) chunks.pollFirstEntry();
+        int column = (x & 15) | (z & 15) << 4;
+        here.computeIfAbsent(wood, tree -> new BitSet(256)).set(column);
+        var top = tops.computeIfAbsent(key, none -> new short[256]);
+        top[column] = (short) Math.max(top[column], y + GROUND);
+        if (chunks.size() > LIMIT) tops.remove(chunks.pollFirstEntry().getKey());
+    }
+
+    /** Whether snow at this height lies on a crown: somebody has seen leaves in the same column not far below. When the tree is felled the snow lies on the ground. */
+    boolean under(int x, int y, int z) {
+        var top = tops.get(key(x >> 4, z >> 4));
+        int leaf = top == null ? 0 : top[(x & 15) | (z & 15) << 4];
+        return leaf > 0 && y + GROUND > leaf && y + GROUND - leaf <= OVER;
     }
 
     /**

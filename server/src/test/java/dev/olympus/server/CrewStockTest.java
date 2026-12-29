@@ -10,6 +10,24 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CrewStockTest {
+    @Test void wrenstepCountsPartialIngredientsOnceAndRoundsRecipeBatches() {
+        var bill = Map.of("bricks", 6, "brick_wall", 1, "flower_pot", 1, "mossy_cobblestone", 34, "glass_pane", 4);
+        var needs = CrewStock.inputs(bill, Map.of("glass", 4));
+        assertEquals(new CrewStock.Inputs(51, 34, 2, 0), needs);
+        assertEquals(23, needs.brings(Map.of("clay_ball", 20, "moss_block", 1, "glass", 2), 0));
+        assertEquals(new CrewStock.Inputs(31, 33, 0, 0), CrewStock.inputs(bill,
+                Map.of("clay_ball", 20, "moss_block", 1, "glass", 6)));
+        assertEquals(0, needs.brings(Map.of("moss_carpet", 16, "clay", 4, "glass_bottle", 4), 0));
+    }
+
+    @Test void existingProductsAndAlternativesReduceTheIngredientCall() {
+        var bill = Map.of("brick_wall", 1, "flower_pot", 1, "mossy_stone_bricks", 2, "glass_pane", 17);
+        var partial = CrewStock.inputs(bill, Map.of("bricks", 5, "brick", 5, "vine", 1, "glass_pane", 1, "glass", 5));
+        assertEquals(new CrewStock.Inputs(2, 1, 1, 0), partial);
+        assertEquals(4, partial.brings(Map.of("clay_ball", 64, "moss_block", 64, "vine", 64, "glass", 64), 0));
+        assertFalse(CrewStock.inputs(bill, Map.of("brick_wall", 1, "flower_pot", 1, "vine", 2, "glass", 12)).missing());
+    }
+
     private static Hand<String> hand(String who, int held) {
         return new Hand<>(who, true, 0, 1, false, held, 0, Promise.NONE, 0, 0);
     }

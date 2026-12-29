@@ -56,6 +56,9 @@ final class TimberRun {
      */
     static boolean leave(int missing, int unseen) { return missing > 0 && unseen >= WORTH * missing; }
 
+    /** Whether a trunk begins so far above the walker that the way there leads up a bank. One block is a step on any ground. */
+    static boolean uphill(double above) { return above >= 2; }
+
     /** Ticks after the last blow when the search for a log out of sight begins, and what a log from another tree costs, the way included. */
     static final int SEARCH = 40, PRICE = 90;
 

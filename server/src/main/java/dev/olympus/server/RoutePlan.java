@@ -24,6 +24,10 @@ final class RoutePlan {
         default boolean met(Cell cell, double y) { return false; }
         /** Whether anybody is near at all. */
         default boolean company() { return false; }
+        /** See {@link LandRoute.Eyes#slopes}. */
+        default boolean slopes(Cell cell, double from) { return false; }
+        /** Whether nobody may dig a step out of this ground. */
+        default boolean fixed(Cell cell, double y) { return false; }
         /** How much of this budget is left for one of many who plan in the same tick. */
         default int share(int budget) { return budget; }
         /** From here on in this tick whoever can be pushed aside without harm is no longer in the way. */
@@ -120,6 +124,8 @@ final class RoutePlan {
                 @Override public double height() { return ground.eyes(); }
                 @Override public boolean met(Cell cell, double y) { return ground.met(cell, y); }
                 @Override public boolean company() { return ground.company(); }
+                @Override public boolean slopes(Cell cell, double from) { return ground.slopes(cell, from); }
+                @Override public boolean fixed(Cell cell, double y) { return ground.fixed(cell, y); }
                 @Override public LandRoute.Look look(Cell cell, double from) { return dry(ground.across(cell, from), from); }
             };
             if (!wide.advance(eyes, 4 * budget)) return false;

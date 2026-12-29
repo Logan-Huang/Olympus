@@ -171,6 +171,8 @@ final class LiveSnapshot implements AutoCloseable {
     private final LiveTerrain terrain;
     private final LiveSurface surface;
     GroveChart groves() { return surface.groves; }
+    /** The chart draws a crown under snow where the crew has seen the leaves of it. */
+    void woods(KnownWoods seen) { surface.woods = seen; }
     StudioPalette palette() { return surface.palette(); }
     /** What the whole crew knows how to build with. Shared by all residents and saved with the world. */
     Discoveries discoveries() { return surface.discoveries(); }
@@ -181,6 +183,7 @@ final class LiveSnapshot implements AutoCloseable {
     /** The wood to draw a house in at this place, or null for whatever grows there. */
     String wood(BlockPos center) { return access.wood(center, storage, surface.groves); }
     DistrictLayout.Chart districtChart() { return surface.districtChart(); }
+    DistrictLayout.Chart districtChart(DistrictLayout.Under seen) { return surface.districtChart(seen); }
     private List<DistrictJobs.View> projects = List.of();
     private List<Site> sites = List.of();
     void projects(List<DistrictJobs.View> views) { projects = List.copyOf(views); }

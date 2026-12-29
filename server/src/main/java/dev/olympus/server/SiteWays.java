@@ -138,6 +138,7 @@ final class SiteWays {
                 return !ground.known(cell) && cell.y() >= house.top(cell.x(), cell.z()) || ground.clear(cell);
             }
             @Override public boolean known(Cell cell) { return ground.known(cell); }
+            @Override public boolean planted(Cell soil) { return ground.planted(soil); }
         };
         SchematicRoute.reach(above, landings, Double.NaN, min, max, ABOVE, true).forEach((feet, reach) ->
                 ways.putIfAbsent(feet, new Way(StationPlan.WALK * reach.cost(), 0, false, from.get(reach.start()))));

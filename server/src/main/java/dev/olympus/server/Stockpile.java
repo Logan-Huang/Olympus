@@ -192,6 +192,34 @@ final class Stockpile {
                 .map(Map.Entry::getKey).orElse(null);
     }
 
+    /** Blocks around a site in which it asks for trees, one after the other. As far as anybody walks for a load. */
+    static final int[] RINGS = {MaterialDesk.TREES, 128, 256, 512, MaterialTrip.KNOWN};
+
+    /**
+     * The same with trees from further away when there is no load of any wood at the site: the first ring in which the crew knows of one, or else the wood
+     * whose trees stand nearest. On a plain of snow on the 26th December nobody knew a tree within 64 blocks. The house was drawn in oak, as always, and the oaks
+     * that anybody had seen were fifty logs. Later the choice there was between 25 logs of spruce, 17 of them within 256 blocks, and 30 of oak beyond that. Where few
+     * trees are known, the numbers say little about what grows there: the houses of oak came to 302, 380 and 393 blocks, those of spruce to 715 and 719. In the second of
+     * these somebody had seen five logs of spruce and no other tree. That says more than nothing does. Null when nobody has seen any.
+     * @param trees logs of each wood within so many blocks, asked for one ring after the other until one is enough
+     */
+    static String drawn(Map<String, Integer> goods, java.util.function.IntFunction<Map<String, Integer>> trees) {
+        String nearest = null, only = null;
+        for (int ring : RINGS) {
+            var seen = trees.apply(ring);
+            String wood = drawn(goods, seen);
+            if (wood != null) return wood;
+            if (nearest == null) nearest = most(seen, SupplyPlan.TREE);
+            if (only == null) only = most(seen, 1);
+        }
+        return nearest == null ? only : nearest;
+    }
+
+    /** The wood with the most logs, and with so many at least. */
+    private static String most(Map<String, Integer> seen, int least) {
+        return seen.entrySet().stream().filter(e -> e.getValue() >= least).max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(null);
+    }
+
     /** Stays in the pack of everybody. */
     static int own(String item) { return kind(item) == Kind.SAND ? 0 : item.endsWith("_planks") ? 4 * OWN_LOGS : kind(item) == Kind.WOOD ? OWN_LOGS : OWN_STONES; }
 

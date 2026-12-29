@@ -13,6 +13,8 @@ final class Claims {
     /** Crafting tables only. */
     private final SharedUse<GlobalPos, Skill> benches = new SharedUse<>();
     private final Map<java.util.UUID, Skill> animals = new HashMap<>();
+    boolean animalFree(java.util.UUID id) { return !animals.containsKey(id); }
+
     boolean reserveAnimal(java.util.UUID id, Skill skill) {
         var holder = animals.putIfAbsent(id, skill);
         return holder == null || holder == skill;
@@ -83,14 +85,15 @@ final class Claims {
                 || !vision.forage.sighted(log, player.getBlockX(), player.getBlockZ(), MaterialTrip.KNOWN, now)) return null;
         nextSupplyGrove = now + 5;
         return chart.choose(player.getBlockX(),player.getBlockY(),player.getBlockZ(),now,
-                c -> permitted(player,c) && vision.forage.stands(log, c.x(), c.z(), now),GroveChart.SUPPLY_RANGE);
+                c -> permitted(player,c) && !vision.forage.spent(log, c.x(), c.z(), now) && vision.forage.stands(log, c.x(), c.z(), now),GroveChart.SUPPLY_RANGE);
     }
 
-    GroveChart.Crown grove(ServerPlayer player, BlockPos origin, double radius) {
+    GroveChart.Crown grove(ServerPlayer player, BlockPos origin, double radius, EmptyGroves empty) {
         var level = player.level();
         if (level != level.getServer().overworld()) return null;
         return chart.choose(player.getBlockX(), player.getBlockY(), player.getBlockZ(), level.getServer().getTickCount(),
-                c -> Math.hypot(origin.getX() - c.x(), origin.getZ() - c.z()) <= radius && permitted(player, c));
+                c -> Math.hypot(origin.getX() - c.x(), origin.getZ() - c.z()) <= radius
+                        && (empty == null || empty.allows(c)) && permitted(player, c));
     }
 
     void surveyedForWood(ServerPlayer player) {
@@ -210,6 +213,16 @@ final class Claims {
         return false;
     }
 
+    /** A mate has a tree within so many blocks. It may give up on that or leave another one, so nobody else can say yet that nothing is left there. */
+    boolean felling(ServerPlayer player, BlockPos at, int within) {
+        for (var entry : holders.entrySet()) {
+            var key = entry.getKey();
+            if (entry.getValue() instanceof Gather && key.dimension() == player.level().dimension() && Math.abs(key.pos().getX() - at.getX()) <= within
+                    && Math.abs(key.pos().getZ() - at.getZ()) <= within) return true;
+        }
+        return false;
+    }
+
     private record Yard(net.minecraft.world.phys.AABB bounds, net.minecraft.world.phys.AABB margin,
                         int roof, BlockPos origin, CustomHouse custom) {
         boolean contains(BlockPos pos) { return margin.contains(net.minecraft.world.phys.Vec3.atCenterOf(pos)); }
@@ -282,7 +295,8 @@ final class Claims {
             var taken = e.getValue().bounds;
             if (e.getKey() != owner && Townscape.crowds(taken.minX, taken.minZ, taken.maxX, taken.maxZ, x, z, width, depth)) return true;
         }
-        return false;
+        // A house that waits for its crew keeps its ground. Right after a start nobody holds a yard there yet.
+        return drawn != null && drawn.waiting(x, z, width, depth);
     }
     /** Nearest public approach to the current work yard, clear of planned floors. */
     BlockPos crewApproach(BlockPos feet) {
@@ -299,7 +313,9 @@ final class Claims {
 
     BlockPos meetingPoint() {
         if (yards.isEmpty()) return null;
-        var yard = yards.values().iterator().next().margin;
+        var first = yards.entrySet().iterator().next();
+        if (first.getKey() instanceof SchematicBuild build) return build.rally();
+        var yard = first.getValue().margin;
         var center = yard.getCenter();
         return BlockPos.containing(center.x, yard.minY + 4, center.z);
     }
@@ -309,6 +325,12 @@ final class Claims {
         return !yards.isEmpty() || job != null && !job.state().equals("built") && job.workers().contains(agent.alias());
     }
     boolean inYard(BlockPos pos) { for (var yard : yards.values()) if (yard.contains(pos)) return true; return false; }
+    /** A house in here is still a building site, or one again. Where only a few blocks go back into it, people store and fetch as before: after a blast
+     * at the storehouse three planks of its roof were out of reach, and for ten minutes nobody brought anything there or took anything out. */
+    boolean closed(BlockPos pos) {
+        for (var e : yards.entrySet()) if (e.getValue().contains(pos) && (e.getKey() == null || !e.getKey().mends())) return true;
+        return false;
+    }
     /**
      * A step out of a hole goes on the list of the crew whose yard it stands in. Beside a house that is finished there is no
      * yard any more, and the crew next door takes it down.

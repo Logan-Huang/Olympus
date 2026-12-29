@@ -10,7 +10,7 @@ final class KnownWoodsTest {
     private final KnownWoods woods = new KnownWoods();
 
     private void look(String leaves, int chunkX, int chunkZ, int columns) {
-        for (int i = 0; i < columns; i++) woods.seen(leaves, chunkX * 16 + (i & 15), chunkZ * 16 + (i >> 4));
+        for (int i = 0; i < columns; i++) woods.seen(leaves, chunkX * 16 + (i & 15), 70, chunkZ * 16 + (i >> 4));
     }
 
     /** The chart has the leaves and people have seen of which tree they are, some of them twice and none of them all. */
@@ -33,6 +33,17 @@ final class KnownWoodsTest {
     @Test void aFelledWoodIsGone() {
         look("oak_leaves", 0, 0, 40);
         assertEquals(Map.of(), woods.logs(0, 0, 64, (x, z) -> 0));
+    }
+
+    /** On seed 4 551 of 580 columns with leaves had snow on top. From below people see the lower leaves of a crown. */
+    @Test void snowLiesOnACrownWhereSomebodyHasSeenLeaves() {
+        woods.seen("spruce_leaves", -20, 70, 35);
+        woods.seen("spruce_leaves", -20, 68, 35);
+        assertTrue(woods.under(-20, 71, 35) && woods.under(-20, 76, 35));
+        assertFalse(woods.under(-20, 77, 35), "a hill or a roof");
+        assertFalse(woods.under(-20, 65, 35), "the tree is gone and the snow lies on the ground");
+        assertFalse(woods.under(-21, 71, 35), "nobody has seen leaves there");
+        assertFalse(new KnownWoods().under(0, -64, 0));
     }
 
     @Test void leavesWithoutWoodAreNoTree() {

@@ -26,6 +26,8 @@ final class SchematicRoute {
         boolean clear(Cell cell);
         /** Whether anybody on the crew has seen this cell. */
         default boolean known(Cell cell) { return true; }
+        /** Farmland with a crop above. Called only when both cells are known. */
+        default boolean planted(Cell soil) { return false; }
         /** Only an observed, complete, dry rung on a verified backing. */
         default Facing rung(Cell cell) { return null; }
         default boolean plannedRung(Cell cell) { return false; }
@@ -43,6 +45,7 @@ final class SchematicRoute {
     static final double SAFE_DROP = 2.51, MAX_DROP = 4.01;
     /** A drop deeper than this can cost health. As many blocks of a way round are better, and only without one it is taken. */
     private static final double HURTS = 3.01, ROUND = 40;
+    private static final double FARMLAND_HEIGHT = 15.0 / 16;
 
     private SchematicRoute() {}
 
@@ -180,7 +183,15 @@ final class SchematicRoute {
         int top = from.y + (standing - from.y > 0.2 ? 2 : 1);
         for (int h = top; h >= next.y + 2; h--)
             if (!ground.clear(new Cell(next.x, h, next.z))) return false;
-        return true;
+        if (y - next.y == FARMLAND_HEIGHT && planted(ground, next)) return false;
+        // Momentum can carry the front of the body onto a raised bed beyond a narrow landing.
+        // A fall of at most half a block onto that bed cannot trample it.
+        return standing - (next.y + FARMLAND_HEIGHT) <= 0.5
+                || !planted(ground, next.offset(next.x - from.x, 0, next.z - from.z));
+    }
+
+    private static boolean planted(Ground ground, Cell soil) {
+        return ground.known(soil) && ground.known(soil.offset(0, 1, 0)) && ground.planted(soil);
     }
 
     /** A shortcut must not turn an optional walk into a damaging drop. */

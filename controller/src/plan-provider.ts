@@ -1,3 +1,4 @@
+import { Agent } from 'undici';
 import { z } from 'zod';
 import { delayFor } from './api.js';
 import { houseContext, orderContext, repairContext } from './architect.js';
@@ -5,7 +6,7 @@ import { astraSchematic, maxSchematicChars } from './astra-schematic.js';
 import { designLimits, type Action } from './contracts.js';
 import { designBudget, reviewDesign, type Verdict } from './design-check.js';
 import { districtContext } from './district.js';
-import { DesignRefused, InferenceError } from './queue.js';
+import { DesignRefused, InferenceError, maxDesignMs } from './queue.js';
 import { prompt, parseJson, parsePlan, type ReasoningInput, type ReasoningProvider, type ProviderUsage } from './reasoning.js';
 import { slots, slotId } from './profiles.js';
 
@@ -15,37 +16,51 @@ export const manage = 'https://chatgpt.com/settings/usage';
 const models = z.object({ models: z.array(z.object({
   visibility: z.string(), slug: z.string(), display_name: z.string(),
 })).max(1000) });
+const streamEvent = z.object({ type: z.string(), item: z.object({ type: z.string() }).optional() });
 const completion = z.object({
   type: z.literal('response.completed'), response: z.object({
     status: z.literal('completed'),
     output: z.array(z.discriminatedUnion('type', [
       z.object({ type: z.literal('reasoning') }),
       z.object({ type: z.literal('message'), role: z.literal('assistant'),
+        phase: z.enum(['commentary', 'final_answer']).nullish(),
         content: z.tuple([z.object({ type: z.literal('output_text'), text: z.string().min(1).max(maxSchematicChars) })]) }),
-    ])).max(8),
+    ])).max(128),
     usage: z.object({ input_tokens: z.int().nonnegative(), output_tokens: z.int().nonnegative() }).optional(),
   }),
 });
 
-export async function limitedText(response: Response, limit = 512 * 1024) {
+async function* chunks(response: Response, limit: number) {
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     throw new InferenceError('unavailable');
   }
   const decoder = new TextDecoder('utf8', { fatal: true });
-  let result = '';
   let size = 0;
   const reader = response.body.getReader();
   try {
     for (;;) {
-      const part = await reader.read();
+      const part = await reader.read().catch(error => {
+        if (error instanceof DOMException) throw error;
+        throw new InferenceError('stream_lost');
+      });
       if (part.done) break;
       size += part.value.byteLength;
       if (size > limit) throw new InferenceError('invalid_response');
-      result += decoder.decode(part.value, { stream: true });
+      yield decoder.decode(part.value, { stream: true });
     }
-    return result + decoder.decode();
-  } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+    yield decoder.decode();
+  } finally {
+    // Do not hold a finished drawing open while the provider tears down the stream.
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export async function limitedText(response: Response, limit = 512 * 1024) {
+  let text = '';
+  for await (const chunk of chunks(response, limit)) text += chunk;
+  return text;
 }
 
 export async function catalog(token: TokenSupplier) {
@@ -64,29 +79,69 @@ const plain = { context: 4096, answer: 4096, stream: 512 * 1024 };
 const design = { context: 98_304, answer: maxSchematicChars, stream: 24 * 1024 * 1024 };
 /** One design: the first request and at most two that repair it. */
 const maxTries = 3;
+// Node's default five-minute idle timers can expire before a quiet xhigh response.
+// Only drawing requests use this pool. Their abort signal still covers the entire job.
+// @types/node pins older undici-types with a different overload for compose().
+const designPool = new Agent({ headersTimeout: maxDesignMs, bodyTimeout: maxDesignMs }) as unknown as NonNullable<RequestInit['dispatcher']>;
 /** The least time worth starting a repair with. It takes about as long as the answer before it. */
 const repairTime = 25_000;
 
 // No intermediate deltas are displayed or executed. Only a completed, tool-free response is usable.
-function readCompletion(text: string, limit: number) {
+async function readCompletion(response: Response, limits: typeof plain, headerless: boolean, stats?: ProviderUsage['lastDesign']) {
   let result: z.infer<typeof completion> | undefined;
-  for (const group of text.split(/\r?\n\r?\n/u)) {
+  let checkHeader = headerless;
+  function eventGroup(group: string) {
+    if (checkHeader && group.trim()) {
+      if (!/^(?:event: *response\.|data: *\{)/u.test(group.trimStart())) throw new InferenceError('invalid_response');
+      checkHeader = false;
+    }
     const data = group.split(/\r?\n/u).filter(line => line.startsWith('data:'))
       .map(line => line.slice(5).trimStart()).join('\n');
-    if (!data || data.trim() === '[DONE]') continue;
+    if (!data || data.trim() === '[DONE]') return;
+    if (stats) stats.events++;
     const event = parseJson(data);
-    const { type, item } = z.object({ type: z.string(), item: z.object({ type: z.string() }).optional() }).parse(event);
+    const info = streamEvent.safeParse(event);
+    if (!info.success) throw new InferenceError('invalid_response');
+    const { type, item } = info.data;
     if (item && item.type !== 'message' && item.type !== 'reasoning') throw new InferenceError('invalid_response');
     if (/failed|incomplete|error|tool_call|function_call|refusal/u.test(type)) throw new InferenceError('invalid_response');
     if (type === 'response.completed') {
       if (result) throw new InferenceError('invalid_response');
-      result = completion.parse(event);
+      if (stats) {
+        stats.stage = 'completion';
+        const envelope = z.object({ response: z.object({ output: z.array(z.unknown()) }) }).safeParse(event);
+        if (envelope.success) stats.outputs = envelope.data.response.output.length;
+      }
+      const parsed = completion.safeParse(event);
+      if (!parsed.success) throw new InferenceError('invalid_response');
+      result = parsed.data;
     }
   }
-  const messages = result?.response.output.filter(item => item.type === 'message');
-  if (!result || messages?.length !== 1 || !messages[0]) throw new InferenceError('invalid_response');
-  const answer = messages[0].content[0].text;
-  if (answer.length > limit || (answer.length > designLimits.answer && !answer.trimStart().startsWith('SCHEM '))) throw new InferenceError('invalid_response');
+  // CRLFs may straddle reads. Check all complete events in the batch, including duplicates and tools.
+  let pending = '';
+  const boundary = /\r?\n\r?\n/gu;
+  for await (const chunk of chunks(response, limits.stream)) {
+    boundary.lastIndex = Math.max(0, pending.length - 3);
+    pending += chunk;
+    let start = 0;
+    for (let match; (match = boundary.exec(pending)); ) {
+      eventGroup(pending.slice(start, match.index));
+      start = boundary.lastIndex;
+    }
+    pending = pending.slice(start);
+    if (result && (!pending.trim() || pending.trim() === 'data: [DONE]')) break;
+  }
+  if (pending.trim()) eventGroup(pending);
+  if (!result) throw new InferenceError('stream_lost');
+  const messages = result.response.output.filter(item => item.type === 'message');
+  const final = messages.at(-1);
+  // Allow explicit progress updates before a single final answer. Never guess which
+  // of several unlabelled messages to use, or promote commentary to a drawing.
+  if (!final || final.phase === 'commentary' || (messages.length > 1 &&
+      (final.phase !== 'final_answer' || messages.slice(0, -1).some(m => m.phase !== 'commentary'))))
+    throw new InferenceError('invalid_response');
+  const answer = final.content[0].text;
+  if (answer.length > limits.answer || (answer.length > designLimits.answer && !answer.trimStart().startsWith('SCHEM '))) throw new InferenceError('invalid_response');
   return { answer, usage: result.response.usage };
 }
 
@@ -225,23 +280,30 @@ export class ChatPlan {
     this.remaining--;
     if (this.remaining === 0) this.alert?.('cap');
     usage.requests++;
+    const stats: ProviderUsage['lastDesign'] = limits === design
+      ? { status: 0, events: 0, outputs: 0, stage: 'profile' } : undefined;
     try {
       return await this.request(input, content, model, usage,
-        AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.ceil(timeout)))]), limits);
+        AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.ceil(timeout)))]), limits, stats);
     } catch (error) {
       signal.throwIfAborted();
       usage.health = 'error';
       if (error instanceof DOMException && error.name === 'TimeoutError') throw new InferenceError('deadline');
       throw error instanceof InferenceError ? error : new InferenceError('unavailable');
-    } finally { usage.lastElapsedMs = performance.now() - start; }
+    } finally {
+      usage.lastElapsedMs = performance.now() - start;
+      if (stats) usage.lastDesign = stats;
+    }
   }
 
   private async request(input: ReasoningInput, content: string, model: string, usage: ProviderUsage,
-      signal: AbortSignal, limits: typeof plain): Promise<string> {
+      signal: AbortSignal, limits: typeof plain, stats?: ProviderUsage['lastDesign']): Promise<string> {
     const access = await this.token(signal);
     signal.throwIfAborted();
+    if (stats) stats.stage = 'connect';
     const response = await fetch('https://api.openai.com/v1/responses', {
       method: 'POST', redirect: 'error', signal,
+      ...(limits === design && { dispatcher: designPool }),
       headers: { authorization: 'Bearer ' + access, 'content-type': 'application/json', accept: 'text/event-stream' },
       body: JSON.stringify({
         model, stream: true, store: false, instructions: prompt(input).system,
@@ -249,6 +311,7 @@ export class ChatPlan {
         input: [{ role: 'user', content }],
       }),
     });
+    if (stats) stats.status = response.status;
     if (response.status === 429) {
       this.next = Math.max(this.next, performance.now() + delayFor(response.headers.get('retry-after')));
       this.alert?.('limit');
@@ -260,6 +323,10 @@ export class ChatPlan {
       await response.body?.cancel();
       throw new InferenceError('session');
     }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new InferenceError('provider_http');
+    }
     // Some plan streams omit Content-Type. Accept only a bounded SSE envelope
     // at this fixed HTTPS endpoint and still require a single tool-free completion.
     const media = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
@@ -267,11 +334,9 @@ export class ChatPlan {
       await response.body?.cancel();
       throw new InferenceError('invalid_response');
     }
-    const stream = await limitedText(response, limits.stream);
-    if (media === undefined && !/^(?:event: *response\.|data: *\{)/u.test(stream.trimStart())) {
-      throw new InferenceError('invalid_response');
-    }
-    const data = readCompletion(stream, limits.answer);
+    if (stats) stats.stage = 'stream';
+    const data = await readCompletion(response, limits, media === undefined, stats);
+    if (stats) stats.stage = 'drawing';
     usage.inputTokens += data.usage?.input_tokens ?? 0;
     usage.outputTokens += data.usage?.output_tokens ?? 0;
     return data.answer;

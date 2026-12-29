@@ -25,14 +25,30 @@ final class LostKinds {
     /** So many different residents have to come home without a piece, and nobody with one in between, before a known place counts for nothing. */
     static final int VAIN = 3;
 
-    /** Somebody has looked on every side. Or it takes iron, and nobody has some. Or the crew knows a place, and nobody gets there. */
-    private enum Why { UNFOUND, IRON, UNREACHED }
+    /** Somebody has looked on every side. Or it takes iron, and nobody has some. Or the crew knows a place, and nobody gets there. Or it has felled all the trees it knew. */
+    private enum Why { UNFOUND, IRON, UNREACHED, FELLED }
     private final Map<String, Why> lost = new TreeMap<>();
     private final Map<String, Set<UUID>> vain = new HashMap<>();
     private final Set<String> told = new HashSet<>();
     private int since = -1;
+    /** Since when the crew knows no more trees of a wood. */
+    private final Map<String, Integer> felled = new HashMap<>();
+    /** So long nobody has seen another one before the owner hears of it. */
+    static final int SURE = 400;
+    /** What somebody has brought after all since the owner heard that it was lacking, and what has been told of that. */
+    private final Set<String> again = new java.util.TreeSet<>(), toldAgain = new HashSet<>();
 
-    void unfound(String item) { lost.put(item, Why.UNFOUND); }
+    /** A wood of which people see some, and blocks to it. */
+    record Sighting(String log, int away) {}
+
+    void unfound(String item) { if (lost.get(item) != Why.FELLED) lost.put(item, Why.UNFOUND); }
+    /** Nothing is left to fell at any place that the crew knows. */
+    void felled(String log, int now) { if (lost.put(log, Why.FELLED) != Why.FELLED) felled.put(log, now); }
+    /** Somebody has stood in front of some, whatever came of it. So there is a way. */
+    void reached(String item) {
+        vain.remove(item);
+        lost.remove(item, Why.UNREACHED);
+    }
     void needsIron(String item) { lost.putIfAbsent(item, Why.IRON); }
     /** Somebody has seen some. That is no news, unless nobody gets there. */
     void found(String item) { if (lost.get(item) != Why.UNREACHED) lost.remove(item); }
@@ -51,14 +67,49 @@ final class LostKinds {
     void brought(String item) {
         vain.remove(item);
         lost.remove(item);
+        if (told.contains(item) && toldAgain.add(item)) again.add(item);
     }
+
+    /**
+     * What to tell now about a wood that has run out, or about something that somebody has brought after all, or null. One sentence for each kind, and one more when it changes.
+     * On seed 4 the owner read after 7,133 ticks that nobody could get to the oaks. The crew had been there and had felled them.
+     * @param other another wood that people have seen, or null
+     */
+    String change(String title, Map<String, Integer> due, int now, java.util.function.Function<String, Sighting> other) {
+        for (var item : List.copyOf(again)) {
+            again.remove(item);
+            if (due.getOrDefault(item, 0) > 0) return "The crew has found " + name(item) + " after all. " + title + " still takes " + due.get(item) + ".";
+        }
+        for (var item : lost.keySet()) {
+            if (lost.get(item) != Why.FELLED || now - felled.get(item) < SURE || due.getOrDefault(item, 0) <= 0 || !told.add(item)) continue;
+            var seen = other.apply(item);
+            return "The crew has cut all the " + tree(item) + " it knows, and " + title + " still takes " + due.get(item) + " logs."
+                    + (seen == null ? "" : " It has seen " + tree(seen.log()) + " " + blocks(seen.away()) + " blocks away.") + " Some " + tree(item) + " from you would help.";
+        }
+        return null;
+    }
+
+    /**
+     * What to tell when an order begins and the crew knows no such tree near the site. Whoever hears that at once can choose, and after six minutes they cannot.
+     * @param due logs that the house takes, @param own the nearest of that wood that somebody has seen, @param other the nearest of another wood. Null for none
+     */
+    static String distant(String title, String log, int due, Sighting own, Sighting other) {
+        return title + " takes " + due + " " + tree(log) + " logs, and the crew knows none near it. "
+                + (own != null ? "It has seen " + tree(log) + " " + blocks(own.away()) + " blocks away" + (other == null ? "" : " and " + tree(other.log()) + " " + blocks(other.away()))
+                : other != null ? "It has only seen " + tree(other.log()) + ", " + blocks(other.away()) + " blocks away" : "Nobody has seen any trees yet")
+                + ". That takes long, and some logs from you would help.";
+    }
+
+    /** Nobody counts the steps to a wood. */
+    private static int blocks(int away) { return Math.max(1, Math.round(away / 10f)) * 10; }
+    private static String tree(String log) { return log.substring(0, log.length() - "_log".length()).replace('_', ' '); }
 
     /**
      * What to tell now, or null.
      * @param due pieces of each raw material that the house still takes, @param walls those that hold something up, unlike a flower or a pot
      */
     String news(String title, Map<String, Integer> due, Set<String> walls, int now) {
-        var fresh = lost.keySet().stream().filter(item -> !told.contains(item) && due.getOrDefault(item, 0) > 0).sorted(worst(due, walls)).toList();
+        var fresh = lost.keySet().stream().filter(item -> !told.contains(item) && lost.get(item) != Why.FELLED && due.getOrDefault(item, 0) > 0).sorted(worst(due, walls)).toList();
         if (fresh.isEmpty()) {
             since = -1;
             return null;

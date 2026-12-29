@@ -645,7 +645,11 @@ final class Workshop {
     }
 
     static Installation fieldOven(Tasks tasks, EntityPlayerMPFake p) {
-        return installation(tasks, p, p.getDirection(), true, null);
+        return fieldOven(tasks, p, p.getDirection(), null);
+    }
+
+    static Installation fieldOven(Tasks tasks, EntityPlayerMPFake p, Direction forward, MineTrail trail) {
+        return installation(tasks, p, forward, true, trail);
     }
 
     /**
@@ -659,8 +663,8 @@ final class Workshop {
     }
 
     static Skill furnace(Tasks tasks, EntityPlayerMPFake p, Direction forward, MineTrail trail) {
-        var first = installation(tasks, p, forward, true, trail);
-        return first.looks() ? new Choice(actor -> installation(tasks, actor, forward, true, trail)) : first.action();
+        var first = fieldOven(tasks, p, forward, trail);
+        return first.looks() ? new Choice(actor -> fieldOven(tasks, actor, forward, trail)) : first.action();
     }
 
     // A furnace flush with the yard leaves a one-block pit when packed.

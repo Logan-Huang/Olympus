@@ -10,7 +10,21 @@ final class Groves {
     /** Groves for one load. After that it goes home with what there is. */
     static final int MOST = 3;
     /** {@link Gather} has seen to everything closer than this, and nobody walks further than that for the rest of a load. */
-    private static final int FELLED = 24, NEXT = 48;
+    static final int FELLED = 24, NEXT = 48;
+
+    /** A paid tree earns a fresh chance at the next one. Looking again at
+     * empty ground or recovering a borrowed lift log earns nothing. */
+    static final class Misses {
+        private int deferred;
+
+        boolean retry(boolean standing, int cut) {
+            return ++deferred <= (standing ? 6 : 2) + cut / 8;
+        }
+
+        void rescan(int before, int collected) {
+            if (collected > before) deferred = 0;
+        }
+    }
 
     /** @param before in the pack when the last grove was begun, @param groves felled so far. One that gave nothing was the last. */
     static boolean another(int due, int load, int before, int groves) {
@@ -28,6 +42,37 @@ final class Groves {
     static boolean same(int due, int load, int before, boolean bare, int spills) {
         return !bare && spills < SPILLS && load > before && due - load >= SupplyPlan.TREE;
     }
+
+    /** Blocks from home from which on the way there and back costs more than the search for another tree. */
+    static final int FAR = 2 * NEXT;
+
+    /**
+     * Whether somebody so far out goes on to the next tree that the crew has seen, instead of home. A block of way takes six ticks. So it looks as long as the
+     * way home would take without a new log, and half as long once it has half of its load. At a house on a snow plain 37 trips over 300 blocks brought ten logs
+     * each: most had turned round at the first spot that a mate had felled before them.
+     * @param home blocks to there, @param idle ticks since the last log, or since it reached the first tree
+     */
+    static boolean onward(int due, int load, double home, int idle) {
+        return home >= FAR && due - load >= SupplyPlan.TREE && idle <= home * (2 * load >= due ? 3 : 6);
+    }
+
+    /** Blocks from home from which on somebody looks about for another tree that nobody has seen yet. */
+    static final int OUT = NEXT + NEXT / 2;
+
+    /**
+     * Whether somebody who has cut the last tree in view, and nobody knows of another, walks on and looks for one. Close to home that is a waste, see
+     * {@link Gather#strays}. Far out one tree is a poor load: in the lab one went home over 87 blocks with four of 45 logs, and the next spruce stood 28 blocks
+     * further on. Half as long as for a tree that is known, since there may be none.
+     * @param home blocks from the last tree to there, @param idle ticks since the last log
+     */
+    static boolean ranges(int due, int load, double home, int idle) { return load > 0 && home >= OUT && due - load >= SupplyPlan.TREE && idle <= home * 3; }
+
+    /**
+     * Whether that tree lies near enough to the way home. Another trip would cost the whole way twice, so up to once of it more is a gain. With half of it
+     * somebody 126 blocks out went home with one tree, and the next one 54 blocks away was five blocks too far.
+     * @param on blocks to it, @param back from there to the house, @param home to the house from here
+     */
+    static boolean onTheWay(double on, double back, double home) { return on + back - home <= home; }
 
     /** Ticks that somebody still looks about who has reached a grove and found nothing free in it. */
     static final int VAIN = 600;

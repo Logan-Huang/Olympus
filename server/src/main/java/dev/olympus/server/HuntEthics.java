@@ -94,13 +94,18 @@ final class HuntEthics {
         return kills < MAX_KILLS && raw < ENOUGH_RAW;
     }
 
+    /** A hurt hunter still needs 18 food to regenerate. Save spare meals once fed. */
+    static boolean hungry(int food, float health) {
+        return food < 16 || MealPolicy.sore(food, health);
+    }
+
     /**
      * Leave on a long hunt in daylight when hungry. After dark go only when hunger is critical and
      * the hunter is armed. Combat permission and some health in reserve are always required.
      */
     static boolean permit(boolean day, int food, float health, boolean armed, boolean combat) {
-        if (!combat || health <= 6 || food >= 18) return false;
-        if (day) return MealPolicy.low(food, health) && health >= 8;
+        if (!combat || health <= 8 || food >= 18) return false;
+        if (day) return MealPolicy.low(food, health);
         return armed && food <= 6 && health >= 10;
     }
 }

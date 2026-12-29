@@ -32,8 +32,9 @@ class RoutePlanTest {
     }
 
     /** A hedge with a gap in the west, and straight ahead a cut three blocks deep. It is in view for so many blocks. */
-    private static RoutePlan.Ground cut(int length, LandRoute.Look end) {
+    private static RoutePlan.Ground cut(int length, LandRoute.Look end, boolean slope) {
         return new RoutePlan.Ground() {
+            @Override public boolean slopes(Cell cell, double from) { return slope; }
             @Override public Surface at(Cell cell) { return cell.z() > 0 ? Surface.UNKNOWN : new Surface(0, true); }
             @Override public LandRoute.Look across(Cell cell, double from) {
                 if (cell.z() <= 0) return cell.z() < -3 || Math.abs(cell.x()) > 9 || from < -1 ? LandRoute.Look.BARRIER : LandRoute.Look.floor(new Surface(0, true, true));
@@ -44,13 +45,21 @@ class RoutePlanTest {
         };
     }
 
-    private static boolean jumpsIn(int length) { return jumpsIn(length, LandRoute.Look.UNSEEN, -3); }
+    private static boolean jumpsIn(int length) { return jumpsIn(length, LandRoute.Look.UNSEEN, -3, false); }
 
-    private static boolean jumpsIn(int length, LandRoute.Look end, double goal) {
+    /** Within two pieces: where the first ends at the edge of the cut, somebody looks over it from there. */
+    private static boolean jumpsIn(int length, LandRoute.Look end, double goal, boolean slope) {
         var plan = new RoutePlan(4.5, goal, 20.5, 1, true);
-        plan.begin(new Cell(0, 0), new Surface(0, true), null);
-        for (int i = 0; i < 500 && !plan.advance(0.5, 0.5, cut(length, end), 12); i++) assertTrue(plan.searching());
-        return plan.take().stream().anyMatch(step -> step.y() < -1);
+        var from = new Cell(0, 0);
+        for (int piece = 0; piece < 2; piece++) {
+            plan.begin(from, new Surface(0, true), null);
+            for (int i = 0; i < 500 && !plan.advance(from.x() + 0.5, from.z() + 0.5, cut(length, end, slope), 12); i++) assertTrue(plan.searching());
+            var steps = plan.take();
+            if (steps.stream().anyMatch(step -> step.y() < -1)) return true;
+            if (steps.isEmpty()) return false;
+            from = steps.getLast().cell();
+        }
+        return false;
     }
 
     @Test void nobodyJumpsIntoAPitWhereAnotherWayMayLeadOn() {
@@ -61,8 +70,9 @@ class RoutePlanTest {
     }
 
     @Test void aHillsideThatGoesOnDownwardsIsNoPit() {
-        assertTrue(jumpsIn(4, LandRoute.Look.BELOW, -9), "the ground ends because it falls on, and the goal lies down there");
-        assertFalse(jumpsIn(4, LandRoute.Look.BELOW, -3), "the goal lies no lower, so whoever goes on down has to come up again");
-        assertFalse(jumpsIn(4, LandRoute.Look.UNSEEN, -9), "nobody knows what comes behind it");
+        assertTrue(jumpsIn(4, LandRoute.Look.BELOW, -9, true), "the ground ends because it falls on, and the goal lies down there");
+        assertFalse(jumpsIn(4, LandRoute.Look.BELOW, -9, false), "from the edge nothing shows behind it that somebody can walk down to");
+        assertFalse(jumpsIn(4, LandRoute.Look.BELOW, -3, true), "the goal lies no lower, so whoever goes on down has to come up again");
+        assertFalse(jumpsIn(4, LandRoute.Look.UNSEEN, -9, true), "nobody knows what comes behind it");
     }
 }

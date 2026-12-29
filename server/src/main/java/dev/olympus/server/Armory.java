@@ -9,6 +9,8 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * An unarmed worker makes a sword or a first axe from what it carries, and then a first pickaxe, with ordinary crafting: planks from
@@ -19,6 +21,8 @@ final class Armory extends JobSteps {
     private final Tasks tasks;
     private final Direction forward;
     private final CombatPlan.Arms arms;
+    private List<FrameKit.Batch> spare = List.of();
+    private int milled;
     private int step;
 
     private Armory(Tasks tasks, Direction forward, CombatPlan.Arms arms) {
@@ -30,7 +34,53 @@ final class Armory extends JobSteps {
     /** A job for the best sword the pack allows, or null without materials or a free slot. */
     static Armory start(Tasks tasks, EntityPlayerMPFake p) {
         var arms = arms(p);
-        return arms == null ? null : new Armory(tasks, p.getDirection(), arms);
+        if (arms == null) return null;
+        var job = new Armory(tasks, p.getDirection(), arms);
+        // In a necessary defence the normal recipe remains a last resort.
+        job.spare = milling(tasks, p, arms).batches();
+        return job;
+    }
+
+    static boolean optionalRematch(int escaped, int shooter, double distance, String reason, boolean answering, boolean urgent) {
+        return escaped >= 0 && escaped == shooter && distance > CombatPlan.ARCHER_RANGE
+                && reason.equals("hostile") && !answering && !urgent;
+    }
+
+    /** A paused expedition still owns its logs. Nested scouts are visible on the crew's active search list. */
+    static Milling milling(Tasks tasks, EntityPlayerMPFake p, CombatPlan.Arms order) {
+        if (order == null || order.plankBatches() == 0) return Milling.ORDINARY;
+        var owner = tasks.assignedBuilder(p);
+        if (owner == null) return Milling.ORDINARY;
+        if (tasks.job(owner) instanceof MaterialTrip trip && HouseEnvelope.log(trip.item()))
+            return milling(MenuActions.inventory(p), order.plankBatches(), trip.item()::equals);
+        for (var site : tasks.claims().sites()) {
+            if (!(site instanceof SchematicBuild build) || !build.active()
+                    || !(build.working(owner) || build.volunteers(owner))) continue;
+            var loads = build.scouting();
+            if (loads.stream().noneMatch(HouseEnvelope::log)) continue;
+            var due = build.due();
+            return milling(MenuActions.inventory(p), order.plankBatches(), id -> loads.contains(id)
+                    || SiteKiln.keepFuel(CraftPlan.logFamily(id) + "_planks", part -> due.getOrDefault(part, 0) > 0));
+        }
+        return Milling.ORDINARY;
+    }
+
+    record Milling(boolean needsFreight, List<FrameKit.Batch> batches) {
+        static final Milling ORDINARY = new Milling(false, List.of());
+    }
+
+    /** Price the entire sword including its bench before moving a log. Pin each alternative to its recipe family. */
+    static Milling milling(List<CraftPlan.Stack> pack, int count, Predicate<String> committed) {
+        if (count == 0 || pack.stream().noneMatch(s -> HouseEnvelope.log(s.id()) && committed.test(s.id())))
+            return Milling.ORDINARY;
+        var stock = pack.stream().filter(s -> {
+            var wood = CraftPlan.logFamily(s.id());
+            return wood != null && !wood.equals("bamboo") && !committed.test(StudioTimber.log(wood));
+        }).toList();
+        var plans = CraftPlan.prepare("planks", count, 2, stock);
+        if (plans.isEmpty()) return new Milling(true, List.of());
+        return new Milling(false, plans.get().stream()
+                .map(plan -> new FrameKit.Batch("planks", plan.output(), 1, Map.of())).toList());
     }
 
     static CombatPlan.Arms arms(EntityPlayerMPFake p) {
@@ -157,10 +207,11 @@ final class Armory extends JobSteps {
     @Override String name() { return "making a " + arms.recipe().replace('_', ' '); }
 
     @Override Skill next(EntityPlayerMPFake p) {
+        if (milled < spare.size()) return new Craft(spare.get(milled++));
         while (true) {
             switch (step++) {
                 case 0 -> {
-                    if (arms.plankBatches() > 0) return new Craft("planks", arms.plankBatches());
+                    if (spare.isEmpty() && arms.plankBatches() > 0) return new Craft("planks", arms.plankBatches());
                 }
                 case 1 -> {
                     if (arms.sticks() && p.getInventory().countItem(Items.STICK) < (arms.recipe().endsWith("axe") ? 2 : 1))

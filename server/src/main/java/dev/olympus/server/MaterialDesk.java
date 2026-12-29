@@ -81,7 +81,7 @@ final class MaterialDesk implements AutoCloseable {
     private static Map<String, Integer> due(LiveSnapshot.Project project) {
         if (!project.status().startsWith("preview")) return project.materials();
         var bill = new HashMap<String, Integer>();
-        for (var line : project.schematic().materials()) bill.merge(line.item(), line.count(), Integer::sum);
+        for (var line : project.schematic().materials()) bill.merge(line.item().equals("grass_block") ? "dirt" : line.item(), line.count(), Integer::sum);
         return bill;
     }
 
@@ -183,13 +183,20 @@ final class MaterialDesk implements AutoCloseable {
     /** Blocks round a site within which the crew fells the trees for it. The next load of that wood is a walk of half a minute. */
     static final int TREES = 64;
 
-    /** The wood to draw a house in at this place, see {@link Stockpile#drawn}. Everybody counts who comes when the site calls, not only the one who was asked. */
+    /**
+     * The wood to draw a house in at this place, see {@link Stockpile#drawn}. Everybody counts who comes when the site calls, not only the one who was asked.
+     * The furthest ring looks at 9,409 chunks, once for each question to the architect.
+     */
     String wood(BlockPos center, List<StorageLedger.Chest> storage, GroveChart chart) {
         var crew = server.overworld().players().stream().filter(EntityPlayerMPFake.class::isInstance).map(EntityPlayerMPFake.class::cast).toList();
         var goods = gathered(center, crew, storage);
-        Map<String, Integer> trees = forage == null ? Map.of() : forage.woods.logs(center.getX(), center.getZ(), TREES, chart::leaves);
-        String wood = Stockpile.drawn(goods, trees);
-        Olympus.LOG.info("event=house_wood at={} wood={} ready={} trees={}", center.toShortString(), wood, goods, trees);
+        var rings = new java.util.TreeMap<Integer, Map<String, Integer>>();
+        String wood = Stockpile.drawn(goods, ring -> {
+            Map<String, Integer> trees = forage == null ? Map.of() : forage.woods.logs(center.getX(), center.getZ(), ring, chart::leaves);
+            rings.put(ring, trees);
+            return trees;
+        });
+        Olympus.LOG.info("event=house_wood at={} wood={} ready={} trees={}", center.toShortString(), wood, goods, rings);
         return wood;
     }
 

@@ -725,9 +725,15 @@ final class PitLoad implements Skill {
         }
         int wide = 2 * AROUND + 1;
         var terrain = new NavigationTerrain(p);
+        var walked = new NavigationTerrain(p, false).overDrifts();
         for (int i = 0; i < LOOKS && looked < wide * wide; i++, looked++) {
             var cell = new NavigationRoute.Cell(seen.getX() + looked % wide - AROUND, seen.getZ() + looked / wide - AROUND);
             var top = terrain.at(cell);
+            if (!top.usable() && top != NavigationRoute.Surface.DANGER) {
+                // Thin snow is swept with the first cut. The strict view counts it as something in the way, and on a snow plain it had no ground at all.
+                var snowy = walked.at(cell);
+                if (snowy.usable() && p.level().getBlockState(BlockPos.containing(cell.x() + 0.5, snowy.y() + 0.01, cell.z() + 0.5)).is(Blocks.SNOW)) top = snowy;
+            }
             ground.put(cell, top);
             // Water lies up to three blocks lower than the bank. A look that meets nothing goes on one deeper.
             for (int deep = 0; deep < 3 && !top.usable(); deep++) {

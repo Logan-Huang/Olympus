@@ -67,4 +67,11 @@ class TimberRunTest {
         assertFalse(TimberRun.waits(false, 18));
         assertFalse(TimberRun.waits(true, 1), "in the shaft it falls along");
     }
+
+    @Test void aTrunkUpOnABankIsReachedOverTheBank() {
+        assertTrue(TimberRun.uphill(10));
+        assertTrue(TimberRun.uphill(2));
+        assertFalse(TimberRun.uphill(1), "a step on any ground");
+        assertFalse(TimberRun.uphill(-3), "down the bank at the walker's own height");
+    }
 }

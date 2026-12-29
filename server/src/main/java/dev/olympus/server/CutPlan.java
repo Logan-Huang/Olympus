@@ -41,6 +41,15 @@ final class CutPlan {
     /** What the bench would take for so many of the item and the stonecutter would not, in raw pieces. */
     static int saved(Recipe cut, Function<String, List<Recipe>> crafts, int due) {
         String input = cut.slots().getFirst().getFirst();
+        // A brick wall costs a whole row pair even when the drawing needs just one.
+        if (cut.output().equals("brick_wall") && input.equals("bricks")) {
+            int blocks = Integer.MAX_VALUE;
+            for (var r : crafts.apply(cut.output())) {
+                if (r.slots().stream().allMatch(slot -> slot.contains(input)))
+                    blocks = Math.min(blocks, Math.ceilDiv(due, r.count()) * r.slots().size());
+            }
+            if (blocks != Integer.MAX_VALUE) return blocks - Math.ceilDiv(due, cut.count());
+        }
         double bench = bench(cut.output(), input, crafts, 0);
         return Double.isInfinite(bench) ? 0 : (int) ((Math.ceil(bench * due) - Math.ceilDiv(due, cut.count())) * worth(input));
     }

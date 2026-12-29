@@ -117,6 +117,19 @@ final class SiteStage {
         }
     }
 
+    /** The crew has looked all round the site already and found none of these, see {@link Scouts}. What follows is one trip with a pack for a whole load, and a scene for that begins here. */
+    static void looked(SchematicBuild site, String... unseen) {
+        try {
+            var field = SchematicBuild.class.getDeclaredField("scouts");
+            field.setAccessible(true);
+            var scouts = (Scouts) field.get(site);
+            forget(scouts, "inner", "near", "far", "last");
+            scouts.look(List.of(unseen), true, true);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
     static void check(boolean valid, String message) {
         if (!valid) throw new AssertionError(message);
     }

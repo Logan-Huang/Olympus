@@ -3,6 +3,8 @@ package dev.olympus.server;
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.stats.Stats;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -14,6 +16,7 @@ final class RecoverySearch {
     private int nextEscape, escapeAttempts;
     private int nextSupport;
     private boolean checkedGround;
+    private PackPayment payment;
     private EntityPlayerMPFake helper;
     private Walk meeting;
     private int retryMeeting;
@@ -23,14 +26,19 @@ final class RecoverySearch {
     private int nextSpace, nextField, packing;
     private final RecoveryProgress progress = new RecoveryProgress();
     private final java.util.LinkedHashMap<BlockPos, MealPolicy.Miss> delayed = new java.util.LinkedHashMap<>();
-    private int nextPantry, nextCache;
+    private int nextPantry, nextCache, nextPackedMeal;
     private RecoveryPantry pantry;
+    private GradedReturn graded;
     private final CarriedRock rationHand = new CarriedRock();
     private int foodBefore;
     private String waitingFor = "";
     private final ForageCircuit circuit = new ForageCircuit();
+    private final Stranded stranded = new Stranded();
+    private YardStep step;
     private final java.util.Set<NavigationRoute.Cell> missed = new java.util.LinkedHashSet<>();
     private boolean foraging;
+    private BlockPos forageFrom;
+    private NavigationRoute.Cell forageGoal;
     private BlockPos lastDoor, start, around, checkedCrown;
     private BlockPos lostLanding;
     private int turns, lastGain;
@@ -46,6 +54,8 @@ final class RecoverySearch {
     String detail() {
         if (helper != null && (meeting != null || waitingForHelper > 0)) return "meeting " + helper.getScoreboardName() + " for food";
         if (pantry != null && action instanceof Walk) return "walking to the crew pantry for food";
+        if (graded != null) return "walking down to the crew for help";
+        if (step != null) return "taking one safe step toward the crew";
         if (action instanceof Walk) return foraging ? "looking for food in the nearby grove" : "walking back to the house for help";
         if (action instanceof Hunt) return action.detail();
         return action == null ? waitingFor : action.detail();
@@ -67,11 +77,11 @@ final class RecoverySearch {
     }
 
     void tick(EntityPlayerMPFake p, Tasks tasks, Settlement town, boolean combat, int now, int waiting) {
-        tick(p, tasks, town, combat, now, waiting, () -> null);
+        tick(p, tasks, town, combat, now, waiting, null, () -> null);
     }
 
     void tick(EntityPlayerMPFake p, Tasks tasks, Settlement town, boolean combat, int now, int waiting,
-              java.util.function.Supplier<Skill> fieldMeal) {
+              Agent idle, java.util.function.Supplier<Skill> fieldMeal) {
         var claims = tasks.claims();
         int searching = progress.observe(now, p.getFoodData().getFoodLevel(), p.getHealth());
         waitingFor = "";
@@ -105,7 +115,7 @@ final class RecoverySearch {
         }
         // A fresh food delivery interrupts the homeward trip. Check the ground before risking an outing.
         if (action == null || action instanceof Walk || action instanceof CaveAscent) {
-            if (now >= nextDrop) {
+            if (now >= nextDrop || step != null) {
                 nextDrop = now + 36;
                 var drop = Provisions.rescueDrop(p, claims, overdue);
                 if (drop != null) {
@@ -138,17 +148,9 @@ final class RecoverySearch {
                     stop(p);
                     pantry = visit;
                     action = visit.use();
-                } else if (starving && waiting >= 40) {
+                } else if ((starving || overdue) && waiting >= 40) {
                     keepRationSlot(p, now);
-                    if (p.getInventory().getFreeSlot() < 0 && now >= nextCache) {
-                        nextCache = now + 200;
-                        var cache = tasks.mineStore.rationSpace(p, tasks);
-                        if (cache != null) {
-                            stop(p);
-                            action = cache;
-                            nextCache = now + 1200;
-                        }
-                    }
+                    if (starving && p.getInventory().getFreeSlot() < 0) makeRoom(p, tasks, idle, searching, now);
                 }
             }
         }
@@ -167,6 +169,7 @@ final class RecoverySearch {
         boolean canSearch = daylight && helper == null && waiting >= (starving ? 60 : 400)
                 && (starving || overdue || p.getHealth() >= 4 && p.getFoodData().getFoodLevel() >= 8 && !town.completed().isEmpty())
                 && p.level() == p.level().getServer().overworld() && !p.isInLiquid() && !p.isOnFire();
+        stranded.observe(p.blockPosition(), canSearch && p.getFoodData().getFoodLevel() == 0);
         if (canSearch && (action == null || action instanceof Walk) && now % 12 == 0) claims.vision.observe(p);
         if (foraging && !canSearch) stop(p);
         if (waiting >= (starving ? 12 : daylight ? 200 : 40) && (action == null || action instanceof Walk)
@@ -216,10 +219,18 @@ final class RecoverySearch {
                 boolean nearHome = closeToHome(p, town);
                 boolean exploring = canSearch && circuit.exploring(new NavigationRoute.Cell(p.getBlockX(), p.getBlockZ()), now, nearHome);
                 if ((goal == null || exploring) && canSearch && (starving || waiting >= 600 || nearHome)) {
-                    var next = claims.vision.forageSpot(p, claims, circuit);
+                    // Use an active yard only as a bearing for nearby grass. Never start a longer return here.
+                    var yard = goal == null && !nearHome && town.completed().isEmpty()
+                            && favorCrew(searching, p.getFoodData().getFoodLevel(), p.getHealth())
+                            ? claims.crewApproach(p.blockPosition()) : null;
+                    if (yard != null && (!ready(yard, now) || Protection.blocked(p.level(), yard))) yard = null;
+                    circuit.reconsider(p.blockPosition(), now, () -> forageExits(p));
+                    var next = claims.vision.forageSpot(p, claims, circuit, yard);
                     if (next != null) {
                         goal = next;
-                        circuit.remember(new NavigationRoute.Cell(goal.getX(), goal.getZ()));
+                        forageFrom = p.blockPosition();
+                        forageGoal = new NavigationRoute.Cell(goal.getX(), goal.getZ());
+                        circuit.remember(forageGoal);
                         foraging = true;
                     }
                 }
@@ -238,6 +249,29 @@ final class RecoverySearch {
                     Olympus.LOG.info("event={} agent={} destination={}",foraging ? "search_for_fruit"
                             : around != null ? "food_detour" : "return_for_food", p.getScoreboardName(),
                             (around == null ? goal : around).toShortString());
+                } else if (canSearch && overdue && !nearHome && town.completed().isEmpty()
+                        && GradedReturn.eligible(searching, p.getFoodData().getFoodLevel(), p.getHealth())) {
+                    // No food, helper, door or forage lead. Stay inside this yard on a witnessed descent.
+                    graded = GradedReturn.find(p, claims, pos -> ready(pos, now));
+                    if (graded != null) {
+                        lastGain = now;
+                        action = Walk.toSafety(p, graded.goal(), .45);
+                        Olympus.LOG.info("event=meal_floor agent={} destination={}", p.getScoreboardName(), graded.goal().toShortString());
+                    }
+                } else if (canSearch && checkedGround && !nearHome && town.completed().isEmpty()
+                        && p.getFoodData().getFoodLevel() == 0
+                        && idle != null && !tasks.busy(idle)) {
+                    switch (stranded.afterSearch(now, searching, overdue, p.getInventory().getFreeSlot() >= 0)) {
+                        case WAIT -> {}
+                        case RECHECK -> checkedGround = false; // Let the ordinary berry and drop check go first.
+                        case STEP -> {
+                            step = YardStep.find(p, claims, now);
+                            if (step != null) {
+                                lastDoor = null;
+                                action = Walk.toSafety(p, step.goal(), .18);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -248,7 +282,7 @@ final class RecoverySearch {
                     p.getScoreboardName(), searching, p.getInventory().getFreeSlot() < 0, daylight, CaveAscent.landingView(p));
             return;
         }
-        if (pantry == null && starving && action instanceof Walk && !foraging && lastDoor != null && p.onGround()
+        if (graded == null && pantry == null && starving && action instanceof Walk && !foraging && lastDoor != null && p.onGround()
                 && !p.blockPosition().equals(checkedCrown) && p.blockPosition().distSqr(lastDoor) >= 32 * 32) {
             checkedCrown = p.blockPosition().immutable();
             var down = ShelfDescent.fromCrown(p);
@@ -260,7 +294,7 @@ final class RecoverySearch {
         }
         // A sequence of valid short legs may be carrying the patient back
         // down the same slope, or even out of range of their own home.
-        if (pantry == null && action instanceof Walk && !foraging && around == null && lastDoor != null && p.onGround()) {
+        if (graded == null && pantry == null && action instanceof Walk && !foraging && around == null && lastDoor != null && p.onGround()) {
             double distance = Math.sqrt(p.blockPosition().distSqr(lastDoor));
             if (distance + (distance < 32 ? 2 : 5) < closest) {
                 closest = distance;
@@ -278,7 +312,17 @@ final class RecoverySearch {
                 return;
             }
         }
-        var result = action.tick(p);
+        boolean unsafe = graded != null && (!canSearch || starving || !graded.valid(p, claims, now - lastGain))
+                || step != null && (!canSearch || idle == null || tasks.busy(idle) || !town.completed().isEmpty()
+                        || !step.valid(p, claims, now));
+        var result = unsafe ? Skill.Outcome.FAILED : action.tick(p);
+        // The first ground scan can fail before it ever checks a bush. Wait for the
+        // fletching job to finish taking back its table before allowing one more scan.
+        if (payment != null && result != Skill.Outcome.RUNNING && payment.freedRoom(action, result,
+                p.getStats().getValue(Stats.ITEM_CRAFTED, Items.ARROW), p.getInventory().getFreeSlot())) {
+            checkedGround = false;
+            stranded.paidRoom(now);
+        }
         // A lateral bearing is only a search direction. Resume the real
         // route as soon as we reach its neighbourhood on stable footing.
         if (around != null && p.onGround() && (!descending() || p.getY() <= around.getY() + 1)
@@ -313,7 +357,22 @@ final class RecoverySearch {
                 settle = now + 10;
                 nextCook = settle;
             }
-            if (pantry == null && action instanceof Walk walk) {
+            if (step != null) {
+                checkedGround = false;
+                nextWalk = now + 90;
+                Olympus.LOG.info("event=meal_step agent={} from={} goal={} at={} result={}", p.getScoreboardName(),
+                        step.from().toShortString(), step.goal().toShortString(), p.blockPosition().toShortString(), result);
+            } else if (graded != null) {
+                if (result == Skill.Outcome.FAILED) defer(graded.goal(), now);
+                else delayed.remove(graded.goal());
+                nextWalk = now + 120;
+                checkedGround = false;
+            } else if (pantry == null && action instanceof Walk walk) {
+                if (foraging && result == Skill.Outcome.FAILED && walk.obstructed() && p.onGround()) {
+                    circuit.obstructed(forageFrom, forageGoal, p.blockPosition(), lastGain, now, () -> forageExits(p));
+                    if (p.getFoodData().getFoodLevel() == 0)
+                        stranded.blocked(forageFrom, p.blockPosition(), lastGain, now);
+                }
                 markLanding(p, walk, result);
                 nextWalk = now + (around != null ? 8 : starving ? 40 : 120);
                 // An exposed tread can belong to the mine we just escaped.
@@ -403,6 +462,126 @@ final class RecoverySearch {
         return walk;
     }
 
+    /** One real obstruction and two later empty forage decisions at the same landing. */
+    static final class Stranded {
+        enum Decision { WAIT, RECHECK, STEP }
+        private BlockPos landing;
+        private int since, emptyAt, retry, packedAt, paidAt;
+
+        void observe(BlockPos feet, boolean searching) {
+            if (!searching || !feet.equals(landing)) landing = null;
+        }
+
+        void blocked(BlockPos from, BlockPos feet, int start, int now) {
+            if (now < retry || now < start || now - start > 1 || !feet.equals(from)) return;
+            if (!feet.equals(landing) || now - since >= 3600) since = now;
+            landing = feet.immutable();
+            emptyAt = packedAt = paidAt = 0;
+        }
+
+        void paidRoom(int now) {
+            if (landing != null && packedAt != 0) paidAt = now;
+        }
+
+        // Fletching already forces a fresh ground search. Count the earlier empty
+        // forage turn only for the next ordinary decision after that search.
+        Decision afterSearch(int now, int searching, boolean overdue, boolean room) {
+            if (landing == null) return Decision.WAIT;
+            if (!room) {
+                if (packedAt == 0 || paidAt != 0) packedAt = now;
+                paidAt = 0;
+                return Decision.WAIT;
+            }
+            boolean fresh = paidAt != 0 && now > paidAt && now - paidAt <= 90 && now - packedAt >= 90;
+            packedAt = paidAt = 0;
+            if (fresh && now - since < 3600 && searching >= now - since) return step(now);
+            return overdue ? empty(now, searching) : Decision.WAIT;
+        }
+
+        Decision empty(int now, int searching) {
+            if (landing == null || !MealPolicy.endured(searching) || !MealPolicy.endured(now - since)) return Decision.WAIT;
+            if (now - since >= 3600) {
+                landing = null;
+                return Decision.WAIT;
+            }
+            if (emptyAt == 0) {
+                emptyAt = now;
+                return Decision.RECHECK;
+            }
+            if (now - emptyAt < 90) return Decision.WAIT;
+            return step(now);
+        }
+
+        private Decision step(int now) {
+            landing = null;
+            retry = now + 3600;
+            return Decision.STEP;
+        }
+    }
+
+    /** Never relay this local step into a trip. Witness the start, the destination and braking room anew. */
+    record YardStep(SchematicBuild site, BlockPos from, BlockPos yard, Direction side, int started) {
+        static YardStep find(EntityPlayerMPFake p, Claims claims, int now) {
+            var from = p.blockPosition();
+            if (claims.sites().size() != 1 || !(claims.sites().iterator().next() instanceof SchematicBuild site)
+                    || !site.active() || p.getDeltaMovement().horizontalDistance() > .025
+                    || Vec3.atBottomCenterOf(from).distanceToSqr(p.position()) > .15 * .15) return null;
+            var yard = claims.crewApproach(from);
+            var side = bearing(from, yard);
+            if (side == null || Provisions.witnessedMeal(p) != null) return null;
+            return new YardStep(site, from.immutable(), yard, side, now);
+        }
+
+        static Direction bearing(BlockPos from, BlockPos yard) {
+            if (yard == null || from.getY() < 48 || Math.abs(yard.getY() - from.getY()) > 16
+                    || from.closerThan(yard, 256) || !from.closerThan(yard, 1024)) return null;
+            return Direction.getApproximateNearest(yard.getX() - from.getX(), 0, yard.getZ() - from.getZ());
+        }
+
+        BlockPos goal() { return from.relative(side); }
+
+        boolean valid(EntityPlayerMPFake p, Claims claims, int now) {
+            if (!inLane(p.blockPosition(), now) || !site.active() || claims.sites().size() != 1 || !claims.sites().contains(site)
+                    || !yard.equals(claims.crewApproach(from)) || Protection.blocked(p.level(), yard)
+                    || !p.onGround() || p.getY() != from.getY() || p.hurtTime != 0 || p.isSprinting() || p.horizontalCollision
+                    || !Farm.ready(p, true) || p.getFoodData().getFoodLevel() != 0 || p.getInventory().getFreeSlot() < 0
+                    || MealRun.portions(p) != 0 || p.getInventory().countItem(net.minecraft.world.item.Items.WHEAT) >= 3) return false;
+            var terrain = new NavigationTerrain(p);
+            var target = new NavigationRoute.Step(new NavigationRoute.Cell(goal().getX(), goal().getZ()), goal().getY());
+            return Navigator.straightRun(p, terrain, target, .025)
+                    && claims.salvage.safePath(p, Vec3.atBottomCenterOf(goal()))
+                    && clear(from, side, at -> {
+                        for (int y = -1; y <= 1; y++) {
+                            var cell = at.above(y);
+                            if (!Protection.permits(p, cell) || claims.building(cell) || claims.inYard(cell)
+                                    || !claims.availableStation(p, cell)) return false;
+                        }
+                        return terrain.landing(at, side, 2) && p.level().getBlockState(at).isAir()
+                                && p.level().getBlockState(at.above()).isAir();
+                    });
+        }
+
+        boolean inLane(BlockPos feet, int now) {
+            return now >= started && now - started < 24 && (feet.equals(from) || feet.equals(goal()));
+        }
+
+        static boolean clear(BlockPos from, Direction side, java.util.function.Predicate<BlockPos> safe) {
+            return safe.test(from) && safe.test(from.relative(side)) && safe.test(from.relative(side, 2));
+        }
+    }
+
+    // Only a retry hint. Any new walk still plans and validates its own route.
+    private static int forageExits(EntityPlayerMPFake p) {
+        var terrain = new NavigationTerrain(p, false).onFoot();
+        var here = terrain.at(new NavigationRoute.Cell(p.getBlockX(), p.getBlockZ()));
+        int exits = 0;
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var step = new NavigationRoute.Cell(p.getBlockX() + side.getStepX(), p.getBlockZ() + side.getStepZ());
+            if (terrain.at(step).reachableFrom(here, p.getY())) exits |= 1 << side.get2DDataValue();
+        }
+        return exits;
+    }
+
     private void markLanding(EntityPlayerMPFake p, Walk walk, Skill.Outcome result) {
         if (result == Skill.Outcome.SUCCESS) missed.clear();
         else if (walk.obstructed() && p.onGround()) {
@@ -411,17 +590,54 @@ final class RecoverySearch {
         }
     }
 
-    // With no reachable shelf, keep an ordinary spare stack in an empty
+    record PackPayment(Skill job, int arrowsBefore) {
+        boolean freedRoom(Skill current, Skill.Outcome result, int arrowsCrafted, int freeSlot) {
+            return current == job && result == Skill.Outcome.SUCCESS && arrowsCrafted > arrowsBefore && freeSlot >= 0;
+        }
+    }
+
+    private void makeRoom(EntityPlayerMPFake p, Tasks tasks, Agent idle, int searching, int now) {
+        boolean due = now >= nextCache;
+        if (due) {
+            nextCache = now + 200;
+            var cache = tasks.mineStore.rationSpace(p, tasks);
+            if (cache != null) {
+                stop(p);
+                action = cache;
+                nextCache = now + 1200;
+                return;
+            }
+        }
+        if (idle == null || !PackedRation.eligible(p.getFoodData().getFoodLevel(), searching, action, foraging)) return;
+        boolean ordinary = due && action == null;
+        if (!ordinary && (now < nextPackedMeal || p.getOffhandItem().isEmpty()
+                || !PackedRation.nearby(p, tasks.claims()))) return;
+        var job = RecoveryPack.prepare(idle, p, tasks);
+        if (job == null) return;
+        if (foraging) {
+            // Only yield a speculative walk for a payable option. Let motion settle, then recheck from scratch.
+            stop(p);
+            nextPantry = now + 12;
+            nextWalk = now + 20;
+            return;
+        }
+        nextPackedMeal = now + 200;
+        nextDrop = now;
+        payment = new PackPayment(job, p.getStats().getValue(Stats.ITEM_CRAFTED, Items.ARROW));
+        action = job;
+    }
+
+    // With no reachable shelf, keep an ordinary stack in an empty
     // offhand so a real ration can land. Never displace a shield or totem.
     private void keepRationSlot(EntityPlayerMPFake p, int now) {
         if (now < nextSpace || p.getInventory().getFreeSlot() >= 0 || !rationHand.isEmpty()
                 || !p.getOffhandItem().isEmpty() || !p.onGround() || !Farm.ready(p, true)
                 || p.getInventory().countItem(net.minecraft.world.item.Items.SHIELD) != 0) return;
-        var cargo = BuildCargo.next(MenuActions.inventory(p), BuildCargo.RESERVED);
-        if (cargo == null || !rationHand.hold(p, cargo.item())) return;
+        var cargo = RationSpace.carry(MenuActions.inventory(p));
+        if (cargo.count() == 0 || !rationHand.hold(p, cargo.id(), cargo.count())) return;
         foodBefore = p.getFoodData().getFoodLevel();
         nextDrop = now;
-        Olympus.LOG.info("event=ration_hand agent={} item={}", p.getScoreboardName(), cargo.item());
+        Olympus.LOG.info("event=ration_hand agent={} item={} count={}", p.getScoreboardName(), cargo.id(), cargo.count());
     }
 
     // A confirmed donor's report gives the patient somewhere to go even before
@@ -455,7 +671,8 @@ final class RecoverySearch {
             Survival.inputs(p).stopMovement();
             return true;
         }
-        if (close && !crowded && p.distanceToSqr(helper) <= 16) {
+        boolean catchingUp = plan != null && plan.catchingUp();
+        if (close && !crowded && !catchingUp && p.distanceToSqr(helper) <= 16) {
             if (meeting != null || action != null) stop(p);
             keepRationSlot(p, now);
             if (now >= nextSpace && RationSpace.clear(p, helper)) nextSpace = now + 1200;
@@ -464,7 +681,7 @@ final class RecoverySearch {
         if (meeting == null) {
             if (now < retryMeeting || !p.onGround()) return false;
             stop(p);
-            meeting = approach(p, helper.blockPosition(), crowded ? 1.55 : 3);
+            meeting = approach(p, helper.blockPosition(), catchingUp ? .82 : crowded ? 1.55 : 3);
             Olympus.LOG.info("event=meet_for_food agent={} donor={}", p.getScoreboardName(), helper.getScoreboardName());
         }
         var result = meeting.tick(p);
@@ -491,6 +708,10 @@ final class RecoverySearch {
                     || !p.level().getFluidState(hit.getBlockPos()).isEmpty()) return false;
         }
         return true;
+    }
+
+    static boolean favorCrew(int searching, int food, float health) {
+        return food > 6 && MealPolicy.critical(food, health) && MealPolicy.endured(searching);
     }
 
     private static boolean closeToHome(EntityPlayerMPFake p, Settlement town) {
@@ -554,10 +775,22 @@ final class RecoverySearch {
                 && p.getHealth() > 3 && Math.floorMod(p.level().getOverworldClockTime(),24000L)<12000L) {
             var here = p.blockPosition();
             var yard = claims.crewApproach(here);
-            if (yard!=null && ready(yard,now) && Math.abs(yard.getY()-here.getY())<=16
-                    && here.closerThan(yard,256) && Protection.permits(p,yard)) return yard;
+            if (yard != null && ready(yard, now) && !Protection.blocked(p.level(), yard)) {
+                var leg = yardLeg(here, yard, clearAbove);
+                if (leg != null && ready(leg, now) && Protection.permits(p, leg)) return leg;
+            }
         }
         return chosen;
+    }
+
+    /** A hurt scout outside local delivery range can still follow the active crew's
+     * bearing in daylight. A waypoint is only a direction for a cautious foodReturn walk. */
+    static BlockPos yardLeg(BlockPos here, BlockPos yard, boolean open) {
+        if (Math.abs(yard.getY() - here.getY()) > 16) return null;
+        if (here.closerThan(yard, 256)) return yard;
+        if (!open || !here.closerThan(yard, 1024)) return null;
+        var direction = Vec3.atCenterOf(yard).subtract(Vec3.atCenterOf(here)).horizontal().normalize();
+        return here.offset((int) Math.round(direction.x * 48), 0, (int) Math.round(direction.z * 48));
     }
 
     private static boolean openApproach(EntityPlayerMPFake p, int range) {
@@ -572,11 +805,16 @@ final class RecoverySearch {
     }
 
     void stop(EntityPlayerMPFake p) {
+        payment = null;
         pantry = null;
+        graded = null;
+        step = null;
         waitingFor = "";
         packing = 0;
         followingRim = false;
         foraging = false;
+        forageFrom = null;
+        forageGoal = null;
         around = null;
         if (meeting != null) meeting.stop(p);
         meeting = null;

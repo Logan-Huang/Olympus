@@ -4,6 +4,8 @@ import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -19,7 +21,7 @@ public final class RecoveryShiftProbe {
     private final Agent helper = new Agent("Hermes", "Hermes");
     private final BlockPos box = new BlockPos(3, -60, 0);
     private final UUID id = UUID.randomUUID();
-    private enum Mode { PANTRY, STORE, CHANGED_LOAD, BLOCKED }
+    private enum Mode { PANTRY, STORE, CHANGED_LOAD, BLOCKED, STACKED }
     private final Mode mode;
     private final BlockPos alternate = new BlockPos(-9, -60, 0);
     private int ticks, callbacks;
@@ -32,6 +34,7 @@ public final class RecoveryShiftProbe {
             case "storeResume" -> new RecoveryShiftProbe(Mode.STORE);
             case "loadResume" -> new RecoveryShiftProbe(Mode.CHANGED_LOAD);
             case "blockedDoor" -> new RecoveryShiftProbe(Mode.BLOCKED);
+            case "stackedCache" -> new RecoveryShiftProbe(Mode.STACKED);
             default -> null;
         };
     }
@@ -44,6 +47,7 @@ public final class RecoveryShiftProbe {
         var tasks = StockProbe.tasks();
         var level = p.level();
         if (mode == Mode.BLOCKED) return blockedDoor(p, h, tasks, command);
+        if (mode == Mode.STACKED) return stackedCache(p, tasks, command);
         if (++ticks == 1) {
             check(level.getSeed() == 20261217L && p.getInventory().isEmpty() && h.getInventory().isEmpty(),
                     "Use the empty phase 32 flat fixture");
@@ -202,6 +206,75 @@ public final class RecoveryShiftProbe {
                 && p.getInventory().countItem(Items.COBBLESTONE) == 128 && h.getInventory().countItem(Items.COBBLESTONE) == 64,
                 "Duplicate payment or lost load");
         Olympus.LOG.info("STORE_RESUME ticks={} secondMiner=paid staleVisit=retired stored=64", ticks);
+        return true;
+    }
+
+    private final java.util.Map<String, Integer> expected = new java.util.HashMap<>();
+
+    /** Bot1's observed pack on a synthetic clearing. All four straight tosses are blocked. */
+    private boolean stackedCache(EntityPlayerMPFake p, Tasks tasks, Consumer<String> command) {
+        var level = p.level();
+        var bag = p.getInventory();
+        if (++ticks == 1) {
+            check(level.getSeed() == 20261217L && bag.isEmpty() && tasks.storage().entries().isEmpty(),
+                    "Use the empty phase 32 flat fixture");
+            command.accept("mode Hermes manual");
+            level.getServer().tickRateManager().setTickRate(100);
+            var here = new BlockPos(0, 72, 0);
+            for (var pos : BlockPos.betweenClosed(here.offset(-6,-1,-6), here.offset(6,-1,6)))
+                level.setBlock(pos, Blocks.GRASS_BLOCK.defaultBlockState(), 2);
+            for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL)
+                level.setBlockAndUpdate(here.relative(side, 3), Blocks.STONE.defaultBlockState());
+            stand(p, here);
+            var pack = new ItemStack[] {
+                    new ItemStack(Items.COBBLESTONE,64), new ItemStack(Items.OAK_SAPLING,10), new ItemStack(Items.LEAF_LITTER,64),
+                    new ItemStack(Items.WHEAT_SEEDS,4), new ItemStack(Items.STONE_SWORD), new ItemStack(Items.STRING,2),
+                    new ItemStack(Items.WOODEN_AXE), new ItemStack(Items.STONE_AXE), new ItemStack(Items.OAK_PLANKS,37),
+                    new ItemStack(Items.SPIDER_EYE,2), new ItemStack(Items.PHANTOM_MEMBRANE,4), new ItemStack(Items.FURNACE,3),
+                    new ItemStack(Items.OAK_LOG,10), new ItemStack(Items.GRAVEL,6), new ItemStack(Items.FLINT),
+                    new ItemStack(Items.STONE_SHOVEL), new ItemStack(Items.ANDESITE,44), new ItemStack(Items.DIORITE,64),
+                    new ItemStack(Items.RAW_IRON,15), new ItemStack(Items.WHEAT), new ItemStack(Items.STONE_PICKAXE),
+                    new ItemStack(Items.WOODEN_PICKAXE), new ItemStack(Items.DIORITE,14), new ItemStack(Items.CRAFTING_TABLE,3),
+                    new ItemStack(Items.GUNPOWDER,7), new ItemStack(Items.STONE_SHOVEL), new ItemStack(Items.GRANITE,34),
+                    new ItemStack(Items.BONE_MEAL), new ItemStack(Items.COBBLESTONE_SLAB,16), new ItemStack(Items.EGG,4),
+                    new ItemStack(Items.COAL,10), new ItemStack(Items.CALCITE,2), new ItemStack(Items.RAW_COPPER,4),
+                    new ItemStack(Items.COBBLESTONE,64), new ItemStack(Items.DIRT,50), new ItemStack(Items.STICK,17)
+            };
+            for (int i = 0; i < pack.length; i++) {
+                bag.setItem(i, pack[i]);
+                expected.merge(LiveSnapshot.item(pack[i]), pack[i].getCount(), Integer::sum);
+            }
+            expected.put("oak_planks", 29);
+            p.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
+            p.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+            p.setHealth(6.18f);
+            p.getFoodData().setFoodLevel(0);
+            p.getFoodData().setSaturation(0);
+            check(bag.getFreeSlot() < 0 && MealPolicy.surplus(MenuActions.inventory(p)) == 2, "Wrong full pack");
+            command.accept("mode Demeter civilization");
+            return false;
+        }
+        check(ticks < 600 && p.isAlive(), "No cache meal " + tasks.storage().entries() + " " + MenuActions.inventory(p));
+        check(p.getOffhandItem().is(Items.SHIELD) && p.getItemBySlot(EquipmentSlot.CHEST).is(Items.IRON_CHESTPLATE),
+                "Lost protective equipment");
+        if (tasks.storage().entries().isEmpty()) return false;
+        var entry = tasks.storage().entries().getFirst();
+        if (!entry.crew() || entry.credited().isEmpty() || bag.getFreeSlot() < 0) return false;
+        var actual = new java.util.HashMap<>(entry.credited());
+        for (var stack : bag.getNonEquipmentItems())
+            if (!stack.isEmpty()) actual.merge(LiveSnapshot.item(stack), stack.getCount(), Integer::sum);
+        if (!picked) {
+            if (!actual.equals(expected)) return false;
+            var bread = new ItemEntity(level, p.getX(), p.getY(), p.getZ(), new ItemStack(Items.BREAD));
+            bread.setDeltaMovement(Vec3.ZERO);
+            check(level.addFreshEntity(bread), "No test ration");
+            picked = true;
+            return false;
+        }
+        if (p.getFoodData().getFoodLevel() == 0) return false;
+        check(actual.equals(expected) && entry.items().equals(entry.credited()), "Cache contents changed " + actual);
+        Olympus.LOG.info("STACKED_CACHE ticks={} food={} stored={} tables=3 planks=29", ticks,
+                p.getFoodData().getFoodLevel(), entry.credited());
         return true;
     }
 

@@ -11,6 +11,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class NearbyWorkTest {
     private static final int HELD = 3, FETCH = 0;
 
+    @Test void aRepeatedlyMissedRoofStairStillBeatsFetchingAnUnfundedWall() {
+        int stair = NearbyWork.priority(true, false, false, false);
+        assertEquals(HELD, stair);
+        assertTrue(NearbyWork.better(NearbyWork.band(18, 65, stair >= 2), stair, 30,
+                NearbyWork.band(13, 0, false), FETCH, 1));
+        assertEquals(0, NearbyWork.priority(false, true, false, false));
+        assertEquals(2, NearbyWork.priority(false, true, false, true));
+    }
+
     @Test void whatThePackPaysForComesBeforeATripForTheWall() {
         int wall = NearbyWork.band(5, 0, false), roof = NearbyWork.band(9, 0, true);
         assertTrue(NearbyWork.better(roof, HELD, 1, wall, FETCH, 20));

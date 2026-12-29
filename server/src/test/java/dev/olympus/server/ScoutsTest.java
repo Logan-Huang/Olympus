@@ -199,6 +199,9 @@ class ScoutsTest {
             assertFalse(scouts.sends(25, 0));
             assertTrue(scouts.holds("spruce_log", 25, 0), "Nobody goes for it on its own either");
             assertTrue(scouts.lost("spruce_log", 0));
+            assertTrue(scouts.spent("spruce_log", 0), "Only a long way out for a stack is left");
+            assertFalse(scouts.spent("oak_log", 0), "Somebody knows where that one stands");
+            assertFalse(new Scouts().spent("spruce_log", 0));
             scouts.look(List.of("mud"), early, true);
             scouts.look(List.of("spruce_log", "mud"), early, true);
             assertFalse(scouts.holds("spruce_log", 25, 0), "Somebody has seen some meanwhile, and what is left stands about there");

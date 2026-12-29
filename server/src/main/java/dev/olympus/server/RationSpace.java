@@ -12,6 +12,19 @@ import net.minecraft.world.item.Items;
 final class RationSpace {
     private RationSpace() {}
 
+    /** This stack stays in the owner's hand. It need not be disposable surplus. */
+    static CraftPlan.Stack carry(java.util.List<CraftPlan.Stack> pack) {
+        if (pack.size() != 36 || pack.contains(CraftPlan.Stack.EMPTY)) return CraftPlan.Stack.EMPTY;
+        var cargo = BuildCargo.next(pack, BuildCargo.RESERVED);
+        if (cargo != null) return new CraftPlan.Stack(cargo.item(), cargo.count());
+        for (var stack : pack) {
+            switch (stack.id()) {
+                case "cobblestone", "cobbled_deepslate", "dirt" -> { return stack; }
+            }
+        }
+        return CraftPlan.Stack.EMPTY;
+    }
+
     static boolean clear(EntityPlayerMPFake p, EntityPlayerMPFake donor) {
         var bag = p.getInventory();
         if (bag.getFreeSlot() >= 0 || !MealPolicy.critical(p.getFoodData().getFoodLevel(), p.getHealth()) || !p.onGround()

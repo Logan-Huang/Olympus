@@ -12,6 +12,32 @@ import java.util.function.Predicate;
 record RecoveryPantry(BlockPos pos, Skill use) {
     private record Option(BlockPos pos, String ration) {}
 
+    /** A helper can fetch one credited portion from a visible crew chest.
+     * Recheck the same menu after the walk and never deposit a helper's cargo. */
+    static Skill forDelivery(EntityPlayerMPFake p, Tasks tasks, java.util.function.BooleanSupplier requested) {
+        if (p.getInventory().getFreeSlot() < 0) return null;
+        var visit = find(p, tasks, false, ignored -> true);
+        if (visit == null) return null;
+        if (visit.use() instanceof AtBlock) return visit.use();
+        return new JobSteps() {
+            private boolean approached, collected;
+            @Override String name() { return "collecting a crew ration"; }
+            @Override Skill next(EntityPlayerMPFake worker) {
+                if (collected) return null;
+                if (worker != p || !requested.getAsBoolean() || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0)
+                    return fail("cannot carry a ration");
+                if (!approached) {
+                    approached = true;
+                    return visit.use();
+                }
+                var pickup = find(p, tasks, false, visit.pos()::equals);
+                if (pickup == null || !(pickup.use() instanceof AtBlock)) return fail("ration no longer available");
+                collected = true;
+                return pickup.use();
+            }
+        };
+    }
+
     static final class Cache extends JobSteps {
         private final Tasks tasks;
         private final BlockPos here, table, box;
@@ -39,8 +65,10 @@ record RecoveryPantry(BlockPos pos, Skill use) {
                 started = true;
                 if (table == null) return tasks.place("chest", box);
                 if (p.getInventory().countItem(net.minecraft.world.item.Items.CRAFTING_TABLE) > 1
-                        && p.getInventory().getFreeSlot() < 0 && !space.rationSlot(p, tasks, table, box))
-                    return fail("no spare bench slot");
+                        && p.getInventory().getFreeSlot() < 0) {
+                    var slot = space.rationSlot(p, tasks, table, box);
+                    if (slot != MineSpace.Slot.FREED) return fail("no spare bench slot " + slot);
+                }
                 return Workshop.BenchJob.pantry(tasks, here, table, box);
             }
             if (retrieved) return null;

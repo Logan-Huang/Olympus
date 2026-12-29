@@ -162,6 +162,21 @@ final class ClickBench {
         }
     }
 
+    /** A single grounded shot, including when the soles are partway up a cell. */
+    Shot shot(ItemStack stack, BlockPos target, Vec3 eye, Direction side, double u, double v) {
+        var support = target.relative(side);
+        var face = side.getOpposite();
+        var point = ClickSpots.spot(ClickSpots.outline(level, support, get(support)), support, face, u, v);
+        var hit = ray(eye, point);
+        if (hit == null || !hit.getBlockPos().equals(support) || hit.getDirection() != face) return null;
+        var feet = eye.subtract(0, 1.62, 0);
+        stand(feet);
+        aim(eye, hit.getLocation());
+        body.sneak = false;
+        var state = predict(stack, hit, target);
+        return state == null ? null : new Shot(side, BlockPos.containing(feet), eye, Direction.fromYRot(body.yaw), false, state);
+    }
+
     private BlockHitResult ray(Vec3 eye, Vec3 point) {
         var dir = point.subtract(eye);
         if (dir.length() > REACH) return null;

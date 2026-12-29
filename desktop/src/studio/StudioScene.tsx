@@ -57,11 +57,13 @@ function SectionPanel({plan,section,change}:{plan:StudioPlan;section:Section;cha
 
 /** `custom` plans start at their floor and stand on the grass. A drawing's first layer lies flush in the ground
  * instead. A base with cellars is lifted out of the ground as a whole. */
-export function StudioScene({plan,front,cutaway=false,custom=false,patch}:{plan:StudioPlan;patch?:string|undefined;front?:number;cutaway?:boolean;custom?:boolean}) {
+export function StudioScene({plan:design,sitePlan,front,cutaway=false,custom=false,patch}:{plan:StudioPlan;sitePlan?:StudioPlan|undefined;patch?:string|undefined;front?:number;cutaway?:boolean;custom?:boolean}) {
   const canvas=useRef<HTMLCanvasElement>(null),shell=useRef<HTMLDialogElement>(null);
   const [showSite,setShowSite]=useState(true);
-  const survey=useMemo(()=>custom?landscape(plan,patch):undefined,[custom,plan,patch]);
-  const mapped=useMemo(()=>survey?terrainView(plan,survey.blocks):undefined,[survey,plan]);
+  const surveyed=sitePlan??design;
+  const survey=useMemo(()=>custom?landscape(surveyed,patch):undefined,[custom,surveyed,patch]);
+  const mapped=useMemo(()=>survey?terrainView(surveyed,survey.blocks):undefined,[survey,surveyed]);
+  const plan=showSite&&mapped?surveyed:design;
   const site=showSite?mapped:undefined;
   const bearing=front??(Math.max(plan.width,plan.depth)<32?0:null);
   const initial=()=>bearing==null ? home() : {...home(), yaw:bearing+(cutaway?.22:.45), pitch:cutaway?1.17:.29};
@@ -202,9 +204,15 @@ export function StudioScene({plan,front,cutaway=false,custom=false,patch}:{plan:
       } else return;
       e.preventDefault();
     }}>
-    {mapped&&survey&&<div className="villa-site" title={'Surveyed surface · '+survey.covered+'/'+survey.area+' columns · Floor Y '+survey.y}>
+    {mapped&&survey&&<div className="villa-site" title={'Surveyed surface · '+survey.covered+'/'+survey.area+' columns · Floor Y '+(survey.y+(surveyed.earthwork?.floor??0))}>
       <button aria-pressed={showSite} onClick={()=>setShowSite(true)}>On terrain</button>
       <button aria-pressed={!showSite} onClick={()=>setShowSite(false)}>House only</button>
+      {showSite&&plan.earthwork&&<span className="villa-drop" title="Estimated excavation and fill in the reviewed schematic">
+        {plan.earthwork.cut.toLocaleString()} cut · {plan.earthwork.fill.toLocaleString()} fill
+      </span>}
+      {showSite&&survey.drop>3&&<span className="villa-drop" title="This slope exceeds the three-block allowance for a shallow foundation. The drawing stays level.">
+        Ground drops {survey.drop} blocks
+      </span>}
     </div>}
     <canvas ref={canvas} role="img" aria-label={plan.name+' perspective. '+help+'. Arrow keys rotate. Plus and minus zoom. Page Down and Page Up walk through the layers.'}
       tabIndex={0} onDoubleClick={reset} onContextMenu={e=>e.preventDefault()}

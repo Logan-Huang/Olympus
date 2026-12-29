@@ -21,7 +21,9 @@ import java.util.function.Consumer;
 /**
  * An order for a house 50 blocks from the storehouse that holds all of its blocks, with ten people 5 to 95 blocks from the store. They are asked to come as at an order in
  * the live game, those nearest to the site first. Who brings the bricks, and when does the first one lie? In {@code near} three stand in front of the store, in {@code away}
- * nobody is closer to it than 40 blocks. {@code -PlabReport=true} only prints the lines.
+ * nobody is closer to it than 40 blocks. {@code -PlabCase=mended} is {@code near} while somebody mends three planks of the storehouse and never gets to them,
+ * and {@code closed} is the same with a crew that builds there anew. Nobody goes in then.
+ * {@code -PlabReport=true} only prints the lines.
  */
 public final class StoreWayProbe implements SiteLab {
     private static final Logger LOG = LoggerFactory.getLogger("olympus-test");
@@ -41,6 +43,7 @@ public final class StoreWayProbe implements SiteLab {
     private final Map<Agent, Integer> arrived = new LinkedHashMap<>(), out = new LinkedHashMap<>();
     private Tasks tasks;
     private SchematicBuild build;
+    private YardHole mending;
     private int ticks, turn, age, box, brick, hundred;
 
     @Override public int limit() { return CASES.size() * (BUDGET + 1_000) + 6_000; }
@@ -73,9 +76,10 @@ public final class StoreWayProbe implements SiteLab {
         LOG.info("LAB_RESULT store-way case={} box={} brick={} hundred={} three_hundred={} visitors={} visits={} walked={} arrived={}", CASES.get(turn), box, brick, hundred,
                 build.verified() < BLOCKS ? -1 : now, out.size(), out, Math.round(walked.values().stream().mapToDouble(way -> way).sum()), arrived);
         if (build.verified() < BLOCKS) late.add(CASES.get(turn) + " at " + build.verified() + " blocks");
-        if (CASES.get(turn).equals("near") && (brick < 0 || brick > BRICK)) late.add("first brick at " + brick);
+        if (!CASES.get(turn).equals("away") && (brick < 0 || brick > BRICK)) late.add("first brick at " + brick);
         for (var agent : crew) tasks.cancel(agent, SiteStage.player(server, agent));
         tasks.claims().releaseYard(build);
+        tasks.claims().releaseYard(mending);
         age = 0;
         if (++turn < CASES.size()) return false;
         SiteStage.check(REPORT || late.isEmpty(), "Loads on the way: " + late);
@@ -106,7 +110,7 @@ public final class StoreWayProbe implements SiteLab {
         tasks.start(agent, p, UUID.randomUUID(), work, result -> LOG.info("LAB_PACE who={} result={}", agent.alias(), result));
     }
 
-    private int[][] spots() { return CASES.get(turn).equals("near") ? NEAR : FAR; }
+    private int[][] spots() { return CASES.get(turn).equals("away") ? FAR : NEAR; }
 
     private int bricks(MinecraftServer server) {
         int bricks = 0;
@@ -139,6 +143,10 @@ public final class StoreWayProbe implements SiteLab {
                 HomeStoreProbe.archive(), SchematicRecipes.capture(server), null);
         build.awaited = true;
         tasks.claims().reserveYard(build, build.area());
+        mending = new YardHole(null, corner()) {
+            @Override boolean mends() { return !CASES.get(turn).equals("closed"); }
+        };
+        if (!CASES.get(turn).equals("near") && !CASES.get(turn).equals("away")) tasks.claims().reserveYard(mending, mending.area());
     }
 
     /** A floor of boards, three courses of bricks with twelve panes in them, and a way in. A layer of boards more in the second case, so that it is a drawing of its own. */

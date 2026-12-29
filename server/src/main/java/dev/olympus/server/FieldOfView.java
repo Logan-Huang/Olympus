@@ -92,8 +92,21 @@ final class FieldOfView {
                 || state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(false)) return;
         if (item.equals("clay")) item = "clay_ball";
         if (!WildSource.at(item).isEmpty() || FieldMaterials.source(item) || item.equals("moss_carpet")
-                || item.endsWith("_log") && HouseEnvelope.log(item))
+                || item.equals("muddy_mangrove_roots") || item.endsWith("_log") && HouseEnvelope.log(item)
+                && state.getOptionalValue(BlockStateProperties.AXIS).orElse(null) == Direction.Axis.Y)
             forage.remember(item, pos.getX(), pos.getY(), pos.getZ(), tick);
+    }
+
+    /** An expedition ray may be the only glimpse of a trunk between two
+     * background sweeps. Keep the actual hit for Gather's normal recheck. */
+    void fieldHit(EntityPlayerMPFake p, BlockState state, BlockPos pos, String block) {
+        if (p.level() != p.level().getServer().overworld()) return;
+        int tick = p.level().getServer().getTickCount();
+        fieldSource(state, pos, tick);
+        if (Survey.trunk(state) || state.is(BlockTags.LEAVES) && !state.getOptionalValue(BlockStateProperties.PERSISTENT).orElse(true))
+            observers.computeIfAbsent(p.getUUID(), ignored -> new View()).remember(pos.immutable(), state, tick);
+        else if (!block.endsWith("mangrove_roots")) return;
+        if (discoveries != null) discoveries.seen(block, () -> witness(p, pos));
     }
 
     void observe(EntityPlayerMPFake p) {
@@ -339,7 +352,7 @@ final class FieldOfView {
 
     /** A recovering player can inspect the ground around witnessed oak crowns or berry bushes.
      * The report is a place to look. It says nothing about whether fruit has dropped. */
-    BlockPos forageSpot(EntityPlayerMPFake p, Claims claims, ForageCircuit circuit) {
+    BlockPos forageSpot(EntityPlayerMPFake p, Claims claims, ForageCircuit circuit, BlockPos yard) {
         var view = observers.get(p.getUUID());
         if (view == null) return null;
         int tick = p.level().getServer().getTickCount();
@@ -366,7 +379,8 @@ final class FieldOfView {
         // In a cleared yard there may be no canopy in view. Check fresh grass
         // just outside the entrance for food and regain sight of the tree line.
         int budget = 192;
-        BlockPos downhill = null;
+        var grass = new GrassChoice(p.blockPosition(), yard);
+        java.util.function.Predicate<BlockPos> safe = at -> claims.salvage.safePath(p, Vec3.atBottomCenterOf(at));
         for (var seen : view.cells.reversed().entrySet()) {
             if (--budget < 0 || tick - seen.getValue().tick() > 100) break;
             if (!seen.getValue().state().is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)) continue;
@@ -376,15 +390,47 @@ final class FieldOfView {
             if (d < 36 || d > 144 || drop < -1 || drop > 5
                     || !circuit.fresh(at.getX(), at.getZ())
                     || claims.building(at) || claims.inYard(at) || !Protection.permits(p,at)) continue;
-            // Once the level patches have been searched, a hillside may
-            // be the only way out. This is a bearing for the ordinary
-            // recovery walk. Every individual step still drops at most one.
-            if (drop >= 2 && downhill != null && drop <= p.getBlockY() - downhill.getY()) continue;
-            if (!claims.salvage.safePath(p, Vec3.atBottomCenterOf(at))) continue;
-            if (drop <= 1) return at;
-            downhill = at;
+            if (grass.consider(at, safe)) break;
         }
-        return downhill;
+        return grass.choice();
+    }
+
+    /** Keep the ordinary hillside exit unless a safe patch loses less height
+     * and brings the patient back toward the crew. Neither bearing promises food. */
+    static final class GrassChoice {
+        private final BlockPos here, yard;
+        private BlockPos usual, toward;
+
+        GrassChoice(BlockPos here, BlockPos yard) {
+            this.here = here;
+            this.yard = yard != null && yard.getY() > here.getY() ? yard : null;
+        }
+
+        boolean consider(BlockPos at, java.util.function.Predicate<BlockPos> safe) {
+            // The first gentle step wins normally. Otherwise keep the deepest exit.
+            int gentle = here.getY() - 1;
+            boolean normal = usual == null || usual.getY() < gentle
+                    && (at.getY() >= gentle || at.getY() < usual.getY());
+            boolean closer = yard != null && (toward == null || at.getY() > toward.getY())
+                    && at.atY(here.getY()).distSqr(yard) < here.distSqr(yard);
+            if ((!normal && !closer) || !safe.test(at)) return false;
+            if (normal) usual = at;
+            if (closer) toward = at;
+            return usual.getY() >= gentle && (!drifting() || better());
+        }
+
+        private boolean drifting() {
+            return yard != null && usual != null && usual.getY() < here.getY()
+                    && usual.atY(here.getY()).distSqr(yard) > here.distSqr(yard);
+        }
+
+        private boolean better() {
+            return toward != null && toward.getY() > usual.getY();
+        }
+
+        BlockPos choice() {
+            return drifting() && better() ? toward : usual;
+        }
     }
 
     /** After finishing the material list, spread out across witnessed high ground.

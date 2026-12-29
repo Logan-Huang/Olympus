@@ -186,7 +186,8 @@ final class FieldKilns {
 
     /** Pause before the crew of a site tries again, and how long after its last block a site waits for its furnaces. */
     private static final int SOON = 100;
-    static final int LAST = 200;
+    /** A row of nine takes 230 when each of the crew leaves one to a mate for a while or comes back to it after {@link #SOON}. */
+    static final int LAST = 300;
 
     /** The furnaces that this site set down and no other uses. One in the yard of another crew is theirs to walk round and
      * waits until they are done. At most {@link KilnArchive#LIMIT}. */
@@ -242,6 +243,14 @@ final class FieldKilns {
             next = stand;
         }
         return next;
+    }
+
+    /** The furnaces that a finished site still waits for, and what keeps the next one away from each. For the log. */
+    java.util.List<String> kept(Claims claims, net.minecraft.server.level.ServerLevel level, ConstructionJob job, BlockPos site) {
+        long now = level.getGameTime();
+        return own(claims, level, job, site).stream().map(stand -> stand.at().toShortString().replace(" ", "") + (sought(stand.at(), now) ? ":underway"
+                : loads.visited(SiteKiln.cell(stand.at())) ? ":visited" : retry.containsKey(stand.at()) && retry.get(stand.at()).until() > now
+                ? ":again in " + (retry.get(stand.at()).until() - now) : ":free")).toList();
     }
 
     /** Alight, for whoever sees it. */

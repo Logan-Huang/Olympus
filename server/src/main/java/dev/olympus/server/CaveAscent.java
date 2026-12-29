@@ -36,6 +36,7 @@ final class CaveAscent extends JobSteps {
     }
     private int lifts, centers, lipRetries;
     private boolean landingAfterLift;
+    private SupportPickup pickup;
     private boolean raiseAfterSlip;
     private boolean siteBank;
     private BlockPos destination;
@@ -643,6 +644,14 @@ final class CaveAscent extends JobSteps {
                 if (plugged.add(hole.immutable()) && shut(p, hole) != null) return patch;
             }
         }
+        // Check the new opening for lava first. A confirmed cut can precede
+        // its pickup by several ticks. Keep this ascent and its original footing.
+        if (pickup != null && lifts == 0) {
+            var result = pickup.observe(here, escapeReady(p, tasks), Farm.slot(p, Items.DIRT) >= 0);
+            if (result == Outcome.FAILED) return fail("lost footing or no dirt collected for the first lift");
+            if (result == Outcome.RUNNING) return new BuildRow.Settle();
+            return lift(p, -1);
+        }
         // Once we physically regain a higher point on our own route, hand
         // control back to the saved ascent instead of cutting a second mine.
         if (reconnect != null && p.onGround() && here.getY() > startY && reconnect.tread(here.below())) return null;
@@ -1041,7 +1050,24 @@ final class CaveAscent extends JobSteps {
         if (!rescue || side != null && sidesteps < sideLimit()) return sidestep(side);
         var crossing = crossShelf(p);
         if (crossing != null) return crossing;
-        return lift(p, pick);
+        return lift(p, pick, side == null);
+    }
+
+    static final class SupportPickup {
+        private final BlockPos feet;
+        private int remaining = 30;
+
+        SupportPickup(BlockPos feet) { this.feet = feet.immutable(); }
+
+        static boolean suitable(BlockState floor, BlockState clearance, BlockState cap) {
+            return natural(floor) && clearance.isAir() && cap.is(Blocks.DIRT);
+        }
+
+        Outcome observe(BlockPos here, boolean ready, boolean dirt) {
+            if (!ready || !feet.equals(here) || remaining == 0) return Outcome.FAILED;
+            if (dirt) return Outcome.SUCCESS;
+            return --remaining > 0 ? Outcome.RUNNING : Outcome.FAILED;
+        }
     }
 
     /** Recheck each span on foot. A newly raised rim may need one
@@ -1097,13 +1123,42 @@ final class CaveAscent extends JobSteps {
         return false;
     }
 
+    // Only the witnessed underside of one dirt block in a three-high
+    // recess can supply the missing step. Leave the floor intact.
+    private Skill firstSupport(EntityPlayerMPFake p, int pick, BlockState floor) {
+        var here = p.blockPosition();
+        var cap = here.above(3);
+        var aim = Vec3.atBottomCenterOf(cap).add(0, 0.05, 0);
+        var hit = Sight.ray(p, aim, 4, ClipContext.Fluid.ANY);
+        if (!permitted(p, here.above(2)) || !permitted(p, cap)
+                || !Sight.hits(hit, cap) || hit.getDirection() != Direction.DOWN)
+            return fail("no permitted overhead face for the first lift");
+        var dirt = p.level().getBlockState(cap);
+        if (!SupportPickup.suitable(floor, p.level().getBlockState(here.above(2)), dirt)
+                || falling(p, here) || LavaWatch.exposed(p, cap) != null)
+            return fail("no safe dirt for the first lift");
+        var dig = cut(p, cap, dirt, aim, pick);
+        if (dig instanceof Excavate) pickup = new SupportPickup(here);
+        return dig;
+    }
+
     private Skill lift(EntityPlayerMPFake p, int pick) {
+        return lift(p, pick, false);
+    }
+
+    private Skill lift(EntityPlayerMPFake p, int pick, boolean noSide) {
         var here = p.blockPosition();
         var material = LedgeExit.material(p);
-        if (material == null || lifts >= 8 || !permitted(p, here) || !permitted(p, here.below())
+        boolean first = material == null && noSide && rescue && !bank && !rim && !raiseAfterSlip && !siteBank
+                && reconnect == null && pickup == null && lifts == 0 && steps == 0 && here.getY() == startY
+                && p.getInventory().getFreeSlot() >= 0;
+        if (material == null && !first || lifts >= 8 || !permitted(p, here) || !permitted(p, here.below())
                 || !Sight.sees(p, here.below()) || !p.level().getBlockState(here).isAir())
             return fail("no dry support or spare climbing block");
         var support = p.level().getBlockState(here.below());
+        if (first) return firstSupport(p, pick, support);
+        if (pickup != null && lifts == 0 && (!natural(support) || falling(p, here)))
+            return fail("unstable first lift");
         if (!passageWall(support) && !(support.is(Blocks.SCULK) && shelf(p, here)))
             return fail("unverified climbing surface");
         if (p.position().distanceToSqr(Vec3.atBottomCenterOf(here)) > 0.15 * 0.15) {
@@ -1117,6 +1172,7 @@ final class CaveAscent extends JobSteps {
             var hit = Sight.ray(p, aim, 4, ClipContext.Fluid.ANY);
             if (hit == null || !permitted(p, pos)) return fail("unverified overhead space");
             if (hit.getType() == HitResult.Type.MISS && p.level().getBlockState(pos).isAir()) continue;
+            if (pickup != null && lifts == 0) return fail("first lift obstructed after the cut");
             if (rim) {
                 if (highBank && Sight.hits(hit, pos) && hit.getDirection() == Direction.DOWN) {
                     var cap = p.level().getBlockState(pos);

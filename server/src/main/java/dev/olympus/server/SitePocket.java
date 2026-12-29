@@ -126,6 +126,7 @@ final class SitePocket {
             @Override public boolean clear(Cell cell) { return !cell.equals(block) && ground.clear(cell); }
             @Override public SchematicRoute.Facing rung(Cell cell) { return cell.equals(block) ? null : ground.rung(cell); }
             @Override public boolean floor(Cell feet) { return feet.offset(0, -1, 0).equals(block) || ground.floor(feet); }
+            @Override public boolean planted(Cell soil) { return !soil.equals(block) && !soil.offset(0, 1, 0).equals(block) && ground.planted(soil); }
             @Override public double stand(Cell feet) {
                 if (feet.equals(block) || feet.offset(0, 1, 0).equals(block)) return Double.NaN;
                 if (!feet.offset(0, -1, 0).equals(block)) {
@@ -192,6 +193,7 @@ final class SitePocket {
             @Override public boolean clear(Cell cell) { return cell.equals(block) || ground.clear(cell); }
             @Override public SchematicRoute.Facing rung(Cell cell) { return cell.equals(block) ? null : ground.rung(cell); }
             @Override public boolean floor(Cell feet) { return !feet.offset(0, -1, 0).equals(block) && ground.floor(feet); }
+            @Override public boolean planted(Cell soil) { return !soil.equals(block) && !soil.offset(0, 1, 0).equals(block) && ground.planted(soil); }
             @Override public double stand(Cell feet) {
                 if (feet.offset(0, -1, 0).equals(block)) return Double.NaN;
                 if (!feet.equals(block) && !feet.offset(0, 1, 0).equals(block)) return ground.stand(feet);

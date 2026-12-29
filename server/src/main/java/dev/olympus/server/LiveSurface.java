@@ -5,6 +5,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.MapColor;
@@ -21,6 +24,8 @@ import java.util.stream.IntStream;
 /** Tracked surface chart. Supports tree bearings and anonymous surroundings for a site review. */
 final class LiveSurface {
     final GroveChart groves = new GroveChart();
+    /** Which trees the crew has seen, for the crowns that lie under snow. */
+    KnownWoods woods = new KnownWoods();
     private static final List<Integer> COLORS = IntStream.range(0, 64)
             .map(i -> MapColor.byId(i).col & 0xffffff).boxed().toList();
     private static final List<Offset> OFFSETS = offsets();
@@ -60,7 +65,10 @@ final class LiveSurface {
     Discoveries discoveries() { return learned.discoveries; }
 
     /** Use only existing surface tiles. Decode each tile at most once per requested plan. */
-    DistrictLayout.Chart districtChart() {
+    DistrictLayout.Chart districtChart() { return districtChart((x, z, crown) -> DistrictLayout.UNKNOWN); }
+
+    /** The same map, and under its crowns the ground that the crew has seen from below. */
+    DistrictLayout.Chart districtChart(DistrictLayout.Under seen) {
         var decoded = new java.util.HashMap<Long, byte[]>();
         return new DistrictLayout.Chart() {
             @Override public int feet(int x, int z) {
@@ -71,6 +79,11 @@ final class LiveSurface {
             }
 
             @Override public boolean rock(int x, int z) { return at(x, z) >> 9 == MapColor.STONE.id; }
+
+            @Override public int under(int x, int z) {
+                int value = at(x, z), color = value >> 9;
+                return color == GroveChart.LOGS || color == GroveChart.LEAVES ? seen.feet(x, z, (value & 511) - 65) : DistrictLayout.UNKNOWN;
+            }
 
             /** The tile read last. The next column is nearly always on the same one. */
             private long last;
@@ -158,8 +171,22 @@ final class LiveSurface {
                 var id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock());
                 if (id.getNamespace().equals("minecraft")) discoveries().seen(id.getPath(), () -> FieldOfView.witness(viewer, pos));
             }
-            int color = state.is(BlockTags.LEAVES) ? GroveChart.LEAVES : state.is(BlockTags.LOGS) ? GroveChart.LOGS
+            // Snow on a crown is a crown. In the world of seed 4 551 of 580 columns with leaves were ground on this chart, and the crew knew of no wood.
+            boolean crown = state.is(BlockTags.LEAVES) || state.is(net.minecraft.world.level.block.Blocks.SNOW) && woods.under(pos.getX(), y, pos.getZ());
+            int color = crown ? GroveChart.LEAVES : state.is(BlockTags.LOGS) ? GroveChart.LOGS
                     : state.getMapColor(chunk, pos).id;
+            // WORLD_SURFACE includes blades and flower heads. Estimate their ground from the
+            // visible plant itself. Never inspect a covered cell, including below a tree.
+            if (state.is(Blocks.SHORT_GRASS)
+                    || state.is(Blocks.TALL_GRASS)
+                    || state.is(Blocks.FERN)
+                    || state.is(Blocks.LARGE_FERN)
+                    || state.is(BlockTags.FLOWERS) && !state.is(BlockTags.LEAVES) && !state.is(Blocks.SPORE_BLOSSOM)) {
+                var half = BlockStateProperties.DOUBLE_BLOCK_HALF;
+                y -= state.hasProperty(half) && state.getValue(half) == DoubleBlockHalf.UPPER ? 2 : 1;
+                if (y < -64) continue;
+                color = MapColor.GRASS.id;
+            }
             // Big endian. Seven bits of map colour, nine of height. Zero marks void.
             int value = (color << 9) | (y + 65);
             pixels[i * 2] = (byte) (value >>> 8);

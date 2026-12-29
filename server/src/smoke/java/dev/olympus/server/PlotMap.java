@@ -2,6 +2,7 @@ package dev.olympus.server;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.levelgen.Heightmap;
 import org.slf4j.Logger;
 
@@ -64,5 +65,44 @@ final class PlotMap {
         Arrays.sort(heights);
         int middle = heights[heights.length / 2];
         return new Plot(x, z, heights[heights.length - 1] - heights[0], Arrays.stream(heights).map(h -> Math.abs(h - middle)).sum(), known, false);
+    }
+
+    /**
+     * Of the columns under crowns within 48 blocks of the owner, and under a house w by l straight ahead: how many the crew has seen the
+     * ground of, going by its {@link LandMap}. It keeps the highest for four by four columns, so the line also says how far that is off.
+     */
+    static void crowns(Logger log, int tick, ServerLevel world, LandMap land, BlockPos owner, BlockPos ahead, int w, int l) {
+        int far = 48, trees = 0, known = 0, plot = 0, plotKnown = 0;
+        var off = new int[5];
+        for (int x = owner.getX() - far; x <= owner.getX() + far; x++) for (int z = owner.getZ() - far; z <= owner.getZ() + far; z++) {
+            world.getChunk(x >> 4, z >> 4);
+            var top = new BlockPos(x, world.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) - 1, z);
+            if (!wood(world, top)) continue;
+            boolean inside = x >= ahead.getX() - (w - 1) / 2 && x < ahead.getX() - (w - 1) / 2 + w
+                    && z >= ahead.getZ() - (l - 1) / 2 && z < ahead.getZ() - (l - 1) / 2 + l;
+            trees++;
+            if (inside) plot++;
+            var patch = land.at(x, z);
+            if (patch == null || !patch.firm()) continue;
+            known++;
+            if (inside) plotKnown++;
+            int by = patch.y() + 1 - ground(world, x, z);
+            off[by < -4 ? 0 : by < -1 ? 1 : by <= 1 ? 2 : by <= 4 ? 3 : 4]++;
+        }
+        log.info("ORDINARY crowns tick={} within={} columns={} known={} plot={} plotKnown={} patches={} off=[lower than -4:{}, -4 to -2:{}, -1 to 1:{}, 2 to 4:{}, higher:{}]",
+                tick, far, trees, known, plot, plotKnown, land.size(), off[0], off[1], off[2], off[3], off[4]);
+    }
+
+    /** Where feet stand under a crown. */
+    static int ground(ServerLevel world, int x, int z) {
+        var at = new BlockPos.MutableBlockPos(x, world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
+        while (at.getY() > world.getMinY() && (wood(world, at.below()) || world.getBlockState(at.below()).getCollisionShape(world, at.below()).isEmpty()
+                && world.getFluidState(at.below()).isEmpty())) at.move(0, -1, 0);
+        return at.getY();
+    }
+
+    private static boolean wood(ServerLevel world, BlockPos at) {
+        var state = world.getBlockState(at);
+        return state.is(BlockTags.LEAVES) || state.is(BlockTags.LOGS);
     }
 }

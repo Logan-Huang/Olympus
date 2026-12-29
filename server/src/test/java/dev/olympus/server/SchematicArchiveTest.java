@@ -55,6 +55,26 @@ class SchematicArchiveTest {
         }
     }
 
+    /** A second after a power cut the crew chose the middle of its unfinished lodge for a small home, and nobody ever went on with the lodge. */
+    @Test
+    void aHouseThatWaitsForItsCrewKeepsItsGround(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        try (var archive = new SchematicArchive(dir.resolve("receipts.json"))) {
+            assertFalse(archive.waiting(7, 4, 7, 7));
+            archive.record(new SchematicArchive.Site("39527297756740e1", "Twin-lodge.schem", 0, -51, 0, 26, 13, 14, 1240, "", List.of(), false, true));
+            assertTrue(archive.waiting(7, 4, 7, 7));
+            // Three blocks to walk round the walls, as beside any other site.
+            assertTrue(archive.waiting(28, 4, 7, 7));
+            assertFalse(archive.waiting(29, 4, 7, 7));
+            assertTrue(archive.waiting(-9, 4, 7, 7));
+            assertFalse(archive.waiting(-10, 4, 7, 7));
+            // One that the owner has stopped can go on later too.
+            archive.record(new SchematicArchive.Site("39527297756740e1", "Twin-lodge.schem", 0, -51, 0, 26, 13, 14, 1240, "", List.of(), false, false));
+            assertTrue(archive.waiting(7, 4, 7, 7));
+            archive.record(new SchematicArchive.Site("39527297756740e1", "Twin-lodge.schem", 0, -51, 0, 26, 13, 14, 1240, "", List.of(), true));
+            assertFalse(archive.waiting(7, 4, 7, 7));
+        }
+    }
+
     @Test
     void restoresOnlyAnOrderedHouseWithARealReceipt(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
         var file = dir.resolve("receipts.json");
@@ -179,7 +199,8 @@ class SchematicArchiveTest {
     @Test
     void rejectsMalformedTemporaryEntries() {
         assertThrows(IllegalArgumentException.class, () -> site(List.of(List.of(1, -60))));
-        assertThrows(IllegalArgumentException.class, () -> site(List.of(List.of(1, -60, 2, 2))));
+        assertEquals(2, site(List.of(List.of(1, -60, 2, 2))).temporary().getFirst().get(3));
+        assertThrows(IllegalArgumentException.class, () -> site(List.of(List.of(1, -60, 2, 3))));
         assertThrows(IllegalArgumentException.class, () -> site(List.of(List.of(1, -60, 2, 1, 1))));
     }
 }

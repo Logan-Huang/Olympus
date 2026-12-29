@@ -8,6 +8,14 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class HuntEthicsTest {
+    @Test void hurtHuntersEatEnoughToStartRecovering() {
+        assertTrue(HuntEthics.hungry(15, 20));
+        assertFalse(HuntEthics.hungry(16, 20));
+        assertTrue(HuntEthics.hungry(16, 10));
+        assertTrue(HuntEthics.hungry(17, 16));
+        assertFalse(HuntEthics.hungry(18, 10));
+    }
+
     private static Candidate wild(String species, double distance) {
         return new Candidate(species, true, true, true, distance);
     }
@@ -65,6 +73,8 @@ final class HuntEthicsTest {
         assertFalse(HuntEthics.permit(true, 10, 20, true, false), "combat disabled");
         assertFalse(HuntEthics.permit(true, 18, 20, true, true), "not hungry");
         assertFalse(HuntEthics.permit(true, 10, 6, true, true), "too hurt");
+        assertFalse(HuntEthics.permit(true, 10, 8, true, true), "would turn back immediately");
+        assertTrue(HuntEthics.permit(true, 10, 8.5f, true, true));
         assertFalse(HuntEthics.permit(false, 10, 20, true, true), "night, merely hungry");
         assertFalse(HuntEthics.permit(false, 5, 20, false, true), "night, unarmed");
         assertTrue(HuntEthics.permit(false, 5, 20, true, true));

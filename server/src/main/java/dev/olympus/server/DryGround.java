@@ -25,5 +25,6 @@ final class DryGround implements HolePlan.Ground {
     @Override public int sink(HolePlan.At pos) { return ground.sink(pos); }
     @Override public boolean place(HolePlan.At pos) { return ground.place(pos); }
     @Override public int dislike(HolePlan.At feet) { return ground.dislike(feet); }
+    @Override public int strollCost(HolePlan.At start, HolePlan.At from, HolePlan.At to) { return ground.strollCost(start, from, to); }
     @Override public boolean inside(HolePlan.At feet) { return ground.inside(feet); }
 }

@@ -30,7 +30,9 @@ final class SchematicMaterials {
         boolean table() { return kind == Kind.CRAFT && (width > 2 || height > 2 || !shaped() && slots.size() > 4); }
     }
 
-    record Step(Recipe recipe, int batches, List<String> inputs) {}
+    record Step(Recipe recipe, int batches, List<String> inputs) {
+        Step { inputs = List.copyOf(inputs); }
+    }
 
     record Allocation(List<String> inputs, List<String> missing, int affordable) {}
 
@@ -65,11 +67,25 @@ final class SchematicMaterials {
 
     /** One payable run. Four occupied slots require four units, even if all four accept the same item. */
     static Allocation allocate(Recipe recipe, Map<String, Integer> held) {
+        return allocate(recipe, held, null);
+    }
+
+    /** Recheck a quoted craft against this pack. Substituting another wood can spend its parent's boards. */
+    static Allocation allocate(Step step, Map<String, Integer> held) {
+        return allocate(step.recipe(), held, step);
+    }
+
+    private static Allocation allocate(Recipe recipe, Map<String, Integer> held, Step step) {
         var used = new HashMap<String, Integer>();
         var inputs = new ArrayList<String>();
-        int affordable = Integer.MAX_VALUE;
+        int affordable = step == null ? Integer.MAX_VALUE : step.batches();
         for (var slot : recipe.slots()) {
             if (slot.isEmpty()) { inputs.add(""); continue; }
+            if (step != null) {
+                String planned = step.inputs().get(inputs.size());
+                if (!slot.contains(planned)) throw new IllegalArgumentException("Invalid planned ingredient");
+                slot = List.of(planned);
+            }
             String input = null;
             for (String choice : slot) if (held.getOrDefault(choice, 0) > used.getOrDefault(choice, 0)) {
                 input = choice;
@@ -124,6 +140,15 @@ final class SchematicMaterials {
 
     static int heatable(String item, int due, Map<String,Integer> held) {
         return heatable(item, due, held, 0);
+    }
+
+    /** The last charge of glass may be paid by two stacks. Only one colour fits in a furnace.
+     * Return zero to keep the usual dispatch minimum if the pack cannot finish the order. */
+    static int glassLoad(int due, List<String> inputs, Map<String, Integer> pack) {
+        if (due <= 0 || due > SmeltPlan.LEAST) return 0;
+        int sand = inputs.contains("sand") ? pack.getOrDefault("sand", 0) : 0;
+        int red = inputs.contains("red_sand") ? pack.getOrDefault("red_sand", 0) : 0;
+        return sand + red >= due ? Math.min(due, Math.max(sand, red)) : 0;
     }
 
     static int heatable(String item, int due, Map<String,Integer> held, int sparePlanks) {
@@ -430,11 +455,41 @@ final class SchematicMaterials {
                 shut.merge(item, amount, Integer::sum);
                 return;
             }
-            var recipe = depth < 16 && price < Double.POSITIVE_INFINITY && !visiting.contains(item) ? best(item, amount) : null;
+            boolean possible = depth < 16 && price < Double.POSITIVE_INFINITY && !visiting.contains(item);
+            if (possible && amount > 1 && (MossRecipes.supports(item) || item.equals("glass"))) {
+                amount = useStacks(item, amount, depth);
+                if (amount == 0) return;
+            }
+            var recipe = possible ? best(item, amount) : null;
             if (recipe == null) {
                 missing.merge(item, amount, Integer::sum);
                 return;
             }
+            make(recipe, amount, depth);
+        }
+
+        /** Spend partial stacks on separate runs before pricing a trip for the remainder. */
+        private int useStacks(String item, int amount, int depth) {
+            for (var way : routes.ways(item)) {
+                var plant = MossRecipes.plant(way);
+                List<String> options;
+                if (plant != null) options = List.of(plant);
+                else if (item.equals("glass") && way.kind() == Kind.SMELT && way.count() == 1 && way.slots().size() == 1)
+                    options = way.slots().getFirst();
+                else continue;
+                for (String input : options) {
+                    int runs = Math.min(amount, stock.getOrDefault(input, 0));
+                    if (runs <= 0) continue;
+                    make(way, runs, depth);
+                    amount -= runs;
+                    if (amount == 0) return 0;
+                }
+            }
+            return amount;
+        }
+
+        private void make(Recipe recipe, int amount, int depth) {
+            String item = recipe.output();
             visiting.add(item);
             int batches = Math.ceilDiv(amount, recipe.count());
             var inputs = new ArrayList<String>();
@@ -467,7 +522,19 @@ final class SchematicMaterials {
         var acquirable = new HashSet<String>();
         // Price everything before reserving stock so the choice of recipe does not depend on bill order.
         for (String item : bill.keySet()) if (stock.getOrDefault(item, 0) > 0 || planner.cost(item) < SHUT) acquirable.add(item);
-        for (var e : new TreeMap<>(bill).entrySet()) planner.need(e.getKey(), e.getValue(), 0);
+        var ordered = new TreeMap<>(bill);
+        // A vine for a wall or red sand for the garden has no alternative of its own.
+        for (var raw : List.of("moss_block", "vine", "sand", "red_sand"))
+            if (stock.containsKey(raw) && ordered.containsKey(raw)) planner.need(raw, ordered.remove(raw), 0);
+        // Keep boards due as blocks out of earlier, interchangeable crafts such as sticks.
+        for (var e : ordered.entrySet()) if (e.getKey().endsWith("_planks")) {
+            int reserved = Math.min(e.getValue(), stock.getOrDefault(e.getKey(), 0));
+            if (reserved > 0) {
+                planner.need(e.getKey(), reserved, 0);
+                e.setValue(e.getValue() - reserved);
+            }
+        }
+        for (var e : ordered.entrySet()) planner.need(e.getKey(), e.getValue(), 0);
         long effort = planner.effort;
         for (int count : bill.values()) effort += (long) count * PLACE_TICKS;
         return new Plan(Map.copyOf(planner.fromStock), Map.copyOf(planner.gather), List.copyOf(planner.steps),

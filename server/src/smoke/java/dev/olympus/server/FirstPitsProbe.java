@@ -159,7 +159,11 @@ public final class FirstPitsProbe implements SiteLab {
 
     private static int ground(ServerLevel level, int x, int z) {
         level.getChunk(x >> 4, z >> 4);
-        return level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+        // Under a tree the snow lies on its crown. Nobody is set down up there.
+        var pos = new BlockPos.MutableBlockPos(x, level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
+        while (pos.getY() > level.getMinY() && (level.getBlockState(pos.below()).is(net.minecraft.tags.BlockTags.LEAVES) || level.getBlockState(pos.below()).is(net.minecraft.tags.BlockTags.LOGS)
+                || level.getBlockState(pos.below()).getCollisionShape(level, pos.below()).isEmpty() && level.getFluidState(pos.below()).isEmpty())) pos.move(0, -1, 0);
+        return pos.getY();
     }
 
     /** For whoever reads the log: the height of the ground, and how many blocks of soil lie on the rock. w is water. */
@@ -174,6 +178,10 @@ public final class FirstPitsProbe implements SiteLab {
                 line.append(wet ? " w" : " ").append(y).append(wet ? "" : ":" + deep);
             }
             LOG.info("LAB_ROCK z={} from x={}{}", z, site.getX() - 54, line);
+            line.setLength(0);
+            for (int x = site.getX() - 54; x <= site.getX() + 54; x += 9)
+                line.append(' ').append(FieldOfView.id(level.getBlockState(new BlockPos(x, ground(level, x, z) - 1, z))));
+            LOG.info("LAB_TOP z={} from x={}{}", z, site.getX() - 54, line);
         }
     }
 }

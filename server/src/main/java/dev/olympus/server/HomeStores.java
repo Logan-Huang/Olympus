@@ -286,7 +286,7 @@ final class HomeStores {
     BlockPos unseen(EntityPlayerMPFake p, Building house) {
         wanted.keySet().removeIf(this::recorded);
         int now = p.level().getServer().getTickCount();
-        return wanted.keySet().stream().filter(pos -> house.covers(pos) && !avoids(p, pos, now) && !claims.inYard(pos))
+        return wanted.keySet().stream().filter(pos -> house.covers(pos) && !avoids(p, pos, now) && !claims.closed(pos))
                 .min(Comparator.comparingDouble(pos -> pos.distSqr(p.blockPosition()))).orElse(null);
     }
 
@@ -321,7 +321,7 @@ final class HomeStores {
 
     /** Still a building site, or one again. */
     private boolean yard(Building house) {
-        return claims.inYard(new BlockPos((house.min().getX() + house.max().getX()) / 2, house.min().getY() + 1,
+        return claims.closed(new BlockPos((house.min().getX() + house.max().getX()) / 2, house.min().getY() + 1,
                 (house.min().getZ() + house.max().getZ()) / 2));
     }
 
@@ -511,7 +511,7 @@ final class HomeStores {
             var goods = new HashMap<String, Integer>();
             for (var entry : ledger.entries()) {
                 var pos = entry.pos();
-                if (!entry.crew() || !entry.home().isEmpty() || !entry.at().dimension().equals("minecraft:overworld") || claims.inYard(pos)
+                if (!entry.crew() || !entry.home().isEmpty() || !entry.at().dimension().equals("minecraft:overworld") || claims.closed(pos)
                         || !home.covers(pos.getX(), pos.getY(), pos.getZ()) && !Commons.holds(home, pos)) continue;
                 entry.credited().forEach((item, count) -> { if (due.containsKey(item)) goods.merge(item, count, Integer::sum); });
             }

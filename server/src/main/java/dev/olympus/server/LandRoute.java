@@ -56,6 +56,9 @@ final class LandRoute {
      * Down more than a block leads one way only, and what lies there may be a pit. Whoever does not see so many blocks of the way on from the foot of it rather
      * goes to an end that is so much further. In a pit of two cells between a house and its plot eight of 240 people with a load ended before. Where the ground
      * is out of view because it falls on, towards a goal that lies lower still, it is a hillside and no pit.
+     *
+     * <p>From further off a cliff looks the same. So such a plan ends at the edge, and there the next one begins, for somebody who looks over it, see
+     * {@link Eyes#slopes}. On world 4 two of the crew stood on one block over a cleft for 32,000 ticks, two blocks up behind them.
      */
     private static final int ONWARDS = 8;
     private static final double PIT = 16;
@@ -93,6 +96,10 @@ final class LandRoute {
         default boolean met(Cell cell, double y) { return false; }
         /** Whether anybody is near at all. */
         default boolean company() { return false; }
+        /** From the edge over a cell in which the ground lies too low to be seen: whether what shows first behind it lies on a slope that somebody can walk down. */
+        default boolean slopes(Cell cell, double from) { return false; }
+        /** Whether nobody may dig a step out of this ground. */
+        default boolean fixed(Cell cell, double y) { return false; }
     }
 
     record Leg(Step step, boolean water) {}
@@ -109,6 +116,8 @@ final class LandRoute {
         final double cost, remaining;
         /** Blocks gone since the last jump down of more than one, {@link #ONWARDS} without any near. */
         final int since;
+        /** Where the first jump lands after which the way has not gone on for so long. Null without any near. */
+        final Node first;
 
         Node(Cell cell, Surface floor, boolean water, Node from, double cost, double remaining) {
             this.cell = cell;
@@ -117,7 +126,9 @@ final class LandRoute {
             this.from = from;
             this.cost = cost;
             this.remaining = remaining;
-            since = from == null ? ONWARDS : from.floor.y() - floor.y() > 1.01 ? 0 : Math.min(ONWARDS, from.since + 1);
+            boolean jump = from != null && from.floor.y() - floor.y() > 1.01;
+            since = from == null ? ONWARDS : jump ? 0 : Math.min(ONWARDS, from.since + 1);
+            first = jump && from.first == null ? this : since < ONWARDS ? from.first : null;
         }
 
         double estimate() { return cost + remaining; }
@@ -130,6 +141,8 @@ final class LandRoute {
     private final Map<Key, Look> known = new HashMap<>();
     private final Set<Key> unseen = new HashSet<>(), lower = new HashSet<>(), checked = new HashSet<>();
     private final Map<Key, Look> taken = new HashMap<>();
+    /** What somebody saw who looked over an edge, see {@link Eyes#slopes}. */
+    private final Map<Key, Boolean> sloping = new HashMap<>();
     /** Known ground with somebody on it when it was last asked for. */
     private final Set<Key> suspect = new HashSet<>();
     /** How long the walker has been waiting for somebody to get out of the way. */
@@ -173,7 +186,10 @@ final class LandRoute {
 
     /** Plan again from here. What was seen is kept; what could not be seen from the last place is looked at again. */
     void begin(Cell cell, Surface floor) {
-        if (known.size() > REMEMBERED) known.clear();
+        if (known.size() > REMEMBERED) {
+            known.clear();
+            sloping.clear();
+        }
         // Asked again from the same cell because it lay too far off to see around it: that is no second visit.
         if (!blind || !cell.equals(start.cell)) enter(cell);
         double left = cell.distance(goalX, goalZ);
@@ -243,8 +259,22 @@ final class LandRoute {
                     break;
                 }
                 double near = node.cell.distance(start.cell.x() + 0.5, start.cell.z() + 0.5);
+                boolean pit = veiled != 0 && node.first != null, over = pit && node.first.from == start && eyes.distance(start.cell) < BESIDE;
+                boolean looked = over;
+                if (pit && falls) {
+                    falls = false;
+                    looked = true;
+                    for (int s = 0; s < 4 && !falls; s++) {
+                        var key = Key.of(side(node.cell, SIDES[s]), node.floor.y());
+                        if (!lower.contains(key)) continue;
+                        if (over && !sloping.containsKey(key)) sloping.put(key, eyes.slopes(side(node.cell, SIDES[s]), node.floor.y()));
+                        // Whoever has not looked over that edge yet hopes for a slope.
+                        falls = sloping.getOrDefault(key, true);
+                        looked &= sloping.containsKey(key);
+                    }
+                }
                 double value = node.estimate() + 1 + (veiled == 0 ? 1 : ONWARD) * Math.max(0, STRIDE - near) + AGAIN * before(node.cell) + (passage ? 0 : veiled + VAIN * vain)
-                        + (veiled == 0 || node.since >= ONWARDS || falls ? 0 : PIT);
+                        + (!pit || falls ? 0 : looked && eyes.fixed(node.cell, node.floor.y()) ? Double.POSITIVE_INFINITY : PIT);
                 if (value < score) {
                     score = value;
                     best = node;
@@ -255,6 +285,14 @@ final class LandRoute {
                 expanded--;
                 open.add(node);
                 return false;
+            }
+        }
+        if (done && !reached && veiled != 0 && best != null && best.first != null) {
+            var edge = best.first.from;
+            if (edge != start) best = edge;
+            else if (eyes.distance(start.cell) >= BESIDE) {
+                blind = true;
+                best = null;
             }
         }
         return done;
@@ -296,6 +334,20 @@ final class LandRoute {
         }
         return false;
     }
+
+    /** So many blocks behind an edge somebody looks for the ground. */
+    static final double BEHIND = RANGE;
+
+    /** How far it is to a cell on the line to its middle. */
+    static double entry(double x, double z, Cell cell) {
+        double dx = cell.x() + 0.5 - x, dz = cell.z() + 0.5 - z, part = 0;
+        if (dx != 0) part = Math.max(part, ((dx > 0 ? cell.x() : cell.x() + 1) - x) / dx);
+        if (dz != 0) part = Math.max(part, ((dz > 0 ? cell.z() : cell.z() + 1) - z) / dz);
+        return Math.min(1, part) * Math.hypot(dx, dz);
+    }
+
+    /** Whether somebody can walk down to ground so many blocks behind an edge and so many lower: one for each, and one more. Under a cliff it lies far lower. */
+    static boolean slope(double behind, double drop) { return drop <= behind + 1.05; }
 
     /** The unseen cell on that side stands in line with a wall that is seen. Most likely the wall goes on. */
     private boolean walled(Node node, int[] side) {
@@ -471,7 +523,7 @@ final class LandRoute {
         var node = done ? null : open.peek();
         if (node == null || node.remaining > start.remaining - 0.5) return path;
         for (; node != start; node = node.from) {
-            if (node.water) path.clear();
+            if (node.water || veiled != 0 && node.from.floor.y() - node.floor.y() > 1.01) path.clear();
             else path.addFirst(new Leg(new Step(node.cell, node.floor.y()), false));
         }
         return path;

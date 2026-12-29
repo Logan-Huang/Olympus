@@ -143,6 +143,56 @@ class StudioSiteTest {
         assertEquals(364, trees.dig(), "The floor under a crown is dug as well");
     }
 
+    /** Crowns everywhere, and the crew has seen the ground under those for which {@code seen} says so. */
+    private static DistrictLayout.Chart wood(DistrictLayout.Chart ground, java.util.function.BiPredicate<Integer, Integer> seen) {
+        return new DistrictLayout.Chart() {
+            @Override public int feet(int x, int z) { return DistrictLayout.UNKNOWN; }
+            @Override public int under(int x, int z) { return seen.test(x, z) ? ground.feet(x, z) : DistrictLayout.UNKNOWN; }
+        };
+    }
+
+    @Test void inAWoodTheGroundCountsThatTheCrewHasSeenFromBelow() {
+        DistrictLayout.Chart steps = (x, z) -> x < -5 ? 74 : 70;
+        assertNull(house(wood(steps, (x, z) -> false), 0), "A map of leaves shows no plot");
+        assertNull(StudioSite.here(wood(steps, (x, z) -> false), 70, 0, 0, 26, 14, List.of(), (x, z) -> true).origin());
+        var place = house(wood(steps, (x, z) -> true), 0);
+        assertEquals(new StudioSite.Origin(-5, 69, -6), place.origin(), "All of it on the lower step");
+        assertEquals(364, place.crowns(), "The trees are still there to be felled");
+        assertEquals(364 * 36 + 364 * 190 + 7 * 300, place.ticks());
+        // Three in four columns do, one in two does not.
+        assertNotNull(house(wood(steps, (x, z) -> (x + z & 3) != 0), 0));
+        assertNull(house(wood(steps, (x, z) -> (x + z & 1) != 0), 0));
+        assertEquals(new StudioSite.Origin(-12, 69, -6), StudioSite.here(wood((x, z) -> 70, (x, z) -> true), 70, 0, 0, 26, 14, List.of(), (x, z) -> true).origin());
+    }
+
+    @Test void aTreeCostsTheSameWhetherSomebodyHasSeenItsFootOrNot() {
+        DistrictLayout.Chart copse = (x, z) -> x < -5 ? DistrictLayout.UNKNOWN : 70;
+        var seen = new DistrictLayout.Chart() {
+            @Override public int feet(int x, int z) { return copse.feet(x, z); }
+            @Override public int under(int x, int z) { return 70; }
+        };
+        assertEquals(house(copse, 0), house(seen, 0), "The same plot at the same price");
+    }
+
+    @Test void theGroundUnderCrownsCountsOnlyWhereTheMapHasNoPlot() {
+        java.util.function.Function<DistrictLayout.Chart, StudioSite.Search> look = chart -> new StudioSite.Search(chart, 0, 70, -20, 0, 0, 26, 14, 0, List.of(), (x, z) -> true);
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        var open = new StudioSite.Look(look.apply((x, z) -> 70), () -> { asked.incrementAndGet(); return look.apply((x, z) -> 80); });
+        while (!open.within(1)) { }
+        assertEquals(69, open.place().origin().y());
+        assertFalse(open.wooded());
+        assertEquals(0, asked.get(), "Nobody looks twice where there is a plot");
+        // In a wood the first one ends with nothing. The order waits for the second, which has its own turns.
+        var trees = new StudioSite.Look(look.apply(wood((x, z) -> 70, (x, z) -> false)), () -> { asked.incrementAndGet(); return look.apply(wood((x, z) -> 70, (x, z) -> true)); });
+        while (!trees.within(1)) { }
+        assertTrue(trees.wooded());
+        assertEquals(1, asked.get());
+        assertEquals(364, trees.place().crowns());
+        var nothing = new StudioSite.Look(look.apply(wood((x, z) -> 70, (x, z) -> false)), () -> look.apply(wood((x, z) -> 70, (x, z) -> false)));
+        while (!nothing.within(1)) { }
+        assertNull(nothing.place());
+    }
+
     @Test void rockIsGoodGroundForAHouseThatNeedsStone() {
         // Bare rock from fourteen blocks to the east, earth of the same height everywhere else.
         var ground = new DistrictLayout.Chart() {

@@ -46,6 +46,8 @@ abstract class ConstructionJob {
     boolean digs(java.util.UUID player) { return false; }
     /** This player lays blocks here. A bench it stands on the path for a moment is in nobody's way. */
     boolean builds(java.util.UUID player) { return digs(player); }
+    /** A few blocks go back into a house that stands. Meanwhile its boxes and doors are still in use. */
+    boolean mends() { return false; }
     /** A block the crew put there for a while, such as a step or a column of earth. It is not the ground. */
     boolean laid(BlockPos pos) { return false; }
     /** Somebody has taken such a block out from under the own feet. */

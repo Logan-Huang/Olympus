@@ -4,7 +4,10 @@ import carpet.patches.EntityPlayerMPFake;
 import dev.olympus.server.SchematicMaterials.Recipe;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +22,56 @@ final class Stonecutting {
 
     /** How far a worker walks to the one that the crew has set down. */
     static final int NEAR = 40;
+
+    static final String WALL = "brick_wall";
+
+    /** A real one-for-one route. A cutter in the drawing or an affordable station is insufficient. */
+    static boolean oneWall(Map<String, Integer> bill, SchematicMaterials.Routes routes) {
+        return bill.getOrDefault(WALL, 0) == 1 && routes.ways(WALL).stream().anyMatch(r ->
+                r.kind() == SchematicMaterials.Kind.STONECUT && r.count() == 1 && r.slots().equals(List.of(List.of("bricks"))));
+    }
+
+    /** Quote the input in a private planning window. Only the actual cut can supply the wall. */
+    static Map<String, Integer> cutBill(Map<String, Integer> bill) {
+        if (bill.getOrDefault(WALL, 0) != 1) return bill;
+        var copy = new HashMap<>(bill);
+        copy.remove(WALL);
+        copy.merge("bricks", 1, Integer::sum);
+        return copy;
+    }
+
+    /** Recheck a witnessed station without moving the head of a different worker. The actual cut aims afresh. */
+    static boolean visibleCutter(Tasks tasks, EntityPlayerMPFake p, BlockPos at) {
+        var eye = p.getEyePosition();
+        if (at == null || eye.distanceToSqr(Vec3.atCenterOf(at)) > 4.3 * 4.3 || !p.isWithinBlockInteractionRange(at, 0)
+                || !Protection.permits(p, at) || !tasks.claims().availableStation(p, at)) return false;
+        var hit = Sight.ray(p, Vec3.atCenterOf(at));
+        if (!Sight.hits(hit, at) || !p.level().getBlockState(at).is(Blocks.STONECUTTER)) return false;
+        var point = hit.getLocation();
+        for (var other : p.level().getEntities(p, new AABB(eye, point).inflate(.5), e -> e.isPickable())) {
+            var bounds = other.getBoundingBox().inflate(other.getPickRadius());
+            if (bounds.contains(eye) || bounds.clip(eye, point).isPresent()) return false;
+        }
+        return true;
+    }
+
+    /** Keep the blocks due for direct placement, even if another worker has some too. */
+    static boolean spareBrick(Map<String, Integer> remaining, Map<String, Integer> held) {
+        return remaining.getOrDefault(WALL, 0) == 1 && held.getOrDefault(WALL, 0) == 0
+                && held.getOrDefault("bricks", 0) > remaining.getOrDefault("bricks", 0);
+    }
+
+    /** Only a usable cutter here, or one already in this pack with somewhere legal to put it. */
+    static boolean wallHere(Tasks tasks, EntityPlayerMPFake p, Map<String, Integer> held, BlockPos from, BlockPos to) {
+        var cut = SchematicRecipes.cut(WALL, held);
+        if (cut == null || cut.count() != 1 || !cut.slots().getFirst().contains("bricks")
+                || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0) return false;
+        var at = Workshop.withinReach(p, Blocks.STONECUTTER, pos -> true);
+        if (at != null) return tasks.claims().availableStation(p, at) && UseBlock.aim(p, at, false) != null;
+        return held.getOrDefault("stonecutter", 0) > 0 && station(p, held) == CutPlan.Station.CARRIED
+                && CutPlan.use(CutPlan.Station.CARRIED, CutPlan.saved(cut, SchematicRecipes::crafts, 1), true)
+                && SchematicSupply.bench(p, tasks.claims(), from, to) != null;
+    }
 
     static CutPlan.Station station(EntityPlayerMPFake p, Map<String, Integer> held) {
         if (Workshop.visible(p, Blocks.STONECUTTER) != null || Stations.shared(p, Blocks.STONECUTTER, NEAR) != null) return CutPlan.Station.STANDING;

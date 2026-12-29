@@ -24,6 +24,26 @@ final class StudioWool implements Skill {
         this.town = town;
     }
 
+    /** One stair batch at most. A promised or already paid load has no outstanding gather cost. */
+    static SupplyPlan.Load firstLoad(SupplyPlan supply, java.util.Map<String, Integer> held, boolean equipped,
+                                     boolean shield, java.util.function.IntPredicate flock,
+                                     java.util.function.BooleanSupplier spare) {
+        int count = Math.min(6, supply.gather().getOrDefault("white_wool", 0));
+        if (count <= 0 || held.getOrDefault("string", 0) >= 4
+                || !equipped && (shield || held.getOrDefault("iron_ingot", 0) < 2 || held.containsKey("shears"))
+                || !flock.test(count) || !equipped && !spare.getAsBoolean()) return null;
+        return new SupplyPlan.Load(SupplyPlan.Work.GATHER, "white_wool", count, true);
+    }
+
+    /** Count only the minimum drop. Leave the actual claims, clicks and pickups to the trip. */
+    static boolean flock(EntityPlayerMPFake p, Claims claims, Settlement town, int count) {
+        for (var sheep : TradeSight.nearby(p, Sheep.class)) {
+            if (sheep.getHealth() == sheep.getMaxHealth() && !sheep.isOnFire() && claims.animalFree(sheep.getUUID())
+                    && new StudioWool(sheep, claims, town, "white_wool").allowed(p) && --count == 0) return true;
+        }
+        return false;
+    }
+
     static StudioWool find(EntityPlayerMPFake p, Claims claims, Settlement town, String wool) {
         if (StudioHarvest.shears(p) < 0) return null;
         for (var sheep : TradeSight.nearby(p, Sheep.class)) {

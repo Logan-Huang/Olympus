@@ -27,6 +27,23 @@ class YardMemoTest {
         assertEquals(2, reads);
     }
 
+    /** One builder stood on a doorstep for good: the search did not know of the bed below it, and every step over it was refused. */
+    @Test void aPlantedBedIsOneInTheMemoryAsWell() {
+        var bed = new Cell(1, 60, 1);
+        var field = new Ground() {
+            @Override public double stand(Cell feet) { return feet.y(); }
+            @Override public boolean clear(Cell cell) { return true; }
+            @Override public boolean planted(Cell soil) { return soil.equals(bed); }
+        };
+        var before = new Cell(-1, 62, 1);
+        var landing = new Cell(0, 60, 1);
+        var free = new Cell(5, 60, 5);
+        for (var view : new Ground[]{field, memo.at(100).over(field), SitePocket.with(field, free), SitePocket.without(field, free), SiteSteps.built(field, cell -> null)}) {
+            assertFalse(SchematicRoute.canStep(view, before, 62, landing, 60));
+            assertTrue(SchematicRoute.canStep(view, before, 62, new Cell(0, 60, 3), 60));
+        }
+    }
+
     @Test void aNoIsRememberedAsWell() {
         solid = true;
         var yard = memo.at(100).over(ground);

@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * Choose the next real survival action toward one schematic material: take it from settlement storage,
@@ -32,21 +33,30 @@ final class SchematicSupply {
 
     static Skill heatHere(Tasks tasks, EntityPlayerMPFake p, String item, int due, Map<String,Integer> held, int sparePlanks) {
         int batch = SchematicMaterials.heatable(item, due, held, sparePlanks);
+        return fireHere(tasks, p, item.equals("glass") ? item : "stone", batch);
+    }
+
+    private static Skill fireHere(Tasks tasks, EntityPlayerMPFake p, String output, int batch) {
         if (batch == 0 || !p.onGround() || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0) return null;
         var oven = Workshop.visible(p, Blocks.FURNACE, pos -> tasks.claims().availableStation(p, pos)
                 && !p.level().getBlockState(pos).getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT));
-        return oven == null ? null : tasks.smelt(item.equals("glass") ? item : "stone", batch, oven);
+        return oven == null ? null : tasks.smelt(output, batch, oven);
     }
 
     /** A payable craft that requires neither a trip nor placing a temporary workbench. */
     static Skill onSite(Tasks tasks, EntityPlayerMPFake p, String item, int due) {
+        return onSite(tasks, p, item, due, null);
+    }
+
+    static Skill onSite(Tasks tasks, EntityPlayerMPFake p, String item, int due, SchematicMaterials.Step quote) {
         if (due < 1 || !p.onGround() || p.containerMenu != p.inventoryMenu || !MenuActions.canUseMenu(p)) return null;
         var cut = Stonecutting.here(tasks, p, item, due);
         if (cut != null) return cut;
         var have = held(p);
-        var recipe = SchematicRecipes.stocked(item, have);
-        if (recipe == null) return null;
-        var run = SchematicMaterials.allocate(recipe, have);
+        var recipe = quote == null ? SchematicRecipes.stocked(item, have) : quote.recipe();
+        if (recipe == null || !recipe.output().equals(item)) return null;
+        var run = quote == null ? SchematicMaterials.allocate(recipe, have) : SchematicMaterials.allocate(quote, have);
+        if (run.affordable() == 0) return null;
         int batches = SchematicMaterials.batches(recipe, run, due);
         if (p.getInventory().getFreeSlot() < 0
                 && !SchematicCraft.fits(p, recipe, run.inputs(), batches, MenuActions.inventory(p))) return null;
@@ -88,10 +98,59 @@ final class SchematicSupply {
         return counts;
     }
 
+    /** A scout can eat before setting out, but a meal cannot waive the health limit. */
+    static boolean fieldReady(EntityPlayerMPFake p) {
+        int food = p.getFoodData().getFoodLevel();
+        float health = p.getHealth();
+        return Farm.ready(p) && p.getInventory().getFreeSlot() >= 0 && p.level() == p.level().getServer().overworld()
+                && fieldReady(health, food, MealPolicy.low(food, health) && Meal.slot(p) >= 0);
+    }
+
+    static boolean fieldReady(float health, int food, boolean meal) {
+        return health > 10 && food > 0 && (!MealPolicy.low(food, health) || meal);
+    }
+
+    /** Only a direction for a real trip. OutcropSight checks the actual plant and permissions on arrival. */
+    static boolean vineLead(Tasks tasks, EntityPlayerMPFake p, Map<String, Integer> remaining) {
+        return safeVine(tasks, p, remaining, false);
+    }
+
+    /** A volunteer or a tool already in progress gets first refusal. Never send a miner for this preparation. */
+    static SchematicMaterials.Step vineTool(Tasks tasks, EntityPlayerMPFake p, Map<String, Integer> remaining,
+                                           Map<String, Integer> held, List<SchematicMaterials.Recipe> recipes,
+                                           BooleanSupplier covered) {
+        if (held.getOrDefault("iron_ingot", 0) < 2 || p.getInventory().countItem(Items.SHEARS) > 0
+                || !p.onGround() || !fieldReady(p) || !safeVine(tasks, p, remaining, true) || covered.getAsBoolean()) return null;
+        return MossRecipes.shears(remaining, held, SchematicMaterials.routes(recipes, SchematicPlan.SOURCES, SchematicPlan.SKILLS));
+    }
+
+    private static boolean safeVine(Tasks tasks, EntityPlayerMPFake p, Map<String, Integer> remaining, boolean preparing) {
+        if (remaining.getOrDefault("mossy_cobblestone", 0) <= 0) return false;
+        var claims = tasks.claims();
+        var level = p.level();
+        var report = MossRecipes.vineLead(remaining, preparing || StudioHarvest.shears(p) >= 0, claims.vision.forage,
+                p.getBlockX(), p.getBlockZ(), level.getServer().getTickCount());
+        if (report == null) return false;
+        var at = new BlockPos(report.x(), report.y(), report.z());
+        return level.isInWorldBounds(at) && level.getWorldBorder().isWithinBounds(at)
+                && !Protection.blocked(level, at) && !level.getServer().isUnderSpawnProtection(level, at, p)
+                && !claims.building(at) && !claims.inYard(at) && !claims.nearSettlement(at) && !claims.inUse(p, at);
+    }
+
     static Skill next(Tasks tasks, Agent agent, EntityPlayerMPFake p, String item, int due, int attempts,
                       List<SchematicMaterials.Recipe> recipes, BlockPos avoidFrom, BlockPos avoidTo) {
         // What is in the pack already counts, and a load for a big site comes on top of it.
         return next(tasks, agent, p, item, Math.clamp(due, 1, held(p).getOrDefault(item, 0) + 256), attempts, recipes, avoidFrom, avoidTo, 0, new HashSet<>());
+    }
+
+    /** The single-cell path can select the vine recipe independently of the crew's errand planner. */
+    static Skill siteNext(Tasks tasks, Agent agent, EntityPlayerMPFake p, String item, int due, int attempts,
+                          List<SchematicMaterials.Recipe> recipes, BlockPos from, BlockPos to, BooleanSupplier allowShears) {
+        var inputs = new HashSet<String>();
+        var step = next(tasks, agent, p, item, Math.clamp(due, 1, 256), attempts, recipes, from, to, 0, inputs);
+        if (step instanceof Craft && inputs.contains("mossy_cobblestone") && inputs.contains("vine")
+                && !allowShears.getAsBoolean()) return null;
+        return step;
     }
 
     private static Skill next(Tasks tasks, Agent agent, EntityPlayerMPFake p, String item, int due, int attempts,
@@ -121,17 +180,22 @@ final class SchematicSupply {
         }
         if (item.equals("wooden_axe")) return prepareAxe(tasks, p);
         if (HouseEnvelope.log(item) && item.endsWith("_log")) {
-            if (agent == null || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0) return null;
+            if (agent == null || !fieldReady(p)) return null;
             return new MaterialTrip(tasks.claims(), p, item, due - have.getOrDefault(item, 0), from, to);
         }
         if (FieldMaterials.ORES.contains(item)) {
-            if (agent == null || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0) return null;
+            if (agent == null) return null;
+            if (!fieldReady(p)) {
+                // Procure may open a mine or go for wood. An existing furnace can still fire carried ore.
+                int batch = localOre(item, due, have);
+                return batch > 0 ? fireHere(tasks, p, item, batch) : null;
+            }
             return new Procure(tasks, agent, item, FieldMaterials.dig(item, have.getOrDefault(item, 0), due), new MineTrail(), null);
         }
         if (FieldMaterials.GAME.contains(item)) {
             if (agent == null || !Farm.ready(p)) return null;
             if (!MobDropOrder.weapon(p)) return next(tasks, agent, p, "wooden_sword", 1, attempts, recipes, from, to, depth + 1, visiting);
-            return MobDropOrder.forCrew(p, tasks.claims(), item, due);
+            return fieldReady(p) ? MobDropOrder.forCrew(p, tasks.claims(), item, due) : null;
         }
         if (item.equals("obsidian")) {
             if (agent == null || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0 || p.level() != p.level().getServer().overworld()) return null;
@@ -139,6 +203,7 @@ final class SchematicSupply {
             String lacking = !FieldKit.diamondPick(p, 150) ? "diamond_pickaxe" : !have.containsKey("water_bucket") ? "water_bucket" : null;
             if (lacking != null) return next(tasks, agent, p, lacking, 1, attempts, recipes, from, to, depth + 1, visiting);
             // The stairs down begin beside the site, not in it.
+            if (!fieldReady(p)) return null;
             return near(p.blockPosition(), from, to, 14) ? away(p, from, to, 14) : new LavaMine(tasks, agent);
         }
         if (CopperGrid.stage(item) > 0) return copper(tasks, agent, p, item, due, attempts, recipes, from, to, depth, visiting, have);
@@ -148,13 +213,13 @@ final class SchematicSupply {
             if (agent == null || !HaulPlan.fetched(item) || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0) return null;
             if (nether.needsPick && Excavate.pick(p, nether.block.defaultBlockState()) < 0)
                 return next(tasks, agent, p, "wooden_pickaxe", 1, attempts, recipes, from, to, depth + 1, visiting);
-            return new QuartzTrip(tasks, agent, p, due, nether);
+            return fieldReady(p) ? new QuartzTrip(tasks, agent, p, due, nether) : null;
         }
         if (item.equals("cobbled_deepslate")) {
             if (agent == null || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0) return null;
             if (!new Quarry(tasks.claims(), 1, true).supplied(p, 1))
                 return next(tasks, agent, p, "wooden_pickaxe", 1, attempts, recipes, from, to, depth + 1, visiting);
-            return new SlateTrip(tasks, agent, p, due);
+            return fieldReady(p) ? new SlateTrip(tasks, agent, p, due) : null;
         }
         if (item.equals("glass") || item.equals("stone") || item.equals("charcoal")) {
             if (item.equals("glass") && have.getOrDefault("sand", 0) + have.getOrDefault("red_sand", 0) == 0)
@@ -178,8 +243,8 @@ final class SchematicSupply {
             int missing = Math.max(1, due - have.getOrDefault(item, 0));
             if (item.equals("white_wool") && have.getOrDefault("string", 0) >= 4)
                 return tasks.craft("white_wool", Math.min(missing, have.get("string") / 4));
-            // Nobody finds this by walking about. It takes somebody who has seen it.
-            if (wild.yield() == WildSource.Yield.LEAD && !sighted(tasks, p, item)) return null;
+            // A real building order can send a scout without a sighting. Ad-hoc requests stay local.
+            if (from == null && wild.yield() == WildSource.Yield.LEAD && !sighted(tasks, p, item)) return null;
             if (!wild.animal() && StudioHarvest.slot(p, item) < 0 || wild.tool() == WildSource.Tool.SHEARS && StudioHarvest.shears(p) < 0) {
                 switch (wild.tool()) {
                     case SHEARS -> {
@@ -198,7 +263,7 @@ final class SchematicSupply {
             int fires = Math.ceilDiv(Math.min(missing, wild.load()), 3);
             if (item.equals("honeycomb") && have.getOrDefault("campfire", 0) < fires)
                 return next(tasks, agent, p, "campfire", fires, attempts, recipes, from, to, depth + 1, visiting);
-            return new MaterialTrip(tasks.claims(), p, item, missing, from, to, tasks.settlement);
+            return fieldReady(p) ? new MaterialTrip(tasks.claims(), p, item, missing, from, to, tasks.settlement) : null;
         }
         // A local recipe wins over crossing the map when its ingredients are already in the pack.
         boolean local = item.endsWith("_terracotta") && have.getOrDefault("terracotta", 0) >= 8
@@ -206,10 +271,10 @@ final class SchematicSupply {
                 || item.endsWith("sandstone") && have.getOrDefault(item.replace("sandstone", "sand"), 0) >= 4;
         if (FieldMaterials.source(item) && !local) {
             if (agent == null || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0) return null;
-            if (FieldMaterials.BURIED.contains(item) && !sighted(tasks, p, item)) return null;
+            if (from == null && FieldMaterials.BURIED.contains(item) && !sighted(tasks, p, item)) return null;
             if (!FieldMaterials.BANK.contains(item) && FieldTools.level(p, "pickaxe") < 1)
                 return next(tasks, agent, p, "wooden_pickaxe", 1, attempts, recipes, from, to, depth + 1, visiting);
-            return new MaterialTrip(tasks.claims(), p, item, due - have.getOrDefault(item, 0), from, to);
+            return fieldReady(p) ? new MaterialTrip(tasks.claims(), p, item, due - have.getOrDefault(item, 0), from, to) : null;
         }
         // The crew's tuned skills first. After repeated failures, for example a bench job that cannot see
         // a table, fall back to the server's own recipe for this item.
@@ -223,7 +288,7 @@ final class SchematicSupply {
         }
         if (item.equals("dirt")) return dig(tasks, p, from, to, null);
         if (item.equals("water_bucket")) {
-            if (have.getOrDefault("bucket", 0) > 0) return new FillBucket(tasks.claims());
+            if (have.getOrDefault("bucket", 0) > 0) return fieldReady(p) ? new FillBucket(tasks.claims()) : null;
             return next(tasks, agent, p, "bucket", 1, attempts, recipes, from, to, depth + 1, visiting);
         }
         var recipe = recipe(tasks, p, item, have, recipes, SchematicPlan.SKILLS);
@@ -266,12 +331,14 @@ final class SchematicSupply {
         if (agent == null || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0 || p.level() != p.level().getServer().overworld()) return null;
         var fields = CrewFields.of(p.level().getServer()).near(p.blockPosition(), CrewFields.WHEAT);
         long now = p.level().getGameTime();
-        for (var field : fields) if (field.ripe() <= now) return new WheatField(tasks, field.at(), from, to);
+        for (var field : fields) if (field.ripe() <= now)
+            return fieldReady(p) ? new WheatField(tasks, field.at(), from, to) : null;
         if (fields.size() >= WheatRows.fields(due)) return null;
         String lacking = Cultivate.tool(p, true, 80) < 0 ? "stone_hoe" : !have.containsKey("water_bucket") ? "water_bucket"
                 : have.getOrDefault("wheat_seeds", 0) < WheatRows.SEEDS ? "wheat_seeds" : null;
-        return lacking == null ? new WheatField(tasks, null, from, to) : next(tasks, agent, p, lacking,
+        if (lacking != null) return next(tasks, agent, p, lacking,
                 lacking.equals("wheat_seeds") ? WheatRows.SEEDS : 1, attempts, recipes, from, to, depth + 1, visiting);
+        return fieldReady(p) ? new WheatField(tasks, null, from, to) : null;
     }
 
     /** Green copper is plain copper that has lain in the open for some hours. The crew sets blocks out beside the site and comes back for them. */
@@ -282,12 +349,15 @@ final class SchematicSupply {
         var yards = CrewFields.of(p.level().getServer()).near(p.blockPosition(), base);
         long now = p.level().getGameTime();
         String tool = FieldTools.level(p, "pickaxe") < 2 ? "stone_pickaxe" : FieldTools.best(p, "axe") < 0 ? "wooden_axe" : null;
-        for (var yard : yards) if (yard.ripe() <= now) return tool == null ? new CopperYard(tasks, yard.at(), item, due, from, to)
-                : next(tasks, agent, p, tool, 1, attempts, recipes, from, to, depth + 1, visiting);
+        for (var yard : yards) if (yard.ripe() <= now) {
+            if (tool != null) return next(tasks, agent, p, tool, 1, attempts, recipes, from, to, depth + 1, visiting);
+            return fieldReady(p) ? new CopperYard(tasks, yard.at(), item, due, from, to) : null;
+        }
         if (yards.size() >= CopperGrid.yards(due)) return null;
         int blocks = Math.clamp(due, 1, CopperGrid.CELLS.size());
-        return have.getOrDefault(base, 0) < blocks ? next(tasks, agent, p, base, blocks, attempts, recipes, from, to, depth + 1, visiting)
-                : new CopperYard(tasks, null, item, due, from, to);
+        if (have.getOrDefault(base, 0) < blocks)
+            return next(tasks, agent, p, base, blocks, attempts, recipes, from, to, depth + 1, visiting);
+        return fieldReady(p) ? new CopperYard(tasks, null, item, due, from, to) : null;
     }
 
     /** Has the crew seen some of this within a day's walk? */
@@ -298,6 +368,12 @@ final class SchematicSupply {
     /** The cheapest recipe. Where several plants give the same dye, one that somebody has seen comes before a search for another. */
     private static SchematicMaterials.Recipe recipe(Tasks tasks, EntityPlayerMPFake p, String item, Map<String, Integer> have,
                                                     List<SchematicMaterials.Recipe> recipes, java.util.Set<SchematicMaterials.Kind> kinds) {
+        if (MossRecipes.supports(item)) {
+            var ways = SchematicMaterials.routes(recipes, SchematicPlan.SOURCES, kinds).ways(item);
+            var choice = MossRecipes.choose(ways, have, StudioHarvest.shears(p) >= 0,
+                    tasks.claims().vision.forage, p.getBlockX(), p.getBlockZ(), p.level().getServer().getTickCount());
+            if (choice != null) return choice;
+        }
         if (item.endsWith("_dye") || item.startsWith("mossy_")) {
             var near = new HashSet<>(SchematicPlan.SOURCES);
             near.removeIf(source -> WildSource.of(source) != null && !have.containsKey(source) && !sighted(tasks, p, source));
@@ -307,18 +383,34 @@ final class SchematicSupply {
         return SchematicMaterials.recipe(item, have, recipes, SchematicPlan.SOURCES, kinds);
     }
 
+    static int localOre(String item, int due, Map<String, Integer> held) {
+        if (!FieldMaterials.ORES.contains(item) || !item.endsWith("_ingot")) return 0;
+        int raw = held.getOrDefault("raw_" + item.substring(0, item.length() - "_ingot".length()), 0);
+        int batch = Math.min(raw, Math.clamp(due - held.getOrDefault(item, 0), 0, SmeltPlan.LEAST));
+        return batch > 0 && SmeltPlan.fuel(batch, held, id -> false).isPresent() ? batch : 0;
+    }
+
     /** The crew's tuned skill for the next step. For stone any face does that somebody has seen, and one load is for a furnace
      * and the first bricks. */
     private static Skill crew(Tasks tasks, Agent agent, EntityPlayerMPFake p, String item, int due, int attempts) {
         var skill = CustomSupply.load(tasks, agent, p, item, due, attempts);
+        if ((skill instanceof Gather || skill instanceof Quarry || skill instanceof MobDropOrder || skill instanceof Hunt)
+                && !fieldReady(p)) return null;
         // Any wood does for a box, a bench or a handle. At a site without trees the crew knows where some stand.
         if (skill instanceof Gather && agent != null) return SiteWood.fetch(tasks, p, Math.clamp(2 * due, 4, 16));
         return skill instanceof Quarry stone && agent != null ? new RockFaces(tasks.claims(), RockFaces.load(due), stone.slate()) : skill;
     }
 
+    /** A top-level craft orders additional output. A nested craft fills its parent's ingredient slots. */
+    static int craftDue(String item, int due, int depth, Map<String, Integer> have) {
+        return depth == 0 ? due : Math.max(0, due - have.getOrDefault(item, 0));
+    }
+
     private static Skill craft(Tasks tasks, Agent agent, EntityPlayerMPFake p, SchematicMaterials.Recipe recipe,
                                int due, int attempts, List<SchematicMaterials.Recipe> recipes, BlockPos from, BlockPos to,
                                int depth, HashSet<String> visiting, Map<String, Integer> have) {
+        due = craftDue(recipe.output(), due, depth, have);
+        if (due <= 0) return null;
         int batches = Math.ceilDiv(due, recipe.count());
         var run = SchematicMaterials.allocate(recipe, have);
         if (!run.missing().isEmpty()) {
@@ -332,7 +424,7 @@ final class SchematicSupply {
             if (slot.size() > 1 && HouseEnvelope.family(lacking, "_planks") && !readyCraft(lacking, have)) {
                 // Any wood will do, and the first on the list may not grow anywhere near.
                 lacking = grown(tasks, p, slot);
-                if (lacking == null) return agent == null || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0 ? null
+                if (lacking == null) return agent == null || !fieldReady(p) ? null
                         : TimberRange.search(tasks.claims(), agent, p, Math.clamp(Math.ceilDiv(units, 4), 1, 12), 0, 0);
             }
             return next(tasks, agent, p, lacking, units, attempts, recipes, from, to, depth + 1, visiting);
@@ -364,7 +456,7 @@ final class SchematicSupply {
 
     /** No tree where this worker stands: the nearest wood that somebody has reported, or a look further out. */
     static Skill wood(Tasks tasks, Agent agent, EntityPlayerMPFake p, int logs, BlockPos from, BlockPos to) {
-        if (agent == null || !Farm.ready(p) || p.getInventory().getFreeSlot() < 0) return null;
+        if (agent == null || !fieldReady(p)) return null;
         String planks = grown(tasks, p, CraftPlan.woods().stream().map(wood -> wood + "_planks").toList());
         return planks == null ? TimberRange.search(tasks.claims(), agent, p, logs, 0, 0)
                 : new MaterialTrip(tasks.claims(), p, StudioTimber.log(planks.substring(0, planks.length() - "_planks".length())), logs, from, to);
@@ -531,12 +623,18 @@ final class SchematicSupply {
         if (due > 0) {
             int logs = stock.entrySet().stream().filter(e -> HouseEnvelope.log(e.getKey())).mapToInt(Map.Entry::getValue).sum();
             int cuts = Math.ceilDiv(due, 4);
-            return logs > 0 ? tasks.craft("planks", Math.min(cuts, logs)) : SiteWood.fetch(tasks, p, cuts);
+            return boards(tasks, p, logs, cuts);
         }
         if (!sticks) return tasks.craft("sticks", 1);
         if (!table) return tasks.craft("crafting_table", 1);
         if (Workshop.waiting(tasks.claims(), p, false) && Workshop.visible(p, Blocks.CRAFTING_TABLE) == null) return null;
         return Workshop.craft(tasks, p, p.getDirection(), "wooden_axe", 1);
+    }
+
+    /** The sawyer and the furnace can both use carried logs without leaving the site. */
+    static Skill boards(Tasks tasks, EntityPlayerMPFake p, int logs, int cuts) {
+        if (logs > 0) return tasks.craft("planks", Math.min(cuts, logs));
+        return fieldReady(p) ? SiteWood.fetch(tasks, p, cuts) : null;
     }
 
     private static int count(SchematicMaterials.Recipe recipe, String item) {

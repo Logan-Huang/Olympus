@@ -479,8 +479,8 @@ final class Prospect extends JobSteps {
             if (hit.getType() == HitResult.Type.MISS) {
                 var clear = p.level().getBlockState(pos);
                 if (clear.isAir()) continue;
-                if (Excavate.brush(clear)) {
-                    // Thin vegetation can miss the centre ray. Aim for the actual visible outline.
+                if (Excavate.brush(clear) || clear.is(Blocks.SNOW)) {
+                    // Thin vegetation and thin snow can miss the centre ray. Aim for the actual visible outline.
                     for (double x : new double[]{0, -0.32, 0.32}) for (double z : new double[]{0, -0.32, 0.32}) {
                         var tuft = Vec3.atBottomCenterOf(pos).add(x, 0.01, z);
                         if (Sight.hits(Sight.ray(p, tuft), pos)) return new Excavate(claims, pos, clear, tuft);
@@ -501,7 +501,7 @@ final class Prospect extends JobSteps {
                     && (ExposedOre.product(state) == Items.RAW_COPPER || ExposedOre.product(state) == Items.RAW_GOLD)
                     && FieldKit.reserve(p, trail).gemCuts() <= MiningReserve.ORE_RESERVE)
                 return fail("turning around a seam to save the pick for diamonds");
-            if (!Excavate.allowed(p, pos, state) || !Excavate.brush(state) && !Excavate.soil(state) && !Excavate.loose(state) && !state.is(Blocks.CLAY) && Excavate.pick(p, state) < 0)
+            if (!Excavate.allowed(p, pos, state) || !Excavate.brush(state) && !state.is(Blocks.SNOW) && !Excavate.soil(state) && !Excavate.loose(state) && !state.is(Blocks.CLAY) && Excavate.pick(p, state) < 0)
                 return fail("cannot mine " + net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath());
             cuttingHeadroom = y == 1;
             return new Excavate(claims, pos, state, point).tunnelCut();

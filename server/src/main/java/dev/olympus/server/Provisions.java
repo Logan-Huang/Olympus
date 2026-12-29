@@ -2,12 +2,14 @@ package dev.olympus.server;
 
 import carpet.patches.EntityPlayerMPFake;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SweetBerryBushBlock;
 import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
@@ -26,6 +28,8 @@ final class Provisions implements Skill {
     private ItemEntity fruit;
     private BlockPos bush;
     private boolean harvested;
+    private boolean beside;
+    private boolean raised;
 
     Provisions(Claims claims, boolean urgent) { this.claims = claims; this.urgent = urgent; }
 
@@ -91,6 +95,29 @@ final class Provisions implements Skill {
         return run;
     }
 
+    /** Before leaving for a site, accept only a pickup in contact or a ripe bush within one step. */
+    static Provisions atHand(EntityPlayerMPFake p, Claims claims) {
+        var drop = nearby(p, 2, false, false);
+        if (drop != null && !drop.hasPickUpDelay() && !claims.salvage.protectedDrop(drop)
+                && p.getBoundingBox().inflate(1, .5, 1).intersects(drop.getBoundingBox()) && claims.salvage.safe(p, drop)) {
+            var run = new Provisions(claims, false);
+            run.fruit = drop;
+            return run;
+        }
+        if (p.getInventory().getFreeSlot() < 0) return null;
+        for (var side : Direction.Plane.HORIZONTAL) {
+            var pos = p.blockPosition().relative(side);
+            if (claims.inYard(pos) || !claims.availableStation(p, pos) || !ripe(p, pos, claims)
+                    || !claims.salvage.safePath(p, Vec3.atBottomCenterOf(pos))
+                    || Sight.aim(p, pos, Vec3.atCenterOf(pos)) == null) continue;
+            var run = new Provisions(claims, false);
+            run.bush = pos;
+            run.beside = true;
+            return run;
+        }
+        return null;
+    }
+
     static Provisions berries(EntityPlayerMPFake p, Claims claims) {
         for (int i = 0; i < 81; i++) {
             var pos = p.blockPosition().offset(i % 9 - 4, 0, i / 9 - 4);
@@ -107,6 +134,24 @@ final class Provisions implements Skill {
                 || !Sight.sees(p, pos) || claims.building(pos)) return false;
         var state = p.level().getBlockState(pos);
         return state.is(Blocks.SWEET_BERRY_BUSH) && state.getValue(SweetBerryBushBlock.AGE) >= 2;
+    }
+
+    // One remembered sighting after the level scan. Only use a bush whose center is already
+    // inside the pickup box, with the patient entirely outside the thorns.
+    private BlockPos raisedSighting(EntityPlayerMPFake p) {
+        if (!urgent || seeds || bush != null || p.isPassenger() || !Protection.permits(p, p.blockPosition())) return null;
+        var pos = claims.vision.locate(p, "sweet_berry_bush", claims);
+        if (!raisedContact(p.blockPosition(), p.getBoundingBox(), pos)
+                || claims.inYard(pos) || !claims.availableStation(p, pos) || claims.harvesting(p, pos)
+                || !Protection.permits(p, pos.below()) || claims.building(pos.below())
+                || !claims.availableStation(p, pos.below())
+                || !claims.salvage.safePath(p, Vec3.atBottomCenterOf(pos))) return null;
+        return pos;
+    }
+
+    static boolean raisedContact(BlockPos feet, AABB body, BlockPos pos) {
+        return pos != null && pos.getY() == feet.getY() + 1 && feet.above().distManhattan(pos) == 1
+                && !body.intersects(new AABB(pos)) && body.inflate(1, .5, 1).contains(Vec3.atCenterOf(pos));
     }
 
     static ItemEntity witnessedMeal(EntityPlayerMPFake p) {
@@ -141,6 +186,7 @@ final class Provisions implements Skill {
     }
 
     private int stock(EntityPlayerMPFake p) {
+        if (raised) return p.getInventory().countItem(Items.SWEET_BERRIES);
         if (seeds) return p.getInventory().countItem(Items.WHEAT_SEEDS);
         int meals = count(p);
         if (urgent) for (var item : p.getInventory().getNonEquipmentItems())
@@ -161,7 +207,10 @@ final class Provisions implements Skill {
         if (total > initial) return Outcome.SUCCESS;
         if (++age > 260 || p.isInLiquid() || p.isOnFire() || p.isUsingItem() || !p.isAlive()
                 || p.containerMenu != p.inventoryMenu) return Outcome.FAILED;
-        if (fruit == null && (age == 1 || harvested)) fruit = nearby(p, urgent ? 8 : 12, seeds, urgent);
+        // Wait for vanilla pickup. Never climb into a bush to chase scattered fruit.
+        if (raised) return p.onGround() && age < 30 ? Outcome.RUNNING : Outcome.FAILED;
+        if (fruit == null && (age == 1 && !beside || harvested))
+            fruit = nearby(p, beside ? 2 : urgent ? 8 : 12, seeds, urgent);
         if (fruit != null) {
             if (!visible(p, fruit) || !useful(fruit, seeds, urgent, lastResort || p.getFoodData().getFoodLevel() == 0)
                     || claims.salvage.protectedDrop(fruit)
@@ -179,8 +228,10 @@ final class Provisions implements Skill {
         if (!p.onGround()) return Outcome.RUNNING;
         for (int i = 0; i < 8; i++) {
             int index = (age - 1) * 8 + i;
-            if (index >= 81) return Outcome.FAILED;
-            var pos = bush != null ? bush : p.blockPosition().offset(index % 9 - 4, 0, index / 9 - 4);
+            if (index > 81) return Outcome.FAILED;
+            var pos = index == 81 ? raisedSighting(p)
+                    : bush != null ? bush : p.blockPosition().offset(index % 9 - 4, 0, index / 9 - 4);
+            if (pos == null) return Outcome.FAILED;
             if (!ripe(p, pos, claims)) {
                 if (bush != null) return Outcome.FAILED;
                 continue;
@@ -192,6 +243,11 @@ final class Provisions implements Skill {
             }
             int slot = p.getInventory().getFreeSlot();
             if (!Craft.select(p, slot) || !p.getMainHandItem().isEmpty()) return Outcome.FAILED;
+            if (index == 81) {
+                navigator.stop(p);
+                raised = true;
+                initial = stock(p);
+            }
             bush = pos;
             UseBlock.click(p, hit);
             var now = p.level().getBlockState(bush);

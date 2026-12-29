@@ -75,8 +75,49 @@ class LostKindsTest {
         assertEquals("nobody can get sandstone (40)", lost.line(due, walls));
         lost.brought("sandstone");
         assertNull(lost.line(due, walls));
+        assertEquals("The crew has found sandstone after all. Cedar House still takes 40.", lost.change("Cedar House", due, 8_000, item -> null));
+        lost.brought("sandstone");
+        assertNull(lost.change("Cedar House", due, 9_000, item -> null), "Once for each kind");
         lost.unfound("sandstone");
         assertNull(news(20_000), "Told is told");
+    }
+
+    /** Seed 4 of the 26th of December: three who had felled the last oaks could not reach the logs in a crown, and the owner read that nobody could get there. */
+    @Test void aWoodThatIsFelledIsNotOneThatNobodyGetsTo() {
+        java.util.function.Function<String, LostKinds.Sighting> spruce = log -> new LostKinds.Sighting("spruce_log", 268);
+        for (int i = 0; i < 2; i++) lost.empty("dark_oak_log", new java.util.UUID(9, i), true, true);
+        lost.reached("dark_oak_log");
+        lost.empty("dark_oak_log", new java.util.UUID(9, 2), true, true);
+        assertNull(news(0));
+        assertNull(news(5_000), "somebody has been there");
+        lost.felled("dark_oak_log", 5_000);
+        assertNull(lost.change("Cedar House", due, 5_100, spruce));
+        lost.found("dark_oak_log");
+        lost.felled("dark_oak_log", 5_300);
+        assertNull(lost.change("Cedar House", due, 5_500, spruce), "Somebody had seen another tree in between");
+        lost.unfound("dark_oak_log");
+        lost.felled("dark_oak_log", 5_600);
+        assertEquals("The crew has cut all the dark oak it knows, and Cedar House still takes 8 logs. It has seen spruce 270 blocks away. Some dark oak from you would help.",
+                lost.change("Cedar House", due, 5_700, spruce));
+        assertNull(news(6_000));
+        assertNull(news(9_000), "One sentence for it");
+        assertNull(lost.change("Cedar House", due, 9_000, spruce));
+        lost.brought("dark_oak_log");
+        assertEquals("The crew has found dark oak wood after all. Cedar House still takes 8.", lost.change("Cedar House", due, 9_100, spruce));
+        lost.felled("dark_oak_log", 9_200);
+        assertNull(lost.change("Cedar House", due, 12_000, spruce));
+    }
+
+    @Test void whoeverOrdersHearsAtOnceThatTheWoodIsFarAway() {
+        var oak = new LostKinds.Sighting("oak_log", 291);
+        var spruce = new LostKinds.Sighting("spruce_log", 268);
+        assertEquals("Mossmere Cottage takes 435 oak logs, and the crew knows none near it. It has seen oak 290 blocks away and spruce 270. That takes long, and some logs from you would help.",
+                LostKinds.distant("Mossmere Cottage", "oak_log", 435, oak, spruce));
+        assertEquals("Mossmere Cottage takes 435 oak logs, and the crew knows none near it. It has only seen spruce, 270 blocks away. That takes long, and some logs from you would help.",
+                LostKinds.distant("Mossmere Cottage", "oak_log", 435, null, spruce));
+        assertEquals("Mossmere Cottage takes 435 oak logs, and the crew knows none near it. Nobody has seen any trees yet. That takes long, and some logs from you would help.",
+                LostKinds.distant("Mossmere Cottage", "oak_log", 435, null, null));
+        assertTrue(LostKinds.distant("Mossmere Cottage", "dark_oak_log", 1_435, new LostKinds.Sighting("dark_oak_log", 700), new LostKinds.Sighting("dark_oak_log", 700)).length() <= 200);
     }
 
     /** Mined out, or somebody was faster: the place is not known any more, and the scouts look for another one. */

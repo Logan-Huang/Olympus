@@ -55,6 +55,35 @@ record PackRoom(String recipe, int batches, String output, int made) {
         return null;
     }
 
+    /** A single ordinary board stack goes entirely into existing handles.
+     * Keep three matching logs for a chest and replacement tools. */
+    record Handles(String family, PackRoom plan, List<Stack> after) {}
+
+    static Handles handles(List<Stack> stock) {
+        if (stock.size() != 36 || stock.contains(Stack.EMPTY) || count(stock, "crafting_table") == 0) return null;
+        int boards = -1, sticks = -1;
+        for (int i = 0; i < stock.size(); i++) {
+            var stack = stock.get(i);
+            if (stack.id().endsWith("_planks")) {
+                if (boards >= 0 || stack.id().contains(":") || stack.count() != 2 && stack.count() != 4) return null;
+                boards = i;
+            } else if (stack.id().equals("stick")) {
+                if (sticks >= 0 || stack.count() < 1 || stack.count() > 8) return null;
+                sticks = i;
+            }
+        }
+        if (sticks < 0 || boards < 0) return null;
+        var wood = stock.get(boards);
+        String family = StudioTimber.species(wood.id());
+        if (count(stock, family + "_log") < 3) return null;
+        var plan = merge(stock, "sticks", wood.count() / 2);
+        if (plan == null) return null;
+        var after = new java.util.ArrayList<>(stock);
+        after.set(boards, Stack.EMPTY);
+        after.set(sticks, new Stack("stick", stock.get(sticks).count() + plan.made()));
+        return new Handles(family, plan, List.copyOf(after));
+    }
+
     String purpose() { return "Combine supplies into " + made + " " + output.replace('_', ' '); }
 
     Skill craft(Tasks tasks, List<Stack> before) {

@@ -22,6 +22,12 @@ final class SchematicArchive implements AutoCloseable {
     private static final int MAX_SITES = 512;
     private static final int MAX_BYTES = 24 * 1024 * 1024;
 
+    // Temporary entries are x,y,z, optionally followed by the kind of recoverable work.
+    static final int BENCH = 1, GRASS_BRIDGE = 2;
+    static boolean validStep(List<Integer> p) {
+        return p.size() == 3 || p.size() == 4 && (p.get(3) == BENCH || p.get(3) == GRASS_BRIDGE);
+    }
+
     record Site(String fingerprint, String name, int x, int y, int z, int width, int height, int length, int targets,
                 String verified, List<List<Integer>> temporary, boolean complete, boolean running) {
         // Legacy receipts and explicit stops stay paused until an owner issues Start.
@@ -39,7 +45,7 @@ final class SchematicArchive implements AutoCloseable {
                     || Math.abs((long) x) > 30_000_000 || Math.abs((long) z) > 30_000_000 || Math.abs((long) y) > 2048
                     || width < 1 || height < 1 || length < 1 || targets < 0 || verified == null || verified.length() > 4 * 1024 * 1024
                     // x, y, z, and a trailing 1 for the crew's own crafting table.
-                    || temporary.size() > 8192 || temporary.stream().anyMatch(p -> p.size() != 3 && !(p.size() == 4 && p.get(3) == 1)))
+                    || temporary.size() > 8192 || temporary.stream().anyMatch(p -> !validStep(p)))
                 throw new IllegalArgumentException("Invalid schematic receipt");
         }
         BitSet done() {
@@ -128,6 +134,13 @@ final class SchematicArchive implements AutoCloseable {
         for (int i = snapshot.sites.size() - 1; i >= 0; i--)
             if (!snapshot.sites.get(i).complete() && !MegabaseLoader.owns(snapshot.sites.get(i).name())) return snapshot.sites.get(i);
         return null;
+    }
+
+    /** Whether a plot would crowd a house that is begun and not complete. */
+    boolean waiting(int x, int z, int width, int depth) {
+        for (var s : snapshot.sites) if (!s.complete()
+                && Townscape.crowds(s.x(), s.z(), s.x() + s.width(), s.z() + s.length(), x, z, width, depth)) return true;
+        return false;
     }
 
     /** Worked out once for each change of the receipts. Every block that somebody wants to dig asks for this, and a receipt is a long text to decode. */

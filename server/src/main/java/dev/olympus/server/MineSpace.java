@@ -16,6 +16,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /** Put down ordinary surplus at a verified clearing, or the newly mined
  * rock from a cache recess. Remember the actual throw for recovery. */
@@ -74,17 +75,19 @@ final class MineSpace {
         return clear(p, tasks, false);
     }
 
+    enum Slot { FREED, UNSAFE, NO_SURPLUS, NO_PATH, SELECTION_FAILED, DROP_UNCONFIRMED }
+
     /** A second table in the same stack leaves no output slot when
      * the first is placed. Put down only emergency surplus on dry ground,
      * off the planned bench/chest line, retaining the ordinary throw receipt. */
-    boolean rationSlot(EntityPlayerMPFake p, Tasks tasks, BlockPos table, BlockPos chest) {
+    Slot rationSlot(EntityPlayerMPFake p, Tasks tasks, BlockPos table, BlockPos chest) {
         var here = p.blockPosition();
         if (!Farm.ready(p, true) || !p.onGround() || !Protection.permits(p, here)
-                || tasks.claims().inYard(here) || tasks.claims().building(here)) return false;
+                || tasks.claims().inYard(here) || tasks.claims().building(here)) return Slot.UNSAFE;
         int slot = MealPolicy.surplus(MenuActions.inventory(p));
-        if (slot < 0) return false;
+        if (slot < 0) return Slot.NO_SURPLUS;
         var point = clearPath(p, tasks, here, table, chest);
-        return point != null && toss(p, slot, point);
+        return point == null ? Slot.NO_PATH : putDown(p, slot, point);
     }
 
     boolean clearForPick(EntityPlayerMPFake p, Tasks tasks) {
@@ -132,15 +135,19 @@ final class MineSpace {
     }
 
     private boolean toss(EntityPlayerMPFake p, int slot, Vec3 point) {
+        return putDown(p, slot, point) == Slot.FREED;
+    }
+
+    private Slot putDown(EntityPlayerMPFake p, int slot, Vec3 point) {
         var bag = p.getInventory();
         var here = p.blockPosition();
         var stack = bag.getItem(slot).copy();
-        if (!Craft.select(p, slot) || !ItemStack.matches(p.getMainHandItem(), stack)) return false;
+        if (!Craft.select(p, slot) || !ItemStack.matches(p.getMainHandItem(), stack)) return Slot.SELECTION_FAILED;
         int before = bag.countItem(stack.getItem());
         Survival.inputs(p).lookAt(point);
         p.connection.handlePlayerAction(new ServerboundPlayerActionPacket(
                 ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS, BlockPos.ZERO, Direction.DOWN, 0));
-        if (bag.getFreeSlot() < 0 || bag.countItem(stack.getItem()) != before - stack.getCount()) return false;
+        if (bag.getFreeSlot() < 0 || bag.countItem(stack.getItem()) != before - stack.getCount()) return Slot.DROP_UNCONFIRMED;
         for (var pile : visible(p, 2)) {
             if (pile.tickCount != 0 || pile.getOwner() != p || !ItemStack.matches(pile.getItem(), stack)) continue;
             receipts.put(pile.getUUID(), stack);
@@ -148,7 +155,7 @@ final class MineSpace {
         }
         Olympus.LOG.info("event=mine_storage_space agent={} put_down={} count={} at={}",
                 p.getScoreboardName(), LiveSnapshot.item(stack), stack.getCount(), here.toShortString());
-        return true;
+        return Slot.FREED;
     }
 
     /** Only approach a witnessed, unchanged personal stack after banking.
@@ -186,23 +193,40 @@ final class MineSpace {
         tasks.claims().vision.contribute(p, leads, null);
         var toward = leads.keySet().stream().min(Comparator.comparingDouble(here::distSqr)).orElse(here);
         var view = new NavigationTerrain(p);
+        return lane(here, toward, cell -> Protection.permits(p, cell) && !tasks.claims().inYard(cell)
+                && !tasks.claims().building(cell) && view.at(new NavigationRoute.Cell(cell.getX(), cell.getZ())).level(here.getY())
+                && !Place.occupied(p, cell), point -> Sight.clearToss(p, point), reserved);
+    }
+
+    static Vec3 lane(BlockPos here, BlockPos toward, Predicate<BlockPos> safe, Predicate<Vec3> visible, BlockPos... reserved) {
+        var blocked = java.util.List.of(reserved);
         double best = -1;
         Vec3 target = null;
         outer: for (var side : Direction.Plane.HORIZONTAL) {
             for (int i = 1; i <= 3; i++) {
                 var cell = here.relative(side, i);
-                for (var pos : reserved) if (cell.equals(pos)) continue outer;
-                if (!Protection.permits(p, cell) || tasks.claims().inYard(cell) || tasks.claims().building(cell)
-                        || !view.at(new NavigationRoute.Cell(cell.getX(), cell.getZ())).level(here.getY())
-                        || Place.occupied(p, cell)) continue outer;
+                if (blocked.contains(cell) || !safe.test(cell)) continue outer;
             }
             var point = Vec3.atCenterOf(here.relative(side, 3)).add(0, .8, 0);
             double score = toward.distSqr(here.relative(side, 3));
-            if (score > best && Sight.clearToss(p, point)) {
+            if (score > best && visible.test(point)) {
                 best = score;
                 target = point;
             }
         }
-        return target;
+        if (target != null || blocked.isEmpty()) return target;
+        // The bench and chest can occupy the only straight lanes. Check the
+        // entire intervening square, including both shoulders of a diagonal.
+        corner: for (var side : Direction.Plane.HORIZONTAL) {
+            var across = side.getClockWise();
+            for (int i = 0; i <= 2; i++) for (int j = 0; j <= 2; j++) {
+                if (i == 0 && j == 0) continue;
+                var cell = here.relative(side, i).relative(across, j);
+                if (blocked.contains(cell) || !safe.test(cell)) continue corner;
+            }
+            var point = Vec3.atCenterOf(here.relative(side, 2).relative(across, 2)).add(0, .8, 0);
+            if (visible.test(point)) return point;
+        }
+        return null;
     }
 }

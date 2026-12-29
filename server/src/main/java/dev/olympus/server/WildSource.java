@@ -38,6 +38,9 @@ record WildSource(String item, Tool tool, Shape shape, Yield yield, List<String>
         each(Tool.SHEARS, Shape.LOW, Yield.SURE, "short_grass", "fern", "dead_bush", "bush", "short_dry_grass", "tall_dry_grass");
         each(Tool.SHEARS, Shape.CROWN, Yield.SURE, "azalea_leaves", "flowering_azalea_leaves", "mangrove_leaves",
                 "red_poplar_leaves", "orange_poplar_leaves", "yellow_poplar_leaves", "vine");
+        // The shrub itself always drops. Its natural flowering leaves sometimes drop the same
+        // plant to an empty hand. Never quote leaves as guaranteed shrubs in the site survey.
+        index(new WildSource("flowering_azalea", Tool.HAND, Shape.CROWN, Yield.CHANCE, List.of("flowering_azalea_leaves")));
         each(Tool.HAND, Shape.STALK, Yield.SURE, "sugar_cane", "bamboo", "cactus");
         for (var tree : TREES) {
             each(Tool.SHEARS, Shape.CROWN, Yield.SURE, tree + "_leaves");
@@ -73,7 +76,11 @@ record WildSource(String item, Tool tool, Shape shape, Yield yield, List<String>
     private static void add(String item, Tool tool, Shape shape, Yield yield, String... blocks) {
         var source = new WildSource(item, tool, shape, yield, List.of(blocks));
         ITEMS.put(item, source);
-        for (var block : blocks) BLOCKS.computeIfAbsent(block, b -> new ArrayList<>()).add(source);
+        index(source);
+    }
+
+    private static void index(WildSource source) {
+        for (var block : source.blocks()) BLOCKS.computeIfAbsent(block, b -> new ArrayList<>()).add(source);
     }
 
     /** Null for anything that does not grow or lie about. */
@@ -81,7 +88,15 @@ record WildSource(String item, Tool tool, Shape shape, Yield yield, List<String>
     static Set<String> items() { return ITEMS.keySet().stream().collect(Collectors.toUnmodifiableSet()); }
     /** Everything that this block is good for. */
     static List<WildSource> at(String block) { return BLOCKS.getOrDefault(block, List.of()); }
-    boolean on(String block) { return blocks.contains(block); }
+    boolean on(String block) { return yieldOn(block) != null; }
+
+    /** What this tool can get from the observed block for this request, or null for a mismatch. */
+    Yield yieldOn(String block) {
+        if (blocks.contains(block)) return yield;
+        if (yield == Yield.SURE) for (var alternative : at(block))
+            if (alternative.chance() && alternative.tool == tool && alternative.item.equals(item)) return alternative.yield;
+        return null;
+    }
     boolean animal() { return shape == Shape.ANIMAL; }
     boolean chance() { return yield == Yield.CHANCE; }
 

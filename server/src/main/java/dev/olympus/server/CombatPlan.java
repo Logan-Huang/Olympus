@@ -1,5 +1,6 @@
 package dev.olympus.server;
 
+import java.lang.ref.WeakReference;
 import java.util.List;
 
 /**
@@ -186,6 +187,41 @@ final class CombatPlan {
 
     static final int ARCHER_RANGE = 16;
 
+    /** On a repeated retreat, break a tie between the two flanks toward the interrupted walk.
+     * Never exchange arrow clearance or distance from the shooter for progress on the job. */
+    static final class ArcherPass<T> {
+        private WeakReference<T> job;
+        private int shooter, started;
+        private ArcherRules.Heading travel;
+
+        void begin(T work, int id, int now, double dx, double dz) {
+            double speed = Math.hypot(dx, dz);
+            travel = work != null && job != null && job.get() == work && shooter == id
+                    && now > started && now - started <= 300 && speed > .04
+                    ? new ArcherRules.Heading(dx / speed, dz / speed) : null;
+            job = work == null ? null : new WeakReference<>(work);
+            shooter = id;
+            started = now;
+        }
+
+        int side(int run, int id, ArcherRules.Heading out, ArcherRules.Heading last,
+                 List<ArcherRules.Line> due, List<ArcherRules.Heading> ranked) {
+            // Only choose a side when going almost straight out. Never reverse a committed dodge.
+            if (travel == null || started != run || id != shooter || due.size() != 1 || last == null
+                    || last.dot(out) < Math.cos(Math.PI / 16)) return 0;
+            var first = ranked.getFirst();
+            if (first.dot(travel) >= 0 || first.dot(out) <= 0) return 0;
+            var line = due.getFirst();
+            for (int i = 1; i < Math.min(7, ranked.size()); i++) {
+                var other = ranked.get(i);
+                if (other.dot(travel) > 0 && other.dot(last) > 0
+                        && Math.abs(other.dot(out) - first.dot(out)) < 1e-9
+                        && line.cleared(other) + 1e-9 >= line.cleared(first)) return i;
+            }
+            return 0;
+        }
+    }
+
     /** Resolve immediate danger before applying the usual distance and target-retention bonuses. */
     static int priority(double distance, boolean freshHit, boolean drawingBow) {
         if (distance <= 3.5) return freshHit ? 0 : 1;
@@ -275,6 +311,51 @@ final class CombatPlan {
     /** A critical worker can counter up close. Do not force an exposed charge from across a field. */
     static boolean exposedToArcher(double health, double distance, boolean shield, boolean launcher, boolean landedRecently) {
         return health <= 6 && distance > 5 && !shield && !launcher && !landedRecently;
+    }
+
+    /** One automatic bare-handed exchange. Compare two real wounds with the damage the
+     * worker estimates it dealt between them. Keep an extra punch's margin for a close finish. */
+    static final class BareDuel {
+        private final int shooter;
+        private double health, previousLeft, finish;
+        private int last = -1, exitUntil;
+        private boolean losing;
+
+        private BareDuel(int shooter, double health) {
+            this.shooter = shooter;
+            this.health = health;
+        }
+
+        static BareDuel begin(int shooter, double health, boolean busy, String reason, boolean answering) {
+            return busy && !answering && (reason.equals("hostile") || reason.equals("retaliate"))
+                    ? new BareDuel(shooter, health) : null;
+        }
+
+        static boolean exposed(int armor, boolean shield, boolean armed) {
+            return armor == 0 && !shield && !armed;
+        }
+
+        void observe(int now, double hp, int arrowOwner, double left) {
+            if (hp == health) return;
+            double damage = health - hp;
+            health = hp;
+            boolean wounded = damage > 0 && arrowOwner == shooter;
+            losing = wounded && last >= 0 && now > last && now - last <= 100 && hp > 0 && hp <= 6 && hp <= damage;
+            finish = Math.max(2, previousLeft - left + 1);
+            previousLeft = left;
+            last = wounded ? now : -1;
+        }
+
+        // Allow knockback to settle. Check the ground just once, while this wound is fresh.
+        boolean tryExit(int now, double left) {
+            if (!losing || now - last >= ArcherRules.FULL_DRAW || left <= finish) return false;
+            losing = false;
+            return true;
+        }
+
+        void departing(int now) { exitUntil = now + ArcherRules.FULL_DRAW; }
+
+        boolean leaving(int now, int id) { return shooter == id && now < exitUntil; }
     }
 
     record Approach(double distance, double ticks) {}

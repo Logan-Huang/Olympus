@@ -80,7 +80,7 @@ final class Inbox implements AutoCloseable {
 
     void publish(UUID id, Agent agent, String purpose, String status, String text, String source, long elapsed) {
         replies.put(id, new Reply(id, agent.alias(), purpose, status, text, source,
-                Math.clamp(elapsed, 0L, 310_000L), System.currentTimeMillis()));
+                Math.clamp(elapsed, 0L, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(AstraHouse.STUDIO_TIMEOUT_NS) + 5000), System.currentTimeMillis()));
         // Make room for drawings within the native reader's 1 MiB window. Keep pending nonces.
         while (replies.values().stream().mapToInt(r -> r.text().length()).sum() > WINDOW_CHARS) {
             var old = replies.values().stream().filter(r -> !r.status().equals("pending") && !r.nonce().equals(id))

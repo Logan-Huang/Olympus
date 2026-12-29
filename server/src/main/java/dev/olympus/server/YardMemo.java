@@ -95,6 +95,8 @@ final class YardMemo {
             @Override public SchematicRoute.Facing rung(Cell cell) { return ground.rung(cell); }
             @Override public boolean plannedRung(Cell cell) { return ground.plannedRung(cell); }
             @Override public boolean floor(Cell feet) { return ground.floor(feet); }
+            // Asked only for a deep step down beside farmland.
+            @Override public boolean planted(Cell soil) { return ground.planted(soil); }
         };
     }
 }

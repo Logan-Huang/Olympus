@@ -151,7 +151,30 @@ final class CrewStart {
             steps = high - low;
             best = new BlockPos(x, high - 1, z);
         }
-        return steps <= (aside < 60 ? 9 : 3) ? best : null;
+        if (best == null || steps > (aside < 60 ? 9 : 3)) return null;
+        // The place is chosen as ever, but its height is that of the ground: a trunk counts in the heights above, and on seed 3 the home stood on turf with air under it.
+        int turf = Integer.MIN_VALUE;
+        for (int dx = 0; dx < WIDTH + PORCH; dx += dx == WIDTH + PORCH - 2 ? 1 : 2) for (int dz = 0; dz < DEPTH; dz += 2) turf = Math.max(turf, ground(level, best.getX() + dx, best.getZ() + dz).getY());
+        // Read at the same columns, so nothing changes where no tree stands.
+        if (turf != best.getY() + 1) Olympus.LOG.info("ORDINARY ground at={} height={} instead of {}", best.toShortString(), turf - 1, best.getY());
+        return best.atY(turf - 1);
+    }
+
+    /** Feet on the ground and not on a trunk. The test's owner is only a place: on seed 3 that place stayed seven blocks up in the air when the crew had felled
+     * the tree, and the house was built level with it. */
+    static BlockPos ground(ServerLevel level, int x, int z) { return down(level, new BlockPos(x, height(level, x, z), z)); }
+
+    /** Down from there through air and whatever a tree or a huge mushroom is made of, to the first firm block or to water. Never up: on seed 1 the home of the crew has its
+     * roof over the owner's place. */
+    static BlockPos down(ServerLevel level, BlockPos from) {
+        var feet = from.mutable();
+        while (feet.getY() > level.getMinY() + 1) {
+            var under = level.getBlockState(feet.below());
+            boolean tree = under.is(BlockTags.LOGS) || under.is(BlockTags.LEAVES) || under.is(Blocks.MUSHROOM_STEM) || under.is(Blocks.RED_MUSHROOM_BLOCK) || under.is(Blocks.BROWN_MUSHROOM_BLOCK);
+            if (!under.getFluidState().isEmpty() || !tree && !under.getCollisionShape(level, feet.below()).isEmpty()) break;
+            feet.move(net.minecraft.core.Direction.DOWN);
+        }
+        return feet.immutable();
     }
 
     private static int height(ServerLevel level, int x, int z) {

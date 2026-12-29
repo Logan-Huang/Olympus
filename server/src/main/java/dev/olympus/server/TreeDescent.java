@@ -6,9 +6,17 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
@@ -16,6 +24,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Down from a natural tree crown or a giant mushroom, where a first join can put a player. Walk to a lower tread in view, or open one
@@ -36,6 +46,8 @@ final class TreeDescent implements Skill {
     private Walk step;
     private ShelfDescent leap;
     private SchematicBreak dig;
+    private SchematicBreak vine;
+    private BlockPos vineFrom;
     private BridgeReach stone;
     private Direction across;
     private BlockPos far;
@@ -120,6 +132,15 @@ final class TreeDescent implements Skill {
             leap = null;
             settled = 0;
             return Outcome.RUNNING;
+        }
+        if (vine != null) {
+            // Stop as soon as the vine is gone. Never follow drops off the lip.
+            if (p.blockPosition().equals(vineFrom) && stranded(p) && clearable(p, vine.position())
+                    && claims.tree(p, vine.position(), vine) && vine.tick(p) == Outcome.RUNNING) return Outcome.RUNNING;
+            vine.stop(p);
+            vine = null;
+            settled = 0;
+            return Outcome.RUNNING; // Survey again. Only the ordinary walk can take the step.
         }
         if (dig != null) {
             // Falling ends the cut. The drop was measured against ground in view before the first swing.
@@ -212,9 +233,61 @@ final class TreeDescent implements Skill {
         var bearing = Vec3.directionFromRotation(0, p.getYRot() + 90 * (cuts % 4));
         if (cut.begin(p, view(p), bearing) || cut.openSide(p, view(p))) return Outcome.RUNNING;
         if (aside(p, here)) return Outcome.RUNNING;
+        if (vineFrom == null && !cap(p.level().getBlockState(here.below()))) {
+            for (var side : Direction.Plane.HORIZONTAL) {
+                var gap = here.relative(side);
+                if (refused.contains(new Cell(gap.getX(), gap.getZ())) || !clearable(p, gap)) continue;
+                var trim = new SchematicBreak(claims, gap).only(p.level().getBlockState(gap));
+                if (!claims.tree(p, gap, trim)) continue;
+                vineFrom = here;
+                vine = trim;
+                trace(p, "clearing vine over a visible tread at " + gap.toShortString());
+                return Outcome.RUNNING;
+            }
+        }
         if (underfoot(p, here, 5) || trunk(p, here) || reach(p, here) || underfoot(p, here, 9) || bold && underfoot(p, here, 12) || plunge(p)) return Outcome.RUNNING;
         trace(p, "nothing to open or walk to, refused=" + refused.size() + " stood=" + stood.size());
         return fail("found no way down from the tree");
+    }
+
+    private boolean clearable(EntityPlayerMPFake p, BlockPos gap) {
+        var perch = p.blockPosition().below();
+        if (!Farm.ready(p) || p.getAttributeValue(Attributes.SAFE_FALL_DISTANCE) < 1
+                || !permitted(p, perch) || claims.inUse(p, perch) || claims.harvesting(p, gap)
+                || !vineTread(p.level(), gap, pos -> permitted(p, pos),
+                        point -> Sight.ray(p, point, Sight.RANGE, ClipContext.Fluid.ANY))) return false;
+        var space = new AABB(gap.below()).expandTowards(0, 2, 0);
+        return !p.getBoundingBox().intersects(space) && p.level().noCollision(p, space)
+                && p.level().getEntities(p, space, e -> e instanceof LivingEntity || e instanceof FallingBlockEntity).isEmpty();
+    }
+
+    private boolean permitted(EntityPlayerMPFake p, BlockPos pos) {
+        // claims.tree checks the entire landing column, allowing only this cut's own lease.
+        return Protection.permits(p, pos) && !claims.inYard(pos) && !claims.building(pos);
+    }
+
+    /** One side vine at shoulder height over a visible, independent one-step landing. */
+    static boolean vineTread(BlockGetter level, BlockPos gap, Predicate<BlockPos> allowed,
+                             Function<Vec3, BlockHitResult> ray) {
+        var base = gap.below(2);
+        for (int y = -2; y <= 1; y++) if (!allowed.test(gap.above(y))) return false;
+        var floor = ray.apply(Vec3.atBottomCenterOf(gap.below()).add(0, -.01, 0));
+        if (!Sight.hits(floor, base) || floor.getDirection() != Direction.UP) return false;
+        var support = level.getBlockState(base);
+        if (!(support.is(BlockTags.OVERWORLD_NATURAL_LOGS) || support.is(Blocks.DIRT)
+                || support.is(Blocks.GRASS_BLOCK) || support.is(Blocks.STONE))
+                || !support.getFluidState().isEmpty() || !support.isCollisionShapeFullBlock(level, base)) return false;
+        for (var at : new BlockPos[]{gap.below(), gap.above()}) {
+            var hit = ray.apply(Vec3.atCenterOf(at));
+            if (hit == null || hit.getType() != HitResult.Type.MISS || !level.getBlockState(at).isAir()) return false;
+        }
+        // A side vine's thin outline usually misses a ray through the cell centre.
+        for (var face : Direction.Plane.HORIZONTAL) {
+            if (!Sight.hits(ray.apply(Vec3.atCenterOf(gap).add(face.getUnitVec3().scale(.48))), gap)) continue;
+            var state = level.getBlockState(gap);
+            return state.is(Blocks.VINE) && state.getFluidState().isEmpty() && state.getCollisionShape(level, gap).isEmpty();
+        }
+        return false;
     }
 
     private boolean plunge(EntityPlayerMPFake p) {
@@ -515,6 +588,8 @@ final class TreeDescent implements Skill {
         if (cut != null) cut.stop(p);
         if (leap != null) leap.stop(p);
         if (dig != null) dig.stop(p);
+        if (vine != null) vine.stop(p);
+        vine = null;
         if (stone != null) stone.stop(p);
         if (chop != null) chop.stop(p);
         chop = null;

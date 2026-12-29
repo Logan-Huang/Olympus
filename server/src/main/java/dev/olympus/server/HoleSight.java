@@ -39,7 +39,7 @@ final class HoleSight implements HolePlan.Ground {
     private final Map<BlockPos, BlockState> remembered;
     private final Map<BlockPos, BlockState> glance = new HashMap<>();
     private final Map<BlockPos, Integer> cuts = new HashMap<>();
-    private final Map<BlockPos, Integer> disliked;
+    private final ExitCosts exits;
     private final Set<BlockPos> refused;
     private Set<BlockPos> hole = Set.of(), dug = Set.of();
     private int rays, usual = HolePlan.NEVER;
@@ -62,7 +62,7 @@ final class HoleSight implements HolePlan.Ground {
         this.rules = rules;
         this.remembered = remembered;
         this.refused = refused;
-        this.disliked = disliked;
+        this.exits = new ExitCosts(refused, disliked);
     }
 
     /** Where the feet have been able to get to on this way out so far, and what has been cut. */
@@ -93,7 +93,8 @@ final class HoleSight implements HolePlan.Ground {
         return TowerSteps.own(level, pos) ? measure(pos, true) : HolePlan.NEVER;
     }
     @Override public boolean place(At at) { return place(pos(at)); }
-    @Override public int dislike(At at) { return dislike(pos(at)); }
+    @Override public int dislike(At at) { return exits.dislike(pos(at), null); }
+    @Override public int strollCost(At start, At from, At to) { return exits.strollCost(start, from, to); }
     @Override public boolean inside(At at) { return hole.contains(pos(at)) || dug.contains(pos(at)); }
 
     BlockState state(BlockPos pos) {
@@ -227,10 +228,27 @@ final class HoleSight implements HolePlan.Ground {
         return state != null && (Excavate.loose(state) || state.is(Blocks.SUSPICIOUS_SAND) || state.is(Blocks.SUSPICIOUS_GRAVEL));
     }
 
-    int dislike(BlockPos feet) {
-        int cost = refused.contains(feet) ? HolePlan.REFUSED : 0;
-        for (var entry : disliked.entrySet()) if (entry.getKey().closerThan(feet, 1.5)) cost += entry.getValue();
-        return cost;
+    record ExitCosts(Set<BlockPos> refused, Map<BlockPos, Integer> disliked) {
+        int strollCost(At start, At from, At to) {
+            var feet = pos(to);
+            if (disliked.isEmpty() || start.y() != from.y() || start.y() != to.y()) return dislike(feet, null);
+            // On a previous landing all four flat neighbours may be excluded.
+            // Allow only steps away from that column, including a turn before leaving its radius.
+            var origin = pos(start);
+            return dislike(feet, origin.distSqr(feet) > origin.distSqr(pos(from)) ? origin : null);
+        }
+
+        int dislike(BlockPos feet, BlockPos leaving) {
+            int cost = refused.contains(feet) ? HolePlan.REFUSED : 0;
+            for (var entry : disliked.entrySet()) {
+                var exit = entry.getKey();
+                if (!exit.closerThan(feet, 1.5)) continue;
+                if (leaving != null && entry.getValue() == HolePlan.REFUSED
+                        && (exit.equals(leaving) || exit.above().equals(leaving))) continue;
+                cost += entry.getValue();
+            }
+            return cost;
+        }
     }
 
     /** Water or lava seen next to it, now or by anybody of the crew before. It would come in. */

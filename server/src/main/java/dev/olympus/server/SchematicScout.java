@@ -54,6 +54,7 @@ final class SchematicScout implements Ground {
     @Override public boolean floor(Cell feet) { return real.floor(feet); }
     @Override public SchematicRoute.Facing rung(Cell cell) { return real.rung(cell); }
     @Override public boolean plannedRung(Cell cell) { return real.plannedRung(cell); }
+    @Override public boolean planted(Cell soil) { return drawing.seen(soil) && real.planted(soil); }
 
     /** The cell behind the first door, when the rest of the way leads straight through it. Otherwise nothing. */
     static Cell behindDoor(Drawing drawing, List<Step> way) {

@@ -5,6 +5,22 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GrovesTest {
+    @Test void freshReceiptsRenewTheRetryBudgetButRepeatedLossesStop() {
+        var misses = new Groves.Misses();
+        for (int tree = 0; tree < 8; tree++) {
+            assertTrue(misses.retry(false, 5));
+            misses.rescan(tree * 5, tree * 5 + 5);
+        }
+        assertTrue(misses.retry(false, 5));
+        misses.rescan(40, 40);
+        assertTrue(misses.retry(false, 5));
+        misses.rescan(40, 39);
+        assertFalse(misses.retry(false, 5));
+        // Finish a standing trunk or dismantle its paid steps within the original allowance.
+        for (int i = 4; i <= 7; i++) assertTrue(misses.retry(true, 8));
+        assertFalse(misses.retry(true, 8));
+    }
+
     @Test void aHalfLoadGoesOnToTheNextGrove() {
         // Thirty-two ordered, twenty-one felled, and no free trunk left around.
         assertTrue(Groves.another(32, 21, 0, 1));
@@ -14,6 +30,33 @@ class GrovesTest {
         // The last grove gave nothing, so nobody goes on from there to a third one.
         assertFalse(Groves.another(48, 21, 21, 2));
         assertFalse(Groves.another(48, 21, 14, Groves.MOST));
+    }
+
+    @Test void farFromHomeAPartOfALoadIsNoReasonToTurnRound() {
+        // Four logs of twenty-four, 300 blocks out, and the first spot was felled already.
+        assertTrue(Groves.onward(24, 4, 300, 400));
+        assertTrue(Groves.onward(24, 0, 300, 1800), "as long as the way home takes");
+        assertFalse(Groves.onward(24, 4, 300, 1801));
+        assertTrue(Groves.onward(24, 12, 300, 900));
+        assertFalse(Groves.onward(24, 12, 300, 901), "half a load does not wait for as long");
+        assertFalse(Groves.onward(24, 19, 300, 0), "less than a tree is missing");
+        assertFalse(Groves.onward(24, 4, 95, 0), "that close to home the next one goes");
+    }
+
+    @Test void theNextTreeDoesNotLeadFurtherAway() {
+        assertTrue(Groves.onTheWay(60, 300, 300), "beside it");
+        assertTrue(Groves.onTheWay(75, 375, 300), "a little further out");
+        assertTrue(Groves.onTheWay(54, 140, 126), "the next tree of a row");
+        assertFalse(Groves.onTheWay(200, 450, 300), "another trip would be as good");
+        assertTrue(Groves.onTheWay(200, 100, 300), "on the way back");
+    }
+
+    @Test void farOutSomebodyLooksForAnotherTreeThatNobodyKnows() {
+        assertTrue(Groves.ranges(45, 4, 87, 100));
+        assertFalse(Groves.ranges(45, 4, 87, 262), "by now it is better to go home");
+        assertFalse(Groves.ranges(45, 4, 60, 0), "close to home the crew knows its trees");
+        assertFalse(Groves.ranges(45, 0, 87, 0), "a bare spot is left at once");
+        assertFalse(Groves.ranges(6, 4, 300, 0), "less than a tree is missing");
     }
 
     @Test void aLostLogDoesNotEndTheLoadInAFullWood() {

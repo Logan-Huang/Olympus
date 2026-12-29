@@ -78,6 +78,85 @@ test('a Studio request is read back into closed fields and the owner can never w
     assert.equal(studioOrder(bad), undefined, bad.slice(0, 60));
 });
 
+test('the design queue and the provider both allow a reply past five minutes', async t => {
+  const frame = await answer(cabin).text();
+  let writer!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start(controller) { writer = controller; } });
+  const { ask, engine } = designer(t, [new Response(body)]);
+  const timeouts: number[] = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    timeouts.push(ms);
+    return timeout(ms);
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = ask(brief);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(timeouts.some(ms => ms > 300_000 && ms <= 900_000));
+  t.mock.timers.tick(310_000);
+  assert.equal(engine.getUsageStatus().designs.active, 1);
+  writer.enqueue(Buffer.from(frame));
+  writer.close();
+  assert.deepEqual((await pending).action, cabin);
+});
+
+test('a complete xhigh drawing arrives even if the response stream stays open', { timeout: 3000 }, async t => {
+  const file = ['SCHEM 9 9 Pine Hall', ...cabin.strokes, 'END'].join('\n');
+  const frame = (await answer(file).text()).trim();
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(writer) {
+      for (const part of ['data: {"type":"response.created"}\r', '\n\r\n', frame.slice(0,20), frame.slice(20), '\r\n\r', '\n'])
+        writer.enqueue(Buffer.from(part));
+    },
+    cancel() { cancelled = true; },
+  });
+  const { ask, sent } = designer(t, [new Response(stream)], 1);
+  assert.deepEqual((await ask(brief)).action, { ...cabin, title: 'Pine Hall' });
+  assert.equal(sent.length, 1);
+  assert.equal(cancelled, true);
+});
+
+test('text deltas alone cannot produce a drawing or consume a repair request', async t => {
+  const partial = new Response(Buffer.from('data: {"type":"response.output_text.delta","delta":"SCHEM 9 9 Pine Hall"}\n\n'));
+  const { ask, sent } = designer(t, [partial, cabin]);
+  const { action } = await ask(brief);
+  assert.ok(action.type === 'refused' && action.detail.includes('incomplete'));
+  assert.equal(sent.length, 1);
+});
+
+test('long tool-free responses keep only the explicit final drawing and report no content', async t => {
+  const file = ['SCHEM 9 9 Pine Hall', ...cabin.strokes, 'END'].join('\n');
+  const message = (text: string, phase?: string) => ({ type: 'message', phase, role: 'assistant',
+    content: [{ type: 'output_text', text }] });
+  const frame = (...output: unknown[]) => new Response(Buffer.from('data: ' + JSON.stringify({
+    type: 'response.completed', response: { status: 'completed', output },
+  }) + '\n\n'));
+  const progress = message('untrusted progress', 'commentary');
+  const final = message(file, 'final_answer');
+  const { ask, plan, sent } = designer(t, [
+    frame(...Array(10).fill({type:'reasoning'}), progress, final),
+    frame(progress), frame(final, final),
+  ]);
+  assert.deepEqual((await ask(brief)).action, { ...cabin, title: 'Pine Hall' });
+  assert.deepEqual(plan.provider(model).getUsageStatus().lastDesign,
+    { status: 200, events: 1, outputs: 12, stage: 'drawing' });
+  for (let i = 0; i < 2; i++) assert.equal((await ask(brief)).action.type, 'refused');
+  assert.equal(sent.length, 3);
+});
+
+test('service errors and dropped design streams have separate, safe explanations', async t => {
+  const broken = new ReadableStream({ start(c) { c.error(new TypeError('private details')); } });
+  const { ask, plan, sent } = designer(t, [new Response('private details', {status: 503}), new Response(broken)]);
+  const first = (await ask(brief)).action;
+  assert.ok(first.type === 'refused' && first.detail.includes('ChatGPT returned an error'));
+  assert.equal(plan.provider(model).getUsageStatus().lastDesign?.status, 503);
+  const second = (await ask(brief)).action;
+  assert.ok(second.type === 'refused' && second.detail.includes('stream ended'));
+  assert.ok(!JSON.stringify([first, second, plan.provider(model).getUsageStatus()]).includes('private details'));
+  assert.equal(sent.length, 2);
+});
+
 test('a rejected drawing goes back with reasons and the repaired one is accepted', async t => {
   const { ask, sent, engine } = designer(t, [sealed, cabin]);
   const proposal = await ask(brief);

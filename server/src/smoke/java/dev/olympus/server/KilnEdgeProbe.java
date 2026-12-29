@@ -363,6 +363,8 @@ public final class KilnEdgeProbe implements SiteLab {
         sand += 8;
         beside().setItem(1, stack("coal", 1));
         loads.closed(loads.learn(SiteKiln.cell(OVEN.offset(0, 0, 1)), SiteKiln.cell(SITE), stand, false, now), "glass", 0, 8, stand, now);
+        // Filled by this scene and not by a menu. Without the crew's mark on it the load is somebody else's.
+        for (var pos : List.of(OVEN, OVEN.offset(0, 0, 1))) FieldKilns.leave(a.level(), pos, true);
         loads.hurry(SiteKiln.cell(SITE), java.util.Map.of("glass", 8), java.util.Map.of("glass", 8), java.util.Set.of());
     }
 

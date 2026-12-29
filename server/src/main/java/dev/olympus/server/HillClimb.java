@@ -9,6 +9,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -23,6 +24,7 @@ import java.util.Set;
 final class HillClimb implements Skill {
     static final int MAX_RISE = 24;
     private final Claims claims;
+    private final boolean hauling;
     private int dx, dz;
     private final int startY;
     private Skill child;
@@ -33,8 +35,17 @@ final class HillClimb implements Skill {
     private String detail = "cutting steps up the bank";
 
     HillClimb(Claims claims, int dx, int dz, int startY) {
+        this(claims, dx, dz, startY, false);
+    }
+
+    static HillClimb forHaul(Claims claims, int dx, int dz, int startY) {
+        return new HillClimb(claims, dx, dz, startY, true);
+    }
+
+    private HillClimb(Claims claims, int dx, int dz, int startY, boolean hauling) {
         if (Math.abs(dx) + Math.abs(dz) != 1) throw new IllegalArgumentException("Expected a cardinal heading");
         this.claims = claims;
+        this.hauling = hauling;
         this.dx = dx;
         this.dz = dz;
         this.startY = startY;
@@ -43,19 +54,45 @@ final class HillClimb implements Skill {
     /** A natural, seen bank rises right ahead at foot height and the height above it: too tall to step up. */
     static boolean bankAhead(EntityPlayerMPFake p, int dx, int dz) {
         var here = p.blockPosition();
-        var eye = p.getEyePosition();
         for (int up = 0; up <= 1; up++) {
             var cell = here.offset(dx, up, dz);
-            var seen = StrongholdDescent.look(p, cell, StrongholdDescent.near(cell, eye));
+            var seen = StrongholdDescent.look(p, cell, face(cell, dx, dz));
             if (!DescentPlan.mineable(seen, false)) return false;
         }
         return true;
+    }
+
+    /** A surface errand has no authority to breach masonry, mine ore or open a loose bank. */
+    static boolean naturalBank(BlockState state) {
+        return state.is(Blocks.DIRT) || state.is(Blocks.GRASS_BLOCK) || Excavate.stairRock(state);
+    }
+
+    static boolean haulBank(EntityPlayerMPFake p, Claims claims, int dx, int dz) {
+        var base = p.blockPosition().offset(dx, 0, dz);
+        if (claims.nearSettlement(base)) return false;
+        for (var cell : new BlockPos[]{base, base.above()}) {
+            if (!Protection.permits(p, cell) || claims.building(cell) || claims.inYard(cell)
+                    || !Sight.hits(Sight.ray(p, face(cell, dx, dz), Sight.RANGE, ClipContext.Fluid.ANY), cell)
+                    || !naturalBank(p.level().getBlockState(cell))) return false;
+        }
+        return true;
+    }
+
+    // On a vertical face the top of the lower block is behind the
+    // upper block. Sight the exposed side, including from up close.
+    private static Vec3 face(BlockPos pos, int dx, int dz) {
+        return Vec3.atCenterOf(pos).add(-.49 * dx, 0, -.49 * dz);
     }
 
     int rises() { return rises; }
 
     @Override public Outcome tick(EntityPlayerMPFake p) {
         if (++ticks > 6000) return fail("the climb took too long");
+        // Hand a flooded step back to ordinary survival immediately. A haul
+        // owns the escape controls only while it can actually work the bank.
+        if (hauling && !Farm.ready(p)) return fail("unsafe to climb the bank");
+        if (hauling && (claims.nearSettlement(p.blockPosition())
+                || claims.nearSettlement(p.blockPosition().offset(dx, 0, dz)))) return fail("at the settlement boundary");
         if (child != null) {
             var result = child.tick(p);
             if (result == Outcome.RUNNING) return result;
@@ -93,24 +130,25 @@ final class HillClimb implements Skill {
         var roof = here.above(2);
         for (var cell : new BlockPos[]{roof, feet, head, base})
             if (!Protection.permits(p, cell) || claims.building(cell) || claims.inYard(cell)) return turn(p, "protected ground");
-        var eye = p.getEyePosition();
         Seen sRoof = StrongholdDescent.look(p, roof, Vec3.atCenterOf(roof).add(0, -0.43, 0));
-        Seen sFeet = StrongholdDescent.look(p, feet, StrongholdDescent.near(feet, eye));
-        Seen sHead = StrongholdDescent.look(p, head, StrongholdDescent.near(head, eye));
-        Seen sBase = StrongholdDescent.look(p, base, StrongholdDescent.near(base, eye));
+        Seen sFeet = StrongholdDescent.look(p, feet, face(feet, dx, dz));
+        Seen sHead = StrongholdDescent.look(p, head, face(head, dx, dz));
+        Seen sBase = StrongholdDescent.look(p, base, face(base, dx, dz));
         var step = DescentPlan.climb(sRoof, sFeet, sHead, sBase, hazard(p));
+        if (hauling && step != Rise.SEAL && DescentPlan.solid(sBase) && !naturalBank(p.level().getBlockState(base)))
+            return fail("not a natural bank");
         if (step != pending) looks = 0;
         pending = step;
         return switch (step) {
             case TOP -> {
                 detail = "over the bank after " + rises + " steps up";
-                Olympus.LOG.info("event=stronghold stage=climbed agent={} at={} rises={} seals={}", p.getScoreboardName(),
-                        here.toShortString(), rises, seals);
+                if (!hauling) Olympus.LOG.info("event=stronghold stage=climbed agent={} at={} rises={} seals={}",
+                        p.getScoreboardName(), here.toShortString(), rises, seals);
                 yield Outcome.SUCCESS;
             }
             case CUT_ROOF -> cut(p, roof, Vec3.atCenterOf(roof).add(0, -0.43, 0));
-            case CUT_FEET -> cut(p, feet, StrongholdDescent.near(feet, eye));
-            case CUT_HEAD -> cut(p, head, StrongholdDescent.near(head, eye));
+            case CUT_FEET -> cut(p, feet, face(feet, dx, dz));
+            case CUT_HEAD -> cut(p, head, face(head, dx, dz));
             case LOOK -> {
                 if (++looks > 20) yield turn(p, "cannot see the next step");
                 EnderGaze.avert(p);
@@ -128,12 +166,12 @@ final class HillClimb implements Skill {
 
     private Outcome cut(EntityPlayerMPFake p, BlockPos pos, Vec3 point) {
         var state = p.level().getBlockState(pos);
-        if (!Excavate.breachable(state) || Excavate.masonry(state)
+        if (hauling && !naturalBank(state) || !Excavate.breachable(state) || Excavate.masonry(state)
                 || !Excavate.soil(state) && !Excavate.loose(state) && !Excavate.brush(state) && Excavate.pick(p, state) < 0)
             return turn(p, "cannot cut " + BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath());
         opened.add(pos.immutable());
         detail = "cutting a step: " + BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath() + " at " + pos.toShortString();
-        child = Excavate.breach(claims, pos, state, point);
+        child = hauling ? Excavate.haul(claims, pos, state, point) : Excavate.breach(claims, pos, state, point);
         return Outcome.RUNNING;
     }
 
@@ -175,7 +213,8 @@ final class HillClimb implements Skill {
     /** Try each side once, then give up: a climb that wanders is not a climb. */
     private Outcome turn(EntityPlayerMPFake p, String why) {
         opened.clear();
-        if (++turns > 2) return fail("cannot climb the bank: " + why);
+        // A surface walk only checked this heading. Let it survey any alternate face afresh.
+        if (hauling || ++turns > 2) return fail("cannot climb the bank: " + why);
         // First a quarter turn clockwise, then the opposite side of the original heading.
         var next = turns == 1 ? new int[]{-dz, dx} : new int[]{-dx, -dz};
         dx = next[0];

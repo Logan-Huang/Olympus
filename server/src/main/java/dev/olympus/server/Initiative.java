@@ -52,6 +52,7 @@ final class Initiative implements AutoCloseable {
     private final Map<Agent, Civilization.Goal> goals = new HashMap<>();
     private final Map<Agent, BlockPos> assembly = new HashMap<>();
     private final Map<Agent, Integer> rallied = new HashMap<>();
+    private final Map<Agent, LoadedReturn.SiteRetry> siteRetries = new HashMap<>();
     private final Map<Agent, Integer> shaftRetry = new HashMap<>();
     private final Map<Agent, Integer> turns = new HashMap<>();
     private final Map<Agent, String> obstacles = new HashMap<>();
@@ -89,6 +90,7 @@ final class Initiative implements AutoCloseable {
         writer = new LiveSnapshotWriter<>(file);
     }
 
+    VillageWork village() { return village; }
     Landmarks landmarks() { return landmarks; }
     String mode(Agent agent) { return modes.getOrDefault(agent, "civilization"); }
 
@@ -198,7 +200,7 @@ final class Initiative implements AutoCloseable {
         var goal = goals.get(agent);
         if (goal == null || !mode(agent).equals("civilization")) return null;
         if (state.startsWith("survival ")) return goal.waiting(state);
-        return goal.waiting(obstacles.getOrDefault(agent, ""));
+        return SchematicBuild.fieldGoal(goal.waiting(obstacles.getOrDefault(agent, "")), state);
     }
 
     private MineTrail restore(Agent a, BlockPos here) {
@@ -224,6 +226,7 @@ final class Initiative implements AutoCloseable {
     void respawn(Agent a) {
         assembly.remove(a);
         rallied.remove(a);
+        siteRetries.remove(a);
         shaftRetry.remove(a);
         trails.remove(a);
         rememberTrip(a, new MineTrail());
@@ -345,6 +348,18 @@ final class Initiative implements AutoCloseable {
             return new BlockPos(building.x() + building.width() / 2, building.y(), building.z() + building.depth() / 2);
         }
         return assembly.computeIfAbsent(agent, key -> player.blockPosition().immutable());
+    }
+
+    private static final int REGROUP_RANGE = 128;
+
+    /** The first independent shift can begin at the far end of a failed expedition.
+     * Ignore that fallback only after gaining a full regroup radius toward one unambiguous yard. */
+    static boolean staleAssembly(Claims claims, BlockPos start, BlockPos here, int radius) {
+        var sites = claims.sites();
+        if (sites.size() != 1 || !(sites.iterator().next() instanceof SchematicBuild site) || !site.active()) return false;
+        var yard = site.rally();
+        double before = Math.hypot(start.getX() - yard.getX(), start.getZ() - yard.getZ());
+        return before > REGROUP_RANGE && before - Math.hypot(here.getX() - yard.getX(), here.getZ() - yard.getZ()) > radius;
     }
 
     Skill foodShift(Agent agent, EntityPlayerMPFake player, Tasks tasks) {
@@ -597,7 +612,8 @@ final class Initiative implements AutoCloseable {
                 // route too, without interrupting an active breadcrumb trail.
                 if (rescue == null && (recorded == null || !recorded.active())
                         && settlement.completed().isEmpty() && canShare(agent))
-                    rescue = LoadedReturn.forSite(tasks, player, tasks.claims().meetingPoint(), 8);
+                    rescue = siteRetries.computeIfAbsent(agent, ignored -> new LoadedReturn.SiteRetry())
+                            .plan(tasks, player, tasks.claims().meetingPoint());
                 if (rescue == null) rescue = CaveAscent.rescue(player, tasks, direction);
                 if (rescue == null && !onExpedition(agent)) rescue = new Relocate(tasks.claims());
                 if (rescue != null) {
@@ -754,6 +770,12 @@ final class Initiative implements AutoCloseable {
             // Three seconds a log with bare hands, and nothing to meet the first skeleton with.
             var ready = defense && retries == 0 && !trail.active() ? Armory.firstTools(player, tasks) : null;
             if (ready != null) {
+                // At dusk the cheaper blade can leave a full log in reserve. Keep the
+                // starter axe if the night recipe would spend that reserve.
+                if (!requests.containsKey(agent) && ready.action() instanceof Armory tool && tool.recipe().equals("wooden_axe")) {
+                    var blade = Armory.prepare(agent, player, tasks);
+                    if (blade != null) ready = blade;
+                }
                 goals.put(agent, ready.goal());
                 obstacles.remove(agent);
                 return ready.action();
@@ -880,6 +902,7 @@ final class Initiative implements AutoCloseable {
             }
             if ((!oreShift || loadedMiner) && !trail.active()) {
                 var point = assembly.computeIfAbsent(agent, key -> player.blockPosition().immutable());
+                boolean fallback = false;
                 if (home(agent) != null && home(agent).dimension().equals(player.level().dimension().identifier().toString()))
                     point = home(agent).position();
                 else if (!settlement.completed().isEmpty()) {
@@ -891,7 +914,7 @@ final class Initiative implements AutoCloseable {
                     // Don't haul wood back to a place where the table can't be installed.
                     var yard = tasks.claims().meetingPoint();
                     point = yard == null ? player.blockPosition() : yard;
-                }
+                } else fallback = true;
                 int tick = player.level().getServer().getTickCount();
                 double distance = player.blockPosition().distSqr(point);
                 // A worker beginning a shift at a quarry should finish the local job before hauling.
@@ -906,11 +929,15 @@ final class Initiative implements AutoCloseable {
                 double span = player.blockPosition().atY(point.getY()).distSqr(point);
                 boolean localExit = belowHome && LoadedReturn.Evidence.needsLocalExit(rise, span,
                         player.getBlockY() < 48 || CaveAscent.underBank(player));
-                boolean inRange = distance <= 128 * 128 || localExit || loadedMiner
+                boolean inRange = distance <= REGROUP_RANGE * REGROUP_RANGE || localExit || loadedMiner
                         && (LoadedReturn.Evidence.inHaulRange(rise, span)
                         || (trail.restock() || inv.countItem(Items.DIAMOND) > 0)
                         && Math.abs(rise) <= 64 && span <= 512 * 512);
-                if ((belowHome || distance > radius * radius) && inRange && tick >= rallied.getOrDefault(agent, 0)) {
+                boolean regroup = (belowHome || distance > radius * radius) && inRange && tick >= rallied.getOrDefault(agent, 0);
+                // Leave a distant site approach to dispatch. Keep the assembly and cooldown intact.
+                if (regroup && fallback && !loaded && canShare(agent)
+                        && staleAssembly(tasks.claims(), point, player.blockPosition(), radius)) regroup = false;
+                if (regroup) {
                     // The same way home from the same landing, again and again. The rock is not worth it: lighten the
                     // load and go back to mining from here. A later trip starts somewhere else.
                     if (belowHome && loadedMiner && player.getBlockY() < 48 && hauls.get(agent).begins(player.getBlockX(),
@@ -974,7 +1001,8 @@ final class Initiative implements AutoCloseable {
                 if (settlement.completed().isEmpty() && canShare(agent)
                         && server.getTickCount() >= rallied.getOrDefault(agent, 0)) {
                     var yard = tasks.claims().meetingPoint();
-                    var haul = LoadedReturn.forSite(tasks, player, yard, 8);
+                    var haul = siteRetries.computeIfAbsent(agent, ignored -> new LoadedReturn.SiteRetry())
+                            .plan(tasks, player, yard);
                     if (haul != null) {
                         rallied.put(agent, server.getTickCount() + 80);
                         goals.put(agent, new Civilization.Goal("Bring mining supplies to the crew",

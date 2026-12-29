@@ -90,6 +90,8 @@ final class StairRun implements Skill {
     @Override public Outcome tick(EntityPlayerMPFake p) {
         if (!p.isAlive() || p.isInLiquid() || p.isOnFire() || p.isPassenger()) return end("lost stair footing");
         if (++since > STALL) return end("got no farther on the stair");
+        // The notes of the way are shared, and somebody has begun new ones in the middle of the jump.
+        if (path.isEmpty()) return end("the way is not known any more");
         if (p.onGround()) {
             var here = p.blockPosition();
             for (int n = reached(path, here); n > 0; n--) {

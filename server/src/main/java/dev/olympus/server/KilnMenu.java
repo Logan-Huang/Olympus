@@ -95,7 +95,7 @@ final class KilnMenu implements Skill {
     boolean empties() { return product == null && !all; }
 
     @Override public String detail() { return detail; }
-    /** The furnace is fine and the load waits in it. Only this worker has no room for it. */
+    /** The furnace is fine and the load waits in it. Only this worker has no room for it, or came second. */
     boolean packed() { return packed; }
     /** Nobody has opened the furnace yet, so the same visit can start over from another side. */
     boolean untouched() { return menu == null && outcome == Outcome.RUNNING; }
@@ -126,6 +126,12 @@ final class KilnMenu implements Skill {
         expected = inventory(p);
         // What still burns of an earlier load. The rest of what was in it is done.
         lit = adds ? burns() : 0;
+        if (product != null && ours && mate(product, adds, kiln.product(), kiln.total())) {
+            Olympus.LOG.info("event=kiln_mate agent={} at={} product={} pieces={} brings={}", p.getScoreboardName(), at.toShortString(),
+                    kiln.product(), kiln.total(), product);
+            packed = true;
+            return fail("a mate was at the furnace first");
+        }
         // Somebody else had a hand in it. What is in there now may be theirs, so it stays and the crew looks elsewhere.
         if (!ours && !(kiln.unseen() && blank()) || product != null && (adds ? input().hasItem() && !product.equals(SmeltPlan.smelted(read(input().getItem()).id()))
                 : input().hasItem() || fuel().hasItem() || result().hasItem())) {
@@ -144,6 +150,15 @@ final class KilnMenu implements Skill {
             fuel = null;
         }
         return outcome;
+    }
+
+    /**
+     * Whether another one of the crew has filled the furnace since this visit began. Two builders set out for the same empty one, the first laid sand in it,
+     * and the second took that for a stranger's. The crew wrote off sixteen panes, and the furnace still stood there when the house was done.
+     * @param adds the furnace held some already when this visit began, @param inside what the crew knows to be in it now, @param pieces how many of them
+     */
+    static boolean mate(String product, boolean adds, String inside, int pieces) {
+        return pieces > 0 && (!adds || !product.equals(inside));
     }
 
     private Outcome fill(EntityPlayerMPFake p) {

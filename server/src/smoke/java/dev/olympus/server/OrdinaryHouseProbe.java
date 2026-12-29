@@ -13,7 +13,6 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.levelgen.Heightmap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -67,6 +66,8 @@ public final class OrdinaryHouseProbe {
     private boolean replaced;
     private static final String BOOT = System.getProperty("olympus.test.houseBoot", "");
     private static final boolean ORDERED = BOOT.equals("ordered");
+    /** Only asks where the house would go, see {@link PlotPlaces}. */
+    private static final boolean PLOTS = Boolean.getBoolean("olympus.test.housePlots");
     private OrderCut cut;
     /** The tick this boot began with, not zero after an {@link OrderCut}. */
     private int first;
@@ -94,6 +95,7 @@ public final class OrdinaryHouseProbe {
     private int worstAt;
     private int orderedAt;
     private BlockPos stand;
+    private PlotPlaces places;
     private long started;
     private OrderTimeline timeline;
     private PillarWatch pillars;
@@ -153,12 +155,26 @@ public final class OrdinaryHouseProbe {
             OrderCut.save(LOG, crew(), stand, ticks);
             return true;
         }
+        if ((BOOT.equals("plots") || PLOTS) && ticks >= askAt) {
+            if (places == null) {
+                var plan = DESIGN_NAME.equals("cottage") ? TwinPlans.cottage() : TwinPlans.lodge();
+                var ahead = stand.relative(Direction.SOUTH, Math.max(plan.w(), plan.l()) / 2 + 3);
+                PlotMap.crowns(LOG, ticks, world, tasks.claims().vision.land, stand, ahead, plan.w(), plan.l());
+                places = new PlotPlaces(LOG, world, manager, field(manager, "live"), tasks.claims().vision.land, stand, plan.w(), plan.l(),
+                        StudioSite.stones(TwinPlans.bill(plan), 5));
+            }
+            if (!places.tick()) return false;
+            if (!ORDERED) OrderCut.save(LOG, crew(), stand, ticks);
+            return true;
+        }
         if (PHASE != 245 && !ordered && ticks >= askAt && (ticks - askAt) % 1200 == 0) order(server);
         check(!ORDERED || ordered, "The order was refused after the restart");
         if (DRAWN && ordered && ticks <= orderedAt + 600 && (ticks - orderedAt) % 200 == 0) {
             LiveSnapshot live = field(manager, "live");
             var plan = DESIGN_NAME.equals("lodge") ? TwinPlans.lodge() : TwinPlans.cottage();
-            PlotMap.log(LOG, ticks, world, live.districtChart(), stand.relative(Direction.SOUTH, Math.max(plan.w(), plan.l()) / 2 + 3), plan.w(), plan.l());
+            var ahead = stand.relative(Direction.SOUTH, Math.max(plan.w(), plan.l()) / 2 + 3);
+            PlotMap.log(LOG, ticks, world, live.districtChart(), ahead, plan.w(), plan.l());
+            if (ticks == orderedAt) PlotMap.crowns(LOG, ticks, world, tasks.claims().vision.land, stand, ahead, plan.w(), plan.l());
         }
         BaseProject project = field(manager, "project");
         SchematicBuild schematic = field(manager, "schematic");
@@ -313,17 +329,17 @@ public final class OrdinaryHouseProbe {
         audit = new TreeAudit(tasks, initiative, spawn, 16);
         // A given place, such as where the owner really stood, or else a little way out of the protected spawn.
         String place = System.getProperty("olympus.test.houseAt", "");
-        if (ORDERED) stand = cut.owner();
+        if (ORDERED && place.isEmpty()) stand = cut.owner();
         else if (!place.isEmpty()) {
             var at = place.split(",");
             int x = Integer.parseInt(at[0]), z = Integer.parseInt(at[1]);
             world.getChunk(x >> 4, z >> 4);
-            stand = new BlockPos(x, world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
+            stand = CrewStart.ground(world, x, z);
         }
         for (int r = 20; r <= 48 && stand == null; r += 4) for (int side = 0; side < 4 && stand == null; side++) {
             var at = Direction.from2DDataValue(side);
             int x = spawn.getX() + at.getStepX() * r, z = spawn.getZ() + at.getStepZ() * r;
-            var feet = new BlockPos(x, world.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
+            var feet = CrewStart.ground(world, x, z);
             if (world.getFluidState(feet.below()).isEmpty()) stand = feet;
         }
         if (PHASE == 247 && !DRAWN) try (var design = OrdinaryHouseProbe.class.getResourceAsStream("/designs/" + DESIGN_NAME + ".schem")) {
@@ -358,6 +374,11 @@ public final class OrdinaryHouseProbe {
             LOG.info("ORDINARY order tick={} refused=\"No building materials known yet\"", ticks);
             return;
         }
+        // The crew may have felled or dug something under that place since the start. A player would have come down with it.
+        var world = server.overworld();
+        int was = stand.getY();
+        stand = CrewStart.down(world, stand);
+        LOG.info("ORDINARY owner at={} on={} was={}", stand.toShortString(), BuiltInRegistries.BLOCK.getKey(world.getBlockState(stand.below()).getBlock()).getPath(), was);
         try {
             var place = new HousePlace(stand, Direction.SOUTH, false);
             LOG.info("ORDINARY order tick={} reply=\"{}\"", ticks, manager.orderHouse(UUID.randomUUID(), place, SIMPLE, false));

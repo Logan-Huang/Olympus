@@ -35,9 +35,50 @@ final class EmergencyExit {
     private int lavaUntil;
     // A visible climbable bank within a dozen blocks, found a few cells per tick while swimming.
     private WaterCrossing.Exits exits;
+    private BlockPos surveyFrom;
     private BlockPos bank;
     private int bankTicks, bankGain;
     private double bankBest;
+    private final WaterRecovery recovery = new WaterRecovery();
+
+    /** Per swimmer. A gap can be a stroke above the water or another reflex taking control. */
+    static final class WaterRecovery {
+        private static final int PERIOD = 600;
+        private Window current;
+
+        static final class Window {
+            final int since;
+            final BlockPos from;
+            int last, wet, submerged, gaps, range, shores, shoreTicks, searches, exhausted, choices, stalls, fallback, steered;
+
+            Window(int now, BlockPos feet) {
+                since = last = now;
+                from = feet.immutable();
+            }
+        }
+
+        void landed() { current = null; }
+
+        // Sample at entry, before a submerged swimmer returns early. Close the preceding
+        // interval before counting this tick so each decision stays with its own sample.
+        Window sample(int now, BlockPos feet, boolean submerged) {
+            Window report = null;
+            var w = current;
+            if (w != null && (now - w.last > 40 || now < w.last || Math.abs(feet.getY() - w.from.getY()) > 2))
+                w = null;
+            if (w != null && now - w.since >= PERIOD) {
+                if (w.wet >= PERIOD / 4) report = w;
+                w = null;
+            }
+            if (w == null) current = w = new Window(now, feet);
+            if (now - w.last > 1) w.gaps++;
+            w.last = now;
+            w.wet++;
+            if (submerged) w.submerged++;
+            w.range = Math.max(w.range, Math.max(Math.abs(feet.getX() - w.from.getX()), Math.abs(feet.getZ() - w.from.getZ())));
+            return report;
+        }
+    }
 
     /** Each tick, so that a swimmer knows where the air was. */
     void breathe(EntityPlayerMPFake player) { breath.observe(player); }
@@ -47,6 +88,7 @@ final class EmergencyExit {
     void remember(EntityPlayerMPFake player, int now) {
         // A swimmer briefly leaves the liquid at the crest of each stroke.
         if (!player.onGround()) return;
+        recovery.landed();
         lavaUntil = 0;
         flood.reset(player);
         shore = null;
@@ -173,6 +215,17 @@ final class EmergencyExit {
 
     /** @param mineClaims null for whoever does not cut in a flooded mine */
     void escape(EntityPlayerMPFake player, boolean liquid, Claims claims, Claims mineClaims) {
+        boolean wet = player.isInWater() && !player.isInLava();
+        if (wet) {
+            int now = player.level().getServer().getTickCount();
+            var report = recovery.sample(now, player.blockPosition(), player.isUnderWater());
+            if (report != null) Olympus.LOG.info("event=water_recovery agent={} ticks={} from={} at={} maxAxis={} "
+                            + "wet={} submerged={} gaps={} shoreCandidates={} shoreTicks={} searchTicks={} exhaustedTicks={} choices={} "
+                            + "stalls={} fallbackTicks={} steeredTicks={}", player.getScoreboardName(), now - report.since,
+                    report.from.toShortString(), player.blockPosition().toShortString(), report.range, report.wet,
+                    report.submerged, report.gaps, report.shores, report.shoreTicks, report.searches, report.exhausted, report.choices,
+                    report.stalls, report.fallback, report.steered);
+        }
         var inputs = Survival.inputs(player).stopMovement();
         // Hold jump in liquid. A single press cannot swim upward on successive ticks.
         if (liquid) {
@@ -207,14 +260,20 @@ final class EmergencyExit {
                 var surface = terrain.at(new Cell(pos.getX(), pos.getZ()));
                 if (!surface.usable() || surface.y() - player.getY() > (liquid ? 1 : 0.5)
                         || player.getY() - surface.y() > 1 || !WaterCrossing.climbs(surface.y(), water)) continue;
+                if (wet) recovery.current.shores++;
                 var candidate = new Vec3(pos.getX() + 0.5, surface.y(), pos.getZ() + 0.5);
                 if (shore == null || candidate.distanceToSqr(player.position()) < shore.distanceToSqr(player.position())) {
                     shore = candidate;
                 }
             }
         }
-        if (shore != null) Navigator.steer(player, shore.subtract(player.position()), true);
-        else if (player.isInWater() && !player.isInLava() && !player.isOnFire() && !toBank(player)) swim(player, terrain, claims);
+        if (shore != null) {
+            if (wet) recovery.current.shoreTicks++;
+            Navigator.steer(player, shore.subtract(player.position()), true);
+        } else if (wet && !player.isOnFire() && !toBank(player)) {
+            recovery.current.fallback++;
+            swim(player, terrain, claims);
+        }
     }
 
     /** A shove can carry the player past a dry bank before the feet touch
@@ -291,6 +350,7 @@ final class EmergencyExit {
                 bankGain = bankTicks;
             }
             if (++bankTicks - bankGain > 60) {
+                recovery.current.stalls++;
                 if (exits != null) exits.refuse(bank);
                 bank = null;
             } else {
@@ -305,16 +365,29 @@ final class EmergencyExit {
         }
         int water = WaterCrossing.waterTop(p);
         if (water == Integer.MIN_VALUE) return false;
-        if (exits == null || exits.water() != water || exits.passed(p)) exits = new WaterCrossing.Exits(p, water, p.getDeltaMovement(), exits);
+        if (exits == null || exits.water() != water || drifted(surveyFrom, p.blockPosition(), exits.exhausted())) {
+            surveyFrom = p.blockPosition().immutable();
+            exits = new WaterCrossing.Exits(p, water, p.getDeltaMovement(), exits);
+        }
+        if (exits.exhausted()) recovery.current.exhausted++;
+        else recovery.current.searches++;
         bank = exits.search(p);
         // The low ground behind a high bank is in view from the top of a stroke. Nobody gets there from here.
         if (bank != null && WaterCrossing.walled(p, bank)) bank = null;
         if (bank == null) return false;
+        recovery.current.choices++;
         bankTicks = bankGain = 0;
         bankBest = Double.POSITIVE_INFINITY;
         Olympus.LOG.info("event=swim_exit agent={} exit={} from={} reflex=true", p.getScoreboardName(), bank.toShortString(),
                 p.blockPosition().toShortString());
         return toBank(p);
+    }
+
+    /** A swimmer can leave the entire surveyed ring without changing water
+     * level. Finish the current scan through small drift, ignoring bobbing. */
+    static boolean drifted(BlockPos from, BlockPos here, boolean exhausted) {
+        int limit = exhausted ? 4 : WaterCrossing.Exits.RADIUS;
+        return from.atY(here.getY()).distSqr(here) >= limit * limit;
     }
 
     /** Hold a bearing over open water. Change direction sooner at a blocked or unseen edge. */
@@ -356,6 +429,7 @@ final class EmergencyExit {
                 }
             }
         }
+        recovery.current.steered++;
         Navigator.steer(p, delta, true);
     }
 

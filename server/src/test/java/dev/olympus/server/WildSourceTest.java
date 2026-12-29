@@ -1,10 +1,39 @@
 package dev.olympus.server;
 
+import net.minecraft.SharedConstants;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class WildSourceTest {
+    @Test void onlyDryNaturalFloweringLeavesAreEligible() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var leaves = Blocks.FLOWERING_AZALEA_LEAVES.defaultBlockState();
+        assertTrue(StudioHarvest.wild(leaves, "flowering_azalea"));
+        assertFalse(StudioHarvest.wild(leaves.setValue(BlockStateProperties.PERSISTENT, true), "flowering_azalea"));
+        assertFalse(StudioHarvest.wild(leaves.setValue(BlockStateProperties.WATERLOGGED, true), "flowering_azalea"));
+        assertFalse(StudioHarvest.wild(Blocks.AZALEA_LEAVES.defaultBlockState(), "flowering_azalea"));
+        assertTrue(StudioHarvest.wild(Blocks.FLOWERING_AZALEA.defaultBlockState(), "flowering_azalea"));
+    }
+
+    @Test void floweringLeavesAreAChanceWithAnEmptyHandAndShearsGiveOnlyLeaves() {
+        var shrub = WildSource.of("flowering_azalea");
+        assertTrue(shrub.on("flowering_azalea"));
+        assertTrue(shrub.on("flowering_azalea_leaves"));
+        assertFalse(shrub.on("azalea_leaves"));
+        assertFalse(shrub.on("azalea"));
+        assertFalse(shrub.chance());
+        var foliage = WildSource.at("flowering_azalea_leaves");
+        assertTrue(foliage.stream().anyMatch(s -> s.item().equals(shrub.item()) && s.tool() == WildSource.Tool.HAND && s.chance()));
+        assertTrue(foliage.stream().anyMatch(s -> s.item().equals("flowering_azalea_leaves")
+                && s.tool() == WildSource.Tool.SHEARS && !s.chance()));
+        assertFalse(MaterialGates.near(java.util.Collections.nCopies(3, "flowering_azalea_leaves")).contains(shrub.item()));
+    }
+
     @Test void everySourceNamesWhatDropsWhereItStandsAndTheTool() {
         for (var item : WildSource.items()) {
             var source = WildSource.of(item);

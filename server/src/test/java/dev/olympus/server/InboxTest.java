@@ -74,6 +74,10 @@ class InboxTest {
                     "Astra " + i + " " + "a".repeat(Protocol.DESIGN_CHARS - 10), "chatgpt", 239_000);
             var kept = inbox.frame().replies();
             assertTrue(kept.size() == 8 && kept.getLast().text().startsWith("Astra 11 ") && kept.getLast().elapsedMs() == 239_000);
+            inbox.publish(UUID.randomUUID(), new Agent("Atlas", "Atlas"), "design", "succeeded",
+                    "Astra {}", "chatgpt", 898_000);
+            assertEquals(898_000, inbox.frame().replies().getLast().elapsedMs());
+            assertTrue(AstraHouse.DRAWING_TIMEOUT_NS > 900_000_000_000L);
         }
     }
 

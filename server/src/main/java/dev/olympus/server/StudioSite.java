@@ -7,6 +7,7 @@ import java.util.List;
  * has recorded (DistrictLayout.Chart). Takes the plot that costs the crew least, within 24 blocks of the
  * point in front of the owner. Is there none, and nothing can stand in front either, the cheapest one within {@link #WIDE} of the owner, away from the owner's own column, water and recorded buildings.
  * Pure integer geometry, so it is unit tested without a game.
+ * Under a crown the ground counts as known where the crew has seen it from below. In a wood on hills a third of all places had no plot without that.
  */
 final class StudioSite {
     static final int REACH = 12, MAX_RELIEF = 4;
@@ -159,15 +160,40 @@ final class StudioSite {
             }
         }
 
-        /** The sum for one plot. What nobody can see under a crown is taken to be as on the rest of it. */
+        /** The sum for one plot. What nobody has seen under a crown is taken to be as on the rest of it. */
         private Place reckon(int x0, int z0, double away) {
-            int size = w * l, crowns = size - ground.known, middle = ground.middle;
+            int size = w * l, crowns = size - ground.known + ground.wooded, middle = ground.middle;
             int dig = ground.above * size / ground.known, fill = ground.below * size / ground.known, rock = ground.stone * size / ground.known;
             long ticks = (long) DIG * dig + (long) FILL * fill + (long) ROCK * rock - (long) STONE * Math.min(rock, stones)
                     + (long) CROWN * crowns + Math.round(WAY * away);
             // The bottom layer replaces the surface block, like the founding house floor.
             return new Place(new Origin(x0, middle - 1, z0), dig, fill, rock, crowns, ticks);
         }
+    }
+
+    /** One search, and where that finds no plot a second one, which knows more of the ground. A plot that the first one has found stays. */
+    static final class Look {
+        private Search search;
+        private java.util.function.Supplier<Search> second;
+
+        Look(Search first, java.util.function.Supplier<Search> second) {
+            search = first;
+            this.second = second;
+        }
+
+        /** As {@link Search#within}. The second one begins with the next turn. */
+        boolean within(long nanos) {
+            if (!search.within(nanos)) return false;
+            if (second == null || search.place() != null) return true;
+            search = second.get();
+            second = null;
+            return false;
+        }
+
+        Place place() { return search.place(); }
+        boolean wide() { return search.wide(); }
+        boolean wooded() { return second == null; }
+        String cost() { return search.cost(); }
     }
 
     /** Exactly this footprint: where its bottom layer lies, or why nothing can stand there. Both null where nobody has looked yet. */
@@ -199,11 +225,13 @@ final class StudioSite {
         private final int[] feet;
         /** One where bare rock lies on top. */
         private final int[] rock;
+        /** One where a crown stands over ground that somebody has seen from below. */
+        private final int[] wood;
         private int read, low = Integer.MAX_VALUE, high = Integer.MIN_VALUE;
         private int[] count, bare;
         /** What {@link #measure} found: the middle height, and the cells to dig out and to fill up for a floor in the ground at that height. */
         int middle, above, below, stone;
-        int known, wet;
+        int known, wet, wooded;
 
         Footprint(DistrictLayout.Chart chart, int west, int north, int width, int length) {
             this.chart = chart;
@@ -212,6 +240,7 @@ final class StudioSite {
             this.length = length;
             feet = new int[width * length];
             rock = new int[width * length];
+            wood = new int[width * length];
         }
 
         /** Reads one more strip of the map. True when there was none left to read. */
@@ -224,7 +253,12 @@ final class StudioSite {
                 return true;
             }
             for (int end = read + length; read < end; read++) {
-                int at = feet[read] = chart.feet(west + read / length, north + read % length);
+                int at = chart.feet(west + read / length, north + read % length);
+                if (at == DistrictLayout.UNKNOWN) {
+                    at = chart.under(west + read / length, north + read % length);
+                    wood[read] = at == DistrictLayout.UNKNOWN ? 0 : 1;
+                }
+                feet[read] = at;
                 if (at <= DistrictLayout.UNKNOWN) continue;
                 rock[read] = chart.rock(west + read / length, north + read % length) ? 1 : 0;
                 low = Math.min(low, at);
@@ -236,7 +270,7 @@ final class StudioSite {
         void clear() {
             java.util.Arrays.fill(count, 0);
             java.util.Arrays.fill(bare, 0);
-            known = wet = 0;
+            known = wet = wooded = 0;
         }
 
         /** Adds one row of columns, or takes it away again. */
@@ -245,6 +279,7 @@ final class StudioSite {
                 int at = feet[i];
                 if (at > DistrictLayout.UNKNOWN) {
                     known += sign;
+                    wooded += sign * wood[i];
                     count[at - low] += sign;
                     bare[at - low] += sign * rock[i];
                 } else if (at != DistrictLayout.UNKNOWN) wet += sign;

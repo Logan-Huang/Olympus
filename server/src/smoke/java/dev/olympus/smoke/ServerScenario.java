@@ -182,9 +182,27 @@ public final class ServerScenario implements DedicatedServerModInitializer {
         return siteLab;
     }
     private boolean finished;
+    private final Errors errors = new Errors();
+
+    /** Reads along in the log of the server which residents an error threw off their work. */
+    private static final class Errors extends org.apache.logging.log4j.core.appender.AbstractAppender {
+        private final java.util.List<String> names = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        private Errors() { super("task-errors", null, null, true, org.apache.logging.log4j.core.config.Property.EMPTY_ARRAY); }
+
+        @Override
+        public void append(org.apache.logging.log4j.core.LogEvent event) {
+            if (!"olympus".equals(event.getLoggerName())) return;
+            var text = event.getMessage().getFormattedMessage();
+            if (text.startsWith("event=task_error") && names.size() < 20) names.add(text.split(" ")[1] + " " + event.getThrown());
+        }
+    }
 
     @Override
     public void onInitializeServer() {
+        errors.start();
+        // At the root. A logger with an appender of its own no longer writes into the file that some scenes read.
+        ((org.apache.logging.log4j.core.LoggerContext) org.apache.logging.log4j.LogManager.getContext(false)).getRootLogger().addAppender(errors);
         check((phase >= 1 && phase <= 20) || (phase >= 24 && phase <= 58) || (phase >= 60 && phase <= 84) || phase == 85 || phase == 86 || phase == 87 || phase == 90 || phase == 91 || phase == 92 || phase == 110 || phase == 120 || phase == 130 || phase == 140 || (phase >= 93 && phase <= 96) || (phase >= 160 && phase <= 163) || (phase >= 170 && phase <= 172) || phase == 100 || (phase >= 150 && phase <= 152) || (phase >= 230 && phase <= 234) || (phase >= 225 && phase <= 229) || (phase >= 240 && phase <= 255) || (phase >= 180 && phase <= 183) || phase == 220 || phase == 262 || phase == 263 || (phase >= 190 && phase <= 194) || phase == 200 || (phase >= 210 && phase <= 214) || phase == 264 || phase == 276 || phase == 277 || phase == 278 || phase == 279 || phase == 260 || phase == 270 || phase == 272 || phase == 274 || phase >= 280 && phase <= 282, "Missing test phase");
         if (phase == 78)
             net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTING.register(entrance::prepare);
@@ -999,6 +1017,8 @@ public final class ServerScenario implements DedicatedServerModInitializer {
     }
 
     private void pass() throws IOException {
+        // The crew replaces whoever drops out, so a house gets finished in spite of it. Six builders were lost that way after a restart, and the scene was green.
+        check(errors.names.isEmpty(), "Residents thrown off their work by an error: " + errors.names);
         Files.writeString(Path.of("passed-" + phase), "OK");
         LOG.info("SMOKE PASSED phase={} ticks={}", phase, ticks);
         finished = true;

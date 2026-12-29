@@ -32,6 +32,19 @@ final class KilnLoadsTest {
         assertEquals(0, loads.smelting(LODGE, "stone", 100));
     }
 
+    @Test void aFurnaceThatAMateFilledFirstIsStillTheCrews() {
+        var kiln = loads.learn(OVEN, LODGE, STAND, false, 0);
+        // Two set out with an empty furnace in mind, one with stone and one with sand. Nobody else comes near it.
+        assertFalse(KilnMenu.mate("stone", false, kiln.product(), kiln.total()));
+        loads.closed(kiln, "glass", 0, 16, STAND, 100);
+        assertTrue(KilnMenu.mate("stone", false, kiln.product(), kiln.total()));
+        assertTrue(KilnMenu.mate("glass", false, kiln.product(), kiln.total()));
+        // Whoever came to add to the glass finds what it expects, unless the glass has made room for stone.
+        assertFalse(KilnMenu.mate("glass", true, kiln.product(), kiln.total()));
+        assertTrue(KilnMenu.mate("stone", true, kiln.product(), kiln.total()));
+        assertEquals(16, loads.smelting(LODGE, "glass", 100));
+    }
+
     @Test void whoeverGetsNoNearerLosesTheFurnaceToTheNextOne() {
         boolean[] stalls = {false};
         KilnLoads.Visitor pond = () -> stalls[0];
@@ -142,6 +155,37 @@ final class KilnLoadsTest {
 
     private String lacks(String item, Map<String, Integer> pack, int outstanding, int burning, int others) {
         return SiteKiln.lacks(loads, LODGE, STAND, item, pack, outstanding, 0, burning, raw -> others, 4, 10);
+    }
+
+    @Test void glassForPanesIsNotTornApart() {
+        load(OVEN, LODGE, "glass", 6, 0);
+        int three = 3 * 200 + 50, six = 6 * 200 + 50;
+        assertNotNull(loads.along(LODGE, new java.util.HashSet<>(), Map.of(), STAND, OVEN, three), "glass blocks are laid one by one");
+        loads.paned(LODGE, true);
+        assertNull(loads.along(LODGE, new java.util.HashSet<>(), Map.of(), STAND, OVEN, three), "three make no pane, and the other three would go into another pack");
+        assertNotNull(loads.along(LODGE, new java.util.HashSet<>(), Map.of("glass", 3), STAND, OVEN, three), "with three in the pack they do");
+        assertNotNull(loads.along(LODGE, new java.util.HashSet<>(), Map.of(), STAND, OVEN, six));
+        loads.paned(COTTAGE, true);
+        loads.paned(LODGE, false);
+        assertNotNull(loads.along(LODGE, new java.util.HashSet<>(), Map.of(), STAND, OVEN, three));
+    }
+
+    /** After a restart nobody knows what is in a furnace. Whoever opened the first one was thrown off the work by an error of the rule for panes. */
+    @Test void aFurnaceOfUnknownContentIsOpenedLikeAnyOther() {
+        var kiln = loads.learn(OVEN, LODGE, STAND, true, 0);
+        assertTrue(kiln.unseen());
+        assertNull(kiln.product());
+        waits(Map.of("stone", 8));
+        assertFalse(loads.early(kiln, "stone", 2, 0, 100));
+        assertTrue(loads.early(kiln, "stone", 4, 0, 100));
+        assertTrue(loads.early(kiln, "glass", 8, 0, 100));
+    }
+
+    /** What is left over at the end comes along all the same. Nothing burns behind it. */
+    @Test void aRestOfGlassIsTakenAlong() {
+        loads.paned(LODGE, true);
+        load(OVEN, LODGE, "glass", 2, 0);
+        assertNotNull(loads.along(LODGE, new java.util.HashSet<>(), Map.of(), STAND, OVEN, 2 * 200 + 50));
     }
 
     /** Three in a row and one round the corner, two pieces done in each of them and the wall waiting for neither product. */

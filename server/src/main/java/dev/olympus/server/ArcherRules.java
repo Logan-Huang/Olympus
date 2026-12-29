@@ -53,6 +53,29 @@ final class ArcherRules {
         return own && loose <= FULL_DRAW && gap > TRADE && gap <= WAIT ? Footwork.WAIT : Footwork.RUSH;
     }
 
+    /** On first sight, a wounded worker with bare hands can leave bow range in fewer steps than it takes to trade blows. */
+    static boolean withdrawOnSight(boolean busy, double health, int armor, boolean shield, double gap) {
+        return health < 16 && exposed(busy, armor, shield, gap);
+    }
+
+    /** Only a fresh, optional fight during ordinary work. A watch or escort is there to meet threats. */
+    static boolean passDistantBow(String job, double gap, boolean armed, boolean distress, boolean fighting) {
+        return gap > CombatPlan.ARCHER_RANGE && !armed && !distress && !fighting && switch (job) {
+            case "idle", "follow", "watch", "patrol", "hunt" -> false;
+            default -> true;
+        };
+    }
+
+    /** Regenerating on the run does not make a failed bare approach any shorter. */
+    static boolean withdrawAfterBreak(int escaped, int shooter, boolean busy, int armor, boolean shield, double gap) {
+        return escaped >= 0 && escaped == shooter && exposed(busy, armor, shield, gap);
+    }
+
+    private static boolean exposed(boolean busy, int armor, boolean shield, double gap) {
+        return busy && armor == 0 && !shield && gap <= CombatPlan.ARCHER_RANGE
+                && CombatPlan.ARCHER_RANGE - gap < gap - TRADE;
+    }
+
     /**
      * Fight these archers, or run out of their range? One can be taken by nearly anyone with a weapon. Each further one
      * adds an arrow to every exchange. Bare hands need twenty blows for one skeleton, so they never take on two.

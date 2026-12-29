@@ -159,7 +159,7 @@ final class KilnLoads {
      * @param own pieces of this product in the pack
      */
     boolean early(Kiln kiln, String product, int done, int own, int now) {
-        return early(kiln.site, product, done) || done > 0 && waits(kiln.site, product) && own + done + beside(kiln, product, now) >= FEW;
+        return early(kiln.site, product, done) || done > 0 && waits(kiln.site, product) && own + done + beside(kiln, product, now) >= Math.max(FEW, turn(kiln.site, product));
     }
 
     /** What is done in the furnaces round this one. One walk is for all of them. */
@@ -167,6 +167,9 @@ final class KilnLoads {
         return kilns.values().stream().filter(other -> other != kiln && !held(other) && other.retry <= now && other.site.equals(kiln.site)
                 && product.equals(other.product) && apart(other.at, kiln.at) <= ROW * ROW).mapToInt(other -> other.ready(now)).sum();
     }
+
+    /** The same for somebody who has none of it in the pack yet. */
+    boolean ripe(Kiln kiln, int now) { return ripe(kiln, 0, now); }
 
     /** Worth a walk: all of it, or a brick's worth of pieces that somebody can use at once. */
     private boolean ripe(Kiln kiln, int own, int now) {
@@ -183,6 +186,22 @@ final class KilnLoads {
     private boolean load(Kiln kiln, int most, int now) {
         if (waits(kiln.site, "stone") && burns(kiln.site, "stone", now)) return false;
         return kiln.ready(now) + beside(kiln, kiln.product, now) >= most || !burns(kiln.site, kiln.product, now);
+    }
+
+    /** All glass of these houses goes into panes, by site. */
+    private final java.util.Set<Cell> paned = new java.util.LinkedHashSet<>();
+
+    void paned(Cell site, boolean only) {
+        paned.remove(site);
+        if (only) paned.add(site);
+        if (paned.size() > LIMIT) paned.remove(paned.iterator().next());
+    }
+
+    /** So many pieces go into one turn at the bench. Somebody without anything to do took three of six pieces of glass along and went for wood. The other three
+     * came into another pack, and the windows of that house were never made.
+     * @param product what somebody has found in the furnace. After a restart the list does not know it yet */
+    private int turn(Cell site, String product) {
+        return SmeltPlan.whole(product) ? FEW : "glass".equals(product) && paned.contains(site) ? SmeltPlan.product("glass_pane").in() : 1;
     }
 
     /** Some of it is still over a fire. */
@@ -322,7 +341,7 @@ final class KilnLoads {
      * 26th sixteen pieces lay done in eleven furnaces when somebody came. They took three out of one or two and left the others, and the next one came
      * for those a hundred ticks later.
      * <p>Stones make bricks by fours. One that still burns is left alone when its stones make no further brick out of those in the pack and in the rest of
-     * the row. It counts as been to then, so that the next ones are asked without it and no more than three stay behind. Whoever is sent to one takes
+     * the row, and glass for panes goes by sixes. It counts as been to then, so that the next ones are asked without it and no more than three stay behind. Whoever is sent to one takes
      * what is done there, see {@link KilnMenu#row}. One look at each furnace of the site.
      * @param seen those that this builder has been to on the same round, and those left alone, @param round the round stays this close to it
      */
@@ -337,8 +356,8 @@ final class KilnLoads {
         var there = new HashMap<>(pack);
         for (var kiln : row) there.merge(kiln.product, kiln.ready(now), Integer::sum);
         for (var kiln : row) {
-            int all = there.get(kiln.product), without = all - kiln.ready(now);
-            if (!SmeltPlan.whole(kiln.product) || kiln.ready(now) == kiln.fuelled() || all / FEW > without / FEW) return kiln;
+            int all = there.get(kiln.product), without = all - kiln.ready(now), turn = turn(site, kiln.product);
+            if (kiln.ready(now) == kiln.fuelled() || all / turn > without / turn) return kiln;
             seen.add(kiln.at);
             there.put(kiln.product, without);
         }

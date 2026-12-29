@@ -28,6 +28,8 @@ class RunnerTest {
         /** Houses of the crew, see {@link Roofs}. */
         final List<Roofs.House> houses = new java.util.ArrayList<>();
         int looks;
+        /** Nobody may dig here. */
+        boolean fixed;
 
         Land fill(int x1, int z1, int x2, int z2, double y) {
             for (int x = x1; x <= x2; x++) for (int z = z1; z <= z2; z++) height.put(new Cell(x, z), y);
@@ -69,6 +71,16 @@ class RunnerTest {
         boolean faced(double x, double y, double z, Cell cell, double height) {
             double px = Math.clamp(x, cell.x() + 0.01, cell.x() + 0.99), pz = Math.clamp(z, cell.z() + 0.01, cell.z() + 0.99);
             return px != x && shows(x, y, z, cell, height, px, cell.z() + 0.5) || pz != z && shows(x, y, z, cell, height, cell.x() + 0.5, pz);
+        }
+
+        /** As in {@link NavigationTerrain#slopes}. */
+        boolean slopes(double x, double y, double z, Cell cell, double from) {
+            double dx = cell.x() + 0.5 - x, dz = cell.z() + 0.5 - z, gap = Math.hypot(dx, dz), far = LandRoute.entry(x, z, cell);
+            for (double t = far + 0.01; far >= 0.05 && t < far + LandRoute.BEHIND; t += 0.03) {
+                double height = y + (from + 0.02 - y) * t / far, ground = at(new Cell((int) Math.floor(x + dx / gap * t), (int) Math.floor(z + dz / gap * t)));
+                if (ground >= height) return LandRoute.slope(t - far, from - Math.min(ground, height));
+            }
+            return false;
         }
 
         private boolean shows(double x, double y, double z, Cell cell, double height, double tx, double tz) {
@@ -175,6 +187,8 @@ class RunnerTest {
                     });
                 }
                 @Override public double eyes() { return y + 1.62; }
+                @Override public boolean fixed(Cell cell, double y) { return land.fixed; }
+                @Override public boolean slopes(Cell cell, double from) { return land.slopes(x, y + 1.62, z, cell, from); }
                 @Override public boolean met(Cell cell, double y) { return taken(cell); }
                 @Override public boolean company() { return others.stream().anyMatch(other -> Math.hypot(other.x - x, other.z - z) < 8.5); }
                 @Override public int share(int budget) { return crew == null ? budget : crew.share(ticks, budget); }
@@ -392,10 +406,108 @@ class RunnerTest {
         for (double x : new double[]{200.5, 170.5}) assertEquals(0, swimsAfter(lake(false), x));
     }
 
-    /** Ticks until the body is within the radius of the goal and on its height. */
-    private static int reaches(Land land, double x, double z, double gx, double gy, double gz, double radius) {
+    /** The ground east of the spawn of world 4 from -135, -26 on, in blocks over 56: hills around a cleft of thirty blocks. Everything deeper is 0. */
+    private static final String[] CLEFT = {
+            "9999aaaaaaaaaaabaaaaaaaaaaaa87777777777777777777777",
+            "999aaaaaaaaaaaabbbbbbbaaaaaa97777777777777777777777",
+            "9aaaaaaaaaaaaaabbbbbbbbaaaaa97777777777777777777777",
+            "aaaaaaaaaaaaaabbbbbbbbaaaaaa98777777777777777777777",
+            "aaaaaaaaaaaaaabbbbbbbaaaaaaaa9877777888877777777777",
+            "aaaaaaaaaaaaaabbbbaaaaaaaaaaaa9999999aaa99877777777",
+            "baaaaaaaaaaaaabbbaaaaaaaaaaaaaaaaaaaabbcbba97777777",
+            "bbbbbbaaaaaabbbbbaaaaaaaaaaaaaaaaaabbbccccbb7777777",
+            "cbbbbbbbbbbbbbbbbaaaaaaaaaaaaaaaabbbcccdcccc9bbbbbb",
+            "ccccbbbbbbbbbbbbbaa99aaaaaaaaaaabbbcccddddddabbbbbb",
+            "ccccccccbbbbbbbbba9999aaaaaaaaaabbcdddddeiiicbbbbbb",
+            "ddccccccccccbbbbaa93399aaaaaaaaabbcdddddiiliibbbbbb",
+            "dddddccccccccbba990322999aaaaaaabbccddddilllibbbbbb",
+            "dddddddcddddccb90001122999aaaaaabbccddddiiliibbbbbb",
+            "eedddddddddedca000011122399aaaaabbcccdddciii7bbbbbb",
+            "eeeeeedddeeedcb00000001122999aaabbbcccddcba97bbbbbb",
+            "eeeeeeeeeeeeedb000000001122999aaabbccccdcbba7bbbbbb",
+            "eeeeeefffeeeedb0000000000112299aabbbccccccbb7777777",
+            "ffffffffffffedc00000000000112299aabbccccccbb7777777",
+            "fffffffffffeedb000000000000112299aabbccccccc9777777",
+            "ffffffffffeedcb1000000000000011339abbccccccca777777",
+            "ffffffffffeddca1000000000000111129aabbcccdddb777777",
+            "ffffffffffebba930000000000000000109abbccddddc977777",
+            "ffffffffffeccbba0000000000000000009abbccddddca77777",
+            "ffffffffffeddccba000000000000000009abbcccdddcba7777",
+            "fffffffffffedddcba00000000000000009abbcccddddcba777",
+            "fffffffgfffeeeddcb90000000000000009abbcccddddddca77",
+            "ffffffggfffeeeeedcb9000000000000009abbcccddddddda77",
+            "fffffgggfffffeeeedcb900000000000009abbcccddddddda77",
+            "fffffggggfffffffeedcb90000000000009abbcccdddddddb77",
+            "fffffggggffffffffeedcb9000000000009abbcccdddddddb77",
+            "fffffggggffffffffeeddcb900000000009abbcccdddddddb77",
+            "fffffgggggffffffffeeddcb90000000009abbcccdddddddb77",
+            "ffffffggggggffffffeeeddc99000000002abbcccdddddddb97",
+            "ffffffgggggggffffffeeeddcb900000003abbcefeddddddb97",
+            "fffffffggggggfffffffeeefffa90000004abbehhheddddeee7",
+            "ffffffffgggggffffffffegijigcc000005abbfhjhfdddeikie",
+            "ffffffffgggggfffffffffilmlifgfd00059bbehhhedddfknjf",
+            "fffffffffgggggffffffffjmomiiiifc0029bbcefeddddeikie",
+            "ffffffffffggggffffffffilmlijljg00009bbccdggddcceebb",
+            "ffffffffffggggggfffffffijigiiifc0099abchijihdcccbba",
+            "ffffffffffgggggggfffffffgggfgfdb9999abcilllidccbbad",
+            "fffffffffffggggggfffffffggfffeeda999abcilnljgccbaae",
+            "fffffffffffggggggffffffffeeeddcbaa99ddgillligccbaad",
+            "fffffffffffggggggfiifffffeeeddcbba9eghghiiihdccbbaa",
+            "fffffffffffgggggilmlfffffeeeeddcbadgjkjggggddccbba9",
+            "fffffffffffgggggimpliffffeeeeffccbdhkmkhdddddccbba9",
+            "fffffffffffffgggilmlifffeeeegihigbagjjjgdddddccbba9",
+            "ffffffffffffffggfffiffffeeefiklkhbaeghgedddddccbba9",
+            "fffffffffffffffgffffffffeeefiknlifa0dbdccddddcccbaa",
+            "fffffffffffffffffffffffeeeefiklkiba09bbccddddcccbaa",
+            "ffffffffffffffffffffffffeeeeghiigba0aabcccdddccbbaa",
+            "efgggffffffffffggfffffffeeeegfffcba0aabcccddcccbbba",
+    };
+
+    private static Land cleft() {
+        var land = new Land();
+        for (int z = 0; z < CLEFT.length; z++) for (int x = 0; x < CLEFT[z].length(); x++) land.height.put(new Cell(x, z), (double) Character.digit(CLEFT[z].charAt(x), 36));
+        return land;
+    }
+
+    /** Where somebody ends who wants to go there, and whether they got there. */
+    private static Walker goes(Land land, double x, double z, double gx, double gy, double gz, int limit) {
         var walker = new Walker(land, x, z, 0);
-        var runner = new Runner(gx, gy, gz, radius, true);
+        var runner = new Runner(gx, gy, gz, 2, true);
+        for (var state = Runner.State.GOING; state == Runner.State.GOING && walker.ticks < limit && Math.hypot(gx - walker.x, gz - walker.z) > 2; )
+            state = walker.step(runner, gx, gy, gz, true, 14);
+        return walker;
+    }
+
+    @Test void goesRoundACliffAndNotOntoItsLedge() {
+        // Two of the crew stood on it for 32,000 ticks: two blocks up behind them, twenty-six down before them, and nobody may dig that near to the spawn.
+        for (int[] from : new int[][]{{21, 32}, {20, 30}, {15, 28}, {12, 34}, {25, 35}, {10, 20}}) {
+            var walker = goes(cleft(), from[0] + 0.5, from[1] + 0.5, 42.5, 7, 19.5, 900);
+            System.out.printf("CLEFT from %d,%d in %d at %.1f %.1f %.1f%n", from[0], from[1], walker.ticks, walker.x, walker.y, walker.z);
+            assertTrue(Math.hypot(42.5 - walker.x, 19.5 - walker.z) <= 2 && walker.ticks < 700, from[0] + "," + from[1] + " after " + walker.ticks + " at " + walker.x + " " + walker.y + " " + walker.z);
+        }
+    }
+
+    @Test void jumpsOnALedgeThatLeadsNowhereOnlyWhereSomebodyMayDig() {
+        // A room open to the east, a ledge two blocks lower and twelve down behind that.
+        for (boolean fixed : new boolean[]{false, true}) {
+            var land = new Land().fill(-6, -6, 0, 6, 16).fill(-5, -5, 0, 5, 12).fill(1, -6, 1, 6, 10);
+            land.fixed = fixed;
+            var walker = goes(land, -2.5, 0.5, 12.5, 0, 0.5, 900);
+            assertEquals(fixed ? 12 : 10, walker.y, "fixed " + fixed + " after " + walker.ticks + " at " + walker.x + " " + walker.z);
+            assertTrue(walker.ticks < 400, "in " + walker.ticks);
+            // A slope behind the ledge shows itself over the edge.
+            for (int i = 0; i < 10; i++) land.fill(2 + i, -6, 2 + i, 6, 9 - i);
+            walker = goes(land, -2.5, 0.5, 14.5, 0, 0.5, 200);
+            assertTrue(walker.x > 12 && walker.ticks < 90, "fixed " + fixed + " after " + walker.ticks + " at " + walker.x + " " + walker.z);
+        }
+    }
+
+    /** Ticks until the body is within the radius of the goal and on its height. */
+    private static int reaches(Land land, double x, double z, double gx, double gy, double gz, double radius) { return reaches(land, x, z, gx, gy, gz, radius, true); }
+
+    private static int reaches(Land land, double x, double z, double gx, double gy, double gz, double radius, boolean wide) {
+        var walker = new Walker(land, x, z, 0);
+        var runner = new Runner(gx, gy, gz, radius, wide);
         while (Math.hypot(gx - walker.x, gz - walker.z) > radius || Math.abs(gy - walker.y) > NavigationRoute.verticalTolerance(radius) || !walker.ground) {
             assertEquals(Runner.State.GOING, walker.step(runner, gx, gy, gz, true, 14), walker.x + " " + walker.y + " " + walker.z + " after " + walker.ticks);
             assertTrue(walker.ticks < 400, "never there");
@@ -422,6 +534,15 @@ class RunnerTest {
             for (int step = 1; step < high; step++) ledge.fill(2, side + step, 2, side + step, step);
             ledge.fill(2, side + high, 2, side + high + 2, high - 1);
             assertTrue(reaches(ledge, 0.5, 0.5, 3.5, high, 0.5, 2.5) < 200);
+        }
+    }
+
+    @Test void climbsToATrunkOnTopOfABank() {
+        // One block up for each one along, three wide, with a meadow on both sides and the trunk on top.
+        for (int away = 0; away <= 1; away++) for (boolean wide : new boolean[]{true, false}) {
+            var bank = new Land().fill(-1, 0, 1, 2, 10).fill(0, 0, 0, 0, 14);
+            for (int step = 1; step <= 9; step++) bank.fill(-1, step - 10, 1, step - 10, step);
+            assertTrue(reaches(bank, 0.5, -11.5 - away, 0.5, 10, 0.5, 1.65, wide) < 120, away + " " + wide);
         }
     }
 

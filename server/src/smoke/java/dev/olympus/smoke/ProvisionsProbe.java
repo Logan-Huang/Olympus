@@ -15,11 +15,15 @@ import static dev.olympus.smoke.ServerScenario.check;
 final class ProvisionsProbe {
     private int ticks;
     private boolean collected;
+    private boolean carried;
+    private final boolean spruce = "spruceMeal".equals(System.getProperty("olympus.test.returnMeal"));
     private final boolean crowded = Boolean.getBoolean("olympus.test.crowdedMeal");
     private final boolean packed = Boolean.getBoolean("olympus.test.packedMeal");
     private final boolean ridge = Boolean.getBoolean("olympus.test.ridgeMeal");
     private final dev.olympus.server.RecoveryShiftProbe shift =
             dev.olympus.server.RecoveryShiftProbe.select(System.getProperty("olympus.test.returnMeal", ""));
+    private final dev.olympus.server.WorkerBreadProbe bread =
+            dev.olympus.server.WorkerBreadProbe.select(System.getProperty("olympus.test.returnMeal", ""));
     private final dev.olympus.server.SharedPantryProbe pantry = "sharedPantry".equals(System.getProperty("olympus.test.returnMeal"))
             ? new dev.olympus.server.SharedPantryProbe() : null;
     private final dev.olympus.server.MealReturnProbe home = (Boolean.getBoolean("olympus.test.returnMeal")
@@ -47,6 +51,7 @@ final class ProvisionsProbe {
         var p = server.getPlayerList().getPlayerByName("AI.Demeter");
         if (p == null || ticks == 0 && !p.onGround()) return false;
         if (shift != null && aid) return shift.tick(p, helper, command);
+        if (bread != null && aid) return bread.tick(p, helper, command);
         if (home != null) return home.tick(p, command);
         if (++ticks == 1) {
             check(p.getInventory().isEmpty(), "Expected empty inventory");
@@ -54,7 +59,18 @@ final class ProvisionsProbe {
             p.setHealth(4);
             p.getFoodData().setFoodLevel(17);
             p.getFoodData().setSaturation(0);
-            if (packed) {
+            if (spruce) {
+                check(aid && !packed, "The spruce meal requires the ordinary donor");
+                var bag = p.getInventory();
+                bag.setItem(0, new ItemStack(Items.SPRUCE_LOG, 6));
+                bag.setItem(1, new ItemStack(Items.SPRUCE_PLANKS, 4));
+                bag.setItem(2, new ItemStack(Items.DIAMOND_PICKAXE));
+                bag.setItem(3, new ItemStack(Items.COBBLED_DEEPSLATE, 25));
+                bag.setItem(4, new ItemStack(Items.COBBLED_DEEPSLATE, 55));
+                bag.setItem(5, new ItemStack(Items.RAW_IRON, 15));
+                for (int i = 6; i < 36; i++) bag.setItem(i, new ItemStack(Items.DIORITE, 64));
+                check(bag.getFreeSlot() < 0 && p.getOffhandItem().isEmpty(), "Missing full work pack");
+            } else if (packed) {
                 p.setHealth(10);
                 p.getFoodData().setFoodLevel(0);
                 for (int i = 0; i < 34; i++) p.getInventory().setItem(i, new ItemStack(Items.COBBLESTONE,64));
@@ -101,10 +117,18 @@ final class ProvisionsProbe {
                     ticks,p.getFoodData().getFoodLevel());
             return true;
         }
+        if (spruce) carried |= p.getOffhandItem().is(Items.COBBLED_DEEPSLATE);
         collected |= p.getInventory().countItem(Items.BREAD) > 0;
         if (p.getHealth() <= 6) return false;
         check(collected && p.getInventory().countItem(Items.BREAD) == 0 && p.getFoodData().getFoodLevel() > 17,
                 "No pickup and meal evidence");
+        if (spruce) {
+            var bag = p.getInventory();
+            check(carried && p.getOffhandItem().isEmpty() && bag.countItem(Items.COBBLED_DEEPSLATE) == 80
+                    && bag.countItem(Items.DIORITE) == 30 * 64 && bag.countItem(Items.RAW_IRON) == 15
+                    && bag.countItem(Items.SPRUCE_LOG) == 6 && bag.countItem(Items.SPRUCE_PLANKS) == 4
+                    && bag.countItem(Items.DIAMOND_PICKAXE) == 1, "Cargo missing after the meal");
+        }
         if (aid) {
             if (crowded) {
                 check(p.distanceTo(neighbour) > 2.3 && neighbour.getInventory().countItem(Items.BREAD) == 0,

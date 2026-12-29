@@ -157,8 +157,11 @@ final class NavigationRoute {
     }
 
     private double remaining(Cell cell, double y) {
-        return Math.max(0, cell.distance(goalX, goalZ) - radius)
-                + (overland ? 0 : Math.max(0, Math.abs(y - goalY) - verticalTolerance(radius)));
+        double level = Math.max(0, cell.distance(goalX, goalZ) - radius);
+        if (overland) return level;
+        double height = Math.max(0, Math.abs(y - goalY) - verticalTolerance(radius));
+        // Each block up takes a block of way as well. Without that the foot of a bank right under the goal looked nearer than the steps up to it.
+        return y < goalY ? Math.max(level, height) + height : level + height;
     }
 
     /** Returns true when the caller should consume path(). Empty path means no visible progress. */

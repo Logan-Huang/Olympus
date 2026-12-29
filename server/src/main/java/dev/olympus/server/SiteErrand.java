@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Blocks;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * One whole load for a building site: a stack from the field, a row of furnaces filled, or a batch at the bench. The
@@ -152,6 +153,9 @@ final class SiteErrand implements Skill {
     /** Whoever is on the way to a furnace brings what is in it, also when sent only to empty it. The furnace leaves those to
      * the visitor, see {@link KilnLoads#smelting}, and a mate burnt the same eight panes once more. */
     static int due(int asked, int inFurnace) { return Math.max(asked, inFurnace); }
+    void reserveWayside(Map<String, Integer> held, Map<String, Integer> pack) {
+        if (child instanceof MaterialTrip trip) trip.reserveWayside(held, pack);
+    }
     int brought(EntityPlayerMPFake p) { return start < 0 ? 0 : Math.max(0, stock(p) - start); }
     /** Whether the crew still counts on it, see {@link Heads#counts}, and for stones {@link StoneTrip.Promise}. */
     boolean counts(EntityPlayerMPFake p, int now) {
@@ -173,6 +177,12 @@ final class SiteErrand implements Skill {
     boolean turned() { return called && (!(child instanceof MaterialTrip trip) || trip.homebound()); }
     /** The same, or a trip that has what it went for. */
     boolean homebound() { return called || child instanceof MaterialTrip trip && trip.homebound(); }
+    /** A moss trip revisits its departure on purpose. Measure pacing anew at the turn
+     * because a recalled worker may still be collecting drops. */
+    Skill pacingLeg() {
+        return load.work() == Work.GATHER && load.item().equals("moss_block")
+                && child instanceof MaterialTrip trip && trip.homebound() && trip.item().equals(load.item()) ? trip : this;
+    }
     int ticks(int now) { return begun < 0 ? 0 : now - begun; }
     String ended() { return last.isEmpty() ? ended : ended + ", after " + last; }
     /** The site needs it no more, or needs right now what is in the pack. Comes back at the next safe step with that. */
@@ -312,6 +322,10 @@ final class SiteErrand implements Skill {
                 }
                 var pick = tool ? allowed(p, tool(p), 0) : null;
                 if (pick != null) yield pick;
+                if (load.quote() != null) {
+                    var craft = SchematicSupply.onSite(tasks, p, load.item(), missing, load.quote());
+                    yield craft == null ? null : allowed(p, craft, 0);
+                }
                 if (load.item().equals("furnace") && allowed(p, SiteKiln.toBench(tasks, p, site, steps - 1), 0) instanceof Skill way) yield way;
                 var step = allowed(p, SchematicSupply.next(tasks, agent, p, load.item(), missing, steps - 1, recipes, site, to), 0);
                 if (step != null || SchematicRecipes.crafts(load.item()).isEmpty()

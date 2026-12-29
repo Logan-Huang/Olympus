@@ -74,6 +74,9 @@ final class SiteSteps {
                 var full = plan.apply(cell);
                 return full == null ? ground.clear(cell) : !full;
             }
+            @Override public boolean planted(Cell soil) {
+                return plan.apply(soil) == null && plan.apply(soil.offset(0, 1, 0)) == null && ground.planted(soil);
+            }
             @Override public double stand(Cell feet) {
                 var below = feet.offset(0, -1, 0);
                 if (plan.apply(feet) == null && plan.apply(below) == null) {
@@ -100,6 +103,7 @@ final class SiteSteps {
             private boolean leaf(Cell cell) { return cell.equals(door) || cell.equals(door.offset(0, 1, 0)); }
             @Override public boolean known(Cell cell) { return ground.known(cell); }
             @Override public boolean clear(Cell cell) { return !leaf(cell) && ground.clear(cell); }
+            @Override public boolean planted(Cell soil) { return ground.planted(soil); }
             @Override public double stand(Cell feet) {
                 return leaf(feet) || leaf(feet.offset(0, 1, 0)) || !near.test(feet) ? Double.NaN : ground.stand(feet);
             }

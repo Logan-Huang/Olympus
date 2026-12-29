@@ -4,7 +4,7 @@ import { housePrompt, planFormat, planPrompt, studioPrompt } from './architect.j
 import { drawingBlocks, drawingLimits, reviewDrawing, type Box, type Drawing, type DrawingOptions, type ReviewedDrawing } from './house-drawing.js';
 import { enclosed, MasterPlan, planIssues } from './masterplan.js';
 import { gradeDrawing } from './drawing-grade.js';
-import { DesignRefused } from './queue.js';
+import { DesignRefused, maxDesignMs } from './queue.js';
 import type { ReasoningInput } from './reasoning.js';
 import type { StudioOrder } from './studio-order.js';
 
@@ -15,7 +15,7 @@ export type Verdict = { action: Action; advice: string[]; score: number };
 const plain = { score: 70, hints: 3 };
 
 /** How long one design may take with its repairs. The server waits five seconds longer. */
-export const designTime = { house: 300_000, studio: 300_000 } as const;
+export const designTime = { house: maxDesignMs, studio: maxDesignMs } as const;
 export const designBudget = (input: DesignInput) => input.house ? designTime.house : designTime.studio;
 
 const drawingFormat = z.toJSONSchema(z.strictObject({ action: DrawingAction }), { target: 'draft-7' });

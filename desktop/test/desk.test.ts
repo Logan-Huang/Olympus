@@ -27,13 +27,20 @@ test('Orders under way are remembered, those of this window are not',()=>{
   assert.deepEqual(restoreJobs('nothing'),[]);
 });
 
-test('A design may take five minutes, talk may not, and only a design may be long',()=>{
+test('A design may take fifteen minutes, talk may not, and only a design may be long',()=>{
   assert.ok(Body.safeParse('x'.repeat(8000)).success);
   assert.equal(bodyLimit('talk'),512);
   const poll=(now:number,purpose:Note['purpose'])=>updateThread([note({purpose})],null,'w',now)[0]!.unconfirmed;
   assert.equal(poll(240_000,'design'),undefined);
   assert.equal(poll(300_000,'design'),undefined);
-  assert.equal(poll(312_000,'design'),true);
+  assert.equal(poll(900_000,'design'),undefined);
+  assert.equal(poll(912_000,'design'),true);
+  assert.equal(outcome(job,[],undefined,false,900_000),undefined);
+  assert.ok(outcome(job,[],undefined,false,912_000)?.hasOwnProperty('reason'));
+  const late={...reply,elapsedMs:898_000,timestamp:899_000};
+  const page={version:1,worldId:nonce,timestamp:900_000,replies:[late]};
+  assert.deepEqual(updateThread([note()],page,nonce,900_000)[0]?.reply,late);
+  assert.equal(restoreThread([note({reply:late})],900,900_000)[0]?.reply?.elapsedMs,898_000);
   assert.equal(poll(52_000,'talk'),true);
   const long={...note({text:'x'.repeat(4000)})};
   assert.equal(restoreThread([long,{...long,purpose:'talk'}],1,2000).length,1);

@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -25,7 +26,8 @@ final class SupplyPlan {
 
     /** @param count of the item, on top of what the worker carries
      * @param quick a few pieces for blocks that can be laid at once. It comes straight back with them. */
-    record Load(Work work, String item, int count, boolean quick) {
+    record Load(Work work, String item, int count, boolean quick, SchematicMaterials.Step quote) {
+        Load(Work work, String item, int count, boolean quick) { this(work, item, count, quick, null); }
         Load(Work work, String item, int count) { this(work, item, count, false); }
 
         /** A visit to the furnaces that brings no raw pieces along. Null without a product, when the wall has stopped waiting since somebody looked. */
@@ -136,6 +138,8 @@ final class SupplyPlan {
     private final String wood;
     /** The site wants furnaces for its own fire, and not only as blocks of the house. */
     private final boolean row;
+    /** One wall that the stone cutter makes out of one block instead of six at the bench. */
+    private final boolean cutWall;
     private final Stock stock;
     private final int crew;
     private final GatherPace pace;
@@ -148,11 +152,22 @@ final class SupplyPlan {
      * @param wood the kind for a box or a bench that takes any, or null
      */
     SupplyPlan(Map<String, Integer> now, Map<String, Integer> soon, Map<String, Integer> all, Stock stock, int crew, Routes routes, String wood) {
-        this(now, soon, all, stock, crew, routes, wood, new GatherPace());
+        this(now, soon, all, stock, crew, routes, wood, new GatherPace(), false);
     }
 
     /** @param pace ticks that this crew needs for one piece */
     SupplyPlan(Map<String, Integer> now, Map<String, Integer> soon, Map<String, Integer> all, Stock stock, int crew, Routes routes, String wood, GatherPace pace) {
+        this(now, soon, all, stock, crew, routes, wood, pace, false);
+    }
+
+    SupplyPlan(Map<String, Integer> now, Map<String, Integer> soon, Map<String, Integer> all, Stock stock, int crew, Routes routes,
+               String wood, boolean cutterHere) {
+        this(now, soon, all, stock, crew, routes, wood, new GatherPace(), cutterHere);
+    }
+
+    /** @param cutterHere whether a stone cutter is at hand */
+    SupplyPlan(Map<String, Integer> now, Map<String, Integer> soon, Map<String, Integer> all, Stock stock, int crew, Routes routes,
+               String wood, GatherPace pace, boolean cutterHere) {
         this.pace = pace;
         this.crew = Math.max(1, crew);
         this.stock = stock;
@@ -160,6 +175,14 @@ final class SupplyPlan {
         this.wood = wood;
         bill = now;
         courses = soon;
+        // Keep actual layable items in bill. Only price the missing input, through the grid and furnace.
+        cutWall = cutterHere && Stonecutting.oneWall(all, routes) && stock.packs.getOrDefault(Stonecutting.WALL, 0) == 0
+                && stock.coming.getOrDefault(Stonecutting.WALL, 0) == 0 && stock.here.getOrDefault(Stonecutting.WALL, 0) == 0;
+        if (cutWall) {
+            now = Stonecutting.cutBill(now);
+            soon = Stonecutting.cutBill(soon);
+            all = Stonecutting.cutBill(all);
+        }
         waits = plan(now, stock.packs);
         var counted = sum(stock.packs, stock.coming);
         boards = counted.entrySet().stream().mapToInt(e -> e.getValue() * ToolWood.worth(e.getKey())).sum();
@@ -293,6 +316,11 @@ final class SupplyPlan {
 
     /** Raw material nobody has or brings yet. */
     Map<String, Integer> gather() { return all.gather(); }
+
+    /** A PLACE fallback asks for an absolute pack count. Keep the crew's other clay costs in the estimate. */
+    int wallClay(int held, int asked) {
+        return cutWall ? Math.min(asked, held + all.gather().getOrDefault("clay_ball", 0)) : asked;
+    }
 
     /**
      * Whether somebody out for a whole load should bring what it has of this: nothing on the site pays for any block that
@@ -655,21 +683,57 @@ final class SupplyPlan {
      * What the worker can make out of its own pack comes before another trip, and so does the fire, which takes longest.
      */
     Load next(Map<String, Integer> held, Predicate<Load> open) {
+        return next(held, open, false);
+    }
+
+    Load next(Map<String, Integer> held, Predicate<Load> open, boolean vineLead) {
+        return next(held, open, vineLead, null);
+    }
+
+    Load next(Map<String, Integer> held, Predicate<Load> open, boolean vineLead, SchematicMaterials.Step shears) {
+        int vines = vineLead || shears != null ? vineLoad() : 0;
+        UnaryOperator<Load> gather = candidate -> {
+            if (open.test(candidate)) return candidate;
+            if (vines <= 0 || !candidate.item().equals("moss_block")) return null;
+            // Pay at the worker's grid first. Only the next dispatch with actual shears may claim the vine.
+            if (!vineLead) {
+                if (stock.coming.getOrDefault("shears", 0) > 0 || stock.out.getOrDefault("shears", 0) > 0
+                        || SchematicMaterials.allocate(shears, held).affordable() < 1) return null;
+                var tool = new Load(Work.CRAFT, "shears", 1, false, shears);
+                return open.test(tool) ? tool : null;
+            }
+            var alternate = new Load(Work.GATHER, "vine", Math.min(candidate.count(), vines), true);
+            return open.test(alternate) ? alternate : null;
+        };
         var load = make(now, held, open, false);
         if (load == null) load = early(open);
-        if (load == null && stock.runners < hands()) load = handful(open);
+        if (load == null && stock.runners < hands()) load = handful(gather);
         if (load == null) load = make(soon, held, open, false);
         if (load == null) load = make(all, held, open, true);
-        if (load == null) load = fetch(next, open);
+        if (load == null) load = fetch(next, gather);
         if (load == null) load = make(all, held, open, false);
-        if (load == null) load = fetch(owed, open);
-        if (load == null) load = again(open);
+        if (load == null) load = fetch(owed, gather);
+        if (load == null) load = again(gather);
         return load == null ? everybody(held, open) : load;
     }
 
     /** What this pack can do for the fire: something burns, or a furnace is made for it. */
     Load fire(Map<String, Integer> held, Predicate<Load> open) {
         return next(held, open.and(load -> load.work() == Work.SMELT || load.item().equals("furnace")));
+    }
+
+    /** One small errand for the interchangeable part only. The whole plan already spent held and incoming vines. */
+    private int vineLoad() {
+        int missing = all.gather().getOrDefault("moss_block", 0);
+        if (missing <= 0 || !routes.source("vine") || stock.out.getOrDefault("vine", 0) > 0
+                || stock.coming.getOrDefault("vine", 0) > 0
+                || stock.out.getOrDefault("moss_block", 0) > 0 && stock.coming.getOrDefault("moss_block", 0) == 0
+                || routes.ways("mossy_cobblestone").stream().noneMatch(r -> "vine".equals(MossRecipes.plant(r)))) return 0;
+        int runs = 0;
+        for (var step : all.steps()) if (step.recipe().output().equals("mossy_cobblestone")
+                && "moss_block".equals(MossRecipes.plant(step.recipe()))) runs += step.batches();
+        int covered = stock.packs.getOrDefault("moss_block", 0) + stock.coming.getOrDefault("moss_block", 0);
+        return Math.min(FEW, Math.min(missing, runs - covered));
     }
 
     /** Whether this pack holds something for the fire that the house still needs. */
@@ -697,7 +761,7 @@ final class SupplyPlan {
      * A few pieces of what the wall waits for and nobody has cut yet. Not what burns first: that cannot be laid when it is
      * here, and at the lodge eighteen hands walked twelve hundred ticks each for four sand while one brought eighty-four.
      */
-    private Load handful(Predicate<Load> open) {
+    private Load handful(UnaryOperator<Load> gather) {
         var direct = new HashMap<>(lacking.gather());
         for (var step : lacking.steps()) if (step.recipe().kind() == Kind.SMELT)
             for (var input : step.inputs()) direct.merge(input, -step.batches(), Integer::sum);
@@ -708,7 +772,7 @@ final class SupplyPlan {
             int left = outside(e.getKey());
             if (e.getKey().equals(STONE)) {
                 var stone = stone();
-                if (stone != null && open.test(stone)) return stone;
+                if (stone != null && gather.apply(stone) != null) return stone;
                 continue;
             }
             if (!room(e.getKey(), 0)) continue;
@@ -716,8 +780,8 @@ final class SupplyPlan {
             // Most of a short trip is the way. As long as the house takes far more of it nobody walks for less than this.
             int worth = worth(e.getKey());
             if (all.gather().getOrDefault(e.getKey(), 0) >= 2 * worth) count = Math.max(count, worth);
-            var load = new Load(Work.GATHER, e.getKey(), count, true);
-            if (open.test(load)) return load;
+            var load = gather.apply(new Load(Work.GATHER, e.getKey(), count, true));
+            if (load != null) return load;
         }
         return null;
     }
@@ -784,11 +848,14 @@ final class SupplyPlan {
      * looking in the wrong direction, so one more goes, too. Never more than twice what is due. Nobody has to look for stone: a pit
      * leads to it anywhere, and whoever does not get there counts no more after a while.
      */
-    private Load again(Predicate<Load> open) {
+    private Load again(UnaryOperator<Load> gather) {
         for (var e : waits.gather().entrySet()) {
+            // One fresh clay promise covers the cut. A stalled errand falls out of coming as usual.
+            if (cutWall && e.getKey().equals("clay_ball") && !all.gather().containsKey("clay_ball")) continue;
             if (e.getKey().equals(STONE) || stock.coming.getOrDefault(e.getKey(), 0) >= 2 * e.getValue() || !room(e.getKey(), 1)) continue;
-            var load = new Load(Work.GATHER, e.getKey(), Math.min(HANDFUL, Math.max(FEW, Math.min(e.getValue(), worth(e.getKey())))), true);
-            if (open.test(load)) return load;
+            int count = Math.min(HANDFUL, Math.max(FEW, Math.min(e.getValue(), worth(e.getKey()))));
+            var load = gather.apply(new Load(Work.GATHER, e.getKey(), count, true));
+            if (load != null) return load;
         }
         return null;
     }
@@ -817,18 +884,30 @@ final class SupplyPlan {
             // The bark comes off at the wall, on the block that is laid.
             if (recipe.output().startsWith("stripped_")) continue;
             if (fire && recipe.kind() != Kind.SMELT && !kiln) continue;
-            int runs = Math.min(SchematicMaterials.allocate(recipe, held).affordable(), runs(recipe));
+            int due = runs(recipe);
+            // Preserve the actual boards chosen for sticks. A new first-fit choice
+            // can consume the very species reserved for the parent fence.
+            var quote = recipe.output().equals("stick") && !recipe.table() ? part.steps().get(i) : null;
+            var available = quote == null ? SchematicMaterials.allocate(recipe, held) : SchematicMaterials.allocate(quote, held);
+            int runs = Math.min(available.affordable(), due);
+            if (recipe.kind() == Kind.SMELT && recipe.output().equals("glass") && recipe.slots().size() == 1) {
+                int load = SchematicMaterials.glassLoad(due, recipe.slots().getFirst(), held);
+                if (load > 0) runs = due = load;
+            }
             if (kiln) runs = Math.min(runs, own(held));
             int count = Math.min(STACK, runs * recipe.count());
             // One loader for each coal of pieces. The last odd stone does not send seven to the furnaces.
-            if (recipe.kind() == Kind.SMELT && stock.out.getOrDefault(recipe.output(), 0) >= Math.max(1, Math.ceilDiv(runs(recipe), SmeltPlan.LEAST))) continue;
+            if (recipe.kind() == Kind.SMELT && stock.out.getOrDefault(recipe.output(), 0) >= Math.max(1, Math.ceilDiv(due, SmeltPlan.LEAST))) continue;
             // Four stones are one craft of bricks, and with nothing in the fire they are worth it.
             boolean waited = recipe.kind() == Kind.SMELT && lacking.steps().stream().anyMatch(step -> step.recipe().equals(recipe));
             // Bricks out of the fire take no bench. Somebody stood 900 ticks with six stones for the last twelve bricks, since four were no batch.
-            boolean quick = recipe.kind() == Kind.CRAFT && SmeltPlan.product(recipe.output()) != null && runs(recipe) * recipe.count() <= HANDFUL
+            boolean quick = recipe.kind() == Kind.CRAFT && SmeltPlan.product(recipe.output()) != null && due * recipe.count() <= HANDFUL
                     && recipe.slots().stream().filter(slot -> !slot.isEmpty()).count() <= 4;
-            if (runs < 1 || !kiln && !quick && count < Math.min(waited ? PIECES : LEAST, runs(recipe) * recipe.count())) continue;
-            var load = new Load(recipe.kind() == Kind.SMELT ? Work.SMELT : Work.CRAFT, recipe.output(), count);
+            // Once all the clay is on site, two half loads in separate packs must not wait for another dig.
+            boolean splitClay = recipe.kind() == Kind.SMELT && recipe.output().equals("brick")
+                    && stock.here.getOrDefault("clay_ball", 0) >= due && !owed("clay_ball");
+            if (runs < 1 || !kiln && !quick && !splitClay && quote == null && count < Math.min(waited ? PIECES : LEAST, due * recipe.count())) continue;
+            var load = new Load(recipe.kind() == Kind.SMELT ? Work.SMELT : Work.CRAFT, recipe.output(), count, false, quote);
             if (open.test(load)) return load;
         }
         return null;
@@ -877,12 +956,12 @@ final class SupplyPlan {
     }
 
     /** Where one more head saves the most. What is only promised does not count, but those who are out for it do. */
-    private Load fetch(Plan part, Predicate<Load> open) {
+    private Load fetch(Plan part, UnaryOperator<Load> gather) {
         for (String item : Heads.order(raws(part))) {
             var stone = item.equals(STONE) ? stone() : null;
             if (item.equals(STONE) ? stone == null : !room(item, 0) || part != owed && covered(item, awayNext.gather().getOrDefault(item, 0))) continue;
-            var load = stone != null ? stone : new Load(Work.GATHER, item, load(item));
-            if (open.test(load)) return load;
+            var load = gather.apply(stone != null ? stone : new Load(Work.GATHER, item, load(item)));
+            if (load != null) return load;
         }
         return null;
     }

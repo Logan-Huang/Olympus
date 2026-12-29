@@ -14,7 +14,12 @@ final class DistrictLayout {
         int feet(int x, int z);
         /** Whether bare rock lies on top there, going by its colour on the map. */
         default boolean rock(int x, int z) { return false; }
+        /** Where feet stand on the ground under a crown, if somebody of the crew has seen it from below. The map shows the leaves only. */
+        default int under(int x, int z) { return UNKNOWN; }
     }
+
+    /** Ground under a crown whose top block lies at this height, as {@link LandMap#under} knows it. */
+    interface Under { int feet(int x, int z, int crown); }
 
     record Row(int group, String kind, BlockPos start, Direction direction, int length) {
         BlockPos end() { return start.relative(direction, length - 1); }

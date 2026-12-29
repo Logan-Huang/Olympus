@@ -102,7 +102,7 @@ export function siteFields(surface:MapSurface|undefined,plot:Pick<StudioPlot,'ce
     const {rows,resources:{sand,rock,trees},observed}=surroundings(surface,+center.x,+center.z,size);
     return {text:observed?' · Map '+rows.join(' ')+' · Local samples sand '+sand+' rock '+rock+' trees '+trees:''};
   }
-  const site=terrainFit(surface,center,size);
+  const site=terrainFit(surface,center,size,true);
   if(!site) throw Error('Map this plot before asking Astra to design here.');
   const grid=surroundings(surface,+center.x,+center.z,size);
   if(!grid.near||anchor&&!containsPlot(anchor.area,footprint({x:+center.x,z:+center.z},size)))

@@ -22,6 +22,7 @@ final class HarvestReliefProbe {
     private final RiversideGarden.Site near = new RiversideGarden.Site(start.south(8), Direction.SOUTH, true);
     private final RiversideGarden.Site far = new RiversideGarden.Site(start.east(32), Direction.EAST, true);
     private Skill job;
+    private RationMeeting meeting;
     private int ticks;
     private boolean ready, delivered;
 
@@ -73,14 +74,18 @@ final class HarvestReliefProbe {
             if (job == null) {
                 if (!donor.onGround() || !patient.onGround()) return false;
                 job = new ReliefScout().plan(donor, tasks, tasks.settlement, patient,
-                        () -> patient.getHealth() <= 6, false, () -> {},
+                        () -> patient.getHealth() <= 6, false, plan -> {
+                            if (meeting != null || donor.getInventory().countItem(Items.BREAD) != 1)
+                                throw new AssertionError("Meeting before baking or repeated announcement");
+                            meeting = plan;
+                        },
                         () -> village.helpFields(helper, donor, tasks, patient));
                 if (job == null) throw new AssertionError("No emergency harvest");
             }
             var result = job.tick(donor);
             if (result == Skill.Outcome.RUNNING) return false;
             job.stop(donor);
-            if (result != Skill.Outcome.SUCCESS || patient.getInventory().countItem(Items.BREAD) != 1
+            if (result != Skill.Outcome.SUCCESS || meeting == null || patient.getInventory().countItem(Items.BREAD) != 1
                     || donor.getInventory().countItem(Items.BONE) == 6
                     || donor.getInventory().countItem(Items.OAK_PLANKS) > 0
                     || donor.getInventory().countItem(Items.CRAFTING_TABLE) != 1

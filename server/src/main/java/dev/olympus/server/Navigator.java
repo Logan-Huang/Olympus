@@ -574,6 +574,8 @@ final class Navigator {
 
         @Override public boolean met(Cell cell, double y) { return !terrain.free(cell, y); }
         @Override public boolean company() { return terrain.company(); }
+        @Override public boolean slopes(Cell cell, double from) { return terrain.slopes(cell, from); }
+        @Override public boolean fixed(Cell cell, double y) { return !Protection.permits(player, BlockPos.containing(cell.x() + 0.5, y - 0.01, cell.z() + 0.5)); }
         @Override public void press() { terrain.press(); }
 
         @Override public int share(int budget) { return urgent ? budget : THINKING.share(now, budget); }
@@ -934,7 +936,7 @@ final class Navigator {
             var surface = terrain.at(cell);
             if (surface == Surface.DANGER) return Corridor.DANGER;
             if (next != null && next.cell().equals(cell)) continue;
-            if (!sameTread(surface, player)) blocked = true;
+            if (!sameTread(surface, player) && !terrain.leavingVine(cell, direction)) blocked = true;
         }
         return blocked ? Corridor.BLOCKED : Corridor.CLEAR;
     }

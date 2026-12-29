@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * Which free resident should help at which building site, and which helper another site waits for. The sites say what they
@@ -105,10 +106,22 @@ final class CrewBalance {
             return waitsFor(pack) > 0 && hands() - count(State.IDLE) < most();
         }
 
+        /** An idle carrier can help a quiet site even while the individual cells are
+         * claimed or resting. Leave active helpers and full or closed sites alone. */
+        CrewStock.Inputs inputs() {
+            if (hands() >= most() || open.isEmpty() || open.size() == 1 && open.containsKey(""))
+                return new CrewStock.Inputs(0, 0, 0, 0);
+            return CrewStock.inputs(due, held);
+        }
+
         /** This site has enough without this pack of what the other one waits for. */
         private boolean spares(Map<String, Integer> pack, Site other) {
             for (var item : other.open().keySet()) {
                 int left = due.getOrDefault(item, 0);
+                if (item.equals("white_wool") && pack.getOrDefault(item, 0) > 0) {
+                    int stairs = held.getOrDefault("white_wool_stairs", 0) - pack.getOrDefault("white_wool_stairs", 0);
+                    left += CrewStock.stairWool(due, Math.max(0, stairs));
+                }
                 if (other.lacking(item) > 0 && left > 0 && held.getOrDefault(item, 0) - pack.getOrDefault(item, 0) < left) return false;
             }
             return true;
@@ -134,16 +147,25 @@ final class CrewBalance {
      * for a large one, and it is full after a few. Equal pairs keep the order of the residents.
      */
     static <T> List<Offer<T>> offers(List<Site> sites, List<Free<T>> residents) {
+        return offers(sites, residents, who -> false);
+    }
+
+    static <T> List<Offer<T>> offers(List<Site> sites, List<Free<T>> residents, Predicate<T> idle) {
         record Pair<T>(Offer<T> offer, int brings, int room, int far, double demand) {}
         var pairs = new ArrayList<Pair<T>>();
         for (int s = 0; s < sites.size(); s++) {
             var site = sites.get(s);
             int room = site.room();
+            var inputs = site.inputs();
             double demand = CrewOrder.volunteerDemand(site.area(), 1, site.open().values().stream().mapToInt(Integer::intValue).sum(),
                     site.crew().values().stream().mapToInt(Integer::intValue).sum());
             for (var resident : residents) {
                 if (resident.blocks()[s] < 0) continue;
                 int brings = site.welcomes(resident.pack()) ? site.waitsFor(resident.pack()) : 0;
+                // Only free offers use ingredient demand. Never recall a worker from another
+                // project or interrupt a timber survey merely to borrow its inputs.
+                if (inputs.missing() && idle.test(resident.who()))
+                    brings += inputs.brings(resident.pack(), site.lacking("white_wool"));
                 if (brings > 0 || room > 0) pairs.add(new Pair<>(new Offer<>(resident.who(), s), brings, room, resident.blocks()[s] / 32, demand));
             }
         }
@@ -180,11 +202,17 @@ final class CrewBalance {
      * site waits for are told to finish and leave. Server thread only.
      */
     static Map<Agent, List<ConstructionJob>> round(List<SchematicBuild> builds, Map<Agent, EntityPlayerMPFake> residents, int now) {
+        return round(builds, residents, now, agent -> false);
+    }
+
+    static Map<Agent, List<ConstructionJob>> round(List<SchematicBuild> builds, Map<Agent, EntityPlayerMPFake> residents,
+                                                   int now, Predicate<Agent> idle) {
         var offers = new LinkedHashMap<Agent, List<ConstructionJob>>();
         if (builds.isEmpty()) return offers;
         var sites = builds.stream().map(SchematicBuild::need).toList();
         // Nobody opens a pack unless a site waits for something.
-        boolean packs = sites.stream().anyMatch(site -> site.open().keySet().stream().anyMatch(item -> site.lacking(item) > 0));
+        boolean packs = sites.stream().anyMatch(site -> site.inputs().missing()
+                || site.open().keySet().stream().anyMatch(item -> site.lacking(item) > 0));
         var free = new ArrayList<Free<Agent>>();
         residents.forEach((agent, p) -> free.add(new Free<>(agent, packs ? SchematicSupply.held(p) : Map.of(),
                 builds.stream().mapToInt(build -> build.approaches.ready(agent, now) && build.idled.ready(agent, now) ? build.away(p.blockPosition()) : -1).toArray())));
@@ -193,7 +221,7 @@ final class CrewBalance {
             for (int s = 0; s < builds.size(); s++) helpers.addAll(builds.get(s).helpers(s));
             for (var agent : calls(sites, helpers, free)) for (var build : builds) build.call(agent);
         }
-        for (var offer : offers(sites, free)) offers.computeIfAbsent(offer.who(), who -> new ArrayList<>()).add(builds.get(offer.site()));
+        for (var offer : offers(sites, free, idle)) offers.computeIfAbsent(offer.who(), who -> new ArrayList<>()).add(builds.get(offer.site()));
         return offers;
     }
 }

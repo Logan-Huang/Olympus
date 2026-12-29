@@ -51,9 +51,10 @@ final class FoodTrip implements Skill {
     private int quarry;
     private final Deque<BlockPos> crumbs = new ArrayDeque<>();
     private final Deque<Function<EntityPlayerMPFake, Skill>> steps = new ArrayDeque<>();
+    private final CarriedRock carried = new CarriedRock();
     private Stage stage = Stage.LOOK;
     private Skill child;
-    private BlockPos homeFurnace, furnace, legTarget;
+    private BlockPos homeFurnace, furnace, legTarget, lastBatch;
     private Vec3 last, legStart;
     private double travelled, farthest;
     private int ticks, stageTicks, looks, failures, missed, leads, kills, ate, cooked, returns, nextLook, packWait;
@@ -108,6 +109,12 @@ final class FoodTrip implements Skill {
         return best != null && best.distSqr(p.blockPosition()) < 160 * 160 ? best : p.blockPosition().immutable();
     }
 
+    static boolean canDepart(EntityPlayerMPFake p) {
+        if (!p.onGround() || p.isInLiquid()) return false;
+        var terrain = new NavigationTerrain(p, false).onFoot().surfaceTrip();
+        return FoodSearch.canLeave(new NavigationRoute.Cell(p.getBlockX(), p.getBlockZ()), p.getY(), terrain::at);
+    }
+
     static boolean armed(EntityPlayerMPFake p) {
         for (var stack : p.getInventory().getNonEquipmentItems())
             if (stack.is(ItemTags.AXES) || stack.is(ItemTags.SWORDS)) return true;
@@ -150,8 +157,12 @@ final class FoodTrip implements Skill {
         Olympus.LOG.info("event=food_trip_start agent={} home={} food={} health={} raw={} homeFurnace={} herds={}",
                 p.getScoreboardName(), home.toShortString(), foodBefore, p.getHealth(), Hunt.rawMeat(p),
                 homeFurnace == null ? "none" : homeFurnace.toShortString(), claims.herds.size());
-        if (preparing || Hunt.rawMeat(p) >= HuntEthics.ENOUGH_RAW || Hunt.rawMeat(p) > 0 && homeFurnace != null
-                && CookPlan.fuel(pack(p), 0) >= 0) beginCook(p);
+        if (preparing || Hunt.rawMeat(p) >= HuntEthics.ENOUGH_RAW) beginCook(p);
+        else if (Hunt.rawMeat(p) > 0) {
+            var pack = pack(p);
+            if (homeFurnace != null && CookPlan.fuel(pack, 0) >= 0
+                    || pack.furnace() && CookPlan.furnace(pack) != null || pack.campfire()) beginCook(p);
+        }
     }
 
     private void stage(Stage next, String text) {
@@ -184,8 +195,18 @@ final class FoodTrip implements Skill {
         if (ticks > BUDGET + 8000 && stage != Stage.DONE) return end(p, false, "the trip took too long");
         if (ticks > BUDGET && (searching() || stage == Stage.HUNT)) giveUp(p, "the trip took too long");
         if (searching()) {
+            // A real pickup or a completed meal during a pause can end the search before the next hunt.
+            if (ticks % 20 == 0 && p.onGround() && !p.isInLiquid() && MenuActions.canUseMenu(p)
+                    && p.containerMenu == p.inventoryMenu
+                    && (Provisions.count(p) > 0 || p.getFoodData().getFoodLevel() > foodBefore
+                    && !HuntEthics.hungry(p.getFoodData().getFoodLevel(), p.getHealth()))) {
+                stopChild(p);
+                return afterCooking(p);
+            }
             if (ticks > SEARCH_TICKS) giveUp(p, "no game within " + Math.max(search.reached(), (int) farthest) + " blocks");
             else if (p.getHealth() <= 8) giveUp(p, "too hurt to keep hunting");
+            else if (stage != Stage.APPROACH && FoodSearch.turnBack(p.getFoodData().getFoodLevel(), ticks))
+                giveUp(p, "saving food for the walk back");
             else if (!day(p) && !(armed(p) && p.getFoodData().getFoodLevel() <= 6)) giveUp(p, "night fell");
         }
         return switch (stage) {
@@ -281,15 +302,24 @@ final class FoodTrip implements Skill {
     private Outcome nextLeg(EntityPlayerMPFake p) {
         long now = p.level().getGameTime();
         BlockPos target = null;
-        var lead = leads < 4 ? claims.herds.lead(p.getBlockX(), p.getBlockZ(), home.getX(), home.getZ(), LIMIT, now,
-                WANTED, visited, needMeal(p)) : null;
-        if (lead != null && usable(p, lead.x(), lead.z())) {
+        while (leads < 4) {
+            var lead = claims.herds.lead(p.getBlockX(), p.getBlockZ(), home.getX(), home.getZ(), LIMIT, now,
+                    WANTED, visited, needMeal(p));
+            if (lead == null) break;
             leads++;
+            if (!FoodSearch.inRange(lead, p.getBlockX(), p.getBlockY(), p.getBlockZ())
+                    || !usable(p, lead.x(), lead.z())) {
+                // Other hunters may be on the right level. Keep the crew's sighting intact.
+                visited.add(new int[]{lead.x(), lead.z()});
+                continue;
+            }
             leadLeg = true;
             target = new BlockPos(lead.x(), lead.y(), lead.z());
             Olympus.LOG.info("event=food_trip_leg agent={} kind=lead species={} to={} fromHome={} adults={}", p.getScoreboardName(),
                     lead.species(), target.toShortString(), Math.round(lead.distance(home.getX(), home.getZ())), lead.count());
-        } else {
+            break;
+        }
+        if (target == null) {
             // An injured resident seeking enough food to heal can look
             // nearby, but should not burn a whole shift circling empty
             // hills. Finish any current chase and follow useful reports.
@@ -310,7 +340,9 @@ final class FoodTrip implements Skill {
         visited.add(new int[]{target.getX(), target.getZ()});
         legTarget = target;
         legStart = p.position();
-        child = new Walk(target, 3);
+        var walk = new Walk(target, 3).surveyTrip(p.blockPosition());
+        walk.conserveFood();
+        child = walk;
         nextLook = ticks + 20;
         stage(Stage.TRAVEL, "looking for game " + Math.round(Math.hypot(target.getX() - home.getX(),
                 target.getZ() - home.getZ())) + " blocks from home");
@@ -318,7 +350,7 @@ final class FoodTrip implements Skill {
     }
 
     private Outcome travel(EntityPlayerMPFake p) {
-        if (ticks >= nextLook) {
+        if (ticks >= nextLook && p.onGround() && !p.isInLiquid()) {
             nextLook = ticks + 20;
             var target = target(p, false);
             if (target != null) {
@@ -328,7 +360,8 @@ final class FoodTrip implements Skill {
                 return Outcome.RUNNING;
             }
         }
-        boolean there = Math.hypot(p.getX() - legTarget.getX() - 0.5, p.getZ() - legTarget.getZ() - 0.5) <= 6;
+        boolean there = p.onGround() && !p.isInLiquid()
+                && Math.hypot(p.getX() - legTarget.getX() - 0.5, p.getZ() - legTarget.getZ() - 0.5) <= 6;
         var result = there ? Outcome.SUCCESS : child.tick(p);
         if (result == Outcome.RUNNING) return result;
         stopChild(p);
@@ -454,7 +487,7 @@ final class FoodTrip implements Skill {
                 var at = known;
                 steps.add(x -> new Walk(at, 2.5));
                 steps.add(x -> {
-                    furnace = Sight.sees(x, at) ? at : Workshop.visible(x, Blocks.FURNACE);
+                    furnace = seesOven(x, at) ? at : Workshop.visible(x, Blocks.FURNACE);
                     return smelt(x);
                 });
             }
@@ -482,14 +515,21 @@ final class FoodTrip implements Skill {
         });
     }
 
-    /** One batch per kind of raw meat. A batch waits until the furnace has visibly gone out. */
+    /** Use the same two visible faces as the ordinary smelting menu. */
+    private static boolean seesOven(EntityPlayerMPFake p, BlockPos at) {
+        return at != null && Protection.permits(p, at) && (Sight.sees(p, at) || UseBlock.seesFurnaceTop(p, at))
+                && p.level().getBlockState(at).is(Blocks.FURNACE);
+    }
+
+    /** One batch per kind of raw meat. Smelt can reuse our previous batch's heat.
+     * At a new station leave another cook's fire alone. */
     private Skill smelt(EntityPlayerMPFake p) {
-        if (furnace == null || !Sight.sees(p, furnace) || !p.level().getBlockState(furnace).is(Blocks.FURNACE)) return null;
+        if (!seesOven(p, furnace)) return null;
         for (var entry : RECIPES.entrySet()) {
             int n = p.getInventory().countItem(entry.getKey());
             if (n == 0) continue;
             steps.addFirst(this::smelt);
-            if (p.level().getBlockState(furnace).getValue(AbstractFurnaceBlock.LIT)) {
+            if (!furnace.equals(lastBatch) && p.level().getBlockState(furnace).getValue(AbstractFurnaceBlock.LIT)) {
                 if (++litWait > 40) {
                     steps.removeFirst();
                     return null;
@@ -502,19 +542,38 @@ final class FoodTrip implements Skill {
         return new Pause(1, "cooked");
     }
 
-    /** Placement may first open an alcove. Look for the new furnace and try once more. */
+    /** When the catch fills the pack, merge partial stacks or hold common rock while digging.
+     * Never displace a shield, drop cargo, or spend timber to make space. */
+    static Skill alcoveSpace(EntityPlayerMPFake p, Tasks tasks, CarriedRock carried) {
+        if (p.getInventory().getFreeSlot() >= 0 || !p.onGround()) return null;
+        var merge = MineStore.makeRoom(p, tasks, false);
+        if (merge != null) return merge;
+        if (!p.getOffhandItem().isEmpty() || p.getInventory().countItem(Items.SHIELD) > 0) return null;
+        var stack = RationSpace.carry(MenuActions.inventory(p));
+        if (stack.count() == 0 || !carried.hold(p, stack.id(), stack.count())) return null;
+        return new Pause(1, "holding rock to make room for the alcove");
+    }
+
+    /** Opening the alcove may require a head and foot cut before the paid placement. */
     private Skill placeFurnace(EntityPlayerMPFake p) {
         if (furnace != null) {
             fieldFurnace = true;
+            // Leave a pickup slot for the portable furnace until it has been packed.
             return smelt(p);
         }
-        if (p.getInventory().countItem(Items.FURNACE) == 0 || ++placements > 2) return null;
+        if (p.getInventory().countItem(Items.FURNACE) == 0 || ++placements > 3) return null;
         // A safe workshop spot may be diagonal. Recheck the exact position
         // of our paid placement on the next step after it succeeds.
         var setup = Workshop.fieldOven(tasks, p);
         if (setup.looks()) placements--;
         furnace = setup.placement();
         steps.addFirst(this::placeFurnace);
+        if (setup.action() instanceof Excavate && p.getInventory().getFreeSlot() < 0) {
+            var room = alcoveSpace(p, tasks, carried);
+            if (room == null) return null;
+            steps.addFirst(x -> setup.action());
+            return room;
+        }
         return setup.action();
     }
 
@@ -531,7 +590,18 @@ final class FoodTrip implements Skill {
     }
 
     private Skill packFurnace(EntityPlayerMPFake p) {
-        if (furnace == null || !p.level().getBlockState(furnace).is(Blocks.FURNACE)) return new Pause(1, "furnace packed");
+        if (furnace == null) return new Pause(1, "furnace packed");
+        if (!Protection.permits(p, furnace) || !Sight.sees(p, furnace) && !UseBlock.seesFurnaceTop(p, furnace))
+            return retryPack(p);
+        if (!p.level().getBlockState(furnace).is(Blocks.FURNACE)) return new Pause(1, "furnace packed");
+        if (packWait == 0 && p.getInventory().getFreeSlot() < 0) {
+            var room = alcoveSpace(p, tasks, carried);
+            if (room != null) {
+                packWait++;
+                steps.addFirst(this::packFurnace);
+                return room;
+            }
+        }
         packing = claims.kilns.collect(tasks, p);
         if (packing != null) return packing;
         return retryPack(p);
@@ -567,6 +637,7 @@ final class FoodTrip implements Skill {
         if (result == Outcome.RUNNING) return result;
         var finished = child;
         stopChild(p);
+        if (result == Outcome.SUCCESS && finished instanceof AtBlock && cookedPeak > cookedMark) lastBatch = furnace;
         cooked += finished instanceof FieldCampfire fire ? fire.cookedCount() : cookedPeak - cookedMark;
         if (finished == packing) {
             packing = null;
@@ -596,6 +667,7 @@ final class FoodTrip implements Skill {
     }
 
     private Outcome afterCooking(EntityPlayerMPFake p) {
+        if (!carried.isEmpty()) carried.restore(p);
         int ready = Provisions.count(p);
         if (ready > 0 && p.getFoodData().getFoodLevel() < 20) {
             stage(Stage.EAT, "eating");
@@ -609,7 +681,8 @@ final class FoodTrip implements Skill {
 
     private Outcome eat(EntityPlayerMPFake p) {
         if (child == null) {
-            if (ate >= 4 || p.getFoodData().getFoodLevel() >= 16 || Provisions.count(p) == 0 || stageTicks > 400) {
+            if (ate >= 4 || !HuntEthics.hungry(p.getFoodData().getFoodLevel(), p.getHealth())
+                    || Provisions.count(p) == 0 || stageTicks > 400) {
                 stage(home(p) ? Stage.DONE : Stage.RETURN, "heading home");
                 return Outcome.RUNNING;
             }
@@ -621,6 +694,7 @@ final class FoodTrip implements Skill {
         stopChild(p);
         if (result == Outcome.SUCCESS) {
             ate++;
+            if (!carried.isEmpty()) carried.restore(p);
             Olympus.LOG.info("event=food_trip_meal agent={} detail={} food={}", p.getScoreboardName(), meal.detail(),
                     p.getFoodData().getFoodLevel());
         } else stageTicks = Math.max(stageTicks, 380);
@@ -631,13 +705,17 @@ final class FoodTrip implements Skill {
         return fromHome(p) <= 3.5 && Math.abs(p.getY() - home.getY()) <= 3;
     }
 
+    boolean returnedEmpty(EntityPlayerMPFake p) {
+        return finished && gaveUp && kills == 0 && cooked == 0 && ate == 0 && home(p);
+    }
+
     private Outcome homeward(EntityPlayerMPFake p) {
         if (home(p)) {
             stopChild(p);
             if (homeCook && Hunt.rawMeat(p) > 0) {
                 homeCook = false;
                 steps.clear();
-                var oven = homeFurnace != null && Sight.sees(p, homeFurnace) ? homeFurnace : Workshop.visible(p, Blocks.FURNACE);
+                var oven = seesOven(p, homeFurnace) ? homeFurnace : Workshop.visible(p, Blocks.FURNACE);
                 var plan = CookPlan.fuel(pack(p), 0);
                 if ((oven != null || homeFurnace != null) && plan >= 0) {
                     furnace = oven;
@@ -654,7 +732,7 @@ final class FoodTrip implements Skill {
                     return Outcome.RUNNING;
                 }
             }
-            if (Provisions.count(p) > 0 && ate == 0 && p.getFoodData().getFoodLevel() < 16) {
+            if (Provisions.count(p) > 0 && ate == 0 && HuntEthics.hungry(p.getFoodData().getFoodLevel(), p.getHealth())) {
                 stage(Stage.EAT, "eating at home");
                 return Outcome.RUNNING;
             }
@@ -668,7 +746,9 @@ final class FoodTrip implements Skill {
                 while (!crumbs.isEmpty() && crumbs.peek().distSqr(p.blockPosition()) < 6 * 6) crumbs.pop();
                 if (!crumbs.isEmpty() && returns % 2 == 1) goal = crumbs.peek();
             }
-            child = goal == home ? new Walk(home, 1.5).homeward() : new Walk(goal, 2.5).homeward();
+            var walk = new Walk(goal, goal == home ? 1.5 : 2.5).homeward();
+            walk.conserveFood();
+            child = walk;
             detail = Provisions.count(p) > 0 ? "heading home with " + Provisions.count(p) + " cooked" : "heading home";
         }
         var result = child.tick(p);
@@ -682,6 +762,7 @@ final class FoodTrip implements Skill {
         if (finished) return success ? Outcome.SUCCESS : Outcome.FAILED;
         finished = true;
         stopChild(p);
+        if (!carried.isEmpty()) carried.restore(p);
         var after = stock(p);
         var used = new StringBuilder();
         for (var entry : before.entrySet()) {
@@ -740,6 +821,7 @@ final class FoodTrip implements Skill {
 
     @Override public void stop(EntityPlayerMPFake p) {
         stopChild(p);
+        if (!carried.isEmpty()) carried.restore(p);
         if (!finished && foodBefore >= 0) {
             finished = true;
             Olympus.LOG.info("event=food_trip_end agent={} result=stopped ticks={} travelled={} farthest={} kills={} "
