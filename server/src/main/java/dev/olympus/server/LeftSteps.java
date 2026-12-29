@@ -6,7 +6,7 @@ import net.minecraft.core.BlockPos;
 import java.util.LinkedHashSet;
 
 /**
- * Steps that crews have left out in the field, for whoever has time. One visit for each: the crew did not get there either,
+ * Steps and workbenches that crews have left out in the field, for whoever has time. One visit for each: the crew did not get there either,
  * and after that it is ground. Kept in memory only.
  */
 final class LeftSteps {
@@ -55,7 +55,7 @@ final class LeftSteps {
             child.stop(p);
             // Only now does anybody see what stands there. Something else is not the crew's.
             var state = p.level().getBlockState(step);
-            if (outcome == Outcome.FAILED || !Sight.sees(p, step) || !SchematicBuild.footing(state) || SiteTools.missing(p, state) != null
+            if (outcome == Outcome.FAILED || !Sight.sees(p, step) || !SchematicBuild.footing(state) && !state.is(net.minecraft.world.level.block.Blocks.CRAFTING_TABLE) || SiteTools.missing(p, state) != null
                     || claims.pits.owns(step) || !standsOut(p)) return Outcome.FAILED;
             there = true;
             child = new SchematicBreak(claims, step).only(state);

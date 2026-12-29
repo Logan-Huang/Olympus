@@ -313,8 +313,10 @@ public final class TwinRestartProbe implements SiteLab {
             counted = true;
             var now = audit.worth();
             LOG.info("TWIN_JOINED case={} tick={} stock={} atStop={}", CASE, ticks, now, pause.worth());
-            // A few blocks may be mined or a tool worn out while the server goes down and comes up. Sand is far away from all that.
-            TwinStage.check(now.get("sand").equals(pause.worth().get("sand")) && Math.abs(now.get("stone") - pause.worth().get("stone")) <= 8,
+            // A few blocks may be mined or a tool worn out while the server goes down and comes up. Sand comes from beyond the counted field, four units for a block,
+            // so one for each of three who dig there may come in between.
+            double sand = now.get("sand") - pause.worth().get("sand");
+            TwinStage.check(sand >= 0 && sand <= 12 && Math.abs(now.get("stone") - pause.worth().get("stone")) <= 8,
                     "The restart changed what the crew owns: " + now + " instead of " + pause.worth());
         }
         if (ticks % 100 == 0 && sites.stream().allMatch(s -> s.resumed >= 0 && s.finished < 0)) {

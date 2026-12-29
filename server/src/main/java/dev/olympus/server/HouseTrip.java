@@ -120,16 +120,34 @@ final class HouseTrip extends JobSteps implements StoreTrip {
         var here = p.blockPosition();
         int x = Math.clamp(here.getX(), house.min().getX() - 3, house.max().getX() + 3);
         int z = Math.clamp(here.getZ(), house.min().getZ() - 3, house.max().getZ() + 3);
-        return over(tasks, p, house, new BlockPos(x, 0, z), 2.5 + approaches);
+        return over(tasks, p, house, new BlockPos(x, 0, z), OUT + approaches);
     }
+
+    /** Blocks to a place outside of a house from which somebody goes on. */
+    private static final double OUT = 2.5;
 
     /** To a place beside the house, on the ground as last seen there. */
     static Skill over(Tasks tasks, EntityPlayerMPFake p, HomeStores.Building house, BlockPos beside, double near) {
-        var here = p.blockPosition();
         var ground = tasks.seen(beside.getX(), beside.getZ());
         int y = ground != null && Math.abs(ground.y() + 1 - house.min().getY()) <= 6 ? ground.y() + 1 : house.min().getY() + 1;
         var point = beside.atY(y);
+        return to(tasks, p, point, near);
+    }
+
+    /** To a place where somebody has stood. */
+    static Skill to(Tasks tasks, EntityPlayerMPFake p, BlockPos point, double near) {
+        var here = p.blockPosition();
         return here.distSqr(point) > 32 * 32 ? ForestReturn.homeward(tasks, p, point, near) : new Walk(point, near).surveyTrip(here);
+    }
+
+    /**
+     * Round the house to a place of which nobody may have seen the ground. It can lie blocks below the floor of the house, and a tree can stand on it. Ends outside as soon as it is
+     * this close, on whatever ground that is.
+     */
+    static Skill round(Tasks tasks, EntityPlayerMPFake p, HomeStores.Building house, BlockPos beside, double near) {
+        var way = over(tasks, p, house, beside, OUT);
+        return way instanceof Walk walk ? walk.until(who -> house.distance(who.blockPosition()) > 0
+                && Math.hypot(who.getBlockX() - beside.getX(), who.getBlockZ() - beside.getZ()) <= near) : way;
     }
 
     private Skill work(EntityPlayerMPFake p) {

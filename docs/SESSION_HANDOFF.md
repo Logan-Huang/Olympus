@@ -1,4 +1,16 @@
-# Session handoff · December 28, 2026
+# Session handoff · December 29, 2026
+
+**December 29 · Fire, sand and the last pieces of a house.** Goes on from the merge below on the same session branch only. Nothing is installed, and `main` is unchanged. [Faults, whole houses and checks](PROGRESS.md#december-29--fire-sand-and-the-last-pieces-of-a-house).
+
+- `KilnLoads.hurry` knows two kinds of wishes: `open`, what the wall stands still for, and `more`, what goes before the next block as well. Stones that the wall waits for keep the furnaces (`gives`). Play `StaleKilnProbe` and `KilnShareProbe` after each change there, and `smokeTwinRestart`, because after a restart nobody knows what is in a furnace.
+- What the crew leaves outside the house or below its floor goes to `LeftSteps` when nobody gets there. It does not hold up the last look over the drawing. A block of the drawing itself still does.
+- `Walk.hopsDown` steps down a bank of four or five blocks on the way. A drop of five costs one heart, so it asks for health 18 and food 12. Only a walk marked `homeward` does it. On the way out, points of a route are guessed, and `NorthForkProbe` was red because a scout looked over every edge toward one that lay lower.
+- Nobody counts on a load that comes no nearer to the site for 600 ticks (`Worker.heldUp`, with the same `Headway` that gives up a walk). Whatever plans supplies from the packs has to leave those out as well, or a whole crew waits for one of them.
+- Whoever holds the last pieces that a house needs is not free for a crater (`betweenJobs`). A scene with one builder and one piece therefore plays something else than before. Give its house more pieces than the builder has.
+- A resident takes a step of the crew beside a finished house for a hole as soon as the step is gone, and fills it with stone. Seen once in fifteen restarts and power cuts. Open.
+- Where somebody is to stand may be a leaf or a trunk: the walker's view of the ground says that both can be stood on. `Hearth.footing` leaves them out. The trees of one world differ a little from start to start, so play a scene on natural ground several times.
+- One house says nothing. Two of one version on one seed lie up to 3,000 ticks apart. Judge a single rule by a small scene with the mark written down before the run, and a version by ten houses.
+- Next: 1) hands come late: miners who are called need 1,256 ticks in the middle until they lay a block, and until then three to ten of 25 build. Stair blocks on the mine stair would nearly halve the climb, but `NavigationTerrain`, `MineTrail` and `StairRun` know no footing half a block high. 2) seed 4, wood from 300 blocks away. 3) seed 3, 700 blocks of earth in the way and little sand. 4) the last stairs at the corner of a roof in world 5, "no way up to". 5) somebody in iron and a drowned that cannot get at each other: no fight, no retreat and no way out for 13,500 ticks on a beach of world 3. The crew no longer waits for that one, but the standoff itself is open and nobody has been able to play it again.
 
 **December 28 · Codex's `main` merged in.** The houses of December 26 and `main` (`e249b5f5`) are one version now, on the session branch only. Nothing is installed, and `main` itself is unchanged. [What broke together, speed and checks](PROGRESS.md#december-28--codexs-main-merged-in).
 
@@ -6,7 +18,7 @@
 - Ground for furnaces, tables and support is chosen in several places. Each of them has to ask `Protection.permits`: beside the spawn a whole crew had no fire for 8,200 ticks because one of them did not.
 - A crash or restart in the middle of a house: `SchematicArchive.waiting` keeps its ground until the crew is back. Whatever plans ground in the first seconds after a start has to ask it.
 - A drawing may bring its foundation along, as the Wrenstep house does with 13 layers. `origin` is then the bottom of the foundation and `floorY()` the floor. "Up on the house" is a height above `floorY()`. For all other drawings the two are the same.
-- Next: 1) the way home over a wooded hill, on which people go round in circles, 2) furnaces full of stones that nobody needs while sand waits, 3) the sand for the windows sooner after the order. [What seed 2 showed](PROGRESS.md#wood-far-away-and-ground-under-trees).
+- The way home over a wooded hill, furnaces full of stones that nobody needs and the late sand, which [seed 2 showed](PROGRESS.md#wood-far-away-and-ground-under-trees), are repaired in the version of December 29.
 - A house without trees near it stays the slowest case. On seed 4 it is 964 of 1,240 blocks after 20,000 ticks on the last commit and 1,020 and 1,077 shortly before, against 302 on December 26. [Table](PROGRESS.md#wood-far-away-and-ground-under-trees).
 
 **December 26 · A house that a player waits for.** Goes on from the houses of December 25 on the same session branch. Nothing is installed. [Numbers, deaths and what is open](PROGRESS.md#december-26--a-house-that-a-player-waits-for), [who is called and what is put by](DECISIONS/0054-the-next-house.md).

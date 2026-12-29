@@ -313,15 +313,31 @@ class HearthTest {
     @Test void theRowStandsAwayFromTheDoors() {
         var min = new BlockPos(100, 64, 100);
         var max = new BlockPos(110, 68, 108);
-        assertEquals(new BlockPos(97, 65, 111), Hearth.corner(min, max, List.of(new BlockPos(110, 65, 101))));
-        assertEquals(new BlockPos(113, 65, 111), Hearth.corner(min, max, List.of()), "nobody has seen a door");
+        assertEquals(new BlockPos(97, 65, 111), Hearth.corner(min, max, List.of(new BlockPos(110, 65, 101)), java.util.Set.of()));
+        assertEquals(new BlockPos(113, 65, 111), Hearth.corner(min, max, List.of(), java.util.Set.of()), "nobody has seen a door");
+        assertEquals(new BlockPos(97, 65, 97), Hearth.corner(min, max, List.of(new BlockPos(110, 65, 101)), java.util.Set.of(new BlockPos(97, 65, 111))), "nothing fits in at the first one");
     }
 
-    /** bot24 stood at Y 73 on the bench and the ground at the row lay at 71: 500 ticks of walking to 125,73,147. */
-    @Test void theWayToTheRowEndsOnTheGroundAndNotAsHighAsTheBench() {
-        assertEquals(72, Hearth.stand(new LiveTerrain.Cell(125, 71, 147, "grass_block"), 73));
-        assertEquals(72, Hearth.stand(new LiveTerrain.Cell(125, 71, 147, "grass_block"), 72));
-        assertEquals(73, Hearth.stand(null, 73), "never seen");
-        assertEquals(73, Hearth.stand(new LiveTerrain.Cell(125, 79, 147, "oak_leaves"), 73), "the crown of a tree over it");
+    /** The storehouse of world 6: the point off the corner has a tree on it, the ground falls away to the west, and to the east it is level along the wall. */
+    @Test void theRowStandsOnGroundWithRoomForItAndNotInTheAir() {
+        var min = new BlockPos(-74, 70, 478);
+        var max = new BlockPos(-64, 74, 486);
+        var corner = new BlockPos(-77, 71, 489);
+        java.util.function.BiFunction<Integer, Integer, Integer> hill = (x, z) -> x == -77 && z == 489 ? null : x < -78 ? (Integer) 64 : x < -74 ? 69 : x < -71 ? 70 : 71;
+        var feet = Hearth.footing(min, max, corner, hill);
+        assertEquals(1, Math.hypot(feet.getX() + 77, feet.getZ() - 489), "beside the tree, " + feet);
+        assertEquals(69, feet.getY());
+        assertEquals(corner.atY(69), Hearth.footing(min, max, corner, (x, z) -> 69), "level ground");
+        assertNull(Hearth.footing(min, max, corner, (x, z) -> null), "nobody sees any");
+    }
+
+    @Test void theRowDoesNotStandOnAPostWithNothingBesideIt() {
+        var min = new BlockPos(0, 70, 0);
+        var max = new BlockPos(10, 74, 8);
+        var corner = new BlockPos(-3, 71, 11);
+        // Steps of two blocks to the west and to the south, level from one block east of the corner on.
+        var feet = Hearth.footing(min, max, corner, (x, z) -> z == 11 && x >= -2 ? 71 : 71 - 2 * (Math.max(0, z - 11) + Math.max(0, -2 - x)) - 5 * Math.max(0, 11 - z));
+        assertEquals(new BlockPos(-2, 71, 11), feet);
+        assertTrue(Hearth.footing(min, max, corner, (x, z) -> 71).getX() < 0, "never closer to the walls than three blocks");
     }
 }

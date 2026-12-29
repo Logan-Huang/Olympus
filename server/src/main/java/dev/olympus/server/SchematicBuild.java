@@ -314,6 +314,8 @@ final class SchematicBuild extends ConstructionJob {
     private int retrySteps;
     /** Logs of the trees on the site. Their wood goes first and the leaves wither after it. */
     private final Set<BlockPos> timber = new HashSet<>();
+    /** Leaves that somebody takes only to see what is behind them. The drawing does not ask for it, so nobody has to come back for one. */
+    private final Set<BlockPos> veils = new HashSet<>();
     /** Limbs of those trees outside the plan, which nothing would clear otherwise, and until when the crew tries. */
     private final Map<BlockPos, Integer> limbs = new HashMap<>();
     private static final int LIMB_TIME = 6000;
@@ -671,10 +673,15 @@ final class SchematicBuild extends ConstructionJob {
             fixWait.keySet().removeAll(open.keySet());
             return;
         }
+        for (var pos : List.copyOf(open.keySet())) if (open.get(pos) && outside(pos)) {
+            leaveInField(pos);
+            open.remove(pos);
+        }
         outstanding.clear();
         scaffold.clear();
         escapeSoil.clear();
         indoorSnow.clear();
+        if (open.isEmpty()) return;
         obstructions.removeAll(open.keySet());
         abandoned.putAll(open);
         Olympus.LOG.info("event=schematic_left name={} count={} at={}", plan.name, abandoned.size(),
@@ -697,6 +704,13 @@ final class SchematicBuild extends ConstructionJob {
     /** A step of the crew's own past the margin of the house. A workbench is no ground, and is always fetched. */
     private boolean afield(BlockPos pos) { return away(pos) > MARGIN && !benches.contains(pos); }
 
+    /**
+     * What the crew has put up beside the house or under its floor, and nobody has got at in all the rounds. The house is done without it, and {@link LeftSteps} has it for
+     * whoever has time. At one house of the 29th that was three steps of earth in the bank five blocks off, at another one a workbench on a mine stair seven blocks
+     * down, and with all their 1,240 blocks neither counted as built.
+     */
+    private boolean outside(BlockPos pos) { return (away(pos) > 0 || pos.getY() < floorY()) && ownStep(pos, level.getBlockState(pos)); }
+
     private void leaveInField(BlockPos pos) {
         field.leave(pos);
         outstanding.remove(pos);
@@ -704,7 +718,7 @@ final class SchematicBuild extends ConstructionJob {
         helperOf.remove(pos);
         fixWait.remove(pos);
         // The stair and the lid of a stone pit are earth of the crew's own as well.
-        if (level == level.getServer().overworld() && !tasks.claims().pits.owns(pos)) tasks.claims().leftSteps.add(pos);
+        if (level == level.getServer().overworld() && away(pos) > 0 && !tasks.claims().pits.owns(pos)) tasks.claims().leftSteps.add(pos);
         Olympus.LOG.info("event=schematic_field_step name={} at={} away={}", plan.name, pos.toShortString(), away(pos));
     }
 
@@ -1388,6 +1402,7 @@ final class SchematicBuild extends ConstructionJob {
 
     /** Ground that somebody could not clear waits for the next try. Before a doorway there is an end to that. */
     private void clearLater(BlockPos pos, String why) {
+        if (veils.remove(pos)) return;
         // What has slid onto it from a cell above is on no list, and nobody gets at this one before that is gone.
         for (var top : SandSlide.over(pos, at -> sight.known(at) && slides(at) && area().contains(Vec3.atCenterOf(at)) && !finished(at)))
             if (!claimedFix.contains(top) && !obstructions.contains(top)) obstructions.addLast(top);
@@ -2144,7 +2159,7 @@ final class SchematicBuild extends ConstructionJob {
         var home = SiteKiln.cell(hearth);
         if (SiteKiln.kindles(held) && !tended(worker, loads.dark(home, held::containsKey, SiteKiln.cell(p.blockPosition()), now), now) || worker.sets(held, now) != null) return worker.lights = true;
         if (SiteKiln.raw(held) < 4) return false;
-        boolean place = worker.fireOpen(p, now) || worker.takes(held, now, worker.room(now), SupplyPlan.PIECES) || loads.count(home, now) < kilns() && !SiteKiln.groundless(tasks, p, hearth)
+        boolean place = worker.fireOpen(p, held, now) || worker.takes(held, now, worker.room(now), SupplyPlan.PIECES) || loads.count(home, now) < kilns() && !SiteKiln.groundless(tasks, p, hearth)
                 && (held.containsKey("furnace") || Math.max(benchless.getOrDefault("furnace", 0), worker.shunned.getOrDefault("furnace", 0)) <= now && supply().own(held) > 0);
         return worker.lights = place && supply().burns(held);
     }
@@ -5124,16 +5139,24 @@ final class SchematicBuild extends ConstructionJob {
         return anew.effortTicks() - (long) pieces * SchematicMaterials.PLACE_TICKS > Math.ceilDiv(stacks, HouseTrip.LOAD) * (100 + 8 * lot.way());
     }
 
-    /** Whether every piece that comes out of a furnace is in the wall or in a pack. */
+    /**
+     * Whether every piece that comes out of a furnace is in the wall or in a pack that the crew counts on. At a house of the 29th the last pane was with somebody
+     * in a hollow under the floor. One set a furnace down for a spare one, the next took it away again because the pane was in a pack, for 3,000 ticks.
+     */
     private boolean smelted() {
-        return frontier >= n || SmeltPlan.pieces(unpacked()) == 0;
+        if (frontier >= n) return true;
+        int now = level.getServer().getTickCount();
+        return SmeltPlan.pieces(unpacked((m, item) -> SmeltPlan.product(item) == null || counts(m, item, now))) == 0;
     }
 
     /** What the wall takes and nobody has in the pack. One pass over the crew. */
-    private Map<String, Integer> unpacked() {
+    private Map<String, Integer> unpacked() { return unpacked((m, item) -> true); }
+
+    /** @param counts whether the pieces of this kind in the pack of this one are any good to the wall */
+    private Map<String, Integer> unpacked(java.util.function.BiPredicate<Worker, String> counts) {
         var open = new HashMap<>(remaining);
         for (var m : members) if (!m.ended && m.body != null)
-            SchematicSupply.held(m.body).forEach((item, count) -> open.computeIfPresent(item, (key, left) -> Math.max(0, left - count)));
+            SchematicSupply.held(m.body).forEach((item, count) -> open.computeIfPresent(item, (key, left) -> counts.test(m, item) ? Math.max(0, left - count) : left));
         return open;
     }
 
@@ -5518,6 +5541,8 @@ final class SchematicBuild extends ConstructionJob {
             if (errand != null && errand.load().item().equals("cobblestone") && Astray.stuck(now - errand.gained())) continue;
             // Nor does anybody count on what is in a pack that no way leads to.
             if (errand == null && m.stranded(now)) continue;
+            // Nor on one that is held up somewhere on the way home. Somebody else goes for the same.
+            if (m.heldUp(now)) continue;
             // Nobody counts on the stones of somebody who is digging for iron seven hundred blocks from here.
             if (errand == null && m.fetching && away(m.body.blockPosition()) > FAR && !(m.child instanceof MaterialTrip trip && trip.homebound())) {
                 if (m.sourcing != null) out.merge(m.sourcing, 1, Integer::sum);
@@ -6007,7 +6032,7 @@ final class SchematicBuild extends ConstructionJob {
         if (job.kind() == Kind.TEMP && job.temp() < 0 && job.target() >= 0 && !outstanding.contains(job.pos())
                 && helperOf.remove(job.pos(), job.target())) helpers[job.target()]--;
         if (job.kind() == Kind.FILL) fills.addLast(job.pos());
-        if (job.kind() == Kind.CLEAR) obstructions.addLast(job.pos());
+        if (job.kind() == Kind.CLEAR && !veils.remove(job.pos())) obstructions.addLast(job.pos());
     }
 
     // ---- Standing places ----
@@ -7000,8 +7025,9 @@ final class SchematicBuild extends ConstructionJob {
                 && wall.equals(hit.getBlockPos()) && !p.level().getBlockState(wall).getCollisionShape(p.level(), wall).isEmpty();
     }
 
+    /** Free for a hole in the ground elsewhere. Whoever has the last pieces of a kind is not: at a house of the 29th both panes went 80 blocks away to fill a crater. */
     static boolean betweenJobs(Skill skill, EntityPlayerMPFake p) {
-        return skill instanceof Worker worker && worker.canLeaveSite(p);
+        return skill instanceof Worker worker && worker.canLeaveSite(p) && !worker.keepsLast(p, SchematicSupply.held(p));
     }
 
     static boolean turnScoutAfterEscape(Skill skill, EntityPlayerMPFake p) {
@@ -7726,6 +7752,31 @@ final class SchematicBuild extends ConstructionJob {
                 if ((exposed(p, near.get(i)) || covered(p, near.get(i)) && shows(p, near.get(i).above()))
                         && (level.getBlockState(near.get(i)).is(Blocks.SNOW) || !lacksTool(p, near.get(i)))) return near.get(i);
             return null;
+        }
+
+        /** Of the way home with a load, and when it was last looked at. */
+        private Headway withLoad;
+        private int withLoadAt;
+
+        /**
+         * On the way home with a load and held up there: no nearer, and on no new ground, for {@link Headway#PATIENCE} ticks. At a house of the 29th the only sand for the
+         * last seven panes was in such a pack for 13,500 ticks, behind a drowned on a beach 110 blocks off, and twenty-four stood by because it was on the bill.
+         * It counts again with the first step nearer. A look at the feet, nothing else.
+         */
+        private boolean heldUp(int now) {
+            boolean home = child instanceof SiteErrand errand ? errand.homebound() : child instanceof MaterialTrip trip && trip.homebound();
+            double left = away(body.blockPosition());
+            if (!home || left <= CrewStock.YARD) {
+                withLoad = null;
+                return false;
+            }
+            if (withLoad == null) {
+                withLoad = new Headway();
+                withLoadAt = now;
+            }
+            int passed = now - withLoadAt;
+            withLoadAt = now;
+            return withLoad.stuck(hearth.getX(), hearth.getZ(), left, body.blockPosition(), passed);
         }
 
         /**
@@ -10976,7 +11027,7 @@ final class SchematicBuild extends ConstructionJob {
                 fireless = "nothing waits for it";
                 return false;
             }
-            boolean goes = fireOpen(p, now) || takes(held, now, room(now), SupplyPlan.PIECES) || loads.count(home, now) < kilns() && !SiteKiln.groundless(tasks, p, hearth) && (held.containsKey("furnace")
+            boolean goes = fireOpen(p, held, now) || takes(held, now, room(now), SupplyPlan.PIECES) || loads.count(home, now) < kilns() && !SiteKiln.groundless(tasks, p, hearth) && (held.containsKey("furnace")
                     || Math.max(benchless.getOrDefault("furnace", 0), shunned.getOrDefault("furnace", 0)) <= now && supply().own(held) > 0);
             fireless = goes ? "" : "no furnace and none to make";
             return goes;
@@ -11020,11 +11071,11 @@ final class SchematicBuild extends ConstructionJob {
         }
 
         /** An empty furnace that nobody else is on the way to, or one in which everything is done while no two others are at the fire. Whoever has a load goes there for that. */
-        private boolean fireOpen(EntityPlayerMPFake p, int now) {
+        private boolean fireOpen(EntityPlayerMPFake p, Map<String, Integer> held, int now) {
             var loads = tasks.claims().loads;
             var home = SiteKiln.cell(hearth);
             var from = SiteKiln.cell(p.blockPosition());
-            return loads.free(home, from, now) != null && FireKit.free(loads.empty(home, now), bringing(p, now)) || loads.done(home, from, now) != null && members.stream().filter(m -> m != this && !m.ended && m.body != null
+            return loads.free(home, from, now) != null && FireKit.free(loads.empty(home, now), bringing(p, now)) || (loads.done(home, from, now) != null || held.keySet().stream().map(SmeltPlan::smelted).anyMatch(product -> loads.hurried(home, product) && loads.stale(home, product, from, now) != null)) && members.stream().filter(m -> m != this && !m.ended && m.body != null
                     && away(m.body.blockPosition()) <= CrewStock.YARD && m.headway.comes(now)
                     && (m.child instanceof KilnVisit || m.child instanceof SiteErrand errand && errand.load().work() == SupplyPlan.Work.SMELT)).count() < FireLeave.MOST;
         }
@@ -11700,7 +11751,7 @@ final class SchematicBuild extends ConstructionJob {
             var ripe = loads.ripe(home, null, SiteKiln.cell(p.blockPosition()), now);
             if (tended(this, ripe, now) || !takesOut(this, p, now)) ripe = null;
             // A furnace that is free, or one more out of the pack. Nobody sets out for rock with the sand for the fire in the pack.
-            boolean ground = !SiteKiln.groundless(tasks, p, hearth), kilns = fireOpen(p, now)
+            boolean ground = !SiteKiln.groundless(tasks, p, hearth), kilns = fireOpen(p, held, now)
                     || ground && held.containsKey("furnace") && loads.count(home, now) < kilns() || takes(held, now, room(now), 1);
             var supply = supply(cutting);
             hurry(supply, now);
@@ -15267,6 +15318,7 @@ final class SchematicBuild extends ConstructionJob {
                 if (level.getBlockState(pos).isAir() || job.kind() == Kind.CLEAR && inside >= 0
                         && (done.get(inside) || complete(plan.targets.get(inside), level.getBlockState(pos)))) {
                     if (job.kind() == Kind.REMOVE) { outstanding.remove(pos); scaffold.remove(pos); helperOf.remove(pos); }
+                    else veils.remove(pos);
                     claimedFix.remove(pos);
                     job = null;
                     return Outcome.RUNNING;
@@ -17677,7 +17729,7 @@ final class SchematicBuild extends ConstructionJob {
                     || !area().contains(Vec3.atCenterOf(leaf)) && tasks.claims().building(leaf)
                     || tasks.claims().inYard(leaf, SchematicBuild.this)) return false;
             release(job);
-            obstructions.remove(leaf);
+            if (!obstructions.remove(leaf)) veils.add(leaf);
             claimedFix.add(leaf);
             job = new Job(Kind.CLEAR, -1, -1, leaf, null, null);
             stances = null;
@@ -17843,10 +17895,13 @@ final class SchematicBuild extends ConstructionJob {
             if ((shaft || job.kind() == Kind.REMOVE && frontier >= n && FoundationWork.remains(pos.getY(), origin.getY()))
                     && fillTries.merge(pos, 1, Integer::sum) >= FILL_TRIES) {
                 Olympus.LOG.info("event=schematic_step_left agent={} at={}", agent.alias(), pos.toShortString());
-                abandoned.put(pos, true);
-                outstanding.remove(pos);
-                scaffold.remove(pos);
-                helperOf.remove(pos);
+                if (outside(pos)) leaveInField(pos);
+                else {
+                    abandoned.put(pos, true);
+                    outstanding.remove(pos);
+                    scaffold.remove(pos);
+                    helperOf.remove(pos);
+                }
                 release(job);
                 job = null;
                 return Outcome.RUNNING;

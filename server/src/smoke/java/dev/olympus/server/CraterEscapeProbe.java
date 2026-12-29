@@ -25,6 +25,7 @@ public final class CraterEscapeProbe implements SiteLab {
     private static final BlockPos START = ORIGIN.offset(-11, 0, 1);
     private static final BlockPos BLAST = ORIGIN.offset(-28, -1, 1);
     private static final String STAIRS = "cobbled_deepslate_stairs";
+    private static final int PACK = 5;
     private final Agent hand = new Agent("Atlas", "Atlas");
     private final UUID id = UUID.randomUUID();
     private Tasks tasks;
@@ -81,12 +82,13 @@ public final class CraterEscapeProbe implements SiteLab {
                 && Craters.view(level).isEmpty() && p.getInventory().isEmpty(), "Expected fresh SiteLab");
         server.tickRateManager().setTickRate(100);
         SiteStage.put(p, START);
-        SiteStage.kit(p, Map.of(STAIRS, 20, "dirt", 3));
+        SiteStage.kit(p, Map.of(STAIRS, PACK, "dirt", 3));
         // A short slow patch on the outward leg, beyond the eight-block self-rescue margin. So wide that nobody walks round it.
         for (int x : new int[]{-12, -13}) for (int z = -20; z <= 22; z++)
             level.setBlock(ORIGIN.offset(x, -1, z), Blocks.SOUL_SAND.defaultBlockState(), 18);
+        // Nine of a kind, and five in the pack. Whoever has the last pieces that a house needs is not sent off to a crater, see LastPaneProbe.
         var cells = new short[9];
-        cells[4] = 1;
+        java.util.Arrays.fill(cells, (short) 1);
         var model = new SchematicFile.Model("schem", 3, 1, 3, List.of("minecraft:air",
                 "minecraft:" + STAIRS + "[facing=east,half=bottom]"), cells, 1, 0, 0, 0, 1);
         var recipes = SchematicRecipes.capture(server);
@@ -101,7 +103,7 @@ public final class CraterEscapeProbe implements SiteLab {
         var level = p.level();
         level.getChunkAt(BLAST);
         check(p.blockPosition().equals(START) && p.onGround() && site.needsApproach(START, 0)
-                && site.due().equals(Map.of(STAIRS, 1)) && level.getBlockState(BLAST).is(Blocks.GRASS_BLOCK)
+                && site.due().equals(Map.of(STAIRS, 9)) && level.getBlockState(BLAST).is(Blocks.GRASS_BLOCK)
                 && !tasks.claims().inYard(BLAST) && Protection.permits(p, BLAST), "Invalid approach or blast");
         // Same isolated lost-cell setup as NurseryPriorityProbe. No lease, goal or recovery is seeded.
         Craters.lost(level, BLAST, level.getBlockState(BLAST), Vec3.atCenterOf(BLAST));
@@ -136,7 +138,7 @@ public final class CraterEscapeProbe implements SiteLab {
         check(age < 1800 && end == null && tasks.current(hand, id) && tasks.assigned(hand, worker)
                 && site.volunteers(hand) && site.active(), "Lost builder or timed out");
         check(Craters.remembered(level, blast) && blast.cells.containsKey(BLAST) && level.getBlockState(BLAST).isAir()
-                && p.getInventory().countItem(Items.DIRT) == 3 && p.getInventory().countItem(Items.COBBLED_DEEPSLATE_STAIRS) == 20
+                && p.getInventory().countItem(Items.DIRT) == 3 && p.getInventory().countItem(Items.COBBLED_DEEPSLATE_STAIRS) == PACK
                 && site.verified() == 0, "Blast or pack changed before re-admission");
         Skill child = read("child");
         Skill approach = read("siteApproach");

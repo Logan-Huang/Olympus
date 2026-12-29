@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 
@@ -44,6 +45,9 @@ final class Hearth {
     private static final int OWN_COAL = 4, OWN_BOARDS = 48;
     /** Blocks from the walls to the row, and from the place in front of it to where somebody goes on without a way of their own. */
     private static final int OFF = 3, BESIDE = 6;
+    /** Blocks to a corner without a row from which somebody looks for ground there, and how far round the corner. No place inside of the house is that close to one. */
+    private static final double VIEW = 4.5;
+    private static final int ROUND = 3;
 
     record Fill(String product, String raw, int pieces, SmeltPlan.Fuel fuel) {}
 
@@ -241,7 +245,7 @@ final class Hearth {
      * the first one.
      * @param share pieces in one furnace, @param own what stays in the pack
      */
-    static Skill next(EntityPlayerMPFake p, Tasks tasks, Building house, Map<String, Integer> goods, String main, int share, Map<String, Integer> own) {
+    static Skill next(EntityPlayerMPFake p, Tasks tasks, Building house, Map<String, Integer> goods, String main, int share, Map<String, Integer> own, Corner at) {
         var loads = tasks.claims().loads;
         Cell home = of(house), here = SiteKiln.cell(p.blockPosition());
         int now = p.level().getServer().getTickCount();
@@ -253,10 +257,13 @@ final class Hearth {
         var fill = fill(held, made, share, main);
         if (done == null && fill == null && saw == null) return null;
         // Round the outside first. From the other side of the house the navigator took the open door for the way through, and three of four never got here.
-        var row = loads.row(home, here);
-        var place = row != null && row.stance() != null ? SiteKiln.pos(row.stance()) : corner(house, new HouseGround(p.level(), tasks.homes.sight(house)));
+        var front = loads.front(home, here);
+        boolean stands = front != null;
+        if (!stands && at.outside == null) at.outside = corner(house, new HouseGround(p.level(), tasks.homes.sight(house)), at.shut);
+        var place = stands ? SiteKiln.pos(front) : at.outside;
+        if (place == null) return null;
         double away = Math.hypot(place.getX() - here.x(), place.getZ() - here.z());
-        if (away > BESIDE) return HouseTrip.over(tasks, p, house, place, OFF - 0.5);
+        if (away > (stands ? BESIDE : VIEW)) return stands ? HouseTrip.to(tasks, p, place, OFF - 0.5) : HouseTrip.round(tasks, p, house, place, VIEW);
         if (done != null) return new KilnVisit(tasks, done, KilnMenu.empty(loads, done));
         if (saw != null) return tasks.craft(new FrameKit.Batch("planks", saw.getKey(), saw.getValue(), Map.of()));
         if (loads.free(home, here, now) instanceof KilnLoads.Kiln kiln) {
@@ -275,16 +282,74 @@ final class Hearth {
             }
             return Workshop.craft(tasks, p, p.getDirection(), "furnace", furnaces);
         }
-        if (away > 0.9) return new Walk(place.atY(stand(tasks.seen(place.getX(), place.getZ()), p.getBlockY())), 0.6);
-        var spot = spot(tasks, p, house);
-        return spot == null ? null : tasks.place("furnace", spot).portableKiln();
+        if (!stands && at.feet == null) at.feet = footing(p, house, place);
+        var feet = stands ? place : at.feet;
+        var spot = feet == null || Math.hypot(feet.getX() - here.x(), feet.getZ() - here.z()) > 0.9 ? null : spot(tasks, p, house);
+        if (spot != null) return tasks.place("furnace", spot).portableKiln();
+        if (feet != null && Math.hypot(feet.getX() - here.x(), feet.getZ() - here.z()) > 0.9) return new Walk(feet, 0.6);
+        // Nothing fits in there. The next corner has other ground.
+        return !stands && at.next() ? next(p, tasks, house, goods, main, share, own, at) : null;
+    }
+
+    /** The corner of the house to which one trip goes while there is no row, where the feet go there, and the corners that were no good. */
+    static final class Corner {
+        private final java.util.Set<BlockPos> shut = new java.util.HashSet<>();
+        private BlockPos outside, feet;
+
+        /** This one is no good. Whether there is another one. */
+        boolean next() {
+            if (outside == null) return false;
+            shut.add(outside);
+            outside = feet = null;
+            return shut.size() < 4;
+        }
     }
 
     /**
-     * Where the feet are at a place of which the ground was seen last like this. Somebody stood on the bench for the furnaces when they set out for the row, and looked for a
-     * place one block above the ground until the way ran out, with 63 sand in the pack. All of it went back and not one pane was done at the order.
+     * Where somebody stands for a new row: of the ground in view round the corner the place with the most room beside it, and of those the nearest to the corner. The corner itself
+     * is only a point three blocks off the walls. At five of eight houses of the 29th December in world 6 there was a tree on it, two blocks lower than the floor of the
+     * house. Everybody walked to a point in the air until the way ran out, and 119 sand lay in the boxes at the order.
      */
-    static int stand(LiveTerrain.Cell ground, int feet) { return ground != null && Math.abs(ground.y() + 1 - feet) <= 3 ? ground.y() + 1 : feet; }
+    private static BlockPos footing(EntityPlayerMPFake p, Building house, BlockPos corner) {
+        var terrain = new NavigationTerrain(p);
+        return footing(house.min(), house.max(), corner, (x, z) -> {
+            var floor = terrain.at(new NavigationRoute.Cell(x, z));
+            if (!floor.usable()) return null;
+            // Not on the lowest leaves of a tree or on a trunk that lies there. Somebody with eight furnaces walked round such a leaf until the time was over.
+            var on = p.level().getBlockState(BlockPos.containing(x + 0.5, floor.y() - 0.01, z + 0.5));
+            return on.is(BlockTags.LEAVES) || on.is(BlockTags.LOGS) ? null : (Integer) (int) Math.floor(floor.y());
+        });
+    }
+
+    /** @param floors where the feet stand in a column, or null where nobody can stand or nobody sees it */
+    static BlockPos footing(BlockPos min, BlockPos max, BlockPos corner, java.util.function.BiFunction<Integer, Integer, Integer> floors) {
+        BlockPos best = null;
+        int most = 0;
+        double least = Double.MAX_VALUE;
+        for (int x = corner.getX() - ROUND; x <= corner.getX() + ROUND; x++) for (int z = corner.getZ() - ROUND; z <= corner.getZ() + ROUND; z++) {
+            int off = Math.max(Math.max(min.getX() - x, x - max.getX()), Math.max(min.getZ() - z, z - max.getZ()));
+            // One lane stays free between the walls and the row.
+            if (off < OFF || !(floors.apply(x, z) instanceof Integer y)) continue;
+            int room = Math.max(room(floors, x, y, z, 1, 0), room(floors, x, y, z, 0, 1));
+            double far = Math.hypot(x - corner.getX(), z - corner.getZ());
+            if (room < most || room == most && far >= least) continue;
+            best = new BlockPos(x, y, z);
+            most = room;
+            least = far;
+        }
+        return best;
+    }
+
+    /** Columns to both sides along the row, as many as a row of two high needs. */
+    private static int room(java.util.function.BiFunction<Integer, Integer, Integer> floors, int x, int y, int z, int dx, int dz) {
+        int room = 0;
+        for (int way = -1; way <= 1; way += 2) {
+            var side = new Integer[RowReach.SIDE];
+            for (int i = 0; i < side.length; i++) side[i] = floors.apply(x + way * (i + 1) * dx, z + way * (i + 1) * dz);
+            room += RowReach.open(y, side);
+        }
+        return Math.min(ROW / 2 - 1, room);
+    }
 
     /** The next place in the row in front of this one, between them and the house. The side that has a furnace in the middle goes on. */
     private static BlockPos spot(Tasks tasks, EntityPlayerMPFake p, Building house) {
@@ -303,24 +368,25 @@ final class Hearth {
         return MenuActions.hasRoom(p, new ItemStack(BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(done.product())), Math.min(64, done.total()))) ? done : null;
     }
 
-    private static BlockPos corner(Building house, HouseGround ground) {
+    private static BlockPos corner(Building house, HouseGround ground, java.util.Set<BlockPos> shut) {
         var doors = new java.util.ArrayList<BlockPos>();
         // Only the walls and the first levels, where a door leads out.
         for (var at : BlockPos.betweenClosed(house.min(), house.max().atY(Math.min(house.max().getY(), house.min().getY() + 3))))
             if ((at.getX() == house.min().getX() || at.getX() == house.max().getX() || at.getZ() == house.min().getZ() || at.getZ() == house.max().getZ())
                     && ground.door(HouseGround.cell(at))) doors.add(at.immutable());
-        return corner(house.min(), house.max(), doors);
+        return corner(house.min(), house.max(), doors, shut);
     }
 
-    /** Outside the corner that is farthest from the nearest door. */
-    static BlockPos corner(BlockPos min, BlockPos max, List<BlockPos> doors) {
+    /** Outside the corner that is farthest from the nearest door, and not one of those that were no good. */
+    static BlockPos corner(BlockPos min, BlockPos max, List<BlockPos> doors, java.util.Set<BlockPos> shut) {
         BlockPos best = null;
         double most = -1;
         for (int x : new int[]{max.getX() + OFF, min.getX() - OFF}) for (int z : new int[]{max.getZ() + OFF, min.getZ() - OFF}) {
             double far = doors.stream().mapToDouble(door -> Math.hypot(door.getX() - x, door.getZ() - z)).min().orElse(0);
-            if (far <= most) continue;
+            var outside = new BlockPos(x, min.getY() + 1, z);
+            if (far <= most || shut.contains(outside)) continue;
             most = far;
-            best = new BlockPos(x, min.getY() + 1, z);
+            best = outside;
         }
         return best;
     }

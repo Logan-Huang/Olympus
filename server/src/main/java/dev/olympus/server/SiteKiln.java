@@ -217,6 +217,7 @@ final class SiteKiln {
                 // furnaces stood there with stones that were done, and the wall waited for the last panes until 9,800.
                 var done = loads.done(home, here, now);
                 if (done != null && room(p, done.product(), done.total())) return Step.of(new KilnVisit(tasks, done, KilnMenu.empty(loads, done)), product.items(batch));
+                if (makeRoom(tasks, p, home, product.id(), here, now) instanceof Skill clear) return Step.of(clear, product.items(batch));
             }
             if (onto == null) onto = loads.adds(home, product.id(), most = Math.min(SmeltPlan.MOST, share), now);
             int pieces = onto == null ? 0 : SmeltPlan.unlit(product, have, open, onto.raw(now), onto == kiln ? Math.min(share, Math.max(batch, SmeltPlan.LEAST)) : most);
@@ -260,6 +261,7 @@ final class SiteKiln {
             var other = row.takes() && loads.ripe(home, null, here, now) instanceof KilnLoads.Kiln ripest ? ripest : loads.done(home, here, now);
             if (other != null && room(p, other.product() == null ? product.id() : other.product(), Math.max(1, other.ready(now))))
                 return Step.of(new KilnVisit(tasks, other, KilnMenu.empty(loads, other)), product.items(batch));
+            if (makeRoom(tasks, p, home, product.id(), here, now) instanceof Skill clear) return Step.of(clear, product.items(batch));
             if (install) return pack.containsKey("furnace") ? Step.of(place(tasks, p, home, here, attempts), product.items(batch))
                     : new Step(null, "furnace", furnaces(have + SmeltPlan.ROCK + SmeltPlan.LEAST - price, batch, row.worth() - loads.count(home, now), rock), product.items(batch));
             return loads.count(home, now) > 0 ? Step.LATER : attended(tasks, p, product, batch);
@@ -633,6 +635,13 @@ final class SiteKiln {
         if (product == null) return 0;
         int own = item.equals(product.id()) ? 0 : SchematicSupply.held(p).getOrDefault(product.id(), 0);
         return product.items(own + next.pieces(product.id()));
+    }
+
+    /** Takes unlit stones that the house does not need out of a furnace, see {@link KilnLoads#stale}. The raw ones and the finished ones have to fit into the pack. */
+    private static Skill makeRoom(Tasks tasks, EntityPlayerMPFake p, Cell home, String product, Cell here, int now) {
+        var loads = tasks.claims().loads;
+        var kiln = loads.hurried(home, product) ? loads.stale(home, product, here, now) : null;
+        return kiln != null && p.getInventory().getFreeSlot() >= 0 && room(p, kiln.product(), kiln.total()) ? new KilnVisit(tasks, kiln, KilnMenu.clear(loads, kiln)) : null;
     }
 
     private static boolean room(EntityPlayerMPFake p, String item, int count) {

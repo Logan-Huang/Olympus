@@ -1,4 +1,72 @@
-# Progress · December 28, 2026
+# Progress · December 29, 2026
+
+## December 29 · Fire, sand and the last pieces of a house
+
+Goes on from [the merge of December 28](#december-28--codexs-main-merged-in) on the same session branch. Nothing is installed or restarted, and nobody's world was touched. All runs were in disposable worlds with the ordinary rules and no external model.
+
+The houses of December 28 told where their time went: the last 140 of 1,240 blocks took up to half of it, nearly all for window glass. Every row below is a fault that was found in a whole house first and then played alone.
+
+| What a player would have seen | Cause | Now | Played alone, before and after |
+|---|---|---|---|
+| Builders with sand were turned away, "no furnace", beside furnaces that did nothing | eight of seventeen held stones without wood that the wall no longer took. Nobody lit them and nobody cleared them out | whoever has sand takes such stones out first | `StaleKilnProbe`: nothing burning after 400 ticks, then after 7 |
+| Somebody with sand walked to and fro on a wooded hill, 2,800 ticks for forty blocks | the hill ends in a bank four or five blocks high on the side of the house, and no plan of a way goes down more than three | after three blocks without coming nearer one look over the edge, and one step down if somebody healthy lands on open ground | `HomeLoadProbe`, six places on that hill: 3 of 6 home in 900 ticks, then 6 of 6, 303 in the middle |
+| No fire at all beside a storehouse on a slope, although 119 sand lay in its boxes | the place for the row of furnaces was a point at the height of the floor, in the air | the row stands on ground that somebody sees | `HearthHillProbe` in world 6: nothing after two visitors, then 296 pieces with the first one. Worlds 2 and 3: 296 before and after |
+| Somebody with eight furnaces walked round the storehouse until the time was over | the row was to stand on the lowest leaves of an oak | never on leaves or a trunk | `HearthHillProbe` in world 2, where the trees differ from run to run: a fire with the first visitor in 37 of 45 runs before, in 12 of 12 after |
+| The boxes were full of logs and there was no glass at the order | sand was fetched only when all of the wood was there | two go for sand once half of the wood is there or on its way | only in whole houses |
+| Twenty-four builders stood in front of seven missing panes for eleven minutes, and the house was never finished | the only sand was in the pack of somebody whom a drowned kept on a beach 110 blocks away, and the bill counted on it | a load that comes no nearer for 600 ticks is no longer on the bill, and somebody else goes | `LastPaneProbe` in `far`: 7 of 8 panes after 3,500 ticks, then all after 3,177 and 2,092 |
+| The crew stood for up to 3,750 ticks in front of a last pane | the furnaces were cleared away, or the only one with the pane had gone 80 blocks off to mend a crater, or a pane in a pack that nobody can reach counted as there | furnaces stay for it, its owner stays, and the pane is made anew | `LastPaneProbe` in `pane`: the furnace gone after 54 ticks, then done after 774 |
+| A house was complete and never called finished | a leaf cut only to look behind it, three steps in the bank or a crafting table on a mine stair of the crew's own, all out of reach | such a leaf is no duty. What the crew left outside the house stays for whoever has time | `LastPaneProbe` in `leaf`, `step`, `crater`, `bench`: the first three never done, now 268, 2,260 and 16 ticks, `bench` 2,284 |
+
+### Whole houses
+
+The owner's case: 25 residents have lived for ten minutes with an iron kit from the start, then a player orders the lodge of 1,240 blocks. Time from the order to the last block, in minutes and seconds. `Before` is the version pushed on December 29 in the morning (tested as `8d36c62b`), `now` is `f7d371b7`, and the last house of worlds 2, 3, 5 and 6 is `6a6e5f406`, on which only somebody on the way home steps down a bank. World 1 has no runs of the version before.
+
+| World | Before, each house | Before, mean | Now, each house | Now, mean | Now, signed off |
+|---|---|---|---|---|---|
+| 1 | not played | | 3:51, 4:07 | 3:59 | 3:59 |
+| 2 | 6:53, 6:01, 8:09, 4:34 | 6:24 | 4:05, 5:01, 4:20 | 4:29 | 4:46 |
+| 3 | 6:53, 8:14 | 7:34 | 6:38, 5:26, 6:44 | 6:16 | 6:25 |
+| 5 | 5:13, 4:50 | 5:02 | 3:56, 4:06, 4:36 | 4:13 | 4:27 |
+| 6 | 4:37, 5:32, 4:24 | 4:51 | 5:19, 4:24, 4:48 | 4:50 | 4:57 |
+| **2, 3, 5 and 6** | | **5:58** | | **4:57** | **5:09** |
+
+- All fourteen houses were finished and signed off, and no log has an `event=task_error`. Of the houses with the versions in between, 54 logs in all, five were not finished. Four of the reasons are rows of the table above, and in the fifth the game itself crashed (`MoonPhase` was null).
+- That is 17 percent less over the four worlds. World 6 did not get faster. With three houses for each world, a difference below about a minute in one world says nothing.
+- World 3 is the slowest: 700 blocks of earth are in the way there. In the house of 6:44 the blocks from 300 to 600 alone took 2:36, against 0:50 and 1:42 in the other two.
+- World 4, the plain of snow without trees, was not played again. Its house was at 964 of 1,240 blocks after 16:40 on the version before.
+
+### Tried and left out on December 29
+
+- **Sand in an empty furnace before a window is open.** In ten houses sand from the stores still waited 2,718 ticks in the middle for its fire (2,756 before, and 1,400 was the mark). The furnaces are not empty then, the stones for the walls have them.
+- **The fight on that beach.** Somebody in iron, unhurt, and a drowned in the flooded hole that they had dug themselves: no fight, no retreat and no way out of the hole for 13,500 ticks. Five tries to play it again, on the same beach too, ended after 440 ticks at most. No rule without a scene that shows it. Open.
+- **A mine stair made of stair blocks.** From the call until they lay a block, miners need 1,256 ticks in the middle (174 people in ten houses). At 1,200 ticks after the order ten of 25 are at the house, at 1,600 sixteen. On a straight stair of stone every tread costs a jump and 8.1 ticks, of stair blocks 4.6. But only eight of 25 residents get up such a stair today, because their view of the ground knows no footing half a block high. For the whole house it would bring five percent at most. That is reckoned, not measured.
+- **The last two stairs at the corner of a roof.** In two houses of world 5 they took 2,200 and 1,050 ticks ("no way up to"). A scene of that house on that ground did not show it. Open.
+
+### Checks of December 29
+
+The last code is `059dbf744`. After it only one mark in the restart scene changed (`6a6e5f406`). All runs were on a loaded machine, in disposable worlds.
+
+- Unit tests: 3,917 of 3,917 on `f7d371b7`, and with the ordinary `./gradlew build` on the last version.
+- All 249 small scenes of the site lab on `f7d371b7`: 225 green, 24 red. Two faults of the new code were among the red ones, and both are repaired:
+  - `NorthForkProbe` was red in six of six. The new step down a bank also looked over every edge on the way out, when a guessed point of the route lay lower. Now only somebody on the way home steps down. Six of six are green since. `HomeLoadProbe`, which that step is for, had six of six home, and in a second run five of six, where the sixth found no footing at the place it began at.
+  - The new rule for whoever has the last pieces of a house changed what `CraterEscapeProbe` and `NurseryPriorityProbe` play, because the one builder there had the only piece. Their houses need more pieces now. Three of three and five of five are green, the second one in five of five on the version before as well.
+- The other red ones are red on the version before or on `main` too, or green when they are played again. Played on both versions in turn:
+
+  | Scene | Pushed version | This version, with the runs on `f7d371b7` |
+  |---|---|---|
+  | `LoadedArcherProbe` in `site` | 4 of 6 | 4 of 8 |
+  | `ScoutRejoinProbe` | 6 of 8 | 5 of 9 |
+  | `SiteArcherReturnProbe` | 5 of 6 | 6 of 8 |
+  | `GradedEscapeProbe` | 6 of 6 | 5 of 7 |
+  | `KitchenVacancyProbe` in `ecoVacancy` | 4 of 6 | 2 of 8 |
+
+  The last one asks for a cook who comes back after 1,000 ticks. In all red runs of both versions the cook was back after 956 to 976.
+
+- 20 of the 22 checks of the round passed at the first go: the build, the owner's case twice, a full store twice, lodge and cottage from nothing, plain, hostile and with everything on, `smokeWilderness -PwildernessSeed=1`, `smokeBase`, two sites at once, craters, holes, combat and `smokeSchematicResume` three times.
+- **Red: a restart in the middle of two houses.** One more piece of sand was there after the start than before. Three builders dug sand outside the counted field at that moment, and one of them picked a piece up between the count and the save. The scene took for granted that nobody does. It allows three pieces now.
+- **Red: a power cut in the middle of two houses.** A crafting table stayed beside the lodge. A builder had set it down in the last second before the cut. That is the [known fault](#known-faults-of-this-version).
+- Both were played six times more: the restart is green in four, the power cut in four. What is red is snow under a roof twice, a step beside the house that a helper took for a hole and filled again, and once more a table from the last second, with two chests that did not become one. The version before is green in five of five with the power cut. That is too few runs to say that it got worse, and in both cases with a table it was set down right before the cut. Open.
+- On `6a6e5f406`: `smokeNavBench -PnavStrict=true` passed, and four whole houses, one each in worlds 2, 3, 5 and 6, are in the table above.
 
 ## December 28 · Codex's `main` merged in
 
@@ -97,7 +165,7 @@ All 261 cases of the site lab on `main` were played on the merged version, on th
 | 4 | The scene expected the slower way, or an exact place: `KilnEdgeProbe`, `YardLoopProbe` in `lookout`, `HolePocketProbe`, `StairApronProbe`. Changed as below |
 | 12 | Red on `main` alone as well, always or now and then: `ArcherBoundaryProbe` in `woundedSite`, `ArcherBreakProbe` in `closeBelow`, `BrickWallProbe` in `bank`, `ClayBankProbe`, `CreeperLipProbe` in `grass`, `DisplacedWorkerProbe` in `shore`, `DualCoverProbe` in `open`, `RecoveryFruitProbe` in `packedBush`, `ReverseShoreProbe`, `SlowScoutProbe` in `switchback`, `StrandedRationProbe` in `packedRoll`, `YardCargoProbe` in `claySource` |
 | 7 | Green in both repeats: `ArcherBreakProbe` in `blocked`, `KitchenVacancyProbe` in `ecoVacancy`, `LoadedArcherProbe` twice, `MossChannelProbe`, `RecoveryArrowProbe` in `portable`, `WrenstepEaveProbe` in `eastCleanup` |
-| 1 | `RecoveryFruitProbe` in `packedRaisedBush`: green in 2 of 5, on `main` in 5 of 5. All three red ones stop at the setting-up, where the bench has to be back in the pack within 50 ticks, before the bush plays a part. Its twin `packedBush` stops at the same step about every other time, on `main` as well. Whether the merge makes it more frequent is open |
+| 1 | `RecoveryFruitProbe` in `packedRaisedBush`: green in 5 of 10, on `main` alone in 5 of 8. It is chance in the scene: two of the three red ones on `main` found the berries not picked up, and one had its bench not back in the pack within 50 ticks, where ours stop as well. Its twin `packedBush` stops there about every other time, on `main` too |
 
 Twenty-six scenes were changed because residents now run, join at once or lay a block of their own where the scene expected a walk, a wait or a call. [Which ones and why](TESTING.md#scenes-changed-for-the-merge). What each of them demands of the residents is still there. `ReverseShoreProbe` stays red. It is red on `main` alone as well, in three of three. `ClayBankProbe` depends on where the clay balls drift: on `main` alone it was red in five of six, on the merged version in three of six.
 

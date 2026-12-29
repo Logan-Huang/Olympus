@@ -23,7 +23,7 @@ import java.util.Set;
  */
 final class Stockpile {
     /**
-     * What one lodge takes. Boards count as a quarter of a log. The logs come first: in a model of three lodges 440 of them saved 1,470 ticks, and 256
+     * What one lodge takes. Boards count as a quarter of a log. The logs come first, see {@link #EARLY} for the sand: in a model of three lodges 440 of them saved 1,470 ticks, and 256
      * cobblestone without them 140. A house is drawn in one wood, so only that one counts: beside 150 logs of oak 91 of birch lay in the
      * boxes until the last ten blocks, and ten people went for oak. Wood in the packs comes to the site with everybody and counts as well, except for
      * what each one keeps. Of the stones 200 burn and 64 become the eight furnaces, and two people bring them. What burns, is done or stands there counts.
@@ -69,14 +69,27 @@ final class Stockpile {
     private final List<Integer> sand = new java.util.ArrayList<>();
 
     /**
+     * Logs that are there or on their way when the first one goes for sand. It has to burn once it is there, 2,400 ticks for all of a house, and the first ones to leave
+     * all went for wood. Of seven houses of the 29th December three had 92 pieces or more in the boxes at the order and were done after 3,900 to 4,700 ticks. The others
+     * had 17 to 64, the wall waited for its windows beside empty furnaces, and it took 5,300 to 6,700.
+     */
+    static final int EARLY = 4 * LOAD;
+
+    /**
      * The first kind that is lacking, or null. As long as less than half a load of a kind is lacking nobody goes for it.
      * @param there pieces in the houses, @param coming trips that are out for each, @param from kinds to choose from
      */
     static Kind lacking(Map<Kind, Integer> there, Map<Kind, Integer> coming, Set<Kind> from) {
-        for (var kind : Kind.values())
-            if (from.contains(kind) && kind.goal - there.getOrDefault(kind, 0) - LOAD * coming.getOrDefault(kind, 0) >= LOAD / 2) return kind;
+        if (from.contains(Kind.SAND) && lacks(Kind.SAND, there, coming) && Kind.WOOD.goal - open(Kind.WOOD, there, coming) >= EARLY) return Kind.SAND;
+        for (var kind : Kind.values()) if (from.contains(kind) && lacks(kind, there, coming)) return kind;
         return null;
     }
+
+    private static int open(Kind kind, Map<Kind, Integer> there, Map<Kind, Integer> coming) {
+        return kind.goal - there.getOrDefault(kind, 0) - LOAD * coming.getOrDefault(kind, 0);
+    }
+
+    private static boolean lacks(Kind kind, Map<Kind, Integer> there, Map<Kind, Integer> coming) { return open(kind, there, coming) >= LOAD / 2; }
 
     /**
      * How many loads one trip brings. The birch stood 110 to 190 blocks away: 64 logs took 1,300 to 1,650 ticks at the trees, and the way there and back 2,600.
@@ -376,8 +389,9 @@ final class Stockpile {
         private boolean gathered;
         private int visits, stays = -1, steps, had, share;
         private boolean tended;
-        /** The house beside which the furnaces are, from the first step there. */
+        /** The house beside which the furnaces are, from the first step there, and where they go while there is none. */
         private Building fire;
+        private final Hearth.Corner corner = new Hearth.Corner();
         /** The pack before the visit for the fire, what of it stays there, and what that visit was for. */
         private Map<String, Integer> before = Map.of(), own, due = Map.of();
 
@@ -437,7 +451,7 @@ final class Stockpile {
                     return HouseTrip.fetch(tasks, null, fire, due);
                 }
             }
-            return Hearth.next(p, tasks, fire, goods, main, share, own);
+            return Hearth.next(p, tasks, fire, goods, main, share, own, corner);
         }
 
         private Skill gather(EntityPlayerMPFake p) {
@@ -471,6 +485,8 @@ final class Stockpile {
                 // One furnace that is taken or behind something, or an empty box. The others go on with what is in the pack.
                 return Farm.ready(p);
             }
+            // No way to that corner of the house. There may be one to the next.
+            if (failed instanceof Walk && steps > 0 && steps < STEPS && corner.next()) return Farm.ready(p);
             steps = STEPS;
             return Farm.ready(p) && cargo(p) != null && visits < VISITS;
         }

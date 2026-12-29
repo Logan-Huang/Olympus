@@ -410,6 +410,15 @@ final class KilnLoads {
         return nearest(from, now, kiln -> kiln.site.equals(site) && !kiln.unseen && kiln.total() > 0 && kiln.raw(now) == 0);
     }
 
+    /**
+     * The nearest furnace in which nothing burns, with raw pieces of something else that the house has enough of. Nobody puts wood under those any more, and
+     * nobody clears them out before the house is done. At a house in the lake 61 stones lay unlit in eight of seventeen furnaces. The panes went one by one
+     * through the five others, for 2,700 ticks, and the wall had stood since the first of them.
+     */
+    Kiln stale(Cell site, String product, Cell from, int now) {
+        return nearest(from, now, kiln -> kiln.site.equals(site) && !kiln.unseen && kiln.cold() > 0 && kiln.out(now) && !product.equals(kiln.product) && spare(site, kiln.product));
+    }
+
     /** The nearest one that nobody has looked into since a restart. */
     Kiln unseen(Cell site, Cell from, int now) {
         return nearest(from, now, kiln -> kiln.site.equals(site) && kiln.unseen);
@@ -521,6 +530,12 @@ final class KilnLoads {
                 && Math.max(Math.abs(kiln.at.x() - from.x()), Math.abs(kiln.at.z() - from.z())) > WorkshopPause.AROUND + 1).toList();
         return there.stream().max(Comparator.comparingLong((Kiln kiln) -> there.stream().filter(other -> apart(other.at, kiln.at) <= ROW * ROW).count())
                 .thenComparingDouble(kiln -> -apart(kiln.at, from))).orElse(null);
+    }
+
+    /** Where somebody stood last in front of the nearest furnace of the site, or null. */
+    Cell front(Cell site, Cell from) {
+        return kilns.values().stream().filter(kiln -> kiln.site.equals(site) && !kiln.lost() && kiln.stance != null)
+                .min(Comparator.comparingDouble(kiln -> apart(kiln.stance, from))).map(Kiln::stance).orElse(null);
     }
 
     /** A furnace of the site stands within so many blocks of here. */

@@ -14,6 +14,8 @@ final class ShelfDescent implements Skill {
     private boolean falling, peeking, crown;
     /** From the top of a wall: a floor will do, and there has to be room for the head on the way over the edge. */
     private boolean wall;
+    /** Down a bank in open country. There has to be a way on from the foot of it. */
+    private boolean bank;
     /** Health that has to be left after a step off a house. */
     private int least = StuckUp.LEFT;
     private int ticks;
@@ -153,6 +155,42 @@ final class ShelfDescent implements Skill {
         return !threat && (health >= SOUND && food >= FED || waited >= StuckUp.PATIENCE && food >= EATS);
     }
 
+    /** How deep a bank somebody steps down who would else walk round it, and how much of the way has to lead toward the goal: 70 degrees to either side. */
+    private static final int STEP = 4, BANK = 5;
+    private static final double AHEAD = .35;
+
+    /**
+     * Down a bank of four or five blocks on the side of the goal, onto natural ground, for whoever is walking round it. It costs one or two of twenty health, and only
+     * somebody with eighteen goes, see {@link #fit}. The landing is seen from the lip before the step.
+     * @param lowest no landing lies lower, @param peeked cells over an edge that this walk has looked down from already
+     */
+    static ShelfDescent offBank(EntityPlayerMPFake p, Vec3 goal, int lowest, java.util.Set<BlockPos> peeked) {
+        if (!p.onGround() || !Farm.ready(p) || p.isCrouching() || p.isUsingItem() || p.hurtTime > 0 || !fit(p, BANK)) return null;
+        var start = p.blockPosition().immutable();
+        var under = p.level().getBlockState(start.below());
+        if (p.getY() != start.getY() || !Excavate.soil(under) && !Excavate.stairRock(under)) return null;
+        var bearing = goal.subtract(p.position()).horizontal().normalize();
+        var sides = Direction.Plane.HORIZONTAL.stream().filter(side -> bearing.dot(side.getUnitVec3()) >= AHEAD).toList();
+        var terrain = new NavigationTerrain(p, true).surfaceTrip();
+        for (var side : sides) for (int drop = STEP; drop <= BANK && start.getY() - drop >= lowest; drop++) {
+            var step = new ShelfDescent(start, side, drop);
+            step.crown = step.bank = true;
+            if (terrain.landing(step.landing, side, step.height(), false)) return step;
+        }
+        // The lip hides what lies right below it. Whoever stands at it already has looked.
+        if (start.getY() - STEP >= lowest) for (var side : sides) {
+            if (atLip(p, start, side) || peeked.contains(start.relative(side))) continue;
+            var ledge = Vec3.atCenterOf(start.relative(side)).add(side.getUnitVec3().scale(.45));
+            boolean open = true;
+            for (int down = STEP - 1; down >= -1 && open; down--) open = terrain.clear(ledge.x, ledge.y - down, ledge.z);
+            if (!open) continue;
+            var step = new ShelfDescent(start, side, STEP);
+            step.crown = step.bank = step.peeking = true;
+            return step;
+        }
+        return null;
+    }
+
     private static ShelfDescent over(EntityPlayerMPFake p, java.util.Set<BlockPos> tried, int least, int most, boolean wall, java.util.function.IntUnaryOperator left) {
         if (!wall && most > DEEP && p.getHealth() < 19) return null;
         if (!p.onGround() || !Farm.ready(p) || p.isCrouching() || p.isUsingItem() || p.hurtTime > 0) return null;
@@ -184,6 +222,10 @@ final class ShelfDescent implements Skill {
 
     BlockPos landing() { return landing; }
     BlockPos from() { return from; }
+    /** It goes to the edge first and looks. */
+    boolean peeks() { return peeking; }
+    /** The cell right over the edge. */
+    BlockPos over() { return from.relative(side); }
 
     /** Whether it did not go for another reason than that nobody saw any ground from the edge. The next try from there would end the same way. */
     boolean refused() { return refused; }
@@ -283,7 +325,7 @@ final class ShelfDescent implements Skill {
                 return Outcome.FAILED;
             }
             // Out of the window and into a shaft would be no gain. Seen from the lip, so only now.
-            if (wall && !HolePlan.wayOn(new HoleSight(p), HoleSight.at(landing))) return staysUp(p, "no way on from down there");
+            if ((wall || bank) && !HolePlan.wayOn(new HoleSight(p), HoleSight.at(landing))) return staysUp(p, "no way on from down there");
             if (!crown) cooldown.put(p, p.level().getServer().getTickCount() + 1200);
         }
         // Walk off, never jump. Release before momentum carries us past the landing.

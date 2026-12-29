@@ -490,6 +490,31 @@ final class KilnLoadsTest {
         assertEquals(4, loads.due(LODGE));
     }
 
+    /** The wall stands, eight stones lie unlit, and somebody comes with sand. The furnace is theirs. Stones that somebody still needs stay, and so does a fire. */
+    @Test void stonesThatNobodyNeedsMakeRoomForTheSand() {
+        var kiln = loads.learn(OVEN, LODGE, STAND, false, 0);
+        loads.closed(kiln, "stone", 0, 8, 0, STAND, 0);
+        assertNull(loads.stale(LODGE, "glass", OVEN, 100), "nobody has counted yet");
+        loads.counts(LODGE, Map.of("stone", 8, "glass", 4), Map.of());
+        assertNull(loads.stale(LODGE, "glass", OVEN, 100), "the wall takes them");
+        loads.counts(LODGE, Map.of("glass", 4), Map.of());
+        assertNull(loads.free(LODGE, OVEN, 100));
+        assertNull(loads.done(LODGE, OVEN, 100));
+        assertSame(kiln, loads.stale(LODGE, "glass", OVEN, 100));
+        assertNull(loads.stale(LODGE, "stone", OVEN, 100), "more of the same goes on top");
+        assertNull(loads.stale(COTTAGE, "glass", OVEN, 100));
+        loads.closed(kiln, "stone", 0, 8, 4, STAND, 200);
+        assertNull(loads.stale(LODGE, "glass", OVEN, 300), "four of them burn");
+        assertSame(kiln, loads.stale(LODGE, "glass", OVEN, 200 + 5 * SmeltPlan.COOK_TICKS));
+    }
+
+    /** Which furnace holds what is not known after a restart. The first look into it tells. */
+    @Test void aFurnaceOfUnknownContentIsNotClearedOut() {
+        loads.learn(OVEN, LODGE, STAND, true, 0);
+        loads.counts(LODGE, Map.of("glass", 4), Map.of());
+        assertNull(loads.stale(LODGE, "glass", OVEN, 100));
+    }
+
     @Test void woodForFourOfTwelveBurnsFourAndTheRestWaits() {
         var kiln = loads.learn(OVEN, LODGE, STAND, false, 0);
         loads.closed(kiln, "stone", 0, 12, 4, STAND, 0);

@@ -58,15 +58,18 @@ final class CrewStart {
     /** Corner of the storehouse, or null. */
     static BlockPos depot;
 
+    /** Turf and earth under a storehouse with this corner, open ground before the door in the east, and nothing inside. */
+    static BlockPos bed(ServerLevel level, BlockPos corner) {
+        for (int x = 0; x < WIDTH + PORCH; x++) for (int z = 0; z < DEPTH; z++) for (int y = -2; y <= 5; y++)
+            level.setBlock(corner.offset(x, y, z), (y > 0 ? Blocks.AIR : y == 0 && x >= WIDTH ? Blocks.GRASS_BLOCK : Blocks.DIRT).defaultBlockState(), 18);
+        return corner;
+    }
+
     static void store(MinecraftServer server, ServerLevel level, BlockPos owner) {
         var goods = System.getProperty("olympus.test.houseStore", "").equals("full") ? LODGE : IDLE ? Map.<String, Integer>of() : Map.of(wood(level, owner) + "_log", 128, "cobblestone", 192, "glass", 64);
         var at = MegabaseProbe.depot(server, level, goods, depth -> {
             SiteStage.check(depth == DEPTH, "The storehouse is " + depth + " deep");
-            var corner = level(level, owner);
-            // Turf and earth under it, open ground before the door in the east, and nothing inside.
-            for (int x = 0; x < WIDTH + PORCH; x++) for (int z = 0; z < DEPTH; z++) for (int y = -2; y <= 5; y++)
-                level.setBlock(corner.offset(x, y, z), (y > 0 ? Blocks.AIR : y == 0 && x >= WIDTH ? Blocks.GRASS_BLOCK : Blocks.DIRT).defaultBlockState(), 18);
-            return corner;
+            return bed(level, level(level, owner));
         });
         depot = at;
         Olympus.LOG.info("ORDINARY store at={} goods={}", at.toShortString(), goods);

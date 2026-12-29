@@ -108,18 +108,19 @@ public final class NurseryPriorityProbe implements SiteLab {
         speed = level.getGameRules().get(GameRules.RANDOM_TICK_SPEED);
         level.getGameRules().set(GameRules.RANDOM_TICK_SPEED, 0, server);
         saved = Protection.areas();
-        // A level, prebuilt foundation. One ready stair and eight logs remain on the paid course.
+        // A level, prebuilt foundation. Two stairs and eight logs remain on the paid course, and each builder has one stair.
+        // With the only one left it would be laid before the crater, see LastPaneProbe.
         int area = 13 * 5;
         var cells = new short[area * 2];
         Arrays.fill(cells, 0, area, (short) 1);
         Arrays.fill(cells, area + 4, area + 12, (short) 2);
-        cells[area + 3 * 13 + 2] = 3;
+        cells[area + 3 * 13 + 2] = cells[area + 3 * 13 + 4] = 3;
         var model = new SchematicFile.Model("schem", 13, 2, 5, List.of("minecraft:air", "minecraft:stone_bricks",
                 "minecraft:spruce_log", "minecraft:spruce_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]"),
-                cells, area + 9, 0, 0, 0, 1).withSections(null, 1);
+                cells, area + 10, 0, 0, 0, 1).withSections(null, 1);
         var recipes = SchematicRecipes.capture(server);
         var plan = SchematicPlan.analyze("Studio-Site-Nursery.schem", model, recipes, Map.of());
-        check(plan.targets.size() == area + 9 && plan.report.unsupported() == 0 && plan.report.impossible() == 0,
+        check(plan.targets.size() == area + 10 && plan.report.unsupported() == 0 && plan.report.impossible() == 0,
                 "Invalid grade or stair");
         SiteStage.put(p, START);
         SiteStage.kit(p, Map.of("spruce_sapling", 1, "spruce_stairs", 1, "dirt", 3));
@@ -185,7 +186,7 @@ public final class NurseryPriorityProbe implements SiteLab {
             }
             arrived = age;
             check(approaching && site.due().getOrDefault("spruce_log", 0) >= 4
-                    && site.due().getOrDefault("spruce_stairs", 0) == 1 && bag.countItem(Items.SPRUCE_STAIRS) == 1
+                    && site.due().getOrDefault("spruce_stairs", 0) == 2 && bag.countItem(Items.SPRUCE_STAIRS) == 1
                     && bag.countItem(Items.DIRT) == 3 && uses == 0 && Craters.hasSoil(p)
                     && Farm.ready(p) && p.getHealth() >= 12 && p.getFoodData().getFoodLevel() >= 10
                     && p.blockPosition().closerThan(hole, 48) && Protection.permits(p, p.blockPosition())

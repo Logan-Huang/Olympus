@@ -19,8 +19,10 @@ class StockpileTest {
         var order = new java.util.ArrayList<Kind>();
         for (Kind kind; (kind = Stockpile.lacking(there, Map.of(), ALL)) != null; order.add(kind)) there.merge(kind, Stockpile.LOAD, Integer::sum);
         int loads = order.size();
-        assertEquals(java.util.Collections.nCopies(8, Kind.WOOD), order.subList(0, 8));
-        assertEquals(java.util.Collections.nCopies(4, Kind.STONE), order.subList(8, 12));
+        assertEquals(java.util.Collections.nCopies(4, Kind.WOOD), order.subList(0, 4));
+        assertEquals(java.util.Collections.nCopies(2, Kind.SAND), order.subList(4, 6), "it has to burn before it is of any use");
+        assertEquals(java.util.Collections.nCopies(4, Kind.WOOD), order.subList(6, 10));
+        assertEquals(java.util.Collections.nCopies(4, Kind.STONE), order.subList(10, 14));
         assertEquals(Map.of(Kind.WOOD, 512, Kind.STONE, 256, Kind.SAND, 128), there);
         assertEquals(14, loads);
         assertNull(Stockpile.lacking(there, Map.of(), ALL), "and then it is over");
@@ -33,6 +35,9 @@ class StockpileTest {
         assertNull(Stockpile.lacking(Map.of(), Map.of(Kind.WOOD, 8, Kind.STONE, 4, Kind.SAND, 2), ALL));
         assertEquals(Kind.SAND, Stockpile.lacking(Map.of(), Map.of(Kind.WOOD, 8), EnumSet.of(Kind.WOOD, Kind.SAND)), "all the logs are on their way");
         assertEquals(Kind.STONE, Stockpile.lacking(Map.of(), Map.of(), EnumSet.of(Kind.STONE)), "somebody with stones in the pack does not wait for the logs");
+        assertEquals(Kind.WOOD, Stockpile.lacking(Map.of(Kind.WOOD, 100), Map.of(Kind.WOOD, 2), ALL));
+        assertEquals(Kind.SAND, Stockpile.lacking(Map.of(Kind.WOOD, 128), Map.of(Kind.WOOD, 2), ALL));
+        assertEquals(Kind.WOOD, Stockpile.lacking(Map.of(Kind.WOOD, 128), Map.of(Kind.WOOD, 2, Kind.SAND, 2), ALL), "two bring all of it");
         assertNull(Stockpile.lacking(Map.of(Kind.STONE, 264), Map.of(), EnumSet.of(Kind.STONE)));
     }
 

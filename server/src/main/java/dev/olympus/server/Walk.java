@@ -363,6 +363,14 @@ final class Walk implements Skill {
         return this;
     }
 
+    /** Also ends well as soon as this is true of somebody who stands on the ground. */
+    Walk until(java.util.function.Predicate<EntityPlayerMPFake> there) {
+        this.there = there;
+        return this;
+    }
+
+    private java.util.function.Predicate<EntityPlayerMPFake> there;
+
     Walk(BlockPos destination, double radius) { this(destination, radius, false); }
 
     Walk(BlockPos destination, double radius, boolean mineStairs) {
@@ -386,6 +394,11 @@ final class Walk implements Skill {
             bankClimb = null;
             journey = new Journey();
             return Outcome.RUNNING;
+        }
+        if (there != null && player.onGround() && there.test(player)) {
+            HoleWatch.walked(player, goal, true, ticks);
+            stop(player);
+            return Outcome.SUCCESS;
         }
         HoleWatch.wants(player, goal);
         if (nearing != null && nearing.lost(goal.distanceTo(player.position()), ++watched)) {
@@ -541,6 +554,10 @@ final class Walk implements Skill {
             var landing = shelf.landing();
             shelf.stop(player);
             shelf = null;
+            if (hopping) {
+                hopped(player, landing);
+                return Outcome.RUNNING;
+            }
             if (outcome == Outcome.FAILED) {
                 // Keep the same journey, floor and deadline. The shelf attempt is spent.
                 // Ordinary planning must still find a safe crossing or refuse the route.
@@ -612,6 +629,7 @@ final class Walk implements Skill {
             giveWay--;
             return Outcome.RUNNING;
         }
+        if (hopsDown(player)) return Outcome.RUNNING;
         if (mineApproach && journey == null) journey = new Journey();
         if (journey != null && !journey.near(player)) {
             still = 0;
@@ -895,6 +913,48 @@ final class Walk implements Skill {
         int extra = Math.clamp(pool, 0, Math.min(4 * few, Waypoints.STANDING));
         pool -= extra;
         return Math.max(extra, few);
+    }
+
+    /** Blocks without coming nearer after which a bank is one that it walks round, how often it steps down and how often it looks. */
+    private static final double ROUND = 3;
+    private static final int HOPS = 2, PEEKS = 12;
+    private int hops, misses;
+    /** Edges that somebody has looked over already. */
+    private final Set<BlockPos> peeked = new HashSet<>();
+    private boolean hopping, looking;
+
+    /**
+     * A hill that ends in a bank of four or five blocks on the side of the goal. Two builders with the last sand of a house went round on top of one for 2,800 and 3,700 ticks,
+     * between trees that show two blocks of the way at a time. A player steps down there. It looks over each such edge once, and stands still for that.
+     * Only on the way home, to a place that somebody has stood on: the height of a guessed point on the way out says nothing about the ground.
+     */
+    private boolean hopsDown(EntityPlayerMPFake p) {
+        if (vain < ROUND || !homeward || hops >= HOPS || peeked.size() >= PEEKS || misses > HOPS || !travel || bearingOnly || overland || leg || recovery || mineStairs || mineApproach || nearing != null
+                || floorLimit == Integer.MIN_VALUE || clearing != null && clearing.active() || navigator.onFields() || !p.onGround() || goal.y > p.getY() - 3
+                || goal.subtract(p.position()).horizontalDistance() < 12) return false;
+        int lowest = Math.max(floorLimit, (int) goal.y - 3);
+        var step = ShelfDescent.offBank(p, goal, lowest, peeked);
+        if (step == null) return false;
+        navigator.stop(p);
+        if (p.getDeltaMovement().horizontalDistance() > .025) return true;
+        looking = step.peeks();
+        if (looking) peeked.add(step.over());
+        shelf = step;
+        hopping = true;
+        return true;
+    }
+
+    /** Runs on from the foot of the bank, a cell beside the landing as well, or from the top of it when nothing came of it. */
+    private void hopped(EntityPlayerMPFake p, BlockPos landing) {
+        hopping = false;
+        checkpoint = null;
+        if (p.getY() > landing.getY() + 1.01) {
+            if (!looking) misses++;
+            return;
+        }
+        hops++;
+        vain = 0;
+        journey = null;
     }
 
     /** So often a walk waits for people in its way before it says that there is no route. A whole walk still ends after 280 ticks on one spot. */

@@ -71,7 +71,7 @@ final class HearthRun extends JobSteps implements StoreTrip {
         var kiln = loads.lent(site, here, p.level().getServer().getTickCount()).stream().filter(next -> !seen.contains(next.at)).findFirst().orElse(null);
         if (kiln == null) return null;
         var stance = kiln.stance() == null ? kiln.at : kiln.stance();
-        if (way(here, stance) > BESIDE && walks++ < WALKS) return HouseTrip.over(tasks, p, house, SiteKiln.pos(stance), NEAR);
+        if (way(here, stance) > BESIDE && walks++ < WALKS) return HouseTrip.to(tasks, p, SiteKiln.pos(stance), NEAR);
         seen.add(kiln.at);
         return new KilnVisit(tasks, kiln, KilnMenu.clear(loads, kiln));
     }
